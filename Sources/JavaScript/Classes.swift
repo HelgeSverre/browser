@@ -160,7 +160,7 @@ extension JSInterpreter {
         let classScope = makeScope(parent: scope)
         if !node.privateNames.isEmpty {
             classScope.privateNames = Dictionary(
-                uniqueKeysWithValues: node.privateNames.map { (JSName($0), JSPrivateName($0)) }
+                uniqueKeysWithValues: node.privateNames.map { (JSString($0), JSPrivateName($0)) }
             )
         }
         if let name = node.name {

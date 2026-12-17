@@ -3,8 +3,8 @@ import Foundation
 /// The completion record of a statement. A JavaScript `throw` travels as a Swift error instead.
 enum JSCompletion {
     case normal(JSValue?)
-    case breakTo(JSName?, JSValue?)
-    case continueTo(JSName?, JSValue?)
+    case breakTo(JSString?, JSValue?)
+    case continueTo(JSString?, JSValue?)
     case returned(JSValue)
 }
 
@@ -44,8 +44,8 @@ struct JSSwitchSearch {
 /// when it is reached, then check existence and enumerability at each step.
 final class JSPropertyEnumeration: JSReferenceHolder {
     private var holder: JSObject?
-    private var keys: ArraySlice<String> = []
-    private var visited: Set<JSName> = []
+    private var keys: ArraySlice<JSString> = []
+    private var visited: Set<JSString> = []
 
     init(_ subject: JSValue, using interpreter: JSInterpreter) throws {
         guard !JSInterpreter.isNullish(subject) else { return }
@@ -60,7 +60,7 @@ final class JSPropertyEnumeration: JSReferenceHolder {
             while let key = keys.popFirst() {
                 try interpreter.step()
                 guard let property = try interpreter.getOwnProperty(current, .string(key)),
-                    visited.insert(JSName(key)).inserted, property.enumerable
+                    visited.insert(key).inserted, property.enumerable
                 else { continue }
                 return .string(key)
             }
@@ -144,7 +144,8 @@ extension JSInterpreter {
         return .normal(value)
     }
 
-    func execute(_ statement: JSStatement, in scope: JSScope, labels: [JSName] = []) throws -> JSCompletion {
+    func execute(_ statement: JSStatement, in scope: JSScope, labels: [JSString] = []) throws -> JSCompletion
+    {
         // Keep the source wrapper out of the large statement dispatch frame.
         // A location is metadata and must not consume another evaluation level.
         if case .located(let position, let body) = statement {
@@ -156,14 +157,9 @@ extension JSInterpreter {
     private func executeStatement(
         _ statement: JSStatement,
         in scope: JSScope,
-        labels: [JSName]
+        labels: [JSString]
     ) throws -> JSCompletion {
         try step()
-        guard depth.statements < JSInterpreter.maximumStatementDepth else {
-            throw JSError.range("statement nesting is too deep")
-        }
-        depth.statements += 1
-        defer { depth.statements -= 1 }
 
         switch statement {
         case .located: preconditionFailure("location already handled")
@@ -217,7 +213,7 @@ extension JSInterpreter {
     private func executeControlFlow(
         _ statement: JSStatement,
         in scope: JSScope,
-        labels: [JSName]
+        labels: [JSString]
     ) throws -> JSCompletion {
         switch statement {
         case .while(let condition, let body):
@@ -286,7 +282,7 @@ extension JSInterpreter {
     }
 
     /// Applies the completion of a loop body. `value` is the completion value of the loop so far.
-    private func loopStep(_ completion: JSCompletion, _ labels: [JSName], _ value: inout JSValue)
+    private func loopStep(_ completion: JSCompletion, _ labels: [JSString], _ value: inout JSValue)
         -> JSLoopStep
     {
         switch completion {
@@ -305,7 +301,7 @@ extension JSInterpreter {
     }
 
     /// Async function and generator bodies discard normal statement values but honor loop labels.
-    func loopExit(_ result: Result<JSCompletion, Error>, labels: [JSName]) -> Result<JSCompletion, Error>? {
+    func loopExit(_ result: Result<JSCompletion, Error>, labels: [JSString]) -> Result<JSCompletion, Error>? {
         guard case .success(let completion) = result else { return result }
         var value: JSValue = .undefined
         guard case .exit(let exit) = loopStep(completion, labels, &value) else { return nil }
@@ -382,7 +378,7 @@ extension JSInterpreter {
         _ body: JSStatement,
         _ perIteration: [JSLexicalName],
         in scope: JSScope,
-        labels: [JSName]
+        labels: [JSString]
     ) throws -> JSCompletion {
         var loopScope = scope
         if !perIteration.isEmpty {
@@ -417,7 +413,7 @@ extension JSInterpreter {
         _ body: JSStatement,
         isOf: Bool,
         in scope: JSScope,
-        labels: [JSName]
+        labels: [JSString]
     ) throws -> JSCompletion {
         let binding = JSIterationBinding(kind, target)
         let subject = try evaluate(objectExpression, in: binding.makeScope(self, in: scope))
@@ -442,7 +438,7 @@ extension JSInterpreter {
     func iterationExit(
         _ result: Result<JSCompletion, Error>,
         _ source: JSIterationSource,
-        _ labels: [JSName],
+        _ labels: [JSString],
         _ value: inout JSValue
     ) throws -> JSCompletion? {
         guard case .values(let record) = source else {
@@ -533,11 +529,6 @@ extension JSInterpreter {
 
     func evaluate(_ expression: JSExpression, in scope: JSScope) throws -> JSValue {
         try step()
-        guard depth.expressions < JSInterpreter.maximumExpressionDepth else {
-            throw JSError.range("expression nesting is too deep")
-        }
-        depth.expressions += 1
-        defer { depth.expressions -= 1 }
 
         switch expression {
         case .literal, .identifier, .this, .class, .superMember, .superCall, .newTarget, .importMeta, .regExp:
@@ -551,25 +542,28 @@ extension JSInterpreter {
             return try evaluateControlExpression(expression, in: scope)
         case .function, .await, .yield, .yieldStar, .unary:
             return try evaluateFunctionExpression(expression, in: scope)
-        case .dynamicImport(let specifier, let options):
-            return try dynamicImport(
-                try evaluate(specifier, in: scope),
-                options: try options.map { try evaluate($0, in: scope) },
-                in: scope
-            )
+        case .assignment, .update, .destructure:
+            return try evaluateAssignmentExpression(expression, in: scope)
+        case .member, .optionalMember, .optionalChain:
+            return try evaluateMemberExpression(expression, in: scope)
+        case .optionalCall, .call, .new, .dynamicImport:
+            return try evaluateCallExpression(expression, in: scope)
+        case .spread: throw JSError.syntax("unexpected spread element")
+        }
+    }
+
+    private func evaluateAssignmentExpression(_ expression: JSExpression, in scope: JSScope) throws -> JSValue
+    {
+        switch expression {
         case .assignment(let target, let operation, let value):
             return try evaluateAssignment(target, operation, value, in: scope)
         case .update(let target, let delta, let prefix):
             return try evaluateUpdate(target, delta: delta, prefix: prefix, in: scope)
-        case .member, .optionalMember, .optionalChain:
-            return try evaluateMemberExpression(expression, in: scope)
-        case .optionalCall, .call, .new:
-            return try evaluateCallExpression(expression, in: scope)
-        case .spread: throw JSError.syntax("unexpected spread element")
         case .destructure(let pattern, let source):
             let value = try evaluate(source, in: scope)
             try bind(pattern, to: value, mode: .assign, in: scope)
             return value
+        default: preconditionFailure("expression classification changed")
         }
     }
 
@@ -615,10 +609,9 @@ extension JSInterpreter {
         return .string(result)
     }
 
-    func appendSubstitution(_ value: JSValue, suffix: String, to result: inout String) throws {
-        result += try toString(value)
-        result += suffix
-        guard result.utf8.count <= JSInterpreter.maximumStringLength else {
+    func appendSubstitution(_ value: JSValue, suffix: JSString, to result: inout JSString) throws {
+        result = result + (try toJSString(value)) + suffix
+        guard result.byteCount <= JSInterpreter.maximumMaterializedBytes else {
             throw JSError.range("invalid string length")
         }
     }
@@ -714,6 +707,12 @@ extension JSInterpreter {
 
     private func evaluateCallExpression(_ expression: JSExpression, in scope: JSScope) throws -> JSValue {
         switch expression {
+        case .dynamicImport(let specifier, let options):
+            return try dynamicImport(
+                try evaluate(specifier, in: scope),
+                options: try options.map { try evaluate($0, in: scope) },
+                in: scope
+            )
         case .optionalCall(let callee, let arguments, let position):
             return try at(position) {
                 let (function, receiver) = try evaluateCallee(callee, in: scope)

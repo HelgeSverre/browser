@@ -2,23 +2,13 @@ import Foundation
 
 /// A value as a dictionary key under the SameValueZero comparison.
 enum JSCollectionKey: Hashable {
-    /// Swift String equality merges canonically equivalent spellings. A JS
-    /// string key instead compares the sequence of code units.
-    struct Text: Hashable {
-        let value: String
-
-        static func == (left: Self, right: Self) -> Bool {
-            JSText.equal(left.value, right.value)
-        }
-    }
-
     case undefined
     case null
     case boolean(Bool)
     case number(Double)
     case bigInt(JSBigInt)
     case nan
-    case string(Text)
+    case string(JSString)
     case reference(ObjectIdentifier)
 
     init(_ value: JSValue) {
@@ -28,7 +18,7 @@ enum JSCollectionKey: Hashable {
         case .boolean(let flag): self = .boolean(flag)
         case .number(let number): self = number.isNaN ? .nan : .number(number == 0 ? 0 : number)
         case .bigInt(let value): self = .bigInt(value)
-        case .string(let text): self = .string(Text(value: text))
+        case .string(let text): self = .string(text)
         case .object(let object): self = .reference(ObjectIdentifier(object))
         case .symbol(let symbol): self = .reference(ObjectIdentifier(symbol))
         }

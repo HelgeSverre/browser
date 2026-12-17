@@ -57,8 +57,12 @@ final class Test262Runner {
     /// Flags that require host behaviour the engine does not have: shared-memory agents.
     static let unsupportedFlags: Set<String> = ["CanBlockIsFalse", "CanBlockIsTrue"]
 
-    /// The engine's default limits. A test that exhausts them is a failure in the `limit` category.
-    static let limits = JSExecutionLimits()
+    /// Bound runaway tests independently of page execution. Exhaustion is a failure.
+    static let limits = JSExecutionLimits(
+        maximumSteps: 1_000_000,
+        maximumQueuedJobs: 1_024,
+        maximumJobsPerCheckpoint: 256
+    )
     /// Test262's asynchronous completion protocol has no event-loop timeout. Bound a scenario by
     /// the same number of jobs that one realm may retain, while allowing several normal checkpoints.
     static let maximumAsyncJobs = limits.maximumQueuedJobs
@@ -471,10 +475,10 @@ final class Test262Runner {
         if case .object(let constructor)? = try? interpreter.get(object, "constructor"),
             case .string(let name)? = try? interpreter.get(constructor, "name")
         {
-            type = name
+            type = name.text
         }
         var message = ""
-        if case .string(let text)? = try? interpreter.get(object, "message") { message = text }
+        if case .string(let text)? = try? interpreter.get(object, "message") { message = text.text }
         let isLimit = type == "RangeError" && limitMarkers.contains(where: message.contains)
         return Thrown(type: type, detail: "\(type): \(message)", isLimit: isLimit)
     }
@@ -485,10 +489,10 @@ final class Test262Runner {
         if case .object(let constructor)? = try? interpreter.get(object, "constructor"),
             case .string(let name)? = try? interpreter.get(constructor, "name")
         {
-            type = name
+            type = name.text
         }
         var message = ""
-        if case .string(let text)? = try? interpreter.get(object, "message") { message = text }
+        if case .string(let text)? = try? interpreter.get(object, "message") { message = text.text }
         return "\(type): \(message)"
     }
 }

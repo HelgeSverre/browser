@@ -196,7 +196,7 @@ final class JSAsyncExecution: JSReferenceHolder {
 
     private func execute(
         _ statement: JSStatement,
-        labels: [JSName] = [],
+        labels: [JSString] = [],
         completion: @escaping (Result<JSCompletion, Error>) -> Void
     ) {
         let savedStrict = interpreter.strict
@@ -473,7 +473,7 @@ final class JSAsyncExecution: JSReferenceHolder {
     private func executeWhile(
         _ condition: JSExpression,
         body: JSStatement,
-        labels: [JSName],
+        labels: [JSString],
         completion: @escaping (Result<JSCompletion, Error>) -> Void
     ) {
         unowned let frame = self
@@ -543,7 +543,7 @@ final class JSAsyncExecution: JSReferenceHolder {
     private func executeDoWhile(
         _ body: JSStatement,
         condition: JSExpression,
-        labels: [JSName],
+        labels: [JSString],
         completion: @escaping (Result<JSCompletion, Error>) -> Void
     ) {
         unowned let frame = self
@@ -614,7 +614,7 @@ final class JSAsyncExecution: JSReferenceHolder {
         iteration: JSIterationKind,
         subject: JSExpression,
         body: JSStatement,
-        labels: [JSName],
+        labels: [JSString],
         completion: @escaping (Result<JSCompletion, Error>) -> Void
     ) {
         let head = nestedExecution(in: binding.makeScope(interpreter, in: scope))
@@ -674,7 +674,7 @@ final class JSAsyncExecution: JSReferenceHolder {
         _ iterator: JSIteratorRecord,
         binding: JSIterationBinding,
         body: JSStatement,
-        labels: [JSName],
+        labels: [JSString],
         completion: @escaping (Result<JSCompletion, Error>) -> Void
     ) {
         let depth = keep(.iterator(.values(iterator)))
@@ -754,7 +754,7 @@ final class JSAsyncExecution: JSReferenceHolder {
         _ iterator: JSIterationSource,
         binding: JSIterationBinding,
         body: JSStatement,
-        labels: [JSName],
+        labels: [JSString],
         completion: @escaping (Result<JSCompletion, Error>) -> Void
     ) {
         unowned let frame = self
@@ -809,7 +809,7 @@ final class JSAsyncExecution: JSReferenceHolder {
         update: JSExpression?,
         body: JSStatement,
         perIteration: [JSLexicalName],
-        labels: [JSName],
+        labels: [JSString],
         completion: @escaping (Result<JSCompletion, Error>) -> Void
     ) {
         let initialScope: JSScope
@@ -854,7 +854,7 @@ final class JSAsyncExecution: JSReferenceHolder {
         update: JSExpression?,
         body: JSStatement,
         perIteration: [JSLexicalName],
-        labels: [JSName],
+        labels: [JSString],
         scope iterationScope: JSScope,
         completion: @escaping (Result<JSCompletion, Error>) -> Void
     ) {

@@ -17,7 +17,7 @@ package enum JSStructuredCloneValue: Sendable, Equatable {
     case boolean(Bool)
     case number(Double)
     case bigInt(JSBigInt)
-    case string(String)
+    case string(JSString)
     case reference(Int)
 }
 
@@ -30,16 +30,16 @@ package enum JSStructuredCloneNode: Sendable, Equatable {
     case array(length: Int, properties: [JSStructuredCloneProperty])
     case object(properties: [JSStructuredCloneProperty])
     case date(Double)
-    case regExp(source: String, flags: String)
+    case regExp(source: JSString, flags: String)
     case arrayBuffer([UInt8])
     case view(ViewKind, buffer: Int, byteOffset: Int, byteLength: Int)
 }
 
 package struct JSStructuredCloneProperty: Sendable, Equatable {
-    package let name: String
+    package let name: JSString
     package let value: JSStructuredCloneValue
 
-    package init(name: String, value: JSStructuredCloneValue) {
+    package init(name: JSString, value: JSStructuredCloneValue) {
         self.name = name
         self.value = value
     }
@@ -54,10 +54,10 @@ package struct JSStructuredCloneLimits: Sendable, Equatable {
     package var maximumBytes: Int
 
     package init(
-        maximumDepth: Int = 256,
-        maximumNodes: Int = 16_384,
-        maximumProperties: Int = 65_536,
-        maximumBytes: Int = 8 * 1024 * 1024
+        maximumDepth: Int = .max,
+        maximumNodes: Int = .max,
+        maximumProperties: Int = .max,
+        maximumBytes: Int = .max
     ) {
         self.maximumDepth = maximumDepth
         self.maximumNodes = maximumNodes
@@ -141,11 +141,11 @@ final class JSStructuredCloneSerializer {
     private final class Record {
         let source: JSObject
         let length: Int?
-        var remaining: ArraySlice<String>
+        var remaining: ArraySlice<JSString>
         var properties: [JSStructuredCloneProperty] = []
         var intrinsic: JSStructuredCloneNode?
 
-        init(source: JSObject, keys: [String] = [], intrinsic: JSStructuredCloneNode? = nil) {
+        init(source: JSObject, keys: [JSString] = [], intrinsic: JSStructuredCloneNode? = nil) {
             self.source = source
             length = source.kind == .array ? source.arrayLength : nil
             remaining = keys[...]
@@ -204,8 +204,8 @@ final class JSStructuredCloneSerializer {
                 continue
             }
             guard try interpreter.getOwnProperty(record.source, .string(name)) != nil else { continue }
-            try charge(bytes: name.utf8.count)
-            let value = try encode(interpreter.get(record.source, name))
+            try charge(bytes: name.byteCount)
+            let value = try encode(interpreter.get(record.source, .string(name)))
             record.properties.append(.init(name: name, value: value))
         }
         // Getters may have changed bytes or performed nested transfers. Snapshot the final
@@ -244,7 +244,7 @@ final class JSStructuredCloneSerializer {
             try charge(bytes: 1 + value.wordCount * MemoryLayout<UInt64>.size)
             return .bigInt(value)
         case .string(let string):
-            try charge(bytes: string.utf8.count)
+            try charge(bytes: string.byteCount)
             return .string(string)
         case .symbol:
             throw JSStructuredCloneError.unsupportedValue
@@ -274,7 +274,7 @@ final class JSStructuredCloneSerializer {
         case .regExp:
             guard let state = object.regExp else { throw JSStructuredCloneError.unsupportedValue }
             let flags = state.program.flags.text
-            try charge(bytes: state.source.utf8.count)
+            try charge(bytes: state.source.byteCount)
             try charge(bytes: flags.utf8.count)
             return try register(
                 Record(source: object, intrinsic: .regExp(source: state.source, flags: flags))
@@ -396,7 +396,7 @@ struct JSStructuredCloneReconstructor {
             }
             for property in properties {
                 objects[index].defineOwn(
-                    property.name,
+                    .string(property.name),
                     JSProperty(slot: .data(try value(property.value, objects: objects)))
                 )
             }
@@ -446,9 +446,9 @@ struct JSStructuredCloneReconstructor {
                 length = nil
                 properties = values
             }
-            var names: Set<JSName> = []
+            var names: Set<JSString> = []
             for property in properties {
-                guard names.insert(JSName(property.name)).inserted else {
+                guard names.insert(property.name).inserted else {
                     throw JSStructuredCloneError.invalidGraph
                 }
                 if let length,

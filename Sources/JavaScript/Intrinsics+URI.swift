@@ -14,9 +14,10 @@ extension JSInterpreter {
     }
 
     /// `Encode`: writes every scalar outside `unescaped` as the percent-encoded bytes of its UTF-8 form.
-    private func encodeURI(_ text: String, unescaped: Set<Unicode.Scalar>) throws -> String {
+    private func encodeURI(_ text: JSString, unescaped: Set<Unicode.Scalar>) throws -> String {
+        guard text.isWellFormed else { throw uriError("malformed URI sequence") }
         var result = ""
-        for scalar in text.unicodeScalars {
+        for scalar in text.text.unicodeScalars {
             try step()
             if unescaped.contains(scalar) {
                 result.unicodeScalars.append(scalar)
@@ -78,7 +79,7 @@ extension JSInterpreter {
     }
 
     /// Annex B.2.1.1 encodes each UTF-16 code unit separately, including both halves of a pair.
-    private func escape(_ text: String) throws -> String {
+    private func escape(_ text: JSString) throws -> String {
         var result = ""
         for unit in text.utf16 {
             try step()
@@ -87,7 +88,7 @@ extension JSInterpreter {
             } else {
                 result += String(format: unit < 256 ? "%%%02X" : "%%u%04X", unit)
             }
-            guard result.utf8.count <= Self.maximumStringLength else {
+            guard result.utf8.count <= Self.maximumMaterializedBytes else {
                 throw JSError.range("invalid string length")
             }
         }
@@ -95,7 +96,7 @@ extension JSInterpreter {
     }
 
     /// Annex B.2.1.2 leaves an invalid escape's percent sign in place and resumes at the next unit.
-    private func unescape(_ text: String) throws -> JSValue {
+    private func unescape(_ text: JSString) throws -> JSValue {
         var input = text.utf16[...]
         func readEscape() -> UInt16? {
             var remaining = input
@@ -121,27 +122,30 @@ extension JSInterpreter {
 
     func installURIFunctions() {
         method(globalObject, "escape", 1) { interpreter, _, arguments, _ in
-            .string(try interpreter.escape(interpreter.toString(arguments.at(0))))
+            .string(try interpreter.escape(interpreter.toJSString(arguments.at(0))))
         }
         method(globalObject, "unescape", 1) { interpreter, _, arguments, _ in
-            try interpreter.unescape(interpreter.toString(arguments.at(0)))
+            try interpreter.unescape(interpreter.toJSString(arguments.at(0)))
         }
         let component = JSInterpreter.uriUnreserved
         let whole = component.union(JSInterpreter.uriReserved)
         method(globalObject, "encodeURI", 1) { interpreter, _, arguments, _ in
-            .string(try interpreter.encodeURI(try interpreter.toString(arguments.at(0)), unescaped: whole))
+            .string(try interpreter.encodeURI(try interpreter.toJSString(arguments.at(0)), unescaped: whole))
         }
         method(globalObject, "encodeURIComponent", 1) { interpreter, _, arguments, _ in
             .string(
-                try interpreter.encodeURI(try interpreter.toString(arguments.at(0)), unescaped: component)
+                try interpreter.encodeURI(try interpreter.toJSString(arguments.at(0)), unescaped: component)
             )
         }
         method(globalObject, "decodeURI", 1) { interpreter, _, arguments, _ in
-            let text = try interpreter.toString(arguments.at(0))
-            return .string(try interpreter.decodeURI(text, preserved: JSInterpreter.uriReserved))
+            let text = try interpreter.toJSString(arguments.at(0))
+            return .string(
+                try text.mapUnicode { try interpreter.decodeURI($0, preserved: JSInterpreter.uriReserved) }
+            )
         }
         method(globalObject, "decodeURIComponent", 1) { interpreter, _, arguments, _ in
-            .string(try interpreter.decodeURI(try interpreter.toString(arguments.at(0)), preserved: []))
+            let text = try interpreter.toJSString(arguments.at(0))
+            return .string(try text.mapUnicode { try interpreter.decodeURI($0, preserved: []) })
         }
     }
 }

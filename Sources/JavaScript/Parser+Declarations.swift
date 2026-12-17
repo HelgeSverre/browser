@@ -12,7 +12,7 @@ extension JSParser {
     ) throws
         -> JSFunctionNode
     {
-        try nested {
+        try recursing {
             let outer = state
             let inner = FunctionState(strict: outer.strict, isFunction: true)
             inner.isAsync = isAsync
@@ -45,7 +45,7 @@ extension JSParser {
                 nonArrowStarts.removeAll()
                 lastParenthesized = (-1, -1)
             }
-            inner.parameters = Set(node.parameters.lazy.map(JSName.init))
+            inner.parameters = Set(node.parameters.lazy.map { JSString($0) })
             inner.allowsAwait = isAsync
             inner.allowsYield = isGenerator
             guard consume("{") else { throw JSSyntaxFailure("expected function body") }
@@ -101,8 +101,8 @@ extension JSParser {
         if inner.parameters.count != node.parameters.count,
             inner.strict || node.formals != nil || node.isArrow || node.isMethod
         {
-            var seen: Set<JSName> = []
-            for name in node.parameters where !seen.insert(JSName(name)).inserted {
+            var seen: Set<JSString> = []
+            for name in node.parameters where !seen.insert(JSString(name)).inserted {
                 throw JSSyntaxFailure("duplicate parameter name '\(name)'")
             }
         }
@@ -141,7 +141,7 @@ extension JSParser {
         let wasStrict = state.strict
         state.strict = true
         defer { state.strict = wasStrict }
-        return try nested {
+        return try recursing {
             var heritage: JSExpression?
             if consumeKeyword("extends") { heritage = try leftHandSide() }
             // The heritage is outside the scope of the private names the body declares.
@@ -300,7 +300,7 @@ extension JSParser {
     private func classElementFunction(isStaticBlock: Bool, _ body: () throws -> [JSStatement]) throws
         -> JSFunctionNode
     {
-        try nested {
+        try recursing {
             let outer = state
             let inner = FunctionState(strict: true, isFunction: true)
             inner.allowsSuperProperty = true
@@ -390,7 +390,7 @@ extension JSParser {
             index = start
             return nil
         }
-        return try nested {
+        return try recursing {
             let outer = state
             let inner = FunctionState(strict: outer.strict, isFunction: true)
             inner.allowsSuperProperty = outer.allowsSuperProperty
@@ -420,7 +420,7 @@ extension JSParser {
                 throw JSSyntaxFailure("expected '=>' after arrow parameters")
             }
             advance()
-            inner.parameters = Set(node.parameters.lazy.map(JSName.init))
+            inner.parameters = Set(node.parameters.lazy.map { JSString($0) })
             for name in node.parameters { try checkBindingName(name) }
             inner.isGenerator = false
             inner.isAsync = isAsync

@@ -17,27 +17,19 @@ package typealias JSDynamicImportHandler = (JSDynamicImportRequest) throws -> JS
 /// A module request includes its attributes even when the host only loads JavaScript.
 package struct JSModuleRequest: Hashable {
     package struct Attribute: Hashable {
-        package let key: String
-        package let value: String
-
-        package static func == (lhs: Self, rhs: Self) -> Bool {
-            lhs.key.utf16.elementsEqual(rhs.key.utf16) && lhs.value.utf16.elementsEqual(rhs.value.utf16)
-        }
+        package let key: JSString
+        package let value: JSString
     }
 
-    package let specifier: String
+    package let specifier: JSString
     /// WithClauseToAttributes sorts by key, independent of declaration order.
     package let attributes: [Attribute]
-
-    package static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.specifier.utf16.elementsEqual(rhs.specifier.utf16) && lhs.attributes == rhs.attributes
-    }
 
     package func javaScriptSpecifier() throws -> String {
         if let attribute = attributes.first {
             throw JSError.type("unsupported import attribute '\(attribute.key)'")
         }
-        return specifier
+        return specifier.text
     }
 }
 
@@ -61,7 +53,7 @@ enum JSExportEntry: Equatable {
 /// Parsed ECMAScript module source. The embedding host owns the identity and resolves its requests.
 package final class JSModuleRecord: JSReferenceHolder {
     package var requestedModules: [JSModuleRequest] { program.moduleRequests }
-    package var requestedSpecifiers: [String] { requestedModules.map(\.specifier) }
+    package var requestedSpecifiers: [String] { requestedModules.map(\.specifier.text) }
     fileprivate let program: JSProgramNode
     fileprivate let imports: [JSImportEntry]
     let exports: [JSExportEntry]
@@ -215,7 +207,7 @@ package final class JSModuleGraph {
 
     /// Resolve imports and initialize the module environments without executing the graph.
     package func link(_ entry: String) throws {
-        try context.performModuleOperation { _ = try link(entry, depth: 0) }
+        try context.performModuleOperation { _ = try linkRecord(entry) }
     }
 
     /// Synchronous callers retain the script completion. An asynchronous entry returns
@@ -252,7 +244,7 @@ package final class JSModuleGraph {
             // Preserve the original thrown value before the host converts it to an error.
             do {
                 let (_, pending) = try start(entry)
-                let namespace = try namespace(for: link(entry, depth: 0), depth: 0)
+                let namespace = try namespace(for: linkRecord(entry))
                 if let pending {
                     let interpreter = context.interpreter
                     let fulfilled = interpreter.makeBuiltin("", 0, capturing: namespace) { namespace, _, _ in
@@ -275,15 +267,15 @@ package final class JSModuleGraph {
 
     private struct ExportResolutionKey: Hashable {
         let record: ObjectIdentifier
-        let name: JSName
+        let name: JSString
     }
 
     private func start(_ entry: String) throws -> (JSValue, JSObject?) {
-        let record = try link(entry, depth: 0)
+        let record = try linkRecord(entry)
         var stack: [JSModuleRecord] = []
         let value: JSValue
         do {
-            value = try run(record, stack: &stack, depth: 0)
+            value = try run(record, stack: &stack)
         } catch {
             for module in stack {
                 module.state = .failed
@@ -301,8 +293,8 @@ package final class JSModuleGraph {
     /// InnerModuleEvaluation. A back edge sees its ancestor before that ancestor
     /// has an async order, so no member waits for itself. Outside the component,
     /// all imports observe the evaluation of the cycle root.
-    private func run(_ record: JSModuleRecord, stack: inout [JSModuleRecord], depth: Int) throws -> JSValue {
-        guard depth < 128 else { throw JSError.range("module graph is too deep") }
+    private func run(_ record: JSModuleRecord, stack: inout [JSModuleRecord]) throws -> JSValue {
+        try context.interpreter.checkStack()
         guard record.state == .linked else { return .undefined }
         guard let identity = record.identity else {
             throw JSError.reference("module identity is unavailable")
@@ -312,8 +304,8 @@ package final class JSModuleGraph {
         record.ancestor = index
         stack.append(record)
         for request in record.requestedSpecifiers {
-            var dependency = try link(resolve(identity, request), depth: depth + 1)
-            _ = try run(dependency, stack: &stack, depth: depth + 1)
+            var dependency = try linkRecord(resolve(identity, request))
+            _ = try run(dependency, stack: &stack)
             if dependency.state == .evaluating {
                 record.ancestor = min(record.ancestor, dependency.ancestor)
             } else {
@@ -341,13 +333,12 @@ package final class JSModuleGraph {
         return value
     }
 
-    private func link(_ request: JSModuleRequest, from identity: String, depth: Int) throws -> JSModuleRecord
-    {
-        try link(resolve(identity, request.javaScriptSpecifier()), depth: depth)
+    private func link(_ request: JSModuleRequest, from identity: String) throws -> JSModuleRecord {
+        try linkRecord(resolve(identity, request.javaScriptSpecifier()))
     }
 
-    private func link(_ identity: String, depth: Int) throws -> JSModuleRecord {
-        guard depth < 128 else { throw JSError.range("module graph is too deep") }
+    private func linkRecord(_ identity: String) throws -> JSModuleRecord {
+        try context.interpreter.checkStack()
         guard let record = records[identity], record.context === context else {
             throw JSError.reference("module record is unavailable")
         }
@@ -371,28 +362,28 @@ package final class JSModuleGraph {
         context.interpreter.instantiateModuleDeclarations(of: record.program, in: scope)
         record.scope = scope
         for request in record.requestedModules {
-            _ = try link(request, from: identity, depth: depth + 1)
+            _ = try link(request, from: identity)
         }
         for entry in record.exports {
             guard case .indirect(let exportedName, let request, let importedName) = entry else { continue }
-            let target = try link(request, from: identity, depth: depth + 1)
+            let target = try link(request, from: identity)
             switch importedName {
             case .named(let importedName):
-                guard try resolved(importedName, from: target, depth: depth + 1) != nil else {
+                guard try resolved(importedName, from: target) != nil else {
                     throw JSError.syntax("module does not export '\(importedName)'")
                 }
             case .namespace:
                 scope.bindings[namespaceBindingName(exportedName)] = JSScope.Binding(
-                    value: .object(try namespace(for: target, depth: depth + 1)),
+                    value: .object(try namespace(for: target)),
                     mutable: false
                 )
             }
         }
         for entry in record.imports {
-            let target = try link(entry.request, from: identity, depth: depth + 1)
+            let target = try link(entry.request, from: identity)
             switch entry.importedName {
             case .named(let importedName):
-                guard let target = try resolved(importedName, from: target, depth: depth + 1) else {
+                guard let target = try resolved(importedName, from: target) else {
                     throw JSError.syntax("module does not export '\(importedName)'")
                 }
                 scope.bindings[entry.localName] = JSScope.Binding(
@@ -402,7 +393,7 @@ package final class JSModuleGraph {
                 )
             case .namespace:
                 scope.bindings[entry.localName] = JSScope.Binding(
-                    value: .object(try namespace(for: target, depth: depth + 1)),
+                    value: .object(try namespace(for: target)),
                     mutable: false
                 )
             }
@@ -412,22 +403,22 @@ package final class JSModuleGraph {
         return record
     }
 
-    private func resolved(_ name: String, from record: JSModuleRecord, depth: Int) throws -> (
+    private func resolved(_ name: String, from record: JSModuleRecord) throws -> (
         scope: JSScope, name: String
     )? {
         var seen: Set<ExportResolutionKey> = []
-        return try resolved(name, from: record, depth: depth, seen: &seen)
+        return try resolved(name, from: record, seen: &seen)
     }
 
     private func resolved(
         _ name: String,
         from record: JSModuleRecord,
-        depth: Int,
         seen: inout Set<ExportResolutionKey>
     ) throws -> (scope: JSScope, name: String)? {
-        guard depth < 128 else { throw JSError.range("module graph is too deep") }
+        try context.interpreter.checkStack()
         guard let identity = record.identity, let scope = record.scope else { return nil }
-        guard seen.insert(ExportResolutionKey(record: ObjectIdentifier(record), name: JSName(name))).inserted
+        guard
+            seen.insert(ExportResolutionKey(record: ObjectIdentifier(record), name: JSString(name))).inserted
         else {
             return nil
         }
@@ -441,17 +432,17 @@ package final class JSModuleGraph {
                 exportedName.utf16.elementsEqual(name.utf16),
                 case .named(let name) = importedName
             {
-                let target = try link(request, from: identity, depth: depth + 1)
-                return try resolved(name, from: target, depth: depth + 1, seen: &seen)
+                let target = try link(request, from: identity)
+                return try resolved(name, from: target, seen: &seen)
             }
             if case .indirect(let exportedName, let request, .namespace) = entry,
                 exportedName.utf16.elementsEqual(name.utf16)
             {
-                let target = try link(request, from: identity, depth: depth + 1)
+                let target = try link(request, from: identity)
                 let binding = namespaceBindingName(exportedName)
                 if scope.bindings[binding] == nil {
                     scope.bindings[binding] = JSScope.Binding(
-                        value: .object(try namespace(for: target, depth: depth + 1)),
+                        value: .object(try namespace(for: target)),
                         mutable: false
                     )
                 }
@@ -461,11 +452,12 @@ package final class JSModuleGraph {
         guard name != "default", record.state != .linking else { return nil }
         var candidate: (scope: JSScope, name: String)?
         for case .all(let request) in record.exports {
-            let target = try link(request, from: identity, depth: depth + 1)
-            guard let found = try resolved(name, from: target, depth: depth + 1, seen: &seen) else {
+            let target = try link(request, from: identity)
+            guard let found = try resolved(name, from: target, seen: &seen) else {
                 continue
             }
-            if let candidate, candidate.scope !== found.scope || JSName(candidate.name) != JSName(found.name)
+            if let candidate,
+                candidate.scope !== found.scope || JSString(candidate.name) != JSString(found.name)
             {
                 throw JSError.syntax("ambiguous module export '\(name)'")
             }
@@ -480,28 +472,27 @@ package final class JSModuleGraph {
 
     private func exportedNames(
         from record: JSModuleRecord,
-        depth: Int,
         visited: inout Set<ObjectIdentifier>
-    ) throws -> Set<JSName> {
-        guard depth < 128 else { throw JSError.range("module graph is too deep") }
+    ) throws -> Set<JSString> {
+        try context.interpreter.checkStack()
         guard let identity = record.identity else { return [] }
         guard visited.insert(ObjectIdentifier(record)).inserted else { return [] }
-        var names: Set<JSName> = []
+        var names: Set<JSString> = []
         for entry in record.exports {
             switch entry {
             case .local(let exportedName, _), .indirect(let exportedName, _, _):
-                names.insert(JSName(exportedName))
+                names.insert(JSString(exportedName))
             case .all(let request):
-                let target = try link(request, from: identity, depth: depth + 1)
-                var inherited = try exportedNames(from: target, depth: depth + 1, visited: &visited)
-                inherited.remove(JSName("default"))
+                let target = try link(request, from: identity)
+                var inherited = try exportedNames(from: target, visited: &visited)
+                inherited.remove(JSString("default"))
                 names.formUnion(inherited)
             }
         }
         return names
     }
 
-    private func namespace(for record: JSModuleRecord, depth: Int) throws -> JSObject {
+    private func namespace(for record: JSModuleRecord) throws -> JSObject {
         if let namespace = record.namespace { return namespace }
         guard record.scope != nil else { throw JSError.reference("module environment is unavailable") }
         let interpreter = context.interpreter
@@ -513,9 +504,9 @@ package final class JSModuleGraph {
             if !completed { record.namespace = nil }
         }
         var visited: Set<ObjectIdentifier> = []
-        let names = try exportedNames(from: record, depth: depth, visited: &visited)
+        let names = try exportedNames(from: record, visited: &visited)
         for name in names.map(\.text).sorted(by: { $0.utf16.lexicographicallyPrecedes($1.utf16) }) {
-            guard let target = try resolved(name, from: record, depth: depth) else { continue }
+            guard let target = try resolved(name, from: record) else { continue }
             let getter = interpreter.getter(namespace, name) { interpreter, _, _, _ in
                 try interpreter.readBinding(target.name, in: target.scope)
             }

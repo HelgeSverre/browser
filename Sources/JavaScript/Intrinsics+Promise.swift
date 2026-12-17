@@ -20,7 +20,7 @@ package struct JSPendingRejections<Payload> {
     private let limit: Int
     package private(set) var overflowed = false
 
-    package init(limit: Int) { self.limit = limit }
+    package init(limit: Int = .max) { self.limit = limit }
 
     package mutating func track(_ event: JSPromiseRejectionEvent, snapshot: (JSValue) -> Payload) {
         switch event {

@@ -28,9 +28,9 @@ final class JSParser {
         /// A static block allows neither `return` nor `await`.
         var isStaticBlock = false
         var varNames: [String] = []
-        var varSet: Set<JSName> = []
-        var parameters: Set<JSName> = []
-        var labels: [(name: JSName, isLoop: Bool)] = []
+        var varSet: Set<JSString> = []
+        var parameters: Set<JSString> = []
+        var labels: [(name: JSString, isLoop: Bool)] = []
         var loopDepth = 0
         var switchDepth = 0
         var blocks: [BlockState] = []
@@ -43,21 +43,21 @@ final class JSParser {
 
     final class BlockState {
         let isFunctionTop: Bool
-        let catchParameters: Set<JSName>
+        let catchParameters: Set<JSString>
         /// Annex B lets a `var` redeclare a catch parameter that is a plain identifier.
         let catchIsSimple: Bool
         var declarations = JSDeclarations()
-        var lexicalNames: Set<JSName> = []
-        var functionNames: Set<JSName> = []
+        var lexicalNames: Set<JSString> = []
+        var functionNames: Set<JSString> = []
         /// Async and generator functions stay lexical even in sloppy blocks.
         /// Ordinary functions can use the Annex B block-declaration extension instead.
-        var lexicalFunctionNames: Set<JSName> = []
+        var lexicalFunctionNames: Set<JSString> = []
         /// `var` names declared in this block or in a block nested inside it.
-        var varNames: Set<JSName> = []
+        var varNames: Set<JSString> = []
 
         init(isFunctionTop: Bool = false, catchParameters: [String] = [], catchIsSimple: Bool = true) {
             self.isFunctionTop = isFunctionTop
-            self.catchParameters = Set(catchParameters.lazy.map(JSName.init))
+            self.catchParameters = Set(catchParameters.lazy.map { JSString($0) })
             self.catchIsSimple = catchIsSimple
         }
     }
@@ -72,14 +72,14 @@ final class JSParser {
         }
 
         struct Frame {
-            var declared: [JSName: Declared] = [:]
+            var declared: [JSString: Declared] = [:]
             /// Names referred to, which may be declared later in this class or by an enclosing one.
             var used: [String] = []
         }
 
         var frames: [Frame] = []
         /// Names the code around a direct `eval` declares.
-        var outer: Set<JSName> = []
+        var outer: Set<JSString> = []
 
         func declare(_ name: String, _ kind: JSClassMember.Kind, isStatic: Bool) throws {
             var entry = frames[frames.count - 1].declared[name] ?? Declared(isStatic: isStatic)
@@ -102,7 +102,7 @@ final class JSParser {
 
         func use(_ name: String) throws {
             if frames.isEmpty {
-                guard outer.contains(JSName(name)) else {
+                guard outer.contains(JSString(name)) else {
                     throw JSSyntaxFailure("private name '#\(name)' is not declared")
                 }
             } else {
@@ -140,11 +140,6 @@ final class JSParser {
     var sourcePositions: JSParseLocations?
     var index = 0
     var state: FunctionState
-    // Depth limits bound the grammar independently of the native stack.
-    private var nesting: Int
-    private let maximumNesting = 96
-    private var recursion: Int
-    private let maximumRecursion = 160
     private let stackLimit: NativeStackLimit
     var lastParenthesized = (start: -1, end: -1)
     /// Nested initializers can revisit a tentative parameter list in different
@@ -175,7 +170,7 @@ final class JSParser {
         var allowsSuperCall = false
         var allowsNewTarget = false
         var forbidsArguments = false
-        var privateNames: Set<JSName> = []
+        var privateNames: Set<JSString> = []
         var dynamicImportReferrer: JSDynamicImportReferrer?
     }
 
@@ -200,8 +195,6 @@ final class JSParser {
         self.state.forbidsArguments = context.forbidsArguments
         self.privateNames = PrivateNames()
         self.privateNames.outer = context.privateNames
-        self.nesting = 0
-        self.recursion = 0
     }
 
     /// Parses a script, a module or the source given to `eval`.
@@ -228,7 +221,7 @@ final class JSParser {
             program.moduleImports = moduleImports
             // Resolve exported imports directly at their original module. This
             // both preserves live identity and detects circular re-exports.
-            var aliases: [JSName: (JSModuleRequest, String)] = [:]
+            var aliases: [JSString: (JSModuleRequest, String)] = [:]
             for entry in moduleImports {
                 if case .named(let name) = entry.importedName {
                     aliases[entry.localName] = (entry.request, name)
@@ -249,19 +242,19 @@ final class JSParser {
     }
 
     private func validateModule(_ program: JSProgramNode, top: BlockState) throws {
-        var exported: Set<JSName> = []
+        var exported: Set<JSString> = []
         for entry in program.moduleExports {
             let name: String? =
                 switch entry {
                 case .local(let exportedName, _), .indirect(let exportedName, _, _): exportedName
                 case .all: nil
                 }
-            if let name, !exported.insert(JSName(name)).inserted {
+            if let name, !exported.insert(JSString(name)).inserted {
                 throw JSSyntaxFailure("duplicate export '\(name)'")
             }
         }
         for case .local(_, let localName) in program.moduleExports {
-            let key = JSName(localName)
+            let key = JSString(localName)
             if top.lexicalNames.contains(key) || top.functionNames.contains(key) || top.varNames.contains(key)
             {
                 continue
@@ -358,23 +351,8 @@ final class JSParser {
         throw JSSyntaxFailure("expected ';'")
     }
 
-    private func checkDepth(_ depth: Int, limit: Int) throws {
-        guard depth < limit, stackLimit.hasSpace else {
-            throw JSError.range("parser nesting is too deep")
-        }
-    }
-
-    func nested<T>(_ operation: () throws -> T) throws -> T {
-        try checkDepth(nesting, limit: maximumNesting)
-        nesting += 1
-        defer { nesting -= 1 }
-        return try operation()
-    }
-
     func recursing<T>(_ operation: () throws -> T) throws -> T {
-        try checkDepth(recursion, limit: maximumRecursion)
-        recursion += 1
-        defer { recursion -= 1 }
+        guard stackLimit.hasSpace else { throw JSError.range("parser nesting is too deep") }
         return try operation()
     }
 
@@ -438,7 +416,7 @@ final class JSParser {
     }
 
     func declareVar(_ name: String) throws {
-        let key = JSName(name)
+        let key = JSString(name)
         for block in state.blocks.reversed() {
             if block.lexicalNames.contains(key)
                 || (!block.isFunctionTop && block.functionNames.contains(key))
@@ -456,7 +434,7 @@ final class JSParser {
     func declareLexical(_ name: String, isConstant: Bool) throws {
         guard name != "let" else { throw JSSyntaxFailure("'let' cannot be a lexically bound name") }
         guard let block = state.blocks.last else { return }
-        let key = JSName(name)
+        let key = JSString(name)
         if block.lexicalNames.contains(key) || block.functionNames.contains(key)
             || block.varNames.contains(key) || block.catchParameters.contains(key)
             || (block.isFunctionTop && state.isFunction && state.parameters.contains(key))
@@ -470,7 +448,7 @@ final class JSParser {
     func declareFunction(_ node: JSFunctionNode) throws {
         guard let block = state.blocks.last else { return }
         let name = node.declarationName
-        let key = JSName(name)
+        let key = JSString(name)
         if block.isFunctionTop {
             guard !block.lexicalNames.contains(key) else {
                 throw JSSyntaxFailure("'\(name)' has already been declared")

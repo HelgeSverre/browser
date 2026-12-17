@@ -57,17 +57,9 @@ struct JSWellKnownSymbols {
 
 /// The realm and execution state behind a `JSContext`.
 final class JSInterpreter {
-    struct EvaluationDepth {
-        var statements = 0
-        var expressions = 0
-    }
-
-    static let maximumStatementDepth = 128
-    static let maximumExpressionDepth = 32
-    /// Nested calls made by intrinsics. Each consumes native stack without evaluating an expression.
-    static let maximumNativeDepth = 32
-    /// Strings larger than this many UTF-8 bytes raise a RangeError.
-    static let maximumStringLength = 1 << 28
+    /// Swift Array and String cannot report allocation failure. Reject a single
+    /// eager allocation larger than physical memory before asking Swift for it.
+    static let maximumMaterializedBytes = Int(clamping: ProcessInfo.processInfo.physicalMemory)
 
     let limits: JSExecutionLimits
     let realm = JSRealm()
@@ -79,8 +71,6 @@ final class JSInterpreter {
     var activations = 0
     private var stackLimit = NativeStackLimit()
     var callDepth = 0
-    var nativeDepth = 0
-    var depth = EvaluationDepth()
     /// Whether the running code is strict mode code.
     var strict = false
     var nextAsyncModuleOrder = 0
@@ -125,7 +115,7 @@ final class JSInterpreter {
     /// `%ArrayIteratorPrototype%`. Its prototype is `%IteratorPrototype%`.
     var arrayIteratorPrototypeObject = JSObject(prototype: nil)
     var makeHostException: ((JSInterpreter, JSHostException) -> JSObject)?
-    var hostFunctions: [JSName: ([JSValue]) throws -> JSValue] = [:]
+    var hostFunctions: [JSString: ([JSValue]) throws -> JSValue] = [:]
     var dynamicImportHandler: JSDynamicImportHandler?
     /// A FIFO with a moving read index. Cleared slots release consumed callbacks and reactions eagerly;
     /// compaction only moves the remaining suffix after enough entries have been consumed.
@@ -302,10 +292,10 @@ final class JSInterpreter {
             case .string(let message)? = try? get(object, "message")
         {
             switch name {
-            case "SyntaxError": return JSError.syntax(message)
-            case "ReferenceError": return JSError.reference(message)
-            case "TypeError": return JSError.type(message)
-            case "RangeError": return JSError.range(message)
+            case "SyntaxError": return JSError.syntax(message.text)
+            case "ReferenceError": return JSError.reference(message.text)
+            case "TypeError": return JSError.type(message.text)
+            case "RangeError": return JSError.range(message.text)
             default: break
             }
         }
@@ -342,8 +332,12 @@ final class JSInterpreter {
         activations += 1
     }
 
-    func step() throws {
+    func checkStack() throws {
         guard stackLimit.hasSpace else { throw JSError.range("native stack nesting is too deep") }
+    }
+
+    func step() throws {
+        try checkStack()
         guard stepsRemaining > 0 else { throw JSError.budgetExceeded("maximumSteps reached") }
         // Poll at bounded intervals to keep host synchronization off the hot path.
         if stepsRemaining & 255 == 0, interruptionRequested?() == true {
@@ -491,8 +485,8 @@ final class JSInterpreter {
         case .object(let object): return try get(object, key, receiver: base)
         case .string(let text):
             if case .string(let name) = key {
-                if name == "length" { return .number(Double(text.utf16.count)) }
-                if let index = JSObject.arrayIndex(name), let unit = JSText.unit(text, at: index) {
+                if name == "length" { return .number(Double(text.length)) }
+                if let index = JSObject.arrayIndex(name), let unit = text.character(at: index) {
                     return .string(unit)
                 }
             }
@@ -606,7 +600,7 @@ final class JSInterpreter {
         if let operations = object.hostOperations, case .string(let name) = key {
             switch operations {
             case .named(_, let remove):
-                remove(name)
+                remove(name.text)
                 return true
             case .indexed:
                 if JSObject.arrayIndex(name) != nil { return false }
@@ -810,7 +804,7 @@ final class JSInterpreter {
         case .null: return 0
         case .boolean(let value): return value ? 1 : 0
         case .number(let value): return value
-        case .string(let value): return JSNumber.parse(value)
+        case .string(let value): return JSNumber.parse(value.text)
         case .object: return try toNumber(try toPrimitive(value, hint: .number))
         case .symbol: throw JSError.type("cannot convert a Symbol to a number")
         case .bigInt: throw JSError.type("cannot implicitly convert a BigInt to a number")
@@ -824,12 +818,16 @@ final class JSInterpreter {
     }
 
     func toString(_ value: JSValue) throws -> String {
+        try toJSString(value).text
+    }
+
+    func toJSString(_ value: JSValue) throws -> JSString {
         switch value {
-        case .bigInt(let integer): return try bigIntString(integer)
+        case .bigInt(let integer): return JSString(try bigIntString(integer))
         case .string(let value): return value
-        case .object: return try toString(try toPrimitive(value, hint: .string))
+        case .object: return try toJSString(try toPrimitive(value, hint: .string))
         case .symbol: throw JSError.type("cannot convert a Symbol to a string")
-        default: return value.description
+        default: return JSString(value.description)
         }
     }
 
@@ -844,8 +842,8 @@ final class JSInterpreter {
         case .object:
             let primitive = try toPrimitive(value, hint: .string)
             if case .symbol(let symbol) = primitive { return .symbol(symbol) }
-            return .string(try toString(primitive))
-        default: return .string(try toString(value))
+            return .string(try toJSString(primitive))
+        default: return .string(try toJSString(value))
         }
     }
 
@@ -929,7 +927,7 @@ final class JSInterpreter {
         case (.boolean(let a), .boolean(let b)): return a == b
         case (.number(let a), .number(let b)): return a == b
         case (.bigInt(let a), .bigInt(let b)): return a == b
-        case (.string(let a), .string(let b)): return JSText.equal(a, b)
+        case (.string(let a), .string(let b)): return a == b
         case (.object(let a), .object(let b)): return a === b
         case (.symbol(let a), .symbol(let b)): return a === b
         default: return false
@@ -954,7 +952,7 @@ final class JSInterpreter {
         case (.undefined, .null), (.null, .undefined): return true
         case (.number, .string), (.string, .number): return try toNumber(left) == toNumber(right)
         case (.bigInt(let n), .string(let text)), (.string(let text), .bigInt(let n)):
-            return try stringToBigInt(text) == .integer(n)
+            return try stringToBigInt(text.text) == .integer(n)
         case (.bigInt(let n), .number(let x)), (.number(let x), .bigInt(let n)):
             return (try? JSBigInt(x)) == n
         case (.boolean, _): return try isLooselyEqual(.number(try toNumber(left)), right)
@@ -972,10 +970,12 @@ final class JSInterpreter {
     /// to preserve strict ordering without ever rounding the BigInt.
     func isLessThan(_ left: JSValue, _ right: JSValue) throws -> Bool? {
         switch (left, right) {
-        case (.string(let a), .string(let b)): return JSText.precedes(a, b)
+        case (.string(let a), .string(let b)): return a.utf16.lexicographicallyPrecedes(b.utf16)
         case (.bigInt(let a), .bigInt(let b)): return a < b
-        case (.bigInt(let a), .string(let text)): return try stringToBigInt(text).map { .integer(a) < $0 }
-        case (.string(let text), .bigInt(let b)): return try stringToBigInt(text).map { $0 < .integer(b) }
+        case (.bigInt(let a), .string(let text)):
+            return try stringToBigInt(text.text).map { .integer(a) < $0 }
+        case (.string(let text), .bigInt(let b)):
+            return try stringToBigInt(text.text).map { $0 < .integer(b) }
         case (.bigInt(let a), _):
             let b = try toNumber(right)
             if b.isNaN { return nil }
@@ -1028,8 +1028,8 @@ final class JSInterpreter {
 
     // MARK: Operators
 
-    func concatenate(_ left: String, _ right: String) throws -> JSValue {
-        guard left.utf8.count + right.utf8.count <= JSInterpreter.maximumStringLength else {
+    func concatenate(_ left: JSString, _ right: JSString) throws -> JSValue {
+        guard left.byteCount <= Self.maximumMaterializedBytes - right.byteCount else {
             throw JSError.range("invalid string length")
         }
         return .string(left + right)
@@ -1040,8 +1040,8 @@ final class JSInterpreter {
         case "+":
             let a = try toPrimitive(left)
             let b = try toPrimitive(right)
-            if case .string(let text) = a { return try concatenate(text, try toString(b)) }
-            if case .string(let text) = b { return try concatenate(try toString(a), text) }
+            if case .string(let text) = a { return try concatenate(text, try toJSString(b)) }
+            if case .string(let text) = b { return try concatenate(try toJSString(a), text) }
             return try applyNumeric(operation, a, b)
         case "==": return .boolean(try isLooselyEqual(left, right))
         case "!=": return .boolean(!(try isLooselyEqual(left, right)))
@@ -1094,18 +1094,8 @@ final class JSInterpreter {
 
     // MARK: Calls
 
-    /// Count nested statements and expressions within each invocation.
-    /// Call depth and native stack checks still span the entire chain.
-    private func enterInvocation() throws -> EvaluationDepth {
-        guard stackLimit.hasSpace else { throw JSError.range("native stack nesting is too deep") }
-        let caller = depth
-        depth = EvaluationDepth()
-        return caller
-    }
-
     func call(_ function: JSValue, this: JSValue, _ arguments: [JSValue]) throws -> JSValue {
-        let caller = try enterInvocation()
-        defer { depth = caller }
+        try checkStack()
         guard case .object(let object) = function, let callable = object.callable else {
             throw JSError.type("value is not a function")
         }
@@ -1122,11 +1112,6 @@ final class JSInterpreter {
     }
 
     private func callNative(_ callable: JSCallable, this: JSValue, _ arguments: [JSValue]) throws -> JSValue {
-        guard nativeDepth < JSInterpreter.maximumNativeDepth else {
-            throw JSError.range("native call nesting is too deep")
-        }
-        nativeDepth += 1
-        defer { nativeDepth -= 1 }
         switch callable {
         case .native(let body):
             return try callHost(body, arguments: arguments)
@@ -1163,8 +1148,7 @@ final class JSInterpreter {
     func construct(_ constructor: JSObject, _ arguments: [JSValue], newTarget: JSObject? = nil) throws
         -> JSValue
     {
-        let caller = try enterInvocation()
-        defer { depth = caller }
+        try checkStack()
         let target = newTarget ?? constructor
         if case .proxy(true) = constructor.callable, let proxy = constructor.proxy {
             return try construct(proxy: proxy, arguments, newTarget: target)
@@ -1215,11 +1199,6 @@ final class JSInterpreter {
             if case .object = result { return result }
             return .object(object)
         case .builtin(let body, constructs: true):
-            guard nativeDepth < JSInterpreter.maximumNativeDepth else {
-                throw JSError.range("native call nesting is too deep")
-            }
-            nativeDepth += 1
-            defer { nativeDepth -= 1 }
             return try body(self, .undefined, arguments, target)
         case .bound(let boundTarget, _, let boundArguments):
             return try construct(
@@ -1467,10 +1446,10 @@ final class JSInterpreter {
                 object.defineOwn("callee", .hidden(.object(function)))
                 object.parameterScope = scope
                 // A repeated name mirrors only its last parameter, even if that argument was omitted.
-                var mapped: Set<JSName> = []
+                var mapped: Set<JSString> = []
                 for index in node.parameters.indices.reversed() {
                     let name = node.parameters[index]
-                    if mapped.insert(JSName(name)).inserted, index < arguments.count {
+                    if mapped.insert(JSString(name)).inserted, index < arguments.count {
                         object.mappedParameters[String(index)] = name
                     }
                 }
@@ -1721,7 +1700,7 @@ final class JSInterpreter {
                 if let names = scope.privateNames { context.privateNames.formUnion(names.keys) }
                 enclosing = scope.parent
             }
-            program = try parse(source, strict: isDirect && strict, context: context)
+            program = try parse(source.text, strict: isDirect && strict, context: context)
         } catch let failure as JSSyntaxFailure {
             throw JSThrow(value: .object(makeError("SyntaxError", failure.message)))
         }

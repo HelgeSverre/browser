@@ -186,6 +186,7 @@ struct JavaScriptTests {
             try context.evaluate("let a = []; a[1000000000] = a; a[1000000000] === a").description
                 == "true"
         )
+        #expect(try context.evaluate("a").inspectedDescription == "[<1000000000 empty>, [Circular]]")
         #expect(
             try context.evaluate("let b = []; b['9223372036854775807'] = 1; b.length").description
                 == "0"
@@ -272,6 +273,15 @@ struct JavaScriptTests {
             """
         )
         #expect(output.description == "1,1,2,3;254,255,0,0;1.5,16909060;true,2,4,4,true,true")
+        #expect(
+            try context.evaluate(
+                """
+                const tail = new Uint8Array(new ArrayBuffer(2 ** 26 + 1), 2 ** 26);
+                tail[0] += 7;
+                tail[0]
+                """
+            ).description == "7"
+        )
         let byteSource = try context.interpreter.bufferSource(
             of: try context.evaluate("view"),
             operation: "test"
@@ -362,7 +372,7 @@ struct JavaScriptTests {
         }
     }
 
-    @Test("parser accepts ordinary nested expressions within its safety limit")
+    @Test("parser checks nesting against the available stack")
     func practicalParserNesting() throws {
         let context = JSContext()
         func grouped(_ depth: Int) -> String {
@@ -387,11 +397,11 @@ struct JavaScriptTests {
         #expect(
             try context.evaluate("function box(n) { return [n + 1] } " + spread + "[0]").description == "36"
         )
-        let arrays = String(repeating: "[", count: 513) + "1" + String(repeating: "]", count: 513)
-        for source in [grouped(513), arrays] {
+        let arrays = String(repeating: "[", count: 50_000) + "1" + String(repeating: "]", count: 50_000)
+        for source in [grouped(50_000), arrays] {
             #expect(throws: JSError.range("parser nesting is too deep")) { try context.checkSyntax(source) }
         }
-        let operators = String(repeating: "!", count: 256)
+        let operators = String(repeating: "!", count: 50_000)
         #expect(throws: JSError.self) { try context.evaluate("false && " + operators + "1") }
     }
 
@@ -457,7 +467,45 @@ struct JavaScriptTests {
         return try result.withLock { try #require($0).get() }
     }
 
-    @Test("hostile source is bounded before it can exhaust the process")
+    @Test("ordinary scripts and jobs have no implicit host quotas")
+    func defaultExecution() throws {
+        let context = JSContext()
+        let source = String(repeating: " ", count: 1_000_001) + "42"
+        #expect(try context.evaluate(source).description == "42")
+        try context.checkSyntax(String(repeating: ";", count: 100_001))
+        let chain = Array(repeating: "1", count: 40).joined(separator: "+")
+        #expect(try context.evaluate(chain).description == "40")
+        try context.evaluate(
+            """
+            let completed = 0;
+            for (let i = 0; i < 1100; ++i) Promise.resolve().then(() => ++completed)
+            """
+        )
+        #expect(try context.performMicrotaskCheckpoint().pendingJobs == 0)
+        #expect(try context.evaluate("completed").description == "1100")
+    }
+
+    @Test("inspection and completion show stored properties without invoking getters")
+    func completeInspection() throws {
+        let context = JSContext()
+        let value = try context.evaluate(
+            """
+            const box = { get hidden() { throw 1; } };
+            for (let i = 0; i < 600; ++i) box["item" + i] = i;
+            box
+            """
+        )
+        #expect(context.completions(for: "box.item").count == 600)
+        #expect(value.inspectedDescription.contains(#""item599": 599"#))
+        guard case .object(let object) = value else {
+            Issue.record("Expected object")
+            return
+        }
+        #expect(object.inspectProperties(limit: 400).last?.name == "item398")
+        #expect(object.inspectProperties().last?.name == "item599")
+    }
+
+    @Test("source and token budgets apply when requested")
     func hostileSourceLimits() throws {
         let smallSourceBudget = JSContext(limits: .init(maximumSourceLength: 4))
         #expect(try smallSourceBudget.evaluate("'é'").description == "é")
@@ -481,11 +529,6 @@ struct JavaScriptTests {
         #expect(throws: JSError.budgetExceeded("token count is larger than maximumTokens")) {
             try smallTokenBudget.evaluate("1; 'unterminated")
         }
-
-        let context = JSContext()
-        let deepChain = Array(repeating: "1", count: 256).joined(separator: "+")
-        #expect(throws: JSError.range("expression nesting is too deep")) { try context.evaluate(deepChain) }
-        #expect(throws: JSError.self) { try context.evaluate("while (true) { }") }
     }
 
     @Test("template interpolation honors configured maximumTokens")

@@ -37,7 +37,7 @@ extension JSInterpreter {
             }
             let program: JSProgramNode
             do {
-                program = try interpreter.parse(source)
+                program = try interpreter.parse(source.text)
             } catch let failure as JSSyntaxFailure {
                 throw JSThrow(value: .object(interpreter.makeError("SyntaxError", failure.message)))
             }

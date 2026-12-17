@@ -378,6 +378,12 @@ struct LanguageSemanticsTests {
             return request
         }
         #expect(throws: JSError.type("unsupported import attribute 'class'")) { try graph.link("entry") }
+        let distinct = try context.parseModule(
+            #"import "m" with { "\uD800": "x", "\uD801": "y", "\uFFFD": "z" }"#,
+            sourceName: "distinct.js",
+            importMeta: JSObject()
+        )
+        #expect(distinct.requestedModules.first?.attributes.count == 3)
     }
 
     @Test("Anonymous default functions are hoisted and declarations can precede another statement")
@@ -468,6 +474,7 @@ struct LanguageSemanticsTests {
             #"import { '\u{D800}' as x } from 'm'"#,
             #"export * as '\uD800' from 'm'"#,
             #"import 'm' with { 't\u0079pe': 'a', type: 'b' }"#,
+            #"import 'm' with { '\u{D800}': 'a', '\uD800': 'b' }"#,
             "export * from 'm' with { x: 1 }",
             "import 'm' with { ['x']: 'y' }",
             #"import 'm' with { x: '\1' }"#,
@@ -670,6 +677,10 @@ struct LanguageSemanticsTests {
         ) {
             try limited.evaluate("new RegExp(pattern)")
         }
+        let context = JSContext()
+        let pattern = String(repeating: "(?:", count: 100) + "x" + String(repeating: ")", count: 100)
+        context.setGlobal("pattern", value: .string(pattern))
+        #expect(try context.evaluate("new RegExp(pattern).test('x')").description == "true")
         let captureLimited = JSContext(limits: .init(maximumTokens: 16))
         captureLimited.setGlobal("pattern", value: .string(String(repeating: "()", count: 17)))
         #expect(throws: JSError.budgetExceeded("regular expression has too many capture groups")) {
@@ -677,25 +688,22 @@ struct LanguageSemanticsTests {
         }
     }
 
-    @Test("native recursion, string growth and call depth stay bounded")
+    @Test("explicit execution budgets stop loops, array walks and recursion")
     func limits() throws {
-        #expect(throws: JSError.self) {
-            try JSContext().evaluate("var a = []; for (var i = 0; i < 100; i++) a = [a]; a.join()")
-        }
-        #expect(throws: JSError.self) {
-            try JSContext().evaluate("var s = 'xxxxxxxxxxxxxxxx'; while (true) s += s;")
+        let limited = JSContext(limits: .init(maximumSteps: 500, maximumCallDepth: 8))
+        #expect(throws: JSError.budgetExceeded("maximumSteps reached")) {
+            try limited.evaluate("try { while (true) {} } catch (e) {} finally { 1; }")
         }
         #expect(throws: JSError.budgetExceeded("maximumSteps reached")) {
-            try JSContext().evaluate("try { while (true) {} } catch (e) {} finally { 1; }")
-        }
-        #expect(throws: JSError.budgetExceeded("maximumSteps reached")) {
-            try JSContext().evaluate("new Array(4294967295).join()")
+            try limited.evaluate("new Array(4294967295).join()")
         }
         #expect(
-            try JSContext().evaluate(
-                "function f(n) { return n ? f(n - 1) : 0; } try { f(1000); } catch (e) { e instanceof RangeError; }"
+            try limited.evaluate(
+                "function f(n) { return n ? f(n - 1) : 0; } try { f(20); } catch (e) { e instanceof RangeError; }"
             ).description == "true"
         )
+        #expect(throws: JSError.self) { try JSContext().evaluate("'x'.repeat(2 ** 53)") }
+        #expect(throws: JSError.self) { try JSContext().evaluate("'x'.padStart(2 ** 53)") }
     }
 
     @Test("host objects take part in prototype lookups")

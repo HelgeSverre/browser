@@ -69,7 +69,7 @@ extension JSInterpreter {
         nesting: Int = 0,
         mapper: (callback: JSValue, this: JSValue)? = nil
     ) throws -> Double {
-        guard nesting < limits.maximumTraversalDepth else { throw JSError.range("array nesting is too deep") }
+        guard nesting < limits.maximumCallDepth else { throw JSError.range("array nesting is too deep") }
         var position = start
         var index = 0.0
         while index < length {
@@ -277,7 +277,7 @@ extension JSInterpreter {
                     let convert = try interpreter.getValue(element, "toLocaleString")
                     result += try interpreter.toString(try interpreter.call(convert, this: element, []))
                 }
-                guard result.utf8.count <= JSInterpreter.maximumStringLength else {
+                guard result.utf8.count <= JSInterpreter.maximumMaterializedBytes else {
                     throw JSError.range("invalid string length")
                 }
                 index += 1

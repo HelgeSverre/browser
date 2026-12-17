@@ -155,8 +155,10 @@ package final class WebAssemblyHost {
         method("customSections", on: constructor, length: 2) { host, args in
             let module: Compiled = try state(args.first)
             guard args.count >= 2 else { throw JSError.type("The custom section name is required") }
-            let name = try host.context.string(args[1])
-            let sections = module.module.module.customSections(named: name)
+            let name = try host.context.javaScriptString(args[1])
+            // A section name is valid UTF-8, so it cannot match a lone surrogate.
+            guard name.isWellFormed else { return try host.context.makeArray([]) }
+            let sections = module.module.module.customSections(named: name.text)
             return try host.context.makeArray(sections.map { try host.context.makeArrayBuffer(copying: $0) })
         }
     }

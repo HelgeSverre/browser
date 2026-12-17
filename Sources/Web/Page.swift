@@ -741,6 +741,7 @@ public final class Page {
         }
         resources.base = url
         try await loadAssets(using: &resources, viewport: viewport)
+        if let bridge { updateImages(using: bridge) }
         let complete = { [weak self, weak bridge] in
             guard let self else { return }
             bridge?.readyState = .complete
@@ -748,7 +749,7 @@ public final class Page {
             if inlineFrameContext.ancestorURLs.isEmpty { network.navigation?.markLoad() }
             try bridge?.windowTarget.dispatchEvent(DOMEvent(type: "load"), targetOverride: document)
         }
-        if let bridge, bridge.scriptLoader.delaysLoad {
+        if let bridge, bridge.scriptLoader.delaysLoad || bridge.imageRequests.hasEvents {
             bridge.pendingLoad = (
                 framesReady: { [weak self] in self?.inlineFrames.values.contains(where: \.isLoading) == false
                 },
@@ -839,11 +840,15 @@ public final class Page {
         let bridge = try installScripts(policy: framePolicy, session: resources.session)
         bridge.readyState = .complete
         bridge.scriptLoader.resources = resources
+        let elements = document.descendants
         _ = bridge.imageRequests.begin(
             in: document,
-            elements: document.descendants,
-            viewport: clientGeometry?.viewport
+            elements: elements,
+            viewport: clientGeometry?.viewport,
+            base: bridge.documentBaseURL
         )
+        refreshResponsiveImages(bridge.imageRequests)
+        bridge.imageRequests.finishInitial(elements, notify: false)
         promptResources = nil
         return bridge
     }
@@ -1223,7 +1228,12 @@ public final class Page {
         let nodes = document.descendants
         let (cssImages, faces) = styleSheet.referencedResources(in: nodes)
         let requests = scripts?.imageRequests ?? DocumentImages()
-        let elements = requests.begin(in: document, elements: nodes, viewport: viewport)
+        let elements = requests.begin(
+            in: document,
+            elements: nodes,
+            viewport: viewport,
+            base: scripts?.documentBaseURL
+        )
         let sources = cssImages.union(elements)
         let requested = sources.union(faces.map(\.source))
         let files = try await resources.fetch(requested) { sources.contains($0) ? .image : .font }
@@ -1246,6 +1256,7 @@ public final class Page {
         }
         try Task.checkCancellation()
         refreshResponsiveImages(requests)
+        scripts?.imageRequests.finishInitial(nodes)
     }
 
     private func refreshResponsiveImages(_ requests: DocumentImages) {
@@ -1264,9 +1275,13 @@ public final class Page {
     }
 
     private func applyImage(_ selection: DocumentImages.Selection) -> Bool {
-        guard let image = images[selection.source] else { return false }
+        guard selection.state != .broken, let image = images[selection.source] else { return false }
         if let key = selection.responsive, let candidate = selection.candidate {
-            responsiveImages[key] = candidate.adjusted(image)
+            let adjusted = candidate.adjusted(image)
+            responsiveImages[key] = adjusted
+            selection.naturalSize = adjusted.naturalSize
+        } else {
+            selection.naturalSize = image.naturalSize
         }
         return true
     }

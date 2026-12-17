@@ -27,16 +27,11 @@ extension JSInterpreter {
         }
     }
 
-    /// Runs `body` for a proxy operation. A chain of proxies shares the native nesting limit.
+    /// Runs `body` for a proxy operation.
     private func withTrap<T>(_ proxy: JSProxy, _ name: String, _ body: (ProxyTrap) throws -> T) throws -> T {
         guard let target = proxy.target, let handler = proxy.handler else {
             throw JSError.type("cannot perform '\(name)' on a revoked proxy")
         }
-        guard nativeDepth < JSInterpreter.maximumNativeDepth else {
-            throw JSError.range("native call nesting is too deep")
-        }
-        nativeDepth += 1
-        defer { nativeDepth -= 1 }
         try step()
         let function = try get(handler, name)
         if JSInterpreter.isNullish(function) {
@@ -362,8 +357,8 @@ extension JSInterpreter {
     }
 
     /// The own string keys of an object, in property order.
-    func ownStringKeys(_ object: JSObject) throws -> [String] {
-        guard object.proxy != nil else { return object.ownKeys() }
+    func ownStringKeys(_ object: JSObject) throws -> [JSString] {
+        guard object.proxy != nil else { return object.ownStringKeys() }
         return try ownPropertyKeys(object).compactMap {
             if case .string(let name) = $0 { return name }
             return nil
@@ -397,7 +392,7 @@ extension JSInterpreter {
     /// `IsArray`.
     func isArray(_ value: JSValue) throws -> Bool {
         guard case .object(var object) = value else { return false }
-        var remaining = limits.maximumTraversalDepth
+        var remaining = limits.maximumCallDepth
         while let proxy = object.proxy {
             guard let target = proxy.target else { throw JSError.type("the proxy has been revoked") }
             guard remaining > 0 else { throw JSError.range("proxy nesting is too deep") }
@@ -477,7 +472,7 @@ extension JSContext {
             guard case .object(let array) = args[0] else { return .boolean(false) }
             let key = try vm.toPropertyKey(args[1])
             if case .string(let name) = key, name == "length" || JSObject.arrayIndex(name) != nil {
-                return .boolean(try write(vm, array, name, args[2]))
+                return .boolean(try write(vm, array, name.text, args[2]))
             }
             return .boolean(try vm.set(array, key, args[2], receiver: args[3]))
         }
@@ -491,7 +486,7 @@ extension JSContext {
                     descriptor.enumerable != length, descriptor.writable != false
                 else { return .boolean(false) }
                 guard let value = descriptor.value else { return .boolean(true) }
-                return .boolean(try write(vm, array, name, value))
+                return .boolean(try write(vm, array, name.text, value))
             }
             return .boolean(try vm.defineOwnProperty(array, key, descriptor))
         }
