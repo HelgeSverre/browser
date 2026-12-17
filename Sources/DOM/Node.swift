@@ -157,8 +157,11 @@ public final class Node: DOMEventTarget {
     /// First character after the opening tag of a parser-inserted raw text element.
     package var sourceStart: (line: Int, column: Int)?
 
-    override func eventParent(for event: DOMEvent) -> DOMEventTarget? {
-        if let parent { return parent }
+    override func eventParent(for event: DOMEvent, originRoot: Node?) -> DOMEventTarget? {
+        if shadowOptions != nil {
+            return event.composed || self !== originRoot ? documentFragmentHost : nil
+        }
+        if let parent { return assignedSlot ?? parent }
         return event.type == "load" ? nil : documentWindow
     }
 

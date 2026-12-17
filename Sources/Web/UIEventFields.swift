@@ -14,10 +14,9 @@ struct UIEventFields {
         self.which.slot[object] = .number(Double(which))
     }
 
-    func initializeNative(_ object: JSObject, event: DOMEvent, view: JSValue, related: JSValue) {
+    func initializeNative(_ object: JSObject, event: DOMEvent, view: JSValue) {
         initialize(object, view: view, detail: event.mouse?.detail ?? 0)
         if event.input != nil { dataTransfer.slot[object] = .null }
-        if event.mouse != nil { relatedTarget.slot[object] = related }
     }
 
     func initialize(
@@ -82,9 +81,9 @@ struct UIEventFields {
             mouse.clientY = try context.eventNumber(member("clientY"))
             switch try member("relatedTarget") {
             case .undefined, .null: relatedTarget.slot[object] = .null
-            case .object(let target) where target.hostState is DOMEventTarget:
+            case .object(let target) where target.eventTarget != nil:
                 relatedTarget.slot[object] = .object(target)
-                event.relatedTarget = target.hostState as? DOMEventTarget
+                event.relatedTarget = target.eventTarget
             default: throw JSError.type("Expected an EventTarget")
             }
             event.mouse = mouse
@@ -147,13 +146,26 @@ struct UIEventFields {
         }
     }
 
-    func installMouse(on interface: JSHostInterface, in context: JSContext) {
+    func installMouse(
+        on interface: JSHostInterface,
+        in context: JSContext,
+        wrap: @escaping (DOMEventTarget) -> JSValue
+    ) {
         func mouse(_ receiver: JSValue) throws -> MouseEventDetails {
             guard case .object(let object) = receiver, let mouse = (object.hostState as? DOMEvent)?.mouse
             else { throw JSError.type("Expected a MouseEvent") }
             return mouse
         }
-        relatedTarget.install(on: interface)
+        interface.getter("relatedTarget") { [relatedTarget] receiver in
+            guard case .object(let object) = receiver, let event = object.hostState as? DOMEvent,
+                event.mouse != nil
+            else { throw JSError.type("Expected a MouseEvent") }
+            guard let related = event.relatedTarget else { return .null }
+            if case .object(let original)? = relatedTarget.slot[object], original.eventTarget === related {
+                return .object(original)
+            }
+            return wrap(related)
+        }
         interface.getter("button") { .number(Double(try mouse($0).button)) }
         interface.getter("buttons") { .number(Double(try mouse($0).buttons)) }
         interface.getter("clientX") { .number(try mouse($0).clientX) }
