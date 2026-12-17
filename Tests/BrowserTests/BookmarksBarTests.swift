@@ -431,6 +431,8 @@ extension ViewportTests {
         #expect(star.isOn)
         #expect(star.accessibilityValue() as? Int == 1)
         #expect(star.accessibilityLabel() == "Edit Bookmark")
+        // The tooltip names what a press does now, with the key.
+        #expect(star.accessibilityHelp() == "Edit Bookmark, ⌘D")
 
         await load("/control", in: tab)
         #expect(star.isEnabled && !star.isOn)
@@ -1462,8 +1464,11 @@ extension ViewportTests {
         #expect(items.allSatisfy { children(of: $0).isEmpty })
         #expect(controls.allSatisfy { $0.isAccessibilityEnabled() })
         #expect(controls.map { $0.isAccessibilityExpanded() } == [false, false, false, false])
-        // A link has no menu to show; pressing it opens it.
-        #expect(!controls[0].accessibilityPerformShowMenu())
+        // A link shows the menu of a right click on it; pressing it opens it.
+        #expect(controls[0].accessibilityPerformShowMenu())
+        for _ in 0..<10 where KitMenu.shown == nil { await Task.yield() }
+        #expect(KitMenu.shown?.automationIdentifier == KitMenu.Name.bookmark.identifier)
+        KitMenu.dismiss()
         #expect(controls[1].accessibilityPerformPress())
         await settle(tab)
         #expect(tab.current?.path == "/control")

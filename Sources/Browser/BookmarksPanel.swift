@@ -146,6 +146,8 @@ final class BookmarksPanel: NSView {
     var onDelete: (BookmarkID) -> Void = { _ in }
     /// A right click on a row, or on empty panel when there is no id.
     var onContextMenu: (BookmarkID?, NSEvent) -> Void = { _, _ in }
+    /// The menu of a row asked for without a pointer, to open at a point of the panel.
+    var onShowMenu: (BookmarkID, NSPoint) -> Void = { _, _ in }
     /// The event that is activating a row. Command held then asks for a new tab.
     var currentEvent: () -> NSEvent? = { NSApp.currentEvent }
     /// A row was dragged and dropped at a place of the tree.
@@ -218,6 +220,13 @@ final class BookmarksPanel: NSView {
                 return
             }
             onOpen(url, BookmarkLook.opensNewTab(currentEvent()))
+        }
+        tree.onShowMenu = { [weak self] id in
+            guard let self, let id = id.base as? BookmarkID, let row = rowFrame(for: id) else { return }
+            // The row the menu is about shows as selected while the menu is open.
+            tree.selectedID = AnyHashable(id)
+            let corner = NSPoint(x: row.minX, y: tree.isFlipped ? row.maxY : row.minY)
+            onShowMenu(id, convert(corner, from: tree))
         }
         observation = store.observe { [weak self] _, _ in self?.reload() }
         reload()

@@ -520,20 +520,28 @@ struct ConsoleModelTests {
             ]
         )
         #expect(ConsoleToolView.runs(list).map(\.text).joined() == "Array(2) [12.5, \"a\"]")
-
-        var empty = Preview(kind: .array, text: "Array(0)")
-        empty.properties = [.init(name: "length", value: Preview(kind: .number, text: "0"))]
-        #expect(ConsoleToolView.runs(empty).map(\.text).joined() == "Array(0) []")
-        let sparse = Preview(
-            kind: .array,
-            text: "Array(3)",
-            properties: [
-                .init(name: "1", value: Preview(kind: .number, text: "7")),
-                .init(name: "length", value: Preview(kind: .number, text: "3")),
-                .init(name: "note", value: Preview(kind: .string, text: "value")),
-            ]
+        // An array's own length is in its text already. Only what it holds is listed, and a
+        // property that is not a place in the array keeps its name.
+        func array(_ text: String, _ properties: [(String, String)]) -> String {
+            let preview = Preview(
+                kind: .array,
+                text: text,
+                properties: properties.map {
+                    ConsoleMessage.Property(name: $0.0, value: Preview(kind: .number, text: $0.1))
+                }
+            )
+            return ConsoleToolView.runs(preview).map(\.text).joined()
+        }
+        #expect(
+            array("Array(3)", [("0", "5"), ("1", "6"), ("2", "7"), ("length", "3")]) == "Array(3) [5, 6, 7]"
         )
-        #expect(ConsoleToolView.runs(sparse).map(\.text).joined() == "Array(3) [empty, 7, empty]")
+        #expect(array("Array(0)", [("length", "0")]) == "Array(0)")
+        #expect(array("Array(1)", [("0", "4"), ("length", "1"), ("extra", "9")]) == "Array(1) [4, extra: 9]")
+
+        #expect(
+            array("Array(3)", [("1", "7"), ("length", "3"), ("01", "9")])
+                == "Array(3) [empty, 7, empty, 01: 9]"
+        )
 
         // A value with a handle is closed until its properties are loaded, then lists them set in by depth.
         var result = message(9, .log, "Cart", origin: .result)
