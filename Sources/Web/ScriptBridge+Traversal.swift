@@ -34,14 +34,11 @@ extension ScriptBridge {
             relation("nextElementSibling", \.nextElementSibling)
         }
 
-        object.defineAccessor(
-            "ownerDocument",
-            getter: { [weak self, weak node] in
-                guard let self, let node, node.tag != "#document" else { return .null }
-                return self.wrap(node.inTemplateDocument ? templateDocument : document)
-            }
-        )
+        relation("ownerDocument", \.ownerDocument)
 
+        if node.tag == "#document" || node.tag == "#doctype" {
+            object.defineAccessor("textContent", getter: { .null }, setter: { _ in })
+        }
         guard isCharacterData else {
             object.defineAccessor("nodeValue", getter: { .null })
             return
@@ -64,6 +61,7 @@ extension ScriptBridge {
     }
 
     func nodeName(of node: Node) -> String {
+        if node.tag == "#doctype" { return node.data }
         if node.tag.hasPrefix("#") { return node.tag }
         guard node.namespace == .html else { return node.tag }
         return String(
