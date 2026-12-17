@@ -30,6 +30,9 @@ package struct ClientBox {
     package var offsetParent: Node?
     package var offset: CGPoint = .zero
     package var scrollOffset: CGPoint = .zero
+    package var scrollSize: CGSize = .zero
+    package var scrollsViewport = false
+    weak var scrollContainer: Box?
 }
 
 /// CSSOM View offsets use the first border edge before scrolling and transforms.
@@ -143,19 +146,29 @@ extension Box {
                     boxes[id, default: ClientBox()].rects.append(space.map(local))
                     if !box.isInlineContainer {
                         // CSSOM View measures the padding edge before transforms.
-                        boxes[id]?.size =
-                            box.node === viewportElement ? viewport : local.inset(by: box.border).size
+                        let padding = local.inset(by: box.border).size
+                        boxes[id]?.size = box.node === viewportElement ? viewport : padding
+                        boxes[id]?.scrollSize = CGSize(
+                            width: padding.width + box.overflowExtent.width,
+                            height: padding.height + box.overflowExtent.height
+                        )
                     }
                 }
                 // In quirks mode the body exposes the viewport's scroll position
                 // unless both it and its parent have scrollable overflow.
-                if box.node === root {
-                    rootScrollable = box.overflow.scrollable
-                    boxes[id]?.scrollOffset = box.node === viewportElement ? initial.scroll : .zero
-                } else if box.node === viewportElement, !(rootScrollable && box.overflow.scrollable) {
+                if box.node === root { rootScrollable = box.overflow.scrollable }
+                if box.node === viewportElement,
+                    box.node === root || !(rootScrollable && box.overflow.scrollable)
+                {
+                    boxes[id]?.scrollsViewport = true
                     boxes[id]?.scrollOffset = initial.scroll
-                } else {
+                    boxes[id]?.scrollSize = CGSize(
+                        width: max(viewport.width, frame.width + overflowExtent.width),
+                        height: max(viewport.height, frame.height + overflowExtent.height)
+                    )
+                } else if box.node !== root, box.isScrollContainer {
                     boxes[id]?.scrollOffset = box.scrollOffset
+                    boxes[id]?.scrollContainer = box
                 }
                 offsets.enter(
                     box,

@@ -170,7 +170,7 @@ extension ScriptBridge {
     }
 
     private enum DimensionKind: String {
-        case client, offset
+        case client, offset, scroll
     }
 
     private func measuredBox(_ receiver: JSValue, kind: DimensionKind) throws -> ClientBox? {
@@ -205,6 +205,7 @@ extension ScriptBridge {
                 let size: CGSize
                 switch kind {
                 case .client: size = box.size
+                case .scroll: size = box.scrollSize
                 case .offset:
                     // Each fragment shares the same translation, so it cancels in the border-box size.
                     size = box.rects.reduce(CGRect.null) { $0.union($1) }.size
@@ -216,12 +217,23 @@ extension ScriptBridge {
 
     func installClientRects(on prototype: JSHostInterface) {
         installDimensions(.client, on: prototype)
+        installDimensions(.scroll, on: prototype)
         for (name, axis) in [("scrollLeft", \CGPoint.x), ("scrollTop", \CGPoint.y)] {
-            prototype.getter(name) { [weak self] receiver in
-                guard let self else { return .undefined }
-                let position = try measuredBox(receiver, kind: .client)?.scrollOffset ?? .zero
-                return .number(position[keyPath: axis])
-            }
+            prototype.accessor(
+                name,
+                get: { [weak self] receiver in
+                    guard let self else { return .undefined }
+                    let position = try measuredBox(receiver, kind: .scroll)?.scrollOffset ?? .zero
+                    return .number(position[keyPath: axis])
+                },
+                set: { [weak self] receiver, value in
+                    guard let self else { return }
+                    let node = try wrappedElement(from: receiver)
+                    let number = try context.number(value)
+                    guard node.root(composed: true) === document else { return }
+                    if clientGeometry?.scroll(node, axis: axis, to: number) == true { scrollChanged = true }
+                }
+            )
         }
         for method in ["getClientRects", "getBoundingClientRect"] {
             prototype.method(method, length: 0) { [weak self] receiver, _ in

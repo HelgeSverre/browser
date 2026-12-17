@@ -6,8 +6,12 @@ import Layout
 /// that never reads geometry never indexes boxes or triggers a reflow here.
 final class ClientGeometry {
     private weak var layout: LayoutEngine?
+    var hasPresentedLayout: Bool { layout != nil }
+    private var measurement: LayoutEngine?
     private(set) var viewport: LayoutViewport?
     private var boxes: [ObjectIdentifier: ClientBox]?
+    var didScroll: ((Node?) -> Void)?
+    private var requestedScroll: Double?
     weak var resizeObservers: ResizeObservers?
     private let rebuild: (LayoutViewport) -> LayoutEngine?
 
@@ -30,33 +34,75 @@ final class ClientGeometry {
     }
 
     func didPresent(_ layout: LayoutEngine, viewport: LayoutViewport) {
+        let previous = self.viewport?.scroll
+        measurement = nil
         self.layout = layout
         self.viewport = viewport
         boxes = nil
+        if let previous, previous != viewport.scroll { didScroll?(nil) }
         resizeObservers?.presented(layout)
     }
 
     func invalidate() {
         layout = nil
+        measurement = nil
         boxes = nil
         resizeObservers?.invalidated = true
     }
 
     func resizeBoxes(for targets: Set<ObjectIdentifier>) -> [ObjectIdentifier: ResizeBox] {
-        guard let viewport else { return [:] }
-        return (layout ?? rebuild(viewport))?.resizeBoxes(for: targets) ?? [:]
+        currentLayout()?.resizeBoxes(for: targets) ?? [:]
     }
 
     func frameViewports() -> [ObjectIdentifier: LayoutViewport] {
-        guard let viewport else { return [:] }
-        return (layout ?? rebuild(viewport))?.embeddedViewports() ?? [:]
+        currentLayout()?.embeddedViewports() ?? [:]
+    }
+
+    private func currentLayout() -> LayoutEngine? {
+        if let layout { return layout }
+        if let measurement { return measurement }
+        guard let viewport else { return nil }
+        // Consecutive script reads and writes can share a synchronous measurement
+        // until a style change, resize or real paint replaces it.
+        measurement = rebuild(viewport)
+        boxes = nil
+        return measurement
     }
 
     func box(for node: Node) -> ClientBox? {
-        guard let viewport else { return nil }
+        guard let viewport, let layout = currentLayout() else { return nil }
         if boxes == nil {
-            boxes = (layout ?? rebuild(viewport))?.clientBoxes(scroll: viewport.scroll)
+            boxes = layout.clientBoxes(scroll: viewport.scroll)
         }
         return boxes?[ObjectIdentifier(node)]
+    }
+
+    func elementDidScroll(_ node: Node) {
+        boxes = nil
+        didScroll?(node)
+    }
+
+    func scroll(_ node: Node, axis: WritableKeyPath<CGPoint, CGFloat>, to value: Double) -> Bool {
+        guard let box = box(for: node), let viewport, let layout = currentLayout() else { return false }
+        var point = box.scrollOffset
+        point[keyPath: axis] = value.isFinite ? value : 0
+        guard box.scrollsViewport else { return layout.scroll(box, to: point) }
+        let offset = min(max(0, point.y), max(0, layout.contentHeight - viewport.size.height))
+        guard offset != viewport.scroll else { return false }
+        self.viewport = LayoutViewport(
+            size: viewport.size,
+            scroll: offset,
+            scale: viewport.scale,
+            scrollbarStyle: viewport.scrollbarStyle
+        )
+        requestedScroll = offset
+        boxes = nil
+        didScroll?(nil)
+        return true
+    }
+
+    func takeRequestedScroll() -> Double? {
+        defer { requestedScroll = nil }
+        return requestedScroll
     }
 }
