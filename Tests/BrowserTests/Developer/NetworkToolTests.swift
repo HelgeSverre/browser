@@ -376,17 +376,20 @@ final class NetworkPages: URLProtocol, @unchecked Sendable {
                         """.utf8
                     )
                 )
-            case "/pixel.png": (200, "image/png", Self.pixel)
+            case "/pixel.png", "/favicon.ico": (200, "image/png", Self.pixel)
             case "/items.json": (200, "application/json", Data(#"{"items":[1,2]}"#.utf8))
             case "/missing.json": (404, "application/json", Data(Self.missing.utf8))
             case "/plain": (200, "text/html", Data("<!doctype html><title>Plain</title><p>Plain</p>".utf8))
             default: (404, "text/plain", Data("not found".utf8))
             }
+        var headers = ["Content-Type": type, "Content-Length": "\(body.count)", "X-Shop": "local"]
+        // The plain page disallows every image request, including the default icon.
+        if url.path == "/plain" { headers["Content-Security-Policy"] = "img-src 'none'" }
         let response = HTTPURLResponse(
             url: url,
             statusCode: status,
             httpVersion: "HTTP/1.1",
-            headerFields: ["Content-Type": type, "Content-Length": "\(body.count)", "X-Shop": "local"]
+            headerFields: headers
         )!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: body)
@@ -1176,11 +1179,11 @@ extension ViewportTests {
         #expect(tab.load == .loading)
         await tab.loading?.value
         await until(log) { log in
-            log.snapshot.count == 6 && log.snapshot.allSatisfy { $0.state != .pending }
+            log.snapshot.count == 7 && log.snapshot.allSatisfy { $0.state != .pending }
                 && log.milestones.load != nil
         }
         await eventually {
-            view.table.rows.count == 6 && !view.table.rows.contains { $0.cells[1].text == "Pending" }
+            view.table.rows.count == 7 && !view.table.rows.contains { $0.cells[1].text == "Pending" }
                 && view.totals.totals.text.contains("Loaded in")
         }
         func row(_ name: String) throws -> TableRow {
@@ -1191,6 +1194,7 @@ extension ViewportTests {
         let expected = [
             ("shop", "200", "Document", TableRow.Mark.none), ("shop.css", "200", "Style sheet", .none),
             ("shop.js", "200", "Script", .none), ("pixel.png", "200", "Image", .none),
+            ("favicon.ico", "200", "Image", .none),
             ("items.json", "200", "Fetch", .none), ("missing.json", "404", "Fetch", .error),
         ]
         for (name, status, kind, mark) in expected {
@@ -1203,7 +1207,7 @@ extension ViewportTests {
         #expect(try row("shop").cells[3].text == "Address field")
         #expect(try row("shop.css").cells[3].text.hasPrefix("shop"))
         let totals = view.totals.totals.parts
-        #expect(totals.first?.text == "6 requests")
+        #expect(totals.first?.text == "7 requests")
         #expect(totals.contains { $0.text.hasPrefix("Loaded in ") })
         #expect(totals.last == NetworkList.Totals.Part(text: "1 failed", tone: .error))
 
@@ -1247,11 +1251,11 @@ extension ViewportTests {
         #expect(view.table.rows.map { $0.cells[0].text } == ["plain"])
         // With "Keep on navigation" the earlier requests stay above the new ones.
         #expect(view.preserve.accessibilityPerformPress() && log.preserveLog)
-        await visit("/shop", in: tab, expecting: 7)
-        await eventually { view.table.rows.count == 7 }
+        await visit("/shop", in: tab, expecting: 8)
+        await eventually { view.table.rows.count == 8 }
         #expect(view.table.rows.first?.cells[0].text == "plain")
         #expect(view.table.rows.dropFirst().first?.cells[0].text == "shop")
-        #expect(view.totals.totals.parts.first?.text == "7 requests")
+        #expect(view.totals.totals.parts.first?.text == "8 requests")
         // Without it the next page has the list to itself again.
         #expect(view.preserve.accessibilityPerformPress() && !log.preserveLog)
         await visit("/plain", in: tab, expecting: 1)

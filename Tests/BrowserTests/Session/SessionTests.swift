@@ -324,7 +324,7 @@ extension ViewportTests {
                 let tabs = orderedTabs(of: window)
                 try #require(tabs.count == 2)
                 for tab in tabs { await settle(tab) }
-                #expect(RequestLog.requested == ["/start"])
+                try await waitFor { RequestLog.requested == ["/start", "/favicon.ico"] }
                 #expect(tabs.map(\.title) == ["First", "Updated"])
                 #expect(tabs.map(\.awaitsRestoredLoad) == [false, true])
                 #expect(tabs[1].load == .idle)
@@ -341,11 +341,11 @@ extension ViewportTests {
         let tabs = orderedTabs(of: window)
         try #require(tabs.count == 2)
         for tab in tabs { await settle(tab) }
-        #expect(RequestLog.requested == ["/start"])
+        try await waitFor { RequestLog.requested == ["/start", "/favicon.ico"] }
         window.select(tabs[1])
         #expect(tabs[1].load == .loading)
         await settle(tabs[1])
-        #expect(RequestLog.requested == ["/start", "/timer"])
+        #expect(RequestLog.requested == ["/start", "/timer", "/favicon.ico"])
         #expect(tabs[1].title == "Updated")
         #expect(tabs[1].current?.path == "/timer")
         #expect(!tabs[1].awaitsRestoredLoad && !tabs[1].canGoBack)
@@ -502,7 +502,7 @@ extension ViewportTests {
         #expect(window.strip.selected == tabs[1].id)
         #expect(tabs.map(\.page) == [.start, nil, .start])
         #expect(tabs[1].title == "Updated")
-        #expect(RequestLog.requested == ["/timer"])
+        try await waitFor { RequestLog.requested == ["/timer", "/favicon.ico"] }
         // The repaired window is what the profile holds from now on.
         second.profile.flush()
         let saved = try #require(try savedWindows(in: directory).first)

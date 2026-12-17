@@ -104,6 +104,22 @@ struct Resources: Sendable {
         return response
     }
 
+    func icon(_ url: URL, policy: ScriptPolicy) async throws -> Response {
+        try Task.checkCancellation()
+        let boundary = policy.iconRequestPolicy
+        guard boundary.allows(url) else { throw BrowserSessionError.policyRejected }
+        guard budget.reserve() else { throw URLError(.dataLengthExceedsMaximum) }
+        let response = try await load(
+            url,
+            inspector: network?.source(.image, from: base),
+            policy: boundary,
+            referrer: (base, policy.referrerPolicy),
+            maxBytes: IconDecoder.maximumBytes
+        )
+        try budget.charge(response)
+        return response
+    }
+
     func audio(_ source: String, policy: ResourceRequestPolicy) async throws -> Data {
         guard !source.isEmpty, source.utf8.count <= 12_582_912,
             let url = URL(string: source, relativeTo: base)?.absoluteURL, policy.allows(url)
@@ -173,7 +189,8 @@ struct Resources: Sendable {
         policy: ResourceRequestPolicy? = nil,
         audio: Bool = false,
         credentials: ScriptCredentials? = nil,
-        referrer: (source: URL, policy: ReferrerPolicy)? = nil
+        referrer: (source: URL, policy: ReferrerPolicy)? = nil,
+        maxBytes: Int = 8_388_608
     ) async throws -> Response {
         let response: Response
         if let credentials, !base.isFileURL {
@@ -188,7 +205,7 @@ struct Resources: Sendable {
         } else if base.isFileURL || url.scheme?.lowercased() == "data" {
             let hop = inspector?.begin(url)
             do {
-                response = try localResponse(url, policy: policy, audio: audio)
+                response = try localResponse(url, policy: policy, audio: audio, maxBytes: maxBytes)
                 hop?.finish(response)
             } catch {
                 hop?.fail(error)
@@ -201,15 +218,18 @@ struct Resources: Sendable {
                 requestPolicy: policy,
                 referrer: referrer?.source,
                 referrerPolicy: referrer?.policy ?? .strictOriginWhenCrossOrigin,
+                maxBytes: maxBytes,
                 inspector: inspector
             )
         }
         guard (200..<300).contains(response.status) else { throw URLError(.badServerResponse) }
-        guard response.data.count <= 8_388_608 else { throw URLError(.dataLengthExceedsMaximum) }
+        guard response.data.count <= maxBytes else { throw URLError(.dataLengthExceedsMaximum) }
         return response
     }
 
-    private func localResponse(_ url: URL, policy: ResourceRequestPolicy?, audio: Bool) throws -> Response {
+    private func localResponse(_ url: URL, policy: ResourceRequestPolicy?, audio: Bool, maxBytes: Int) throws
+        -> Response
+    {
         if url.scheme?.lowercased() == "data" {
             let response = try dataResponse(url, audio: audio)
             guard policy?.allows(response) ?? true else { throw BrowserSessionError.policyRejected }
@@ -222,7 +242,7 @@ struct Resources: Sendable {
         else { throw URLError(.noPermissionsToReadFile) }
         let handle = try FileHandle(forReadingFrom: file)
         defer { try? handle.close() }
-        let bytes = try handle.read(upToCount: 8_388_609) ?? Data()
+        let bytes = try handle.read(upToCount: maxBytes + 1) ?? Data()
         return Response(data: bytes, url: file, status: 200, mimeType: nil)
     }
 

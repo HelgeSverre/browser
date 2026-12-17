@@ -179,6 +179,7 @@ public actor BrowserSession {
         referrer: URL? = nil,
         referrerPolicy: ReferrerPolicy = .strictOriginWhenCrossOrigin,
         secureContext: URL? = nil,
+        maxBytes: Int = .max,
         inspector: NetworkLog.Source? = nil
     ) async throws -> Response {
         try await request(
@@ -189,6 +190,7 @@ public actor BrowserSession {
             kind: topLevel == nil ? .navigation : .subresource,
             requestPolicy: requestPolicy,
             referrer: referrer.map { RequestReferrer($0, policy: referrerPolicy) },
+            maxBytes: maxBytes,
             inspector: inspector
         ).response
     }
@@ -356,6 +358,7 @@ public actor BrowserSession {
         opaqueImport: Bool = false,
         downloadFolder: URL? = nil,
         streamLimit: Int? = nil,
+        maxBytes: Int = .max,
         inspector: NetworkLog.Source?
     ) async throws -> Transfer {
         let cookieSite = site.flatMap(schemefulSite)
@@ -397,7 +400,7 @@ public actor BrowserSession {
                 }
                 hop?.prepare(&request)
                 let collector = ResponseCollector(
-                    limit: streamLimit ?? Self.maximumResponseBytes,
+                    limit: streamLimit ?? min(max(0, maxBytes), Self.maximumResponseBytes),
                     downloadFolder: downloadFolder,
                     hop: hop,
                     streaming: streamLimit != nil

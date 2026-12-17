@@ -65,6 +65,7 @@ extension ViewportTests {
         #expect(progress?.accessibilityIdentifier() == "tab-1.progress")
         await settle(tab)
         #expect(!item.isLoading)
+        try await waitFor { tab.icon != nil }
         guard case .image(let image) = item.leading else {
             Issue.record("Expected the declared image after navigation")
             return
@@ -89,6 +90,53 @@ extension ViewportTests {
         }
         #expect(row.leading == .image(image))
         suggestions.close()
+    }
+
+    @Test func aPendingIconDoesNotHoldNavigationAndFollowsLinkChanges() async throws {
+        let browser = makeBrowser()
+        defer {
+            TabPages.finishRead()
+            for tab in browser.tabs { tab.close() }
+        }
+        let tab = browser.openTab()
+        let url = try #require(URL(string: "https://icons.test/delayed-mark"))
+        tab.open(url)
+        try await waitFor { TabPages.readPending && tab.current == url }
+        #expect(tab.title == "Ready")
+        #expect(tab.icon == nil)
+
+        let content = tab.viewport.content
+        let feed = await content.console
+        let console = try #require(feed)
+        _ = try await content.evaluateConsole("document.querySelector('link').remove()", in: console)
+        try await waitFor { tab.icon != nil && !TabPages.readPending }
+        let image = try #require(tab.icon)
+        #expect(!TabPages.readPending)
+        #expect(browser.icons[url] === image)
+
+        func resize(to width: CGFloat) async throws {
+            let request = FrameRequest(size: CGSize(width: width, height: 100), scale: 1, scroll: 0)
+            _ = try await content.frame(for: request, target: nil)
+        }
+        try await resize(to: 400)
+        _ = try await content.evaluateConsole(
+            """
+            const link = document.createElement('link')
+            link.rel = 'icon'
+            link.href = '/slow'
+            link.media = '(max-width: 200px)'
+            document.head.appendChild(link)
+            """,
+            in: console
+        )
+        try await resize(to: 360)
+        try await waitFor { tab.icon == nil }
+        #expect(!TabPages.readPending)
+        try await resize(to: 180)
+        try await waitFor { TabPages.readPending }
+        await load("/control", in: tab)
+        try await waitFor { !TabPages.readPending }
+        #expect(tab.icon == nil)
     }
 
     /// A window whose selected tab has a focused button on its page.
