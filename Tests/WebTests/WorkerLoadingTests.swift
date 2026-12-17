@@ -263,7 +263,9 @@ struct WorkerLoadingTests {
         try await drain(page, until: "first/job/tick/tick")
     }
 
-    @Test(arguments: ["pending.js", "wait.js", "wait-module.js", "wait-dynamic.js", "wait-fetch.js"])
+    @Test(arguments: [
+        "pending.js", "wait.js", "wait-module.js", "wait-dynamic.js", "wait-fetch.js", "burst.js",
+    ])
     func ownerShutdownCancelsNetworkRequests(_ entry: String) async throws {
         let page = try await load(
             """
@@ -278,7 +280,13 @@ struct WorkerLoadingTests {
         {
             try await Task.sleep(for: .milliseconds(1))
         }
-        if entry == "wait-dynamic.js" || entry == "wait-fetch.js" {
+        if entry == "burst.js" {
+            let workers = try #require(page.scripts?.workers)
+            while !workers.hasBlockedWorker, ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(1))
+            }
+            #expect(workers.hasBlockedWorker)
+        } else if entry == "wait-dynamic.js" || entry == "wait-fetch.js" {
             while page.title != "responsive", ContinuousClock.now < deadline {
                 if try await page.runDueTask(session: session) == nil {
                     try await Task.sleep(for: .milliseconds(1))
@@ -431,6 +439,13 @@ private final class WorkerTransport: URLProtocol, @unchecked Sendable {
                     setTimeout(() => postMessage(log.join('/')), 5);
                   }
                 }, 1);
+                """
+        case "/dir/burst.js":
+            body = """
+                fetch('pending.js');
+                setTimeout(() => {
+                  for (let i = 0; i < 200; ++i) postMessage(i);
+                }, 0);
                 """
         case "/dir/wait-fetch.js":
             body = "fetch('pending.js'); onmessage = () => setTimeout(() => postMessage('responsive'), 0)"
