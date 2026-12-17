@@ -1,4 +1,5 @@
 import CoreGraphics
+import Graphics
 import Testing
 
 @testable import Rendering
@@ -45,6 +46,13 @@ struct ImageSamplingTests {
         }
         #expect([2, 2, 1, 2].map(sample) == [2, 2, 1, 2])
         #expect(creations == 3)
+    }
+
+    @Test func mipDecodeBudgetIncludesScratchAndIntermediates() {
+        let sourceByteCount = 512 * 512 * 4
+        #expect(!BitmapMip.fitsDecodeBudget(width: 512, height: 512, bytes: sourceByteCount))
+        #expect(BitmapMip.fitsDecodeBudget(width: 512, height: 512, bytes: sourceByteCount * 2))
+        #expect(!BitmapMip.fitsDecodeBudget(width: 512, height: .max, bytes: .max))
     }
 
     @Test func rejectsUnboundedDestination() throws {

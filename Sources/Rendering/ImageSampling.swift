@@ -134,27 +134,9 @@ enum ImageSampling {
         }
 
         func halfSize() -> Bitmap {
-            var result = Bitmap(width: width / 2, height: height / 2)
-            let oddWidth = width % 2 != 0
-            let oddHeight = height % 2 != 0
-            // With an odd source dimension the middle texel has double weight.
-            // Both exterior edges therefore contribute to the next mip level.
-            let shift: UInt16 = 2 + (oddWidth ? 1 : 0) + (oddHeight ? 1 : 0)
-            func row(_ start: Int) -> Sum {
-                let first = Sum(truncatingIfNeeded: pixels[start])
-                let second = Sum(truncatingIfNeeded: pixels[start + 1])
-                guard oddWidth else { return first &+ second }
-                return first &+ second &+ second &+ Sum(truncatingIfNeeded: pixels[start + 2])
-            }
-            for y in 0..<result.height {
-                for x in 0..<result.width {
-                    let offset = 2 * (y * width + x)
-                    let next = row(offset + width)
-                    var sum = row(offset) &+ next
-                    if oddHeight { sum = sum &+ next &+ row(offset + 2 * width) }
-                    result.pixels[y * result.width + x] = Pixel(truncatingIfNeeded: sum &>> shift)
-                }
-            }
+            let mip = BitmapMip(width: width, height: height)
+            var result = Bitmap(width: mip.width, height: mip.height)
+            mip.reduced(pixels, into: &result.pixels)
             return result
         }
 

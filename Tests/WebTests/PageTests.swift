@@ -1728,18 +1728,25 @@ import Web
         #expect(page.diagnostics.isEmpty)
     }
 
-    @Test func replacedElementsAndBackgroundsUseOriginalImageDimensions() async throws {
+    @Test(arguments: [(3073, 5), (5, 3073), (3073, 1)])
+    func replacedElementsAndBackgroundsUseOriginalImageDimensions(width: Int, height: Int) async throws {
+        let space = try #require(CGColorSpace(name: CGColorSpace.sRGB))
+        let format = CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
         let bitmap = try #require(
             CGContext(
                 data: nil,
-                width: 3072,
-                height: 5,
+                width: width,
+                height: height,
                 bitsPerComponent: 8,
                 bytesPerRow: 0,
-                space: CGColorSpaceCreateDeviceGray(),
-                bitmapInfo: CGImageAlphaInfo.none.rawValue
+                space: space,
+                bitmapInfo: format
             )
         )
+        bitmap.setFillColor(red: 1, green: 0, blue: 0, alpha: 1)
+        bitmap.fill(CGRect(x: 0, y: height - 1, width: 1, height: 1))
+        bitmap.setFillColor(red: 0, green: 0, blue: 1, alpha: 1)
+        bitmap.fill(CGRect(x: width - 1, y: 0, width: 1, height: 1))
         let data = NSMutableData()
         let destination = try #require(
             CGImageDestinationCreateWithData(data, "public.png" as CFString, 1, nil)
@@ -1755,11 +1762,35 @@ import Web
             url: origin
         )
         try await page.prepare(session: BrowserSession())
-        let layout = page.layout(viewport: CGSize(width: 3200, height: 80))
+        let layout = page.layout(viewport: CGSize(width: 3200, height: 3200))
         let image = try #require(page.document.descendants.first { $0.tag == "img" })
         let natural = CGSize(width: bitmap.width, height: bitmap.height)
         let decoded = try #require(page.images[source])
-        #expect(decoded.bitmap.width < bitmap.width)
+        #expect(decoded.naturalSize == natural)
+        let mipWidth = max(1, width / 2)
+        let mipHeight = max(1, height / 2)
+        #expect(decoded.bitmap.width == mipWidth)
+        #expect(decoded.bitmap.height == mipHeight)
+
+        let mip = try #require(
+            CGContext(
+                data: nil,
+                width: mipWidth,
+                height: mipHeight,
+                bitsPerComponent: 8,
+                bytesPerRow: mipWidth * 4,
+                space: space,
+                bitmapInfo: format
+            )
+        )
+        mip.interpolationQuality = .none
+        mip.draw(decoded.bitmap, in: CGRect(x: 0, y: 0, width: mipWidth, height: mipHeight))
+        let bytes = try #require(mip.data).assumingMemoryBound(to: UInt8.self)
+        let expected: UInt8 = height == 1 ? 63 : 15
+        let first = UnsafeBufferPointer(start: bytes, count: 4)
+        let last = UnsafeBufferPointer(start: bytes.advanced(by: (mipWidth * mipHeight - 1) * 4), count: 4)
+        #expect(Array(first) == [expected, 0, 0, expected])
+        #expect(Array(last) == [0, 0, expected, expected])
         #expect(layout.frames[ObjectIdentifier(image)]?.size == natural)
         #expect(
             layout.displayList.commands.contains {

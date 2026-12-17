@@ -123,11 +123,7 @@ actor Content {
             page === current
         else { return nil }
         try Task.checkCancellation()
-        if update.needsLayout {
-            layout = nil
-        } else if let layout, layout.updateUserActions(update.userActions) {
-            update.needsLayout = true
-        }
+        update.needsLayout = update.applyLayout(to: &layout)
         if let selectionChange {
             textSelection.apply(selectionChange, canceled: update.canceled)
             // The viewport invalidates the rendered frame for style and selection changes.

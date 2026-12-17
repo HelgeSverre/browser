@@ -1,4 +1,5 @@
 import Foundation
+import Layout
 import Networking
 import Testing
 import Web
@@ -195,13 +196,41 @@ import Web
         try await page.prepare(session: session)
         let item = try #require(page.document.descendants.first { $0.tag == "p" })
         let viewport = CGSize(width: 120, height: 80)
-        #expect(page.layout(viewport: viewport).frames[ObjectIdentifier(item)]?.height == 8)
-        #expect(try await page.runDueTask(session: session)?.needsLayout == true)
-        #expect(page.layout(viewport: viewport).frames[ObjectIdentifier(item)]?.height == 24)
-        #expect(try await page.runDueTask(session: session)?.needsLayout == true)
-        #expect(page.layout(viewport: viewport).frames[ObjectIdentifier(item)]?.height == 8)
+        var layout: LayoutEngine? = page.makeLayout(viewport: viewport)
+        #expect(layout?.paint(scroll: 0).frames[ObjectIdentifier(item)]?.height == 8)
+        for height: CGFloat in [24, 8] {
+            let update = try #require(try await page.runDueTask(session: session))
+            #expect(update.applyLayout(to: &layout))
+            #expect(layout == nil)
+            layout = page.makeLayout(viewport: viewport)
+            #expect(layout?.paint(scroll: 0).frames[ObjectIdentifier(item)]?.height == height)
+        }
         #expect(page.title == "data-size2")
         #expect(page.diagnostics.isEmpty)
+    }
+
+    @Test func unusedDataAttributesKeepLayoutAndStayVisibleToScript() async throws {
+        let page = Page(
+            html: """
+                <main><p>sample</p></main>
+                <script>
+                  const item = document.querySelector('p');
+                  setTimeout(() => {
+                    item.setAttribute('data-note', 'ready');
+                    document.title = document.querySelector('[data-note=ready]') === item ? 'found' : 'missing';
+                  }, 0);
+                </script>
+                """,
+            url: url
+        )
+        let session = BrowserSession()
+        try await page.prepare(session: session)
+        let original = page.makeLayout(viewport: CGSize(width: 120, height: 80))
+        var layout: LayoutEngine? = original
+        let update = try #require(try await page.runDueTask(session: session))
+        #expect(!update.applyLayout(to: &layout))
+        #expect(layout === original)
+        #expect(page.title == "found")
     }
 
     @Test func datasetValidatesNamesAndReflectsOnlyStringProperties() async throws {

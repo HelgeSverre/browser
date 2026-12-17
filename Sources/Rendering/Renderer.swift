@@ -59,16 +59,8 @@ public enum SoftwareRenderer {
         let bounds = CGRect(x: 0, y: 0, width: width, height: height)
         return try SoftwarePass(scale: scale).rasterize(list.commands, in: bounds)
     }
-}
 
-private final class SoftwarePass {
-    let scale: Double
-    private let images = ImageResourceCache<CGImage>()
-    private var remainingGroupPixels = RenderLimits.maximumGroupPixels
-
-    init(scale: Double) { self.scale = scale }
-
-    func rasterize(_ commands: [DrawCommand], in bounds: CGRect) throws -> Raster {
+    static func bitmap(in bounds: CGRect, scale: Double, paint: (CGContext) throws -> Void) throws -> Raster {
         let width = Int(bounds.width)
         let height = Int(bounds.height)
         var pixels = Data(count: try checkedByteCount(width: width, height: height))
@@ -91,20 +83,31 @@ private final class SoftwarePass {
             // Core Graphics bitmaps use a bottom-left origin. Browser geometry does not.
             context.translateBy(x: -bounds.minX, y: bounds.maxY)
             context.scaleBy(x: CGFloat(scale), y: -CGFloat(scale))
-            context.setShouldAntialias(true)
-            context.setAllowsAntialiasing(true)
-            context.setShouldSubpixelPositionFonts(true)
-            context.setShouldSubpixelQuantizeFonts(false)
-            context.setShouldSmoothFonts(false)
-            context.setAllowsFontSmoothing(false)
-            try paint(commands, in: context, bitmapOrigin: bounds.origin)
+            context.configureTextRasterization()
+            try paint(context)
         }
 
         return Raster(width: width, height: height, pixels: pixels)
     }
+}
+
+private final class SoftwarePass {
+    let scale: Double
+    private var glyphMask = GlyphMask()
+    private let images = ImageResourceCache<CGImage>()
+    private var remainingGroupPixels = RenderLimits.maximumGroupPixels
+
+    init(scale: Double) { self.scale = scale }
+
+    func rasterize(_ commands: [DrawCommand], in bounds: CGRect) throws -> Raster {
+        try SoftwareRenderer.bitmap(in: bounds, scale: scale) { context in
+            try paint(commands, in: context, bitmapOrigin: bounds.origin)
+        }
+    }
 
     private func paint(_ commands: [DrawCommand], in context: CGContext, bitmapOrigin: CGPoint?) throws {
         var complexClips: [Bool] = []
+        var opaque = false
         defer {
             for _ in complexClips { context.restoreGState() }
         }
@@ -117,6 +120,13 @@ private final class SoftwarePass {
                 context.addPath(radii.path(in: rect))
                 context.fillPath()
                 context.restoreGState()
+                // Source-over preserves opacity for the rest of this pass. Isolated
+                // layers start their own pass and must establish it independently.
+                if !opaque, bitmapOrigin != nil, complexClips.isEmpty, color.w == 1, radii == .zero,
+                    rect.contains(context.boundingBoxOfClipPath)
+                {
+                    opaque = true
+                }
 
             case .stroke(let rect, let color, let width, let radii):
                 guard width > 0 else { continue }
@@ -148,8 +158,20 @@ private final class SoftwarePass {
                 }
 
             case .text(let string, let font, let color, let origin, let spacing):
-                let line = makeTextLine(string, font: font, color: color, spacing: spacing)
-                drawText(line, color: color, origin: origin, scale: scale, in: context)
+                let text = GlyphLine(
+                    string,
+                    font: font,
+                    color: color,
+                    origin: origin,
+                    spacing: spacing,
+                    scale: scale
+                )
+                if let bitmapOrigin, !complexClips.contains(true), text.canUseMask,
+                    glyphMask.composite(text, into: context, origin: bitmapOrigin, opaque: opaque)
+                {
+                    continue
+                }
+                text.draw(in: context)
 
             case .tile(let image, let rect, let pattern):
                 guard pattern.isValid else { continue }
@@ -276,19 +298,28 @@ public final class MetalRenderer {
         guard let device = MTLCreateSystemDefaultDevice() else {
             throw RenderingError.metalUnavailable
         }
-        try self.init(device: device, format: .rgba8Unorm)
+        try self.init(device: device, format: .rgba8Unorm, backdrop: .preferred(on: device))
     }
 
     public convenience init(displaying target: WindowTarget) throws {
-        try self.init(device: target.texture.device, format: target.texture.pixelFormat)
+        let device = target.texture.device
+        try self.init(device: device, format: target.texture.pixelFormat, backdrop: .preferred(on: device))
     }
 
-    private init(device: any MTLDevice, format: MTLPixelFormat) throws {
+    enum Backdrop {
+        case framebuffer, textureBarrier, copy
+
+        static func preferred(on device: any MTLDevice) -> Self {
+            if device.supportsFamily(.apple2) { return .framebuffer }
+            return device.supportsFamily(.mac2) ? .textureBarrier : .copy
+        }
+    }
+
+    init(device: any MTLDevice, format: MTLPixelFormat, backdrop: Backdrop) throws {
         guard let commandQueue = device.makeCommandQueue() else {
             throw RenderingError.commandQueueCreationFailed
         }
-        let framebufferFetch = device.supportsFamily(.apple2)
-        guard framebufferFetch || device.supportsFamily(.mac2) else { throw RenderingError.metalUnavailable }
+        let framebufferFetch = backdrop == .framebuffer
         let library: any MTLLibrary
         do {
             let options = MTLCompileOptions()
@@ -337,6 +368,7 @@ public final class MetalRenderer {
             commandQueue: commandQueue,
             pipeline: pipeline,
             presentation: presentation,
+            backdrop: backdrop,
             pixelFormat: format
         )
     }
@@ -608,6 +640,14 @@ public final class MetalRenderer {
           #if !FRAMEBUFFER_FETCH
             float4 destination = backdrop.read(uint2(input.position.xy));
           #endif
+            if (int(uniforms.style.z) == \(RenderKind.glyphMask.rawValue) && destination.a == 1.0) {
+                // The alpha of the text texture is coverage. Scale the straight ink
+                // and opaque backdrop separately before adding the two byte values.
+                uint a = uint(round(src.a * 255.0));
+                uint4 ink = uint4(round(saturate(uniforms.color) * 255.0));
+                uint4 bg = uint4(round(destination * 255.0));
+                return float4(((ink * (a + 1u)) >> 8u) + ((bg * (256u - a)) >> 8u)) / 255.0;
+            }
             if (int(uniforms.style.z) == \(RenderKind.maskTexture.rawValue)) {
                 uint4 fg = uint4(round(src * 255.0));
                 uint4 bg = uint4(round(destination * 255.0));
@@ -662,72 +702,7 @@ enum RenderKind: Int32 {
     case maskTexture = 6
     case groupTexture = 7
     case nearestImageTexture = 8
-}
-
-func makeTextLine(_ string: String, font: CTFont, color: Color, spacing: TextSpacing) -> CTLine {
-    let text = attributedText(string, font: font, spacing: spacing, color: cgColor(color))
-    return CTLineCreateWithAttributedString(text)
-}
-
-/// Snap each shaped glyph independently in backing pixels. A single translation
-/// of the whole line cannot retain the fractional offsets between glyphs.
-private func drawText(_ line: CTLine, color: Color, origin: CGPoint, scale: Double, in context: CGContext) {
-    context.saveGState()
-    defer {
-        context.restoreGState()
-        // The text matrix and position are separate from the saved graphics state.
-        context.textMatrix = .identity
-        context.textPosition = .zero
-    }
-    let baseline = origin.y.snapped(to: scale)
-    guard let runs = horizontalRuns(in: line, origin: origin.x, scale: scale) else {
-        context.textMatrix = CGAffineTransform(scaleX: 1, y: -1)
-        context.textPosition = CGPoint(x: origin.x, y: baseline)
-        CTLineDraw(line, context)
-        return
-    }
-    context.translateBy(x: 0, y: baseline)
-    context.scaleBy(x: 1, y: -1)
-    context.textMatrix = .identity
-    context.textPosition = .zero
-    context.setFillColor(cgColor(color))
-    for run in runs {
-        CTFontDrawGlyphs(run.font, run.glyphs, run.positions, run.glyphs.count, context)
-    }
-}
-
-private struct HorizontalRun {
-    let font: CTFont
-    let glyphs: [CGGlyph]
-    let positions: [CGPoint]
-}
-
-/// Keep color fonts, bidirectional text, marks and transformed runs on Core Text's
-/// whole-line path. Check every run before painting any glyphs.
-private func horizontalRuns(in line: CTLine, origin: CGFloat, scale: Double) -> [HorizontalRun]? {
-    var result: [HorizontalRun] = []
-    for value in CTLineGetGlyphRuns(line) as NSArray {
-        let run = value as! CTRun
-        let count = CTRunGetGlyphCount(run)
-        guard count > 0, !CTRunGetStatus(run).contains(.rightToLeft),
-            CTRunGetTextMatrix(run).isIdentity,
-            let fontValue = (CTRunGetAttributes(run) as NSDictionary)[kCTFontAttributeName]
-        else { return nil }
-        let font = fontValue as! CTFont
-        guard CTFontGetMatrix(font).isIdentity,
-            !CTFontGetSymbolicTraits(font).contains(.traitColorGlyphs)
-        else { return nil }
-        var glyphs = [CGGlyph](repeating: 0, count: count)
-        var positions = [CGPoint](repeating: .zero, count: count)
-        CTRunGetGlyphs(run, CFRangeMake(0, count), &glyphs)
-        CTRunGetPositions(run, CFRangeMake(0, count), &positions)
-        for index in positions.indices {
-            guard glyphs[index] != 0, positions[index].y == 0 else { return nil }
-            positions[index].x = (origin + positions[index].x).snapped(to: scale * 4)
-        }
-        result.append(HorizontalRun(font: font, glyphs: glyphs, positions: positions))
-    }
-    return result
+    case glyphMask = 9
 }
 
 func pixelRect(_ rect: CGRect, scale: Double) -> CGRect {
