@@ -352,7 +352,7 @@ struct ViewportTests {
         let view = Viewport(frame: CGRect(x: 0, y: 0, width: 180, height: 100), session: TabPages.session())
         defer { view.pausePageTasks() }
         let url = try #require(URL(string: "https://example.test/embed\(waiting ? "?waiting" : "")"))
-        _ = try await view.content.navigate(to: url, viewport: view.layoutViewport)
+        _ = try await view.content.navigate(to: url, viewport: view.initialLayoutViewport)
         view.startPage()
         try await waitFor { view.frameData?.focusTargets.first?.rects.first?.width == 90 }
         if !waiting { await view.pageTasks?.value }
