@@ -415,6 +415,46 @@ extension ViewportTests {
         #expect(barTitles(of: browser) == ["Reading", "Alpha"])
     }
 
+    @Test func aBookmarksMenuOpensWithoutAPointerFromTheBarAndThePanel() async throws {
+        let browser = makeBrowser()
+        defer { for tab in browser.tabs { tab.close() } }
+        defer { KitMenu.dismiss() }
+        let (window, ids) = try bookmarkedWindow(in: browser)
+        let bookmarks = window.bookmarks
+        /// The menu that opens once a request from assistive technology has returned.
+        func shownMenu() async throws -> PopupMenu {
+            for _ in 0..<10 where KitMenu.shown == nil { await Task.yield() }
+            return try openMenu(.bookmark)
+        }
+
+        // The bar: a link shows the menu of a right click on it. A folder shows its list, as a
+        // press on it does.
+        let folderID = try #require(ids["Reading"])
+        #expect(try #require(bookmarks.bar.item(for: folderID)).accessibilityPerformShowMenu())
+        #expect(bookmarks.bar.folders.isOpen && KitMenu.shown == nil)
+        bookmarks.bar.folders.close()
+        let alphaID = try #require(ids["Alpha"])
+        let alpha = try #require(bookmarks.bar.item(for: alphaID))
+        #expect(alpha.accessibilityPerformShowMenu())
+        var menu = try await shownMenu()
+        #expect(entries(of: menu.elements) == entries(of: bookmarks.menu(for: alphaID), in: window))
+        #expect(try press("Move Down", in: menu))
+        #expect(barTitles(of: browser) == ["Reading", "Alpha", "Beta"])
+
+        // The side panel: the row's menu, and the row is selected while it shows.
+        browser.profile.settings.update { $0.bookmarksPosition = .side }
+        let panel = bookmarks.panel
+        let row = try #require(
+            children(of: panel.tree).first { seen($0).label == "Beta" } as? NSAccessibilityProtocol
+        )
+        #expect(row.accessibilityPerformShowMenu())
+        menu = try await shownMenu()
+        #expect(panel.selected == ids["Beta"])
+        #expect(entries(of: menu.elements) == entries(of: bookmarks.menu(for: ids["Beta"]), in: window))
+        #expect(try press("Delete", in: menu))
+        #expect(barTitles(of: browser) == ["Reading", "Alpha"])
+    }
+
     // MARK: The toolbar
 
     @Test func theToolbarButtonTogglesTheWindowMenuWithItsKeysAndCommands() throws {

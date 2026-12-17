@@ -118,6 +118,8 @@ public final class TreeView: InteractiveView {
     public var onToggle: ((AnyHashable, Bool) -> Void)?
     /// Called when the user presses a leaf, or Return on the selected leaf.
     public var onActivate: ((AnyHashable) -> Void)?
+    /// Called when assistive technology asks for a row's menu. Without it a row offers none.
+    public var onShowMenu: ((AnyHashable) -> Void)?
 
     private var rowViews: [RowView] = []
     private var hoveredID: AnyHashable? {
@@ -149,6 +151,11 @@ public final class TreeView: InteractiveView {
         rowViews = rows.map { row in
             let view = RowView(row, isOpen: expanded.contains(row.node.id))
             view.onPress = { [weak self] in self?.press(row.node.id) }
+            view.onShowMenu = { [weak self] in
+                guard let onShowMenu = self?.onShowMenu else { return false }
+                onShowMenu(row.node.id)
+                return true
+            }
             view.isSelected = row.node.id == selectedID
             addSubview(view)
             return view
@@ -270,6 +277,8 @@ public final class TreeView: InteractiveView {
         let isOpen: Bool
         var isSelected = false
         var onPress: (() -> Void)?
+        /// Asks for the row's menu, and answers whether there is one.
+        var onShowMenu: (() -> Bool)?
 
         private let disclosure: IconView
         private let slot = LeadingSlot(side: TreeViewStyle.leading, tile: .compact)
@@ -334,5 +343,7 @@ public final class TreeView: InteractiveView {
             onPress?()
             return true
         }
+
+        override func accessibilityPerformShowMenu() -> Bool { onShowMenu?() ?? false }
     }
 }
