@@ -17,6 +17,7 @@ extension ScriptBridge {
             guard !customElements.disablesShadow(for: host), let root = host.attachShadow(options) else {
                 throw JSHostException("NotSupportedError", "Cannot attach a shadow root to this element")
             }
+            needsLayout = true
             return wrap(root)
         }
     }

@@ -52,7 +52,10 @@ struct NodeInterfaces {
         shadowRoot = context.installHostInterface(
             "ShadowRoot",
             inheriting: fragment.prototype,
-            configure: bridge.installShadowRoot
+            configure: {
+                bridge.installShadowRoot(on: $0)
+                bridge.installStyleSheetLists(on: $0, shadow: true)
+            }
         )
         attributes = AttributeInterfaces(bridge, inheriting: node)
         implementation = context.installHostInterface(
@@ -79,6 +82,7 @@ struct NodeInterfaces {
         document = context.installHostInterface("Document", inheriting: node) { [attributes] interface in
             bridge.installDocumentForms(interface)
             bridge.installDocumentPrototype(interface)
+            bridge.installStyleSheetLists(on: interface, shadow: false)
             bridge.installGlobalEventHandlers(on: interface, document: true)
             attributes.install(onDocument: interface, in: bridge)
         }

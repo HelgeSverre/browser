@@ -509,6 +509,82 @@ import Web
         #expect(await session.documentCookie(for: origin) == "theme=dark")
     }
 
+    @Test func adoptedSheetsCascadeWithinTheirTreeAndShareLiveRules() async throws {
+        let page = Page(
+            html: """
+                <style>p { width: 10px; height: 21px }</style>
+                <p></p><div></div>
+                <script>
+                  const root = document.querySelector("div").attachShadow({mode: "open"});
+                  const inner = document.createElement("p");
+                  root.appendChild(inner);
+                  const outerStyle = getComputedStyle(document.querySelector("p"));
+                  const innerStyle = getComputedStyle(inner);
+                  const shared = new CSSStyleSheet();
+                  const list = shared.cssRules;
+                  shared.replaceSync("p { width: 30px }");
+                  const old = list[0];
+                  const local = new CSSStyleSheet({ disabled: true });
+                  local.replaceSync("p { height: 45px }");
+                  const style = document.createElement("style");
+                  style.textContent = "p { height: 15px }";
+                  root.appendChild(style);
+                  const adopted = root.adoptedStyleSheets;
+                  document.adoptedStyleSheets = [shared];
+                  root.adoptedStyleSheets = [shared, local];
+                  const values = [document.styleSheets[0] instanceof CSSStyleSheet,
+                    document.styleSheets.length, outerStyle.width, innerStyle.width,
+                    outerStyle.height, innerStyle.height];
+                  local.disabled = false;
+                  values.push(adopted === root.adoptedStyleSheets, root.styleSheets.length, innerStyle.height);
+                  shared.replaceSync("p { width: 40px }");
+                  list[0].style.width = "55px";
+                  values.push(old.parentStyleSheet === null, outerStyle.width, innerStyle.width);
+                  document.adoptedStyleSheets = [];
+                  values.push(outerStyle.width, innerStyle.width);
+                  document.title = values.join("|");
+                </script>
+                """,
+            url: origin
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "true|1|30px|30px|21px|15px|true|1|45px|true|55px|55px|10px|55px")
+        let result = page.layout(viewport: CGSize(width: 320, height: 160))
+        let host = try #require(page.document.descendants.first { $0.tag == "div" })
+        let inner = try #require(host.shadowRoot?.children.first)
+        #expect(result.frames[ObjectIdentifier(inner)]?.size == CGSize(width: 55, height: 45))
+    }
+
+    @Test func replacingConstructedSheetsLocksMutationsUntilResolution() async throws {
+        let page = Page(
+            html: """
+                <style>p { width: 10px }</style><p></p>
+                <script>
+                  const sheet = new CSSStyleSheet();
+                  const existing = document.styleSheets[0];
+                  const result = [];
+                  try { document.adoptedStyleSheets = [existing]; } catch (e) { result.push(e.name); }
+                  const other = document.implementation.createHTMLDocument();
+                  try { other.adoptedStyleSheets.push(sheet); } catch (e) { result.push(e.name); }
+                  try { existing.replaceSync(""); } catch (e) { result.push(e.name); }
+                  document.adoptedStyleSheets.push(sheet);
+                  const pending = sheet.replace("@import 'ignored.css'; p { width: 25px }");
+                  try { sheet.insertRule("p {}"); } catch (e) { result.push(e.name); }
+                  pending.then(value => {
+                    result.push(value === sheet, sheet.cssRules.length,
+                      getComputedStyle(document.querySelector("p")).width);
+                    document.title = result.join("|");
+                  });
+                </script>
+                """,
+            url: origin
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "NotAllowedError|NotAllowedError|NotAllowedError|NotAllowedError|true|1|25px")
+    }
+
     @Test func styleRulesExposeSpecifiedValuesWithoutResolvingTheCascade() async throws {
         let page = Page(
             html: """

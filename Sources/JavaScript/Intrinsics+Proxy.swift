@@ -410,7 +410,7 @@ extension JSInterpreter {
     // MARK: Constructor
 
     /// `ProxyCreate`.
-    private func makeProxy(_ target: JSValue, _ handler: JSValue) throws -> JSObject {
+    fileprivate func makeProxy(_ target: JSValue, _ handler: JSValue) throws -> JSObject {
         guard case .object(let targetObject) = target, case .object(let handlerObject) = handler else {
             throw JSError.type("a proxy needs an object as its target and as its handler")
         }
@@ -440,6 +440,78 @@ extension JSInterpreter {
             result.defineOwn("proxy", JSProperty(slot: .data(.object(object))))
             result.defineOwn("revoke", JSProperty(slot: .data(.object(revoke))))
             return .object(result)
+        }
+    }
+}
+
+extension JSContext {
+    /// A dense Array proxy for observable host lists. Keeping values in the
+    /// target gives the usual iterator, own keys and cycle collection.
+    package func makeObservableArray(
+        set: @escaping (Int, JSValue) throws -> Void,
+        truncate: @escaping (Int) -> Void
+    ) throws -> JSValue {
+        let handler = interpreter.makeObject(prototype: nil)
+        let target = interpreter.makeArray()
+        func shorten(_ array: JSObject, to count: Int) -> Bool {
+            guard count <= array.arrayLength else { return false }
+            if count < array.arrayLength {
+                truncate(count)
+                _ = array.setArrayLength(count)
+            }
+            return true
+        }
+        func write(_ vm: JSInterpreter, _ array: JSObject, _ name: String, _ value: JSValue) throws -> Bool {
+            if name == "length" {
+                guard let count = UInt32(exactly: try vm.toNumber(value)) else {
+                    throw JSError.range("Invalid array length")
+                }
+                return shorten(array, to: Int(count))
+            }
+            guard let index = JSObject.arrayIndex(name), index <= array.arrayLength else { return false }
+            try set(index, value)
+            array[name] = value
+            return true
+        }
+        interpreter.method(handler, "set", 4) { vm, _, args, _ in
+            guard case .object(let array) = args[0] else { return .boolean(false) }
+            let key = try vm.toPropertyKey(args[1])
+            if case .string(let name) = key, name == "length" || JSObject.arrayIndex(name) != nil {
+                return .boolean(try write(vm, array, name, args[2]))
+            }
+            return .boolean(try vm.set(array, key, args[2], receiver: args[3]))
+        }
+        interpreter.method(handler, "defineProperty", 3) { vm, _, args, _ in
+            guard case .object(let array) = args[0] else { return .boolean(false) }
+            let key = try vm.toPropertyKey(args[1])
+            let descriptor = try vm.toPropertyDescriptor(args[2])
+            if case .string(let name) = key, name == "length" || JSObject.arrayIndex(name) != nil {
+                let length = name == "length"
+                guard !descriptor.isAccessor, descriptor.configurable != length,
+                    descriptor.enumerable != length, descriptor.writable != false
+                else { return .boolean(false) }
+                guard let value = descriptor.value else { return .boolean(true) }
+                return .boolean(try write(vm, array, name, value))
+            }
+            return .boolean(try vm.defineOwnProperty(array, key, descriptor))
+        }
+        interpreter.method(handler, "deleteProperty", 2) { vm, _, args, _ in
+            guard case .object(let array) = args[0] else { return .boolean(false) }
+            let key = try vm.toPropertyKey(args[1])
+            if case .string(let name) = key, let index = JSObject.arrayIndex(name) {
+                return .boolean(index == array.arrayLength - 1 && shorten(array, to: index))
+            }
+            return .boolean(try vm.deleteProperty(array, key))
+        }
+        interpreter.method(handler, "preventExtensions", 1) { _, _, _, _ in .boolean(false) }
+        return .object(try interpreter.makeProxy(.object(target), .object(handler)))
+    }
+
+    package func replaceObservableArray(_ array: JSValue, with values: [JSValue]) throws {
+        try requireLive()
+        try interpreter.put(array, "length", .number(0))
+        for (index, value) in values.enumerated() {
+            try interpreter.put(array, String(index), value)
         }
     }
 }

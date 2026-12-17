@@ -105,6 +105,7 @@ final class ScriptBridge {
     private(set) lazy var nodeInterfaces = NodeInterfaces(self)
     lazy var canvases = CanvasBindings(self)
     let ruleInterfaces: RuleInterfaces
+    lazy var sheetPrototype = installStyleSheets()
     let textEncoding: TextEncodingInstaller
     let webAssembly: WebAssemblyHost
     var styleSheetObjects:
@@ -212,7 +213,7 @@ final class ScriptBridge {
         history.install(in: self)
         installDocumentWrites(on: host)
         installDocumentFocus(on: host)
-        installStyleSheets(on: host)
+        _ = sheetPrototype
         window.hostState = windowTarget
         for type in Self.globalEventHandlerTypes {
             eventListeners.installHandler(type, on: window, target: windowTarget)

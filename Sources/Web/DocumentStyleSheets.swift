@@ -15,6 +15,12 @@ extension Node {
 /// The author sources seen by scripts and layout. Parser-inserted sheets become
 /// available in order. Script-inserted styles belong to the tree immediately.
 final class DocumentStyleSheets {
+    final class Constructed {
+        var text = ""
+        var disabled = false
+        var media = ""
+    }
+
     struct Sheet {
         let node: Node
         let source: String
@@ -26,6 +32,7 @@ final class DocumentStyleSheets {
     struct Input {
         let identifier: ObjectIdentifier
         let css: String
+        let source: Sheet?
     }
 
     struct Link: Sendable, Equatable {
@@ -49,10 +56,25 @@ final class DocumentStyleSheets {
 
     struct Snapshot {
         var links: [(Node, Link)] = []
-        var text = ""
+        var text: String { inputs.map { $0.css + "\n" }.joined() }
+        var byteCount = 0
         var sheets: [Sheet] = []
         var inputs: [Input] = []
         var exceededLimit = false
+        var shadows: [ObjectIdentifier: Snapshot] = [:]
+
+        mutating func append(_ id: ObjectIdentifier, css: String, media: String, source: Sheet?) {
+            guard !exceededLimit else { return }
+            let input =
+                media.isEmpty || media.lowercased() == "all"
+                ? css : "@media \(media) {\n\(css)\n}"
+            byteCount += input.utf8.count + 1
+            guard byteCount <= 8_388_608 else {
+                self = Snapshot(exceededLimit: true)
+                return
+            }
+            inputs.append(Input(identifier: id, css: input, source: source))
+        }
 
         func sheet(for node: Node) -> Sheet? {
             sheets.first { $0.node === node }
@@ -60,6 +82,21 @@ final class DocumentStyleSheets {
     }
 
     private let document: Node
+    private var adopted: [ObjectIdentifier: [Constructed]] = [:]
+
+    func adopt(_ sheet: Constructed, at index: Int, in root: Node) {
+        let id = ObjectIdentifier(root)
+        if index == adopted[id, default: []].count {
+            adopted[id, default: []].append(sheet)
+        } else {
+            adopted[id]?[index] = sheet
+        }
+    }
+
+    func truncate(to count: Int, in root: Node) {
+        adopted[ObjectIdentifier(root)]?.removeSubrange(count...)
+    }
+
     private var requested: [ObjectIdentifier: Link] = [:]
     private var pending: Set<ObjectIdentifier> = []
     private var linked: [ObjectIdentifier: Sheet] = [:]
@@ -143,9 +180,28 @@ final class DocumentStyleSheets {
 
     var current: Snapshot {
         if let cached { return cached }
+        var roots: [Node] = []
+        var result = snapshot(for: document, collecting: &roots)
+        while let root = roots.popLast() {
+            result.shadows[ObjectIdentifier(root)] = snapshot(for: root, collecting: &roots)
+        }
+        cached = result
+        return result
+    }
+
+    func snapshot(for root: Node) -> Snapshot {
+        if root === document { return current }
+        if let cached = current.shadows[ObjectIdentifier(root)] { return cached }
+        var roots: [Node] = []
+        return snapshot(for: root, collecting: &roots)
+    }
+
+    private func snapshot(for root: Node, collecting roots: inout [Node]) -> Snapshot {
         var result = Snapshot()
         let xhtml = document.children.first { $0.tag == "html" }?["xmlns"] == "http://www.w3.org/1999/xhtml"
-        for node in document.descendants where node.isStyleSheetOwner {
+        for node in root.descendants {
+            if let shadow = node.shadowRoot { roots.append(shadow) }
+            guard node.isStyleSheetOwner, !result.exceededLimit else { continue }
             let id = ObjectIdentifier(node)
             if node.tag == "link" {
                 guard let link = Link(node) else { continue }
@@ -175,17 +231,11 @@ final class DocumentStyleSheets {
             }
 
             let media = node["media"]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            let input =
-                media.isEmpty || media.lowercased() == "all"
-                ? css : "@media \(media) {\n\(css)\n}"
-            result.inputs.append(Input(identifier: id, css: input))
-            result.text += input + "\n"
-            guard result.text.utf8.count <= 8_388_608 else {
-                result = Snapshot(exceededLimit: true)
-                break
-            }
+            result.append(id, css: css, media: media, source: sheet)
         }
-        cached = result
+        for sheet in adopted[ObjectIdentifier(root)] ?? [] where !sheet.disabled {
+            result.append(ObjectIdentifier(sheet), css: sheet.text, media: sheet.media, source: nil)
+        }
         return result
     }
 }
