@@ -60,9 +60,12 @@ struct BenchmarkTests {
     @Test func selectsOnceAndRejectsInvalidRunCombinations() throws {
         let tasks = Runner.workloads()
         #expect(Set(tasks.map(\.name)).count == tasks.count)
-        let valid = try Options.parse(["-f", "js.", "--filter", "js.sum", "-n3"], workloads: tasks)
+        let valid = try Options.parse(
+            ["-f", "js.", "--filter", "js.sum", "-n1001", "--warmups", "101"],
+            workloads: tasks
+        )
         #expect(valid?.selected.map(\.name) == tasks.map(\.name).filter { $0.hasPrefix("js.") })
-        #expect(valid?.samples == 3)
+        #expect(valid?.samples == 1001 && valid?.warmups == 101)
         for arguments in [
             ["-n0"], ["--warmups", "-2"], ["--filter", "missing."],
             ["--profile", "5"], ["-f", "css.", "--chrome"], ["--list", "-o", "out"],

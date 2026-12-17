@@ -123,7 +123,7 @@ struct Report: Codable {
     }
 
     func validate() throws {
-        guard schemaVersion == 1, (1...1_000).contains(samples), (0...100).contains(warmups),
+        guard schemaVersion == 1, samples > 0, warmups >= 0,
             !measurements.isEmpty || !skipped.isEmpty
         else {
             throw BenchmarkError.invalidReport("unsupported version, empty suite or invalid run parameters")

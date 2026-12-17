@@ -107,6 +107,9 @@ struct LineEditorTests {
         let file = dir.appending(path: "nested/history")
         defer { try? FileManager.default.removeItem(at: dir) }
 
+        let entries = (0...1000).map(String.init)
+        #expect(LineHistory(entries: entries).entries == entries)
+
         var history = LineHistory(maxEntries: 3)
         history.append("one")
         history.append("one")
