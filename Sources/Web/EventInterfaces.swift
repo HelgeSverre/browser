@@ -20,12 +20,13 @@ final class EventInterfaces {
     var afterCallback: () -> Void = {}
     var reportException: (Error) -> Void = { _ in }
 
-    private lazy var eventPrototype = installEvent(custom: false)
+    private lazy var eventPrototype = installEvent("Event")
     private lazy var messagePrototype = context.installHostInterface(
         "MessageEvent",
         inheriting: eventPrototype
     )
-    private lazy var customPrototype = installEvent(custom: true)
+    private lazy var customPrototype = installEvent("CustomEvent")
+    private lazy var progressPrototype = installEvent("ProgressEvent")
     private(set) lazy var targetPrototype = installTarget()
     private(set) lazy var listeners = ScriptEventListeners(context: context) { [weak self] callback, event in
         guard let self else { return }
@@ -45,6 +46,7 @@ final class EventInterfaces {
         _ = targetPrototype
         _ = eventPrototype
         _ = customPrototype
+        _ = progressPrototype
         _ = messagePrototype
     }
 
@@ -71,7 +73,33 @@ final class EventInterfaces {
     }
 
     func dispatchMessage(_ event: DOMEvent, on receiver: JSObject, configure: (JSObject) -> Void) throws {
-        let object = wrap(event, prototype: event.type == "error" ? eventPrototype : messagePrototype)
+        try dispatch(
+            event,
+            on: receiver,
+            prototype: event.type == "error" ? eventPrototype : messagePrototype,
+            configure: configure
+        )
+    }
+
+    func dispatchProgress(_ type: String, on receiver: JSObject, loaded: Int, total: Int) throws {
+        try dispatch(DOMEvent(type: type), on: receiver, prototype: progressPrototype) { object in
+            Self.progress(object, computable: total > 0, loaded: Double(loaded), total: Double(total))
+        }
+    }
+
+    private static func progress(_ object: JSObject, computable: Bool, loaded: Double, total: Double) {
+        object.defineAccessor("lengthComputable") { .boolean(computable) }
+        object.defineAccessor("loaded") { .number(loaded) }
+        object.defineAccessor("total") { .number(total) }
+    }
+
+    func dispatch(
+        _ event: DOMEvent,
+        on receiver: JSObject,
+        prototype: JSObject? = nil,
+        configure: (JSObject) -> Void = { _ in }
+    ) throws {
+        let object = wrap(event, prototype: prototype)
         target[object] = .object(receiver)
         configure(object)
         guard let endpoint = receiver.hostState as? DOMEventTarget else { return }
@@ -141,12 +169,12 @@ final class EventInterfaces {
         return .object(object)
     }
 
-    private func installEvent(custom: Bool) -> JSObject {
-        let name = custom ? "CustomEvent" : "Event"
+    private func installEvent(_ name: String) -> JSObject {
+        let custom = name == "CustomEvent"
         let interface = context.installHostInterface(
             name,
             length: 1,
-            inheriting: custom ? eventPrototype : nil
+            inheriting: name == "Event" ? nil : eventPrototype
         ) {
             [weak self] object, arguments in
             guard let self, let first = arguments.first else { throw JSError.type("Missing event type") }
@@ -167,8 +195,24 @@ final class EventInterfaces {
             event.composed = try member("composed").isTruthy
             event.isTrusted = false
             if custom { detail[object] = try Self.detailValue(member("detail")) }
+            if name == "ProgressEvent" {
+                func number(_ key: String) throws -> Double {
+                    let value = try member(key)
+                    if case .undefined = value { return 0 }
+                    let result = try context.number(value)
+                    guard result.isFinite else { throw JSError.type("Invalid progress value") }
+                    return result
+                }
+                try Self.progress(
+                    object,
+                    computable: member("lengthComputable").isTruthy,
+                    loaded: number("loaded"),
+                    total: number("total")
+                )
+            }
             bind(object, to: event)
         }
+        if name == "ProgressEvent" { return interface.prototype }
         interface.method(custom ? "initCustomEvent" : "initEvent", length: 1) {
             [weak self] receiver, arguments in
             let event = try Self.event(receiver)

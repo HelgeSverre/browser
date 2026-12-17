@@ -1,0 +1,298 @@
+import DOM
+import Foundation
+import JavaScript
+import Networking
+
+/// One document-realm request. Only the filtered head and charged body chunks
+/// reach this object. ScriptFetches owns scheduling and the underlying transfer.
+final class ScriptXMLHttpRequest {
+    private enum State: Int { case unsent, opened, headersReceived, loading, done }
+
+    private weak var bridge: ScriptBridge?
+    private weak var object: JSObject?
+    private var state = State.unsent
+    private var method = FetchMethod.get
+    private var url: URL?
+    private var withCredentials = false
+    private var responseType = ""
+    private var sending = false
+    private var transfer: Int?
+    private var generation = 0
+    private var head: Response?
+    private var decoder = TextEncodingInstaller.DecoderState(fatal: false, ignoreBOM: false)
+    private var text = ""
+    private var loaded = 0
+    private var total = 0
+    private var lastProgress: ContinuousClock.Instant?
+
+    private init(bridge: ScriptBridge, object: JSObject) {
+        self.bridge = bridge
+        self.object = object
+    }
+
+    static func install(in bridge: ScriptBridge) {
+        let context = bridge.context
+        let prototype = context.installHostInterface(
+            "XMLHttpRequestEventTarget",
+            inheriting: bridge.events.targetPrototype
+        )
+        // The public host state is the ordinary EventTarget used by dispatch.
+        let slot = JSHostSlot("request")
+        let interface = context.installHostInterface("XMLHttpRequest", length: 0, inheriting: prototype) {
+            [weak bridge] object, _ in
+            guard let bridge else { throw JSError.host("Document closed") }
+            let storage = try bridge.context.makeObject()
+            storage.hostState = ScriptXMLHttpRequest(bridge: bridge, object: object)
+            slot[object] = .object(storage)
+            let target = DOMEventTarget()
+            object.hostState = target
+            for type in ["readystatechange", "loadstart", "progress", "abort", "error", "load", "loadend"] {
+                bridge.eventListeners.installHandler(type, on: object, target: target)
+            }
+        }
+        func request(_ receiver: JSValue) throws -> ScriptXMLHttpRequest {
+            guard case .object(let object) = receiver, case .object(let storage) = slot[object],
+                let request = storage.hostState as? ScriptXMLHttpRequest
+            else {
+                throw JSError.type("Expected an XMLHttpRequest")
+            }
+            return request
+        }
+        for (index, name) in ["UNSENT", "OPENED", "HEADERS_RECEIVED", "LOADING", "DONE"].enumerated() {
+            let value = JSValue.number(Double(index))
+            interface.prototype.defineConstant(name, value: value)
+            if case .object(let constructor) = interface.prototype["constructor"] {
+                constructor.defineConstant(name, value: value)
+            }
+        }
+        interface.getter("readyState") { .number(Double(try request($0).state.rawValue)) }
+        interface.getter("status") { .number(Double(try request($0).head?.status ?? 0)) }
+        // URLSession does not expose a reason phrase.
+        interface.getter("statusText") {
+            _ = try request($0)
+            return .string("")
+        }
+        interface.getter("responseURL") {
+            let url = try request($0).head?.url.absoluteString ?? ""
+            return .string(String(url.prefix { $0 != "#" }))
+        }
+        for name in ["response", "responseText"] {
+            interface.getter(name) { .string(try request($0).text) }
+        }
+        interface.accessor(
+            "withCredentials",
+            get: { .boolean(try request($0).withCredentials) },
+            set: {
+                receiver,
+                value in
+                let xhr = try request(receiver)
+                guard (xhr.state == .unsent || xhr.state == .opened) && !xhr.sending else {
+                    throw JSHostException("InvalidStateError", "Cannot change credentials during a request")
+                }
+                xhr.withCredentials = value.isTruthy
+            }
+        )
+        interface.accessor(
+            "responseType",
+            get: { .string(try request($0).responseType) },
+            set: {
+                [weak context] receiver, value in
+                let xhr = try request(receiver)
+                let type = try context?.string(value) ?? ""
+                guard xhr.state != .loading && xhr.state != .done else {
+                    throw JSHostException("InvalidStateError", "Response already loading")
+                }
+                guard type == "" || type == "text" else {
+                    throw JSHostException("NotSupportedError", "Only text responses are supported")
+                }
+                xhr.responseType = type
+            }
+        )
+        interface.accessor(
+            "timeout",
+            get: {
+                _ = try request($0)
+                return .number(0)
+            },
+            set: { [weak context] receiver, value in
+                _ = try request(receiver)
+                guard try context?.int32(value) == 0 else {
+                    throw JSHostException("NotSupportedError", "Request timeout unavailable")
+                }
+            }
+        )
+        interface.method("open", length: 2) { receiver, arguments in
+            try request(receiver).open(arguments)
+            return .undefined
+        }
+        interface.method("send", length: 0) { receiver, _ in
+            // GET and HEAD always discard the supplied body.
+            try request(receiver).send()
+            return .undefined
+        }
+        interface.method("abort", length: 0) { receiver, _ in
+            try request(receiver).abort()
+            return .undefined
+        }
+        interface.method("getResponseHeader", length: 1) { [weak context] receiver, arguments in
+            let xhr = try request(receiver)
+            guard let context, let first = arguments.first else { throw JSError.type("Missing header name") }
+            let name = try context.string(first)
+            try ScriptHeaders.validateByteString(name)
+            guard let values = xhr.head?.headers[name.lowercased()] else { return .null }
+            return .string(values.joined(separator: ", "))
+        }
+        interface.method("getAllResponseHeaders", length: 0) { receiver, _ in
+            let fields = try request(receiver).head?.headers ?? [:]
+            let sorted = fields.sorted { $0.key.uppercased() < $1.key.uppercased() }
+            return .string(sorted.map { "\($0.key): \($0.value.joined(separator: ", "))\r\n" }.joined())
+        }
+    }
+
+    private func open(_ arguments: [JSValue]) throws {
+        guard arguments.count >= 2, let bridge else { throw JSError.type("Missing method or URL") }
+        let name = try bridge.context.string(arguments[0])
+        try ScriptHeaders.validateByteString(name)
+        let address = try bridge.context.string(arguments[1])
+        guard ScriptHeaders.isToken(name) else { throw JSHostException("SyntaxError", "Invalid method") }
+        let method: FetchMethod
+        switch name.uppercased() {
+        case "GET": method = .get
+        case "HEAD": method = .head
+        case "CONNECT", "TRACE", "TRACK": throw JSHostException("SecurityError", "Forbidden method")
+        default: throw JSHostException("NotSupportedError", "Unsupported request method")
+        }
+        guard address.utf8.count <= 65_536,
+            let parsed = URLRecord.parse(address, base: URLRecord.parse(bridge.location.url.absoluteString)),
+            let url = URL(string: parsed.href)
+        else { throw JSHostException("SyntaxError", "Invalid request URL") }
+        guard arguments.count < 3 || arguments[2].isTruthy else {
+            throw JSHostException("InvalidAccessError", "Synchronous requests are unavailable")
+        }
+        guard url.isWebAddress, url.user == nil, url.password == nil,
+            arguments.dropFirst(3).prefix(2).allSatisfy({ value in
+                switch value {
+                case .null, .undefined: true
+                default: false
+                }
+            })
+        else { throw JSHostException("NotSupportedError", "Expected HTTP(S) without URL credentials") }
+
+        cancelTransfer()
+        clearResponse()
+        self.url = url
+        self.method = method
+        if state != .opened { try change(to: .opened) }
+    }
+
+    private func send() throws {
+        guard state == .opened, !sending, let url, let object, let bridge else {
+            throw JSHostException("InvalidStateError", "Request is not open or has already been sent")
+        }
+        let current = generation
+        sending = true
+        try fire("loadstart")
+        // A loadstart handler can abort, reopen and send again before returning.
+        guard generation == current, sending else { return }
+        let client = bridge.location.url
+        do {
+            transfer = try bridge.fetches.enqueue(
+                .stream { [object] update in
+                    try withExtendedLifetime(object) { try self.receive(update, generation: current) }
+                },
+                url: url,
+                client: client,
+                referrer: RequestReferrer(client, policy: bridge.policy.referrerPolicy),
+                method: method,
+                credentials: withCredentials ? .include : .sameOrigin,
+                policy: bridge.policy,
+                now: bridge.timers.now,
+                context: bridge.context
+            )
+        } catch {
+            sending = false
+            throw error
+        }
+    }
+
+    private func cancelTransfer() {
+        generation &+= 1
+        if let transfer { bridge?.fetches.cancel(transfer) }
+        transfer = nil
+        sending = false
+    }
+
+    private func clearResponse() {
+        head = nil
+        decoder = TextEncodingInstaller.DecoderState(fatal: false, ignoreBOM: false)
+        text = ""
+        loaded = 0
+        total = 0
+        lastProgress = nil
+    }
+
+    private func abort() throws {
+        let active = sending
+        cancelTransfer()
+        if active { try finish("abort") }
+        // The error events may have opened another request.
+        if state == .done {
+            clearResponse()
+            state = .unsent
+        }
+    }
+
+    private func change(to next: State) throws {
+        state = next
+        if let object { try bridge?.events.dispatch(DOMEvent(type: "readystatechange"), on: object) }
+    }
+
+    private func fire(_ type: String) throws {
+        guard let object else { return }
+        try bridge?.events.dispatchProgress(type, on: object, loaded: loaded, total: total)
+    }
+
+    private func finish(_ event: String) throws {
+        if event != "load" { clearResponse() }
+        sending = false
+        transfer = nil
+        // The terminal events describe this transfer even if a handler calls open().
+        let sent = loaded
+        let length = total
+        try change(to: .done)
+        guard let object else { return }
+        for type in [event, "loadend"] {
+            try bridge?.events.dispatchProgress(type, on: object, loaded: sent, total: length)
+        }
+    }
+
+    private func receive(_ update: ScriptFetches.Update, generation current: Int) throws {
+        guard generation == current, sending, let bridge else { return }
+        switch update {
+        case .headers(let response):
+            head = response
+            if let field = response.headers["content-length"]?.first,
+                field.utf8.allSatisfy({ (48...57).contains($0) })
+            {
+                total = Int(field) ?? 0
+            }
+            try change(to: .headersReceived)
+        case .bytes(let bytes):
+            if case .head = method { return }
+            guard let head, ![101, 103, 204, 205, 304].contains(head.status) else { return }
+            loaded += bytes.count
+            text += try TextEncodingInstaller.decode(Array(bytes), state: decoder, stream: true)
+            let now = bridge.timers.now()
+            if let lastProgress, now - lastProgress < .milliseconds(50) { return }
+            lastProgress = now
+            try change(to: .loading)
+            if generation == current, sending { try fire("progress") }
+        case .complete:
+            text += try TextEncodingInstaller.decode([], state: decoder, stream: false)
+            try fire("progress")
+            if generation == current, sending { try finish("load") }
+        case .failure:
+            try finish("error")
+        }
+    }
+}

@@ -182,6 +182,7 @@ final class ScriptBridge {
         fetches.install(in: context) { [weak self] in
             (self?.location.url ?? url, self?.policy ?? policy)
         }
+        ScriptXMLHttpRequest.install(in: self)
         workers = WorkerHost(
             context: context,
             base: url,

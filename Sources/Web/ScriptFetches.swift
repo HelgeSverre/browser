@@ -16,6 +16,19 @@ final class ScriptFetches {
         let credentials: ScriptCredentials
         let policy: ResourceRequestPolicy
         let inspector: NetworkLog.Source?
+        let notifyChunks: Bool
+    }
+
+    enum Update {
+        case headers(Response)
+        case bytes(Data)
+        case complete
+        case failure
+    }
+
+    enum Consumer {
+        case promise(JSHostPromise)
+        case stream((Update) throws -> Void)
     }
 
     /// A single reader can attach before or after EOF. Coalescing notifications
@@ -31,9 +44,14 @@ final class ScriptFetches {
             self.now = now
         }
 
-        func append(_ data: Data) {
-            buffer.withLock { $0.append(data) }
+        func append(_ data: Data) -> Bool {
+            let first = buffer.withLock { bytes in
+                let wasEmpty = bytes.isEmpty
+                bytes.append(data)
+                return wasEmpty
+            }
             signal.continuation.yield()
+            return first
         }
 
         func finish(_ failure: (any Error)? = nil) {
@@ -41,7 +59,7 @@ final class ScriptFetches {
             signal.continuation.finish(throwing: failure)
         }
 
-        private func take() -> Data {
+        fileprivate func take() -> Data {
             buffer.withLock { bytes in
                 defer { bytes = Data() }
                 return bytes
@@ -66,7 +84,8 @@ final class ScriptFetches {
 
     private enum Delivery: Sendable {
         case head(Response, Body)
-        case finished
+        case progress(Body)
+        case finished(success: Bool)
         case read(Data?)
     }
 
@@ -106,12 +125,12 @@ final class ScriptFetches {
     private let inbox = Inbox()
     private var pending: [Request] = []
     private var active: [Int: Task<Void, Never>] = [:]
-    private var promises: [Int: JSHostPromise] = [:]
+    private var consumers: [Int: Consumer] = [:]
     private var response: ScriptResponse?
     private var nextID = 0
     private(set) var readers: [Int: Reader] = [:]
 
-    var hasPending: Bool { !pending.isEmpty || !active.isEmpty || !readers.isEmpty }
+    var hasPending: Bool { !consumers.isEmpty || !active.isEmpty || !readers.isEmpty }
     var nextDeadline: ContinuousClock.Instant? {
         guard hasPending else { return nil }
         return inbox.state.withLock { $0.replies.first?.ready }
@@ -129,22 +148,39 @@ final class ScriptFetches {
         response = ScriptResponse(in: context)
     }
 
+    @discardableResult
     func enqueue(
-        _ promise: JSHostPromise,
+        _ consumer: Consumer,
         url: URL,
         client: URL,
         referrer: RequestReferrer?,
         method: FetchMethod,
         credentials: ScriptCredentials,
-        policy: ResourceRequestPolicy,
-        inspector: NetworkLog.Source? = nil
-    ) throws {
+        policy: ScriptPolicy,
+        sameOriginOnly: Bool = false,
+        now: @Sendable () -> ContinuousClock.Instant = { .now },
+        context: JSContext
+    ) throws -> Int {
+        let inspector = policy.network?.source(
+            .fetch,
+            from: client,
+            position: PageConsole.position(in: context),
+            policy: sameOriginOnly && !matchesCSPOrigin(url, client)
+                ? "Same-origin policy" : "Content Security Policy"
+        )
+        nextID &+= 1
         guard pending.count + active.count < 32, inbox.remainingBytes > 0 else {
             inspector?.begin(url, method: method.name).fail(URLError(.dataLengthExceedsMaximum))
-            throw JSError.type("Fetch capacity exceeded")
+            guard case .stream = consumer else { throw JSError.type("Fetch capacity exceeded") }
+            // A rejected asynchronous request still reports failure on a later task.
+            // Bound those queued errors independently of the live network slots.
+            guard consumers.count < 64 else { throw JSError.budgetExceeded("Too many pending responses") }
+            consumers[nextID] = consumer
+            inbox.post(Reply(id: nextID, delivery: .finished(success: false), ready: now()))
+            return nextID
         }
-        nextID &+= 1
-        promises[nextID] = promise
+        consumers[nextID] = consumer
+        let notifyChunks = if case .stream = consumer { true } else { false }
         pending.append(
             Request(
                 id: nextID,
@@ -153,10 +189,19 @@ final class ScriptFetches {
                 referrer: referrer,
                 method: method,
                 credentials: credentials,
-                policy: policy,
-                inspector: inspector
+                policy: policy.connectionPolicy(sameOriginOnly: sameOriginOnly),
+                inspector: inspector,
+                notifyChunks: notifyChunks
             )
         )
+        return nextID
+    }
+
+    func cancel(_ id: Int) {
+        pending.removeAll { $0.id == id }
+        active.removeValue(forKey: id)?.cancel()
+        consumers.removeValue(forKey: id)
+        inbox.state.withLock { $0.replies.removeAll { $0.id == id } }
     }
 
     /// Start at a task boundary, after any document.cookie writes have committed.
@@ -180,13 +225,17 @@ final class ScriptFetches {
                     inbox.post(Reply(id: request.id, delivery: .head(stream.head, body), ready: now()))
                     while let chunk = try await stream.next() {
                         try inbox.charge(chunk.count)
-                        body.append(chunk)
+                        // One outstanding notification per body, even for tiny wire fragments.
+                        if body.append(chunk), request.notifyChunks {
+                            inbox.post(Reply(id: request.id, delivery: .progress(body), ready: now()))
+                        }
                     }
                     body.finish()
+                    inbox.post(Reply(id: request.id, delivery: .finished(success: true), ready: now()))
                 } catch {
-                    body.finish(error)
+                    if !request.notifyChunks { body.finish(error) }
+                    inbox.post(Reply(id: request.id, delivery: .finished(success: false), ready: now()))
                 }
-                inbox.post(Reply(id: request.id, delivery: .finished, ready: now()))
             }
         }
     }
@@ -215,15 +264,22 @@ final class ScriptFetches {
         guard let reply else { return false }
         switch reply.delivery {
         case .head(let head, let body):
-            guard let promise = promises.removeValue(forKey: reply.id), let response else { return false }
-            try context.resolve(
-                promise,
-                with: response.value(for: head, body: body, fetches: self, in: context)
-            )
-        case .finished:
+            if case .stream(let update) = consumers[reply.id] {
+                try update(.headers(head))
+            } else if case .promise(let promise) = consumers.removeValue(forKey: reply.id), let response {
+                try context.resolve(
+                    promise,
+                    with: response.value(for: head, body: body, fetches: self, in: context)
+                )
+            }
+        case .progress(let body):
+            if case .stream(let update) = consumers[reply.id] { try update(.bytes(body.take())) }
+        case .finished(let success):
             active.removeValue(forKey: reply.id)
-            if let promise = promises.removeValue(forKey: reply.id) {
-                try context.reject(promise, typeError: "Failed to fetch")
+            switch consumers.removeValue(forKey: reply.id) {
+            case .stream(let update): try update(success ? .complete : .failure)
+            case .promise(let promise): try context.reject(promise, typeError: "Failed to fetch")
+            case nil: break
             }
         case .read(let bytes):
             guard let reader = readers.removeValue(forKey: reply.id) else { return false }
@@ -242,7 +298,7 @@ final class ScriptFetches {
         readers.removeAll()
         active.removeAll()
         pending.removeAll()
-        promises.removeAll()
+        consumers.removeAll()
         inbox.state.withLock { $0 = Inbox.State() }
     }
 }
