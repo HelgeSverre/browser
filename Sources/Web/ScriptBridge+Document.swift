@@ -6,13 +6,38 @@ import Networking
 /// A windowless HTML document inherits the creator's origin, independently of its URL.
 private final class DocumentImplementation {
     let origin: HTTPOrigin?
+    let address: String
 
-    init(origin: HTTPOrigin?) {
+    init(origin: HTTPOrigin?, address: String) {
+        self.address = address
         self.origin = origin
     }
 }
 
+private final class DOMParser {}
+
 extension ScriptBridge {
+    func installDOMParser() {
+        let parser = context.installHostInterface(WebInterface.webDOMParser.rawValue, length: 0) {
+            object,
+            _ in
+            object.hostState = DOMParser()
+        }
+        parser.method("parseFromString", length: 2) { [weak self] receiver, arguments in
+            guard let self, case .object(let object) = receiver, object.hostState is DOMParser else {
+                throw JSError.type("Expected a DOMParser")
+            }
+            guard arguments.count >= 2 else { throw JSError.type("Expected markup and a content type") }
+            let source = try context.string(arguments[0])
+            switch try context.string(arguments[1]) {
+            case "text/html": return try parseHTMLDocument(source)
+            case "text/xml", "application/xml", "application/xhtml+xml", "image/svg+xml":
+                throw JSHostException("NotSupportedError", "XML parsing is unavailable")
+            default: throw JSError.type("Invalid DOMParser content type")
+            }
+        }
+    }
+
     func installDOMImplementation(_ interface: JSHostInterface) {
         interface.method("createHTMLDocument", length: 0) { [weak self] receiver, arguments in
             guard let self, case .object(let object) = receiver,
@@ -27,19 +52,20 @@ extension ScriptBridge {
         }
     }
 
-    func installDocument(on object: JSObject, for node: Node, origin: HTTPOrigin?) {
+    func installDocument(on object: JSObject, for node: Node, origin: HTTPOrigin?, address: String) {
         let instance = context.makeHostObject(prototype: nodeInterfaces.implementation)
-        instance.hostState = DocumentImplementation(origin: origin)
+        instance.hostState = DocumentImplementation(origin: origin, address: address)
         implementation[object] = .object(instance)
         object.defineAccessor("domain") { .string(origin?.hostname ?? "") }
         installElementCollections(on: object, scope: node)
+        object.defineAccessor("compatMode") { .string(node.quirksMode ? "BackCompat" : "CSS1Compat") }
         guard node !== document else { return }
         for name in ["defaultView", "location"] {
             object.defineAccessor(name) { .null }
         }
         for (name, value) in [
-            ("URL", "about:blank"), ("documentURI", "about:blank"), ("contentType", "text/html"),
-            ("compatMode", "CSS1Compat"), ("readyState", "complete"),
+            ("URL", address), ("documentURI", address), ("contentType", "text/html"),
+            ("readyState", "complete"),
             ("characterSet", "UTF-8"), ("charset", "UTF-8"), ("inputEncoding", "UTF-8"),
         ] {
             object.defineAccessor(name) { .string(value) }
@@ -150,8 +176,17 @@ extension ScriptBridge {
 
     var documentBaseURL: URLRecord? { baseURL(for: document) }
 
-    private func baseURL(for owner: Node?) -> URLRecord? {
-        let fallback = URLRecord.parse(owner === document ? location.url.absoluteString : "about:blank")
+    func baseURL(for owner: Node?) -> URLRecord? {
+        let fallback: URLRecord?
+        if owner === document {
+            fallback = URLRecord.parse(location.url.absoluteString)
+        } else if case .object(let object) = wrap(owner), case .object(let instance) = implementation[object],
+            let state = instance.hostState as? DocumentImplementation
+        {
+            fallback = URLRecord.parse(state.address)
+        } else {
+            return nil
+        }
         guard
             let href = owner?.descendants.first(where: {
                 $0.namespace == .html && $0.tag == "base" && $0["href"] != nil

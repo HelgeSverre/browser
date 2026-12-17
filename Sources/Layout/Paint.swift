@@ -257,18 +257,32 @@ extension Engine {
                     }
                 }
                 if let image = box.image, rect.intersects(canvas) {
-                    let destination = space.snapped(box.objectRect(image.naturalSize, in: content))
+                    let fitted = box.objectRect(image.naturalSize, in: content)
+                    let destination = space.snapped(fitted)
+                    let clip = space.snapped(content)
                     let sampling: BitmapSampling =
                         switch box["image-rendering"] {
                         case "pixelated": .pixelated
                         case "crisp-edges", "optimizespeed": .crispEdges
                         default: .auto
                         }
-                    result.displayList.commands.append(
-                        .image(image.bitmap, destination, sampling: sampling),
-                        bounds: destination,
-                        clippedTo: space.snapped(content)
-                    )
+                    // Resolve the crop from the fitted image's CSS pixel edges.
+                    // Keep the visible area on the same backing grid as its box.
+                    if case .auto = sampling, !clip.contains(destination),
+                        let command = image.cropped(
+                            in: space.map(fitted.snapped(to: 1)),
+                            visible: destination.intersection(clip),
+                            scale: scale
+                        )
+                    {
+                        result.displayList.commands.append(command)
+                    } else {
+                        result.displayList.commands.append(
+                            .image(image.bitmap, destination, sampling: sampling),
+                            bounds: destination,
+                            clippedTo: clip
+                        )
+                    }
                 }
                 if let control = box.select, rect.intersects(canvas),
                     let indicator = control.indicatorCommand(
@@ -428,6 +442,24 @@ extension Engine {
         }
         interactions.apply(to: &result, candidates: candidates)
         return result
+    }
+}
+
+extension DecodedImage {
+    /// Map only the object's content clip to source pixels. Ancestor and viewport
+    /// clips must not change which source samples contribute to the visible pixels.
+    fileprivate func cropped(in destination: CGRect, visible: CGRect, scale: Double) -> DrawCommand? {
+        guard !visible.isEmpty, destination.intersects(visible),
+            destination.width * scale * 2 <= CGFloat(bitmap.width),
+            destination.height * scale * 2 <= CGFloat(bitmap.height)
+        else { return nil }
+        let source = CGRect(
+            x: (visible.minX - destination.minX) * CGFloat(bitmap.width) / destination.width,
+            y: (visible.minY - destination.minY) * CGFloat(bitmap.height) / destination.height,
+            width: visible.width * CGFloat(bitmap.width) / destination.width,
+            height: visible.height * CGFloat(bitmap.height) / destination.height
+        )
+        return .image(bitmap, visible, sampling: .cropped(source))
     }
 }
 
