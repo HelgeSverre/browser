@@ -1,0 +1,186 @@
+import CoreGraphics
+import CoreText
+import Foundation
+import Graphics
+import simd
+
+extension CGContext {
+    func configureTextRasterization() {
+        setShouldAntialias(true)
+        setAllowsAntialiasing(true)
+        setShouldSubpixelPositionFonts(true)
+        setShouldSubpixelQuantizeFonts(false)
+        setShouldSmoothFonts(false)
+        setAllowsFontSmoothing(false)
+    }
+}
+
+/// A shaped line with one set of glyph positions for immediate and texture drawing.
+struct GlyphLine {
+    private let line: CTLine
+    fileprivate let color: Color
+    private let origin: CGPoint
+    fileprivate let scale: Double
+    private let runs: [HorizontalRun]?
+
+    init(_ string: String, font: CTFont, color: Color, origin: CGPoint, spacing: TextSpacing, scale: Double) {
+        let text = attributedText(string, font: font, spacing: spacing, color: cgColor(color))
+        line = CTLineCreateWithAttributedString(text)
+        self.color = color
+        self.origin = origin
+        self.scale = scale
+        runs = horizontalRuns(in: line, origin: origin.x, scale: scale)
+    }
+
+    var canUseMask: Bool {
+        runs != nil && color.w == 1 && color.x.isFinite && color.y.isFinite && color.z.isFinite
+    }
+
+    var bounds: CGRect {
+        let padding = 2 / scale
+        return pixelRect(textBounds(line, at: origin).insetBy(dx: -padding, dy: -padding), scale: scale)
+            .integral
+    }
+
+    func rasterize(in bounds: CGRect) throws -> Raster {
+        _ = try rasterDimensions(size: bounds.size, scale: 1)
+        return try SoftwareRenderer.bitmap(in: bounds, scale: scale) { draw(in: $0) }
+    }
+
+    func draw(in context: CGContext, mask: Bool = false) {
+        context.saveGState()
+        defer {
+            context.restoreGState()
+            // The text matrix and position are separate from the saved graphics state.
+            context.textMatrix = .identity
+            context.textPosition = .zero
+        }
+        let baseline = origin.y.snapped(to: scale)
+        guard let runs else {
+            context.textMatrix = CGAffineTransform(scaleX: 1, y: -1)
+            context.textPosition = CGPoint(x: origin.x, y: baseline)
+            CTLineDraw(line, context)
+            return
+        }
+        context.translateBy(x: 0, y: baseline)
+        context.scaleBy(x: 1, y: -1)
+        context.textMatrix = .identity
+        context.textPosition = .zero
+        if !mask { context.setFillColor(cgColor(color)) }
+        for run in runs {
+            CTFontDrawGlyphs(run.font, run.glyphs, run.positions, run.glyphs.count, context)
+        }
+    }
+}
+
+private struct HorizontalRun {
+    let font: CTFont
+    let glyphs: [CGGlyph]
+    let positions: [CGPoint]
+}
+
+/// Keep color fonts, bidirectional text, marks and transformed runs on Core Text's
+/// whole-line path. Check every run before painting any glyphs.
+/// Snap the final position of each shaped glyph independently in backing pixels.
+private func horizontalRuns(in line: CTLine, origin: CGFloat, scale: Double) -> [HorizontalRun]? {
+    var result: [HorizontalRun] = []
+    for value in CTLineGetGlyphRuns(line) as NSArray {
+        let run = value as! CTRun
+        let count = CTRunGetGlyphCount(run)
+        guard count > 0, !CTRunGetStatus(run).contains(.rightToLeft),
+            CTRunGetTextMatrix(run).isIdentity,
+            let fontValue = (CTRunGetAttributes(run) as NSDictionary)[kCTFontAttributeName]
+        else { return nil }
+        let font = fontValue as! CTFont
+        guard CTFontGetMatrix(font).isIdentity,
+            !CTFontGetSymbolicTraits(font).contains(.traitColorGlyphs)
+        else { return nil }
+        var glyphs = [CGGlyph](repeating: 0, count: count)
+        var positions = [CGPoint](repeating: .zero, count: count)
+        CTRunGetGlyphs(run, CFRangeMake(0, count), &glyphs)
+        CTRunGetPositions(run, CFRangeMake(0, count), &positions)
+        for index in positions.indices {
+            guard glyphs[index] != 0, positions[index].y == 0 else { return nil }
+            positions[index].x = (origin + positions[index].x).snapped(to: scale * 4)
+        }
+        result.append(HorizontalRun(font: font, glyphs: glyphs, positions: positions))
+    }
+    return result
+}
+
+/// Reuse one 8-bit coverage bitmap within a software pass. Only clear and read
+/// the visible part of the current line, even if an earlier line was larger.
+struct GlyphMask {
+    private var scratch: CGContext?
+
+    private mutating func bitmap(width: Int, height: Int) -> CGContext? {
+        if let scratch, scratch.width >= width, scratch.height >= height { return scratch }
+        guard
+            let mask = CGContext(
+                data: nil,
+                width: width,
+                height: height,
+                bitsPerComponent: 8,
+                bytesPerRow: 0,
+                space: CGColorSpaceCreateDeviceGray(),
+                bitmapInfo: CGImageAlphaInfo.none.rawValue
+            )
+        else { return nil }
+        mask.configureTextRasterization()
+        mask.setFillColor(gray: 1, alpha: 1)
+        scratch = mask
+        return mask
+    }
+
+    mutating func composite(_ line: GlyphLine, into context: CGContext, origin: CGPoint) -> Bool {
+        let clip = pixelRect(context.boundingBoxOfClipPath, scale: line.scale).integral
+        let visible = line.bounds.intersection(clip)
+        guard !visible.isEmpty else { return true }
+        let target = visible.offsetBy(dx: -origin.x, dy: -origin.y)
+        guard target.minX >= 0, target.minY >= 0, target.maxX <= CGFloat(context.width),
+            target.maxY <= CGFloat(context.height), let storage = context.data
+        else { return false }
+
+        let width = Int(visible.width)
+        let height = Int(visible.height)
+        let pitch = context.bytesPerRow / MemoryLayout<Raster.Pixel>.stride
+        let start = Int(target.minY) * pitch + Int(target.minX)
+        context.flush()
+        let bytes = UnsafeMutableRawBufferPointer(start: storage, count: context.bytesPerRow * context.height)
+        return bytes.withMemoryRebound(to: Raster.Pixel.self) { pixels in
+            // Keep Core Graphics source-over on translucent surfaces. Check before writing.
+            for y in 0..<height {
+                let row = start + y * pitch
+                for x in 0..<width where pixels[row + x].w != 255 { return false }
+            }
+
+            guard let mask = bitmap(width: width, height: height), let buffer = mask.data else {
+                return false
+            }
+            mask.saveGState()
+            mask.clear(CGRect(x: 0, y: mask.height - height, width: width, height: height))
+            mask.translateBy(x: -visible.minX, y: CGFloat(mask.height) + visible.minY)
+            mask.scaleBy(x: line.scale, y: -line.scale)
+            line.draw(in: mask, mask: true)
+            mask.restoreGState()
+            mask.flush()
+
+            let ink = SIMD4<UInt16>(
+                (simd_clamp(line.color, .zero, Color(repeating: 1)) * 255).rounded(.toNearestOrAwayFromZero)
+            )
+            let coverage = UnsafeRawBufferPointer(start: buffer, count: mask.bytesPerRow * height)
+            for y in 0..<height {
+                let row = start + y * pitch
+                let alpha = y * mask.bytesPerRow
+                for x in 0..<width where coverage[alpha + x] > 0 {
+                    // Match the Metal glyph mask. Each contribution truncates separately.
+                    let a = UInt16(coverage[alpha + x])
+                    let foreground = (ink &* (a + 1)) &>> 8
+                    let background = (SIMD4<UInt16>(truncatingIfNeeded: pixels[row + x]) &* (256 - a)) &>> 8
+                    pixels[row + x] = SIMD4<UInt8>(truncatingIfNeeded: foreground &+ background)
+                }
+            }
+            return true
+        }
+    }
+}

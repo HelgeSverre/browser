@@ -8,7 +8,6 @@ import Synchronization
 private enum CompositorConstants {
     static let maxClipRegions = 4
     static let quadVertexCount = 6
-    static let textPaddingPixels = 2.0
 }
 
 extension TilePattern {
@@ -106,21 +105,7 @@ private struct TextTexture {
     let font: CTFont
     let texture: any MTLTexture
     let bounds: CGRect
-}
-
-private struct PositionedRaster {
-    let raster: Raster
-    let bounds: CGRect
-
-    init(raster: Raster, logicalOrigin: CGPoint, scale: Double) {
-        self.raster = raster
-        self.bounds = CGRect(
-            x: logicalOrigin.x * CGFloat(scale),
-            y: logicalOrigin.y * CGFloat(scale),
-            width: CGFloat(raster.width),
-            height: CGFloat(raster.height)
-        )
-    }
+    let canUseMask: Bool
 }
 
 private struct EncodeContext {
@@ -303,6 +288,7 @@ final class GPUCompositor {
         origin: CGPoint,
         commandBuffer: any MTLCommandBuffer,
         scale: Double,
+        transparencyLayer: Bool = false,
         groupPixels: inout Int
     ) throws {
         func beginPass(_ action: MTLLoadAction) throws -> EncodeContext {
@@ -426,7 +412,7 @@ final class GPUCompositor {
                     phase: position - pixels
                 )
                 let run = try text.value(for: key) {
-                    let placed = try rasterizeText(
+                    let line = GlyphLine(
                         string,
                         font: font,
                         color: color,
@@ -434,15 +420,25 @@ final class GPUCompositor {
                         spacing: spacing,
                         scale: scale
                     )
-                    let texture = try makeTexture(from: placed.raster)
-                    let bounds = placed.bounds.offsetBy(dx: -pixels.x, dy: -pixels.y)
-                    let run = TextTexture(font: font, texture: texture, bounds: bounds)
+                    let bounds = line.bounds
+                    let texture = try makeTexture(from: line.rasterize(in: bounds))
+                    let run = TextTexture(
+                        font: font,
+                        texture: texture,
+                        bounds: bounds.offsetBy(dx: -pixels.x, dy: -pixels.y),
+                        canUseMask: line.canUseMask
+                    )
                     return (run, texture.allocatedSize + string.utf8.count)
                 }
+                let mask =
+                    run.canUseMask && !transparencyLayer
+                    && clips.allSatisfy {
+                        $0.exclude == 0 && $0.radii == .zero && $0.bounds.integral == $0.bounds
+                    }
                 try encodeItem(
                     run.bounds.offsetBy(dx: pixels.x, dy: pixels.y),
-                    color: SIMD4(1, 1, 1, 1),
-                    kind: .pixelAlignedTexture,
+                    color: color,
+                    kind: mask ? .glyphMask : .pixelAlignedTexture,
                     texture: run.texture,
                     clips: clips,
                     context: pass
@@ -477,6 +473,7 @@ final class GPUCompositor {
                     origin: groupBounds.origin,
                     commandBuffer: commandBuffer,
                     scale: scale,
+                    transparencyLayer: effects.filters.isEmpty,
                     groupPixels: &groupPixels
                 )
                 pass = try beginPass(.load)
@@ -660,28 +657,4 @@ final class GPUCompositor {
         )
         return texture
     }
-}
-
-private func rasterizeText(
-    _ string: String,
-    font: CTFont,
-    color: Color,
-    origin: CGPoint,
-    spacing: TextSpacing,
-    scale: Double
-) throws -> PositionedRaster {
-    let line = makeTextLine(string, font: font, color: color, spacing: spacing)
-    let padding = CGFloat(CompositorConstants.textPaddingPixels / scale)
-    let lineBounds = textBounds(line, at: origin)
-    // Align only the texture to the device pixel grid. Core Text needs the
-    // fractional glyph origin inside it to match direct rendering.
-    let bounds = pixelRect(lineBounds.insetBy(dx: -padding, dy: -padding), scale: scale).integral
-    let topLeft = CGPoint(x: bounds.minX / scale, y: bounds.minY / scale)
-    let baseline = CGPoint(x: origin.x - topLeft.x, y: origin.y - topLeft.y)
-    let list = DisplayList(
-        size: CGSize(width: bounds.width / scale, height: bounds.height / scale),
-        commands: [.text(string, font, color, origin: baseline, spacing: spacing)]
-    )
-    let raster = try SoftwareRenderer.rasterize(list, scale: scale)
-    return PositionedRaster(raster: raster, logicalOrigin: topLeft, scale: scale)
 }
