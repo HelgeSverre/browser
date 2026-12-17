@@ -21,6 +21,9 @@ final class BookmarksBar: NSView {
         }
     }
 
+    /// The side its folder lists and editing panels open on: towards the page, away from the window edge.
+    var popoverEdge: PopoverEdge { edge == .top ? .below : .above }
+
     /// Open a link. The flag asks for a new tab.
     var onOpen: (URL, _ inNewTab: Bool) -> Void = { _, _ in }
     var onImport: () -> Void = {}
@@ -167,7 +170,7 @@ final class BookmarksBar: NSView {
             source,
             relativeTo: anchor,
             rect: rect,
-            edge: edge == .top ? .below : .above,
+            edge: popoverEdge,
             alignment: alignment
         )
     }
