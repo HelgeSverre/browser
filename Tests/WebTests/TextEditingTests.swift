@@ -106,6 +106,139 @@ import Testing
         #expect(address.controlValue == "q")
     }
 
+    @Test func multipleClicksAndDragsSelectWholeUnitsInBothDirections() async throws {
+        let page = Page(
+            html: """
+                <style>textarea,input { font:16px/22px monospace; width:180px }</style>
+                <textarea rows=5 style="width:9ch">one two end
+                next row</textarea><input value="go now"><input type=password value="a b">
+                """,
+            url: URL(string: "https://example.org/")!
+        )
+        defer { page.close() }
+        let session = BrowserSession()
+        let viewport = CGSize(width: 320, height: 280)
+        try await page.prepare(session: session, scripting: false, viewport: LayoutViewport(size: viewport))
+        let layout = page.makeLayout(viewport: viewport)
+        _ = layout.paint(scroll: 0)
+        let area = try #require(page.document.descendants.first { $0.tag == "textarea" })
+        let field = try #require(page.document.descendants.first { $0.tag == "input" })
+        let password = try #require(page.document.descendants.first { $0.isPasswordField })
+        func point(_ node: Node, at offset: Int, clicks: Int = 0, shift: Bool = false) async throws {
+            let caret = try #require(
+                layout.textControlPosition(in: node, from: offset, movingByLines: 0, scroll: 0)
+            )
+            var mouse = MouseEventDetails()
+            mouse.detail = clicks
+            mouse.buttons = 1
+            mouse.modifiers.shiftKey = shift
+            mouse.clientX = caret.rect.midX
+            mouse.clientY = caret.rect.midY
+            let id = ObjectIdentifier(node)
+            let event = DocumentInput(
+                documentID: ObjectIdentifier(page.document),
+                action: .pointer(clicks > 0 ? .down : .move, target: id, focus: id, mouse: mouse)
+            )
+            _ = try await page.runDueTask(session: session, input: event)
+        }
+        try await point(area, at: 6, clicks: 2)
+        #expect(area.textSelection?.range == 4..<7)
+        try await point(area, at: 1)
+        #expect(area.textSelection?.range == 0..<7)
+        #expect(area.textSelection?.direction == .backward)
+        try await point(area, at: 9)
+        #expect(area.textSelection?.range == 4..<11)
+        #expect(area.textSelection?.direction == .forward)
+        try await point(area, at: 2, clicks: 1, shift: true)
+        #expect(area.textSelection?.range == 0..<11)
+        try await point(area, at: 5, clicks: 3)
+        #expect(area.textSelection?.range == 0..<12)
+        try await point(area, at: 13)
+        #expect(area.textSelection?.range == 0..<20)
+        // The second painted line starts at "end", inside the first paragraph.
+        func command(_ name: String) async throws {
+            var key = KeyboardEventDetails(key: name, code: name)
+            key.modifiers.metaKey = true
+            let event = DocumentInput(
+                documentID: ObjectIdentifier(page.document),
+                action: .key(key, down: true)
+            )
+            _ = try await page.runDueTask(session: session, input: event)
+        }
+        try await point(area, at: 10, clicks: 1)
+        try await command("ArrowLeft")
+        #expect(area.textSelection?.range == 8..<8)
+        try await point(area, at: 10, clicks: 1)
+        try await command("Backspace")
+        #expect(area.controlValue == "one two d\nnext row")
+        try await point(field, at: 1, clicks: 2)
+        #expect(field.textSelection?.range == 0..<2)
+        try await point(field, at: 1, clicks: 3)
+        #expect(field.textSelection?.range == 0..<6)
+        try await point(field, at: 5, clicks: 1)
+        try await point(field, at: 1, clicks: 1, shift: true)
+        #expect(field.textSelection?.range == 1..<5)
+        try await point(field, at: 4, clicks: 1, shift: true)
+        #expect(field.textSelection?.range == 1..<4)
+        try await point(password, at: 1, clicks: 2)
+        #expect(password.textSelection?.range == 0..<3)
+    }
+
+    @Test func modifiedArrowsAndDeletionRespectTheCurrentSelectionAndEditEvents() throws {
+        let field = Node(tag: "textarea")
+        let editor = TextEditing()
+        func key(_ name: String, command: Bool = false, shift: Bool = false) throws {
+            var key = KeyboardEventDetails(key: name, code: name)
+            key.modifiers.metaKey = command
+            key.modifiers.altKey = !command
+            key.modifiers.shiftKey = shift
+            #expect(try editor.handle(key, in: field, focused: { true }))
+        }
+        field.setControlValue("one two\nélan fin")
+        try key("ArrowLeft")
+        #expect(field.textSelection?.range == 13..<13)
+        try key("ArrowUp", shift: true)
+        #expect(field.textSelection?.range == 8..<13)
+        #expect(field.textSelection?.direction == .backward)
+        try key("ArrowDown", shift: true)
+        #expect(field.textSelection?.range == 13..<16)
+        try key("ArrowUp", command: true)
+        try key("ArrowRight", shift: true)
+        #expect(field.textSelection?.range == 0..<3)
+        try key("ArrowRight", command: true)
+        #expect(field.textSelection?.range == 7..<7)
+        var log: [String] = []
+        _ = field.addEventListener("beforeinput") { event in
+            if log.isEmpty { event.preventDefault() }
+            log.append(event.input?.inputType ?? "")
+        }
+        _ = field.addEventListener("input") { event in log.append(event.input?.inputType ?? "") }
+        _ = field.addEventListener("change") { _ in log.append("change") }
+        try key("Backspace")
+        #expect(field.controlValue == "one two\nélan fin")
+        try key("Backspace")
+        #expect(field.controlValue == "one \nélan fin")
+        try key("Backspace", command: true)
+        #expect(field.controlValue == "\nélan fin")
+        try key("Delete")
+        #expect(field.controlValue == " fin")
+        field.setTextSelection(start: 1, end: 2)
+        try key("Delete")
+        #expect(field.controlValue == " in")
+        field.setAttribute("readonly", value: "")
+        try key("Backspace", command: true)
+        #expect(field.controlValue == " in")
+        editor.commit(field)
+        #expect(
+            log == [
+                "deleteWordBackward", "deleteWordBackward", "deleteWordBackward",
+                "deleteSoftLineBackward", "deleteSoftLineBackward",
+                "deleteWordForward", "deleteWordForward",
+                "deleteContentForward", "deleteContentForward", "change",
+            ]
+        )
+    }
+
     @Test func cancelableEditsCommitOnceBeforeBlur() async throws {
         let page = Page(
             html: """

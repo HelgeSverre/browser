@@ -8,6 +8,7 @@ import Graphics
 /// in the control's text coordinates for subsequent vertical moves.
 package struct TextControlCaret: Sendable {
     package let offset: Int
+    package let lineRange: Range<Int>
     package let preferredX: Double
     package let rect: CGRect
 }
@@ -299,6 +300,9 @@ final class TextControlGeometry {
             ? 0 : delta == 0 ? min(display, source.range.upperBound) : destination.offset(at: goal)
         return TextControlCaret(
             offset: sourceOffset(target),
+            lineRange: showsPlaceholder
+                ? 0..<0
+                : sourceOffset(destination.range.lowerBound)..<sourceOffset(destination.range.upperBound),
             preferredX: goal,
             rect: CGRect(
                 x: origin.x + destination.x(for: target),
