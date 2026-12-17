@@ -471,10 +471,10 @@ final class Test262Runner {
         if case .object(let constructor)? = try? interpreter.get(object, "constructor"),
             case .string(let name)? = try? interpreter.get(constructor, "name")
         {
-            type = name
+            type = name.text
         }
         var message = ""
-        if case .string(let text)? = try? interpreter.get(object, "message") { message = text }
+        if case .string(let text)? = try? interpreter.get(object, "message") { message = text.text }
         let isLimit = type == "RangeError" && limitMarkers.contains(where: message.contains)
         return Thrown(type: type, detail: "\(type): \(message)", isLimit: isLimit)
     }
@@ -485,10 +485,10 @@ final class Test262Runner {
         if case .object(let constructor)? = try? interpreter.get(object, "constructor"),
             case .string(let name)? = try? interpreter.get(constructor, "name")
         {
-            type = name
+            type = name.text
         }
         var message = ""
-        if case .string(let text)? = try? interpreter.get(object, "message") { message = text }
+        if case .string(let text)? = try? interpreter.get(object, "message") { message = text.text }
         return "\(type): \(message)"
     }
 }

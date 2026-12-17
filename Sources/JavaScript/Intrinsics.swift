@@ -365,7 +365,7 @@ extension JSInterpreter {
                 guard try interpreter.getOwnProperty(target, .string(key))?.enumerable == true else {
                     continue
                 }
-                values.append(try interpreter.get(target, key))
+                values.append(try interpreter.get(target, .string(key)))
             }
             return .object(interpreter.makeArray(values))
         }
@@ -378,7 +378,7 @@ extension JSInterpreter {
                     continue
                 }
                 entries.append(
-                    .object(interpreter.makeArray([.string(key), try interpreter.get(target, key)]))
+                    .object(interpreter.makeArray([.string(key), try interpreter.get(target, .string(key))]))
                 )
             }
             return .object(interpreter.makeArray(entries))
@@ -586,8 +586,8 @@ extension JSInterpreter {
         return true
     }
 
-    func enumerableKeys(of object: JSObject) throws -> [String] {
-        var keys: [String] = []
+    func enumerableKeys(of object: JSObject) throws -> [JSString] {
+        var keys: [JSString] = []
         for key in try ownStringKeys(object) {
             try step()
             if try getOwnProperty(object, .string(key))?.enumerable == true { keys.append(key) }
@@ -775,7 +775,7 @@ extension JSInterpreter {
                 length = max(JSNumber.toIntegerOrInfinity(targetLength) - Double(boundArguments.count), 0)
             }
             var name = ""
-            if case .string(let targetName) = try interpreter.get(target, "name") { name = targetName }
+            if case .string(let targetName) = try interpreter.get(target, "name") { name = targetName.text }
             bound.defineOwn(
                 "length",
                 JSProperty(slot: .data(.number(length)), writable: false, enumerable: false)
@@ -791,7 +791,7 @@ extension JSInterpreter {
                 throw JSError.type("Function.prototype.toString requires a function")
             }
             var name = ""
-            if case .string(let value) = try interpreter.get(function, "name") { name = value }
+            if case .string(let value) = try interpreter.get(function, "name") { name = value.text }
             return .string("function \(name)() { [native code] }")
         }
     }

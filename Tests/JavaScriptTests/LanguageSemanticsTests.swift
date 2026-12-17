@@ -378,6 +378,12 @@ struct LanguageSemanticsTests {
             return request
         }
         #expect(throws: JSError.type("unsupported import attribute 'class'")) { try graph.link("entry") }
+        let distinct = try context.parseModule(
+            #"import "m" with { "\uD800": "x", "\uD801": "y", "\uFFFD": "z" }"#,
+            sourceName: "distinct.js",
+            importMeta: JSObject()
+        )
+        #expect(distinct.requestedModules.first?.attributes.count == 3)
     }
 
     @Test("Anonymous default functions are hoisted and declarations can precede another statement")
@@ -468,6 +474,7 @@ struct LanguageSemanticsTests {
             #"import { '\u{D800}' as x } from 'm'"#,
             #"export * as '\uD800' from 'm'"#,
             #"import 'm' with { 't\u0079pe': 'a', type: 'b' }"#,
+            #"import 'm' with { '\u{D800}': 'a', '\uD800': 'b' }"#,
             "export * from 'm' with { x: 1 }",
             "import 'm' with { ['x']: 'y' }",
             #"import 'm' with { x: '\1' }"#,

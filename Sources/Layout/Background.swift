@@ -211,7 +211,7 @@ extension Gradient {
             if positions.isEmpty { raw.append((nil, color)) }
             for position in positions { raw.append((position, color)) }
         }
-        guard (2...64).contains(raw.count) else { return nil }
+        guard raw.count >= 2 else { return nil }
         // Distribute unpositioned color stops between adjacent positioned stops.
         let first = raw[0].0 ?? 0
         var stops = [(first, raw[0].1)]

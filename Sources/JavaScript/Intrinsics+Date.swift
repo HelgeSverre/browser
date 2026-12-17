@@ -368,7 +368,7 @@ extension JSInterpreter {
                 } else {
                     let primitive = try interpreter.toPrimitive(arguments[0])
                     if case .string(let text) = primitive {
-                        time = JSTime.parse(text)
+                        time = JSTime.parse(text.text)
                     } else {
                         time = JSTime.timeClip(try interpreter.toNumber(primitive))
                     }

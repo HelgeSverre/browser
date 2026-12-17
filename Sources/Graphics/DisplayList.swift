@@ -247,7 +247,7 @@ public struct Gradient {
         pattern: TilePattern? = nil
     ) {
         guard pattern?.isValid != false, aspectRatio.isFinite && aspectRatio > 0,
-            (2...64).contains(stops.count), origin.x.isFinite, origin.y.isFinite,
+            stops.count >= 2, origin.x.isFinite, origin.y.isFinite,
             stops.allSatisfy({ $0.0.isFinite })
         else { return nil }
         self.origin = origin

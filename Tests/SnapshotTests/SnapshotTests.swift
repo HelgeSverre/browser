@@ -100,6 +100,12 @@ struct SnapshotTests {
         #expect(flags(full) == Array(repeating: true, count: 6))
         #expect(full.comparison?.reference.lastPathComponent == "old.png")
         #expect(full.comparison?.difference.lastPathComponent == "diff.png")
+        #expect(try Options.parse(["page.html", "page.png", "4096", "4096", "--scale", "4"]) != nil)
+        #expect(try Options.parse(["page.html", "page.png", "8192", "8192", "--scale", "2"]) != nil)
+        #expect(try Options.parse(["page.html", "page.png", "8", "9000", "--scale", "5"]) != nil)
+        #expect(
+            try Options.parse(["page.html", "page.png", "8192", "100", "--scale", "4", "--metal"]) != nil
+        )
         #expect(try Options.parse(["--help"]) == nil)
     }
 
@@ -108,15 +114,12 @@ struct SnapshotTests {
         arguments: [
             (["page.html", "page.png", "320"], "Missing required argument <height>"),
             (["page.html", "page.png", "0", "200"], "Invalid value '0' for <width>"),
-            (["page.html", "page.png", "320", "8193"], "Invalid value '8193' for <height>"),
             (
-                ["page.html", "page.png", "320", "200", "--scale", "5"],
-                "Invalid value '5' for --scale <factor>"
+                ["page.html", "page.png", "320", "200", "--scale", "0"],
+                "Invalid value '0' for --scale <factor>"
             ),
             (["page.html", "page.png", "320", "200", "--scale"], "Option '--scale' requires <factor>"),
-            (["page.html", "page.png", "8192", "8192"], "exceeds the render limits"),
-            (["page.html", "page.png", "4096", "4096", "--scale", "4"], "exceeds the render limits"),
-            (["page.html", "page.png", "8192", "100", "--scale", "4"], "exceeds the render limits"),
+            (["page.html", "page.png", String(Int.max), "2"], "exceeds the render limits"),
             (
                 ["page.html", "page.png", "320", "200", "--compare", "old.png"],
                 "Option '--compare' requires <reference.png> <diff.png>"
@@ -132,6 +135,20 @@ struct SnapshotTests {
             result.errors.contains("Usage: Snapshot [options] <file-or-url> <output.png> <width> <height>")
         )
         #expect(result.output.isEmpty)
+    }
+
+    @Test(arguments: [false, true])
+    func fullPageCaptureCanExceedASingleTexture(metal: Bool) async throws {
+        if metal && MTLCreateSystemDefaultDevice() == nil { return }
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appending(path: "page.html")
+        let image = folder.appending(path: "page.png")
+        try Data("<body style='margin:0;height:20000px'>".utf8).write(to: file)
+        let result = await run([file.path, image.path, "4", "8", "--full-page"] + (metal ? ["--metal"] : []))
+        try #require(result.status == 0)
+        #expect(try PNG.read(image).height == 20_000)
     }
 
     @Test(arguments: [false, true])

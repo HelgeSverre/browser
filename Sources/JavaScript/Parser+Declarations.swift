@@ -45,7 +45,7 @@ extension JSParser {
                 nonArrowStarts.removeAll()
                 lastParenthesized = (-1, -1)
             }
-            inner.parameters = Set(node.parameters.lazy.map(JSName.init))
+            inner.parameters = Set(node.parameters.lazy.map { JSString($0) })
             inner.allowsAwait = isAsync
             inner.allowsYield = isGenerator
             guard consume("{") else { throw JSSyntaxFailure("expected function body") }
@@ -101,8 +101,8 @@ extension JSParser {
         if inner.parameters.count != node.parameters.count,
             inner.strict || node.formals != nil || node.isArrow || node.isMethod
         {
-            var seen: Set<JSName> = []
-            for name in node.parameters where !seen.insert(JSName(name)).inserted {
+            var seen: Set<JSString> = []
+            for name in node.parameters where !seen.insert(JSString(name)).inserted {
                 throw JSSyntaxFailure("duplicate parameter name '\(name)'")
             }
         }
@@ -420,7 +420,7 @@ extension JSParser {
                 throw JSSyntaxFailure("expected '=>' after arrow parameters")
             }
             advance()
-            inner.parameters = Set(node.parameters.lazy.map(JSName.init))
+            inner.parameters = Set(node.parameters.lazy.map { JSString($0) })
             for name in node.parameters { try checkBindingName(name) }
             inner.isGenerator = false
             inner.isAsync = isAsync

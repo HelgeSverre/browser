@@ -17,27 +17,19 @@ package typealias JSDynamicImportHandler = (JSDynamicImportRequest) throws -> JS
 /// A module request includes its attributes even when the host only loads JavaScript.
 package struct JSModuleRequest: Hashable {
     package struct Attribute: Hashable {
-        package let key: String
-        package let value: String
-
-        package static func == (lhs: Self, rhs: Self) -> Bool {
-            lhs.key.utf16.elementsEqual(rhs.key.utf16) && lhs.value.utf16.elementsEqual(rhs.value.utf16)
-        }
+        package let key: JSString
+        package let value: JSString
     }
 
-    package let specifier: String
+    package let specifier: JSString
     /// WithClauseToAttributes sorts by key, independent of declaration order.
     package let attributes: [Attribute]
-
-    package static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.specifier.utf16.elementsEqual(rhs.specifier.utf16) && lhs.attributes == rhs.attributes
-    }
 
     package func javaScriptSpecifier() throws -> String {
         if let attribute = attributes.first {
             throw JSError.type("unsupported import attribute '\(attribute.key)'")
         }
-        return specifier
+        return specifier.text
     }
 }
 
@@ -61,7 +53,7 @@ enum JSExportEntry: Equatable {
 /// Parsed ECMAScript module source. The embedding host owns the identity and resolves its requests.
 package final class JSModuleRecord: JSReferenceHolder {
     package var requestedModules: [JSModuleRequest] { program.moduleRequests }
-    package var requestedSpecifiers: [String] { requestedModules.map(\.specifier) }
+    package var requestedSpecifiers: [String] { requestedModules.map(\.specifier.text) }
     fileprivate let program: JSProgramNode
     fileprivate let imports: [JSImportEntry]
     let exports: [JSExportEntry]
@@ -275,7 +267,7 @@ package final class JSModuleGraph {
 
     private struct ExportResolutionKey: Hashable {
         let record: ObjectIdentifier
-        let name: JSName
+        let name: JSString
     }
 
     private func start(_ entry: String) throws -> (JSValue, JSObject?) {
@@ -427,7 +419,8 @@ package final class JSModuleGraph {
     ) throws -> (scope: JSScope, name: String)? {
         guard depth < 128 else { throw JSError.range("module graph is too deep") }
         guard let identity = record.identity, let scope = record.scope else { return nil }
-        guard seen.insert(ExportResolutionKey(record: ObjectIdentifier(record), name: JSName(name))).inserted
+        guard
+            seen.insert(ExportResolutionKey(record: ObjectIdentifier(record), name: JSString(name))).inserted
         else {
             return nil
         }
@@ -465,7 +458,8 @@ package final class JSModuleGraph {
             guard let found = try resolved(name, from: target, depth: depth + 1, seen: &seen) else {
                 continue
             }
-            if let candidate, candidate.scope !== found.scope || JSName(candidate.name) != JSName(found.name)
+            if let candidate,
+                candidate.scope !== found.scope || JSString(candidate.name) != JSString(found.name)
             {
                 throw JSError.syntax("ambiguous module export '\(name)'")
             }
@@ -482,19 +476,19 @@ package final class JSModuleGraph {
         from record: JSModuleRecord,
         depth: Int,
         visited: inout Set<ObjectIdentifier>
-    ) throws -> Set<JSName> {
+    ) throws -> Set<JSString> {
         guard depth < 128 else { throw JSError.range("module graph is too deep") }
         guard let identity = record.identity else { return [] }
         guard visited.insert(ObjectIdentifier(record)).inserted else { return [] }
-        var names: Set<JSName> = []
+        var names: Set<JSString> = []
         for entry in record.exports {
             switch entry {
             case .local(let exportedName, _), .indirect(let exportedName, _, _):
-                names.insert(JSName(exportedName))
+                names.insert(JSString(exportedName))
             case .all(let request):
                 let target = try link(request, from: identity, depth: depth + 1)
                 var inherited = try exportedNames(from: target, depth: depth + 1, visited: &visited)
-                inherited.remove(JSName("default"))
+                inherited.remove(JSString("default"))
                 names.formUnion(inherited)
             }
         }

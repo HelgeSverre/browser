@@ -458,7 +458,8 @@ extension JSParser {
             do {
                 let (pattern, flags) = try tokens.regularExpression(at: index)
                 advance()
-                return .regExp(pattern, try JSInterpreter.compileRegExp(pattern, flags))
+                let source = JSString(pattern)
+                return .regExp(source, try JSInterpreter.compileRegExp(source, flags))
             } catch var failure as JSSyntaxFailure {
                 failure.tokenIndex = start
                 throw failure
@@ -621,20 +622,20 @@ extension JSParser {
         switch token.kind {
         case .identifier(let name), .keyword(let name):
             advance()
-            return (.fixed(name), name)
+            return (.fixed(JSString(name)), name)
         case .string(let value):
             if token.legacyOctal, state.strict { throw JSSyntaxFailure("octal escape in strict mode code") }
             advance()
-            return (.fixed(value), value)
+            return (.fixed(value), value.text)
         case .number(let value):
             if token.legacyOctal, state.strict { throw JSSyntaxFailure("octal literal in strict mode code") }
             advance()
             let name = JSNumber.string(from: value)
-            return (.fixed(name), name)
+            return (.fixed(JSString(name)), name)
         case .bigInt(let value):
             advance()
             let name = value.description
-            return (.fixed(name), name)
+            return (.fixed(JSString(name)), name)
         case .punctuator("["):
             advance()
             let value = try assignment()
@@ -645,9 +646,9 @@ extension JSParser {
     }
 
     private func templateParts(_ head: JSTemplateSegment, tagged: Bool) throws -> (
-        (strings: [String?], raw: [String]), [JSExpression]
+        (strings: [JSString?], raw: [String]), [JSExpression]
     ) {
-        var strings: [String?] = []
+        var strings: [JSString?] = []
         var raw: [String] = []
         var expressions: [JSExpression] = []
         var part = head
