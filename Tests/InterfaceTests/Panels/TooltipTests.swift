@@ -368,19 +368,24 @@ struct TooltipTests {
 
         let long = "The Annual Report of the Society for Very Long Page Titles, Volume Two"
         #expect(try titleShown(on: tab(long, width: TabItemStyle.maxWidth, in: host)) == long)
-        // A compact tab shows only its mark, as a pinned one does. Under the pointer its close mark
-        // covers its middle, so the title shows beside it.
-        #expect(try titleShown(on: tab(short, width: 34, in: host), at: 4) == short)
-        #expect(try titleShown(on: tab(short, width: 34, in: host), at: 17) == nil)
-        let pinned = tab(short, width: TabItemStyle.maxWidth, in: host)
-        pinned.isPinned = true
-        pinned.frame.size.width = TabItemStyle.pinnedWidth
-        pinned.layoutSubtreeIfNeeded()
-        #expect(try titleShown(on: pinned) == short)
-        // A narrower audio mark leaves less room for the title.
+        // The strip uses the same mark-only presentation for compact and pinned tabs.
+        let mark = tab(short, width: TabItemStyle.pinnedWidth, in: host)
+        mark.leading = .letter(short, .teal)
+        mark.isPinned = true
+        mark.layoutSubtreeIfNeeded()
+        #expect(try titleShown(on: mark, at: mark.bounds.midX) == short)
+        mark.isAudible = true
+        mark.layoutSubtreeIfNeeded()
+        #expect(try titleShown(on: mark, at: mark.bounds.midX) == nil)
+        #expect(try titleShown(on: mark, at: 4) == short)
+        // An audio mark leaves less room for the title.
         let audible = tab(short, width: fittingWidth(short) + 21, in: host)
         #expect(try titleShown(on: audible) == nil)
         audible.isAudible = true
+        audible.layoutSubtreeIfNeeded()
+        #expect(try titleShown(on: audible) == short)
+        audible.isAudible = false
+        audible.leading = .letter(short, .teal)
         audible.layoutSubtreeIfNeeded()
         #expect(try titleShown(on: audible) == short)
         // The full title stays the tab's name either way.
@@ -410,6 +415,22 @@ struct TooltipTests {
         #expect(!tooltip.isShown)
         try move(item, to: 14)
         #expect(tooltip.shownText == item.title)
+
+        // A control can also move under a resting pointer.
+        item.isAudible = false
+        item.layoutSubtreeIfNeeded()
+        try move(item, to: audio)
+        #expect(tooltip.shownText == item.title)
+        item.isAudible = true
+        item.layoutSubtreeIfNeeded()
+        #expect(!tooltip.isShown)
+        item.isAudible = false
+        item.layoutSubtreeIfNeeded()
+        clock.advance(by: TooltipStyle.delay)
+        #expect(tooltip.shownText == item.title)
+        item.frame.size.width = audio + TabItemStyle.trailingPadding + TabItemStyle.close / 2
+        item.layoutSubtreeIfNeeded()
+        #expect(!tooltip.isShown)
     }
 
     @Test func aTabTitleFollowsItsRoomAndItsText() throws {
@@ -457,6 +478,9 @@ struct TooltipTests {
         default: item.isHidden = true
         }
         #expect(!tooltip.isShown)
+        // A background title update must not revive dismissed help.
+        item.title += " (updated)"
+        item.layoutSubtreeIfNeeded()
         clock.advance(by: 2 * TooltipStyle.delay)
         #expect(!tooltip.isShown)
         #expect(clock.waiting == 0)

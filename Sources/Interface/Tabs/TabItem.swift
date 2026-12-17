@@ -201,8 +201,11 @@ public final class TabItem: InteractiveView, TooltipOwner {
 
     public override func layout() {
         super.layout()
-        defer { refreshTooltip() }
-        titleRoom = 0
+        var titleRoom: CGFloat = 0
+        defer {
+            tooltipText = !title.isEmpty && (isPinned || label.textWidth > titleRoom) ? title : nil
+            refreshTooltip()
+        }
         let slotY = ((bounds.height - slot.side) / 2).rounded()
         slot.isHidden = !slot.isOccupied || (isPinned && showsAudio)
         label.isHidden = isPinned
@@ -264,18 +267,21 @@ public final class TabItem: InteractiveView, TooltipOwner {
 
     public override func mouseEntered(with event: NSEvent) {
         super.mouseEntered(with: event)
-        followTitle(event)
+        pointerInWindow = event.locationInWindow
+        refreshTooltip()
     }
 
     public override func mouseMoved(with event: NSEvent) {
         closeHovered = isOverClose(event)
-        followTitle(event)
+        pointerInWindow = event.locationInWindow
+        refreshTooltip()
     }
 
     public override func mouseExited(with event: NSEvent) {
         super.mouseExited(with: event)
         closeHovered = false
-        followTitle(nil)
+        pointerInWindow = nil
+        refreshTooltip()
     }
 
     // MARK: Tooltip
@@ -283,45 +289,35 @@ public final class TabItem: InteractiveView, TooltipOwner {
     /// The tooltip the title shows in. Items share the kit's one with every control.
     var tooltip = Tooltip.shared
 
-    /// The width the title was given at the last layout.
-    private var titleRoom: CGFloat = 0
-    /// The tooltip text at the last layout, to notice when it changes.
-    private var offeredTooltip: String?
-    /// Whether the pointer rests on the item away from its close and audio marks.
-    private var isPointerOnTitle = false
-
-    var tooltipText: String? {
-        guard !title.isEmpty, isPinned || label.textWidth > titleRoom else { return nil }
-        return title
-    }
+    private(set) var tooltipText: String?
     var tooltipShortcut: String? { nil }
 
-    /// The close and audio marks are actions with looks of their own, so the title never covers them.
-    private func followTitle(_ event: NSEvent?) {
-        let onTitle =
-            event.map { event in
-                let point = convert(event.locationInWindow, from: nil)
-                let onClose = !isPinned && closeRect.contains(point)
-                return !onClose && !(showsAudio && audio.frame.contains(point))
-            } ?? false
-        guard onTitle != isPointerOnTitle else { return }
-        isPointerOnTitle = onTitle
-        if isPointerOnTitle {
-            tooltip.pointerEntered(self)
-        } else {
-            tooltip.pointerExited(self)
-        }
+    private var pointerInWindow: NSPoint?
+    private var offeredTooltip: String?
+
+    /// A resize or a new audio mark can put a control under a resting pointer.
+    private var isPointerOnTitle: Bool {
+        guard let pointerInWindow else { return false }
+        let point = convert(pointerInWindow, from: nil)
+        return visibleRect.contains(point)
+            && (isPinned || !closeRect.contains(point))
+            && !(showsAudio && audio.frame.contains(point))
     }
 
-    /// The title came to fit, stopped fitting or changed: the tooltip under the pointer follows.
+    /// Only a new offer starts the delay. A title change updates an existing tooltip without
+    /// bringing back one dismissed by a press, scrolling or a window losing focus.
     private func refreshTooltip() {
-        let text = tooltipText
+        let onTitle = isPointerOnTitle
+        let text = onTitle ? tooltipText : nil
         guard text != offeredTooltip else { return }
+        let wasOffering = offeredTooltip != nil
         offeredTooltip = text
-        if tooltip.owner === self {
-            tooltip.contentChanged(of: self)
-        } else if isPointerOnTitle {
+        if !wasOffering {
             tooltip.pointerEntered(self)
+        } else if !onTitle {
+            tooltip.pointerExited(self)
+        } else {
+            tooltip.contentChanged(of: self)
         }
     }
 
@@ -337,7 +333,8 @@ public final class TabItem: InteractiveView, TooltipOwner {
     }
 
     private func leaveTooltip() {
-        isPointerOnTitle = false
+        pointerInWindow = nil
+        offeredTooltip = nil
         tooltip.controlLeft(self)
     }
 

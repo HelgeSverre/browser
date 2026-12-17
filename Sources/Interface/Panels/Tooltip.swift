@@ -48,7 +48,7 @@ public final class Tooltip: NSObject {
     private let scheduler: any DelayScheduler
     private var phase = Phase.idle
     /// The control whose tooltip shows or is about to.
-    private(set) weak var owner: (any TooltipOwner)?
+    private weak var owner: (any TooltipOwner)?
     private var pending: DelayedWork?
     private var monitor: Any?
     private weak var watchedWindow: NSWindow?
