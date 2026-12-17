@@ -842,6 +842,16 @@ import Testing
             created.remove();
             check(log[10] === "connected" && log[11] === "disconnected", "insertion and removal");
             log = [];
+            const observer = new MutationObserver(() => {});
+            observer.observe(parsed, {attributeOldValue:true});
+            check(parsed.toggleAttribute("DATA-V", "yes") === true && parsed.dataset.v === "1" &&
+              !parsed.toggleAttribute("data-v") && !parsed.toggleAttribute("data-v", 0) &&
+              parsed.toggleAttribute("data-v", true) && parsed.dataset.v === "", "toggle and force");
+            const records = observer.takeRecords();
+            check(log.length === 6 && log[0] === "data-v" && log[1] === "1" && log[2] === null &&
+              log[4] === null && log[5] === "" && records.length === 2 &&
+              records[0].oldValue === "1" && records[1].oldValue === null, "toggle reactions");
+            log = [];
             parsed.outerHTML = "<x-item></x-item>";
             check(log[0] === "disconnected" && log[1] === root.firstChild && log[2] === "connected",
               "replacement reactions");
