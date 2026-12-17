@@ -2,6 +2,26 @@ import CoreGraphics
 import Foundation
 import Graphics
 
+extension Box {
+    var usesPercentageHeight: Bool {
+        self["height"].contains("%") || self["min-height"].contains("%")
+            || self["max-height"].contains("%") || node["height"]?.contains("%") == true
+    }
+
+    // A block laid out as a flex or grid item has no inherited float
+    // context. With unchanged dimensions, making its height definite only
+    // affects the height basis passed to in-flow children. Inline containers
+    // can hide block descendants that participate in this same context.
+    func canReuseBlockLayout(atHeight height: Double) -> Bool {
+        guard display == "block", !isReplaced, preferredRatio == nil, frame.height == height else {
+            return false
+        }
+        return children.allSatisfy {
+            $0.outOfFlow || (!$0.isInlineContainer && !$0.usesPercentageHeight)
+        }
+    }
+}
+
 extension Engine {
     func blockWithFloats(_ box: Box, width: Double, height: Double?, parent: BlockParent?) -> Double {
         let inherited = parent?.context(for: box, width: width)
