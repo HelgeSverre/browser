@@ -21,9 +21,10 @@ final class DocumentInbox<Message: Sendable>: Sendable {
     }
 
     func post(_ message: Message, at time: ContinuousClock.Instant) {
-        let wake = state.withLock {
-            $0.replies.append((message, time))
-            return $0.wake
+        let wake = state.withLock { state -> (@Sendable () -> Void)? in
+            guard !Task.isCancelled else { return nil }
+            state.replies.append((message, time))
+            return state.wake
         }
         wake?()
     }
@@ -36,7 +37,7 @@ final class DocumentInbox<Message: Sendable>: Sendable {
         }
     }
 
-    func reset() {
-        state.withLock { $0 = State() }
+    func removeAll(where matches: (Message) -> Bool) {
+        state.withLock { $0.replies.removeAll { matches($0.message) } }
     }
 }
