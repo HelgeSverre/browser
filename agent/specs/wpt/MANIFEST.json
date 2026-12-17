@@ -3461,6 +3461,99 @@
       ]
      }
     }
+   },
+   "html": {
+    "infrastructure": {
+     "common-dom-interfaces": {
+      "collections": {
+       "htmloptionscollection.html": [
+        "d1596887e33825a79f017bd647f4a52969c1c844",
+        [
+         null,
+         {}
+        ]
+       ]
+      }
+     }
+    },
+    "semantics": {
+     "forms": {
+      "the-select-element": {
+       "common-HTMLOptionsCollection.html": [
+        "737e9be87683c02997885d161037550d58c3dfbf",
+        [
+         null,
+         {}
+        ]
+       ],
+       "common-HTMLOptionsCollection-add.html": [
+        "cf4306e27117035b4e733c011f118d1a6ca05582",
+        [
+         null,
+         {}
+        ]
+       ],
+       "common-HTMLOptionsCollection-namedItem.html": [
+        "c5c8510a4746c9c6dffed574a45e51da831a2592",
+        [
+         null,
+         {}
+        ]
+       ],
+       "option-selectedness-script-mutation.html": [
+        "c1a5adc2127b81936f88b5ca44a4b67cdbb2a944",
+        [
+         null,
+         {}
+        ]
+       ],
+       "select-add-optgroup.html": [
+        "fab5332f26bf74ac23faa2affdca8c25d09de490",
+        [
+         null,
+         {}
+        ]
+       ],
+       "select-add.html": [
+        "910be348ae765df079970f4fc7f38cbbf955454d",
+        [
+         null,
+         {}
+        ]
+       ],
+       "select-remove.html": [
+        "cf2128bd1584f3ca523ecdf8620c0c0f1f2329f6",
+        [
+         null,
+         {}
+        ]
+       ],
+       "select-setter-dirtiness.html": [
+        "5c146b4c9e359565f44571b5b30636aa5799989e",
+        [
+         null,
+         {}
+        ]
+       ]
+      },
+      "the-label-element": {
+       "disabled-labeled-control.html": [
+        "d5b338594e19c8fa4fcb24f72e23b2a9bbdafa16",
+        [
+         null,
+         {}
+        ]
+       ],
+       "proxy-click-to-associated-element.html": [
+        "fbfeda8a5114c3a24c767a04ecc290f93761a013",
+        [
+         null,
+         {}
+        ]
+       ]
+      }
+     }
+    }
    }
   }
  },
