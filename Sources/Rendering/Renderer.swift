@@ -287,12 +287,13 @@ public final class MetalRenderer {
         guard let commandQueue = device.makeCommandQueue() else {
             throw RenderingError.commandQueueCreationFailed
         }
-        let programmableBlending = device.supportsFamily(.apple2)
+        let framebufferFetch = device.supportsFamily(.apple2)
+        guard framebufferFetch || device.supportsFamily(.mac2) else { throw RenderingError.metalUnavailable }
         let library: any MTLLibrary
         do {
             let options = MTLCompileOptions()
             options.preprocessorMacros = [
-                "PROGRAMMABLE_BLENDING": NSNumber(value: programmableBlending ? 1 : 0)
+                "FRAMEBUFFER_FETCH": NSNumber(value: framebufferFetch ? 1 : 0)
             ]
             library = try device.makeLibrary(source: Self.shaderSource, options: options)
         } catch {
@@ -307,16 +308,26 @@ public final class MetalRenderer {
         descriptor.vertexFunction = vertex
         descriptor.fragmentFunction = fragment
         descriptor.colorAttachments[0].pixelFormat = format
-        descriptor.colorAttachments[0].isBlendingEnabled = !programmableBlending
-        descriptor.colorAttachments[0].rgbBlendOperation = .add
-        descriptor.colorAttachments[0].alphaBlendOperation = .add
-        descriptor.colorAttachments[0].sourceRGBBlendFactor = .one
-        descriptor.colorAttachments[0].sourceAlphaBlendFactor = .one
-        descriptor.colorAttachments[0].destinationRGBBlendFactor = .oneMinusSourceAlpha
-        descriptor.colorAttachments[0].destinationAlphaBlendFactor = .oneMinusSourceAlpha
         let pipeline: any MTLRenderPipelineState
+        let presentation: (any MTLRenderPipelineState)?
         do {
             pipeline = try device.makeRenderPipelineState(descriptor: descriptor)
+            if framebufferFetch {
+                presentation = nil
+            } else {
+                guard let presentVertex = library.makeFunction(name: "presentVertex"),
+                    let presentFragment = library.makeFunction(name: "presentFragment")
+                else {
+                    throw RenderingError.shaderCompilationFailed(
+                        "The presentation shader entry points are missing."
+                    )
+                }
+                descriptor.vertexFunction = presentVertex
+                descriptor.fragmentFunction = presentFragment
+                presentation = try device.makeRenderPipelineState(descriptor: descriptor)
+            }
+        } catch let error as RenderingError {
+            throw error
         } catch {
             throw RenderingError.pipelineCreationFailed(error.localizedDescription)
         }
@@ -325,6 +336,7 @@ public final class MetalRenderer {
             device: device,
             commandQueue: commandQueue,
             pipeline: pipeline,
+            presentation: presentation,
             pixelFormat: format
         )
     }
@@ -335,7 +347,7 @@ public final class MetalRenderer {
         return try compositor.render(list, scale: scale)
     }
 
-    /// Draw directly into the window's swap chain. No CPU image or readback.
+    /// Draw into the window's swap chain without a CPU image or readback.
     public func render(_ list: DisplayList, scale: Double, into target: WindowTarget) throws {
         guard format == target.texture.pixelFormat else { throw RenderingError.textureCreationFailed }
         try compositor.render(list, scale: scale, into: target.texture)
@@ -583,15 +595,19 @@ public final class MetalRenderer {
 
         fragment float4 itemFragment(
             VertexOutput input [[stage_in]],
-          #if PROGRAMMABLE_BLENDING
+          #if FRAMEBUFFER_FETCH
             float4 destination [[color(0)]],
+          #else
+            texture2d<float, access::read> backdrop [[texture(1)]],
           #endif
             constant DrawUniforms& uniforms [[buffer(0)]],
             constant float4* parameters [[buffer(1)]],
             texture2d<float> source [[texture(0)]]
         ) {
             float4 src = itemColor(input, uniforms, parameters, source);
-          #if PROGRAMMABLE_BLENDING
+          #if !FRAMEBUFFER_FETCH
+            float4 destination = backdrop.read(uint2(input.position.xy));
+          #endif
             if (int(uniforms.style.z) == \(RenderKind.maskTexture.rawValue)) {
                 uint4 fg = uint4(round(src * 255.0));
                 uint4 bg = uint4(round(destination * 255.0));
@@ -605,10 +621,19 @@ public final class MetalRenderer {
             // Quantize half-way channel values consistently before the UNorm
             // render target applies its device-specific tie-breaking rule.
             return round((src + destination * (1.0 - src.a)) * 255.0) / 255.0;
-          #else
-            return src;
-          #endif
         }
+
+        #if !FRAMEBUFFER_FETCH
+        vertex float4 presentVertex(uint index [[vertex_id]]) {
+            constexpr float2 positions[] = {float2(-1.0, -1.0), float2(3.0, -1.0), float2(-1.0, 3.0)};
+            return float4(positions[index], 0.0, 1.0);
+        }
+
+        fragment float4 presentFragment(float4 position [[position]],
+                                       texture2d<float, access::read> frame [[texture(0)]]) {
+            return frame.read(uint2(position.xy));
+        }
+        #endif
         """
 }
 

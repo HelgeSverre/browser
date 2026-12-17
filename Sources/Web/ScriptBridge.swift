@@ -29,6 +29,12 @@ final class ScriptBridge {
         self?.policy.referrerPolicy ?? .noReferrer
     }
     let document: Node
+    /// All templates in this document, including nested ones, share one windowless owner.
+    lazy var templateDocument: Node = {
+        let owner = Node(tag: "#document")
+        owner.inTemplateDocument = true
+        return owner
+    }()
     let authorSheets: DocumentStyleSheets
     let timers: ScriptTimers
     let messages: ScriptMessageQueue
@@ -141,8 +147,8 @@ final class ScriptBridge {
         installWindowNames()
         location.install(document: host, window: window)
         host.hostState = document
-        installSelectors(on: host, scope: document)
-        installNodeFactory(on: host)
+        installTreeTraversal(on: host)
+        installNodeFactory(on: host, for: document)
         installNodeOperations(on: host, node: document)
         installDocumentWrites(on: host)
         installDocumentFocus(on: host)
@@ -182,27 +188,6 @@ final class ScriptBridge {
                 cookies?.set(value.description)
             }
         )
-        host.defineAccessor(
-            "documentElement",
-            getter: { [weak self] in
-                self?.wrap(document.firstElementChild) ?? .null
-            }
-        )
-        for name in ["head", "body"] {
-            host.defineAccessor(
-                name,
-                getter: { [weak self] in
-                    let root = document.children.first { $0.tag == "html" }
-                    return self?.wrap(root?.children.first { $0.tag == name }) ?? .null
-                }
-            )
-        }
-        host.defineHostFunction("getElementById") { [weak self] args in
-            guard let id = args.first?.description,
-                let node = document.descendants.first(where: { $0["id"] == id })
-            else { return .null }
-            return self?.wrap(node) ?? .null
-        }
     }
 
     func evaluate(_ source: String, sourceName: String? = nil, sourceStart: JSSourcePosition? = nil) throws {
@@ -315,17 +300,35 @@ final class ScriptBridge {
         objects[ObjectIdentifier(target)] = object
     }
 
+    func checkNodeCapacity() throws {
+        guard nodes.count < 16_384 else { throw JSError.range("Document node limit reached") }
+    }
+
+    func wrapNewNode(_ node: Node, using object: JSObject? = nil) throws -> JSValue {
+        try checkNodeCapacity()
+        return bind(node, to: object)
+    }
+
     func wrap(_ target: DOMEventTarget?) -> JSValue {
         guard let target else { return .null }
         let id = ObjectIdentifier(target)
         if let cached = objects[id] { return .object(cached) }
         guard let node = target as? Node else { return .null }
-        let object = context.makeHostObject(prototype: nodeInterfaces.prototype(for: node))
-        objects[id] = object
+        return bind(node)
+    }
+
+    private func bind(_ node: Node, to instance: JSObject? = nil) -> JSValue {
+        let object = instance ?? context.makeHostObject(prototype: nodeInterfaces.prototype(for: node))
+        objects[ObjectIdentifier(node)] = object
         nodes[ObjectIdentifier(object)] = node
         object.hostState = node
-        if !node.tag.hasPrefix("#") { installSelectors(on: object, scope: node) }
+        if node.isElement { installElementCollections(on: object, scope: node) }
         installNodeOperations(on: object, node: node)
+        if node.tag == "#document" {
+            installNodeFactory(on: object, for: node)
+            object.defineAccessor("defaultView", getter: { .null })
+            return .object(object)
+        }
         let setText: (JSValue) -> Void = { [weak self] value in
             let text = value.description
             if node.tag == "style" {
@@ -336,7 +339,7 @@ final class ScriptBridge {
             self?.needsLayout = true
         }
         object.defineAccessor("textContent", getter: { .string(node.textContent) }, setter: setText)
-        guard !node.tag.hasPrefix("#") else { return .object(object) }
+        guard node.isElement else { return .object(object) }
         if node.tag == "style" || node.tag == "link" {
             object.defineAccessor("innerText", getter: { .string(node.textContent) }, setter: setText)
             installStyleSheet(on: object, node: node)

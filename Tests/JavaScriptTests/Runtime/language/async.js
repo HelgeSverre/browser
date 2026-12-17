@@ -1,4 +1,38 @@
 describe("async functions", () => {
+    test("async functions inherit a distinct, non-callable prototype", () => {
+        async function declared() {}
+        const proto = Object.getPrototypeOf(declared);
+        const Async = proto.constructor;
+        expect(typeof AsyncFunction).toBe("undefined");
+        expect([typeof proto, Async.name, Async.length]).toEqual(["object", "AsyncFunction", 1]);
+        expect(Object.getPrototypeOf(Async)).toBe(Function);
+        expect(Object.getPrototypeOf(proto)).toBe(Function.prototype);
+        expect(Object.getOwnPropertyDescriptor(proto, "constructor").writable).toBe(false);
+        for (const fn of [declared, async () => {}, { async run() {} }.run, Async()]) {
+            expect(Object.getPrototypeOf(fn)).toBe(Async.prototype);
+            expect(Object.prototype.toString.call(fn)).toBe("[object AsyncFunction]");
+            expect("prototype" in fn).toBe(false);
+            expect(() => new fn()).toThrow(TypeError);
+        }
+    });
+
+    test("dynamic async functions parse parameters and body separately and use global scope", () => {
+        const Async = Object.getPrototypeOf(async function () {}).constructor;
+        const localMarker = 4;
+        expect(() => Async("await", "")).toThrow(SyntaxError);
+        expect(() => Async("/*", "*/ ) {")).toThrow(SyntaxError);
+        expect(() => Async("x) { if (true", "}")).toThrow(SyntaxError);
+        expect(() => Async("return await;")).toThrow(SyntaxError);
+        class Derived extends Async {}
+        const add = new Derived("n", "extra = 2", "return [typeof localMarker, (await n) + extra]");
+        expect(add instanceof Derived).toBe(true);
+        expect([add.name, add.length]).toEqual(["anonymous", 1]);
+        const result = add(Promise.resolve(5));
+        expect(result instanceof Promise).toBe(true);
+        return Promise.all([result, Async("throw 3")().then(() => "resolved", reason => reason)])
+            .then(values => expect(values).toEqual([["undefined", 7], 3]));
+    });
+
     test("await resumes in Promise-job order and preserves the receiver", () => {
         const trace = [];
         async function increment(value) {

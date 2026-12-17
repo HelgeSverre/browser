@@ -2,26 +2,33 @@ import DOM
 import JavaScript
 
 extension ScriptBridge {
-    func installNodeFactory(on documentObject: JSObject) {
-        installTreeTraversal(on: documentObject)
+    func installNodeFactory(on documentObject: JSObject, for document: Node) {
+        installElementCollections(on: documentObject, scope: document)
+        documentObject.defineAccessor("documentElement") { [weak self] in
+            self?.wrap(document.firstElementChild) ?? .null
+        }
+        for name in ["head", "body"] {
+            documentObject.defineAccessor(name) { [weak self] in
+                let root = document.children.first { $0.tag == "html" }
+                return self?.wrap(root?.children.first { $0.tag == name }) ?? .null
+            }
+        }
         documentObject.defineHostFunction("createElement") { [weak self] arguments in
             guard let self else { return .undefined }
             guard let value = arguments.first else { throw JSError.type("Missing element name") }
             guard let node = Node.htmlElement(named: value.description) else {
                 throw JSHostException("InvalidCharacterError", "Invalid element name")
             }
+            node.inTemplateDocument = document.inTemplateDocument
             return try wrapNewNode(node)
         }
         documentObject.defineHostFunction("createTextNode") { [weak self] arguments in
             guard let self else { return .undefined }
             guard let value = arguments.first else { throw JSError.type("Missing text") }
-            return try wrapNewNode(Node(tag: "#text", data: value.description))
+            let text = Node(tag: "#text", data: value.description)
+            text.inTemplateDocument = document.inTemplateDocument
+            return try wrapNewNode(text)
         }
-    }
-
-    private func wrapNewNode(_ node: Node) throws -> JSValue {
-        guard nodes.count < 16_384 else { throw JSError.range("Document node limit reached") }
-        return wrap(node)
     }
 
     func installNodeOperations(on object: JSObject, node: Node) {
@@ -39,17 +46,23 @@ extension ScriptBridge {
             needsLayout = true
             return wrap(child)
         }
-        guard node.tag != "#document" else { return }
+        guard node.tag != "#document", !node.isDocumentFragment else { return }
         object.defineHostFunction("remove") { [weak self, weak node] _ in
             guard let self, let node else { return .undefined }
             if let parent = node.parent, parent.remove(node) { needsLayout = true }
             return .undefined
         }
-        guard !node.tag.hasPrefix("#") else { return }
+        guard node.isElement else { return }
         installClassList(on: object, node: node)
     }
 
     func installNodePrototype(on prototype: JSHostInterface) {
+        prototype.getter("parentElement") { [weak self] receiver in
+            guard let self else { return .undefined }
+            if AttributeInterfaces.isAttribute(receiver) { return .null }
+            guard let parent = try wrappedNode(from: receiver).parent, parent.isElement else { return .null }
+            return wrap(parent)
+        }
         for (name, length) in [("appendChild", 1), ("insertBefore", 2)] {
             prototype.method(name, length: length) { [weak self] receiver, arguments in
                 guard let self else { return .undefined }
@@ -65,29 +78,46 @@ extension ScriptBridge {
                 return wrap(child)
             }
         }
+        prototype.getter("isConnected") { [weak self] receiver in
+            guard let self else { return .undefined }
+            if AttributeInterfaces.isAttribute(receiver) { return .boolean(false) }
+            let node = try wrappedNode(from: receiver)
+            return .boolean(node.root(composed: true).tag == "#document")
+        }
         prototype.method("getRootNode", length: 0) { [weak self] receiver, arguments in
             guard let self else { return .undefined }
-            var root = try wrappedNode(from: receiver)
-            // Both roots coincide without shadow trees. Converting the dictionary
-            // can still run a getter that changes the tree.
+            let node = AttributeInterfaces.isAttribute(receiver) ? nil : try wrappedNode(from: receiver)
+            // Reading composed can invoke a getter that changes the tree.
+            let composed: Bool
             switch arguments.first {
-            case nil, .undefined?, .null?: break
-            case .object(let options)?: _ = try context.property("composed", of: .object(options))
+            case nil, .undefined?, .null?: composed = false
+            case .object(let options)?:
+                composed = try context.property("composed", of: .object(options)).isTruthy
             default: throw JSError.type("Expected GetRootNodeOptions")
             }
-            while let parent = root.parent { root = parent }
-            return wrap(root)
+            guard let node else { return receiver }
+            return wrap(node.root(composed: composed))
         }
     }
 
-    func installParentNodeMethods(on prototype: JSHostInterface, forDocument: Bool) {
+    enum ParentNodeKind: UInt32 {
+        case element = 1
+        case document = 9
+        case fragment = 11
+    }
+
+    func wrappedParent(_ receiver: JSValue, as kind: ParentNodeKind) throws -> Node {
+        let node = try wrappedNode(from: receiver)
+        guard node.nodeType == kind.rawValue else { throw JSError.type("Invalid ParentNode receiver") }
+        return node
+    }
+
+    func installParentNodeMethods(on prototype: JSHostInterface, for kind: ParentNodeKind) {
+        installParentSelectors(on: prototype, for: kind)
         for (name, replacingAll) in [("append", false), ("replaceChildren", true)] {
             prototype.method(name, length: 0) { [weak self] receiver, arguments in
                 guard let self else { return .undefined }
-                let parent = try wrappedNode(from: receiver)
-                guard forDocument ? parent === document : parent.isElement else {
-                    throw JSError.type("Invalid \(name) receiver")
-                }
+                let parent = try wrappedParent(receiver, as: kind)
                 let children = try arguments.map { value in
                     if case .object(let object) = value, let child = self.nodes[ObjectIdentifier(object)] {
                         return child
@@ -108,7 +138,9 @@ extension ScriptBridge {
         before reference: Node? = nil,
         replacingAll: Bool = false
     ) throws {
-        let changed = !children.isEmpty || (replacingAll && !parent.children.isEmpty)
+        let changed =
+            (replacingAll && !parent.children.isEmpty)
+            || children.contains { !$0.isDocumentFragment || !$0.children.isEmpty }
         do {
             try parent.insertChildren(children, before: reference, replacingAll: replacingAll)
         } catch {
@@ -122,7 +154,8 @@ extension ScriptBridge {
     }
 
     func installElementPrototype(on prototype: JSHostInterface) {
-        installParentNodeMethods(on: prototype, forDocument: false)
+        installParentNodeMethods(on: prototype, for: .element)
+        installShadowHost(on: prototype)
         installElementSelectors(on: prototype)
         prototype.getter("tagName") { [weak self] receiver in
             guard let self else { return .undefined }
@@ -169,7 +202,7 @@ extension ScriptBridge {
 
     func wrappedElement(from value: JSValue) throws -> Node {
         let node = try wrappedNode(from: value)
-        guard !node.tag.hasPrefix("#") else { throw JSError.type("value is not an Element") }
+        guard node.isElement else { throw JSError.type("value is not an Element") }
         return node
     }
 
