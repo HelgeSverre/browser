@@ -365,7 +365,7 @@ extension Engine {
                 if clipLabel { result.displayList.commands.append(.restore) }
             }
             func paintChild(_ child: Box, flow: FlowPaint? = nil) {
-                let fixed = child["position"] == "fixed"
+                let fixed = child.positioning == .fixed
                 visit(
                     child,
                     at: fixed ? .zero : scrolled.origin,
@@ -507,11 +507,10 @@ extension Box {
 }
 
 extension Box {
-    fileprivate var allowsStaticIndex: Bool { display.contains("flex") || display.contains("grid") }
+    fileprivate var allowsStaticIndex: Bool { isFlex || isGrid }
 
     fileprivate func stackLevel(allowStatic: Bool) -> Int? {
-        let position = self["position"]
-        if !position.isEmpty, position != "static" { return Int(self["z-index"]) ?? 0 }
+        if positioning != .static { return Int(self["z-index"]) ?? 0 }
         if allowStatic, let level = Int(self["z-index"]) { return level }
         return insetClipPath == nil ? nil : 0
     }

@@ -62,7 +62,7 @@ extension Box {
         let used = contentBox(in: frame).size
         for child in children {
             child.resolveOverflow(offsets: offsets)
-            if child["position"] == "fixed" { continue }
+            if child.positioning == .fixed { continue }
             let right =
                 child.overflow.clipsX
                 ? 0 : max(0, child.overflowExtent.width - child.padding.right - child.border.right)

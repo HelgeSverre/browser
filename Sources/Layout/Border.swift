@@ -3,11 +3,6 @@ import Foundation
 import Graphics
 
 extension Box {
-    var hasBorderRadius: Bool {
-        style["border-top-left-radius"] != nil || style["border-top-right-radius"] != nil
-            || style["border-bottom-right-radius"] != nil || style["border-bottom-left-radius"] != nil
-    }
-
     func cornerRadii(in size: CGSize) -> CornerRadii {
         guard hasBorderRadius, size.width > 0, size.height > 0 else { return .zero }
         func corner(_ key: String) -> CGSize {

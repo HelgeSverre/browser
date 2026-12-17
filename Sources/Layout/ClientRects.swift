@@ -29,7 +29,7 @@ package struct ClientBox {
 extension Box {
     func positionedFrame(at point: CGPoint, parentSize: @autoclosure () -> CGSize) -> CGRect {
         var local = frame.offsetBy(dx: point.x, dy: point.y)
-        if self["position"] == "relative" {
+        if positioning == .relative {
             let size = parentSize()
             local.origin.x += value("left", size.width) ?? -(value("right", size.width) ?? 0)
             local.origin.y += value("top", size.height) ?? -(value("bottom", size.height) ?? 0)
@@ -81,7 +81,7 @@ extension Box {
                 }
             }
             for child in box.children {
-                let fixed = child["position"] == "fixed"
+                let fixed = child.positioning == .fixed
                 visit(
                     child,
                     at: fixed ? .zero : content.origin,
