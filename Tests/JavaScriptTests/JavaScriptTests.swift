@@ -956,6 +956,7 @@ struct JavaScriptTests {
             "local?.call(local, await never)",
             "[local, await never]",
             "({ local, [await never]: 1 })",
+            "switch (local) { case await never: break }",
             "`${local}${await never}`",
             "local[await never]",
             "local?.[await never]",

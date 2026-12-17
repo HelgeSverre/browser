@@ -234,6 +234,15 @@ final class JSAsyncExecution: JSReferenceHolder {
             executeDeclarations(kind, declarators, completion: completion)
         case .block(let block):
             executeBlock(block, in: scope, completion: completion)
+        case .switch(let discriminant, let cases, let declarations):
+            evaluate(discriminant) { [unowned self] result in
+                switch result {
+                case .failure(let error): completion(.failure(error))
+                case .success(let subject):
+                    let inner = self.interpreter.lexicalScope(declarations, in: self.scope)
+                    self.nestedExecution(in: inner).executeSwitch(subject, cases, completion: completion)
+                }
+            }
         case .if(let condition, let consequent, let alternative):
             evaluate(condition) { [unowned self] result in
                 switch result {
@@ -257,9 +266,9 @@ final class JSAsyncExecution: JSReferenceHolder {
                 completion: completion
             )
         case .while(let condition, let body):
-            executeWhile(condition, body: body, completion: completion)
+            executeWhile(condition, body: body, labels: labels, completion: completion)
         case .doWhile(let body, let condition):
-            executeDoWhile(body, condition: condition, completion: completion)
+            executeDoWhile(body, condition: condition, labels: labels, completion: completion)
         case .for(let initializer, let test, let update, let body, let perIteration):
             executeFor(
                 initializer,
@@ -267,6 +276,7 @@ final class JSAsyncExecution: JSReferenceHolder {
                 update: update,
                 body: body,
                 perIteration: perIteration,
+                labels: labels,
                 completion: completion
             )
         case .forIn(let kind, let target, let subject, let body, true):
@@ -295,14 +305,49 @@ final class JSAsyncExecution: JSReferenceHolder {
         in parent: JSScope,
         completion: @escaping (Result<JSCompletion, Error>) -> Void
     ) {
-        let blockScope: JSScope
-        if block.declarations.isEmpty {
-            blockScope = parent
-        } else {
-            blockScope = interpreter.makeScope(parent: parent)
-            interpreter.instantiate(block.declarations, in: blockScope)
-        }
+        let blockScope = interpreter.lexicalScope(block.declarations, in: parent)
         run(block.statements, in: blockScope, completion: completion)
+    }
+
+    /// The discriminant stays live only while case tests can still inspect it.
+    private func executeSwitch(
+        _ subject: JSValue,
+        _ cases: [JSSwitchCase],
+        completion: @escaping (Result<JSCompletion, Error>) -> Void
+    ) {
+        unowned let frame = self
+        let depth = keep(.value(subject))
+        var search = JSSwitchSearch(cases)
+
+        func drive(_ resumed: Result<JSValue, Error>?) {
+            var result = resumed
+            do {
+                while true {
+                    if let result, search.matches(try result.get(), subject: frame.value(at: depth)) { break }
+                    guard let test = search.nextTest() else { break }
+                    result = immediate({ frame.evaluate(test, completion: $0) }, afterSuspension: drive)
+                    if result == nil { return }
+                }
+            } catch {
+                frame.release(from: depth)
+                completion(.failure(error))
+                return
+            }
+            frame.release(from: depth)
+            guard let start = search.start else {
+                completion(.success(.normal(.undefined)))
+                return
+            }
+            // Fall-through runs one statement list, without evaluating any further tests.
+            frame.run(cases[start...].flatMap(\.body), in: frame.scope) { result in
+                if case .success(.breakTo(nil, let value)) = result {
+                    completion(.success(.normal(value)))
+                } else {
+                    completion(result)
+                }
+            }
+        }
+        drive(nil)
     }
 
     private func executeTry(
@@ -387,16 +432,16 @@ final class JSAsyncExecution: JSReferenceHolder {
     private func executeWhile(
         _ condition: JSExpression,
         body: JSStatement,
+        labels: [String],
         completion: @escaping (Result<JSCompletion, Error>) -> Void
     ) {
         unowned let frame = self
 
         func resumeAfterBody(_ result: Result<JSCompletion, Error>) {
-            switch result {
-            case .failure(let error): completion(.failure(error))
-            case .success(.normal), .success(.continueTo(nil, _)): drive()
-            case .success(.breakTo(nil, let value)): completion(.success(.normal(value)))
-            case .success: completion(result)
+            if let exit = frame.interpreter.loopExit(result, labels: labels) {
+                completion(exit)
+            } else {
+                drive()
             }
         }
 
@@ -445,17 +490,8 @@ final class JSAsyncExecution: JSReferenceHolder {
                 else {
                     return
                 }
-                switch result {
-                case .failure(let error):
-                    completion(.failure(error))
-                    return
-                case .success(.normal), .success(.continueTo(nil, _)):
-                    continue
-                case .success(.breakTo(nil, let value)):
-                    completion(.success(.normal(value)))
-                    return
-                case .success:
-                    completion(result)
+                if let exit = frame.interpreter.loopExit(result, labels: labels) {
+                    completion(exit)
                     return
                 }
             }
@@ -466,6 +502,7 @@ final class JSAsyncExecution: JSReferenceHolder {
     private func executeDoWhile(
         _ body: JSStatement,
         condition: JSExpression,
+        labels: [String],
         completion: @escaping (Result<JSCompletion, Error>) -> Void
     ) {
         unowned let frame = self
@@ -483,18 +520,15 @@ final class JSAsyncExecution: JSReferenceHolder {
         }
 
         func resumeAfterBody(_ result: Result<JSCompletion, Error>) {
-            switch result {
-            case .failure(let error): completion(.failure(error))
-            case .success(.breakTo(nil, let value)): completion(.success(.normal(value)))
-            case .success(.returned), .success(.breakTo(.some, _)), .success(.continueTo(.some, _)):
-                completion(result)
-            case .success:
-                if let test = immediate(
-                    { frame.evaluate(condition, completion: $0) },
-                    afterSuspension: resumeAfterTest
-                ) {
-                    resumeAfterTest(test)
-                }
+            if let exit = frame.interpreter.loopExit(result, labels: labels) {
+                completion(exit)
+                return
+            }
+            if let test = immediate(
+                { frame.evaluate(condition, completion: $0) },
+                afterSuspension: resumeAfterTest
+            ) {
+                resumeAfterTest(test)
             }
         }
 
@@ -508,18 +542,9 @@ final class JSAsyncExecution: JSReferenceHolder {
                 else {
                     return
                 }
-                switch bodyResult {
-                case .failure(let error):
-                    completion(.failure(error))
+                if let exit = frame.interpreter.loopExit(bodyResult, labels: labels) {
+                    completion(exit)
                     return
-                case .success(.breakTo(nil, let value)):
-                    completion(.success(.normal(value)))
-                    return
-                case .success(.returned), .success(.breakTo(.some, _)), .success(.continueTo(.some, _)):
-                    completion(bodyResult)
-                    return
-                case .success:
-                    break
                 }
                 guard
                     let test = immediate(
@@ -629,6 +654,7 @@ final class JSAsyncExecution: JSReferenceHolder {
         update: JSExpression?,
         body: JSStatement,
         perIteration: [JSLexicalName],
+        labels: [String],
         completion: @escaping (Result<JSCompletion, Error>) -> Void
     ) {
         let initialScope: JSScope
@@ -652,6 +678,7 @@ final class JSAsyncExecution: JSReferenceHolder {
                 update: update,
                 body: body,
                 perIteration: perIteration,
+                labels: labels,
                 scope: firstScope,
                 completion: completion
             )
@@ -665,6 +692,7 @@ final class JSAsyncExecution: JSReferenceHolder {
         update: JSExpression?,
         body: JSStatement,
         perIteration: [JSLexicalName],
+        labels: [String],
         scope iterationScope: JSScope,
         completion: @escaping (Result<JSCompletion, Error>) -> Void
     ) {
@@ -681,27 +709,24 @@ final class JSAsyncExecution: JSReferenceHolder {
                 update: update,
                 body: body,
                 perIteration: perIteration,
+                labels: labels,
                 scope: scope,
                 completion: completion
             )
         }
 
         func resumeAfterBody(_ result: Result<JSCompletion, Error>, scope: JSScope) {
-            switch result {
-            case .failure(let error): completion(.failure(error))
-            case .success(.returned), .success(.breakTo(.some, _)), .success(.continueTo(.some, _)):
-                completion(result)
-            case .success(.breakTo(nil, let value)):
-                completion(.success(.normal(value)))
-            case .success:
-                let updateScope = perIteration.isEmpty ? scope : frame.interpreter.copyBindings(of: scope)
-                let updating = frame.nestedExecution(updates, in: updateScope)
-                if let result = immediate(
-                    { updating.run($0) },
-                    afterSuspension: { [unowned updating] in resumeAfterUpdate($0, scope: updating.scope) }
-                ) {
-                    resumeAfterUpdate(result, scope: updateScope)
-                }
+            if let exit = frame.interpreter.loopExit(result, labels: labels) {
+                completion(exit)
+                return
+            }
+            let updateScope = perIteration.isEmpty ? scope : frame.interpreter.copyBindings(of: scope)
+            let updating = frame.nestedExecution(updates, in: updateScope)
+            if let result = immediate(
+                { updating.run($0) },
+                afterSuspension: { [unowned updating] in resumeAfterUpdate($0, scope: updating.scope) }
+            ) {
+                resumeAfterUpdate(result, scope: updateScope)
             }
         }
 
@@ -755,18 +780,9 @@ final class JSAsyncExecution: JSReferenceHolder {
             else {
                 return
             }
-            switch bodyResult {
-            case .failure(let error):
-                completion(.failure(error))
+            if let exit = interpreter.loopExit(bodyResult, labels: labels) {
+                completion(exit)
                 return
-            case .success(.returned), .success(.breakTo(.some, _)), .success(.continueTo(.some, _)):
-                completion(bodyResult)
-                return
-            case .success(.breakTo(nil, let value)):
-                completion(.success(.normal(value)))
-                return
-            case .success:
-                break
             }
             let updateScope = perIteration.isEmpty ? currentScope : interpreter.copyBindings(of: currentScope)
             let updating = nestedExecution(updates, in: updateScope)

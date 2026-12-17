@@ -16,6 +16,30 @@ private enum JSLoopStep {
     case exit(JSCompletion)
 }
 
+/// Case tests run in order. A default is only a fallback, even when it precedes another case.
+struct JSSwitchSearch {
+    private let cases: [JSSwitchCase]
+    private var index = 0
+    private(set) var start: Int?
+
+    init(_ cases: [JSSwitchCase]) { self.cases = cases }
+
+    mutating func nextTest() -> JSExpression? {
+        while index < cases.count {
+            defer { index += 1 }
+            if let test = cases[index].test { return test }
+            start = index
+        }
+        return nil
+    }
+
+    mutating func matches(_ value: JSValue, subject: JSValue) -> Bool {
+        guard JSInterpreter.isStrictlyEqual(subject, value) else { return false }
+        start = index - 1
+        return true
+    }
+}
+
 /// The right-hand side of a for-in/of loop sees uninitialized lexical names.
 /// Each iteration binds the same pattern in a fresh environment.
 struct JSIterationBinding {
@@ -213,14 +237,27 @@ extension JSInterpreter {
         }
     }
 
+    /// Async function and generator bodies discard normal statement values but honor loop labels.
+    func loopExit(_ result: Result<JSCompletion, Error>, labels: [String]) -> Result<JSCompletion, Error>? {
+        guard case .success(let completion) = result else { return result }
+        var value: JSValue = .undefined
+        guard case .exit(let exit) = loopStep(completion, labels, &value) else { return nil }
+        return .success(exit)
+    }
+
     private func executeBlock(_ block: JSBlockNode, in scope: JSScope) throws -> JSCompletion {
         try executeList(block.statements, in: blockScope(block, parent: scope))
     }
 
-    private func blockScope(_ block: JSBlockNode, parent scope: JSScope) throws -> JSScope {
-        guard !block.declarations.isEmpty else { return scope }
+    func lexicalScope(_ declarations: JSDeclarations, in scope: JSScope) -> JSScope {
+        guard !declarations.isEmpty else { return scope }
         let inner = makeScope(parent: scope)
-        instantiate(block.declarations, in: inner)
+        instantiate(declarations, in: inner)
+        return inner
+    }
+
+    private func blockScope(_ block: JSBlockNode, parent scope: JSScope) throws -> JSScope {
+        let inner = lexicalScope(block.declarations, in: scope)
         for node in block.declarations.functions where node.hoistsToVarScope {
             // Annex B.3.3: the function also becomes the value of the enclosing `var`.
             guard let name = node.name, let value = inner.bindings[name]?.value else { continue }
@@ -410,20 +447,12 @@ extension JSInterpreter {
         in scope: JSScope
     ) throws -> JSCompletion {
         let subject = try evaluate(discriminant, in: scope)
-        var inner = scope
-        if !declarations.isEmpty {
-            inner = makeScope(parent: scope)
-            instantiate(declarations, in: inner)
+        let inner = lexicalScope(declarations, in: scope)
+        var search = JSSwitchSearch(cases)
+        while let test = search.nextTest() {
+            if search.matches(try evaluate(test, in: inner), subject: subject) { break }
         }
-        var start = cases.firstIndex { $0.test == nil }
-        for (index, clause) in cases.enumerated() {
-            guard let test = clause.test else { continue }
-            if JSInterpreter.isStrictlyEqual(subject, try evaluate(test, in: inner)) {
-                start = index
-                break
-            }
-        }
-        guard let start else { return .normal(.undefined) }
+        guard let start = search.start else { return .normal(.undefined) }
         var value: JSValue = .undefined
         for clause in cases[start...] {
             switch try executeList(clause.body, in: inner) {

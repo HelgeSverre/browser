@@ -193,6 +193,61 @@ describe("async functions", () => {
             });
     });
 
+    test("switch awaits tests in order, remembers default and falls through in one scope", () => {
+        async function pick(value) {
+            const trace = [];
+            function mark(n) { trace.push(n); return n; }
+            switch (await mark(value)) {
+            case await mark(1): return trace;
+            default: trace.push("default");
+            case await mark(2): const n = await mark(4);
+            case mark(3): trace.push(n); break;
+            }
+            trace.push("done");
+            return trace;
+        }
+        return Promise.all([pick(1), pick(2), pick("2")]).then(results => {
+            expect(results).toEqual([
+                [1, 1],
+                [2, 1, 2, 4, 4, "done"],
+                ["2", 1, 2, 3, "default", 4, 4, "done"]
+            ]);
+        });
+    });
+
+    test("switch evaluates the subject outside the case scope and propagates abrupt tests", () => {
+        async function pick(value) {
+            switch (await value) {
+            case 1: let value = 2; return await value;
+            case await value: return "unreachable";
+            }
+        }
+        async function reject() {
+            switch (1) {
+            default: return "unreachable";
+            case await Promise.reject("stopped"): break;
+            }
+        }
+        return Promise.all([pick(1), pick(0).catch(e => e.name), reject().catch(e => e)])
+            .then(results => expect(results).toEqual([2, "ReferenceError", "stopped"]));
+    });
+
+    test("switch consumes only its own break after suspension", () => {
+        async function run() {
+            const trace = [];
+            outer: for (let i = 0; i < 4; i++) {
+                switch (await i) {
+                case 0: continue outer;
+                case 1: break;
+                default: break outer;
+                }
+                trace.push(i);
+            }
+            return trace;
+        }
+        return run().then(trace => expect(trace).toEqual([1]));
+    });
+
     test("awaited loop bodies retain control flow and iteration bindings", () => {
         const callbacks = [];
         async function collect() {
