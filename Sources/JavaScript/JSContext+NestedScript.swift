@@ -12,4 +12,40 @@ extension JSContext {
             throw JSError.syntax(diagnostic.message)
         }
     }
+
+    /// Compile a non-constructible ordinary function in this realm. Object
+    /// environments extend the global scope from outermost to innermost.
+    package func compileFunction(
+        name: String,
+        parameters: String,
+        body: String,
+        objectEnvironments: [JSValue]
+    ) throws -> JSValue {
+        try perform {
+            try interpreter.withActivation {
+                guard objectEnvironments.count <= limits.maximumTraversalDepth else {
+                    throw JSError.budgetExceeded("Too many object environments")
+                }
+                var scope = interpreter.globalScope
+                for value in objectEnvironments {
+                    guard case .object(let object) = value, object.realm === interpreter.realm else {
+                        throw JSError.type("Expected an object from this context")
+                    }
+                    scope = try interpreter.withScope(value, in: scope)
+                }
+                try interpreter.step()
+                let node = try JSParser.parseDynamicFunction(
+                    parameters: parameters,
+                    body: body,
+                    isAsync: false,
+                    isGenerator: false,
+                    limits: limits
+                )
+                node.name = name
+                // Parse as a standalone body (no super), then omit [[Construct]].
+                node.isMethod = true
+                return .object(interpreter.makeFunction(node, scope: scope))
+            }
+        }
+    }
 }

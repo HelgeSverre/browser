@@ -19,8 +19,15 @@ public struct FocusTarget: Sendable, Identifiable, Equatable {
     public package(set) var rects: [CGRect]
     public let tabIndex: Int?
     package var scrollClip: CGRect?
-    package var acceptsTextInput = false
     package var isRangeInput = false
+    package struct TextInput: Sendable, Equatable {
+        package let editable: Bool
+        package let secure: Bool
+        package let selection: Range<Int>
+        package var canCopy: Bool { !secure && !selection.isEmpty }
+    }
+    package var textInput: TextInput?
+    package var acceptsTextInput: Bool { textInput != nil }
     package var bounds: CGRect { rects.reduce(CGRect.null) { $0.union($1) } }
 
     public init(id: ObjectIdentifier, href: String?, target: String? = nil, rects: [CGRect], tabIndex: Int?) {
@@ -192,8 +199,14 @@ struct InteractionGeometry {
                 tabIndex: node.parsedTabIndex
             )
             focus.scrollClip = result.scrollPorts[id]?.ancestor(of: id)?.clip
-            focus.acceptsTextInput = node.isTextEntryControl
             focus.isRangeInput = node.isRangeInput
+            if let selection = node.textSelection {
+                focus.textInput = .init(
+                    editable: node["readonly"] == nil,
+                    secure: node.isPasswordField,
+                    selection: selection.range
+                )
+            }
             result.programmaticFocusTargets.append(focus)
             if focus.tabIndex.map({ $0 >= 0 }) ?? node.naturallyFocusable {
                 result.focusTargets.append(focus)

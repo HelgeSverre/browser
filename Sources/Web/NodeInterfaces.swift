@@ -60,6 +60,7 @@ struct NodeInterfaces {
             configure: bridge.installDOMImplementation
         )
         documentType = context.installHostInterface("DocumentType", inheriting: node) { interface in
+            bridge.installChildNodeMethods(on: interface) { $0.tag == "#doctype" }
             for key in ["name", "publicId", "systemId"] {
                 interface.getter(key) { [weak bridge] receiver in
                     guard let type = try bridge?.wrappedNode(from: receiver), type.tag == "#doctype" else {
@@ -78,7 +79,10 @@ struct NodeInterfaces {
             bridge.installGlobalEventHandlers(on: interface, document: true)
             attributes.install(onDocument: interface, in: bridge)
         }
-        let characterData = context.installHostInterface("CharacterData", inheriting: node)
+        let characterData = context.installHostInterface("CharacterData", inheriting: node) { interface in
+            bridge.installChildNodeMethods(on: interface, accepting: \.isCharacterData)
+            bridge.installElementSiblings(on: interface, accepting: \.isCharacterData)
+        }
         text = context.installHostInterface("Text", inheriting: characterData)
         comment = context.installHostInterface("Comment", inheriting: characterData)
         element = context.installHostInterface(
@@ -136,6 +140,7 @@ struct NodeInterfaces {
                     bridge.installInputPrototype(interface, kind: kind)
                 case .webHTMLLabelElement: bridge.installLabelPrototype(interface)
                 case .webHTMLMetaElement: bridge.installMetaPrototype(interface)
+                case .webHTMLLinkElement: bridge.installLinkPrototype(interface)
                 case .webHTMLSelectElement, .webHTMLOptionElement, .webHTMLOptGroupElement:
                     bridge.installSelectionMembers(on: interface, kind: kind)
                 case .webHTMLScriptElement: bridge.installScriptPrototype(interface)

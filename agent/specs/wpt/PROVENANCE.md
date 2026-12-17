@@ -9,7 +9,7 @@ The [DOMParser HTML page](tests/domparsing/DOMParser-parseFromString-html.html) 
 
 The [MutationObserver pages and helper](tests/dom/nodes) cover callback arguments, re-observation, disconnect, overlapping registrations, option validation and draining records. Their manifest entries use Git blob IDs from the [pinned upstream directory](https://github.com/web-platform-tests/wpt/tree/67800dc28b488f37022d30fcc34dec51121f2398/dom/nodes).
 
-The [append](tests/dom/nodes/ParentNode-append.html), [prepend](tests/dom/nodes/ParentNode-prepend.html) and [replaceChildren](tests/dom/nodes/ParentNode-replaceChildren.html) pages check argument conversion and child order on elements and document fragments. They share the [hierarchy validation helper](tests/dom/nodes/pre-insertion-validation-hierarchy.js) from the same upstream directory.
+The [append](tests/dom/nodes/ParentNode-append.html), [prepend](tests/dom/nodes/ParentNode-prepend.html) and [replaceChildren](tests/dom/nodes/ParentNode-replaceChildren.html) pages check argument conversion and child order on elements and document fragments. They share the [hierarchy validation helper](tests/dom/nodes/pre-insertion-validation-hierarchy.js) from the same upstream directory. The same revision supplies the ChildNode before, after and replaceWith pages for sibling insertion, conversion and replacement.
 
 The [DOM event tests](tests/dom/events) cover constructors, legacy initialization, the shared trust getter, nested dispatch, redispatch and cancellation. The manifest records Git blob IDs from the [same upstream revision](https://github.com/web-platform-tests/wpt/tree/67800dc28b488f37022d30fcc34dec51121f2398/dom/events).
 

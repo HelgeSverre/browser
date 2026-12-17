@@ -19,7 +19,8 @@ final class ScriptEventListeners {
     private struct Registration {
         let target: DOMEventTarget
         let token: DOMEventListenerToken
-        let value: JSValue
+        var value: JSValue
+        var compile: (() -> JSValue?)?
     }
 
     private unowned let context: JSContext
@@ -116,27 +117,56 @@ final class ScriptEventListeners {
     }
 
     func handler(_ type: String, on target: DOMEventTarget) -> JSValue {
-        handlers[Handler(target: ObjectIdentifier(target), type: type)]?.value ?? .null
+        let key = Handler(target: ObjectIdentifier(target), type: type)
+        guard var registration = handlers[key] else { return .null }
+        if let compile = registration.compile {
+            // Report a syntax error only once. Its error event can reenter
+            // this getter or replace the handler before compilation returns.
+            registration.compile = nil
+            handlers[key] = registration
+            guard let value = compile() else {
+                // A windowless document keeps the source pending.
+                handlers[key]?.compile = compile
+                return .null
+            }
+            if case .object = value { handlers[key]?.value = value }
+            return value
+        }
+        return registration.value
     }
 
     func setHandler(_ type: String, on target: DOMEventTarget, to value: JSValue) {
-        let handler = Handler(target: ObjectIdentifier(target), type: type)
-        guard (try? context.callback(from: value)) != nil else {
-            if let old = handlers.removeValue(forKey: handler) {
+        guard case .object = value else {
+            let key = Handler(target: ObjectIdentifier(target), type: type)
+            if let old = handlers.removeValue(forKey: key) {
                 target.removeEventListener(type, token: old.token)
             }
             return
         }
+        activate(type, on: target, value: value)
+    }
+
+    func setContentHandler(_ type: String, on target: DOMEventTarget, compile: @escaping () -> JSValue?) {
+        activate(type, on: target, value: .null, compile: compile)
+    }
+
+    private func activate(
+        _ type: String,
+        on target: DOMEventTarget,
+        value: JSValue,
+        compile: (() -> JSValue?)? = nil
+    ) {
         // Replacing a handler keeps its position among registered listeners.
+        let key = Handler(target: ObjectIdentifier(target), type: type)
         let token =
-            handlers[handler]?.token
-            ?? target.addEventListener(type) { [weak self] event in
-                guard let self, let current = handlers[handler],
-                    let callback = try? context.callback(from: current.value)
+            handlers[key]?.token
+            ?? target.addEventListener(type) { [weak self, weak target] event in
+                guard let self, let target,
+                    let callback = try? context.callback(from: handler(type, on: target))
                 else { return }
                 invoke(callback, event, true)
             }
-        handlers[handler] = Registration(target: target, token: token, value: value)
+        handlers[key] = Registration(target: target, token: token, value: value, compile: compile)
     }
 
     func removeAll() {

@@ -155,6 +155,9 @@ enum CSSPropertyValue {
             else { return nil }
             let values = axes.map { $0 == "overlay" ? "auto" : $0 }
             return values.first == values.last ? values.first : values.joined(separator: " ")
+        case "text-overflow":
+            let keyword = input.lowercased()
+            return keyword == "clip" || keyword == "ellipsis" ? keyword : nil
         case "float":
             let keyword = input.lowercased()
             return ["left", "right", "none", "inline-start", "inline-end"].contains(keyword) ? keyword : nil

@@ -53,6 +53,7 @@ final class Viewport: NSView, NSMenuItemValidation {
         pasteboard.clearContents()
         pasteboard.setString(text, forType: .string)
     }
+    var readTextFromPasteboard: () -> String? = { NSPasteboard.general.string(forType: .string) }
     private let accessibleLists = AccessibleListBoxes()
     private(set) var frameData: Frame? {
         didSet { accessibleLists.update(frameData, in: self) }
@@ -218,6 +219,7 @@ final class Viewport: NSView, NSMenuItemValidation {
                     let update = try await content.nextTask(input: input, selection: selection)
                     guard !Task.isCancelled else { return }
                     guard let update else { continue }
+                    if let text = update.clipboardText { writeSelectionToPasteboard(text) }
                     apply(update, documentID: input?.documentID)
                     guard !Task.isCancelled, update.navigation == nil else { continue }
                     if let picker = update.selectPicker, let input {
@@ -661,6 +663,11 @@ final class Viewport: NSView, NSMenuItemValidation {
         return frameData?.listBoxes.first { $0.id == focusedTargetID }
     }
 
+    private var focusedTextControl: FocusTarget? {
+        guard let field = focusedControl, field.acceptsTextInput else { return nil }
+        return field
+    }
+
     private func handlesKeyboardActivation(_ event: NSEvent) -> Bool {
         switch event.keyDetails.code {
         case "Enter", "NumpadEnter", "Space": return true
@@ -691,23 +698,41 @@ final class Viewport: NSView, NSMenuItemValidation {
     }
 
     override func selectAll(_ sender: Any?) {
-        if focusedListBox?.multiple == true {
-            var details = KeyboardEventDetails(key: "a", code: "KeyA")
-            details.modifiers.metaKey = true
-            enqueue(.key(details, down: true), documentID: focusedDocumentID)
+        if let field = focusedTextControl {
+            enqueue(.edit(.selectAll, target: field.id), documentID: focusedDocumentID)
             return
         }
         enqueueSelectionCommand(.selectAll)
     }
 
     @objc func copy(_ sender: Any?) {
+        if let field = focusedTextControl {
+            enqueue(.edit(.clipboard(.copy), target: field.id), documentID: focusedDocumentID)
+            return
+        }
         enqueueSelectionCommand(.copy)
     }
 
+    @objc func cut(_ sender: Any?) {
+        guard let field = focusedTextControl else { return }
+        enqueue(.edit(.clipboard(.cut), target: field.id), documentID: focusedDocumentID)
+    }
+
+    @objc func paste(_ sender: Any?) {
+        guard hasPage, !inputPaused, let field = focusedTextControl, field.textInput?.editable == true,
+            let text = readTextFromPasteboard()
+        else { return }
+        enqueue(.edit(.clipboard(.paste(text)), target: field.id), documentID: focusedDocumentID)
+    }
+
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        let editor = hasPage && !inputPaused ? focusedTextControl?.textInput : nil
         switch menuItem.action {
-        case #selector(copy(_:)): return selectionDocumentID != nil && frameData?.hasTextSelection == true
-        case #selector(selectAll(_:)): return selectionDocumentID != nil
+        case #selector(copy(_:)):
+            return editor?.canCopy ?? (selectionDocumentID != nil && frameData?.hasTextSelection == true)
+        case #selector(cut(_:)): return editor?.editable == true && editor?.canCopy == true
+        case #selector(paste(_:)): return editor?.editable == true
+        case #selector(selectAll(_:)): return editor != nil || selectionDocumentID != nil
         default: return true
         }
     }

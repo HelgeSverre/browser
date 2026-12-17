@@ -570,13 +570,14 @@ public final class Page {
         close()
         viewportWidth = Double(viewport?.size.width ?? 0)
         console = network.console
-        permitsScripting = scriptingEnabled && scripting
+        let sandboxPolicies = policyHeaders.flatMap(splitCSPPolicies).compactMap {
+            cspDirectives(in: $0)["sandbox"]?.map { $0.lowercased() }
+        }
+        permitsScripting =
+            scriptingEnabled && scripting && sandboxPolicies.allSatisfy { $0.contains("allow-scripts") }
         sandboxedOrigin =
             inlineFrameContext.sandboxedOrigin
-            || policyHeaders.flatMap(splitCSPPolicies).contains {
-                guard let tokens = cspDirectives(in: $0)["sandbox"] else { return false }
-                return !tokens.contains { $0.lowercased() == "allow-same-origin" }
-            }
+            || sandboxPolicies.contains { !$0.contains("allow-same-origin") }
         let elements = document.descendants
         if permitsScripting || elements.contains(where: { $0.isTextEntryControl || $0.isRangeInput }) {
             clientGeometry = ClientGeometry(viewport: viewport) { [weak self] viewport in
@@ -600,11 +601,11 @@ public final class Page {
         let needsScripts =
             permitsScripting
             && elements.contains {
-                ($0.tag == "script" && $0.scriptKind != nil) || ($0.tag == "body" && $0["onload"] != nil)
+                ($0.tag == "script" && $0.scriptKind != nil) || ScriptBridge.hasContentHandler($0)
             }
         let sheets = Set(
             elements.compactMap { node in
-                DocumentStyleSheets.isStyleSheet(node) ? node["href"] : nil
+                DocumentStyleSheets.Link(node)?.href
             }
         )
         let fetched = try await resources.fetch(sheets, kind: { _ in .styleSheet }).filter {
@@ -626,26 +627,16 @@ public final class Page {
         var inserted: [Node] = []
         while let node = inserted.popLast() ?? original.next() {
             try Task.checkCancellation()
+            bridge?.installContentHandlers(on: node)
             switch node.tag {
             case "style":
                 activateStyleSheet(node)
             case "link":
                 var externalSheet: DocumentStyleSheets.Sheet?
-                if DocumentStyleSheets.isStyleSheet(node), let path = node["href"],
+                if let path = DocumentStyleSheets.Link(node)?.href,
                     let response = fetched[path]
                 {
-                    let original = String(decoding: response.data, as: UTF8.self)
-                    let source = try Self.rebaseStyleSheet(original, at: response.url)
-                    externalSheet = DocumentStyleSheets.Sheet(
-                        node: node,
-                        source: source,
-                        href: response.url,
-                        originClean: !response.crossedOrigin
-                            && (url.isFileURL
-                                ? response.url.isFileURL && response.url.host == url.host
-                                : HTTPOrigin(url).map { $0 == HTTPOrigin(response.url) } ?? false),
-                        rebased: source != original
-                    )
+                    externalSheet = try styleSheet(for: node, response: response)
                 }
                 activateStyleSheet(node, externalSheet: externalSheet)
             case "meta":
@@ -666,19 +657,6 @@ public final class Page {
                         resources: &resources
                     )
                     inserted.append(contentsOf: pending.reversed())
-                }
-            case "body":
-                guard let bridge, let handler = node["onload"] else { break }
-                guard bridge.policy.allowsInlineEventHandler else {
-                    record(.scriptPolicyRejected)
-                    break
-                }
-                do {
-                    try bridge.installBodyLoadHandler(handler)
-                } catch JSError.budgetExceeded {
-                    record(.scriptResourceLimit)
-                } catch {
-                    record(.scriptSyntaxFailure)
                 }
             default: break
             }
@@ -747,6 +725,23 @@ public final class Page {
         }
     }
 
+    private func styleSheet(for node: Node, response: Response) throws -> DocumentStyleSheets.Sheet {
+        let original = String(decoding: response.data, as: UTF8.self)
+        let source = try Self.rebaseStyleSheet(original, at: response.url)
+        let sameOrigin =
+            !response.crossedOrigin
+            && (url.isFileURL
+                ? response.url.isFileURL && response.url.host == url.host
+                : HTTPOrigin(url).map { $0 == HTTPOrigin(response.url) } ?? false)
+        return DocumentStyleSheets.Sheet(
+            node: node,
+            source: source,
+            href: response.url,
+            originClean: response.isCORS || sameOrigin,
+            rebased: source != original
+        )
+    }
+
     private func activateStyleSheet(_ node: Node, externalSheet: DocumentStyleSheets.Sheet? = nil) {
         authorSheets.activate(node, externalSheet: externalSheet)
         clientGeometry?.invalidate()
@@ -773,6 +768,7 @@ public final class Page {
                 ? nil : session.localStorage.area(for: url, ancestors: inlineFrameContext.ancestorURLs)
         )
         try console.install(in: bridge.context)
+        bridge.reportHandlerDiagnostic = { [weak self] in self?.record($0) }
         bridge.reportException = { [weak self] in self?.recordRuntimeFailure($0) }
         scripts = bridge
         return bridge
@@ -801,6 +797,7 @@ public final class Page {
         package let canceled: Bool
         package let handledKeyboardActivation: Bool
         package let selectPicker: SelectPicker?
+        package let clipboardText: String?
         package let title: String?
         package let navigation: DocumentNavigation?
         package let link: DocumentLink?
@@ -1063,7 +1060,11 @@ public final class Page {
                     try arrival.finishNavigation()
                 } else {
                     try bridge.runNextTask(session: session) { node, result in
-                        try executeInsertedScript(node, result: result, using: bridge)
+                        if node.tag == "link" {
+                            try finishStyleSheet(node, result: result, using: bridge)
+                        } else {
+                            try executeInsertedScript(node, result: result, using: bridge)
+                        }
                     }
                 }
             }
@@ -1097,6 +1098,7 @@ public final class Page {
             canceled: outcome.canceled,
             handledKeyboardActivation: outcome.handledKeyboardActivation,
             selectPicker: outcome.selectPicker,
+            clipboardText: outcome.clipboardText,
             title: scripts?.titleChanged == true ? title : nil,
             navigation: location.takeRequest(),
             link: outcome.link.map { DocumentLink(href: $0.href, target: $0.target, base: linkBaseURL) },
@@ -1128,6 +1130,7 @@ public final class Page {
             canceled: update.canceled,
             handledKeyboardActivation: update.handledKeyboardActivation,
             selectPicker: update.selectPicker,
+            clipboardText: update.clipboardText,
             title: nil,
             navigation: nil,
             link: update.link
@@ -1176,6 +1179,27 @@ public final class Page {
             }
             images[source] = decoded[file.url]
         }
+    }
+
+    private func finishStyleSheet(
+        _ node: Node,
+        result: Result<Response, Error>,
+        using bridge: ScriptBridge
+    ) throws {
+        guard scripts === bridge, authorSheets.hasCurrentRequest(for: node) else { return }
+        if case .success(let response) = result, Self.supportsStyleSheet(response),
+            let sheet = try? styleSheet(for: node, response: response)
+        {
+            activateStyleSheet(node, externalSheet: sheet)
+            if !authorSheets.current.exceededLimit {
+                bridge.needsLayout = true
+                try node.dispatchEvent(DOMEvent(type: "load"))
+                return
+            }
+            activateStyleSheet(node)
+        }
+        record(.resourceLoadFailure)
+        try node.dispatchEvent(DOMEvent(type: "error"))
     }
 
     private func executeInsertedScript(

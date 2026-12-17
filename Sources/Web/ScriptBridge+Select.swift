@@ -112,9 +112,9 @@ extension ScriptBridge {
             guard let self else { return .undefined }
             let select = try element(self, receiver)
             if let value = arguments.first {
-                if let option = try select.option(at: Int(context.int32(value))) { removeNode(option) }
+                if let option = try select.option(at: Int(context.int32(value))) { try removeNode(option) }
             } else if kind == .webHTMLSelectElement {
-                removeNode(select)
+                try removeNode(select)
             } else {
                 throw JSError.type("Missing option index")
             }
@@ -203,7 +203,7 @@ extension ScriptBridge {
         } else {
             for option in select.options.dropFirst(length).reversed() {
                 try context.hostIterationStep()
-                removeNode(option)
+                try removeNode(option)
             }
         }
     }
@@ -222,7 +222,7 @@ extension ScriptBridge {
         let current = select.option(at: index)
         switch value {
         case .null, .undefined:
-            if let current { removeNode(current) }
+            if let current { try removeNode(current) }
         default:
             let option = try wrappedElement(from: value)
             guard option.htmlInterface == .webHTMLOptionElement else {
