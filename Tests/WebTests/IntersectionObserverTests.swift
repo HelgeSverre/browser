@@ -46,6 +46,39 @@ import Web
         #expect(page.diagnostics.isEmpty)
     }
 
+    @Test(arguments: [false, true])
+    func clientDimensionsProvideViewportAndPaddingBoxSizes(quirks: Bool) async throws {
+        let page = Page(
+            html: """
+                \(quirks ? "" : "<!doctype html>")
+                <style>
+                  body { width: 60px; height: 30px }
+                  section { width: 15.75px; height: 6px; padding: 2px; border: 1px solid; translate: 5px }
+                </style>
+                <section><span>text</span></section>
+                """,
+            url: url
+        )
+        try await page.prepare(session: session)
+        let layout = page.makeLayout(viewport: CGSize(width: 120, height: 90))
+        _ = layout.paint(scroll: 0)
+        _ = try await page.evaluateConsole(
+            """
+            const root = \(quirks ? "document.body" : "document.documentElement");
+            const box = document.querySelector("section");
+            const size = el => [el.clientWidth, el.clientHeight].join("x");
+            const initial = [size(root), size(box), size(box.firstElementChild)];
+            box.setAttribute("style", "width: 23px");
+            initial.push(size(box));
+            box.remove();
+            document.title = initial.concat(size(box)).join();
+            """,
+            in: page.console,
+            session: session
+        )
+        #expect(page.title == "120x90,20x10,0x0,27x10,0x0")
+    }
+
     @Test func clientRectsFollowLinesAndDetachments() async throws {
         let page = Page(html: "<div style=width:1px><span>one two</span></div>", url: url)
         try await page.prepare(session: session)

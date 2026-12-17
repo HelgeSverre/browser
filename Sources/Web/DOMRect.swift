@@ -153,12 +153,20 @@ struct RectangleInterfaces {
 
 extension ScriptBridge {
     func installClientRects(on prototype: JSHostInterface) {
+        for (name, axis) in [("clientWidth", \CGSize.width), ("clientHeight", \CGSize.height)] {
+            prototype.getter(name) { [weak self] receiver in
+                guard let self else { return .undefined }
+                let node = try wrappedElement(from: receiver)
+                guard node.root(composed: true) === document else { return .number(0) }
+                return .number(Double(clientGeometry?.box(for: node)?.size[keyPath: axis] ?? 0).rounded())
+            }
+        }
         for method in ["getClientRects", "getBoundingClientRect"] {
             prototype.method(method, length: 0) { [weak self] receiver, _ in
                 guard let self else { return .undefined }
                 let node = try wrappedElement(from: receiver)
                 let frames =
-                    node.root(composed: false) === document ? clientGeometry?.rects(for: node) ?? [] : []
+                    node.root(composed: false) === document ? clientGeometry?.box(for: node)?.rects ?? [] : []
                 if method == "getClientRects" { return rectangles.snapshot(frames) }
                 let bounds = frames.reduce(CGRect.null) { $1.isEmpty ? $0 : $0.union($1) }
                 return rectangles.rectangle(bounds.isNull ? frames.first ?? .zero : bounds)
