@@ -1,6 +1,7 @@
 import DOM
 import Foundation
 import Graphics
+import Layout
 import Networking
 import Testing
 
@@ -60,6 +61,30 @@ import Testing
         let layout = page.layout(viewport: CGSize(width: 100, height: 100))
         #expect(layout.frames[ObjectIdentifier(second)]?.height == 23)
         #expect(layout.frames[ObjectIdentifier(container)]?.width == 41)
+    }
+
+    @Test func focusListenersMeasureTheCurrentStyleInTheSameTurn() async throws {
+        let page = Page(
+            html: """
+                <style>div { width: 20px; height: 10px } div:focus { width: 80px }</style>
+                <div tabindex=0></div>
+                <script>
+                  const box = document.querySelector('div');
+                  const width = () => box.getBoundingClientRect().width;
+                  const widths = [width()];
+                  box.addEventListener('focus', () => widths.push(width()));
+                  box.addEventListener('blur', () => widths.push(width()));
+                  box.focus();
+                  box.blur();
+                  document.title = widths.join();
+                </script>
+                """,
+            url: origin
+        )
+        defer { page.close() }
+        let viewport = LayoutViewport(size: CGSize(width: 240, height: 100))
+        try await page.prepare(session: BrowserSession(), viewport: viewport)
+        #expect(page.title == "20,80,20")
     }
 
     @Test func focusReconcilesTreeChangesAndDoesNotResumeAReentrantTransition() {
