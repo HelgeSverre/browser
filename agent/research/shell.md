@@ -104,10 +104,10 @@ No commit, branch or PR: the probe lives outside the checkout and was not merged
 | `Tools/Bundle.swift` copies no resource bundles | True. It copies the binary (`Tools/Bundle.swift:39-42`) and the icon (`:56-59`), and writes the plist (`:43-51`). Tokens and icons must be code. |
 | The bundle id literal is banned in `Sources/` | True. `helgesverre` is line 2 of `agent/fixtures/site-markers.txt`, and the scan reads every file under `Sources` and `Tests` (`Tests/BrowserTests/SourceIndependenceTests.swift:8-31`). |
 | Debug and installed bundles share one bundle id | True. One `identifier` serves both (`Tools/Bundle.swift:5`, `:44`), and CI asserts it for the development bundle (`.github/workflows/ci.yml:48`). See section 4. |
-| A `--profile=<dir>` flag will not be read as an address | True. `initialAddress` skips arguments starting with `-` (`Sources/Browser/Browser.swift:32-34`). |
-| "About 20" title assertions to migrate | 15 `window?.title` uses in `Tests/BrowserTests/ViewportTests.swift`. The tests also use `tab.window` for events and first responder (`:283`, `:301`, `:398`, `:459`), `tab.close()` (`:150` and 9 more, including `:390`, `:453`, `:490`), `tabGroup` (`:464`), `selectTab` (`:476`, `:482`), `browser.tabs ==` (`:405`, `:493`) and `window.title` after a tab close (`:495`). |
+| A `--profile=<dir>` flag will not be read as an address | True. `initialAddress` skips arguments starting with `-` (`Sources/Browser/App/Browser.swift:32-34`). |
+| "About 20" title assertions to migrate | 15 `window?.title` uses in `Tests/BrowserTests/Viewport/ViewportTests.swift`. The tests also use `tab.window` for events and first responder (`:283`, `:301`, `:398`, `:459`), `tab.close()` (`:150` and 9 more, including `:390`, `:453`, `:490`), `tabGroup` (`:464`), `selectTab` (`:476`, `:482`), `browser.tabs ==` (`:405`, `:493`) and `window.title` after a tab close (`:495`). |
 | Tests build the app delegate directly | True. `makeBrowser()` calls `Browser(session:)` (`ViewportTests.swift:140-145`, `Browser.swift:10`). |
-| Hidden viewports keep loading and drawing | True. `requestFrame` checks only `hasPage` and a non-zero size, and falls back to scale 1 with no window (`Sources/Browser/Viewport.swift:551-556`). There is no `viewDidHide` or `viewDidMoveToWindow` handling. |
+| Hidden viewports keep loading and drawing | True. `requestFrame` checks only `hasPage` and a non-zero size, and falls back to scale 1 with no window (`Sources/Browser/Viewport/Viewport.swift:551-556`). There is no `viewDidHide` or `viewDidMoveToWindow` handling. |
 | The engine HTML parser can be used for bookmark import (Plan 1) | Possible. `HTMLParser.parse(_:scriptingEnabled:)` is public (`Sources/HTML/HTMLParser.swift:10`), handles `dt`/`dd` (`:658`) and materialises the input as `[Character]` (`:30`). |
 | `PixelTest.PixelDifference` exists | True, and it is exact per channel with no tolerance (`Sources/PixelTest/PixelDifference.swift:11-16`). Unsuitable for text or antialiased edges. |
 | The kit is still in the scratchpad | True at the time of the first draft: 14 `.dc.html` files and `canvas.json`. A reboot clears it. |
@@ -162,15 +162,37 @@ No commit, branch or PR: the probe lives outside the checkout and was not merged
   - `Sources/Interface`: no package modules.
   - `Sources/Workspace` and `Sources/Profile`: no AppKit and no package modules.
   - `Sources/Gallery`: `Interface` only.
-- **`Hue` is declared three times** (`Interface.Hue`, `Workspace.GroupColor`, `Profile.Settings.Accent`) because no library may import another. `Sources/Browser/ThemeBridge.swift` maps them with exhaustive switches, and a test checks every case maps one to one.
+- **`Hue` is declared three times** (`Interface.Hue`, `Workspace.GroupColor`, `Profile.Settings.Accent`) because no library may import another. `Sources/Browser/App/ThemeBridge.swift` maps them with exhaustive switches, and a test checks every case maps one to one.
 - **Untouched:** `ViewportInput.swift`, `ViewportScroller.swift`, `KeyboardNavigation.swift`, `NavigationHistory.swift`. `Viewport.swift` changes only in M3b.
 - **Changed:**
   - `BrowserTab.swift` loses `NSWindowController`, the toolbar and `window.title` as storage.
   - It keeps the loading sequence (`:177-204`: cancel, pause, load, commit, start), but every window-touching side effect moves to `BrowserWindow` (section 6, Step A).
   - `Browser.swift` keeps `@main`, `init(session:)` and `initialAddress`, and gains `windows` and `profile`.
-- **New flat files in `Sources/Browser`:** `BrowserWindow`, `ChromeLayout`, `WindowChrome`, `MenuCommands`, `TabStripView`, `TabStripLayout`, `ToolbarView`, `AddressField`, `AddressInput`, `Suggestions`, `BookmarksBar`, `BookmarksPanel`, `BookmarkImport`, `InternalPage`, `StartPage`, `SettingsPage`, `ThemeBridge`, `Session`, `TabDrag`.
+- **New files in `Sources/Browser`:** grouped by feature since #323, see "Source layout and conventions" below.
 - **Command registration:** `MenuCommands.swift` holds the table type and the menu builder. Each feature file contributes its commands through a static list in its own file, so M10, M11 and M12 do not edit one shared file.
 - Nothing moves into the engine. Favicon, load progress, find and zoom are separate engine issues.
+
+### Source layout and conventions (#323)
+
+The targets stay as in the table. Folders inside a target only group its files.
+
+- **Folders by feature:**
+  - `Sources/Browser`: `App` (entry point, menus, theme bridge), `Window` (window, chrome, page container), `Tabs`, `Address`, `Bookmarks`, `Pages` (start page, settings, favorites), `Developer` (console and network tools), `Session`, `Viewport` (the web view: content actor, input, scrolling, selection, keyboard navigation, history, link status).
+  - `Sources/Interface`: `Tokens`, `Foundation` (`KitView`, `InteractiveView`, `KitControl`, theme root), `Controls`, `Lists`, `Panels`, `Menus`, `Tabs`, `Developer`.
+  - `Workspace`, `Profile` and `Gallery` stay flat, with 5 to 14 files each.
+  - Test targets mirror the source folders, and keep their shared helpers in `Support/`. `SourceIndependenceTests.swift` stays at the root of `Tests/BrowserTests` because it finds the repository from `#filePath`.
+- **One primary type per file, named after it:**
+  - Every public or internal class, actor and protocol has its own file, and so does a value type with tests of its own.
+  - A kit component keeps its `XState`, `XAppearance` and `XStyle` with it. A type also keeps its small model types and the private helpers only it uses.
+  - Each design token type has its own file.
+- **`BrowserWindow`:** `Window/BrowserWindow.swift` holds the window, its tabs and its delegate methods. Each feature adds its commands and wiring in `BrowserWindow+Feature.swift`, in that feature's folder.
+- **Access:** a member that only one file uses is `private`. `fileprivate` is used only when another type in the same file needs the member.
+- **Shared rules live with their owner:**
+  - `String.asciiWhitespaceCollapsed` in `DOM` (Infra's "strip and collapse ASCII whitespace") serves document titles and bookmark import.
+  - `BookmarksBar.popoverEdge` decides which way the bar's panels open.
+  - `BookmarkLook.hue(for:)` is the one stable hash of a host.
+- **Shared state:** state that more than one thread uses sits in a `Mutex`, so the compiler checks `Sendable`. The shell has no `@unchecked Sendable`.
+- **Accessibility identifiers** stay string literals, at the one place each is set. Tests and the QA driver match the literal strings, and that is the contract. A table of constants would be read once per identifier, and tests that used it would no longer notice a renamed identifier.
 
 ## 3. Domain model
 
@@ -366,14 +388,14 @@ Where the plans disagreed:
 - **Two processes on one profile:** `open -n` can start a second instance of the same build (`justfile:23`).
   - `flock(LOCK_EX | LOCK_NB)` on an open descriptor for `profile.lock`. The lock is per open file description, so the test opens the file twice in one process.
   - The loser runs read-only and says so (Plan 3). Plan 1's in-memory fallback would silently hide the user's bookmarks.
-- **Session store** (`Sources/Browser/Session.swift`, `Store<[WindowSnapshot]>` named `session`):
+- **Session store** (`Sources/Browser/Session/WindowSession.swift`, `Store<[WindowSnapshot]>` named `session`):
   - Each `BrowserWindow` writes its snapshot into the store on every strip change, committed navigation, title change and frame change. The store is never derived from live windows at quit.
   - `applicationShouldTerminate` sets `isTerminating`. While it is set, closing windows does not change the store.
   - `windowWillClose`, before the per-tab teardown: when other windows remain and the app is not terminating, the window's snapshot is removed. When it is the last window, the snapshot is kept, because that close quits the app (`Browser.swift:36`).
   - Closing the last tab with Cmd-W first removes that tab from the snapshot, so the next launch opens one start tab.
   - Restore creates tabs with their saved title and URL and loads only the selected tab of each window. Others load on first selection.
 - **Import:** Netscape bookmark HTML through `NSOpenPanel`.
-  - `Sources/Browser/BookmarkImport.swift` parses with `HTMLParser.parse` and walks the DOM into `[ImportedBookmark]`; `BookmarkTree.merge` stays pure in `Profile`.
+  - `Sources/Browser/Bookmarks/BookmarkImport.swift` parses with `HTMLParser.parse` and walks the DOM into `[ImportedBookmark]`; `BookmarkTree.merge` stays pure in `Profile`.
   - Chosen over a hand-written scanner in `Profile` (Plans 2 and 3) because the repo already owns a tolerant parser with entity decoding, and AGENTS.md asks to share behaviour at the owning layer. The cost is the `Browser -> HTML` edge.
   - The read, parse and walk run in a detached task and return `Sendable` values. Files over 20 MB are refused with a message, because the parser copies the input into `[Character]` (`HTMLParser.swift:30`).
   - The walk does not assume a nesting shape. It reads `H3` as a folder title, the next `DL` in document order as its contents and `A[href]` as a link, wherever the parser placed the `DT` and `P` elements.
@@ -602,8 +624,8 @@ Each is one issue under one umbrella issue, with an area label, milestone and ac
 | M0 | Integrator: stub targets, `Browser -> HTML` edge, allowlist import scan, kit checked for markers and moved somewhere durable, artboard export recorded, decisions note with section 10 and D1 to D20 resolved | `Package.swift`, `Tests/BrowserTests/SourceIndependenceTests.swift`, `agent/research/shell.md`, `agent/design/` | `swift build` passes; the scan fails when a non-shell directory imports `Interface` | none | first |
 | M1 | `TabStrip`, groups, repairing decoder, `remove` | `Sources/Workspace/*`, `Tests/WorkspaceTests/*` | Invariant and repair tests pass | M0 | M2, M3, M5 |
 | M2 | `Store`, `ProfileFiles` with generations, `WriteScheduler`, `flock` lock, `Settings`, `BookmarkTree`, `Favorites` | `Sources/Profile/*`, `Tests/ProfileTests/*` | Corrupt, newer-version, flush-ordering, lock and tree tests pass with no sleeps | M0 | M1, M3, M5 |
-| M3 | Tab state off the window, still native tabs: `title`, `addressText`, `load`; window title and field mirror them; tests move off `tab.window?.title` and `tab.address.stringValue` | `Sources/Browser/BrowserTab.swift`, `Tests/BrowserTests/ViewportTests.swift` | Full `BrowserTests` pass; the app behaves as before | none | M1, M2, M5 |
-| M3b | Viewport focus suspend and resume: a deselected viewport gives up first responder without sending `.focus(nil)`, hides its focus overlay and restores it on resume | `Sources/Browser/Viewport.swift`, `ViewportTests.swift` | Focus-survival test passes at the viewport level: no blur event, `focusedTargetID` kept; existing blur-on-real-resign test (`ViewportTests.swift:383`) still passes | M3 (shared test file) | M1, M2, M5 |
+| M3 | Tab state off the window, still native tabs: `title`, `addressText`, `load`; window title and field mirror them; tests move off `tab.window?.title` and `tab.address.stringValue` | `Sources/Browser/Tabs/BrowserTab.swift`, `Tests/BrowserTests/Viewport/ViewportTests.swift` | Full `BrowserTests` pass; the app behaves as before | none | M1, M2, M5 |
+| M3b | Viewport focus suspend and resume: a deselected viewport gives up first responder without sending `.focus(nil)`, hides its focus overlay and restores it on resume | `Sources/Browser/Viewport/Viewport.swift`, `ViewportTests.swift` | Focus-survival test passes at the viewport level: no blur event, `focusedTargetID` kept; existing blur-on-real-resign test (`ViewportTests.swift:383`) still passes | M3 (shared test file) | M1, M2, M5 |
 | M4 | One window, many tabs: `BrowserWindow`, `TabHost`, `PageContainer`, plain interim strip, `MenuCommands`, new selectors, side-effect routing, New Window, Move Tab Left and Right, `detach`/`adopt`. Test churn: `BrowserTab.close()`, tests reach the window through `viewport.window`, explicit `==`/`hash`, `:464-483` replaced | `Browser.swift`, `BrowserTab.swift`, `BrowserWindow.swift`, `MenuCommands.swift`, `ViewportTests.swift` | Migrated tests, background-isolation, focus-across-switch and detach/adopt cases pass; no `tabGroup`, `addTabbedWindow` or `toggleTabBar` left in `Sources` | M1, M3, M3b | M5 |
 | M5 | Kit foundation: tokens, `Theme`, `ThemeRoot`, `Icon`, labels, `Button`, `IconButton`, `TabItem`, `Pill`, `ItemButton`, `Gallery` | `Sources/Interface/*`, `Sources/Gallery/*`, `Tests/InterfaceTests/*` | Token, style and accessibility tests pass; hosted-window probes pass on macOS 15 and in CI on 26; the probe mechanism is recorded; the gallery shows both schemes | M0 | M1 to M4 |
 | M6 | Spike, not merged. On macOS 15 and 26, for options (a) and (b): measured title-bar height; traffic-light frames after resize and full-screen exit; full-screen menu-bar reveal over the strip; tab mouse-tracking drag and right-click menu under the title bar; double-click on a tab against empty strip; inactive window; window tiling and Stage Manager; passive and interactive child panels (key status, dismissal, parent look) | throwaway branch; findings in `agent/research/shell.md` | The note has a row per behaviour per option per OS, names the chosen option and the drag fallback, and records D20 if neither holds | none | any |
@@ -617,7 +639,7 @@ Each is one issue under one umbrella issue, with an area label, milestone and ac
 | M14 | Suggestions and full `AddressInput`. Sources: bookmarks, open tabs in all windows, and the typed text as a URL; a "Search" row only when `searchTemplate` is set. No history source | `Suggestions.swift`, `AddressInput.swift`, `AddressField.swift` | Ranking tests pass over those three sources; arrows, Return and Escape work without losing field focus | M10 | M12, M13 |
 | M15 | Overflow, compact tabs, tab search, in-window drag reorder | `TabStripView.swift`, `TabStripLayout.swift` | Layout tests pass; 40 tabs stay usable; reorder into and out of a group commits the expected `strip.move` | M11 | M14 |
 | M16 | Session store and restore, window frame; README update | `Session.swift`, `Browser.swift`, `BrowserWindow.swift`, `README.md` | The three session tests pass; by hand, both Cmd-Q and the red close button restore windows, tabs and groups from a temp profile; a hand-edited invalid strip loads repaired | M9, M11 | M14, M15 |
-| M17a | Kit-drawn menus: `MenuView` with submenu, check, shortcut and disabled states; replaces native `NSMenu` for the toolbar menu and the tab and bookmark context menus | `Sources/Interface/MenuView.swift`, callers | `MenuView` state-table tests; keyboard navigation test (arrows, Return, Escape, type-to-select); Menus board probe report | M8, M10, M11 | M17b, M17c |
+| M17a | Kit-drawn menus: `MenuView` with submenu, check, shortcut and disabled states; replaces native `NSMenu` for the toolbar menu and the tab and bookmark context menus | `Sources/Interface/Menus/MenuView.swift`, callers | `MenuView` state-table tests; keyboard navigation test (arrows, Return, Escape, type-to-select); Menus board probe report | M8, M10, M11 | M17b, M17c |
 | M17b | Bookmark reorder by drag in the bar and the side panel; drag a tab to the bar to bookmark it | `BookmarksBar.swift`, `BookmarksPanel.swift`, `TabDrag.swift` | A drop computes the same `BookmarkTree.move` as the tested pure drop-target function; a tab drop adds one link | M12, M15 | M17a |
 | M17c | Cross-window tab drag and tear-off in the strip's tracking loop, using `detach`/`adopt` | `TabDrag.swift`, `TabStripView.swift`, `TabTransfer.swift` | The M4 detach/adopt test still passes; a pure drop-target test covers strip, other window and empty space; by hand, a torn-off tab keeps its page and scroll | M15, M16 | M17a |
 | M17d | Accessibility audit of the shell views | shell view files | The parameterised role-and-label test is extended to every shell view (`TabStripView`, `ToolbarView`, `BookmarksBar`, `BookmarksPanel`, `StartPage`, `SettingsPage`) and passes; a VoiceOver walk-through is recorded on the issue | M12, M13, M15 | M17a to M17c |
