@@ -511,7 +511,7 @@ public final class LogList: KitView {
         private let glyph = IconView(.infoMark, side: LogListStyle.icon)
         private let chip = Tag(font: LogListStyle.chipFont, radius: LogListStyle.chipRadius)
         private let badge = Tag(font: LogListStyle.badgeFont, radius: LogListStyle.badgeRadius)
-        private let text = RunsLabel()
+        private let text = RunsLabel(selectable: true)
         private let trailing = Label(style: .label)
         private let rule = NSView()
         private var lines: [RunsLabel] = []
@@ -525,7 +525,7 @@ public final class LogList: KitView {
             wantsLayer = true
             rule.wantsLayer = true
             trailing.fontOverride = CodeText.font
-            trailing.takesPointer = false
+            trailing.isSelectable = true
             trailing.setAccessibilityElement(false)
             for view in [glyph, chip, text, badge, trailing, rule] as [NSView] { addSubview(view) }
             configure()
@@ -535,7 +535,14 @@ public final class LogList: KitView {
         required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
         override var isFlipped: Bool { true }
-        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+        // Only selectable labels and their field editor take pointer events.
+        // A press elsewhere belongs to the list and toggles disclosure.
+        override func hitTest(_ point: NSPoint) -> NSView? {
+            let hit = super.hitTest(point)
+            if hit is NSText { return hit }
+            guard let field = hit as? NSTextField, field.isSelectable else { return nil }
+            return field
+        }
 
         private var showsLines: Bool { !entry.lines.isEmpty && (entry.disclosure != nil || isOpen) }
 
@@ -564,7 +571,7 @@ public final class LogList: KitView {
             let wanted = showsLines ? entry.lines.count : 0
             while lines.count > wanted { lines.removeLast().removeFromSuperview() }
             while lines.count < wanted {
-                let line = RunsLabel()
+                let line = RunsLabel(selectable: true)
                 addSubview(line)
                 lines.append(line)
             }
@@ -592,9 +599,11 @@ public final class LogList: KitView {
                 let glyph = mark == .open ? LogListStyle.openMark : LogListStyle.closedMark
                 first.insert(LogRun(glyph, .tertiary), at: 0)
             }
+            text.hasDisclosure = mark != nil
             text.attributedStringValue = string(first)
             if showsLines {
                 for (label, line) in zip(lines, entry.lines) {
+                    label.hasDisclosure = line.id != nil
                     label.attributedStringValue = string(line.runs)
                 }
             }
@@ -786,13 +795,14 @@ public final class LogList: KitView {
     }
 }
 
-/// Wrapped code in several colours. It takes no pointer events and is not an accessibility element;
-/// the view that owns it speaks for it.
+/// Wrapped code in several colours. Its owner speaks for it to assistive technology.
 final class RunsLabel: NSTextField {
-    init() {
+    var hasDisclosure = false
+
+    init(selectable: Bool = false) {
         super.init(frame: .zero)
         isEditable = false
-        isSelectable = false
+        isSelectable = selectable
         isBezeled = false
         isBordered = false
         drawsBackground = false
@@ -807,7 +817,15 @@ final class RunsLabel: NSTextField {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
-    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard isSelectable else { return nil }
+        if hasDisclosure, point.y < frame.minY + CodeText.lineHeight {
+            let mark = LogListStyle.openMark as NSString
+            let width = mark.size(withAttributes: [.font: CodeText.font]).width
+            if point.x < frame.minX + Label.inset + width { return nil }
+        }
+        return super.hitTest(point)
+    }
 
     /// The width of the text on one line.
     var textWidth: CGFloat { ceil(attributedStringValue.size().width) }

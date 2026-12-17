@@ -287,6 +287,41 @@ struct LogComponentTests {
         #expect(presses == ["1 -", "1 items", "1 -"])
     }
 
+    @Test func logTextAndStackLinesAllowCopyWithoutEditingOrClosingTheRow() throws {
+        _ = NSApplication.shared
+        let entry = LogEntry(
+            id: 1,
+            runs: [LogRun("read "), LogRun("failed", .error)],
+            lines: [LogLine([LogRun("at load")])]
+        )
+        let list = list([entry])
+        let window = NSWindow(
+            contentRect: list.bounds,
+            styleMask: .borderless,
+            backing: .buffered,
+            defer: true
+        )
+        window.isReleasedWhenClosed = false
+        window.contentView = list
+        window.contentView?.layoutSubtreeIfNeeded()
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        for (line, word) in ["failed", "load"].enumerated() {
+            let point = NSPoint(x: 80, y: LogListStyle.vertical + (CGFloat(line) + 0.5) * CodeText.lineHeight)
+            let field = try #require(list.hitTest(list.convert(point, to: nil)) as? NSTextField)
+            #expect(field.isSelectable && !field.isEditable)
+            field.selectText(nil)
+            let editor = try #require(field.currentEditor() as? NSTextView)
+            editor.setSelectedRange((editor.string as NSString).range(of: word))
+            board.declareTypes(editor.writablePasteboardTypes, owner: nil)
+            #expect(editor.writeSelection(to: board, types: editor.writablePasteboardTypes))
+            #expect(board.string(forType: .string) == word)
+            #expect(list.isExpanded(entry.id))
+            let disclosure = NSPoint(x: LogListStyle.leading + LogListStyle.icon + LogListStyle.gap + 2, y: 8)
+            #expect(list.hitTest(list.convert(disclosure, to: nil)) === list)
+        }
+    }
+
     @Test func theListIsAListOfTextRowsThatReadKindSourceAndText() throws {
         let list = list(
             [
@@ -498,7 +533,14 @@ struct LogComponentTests {
         #expect(!send(tab) && !send(escape))
         type("document.qu", into: field, editor)
         #expect(queries == ["document.qu"])
-        field.showCompletions(["querySelector", "querySelectorAll", "queryCommandEnabled"])
+        field.showCompletions(
+            ["querySelector", "querySelectorAll", "queryCommandEnabled"].map {
+                PromptCompletion($0, kind: "method")
+            }
+        )
+        field.layoutSubtreeIfNeeded()
+        #expect(!field.ghost.isHidden && field.ghost.text == "erySelector")
+        #expect(editor.string == "document.qu")
         #expect(field.completions.count == 3 && field.highlightedCompletion == 0)
         #expect(field.completionList.accessibilityLabel() == "Completions")
         #expect(field.completionList.accessibilityIdentifier() == "prompt.completions")
@@ -510,7 +552,7 @@ struct LogComponentTests {
         let rows = try #require(field.completionList.accessibilityChildren() as? [NSView])
         #expect(
             rows.map { $0.accessibilityLabel() } == [
-                "querySelector", "querySelectorAll", "queryCommandEnabled",
+                "querySelector, method", "querySelectorAll, method", "queryCommandEnabled, method",
             ]
         )
         #expect(rows.map { $0.accessibilityIdentifier() }.first == "prompt.completion.0")
@@ -519,29 +561,40 @@ struct LogComponentTests {
         #expect(field.highlightedCompletion == 2)
         #expect(send(down) && send(down))
         #expect(field.highlightedCompletion == 1)
+        field.layoutSubtreeIfNeeded()
+        #expect(field.ghost.text == "erySelectorAll")
         #expect(field.text == "document.qu")
         #expect(send(tab))
         #expect(field.text == "document.querySelectorAll")
         #expect(editor.selectedRange().location == 25)
+        #expect(field.ghost.isHidden)
+        #expect(field.completions.isEmpty)
+
+        // Keep the rest of the line visible, and retire the list if the caret moves.
+        editor.setSelectedRange(NSRange(location: 11, length: 0))
+        field.showCompletions([PromptCompletion("querySelector")], for: "document.qu")
+        field.layoutSubtreeIfNeeded()
+        #expect(field.ghost.isHidden && !field.completions.isEmpty)
+        editor.setSelectedRange(NSRange(location: 25, length: 0))
         #expect(field.completions.isEmpty)
 
         // Escape closes the list and keeps the text; typing on closes it and asks again.
-        field.showCompletions(["a"])
+        field.showCompletions([PromptCompletion("a")])
         #expect(send(escape))
         #expect(field.completions.isEmpty && field.text == "document.querySelectorAll")
-        field.showCompletions(["a"])
+        field.showCompletions([PromptCompletion("a")])
         type("document.querySelectorAll(", into: field, editor)
         #expect(field.completions.isEmpty)
         #expect(queries.last == "document.querySelectorAll(")
         // Return submits what is typed and closes the list.
-        field.showCompletions(["a"])
+        field.showCompletions([PromptCompletion("a")])
         #expect(send(#selector(NSResponder.insertNewline(_:))))
         #expect(submitted == ["document.querySelectorAll("] && field.completions.isEmpty)
         // No names, and a field that cannot run anything, show no list.
         field.showCompletions([])
         #expect(field.completions.isEmpty)
         field.disabledReason = "Not available"
-        field.showCompletions(["a"])
+        field.showCompletions([PromptCompletion("a")])
         #expect(field.completions.isEmpty)
     }
 

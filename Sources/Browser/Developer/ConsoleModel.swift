@@ -1,4 +1,5 @@
 import Foundation
+import Interface
 
 /// The rows of the console for the tab in front: the document's entries in the order they came.
 /// It follows one feed at a time and stops listening to it when another replaces it.
@@ -32,6 +33,30 @@ final class ConsoleModel {
             case .error: self == .errors
             case .warn: self == .warnings
             case .log, .info, .debug: self == .logs
+            }
+        }
+    }
+
+    enum SourceFilter {
+        case all
+        case category(ConsoleMessage.Category)
+        case prompt
+
+        static let options: [Self] = [.all] + ConsoleMessage.Category.allCases.map(Self.category) + [.prompt]
+
+        var title: String {
+            switch self {
+            case .all: "All sources"
+            case .category(let category): category.chip
+            case .prompt: "Prompt"
+            }
+        }
+
+        func includes(_ row: Row) -> Bool {
+            switch self {
+            case .all: true
+            case .category(let category): !row.message.isFromPrompt && row.message.category == category
+            case .prompt: row.message.isFromPrompt
             }
         }
     }
@@ -186,7 +211,7 @@ final class ConsoleModel {
     }
 
     /// Discard names from a document which was replaced during the request.
-    func completions(for expression: String) async -> [String] {
+    func completions(for expression: String) async -> [PromptCompletion] {
         guard let complete = feed?.complete else { return [] }
         let generation = generation
         let names = await complete(expression)

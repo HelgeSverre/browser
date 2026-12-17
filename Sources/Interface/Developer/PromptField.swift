@@ -61,6 +61,17 @@ public enum PromptFieldStyle {
     }
 }
 
+/// An insertable name with an optional label shown only in the list.
+public struct PromptCompletion: Equatable, Sendable {
+    public let name: String
+    public let kind: String?
+
+    public init(_ name: String, kind: String? = nil) {
+        self.name = name
+        self.kind = kind
+    }
+}
+
 /// A field for a line of code to run: a mark, the text in the code face and a hint at the end.
 /// Return submits, Shift-Return starts a new line, and the vertical arrows step through what was
 /// submitted before. A field that cannot run anything is disabled and says why in place of its
@@ -134,14 +145,16 @@ public final class PromptField: KitView, NSTextFieldDelegate {
     /// Stop waiting for suggestions when an edit, dismissal or focus change invalidates them.
     public var onCancelCompletion: (() -> Void)?
     /// The names offered for the word before the caret. Empty while no list shows.
-    public private(set) var completions: [String] = []
-    public private(set) var highlightedCompletion = 0
+    public private(set) var completions: [PromptCompletion] = []
+    public var highlightedCompletion: Int { completionList.highlightedID?.base as? Int ?? 0 }
     /// The list the completions show in.
     public let completionList = ListPanel(label: "Completions", highlight: .accent)
     private lazy var completionPanel: PopoverPanel = {
         let panel = PopoverPanel(content: completionList, mode: .passive)
         panel.label = "Completions"
-        panel.onDismiss = { [weak self] in self?.completions = [] }
+        completionList.onHighlight = { [weak self] _ in self?.needsLayout = true }
+        completionList.onActivate = { [weak self] _ in self?.acceptCompletion() }
+        panel.onDismiss = { [weak self] in self?.clearSuggestions() }
         return panel
     }()
 
@@ -155,6 +168,7 @@ public final class PromptField: KitView, NSTextFieldDelegate {
     private let glow = GlowView()
     private let mark = IconView(.chevronRight, side: PromptFieldStyle.mark)
     private let hintLabel = Label(style: .caption)
+    let ghost = Label(style: .label, tone: .tertiary)
     private var lastHeight: CGFloat = 0
 
     public init(placeholder: String = "", label: String, hint: String = "") {
@@ -182,12 +196,15 @@ public final class PromptField: KitView, NSTextFieldDelegate {
         field.onFocus = { [weak self] in self?.isFocused = true }
         hintLabel.fontOverride = PromptFieldStyle.hintFont
         hintLabel.text = hint
-        hintLabel.takesPointer = false
-        // The hint is decoration: neither the label nor its cell is met by assistive technology.
-        hintLabel.setAccessibilityElement(false)
-        hintLabel.cell?.setAccessibilityElement(false)
+        ghost.fontOverride = CodeText.font
+        ghost.isHidden = true
+        for decoration in [hintLabel, ghost] {
+            decoration.takesPointer = false
+            decoration.setAccessibilityElement(false)
+            decoration.cell?.setAccessibilityElement(false)
+        }
         chrome.setAccessibilityElement(false)
-        for view in [glow, chrome, mark, field, hintLabel] as [NSView] { addSubview(view) }
+        for view in [glow, chrome, mark, field, hintLabel, ghost] as [NSView] { addSubview(view) }
         setAccessibilityElement(false)
         describe()
     }
@@ -273,6 +290,31 @@ public final class PromptField: KitView, NSTextFieldDelegate {
             width: width,
             height: height
         )
+        layoutGhost()
+    }
+
+    /// Draw only the suffix at an empty caret at the end. A separate label leaves
+    /// selection, undo, copy, history and the value read by VoiceOver untouched.
+    private func layoutGhost() {
+        ghost.isHidden = true
+        guard completions.indices.contains(highlightedCompletion),
+            let view = editor.currentEditor() as? NSTextView, let window,
+            let prefix = completionPrefix, prefix == view.string
+        else { return }
+        let name = completions[highlightedCompletion].name
+        let caret = view.selectedRange()
+        let result = Self.completing(prefix, caret: caret.location, with: name).text
+        guard result.hasPrefix(prefix), result != prefix, !name.contains(where: \.isNewline) else { return }
+        let rect = view.firstRect(forCharacterRange: caret, actualRange: nil)
+        let insertion = convert(window.convertFromScreen(rect), from: nil)
+        let x = insertion.minX.rounded(.up)
+        ghost.text = String(result.dropFirst(prefix.count))
+        guard x >= textX, x + ghost.textWidth <= editor.frame.maxX - Label.inset,
+            editor.frame.contains(NSPoint(x: x, y: insertion.midY))
+        else { return }
+        ghost.place(textX: x, width: ghost.textWidth, parentHeight: insertion.height)
+        ghost.frame.origin.y += insertion.minY
+        ghost.isHidden = false
     }
 
     public override func refresh() { apply(PromptFieldStyle.resolve(state, interfaceTheme)) }
@@ -327,22 +369,33 @@ public final class PromptField: KitView, NSTextFieldDelegate {
     }
 
     /// Offer names for the word before the caret, in a list above the field. None closes the list.
-    public func showCompletions(_ names: [String], for prefix: String? = nil) {
+    public func showCompletions(_ names: [PromptCompletion], for prefix: String? = nil) {
         if let prefix, prefix != completionPrefix { return }
         guard isEnabled, window != nil, !names.isEmpty else { return hideCompletions() }
+        if !completions.isEmpty { clearSuggestions() }
         completions = Array(names.prefix(PromptFieldStyle.maximumCompletions))
-        highlightedCompletion = 0
         let owner = automationIdentifier
         completionPanel.automationIdentifier = owner.map { "\($0).completions.panel" }
         completionList.automationIdentifier = owner.map { "\($0).completions" }
-        completionList.items = completions.enumerated().map { index, name in
-            .row(ListRow(id: index, title: name, identifier: owner.map { "\($0).completion.\(index)" }))
+        completionList.items = completions.enumerated().map { index, completion in
+            .row(
+                ListRow(
+                    id: index,
+                    title: completion.name,
+                    trailing: completion.kind,
+                    identifier: owner.map { "\($0).completion.\(index)" }
+                )
+            )
         }
         completionList.highlightedID = 0
-        completionList.onActivate = { [weak self] id in
-            guard let self, let index = id.base as? Int else { return }
-            highlightedCompletion = index
-            acceptCompletion()
+        needsLayout = true
+        if let editor = editor.currentEditor() {
+            NotificationCenter.default.addObserver(
+                self,
+                selector: #selector(selectionChanged(_:)),
+                name: NSTextView.didChangeSelectionNotification,
+                object: editor
+            )
         }
         completionPanel.show(
             relativeTo: self,
@@ -353,23 +406,30 @@ public final class PromptField: KitView, NSTextFieldDelegate {
         )
     }
 
+    @objc private func selectionChanged(_ notification: Notification) {
+        hideCompletions()
+    }
+
+    private func clearSuggestions() {
+        NotificationCenter.default.removeObserver(
+            self,
+            name: NSTextView.didChangeSelectionNotification,
+            object: nil
+        )
+        completions = []
+        ghost.isHidden = true
+    }
+
     public func hideCompletions() {
         onCancelCompletion?()
         guard !completions.isEmpty else { return }
-        completions = []
-        if completionPanel.isShown { completionPanel.dismiss() }
-    }
-
-    private func moveCompletion(by delta: Int) {
-        guard !completions.isEmpty else { return }
-        highlightedCompletion = (highlightedCompletion + delta + completions.count) % completions.count
-        completionList.highlightedID = highlightedCompletion
+        completionPanel.dismiss()
     }
 
     /// Put the highlighted name in place of the word before the caret. False when no list shows.
     @discardableResult public func acceptCompletion() -> Bool {
         guard completions.indices.contains(highlightedCompletion) else { return false }
-        let name = completions[highlightedCompletion]
+        let name = completions[highlightedCompletion].name
         let textView = editor.currentEditor() as? NSTextView
         let caret = textView?.selectedRange().location ?? (editor.stringValue as NSString).length
         let completed = Self.completing(editor.stringValue, caret: caret, with: name)
@@ -405,7 +465,7 @@ public final class PromptField: KitView, NSTextFieldDelegate {
         guard let view = editor.currentEditor() as? NSTextView else { return nil }
         let range = view.selectedRange()
         let content = view.string as NSString
-        guard range.length == 0, range.location <= content.length else { return nil }
+        guard !view.hasMarkedText(), range.length == 0, range.location <= content.length else { return nil }
         return content.substring(to: range.location)
     }
 
@@ -447,10 +507,10 @@ public final class PromptField: KitView, NSTextFieldDelegate {
             // While the list shows, the arrows, Tab and Escape belong to it.
             switch selector {
             case #selector(NSResponder.moveUp(_:)):
-                moveCompletion(by: -1)
+                completionList.moveHighlight(by: -1)
                 return true
             case #selector(NSResponder.moveDown(_:)):
-                moveCompletion(by: 1)
+                completionList.moveHighlight(by: 1)
                 return true
             case #selector(NSResponder.insertTab(_:)):
                 return acceptCompletion()

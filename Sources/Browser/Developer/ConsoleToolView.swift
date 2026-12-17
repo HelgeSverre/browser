@@ -31,6 +31,7 @@ final class ConsoleToolView: NSView {
         label: "Levels",
         size: .filter
     )
+    let sources = Dropdown(ConsoleModel.SourceFilter.options.map(\.title), label: "Sources")
     let log = LogList(label: "Console messages")
     let prompt = PromptField(
         placeholder: "Run JavaScript in this page",
@@ -42,7 +43,7 @@ final class ConsoleToolView: NSView {
 
     private var generation = 0
     private(set) var level = ConsoleModel.LevelFilter.all
-    /// The rows shown, after the level and the text filter.
+    /// The rows shown after all three filters.
     private(set) var shownRows: [ConsoleModel.Row] = []
 
     init(model: ConsoleModel) {
@@ -50,6 +51,7 @@ final class ConsoleToolView: NSView {
         super.init(frame: .zero)
         filter.setAccessibilityIdentifier("console-filter")
         levels.setAccessibilityIdentifier("console-levels")
+        sources.setAccessibilityIdentifier("console-sources")
         log.setAccessibilityIdentifier("console-log")
         prompt.setAccessibilityIdentifier("console-prompt")
         prompt.isEmbedded = true
@@ -58,6 +60,7 @@ final class ConsoleToolView: NSView {
             self?.level = ConsoleModel.LevelFilter(rawValue: index) ?? .all
             self?.reload()
         }
+        sources.onChange = { [weak self] _ in self?.reload() }
         prompt.onSubmit = { [weak self] code in
             self?.log.scrollToTail()
             self?.model.submit(code)
@@ -69,7 +72,9 @@ final class ConsoleToolView: NSView {
             self?.completing = nil
         }
         log.onToggle = { [weak self] row, line in self?.toggle(row: row, line: line) }
-        for view in [filter, levels, barRule, log, promptRule, prompt] as [NSView] { addSubview(view) }
+        for view in [filter, levels, sources, barRule, log, promptRule, prompt] as [NSView] {
+            addSubview(view)
+        }
         reload()
     }
 
@@ -78,7 +83,7 @@ final class ConsoleToolView: NSView {
     override var isFlipped: Bool { true }
 
     /// The elements in reading order, for the panel that holds the tool.
-    var parts: [NSView] { [filter, levels, log, prompt] }
+    var parts: [NSView] { [filter, levels, sources, log, prompt] }
 
     /// Show the model's rows through the filters, with the counts beside each level.
     func reload() {
@@ -89,7 +94,8 @@ final class ConsoleToolView: NSView {
             log.entries = []
             log.scrollToTail()
         }
-        let matching = ConsoleModel.matching(model.rows, text: filter.text)
+        let source = ConsoleModel.SourceFilter.options[sources.selectedIndex]
+        let matching = ConsoleModel.matching(model.rows.filter(source.includes), text: filter.text)
         let counts = ConsoleModel.counts(of: matching)
         shownRows = matching.filter(level.includes)
         let hasRows = !model.messages.isEmpty
@@ -293,12 +299,15 @@ final class ConsoleToolView: NSView {
 
     // MARK: Layout
 
-    /// Whether the levels sit on a line of their own under the filter field.
-    private var wrapsBar: Bool {
-        let needed =
-            2 * Self.barPadding + Self.minimumFilterWidth + Self.barGap + levels.intrinsicContentSize.width
-        return bounds.width < needed
-    }
+    // Reserve the widest option so choosing a source never moves the filter field.
+    private static let sourceWidth: CGFloat = {
+        let style = DropdownStyle.self
+        let widest =
+            ConsoleModel.SourceFilter.options.map {
+                ($0.title as NSString).size(withAttributes: [.font: style.text.font]).width
+            }.max() ?? 0
+        return ceil(widest) + 2 * style.padding + style.gap + style.chevron
+    }()
 
     override func layout() {
         super.layout()
@@ -306,32 +315,25 @@ final class ConsoleToolView: NSView {
         let item = CompactFieldStyle.height
         let levelsWidth = levels.intrinsicContentSize.width
         let inset = ((Self.barHeight - item) / 2).rounded()
-        var top: CGFloat
-        if wrapsBar {
-            filter.frame = NSRect(
-                x: padding,
-                y: inset,
-                width: max(0, bounds.width - 2 * padding),
-                height: item
-            )
-            levels.frame = NSRect(
-                x: padding,
-                y: filter.frame.maxY + Space.x4,
-                width: levelsWidth,
-                height: item
-            )
-            top = levels.frame.maxY + inset
-        } else {
-            let fieldWidth = max(0, bounds.width - 2 * padding - Self.barGap - levelsWidth)
-            filter.frame = NSRect(x: padding, y: inset, width: fieldWidth, height: item)
-            levels.frame = NSRect(
-                x: filter.frame.maxX + Self.barGap,
-                y: inset,
-                width: levelsWidth,
-                height: item
-            )
-            top = Self.barHeight
-        }
+        let available = max(0, bounds.width - 2 * padding)
+        let sourceWidth = min(available, Self.sourceWidth)
+        let room = available - sourceWidth - Self.barGap
+        let wraps = room < Self.minimumFilterWidth + Self.barGap + levelsWidth
+        let fieldWidth = max(0, wraps ? room : room - levelsWidth - Self.barGap)
+        filter.frame = NSRect(x: padding, y: inset, width: fieldWidth, height: item)
+        levels.frame = NSRect(
+            x: wraps ? padding : filter.frame.maxX + Self.barGap,
+            y: wraps ? filter.frame.maxY + Space.x4 : inset,
+            width: levelsWidth,
+            height: item
+        )
+        sources.frame = NSRect(
+            x: padding + available - sourceWidth,
+            y: inset,
+            width: sourceWidth,
+            height: item
+        )
+        let top = levels.frame.maxY + inset
         barRule.frame = NSRect(x: 0, y: top - 1, width: bounds.width, height: 1)
         // The prompt never takes more than half the tool.
         let promptHeight = min(prompt.height(forWidth: bounds.width), max(0, (bounds.height - top) / 2))

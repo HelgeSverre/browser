@@ -191,8 +191,11 @@ extension ViewportTests {
         #expect(page.window.developer.errors == 1)
 
         // Names complete from what the document holds.
-        #expect(await page.model.completions(for: "document.qu").contains("querySelector"))
-        #expect(await page.model.completions(for: "basket.cou") == ["count"])
+        let methods = await page.model.completions(for: "document.qu")
+        #expect(methods.contains(PromptCompletion("querySelector", kind: "method")))
+        #expect(
+            await page.model.completions(for: "basket.cou") == [PromptCompletion("count", kind: "property")]
+        )
     }
 
     @Test func aResultOpensToItsPropertiesWithoutRunningAGetter() async throws {

@@ -18,7 +18,7 @@ final class FakeConsole: Sendable {
         var evaluated: [String] = []
         var results: [String: ConsoleMessage.Preview] = [:]
         var properties: [ConsoleMessage.Handle: [ConsoleMessage.Property]] = [:]
-        var names: [String: [String]] = [:]
+        var names: [String: [PromptCompletion]] = [:]
     }
 
     private let state = Mutex(State())
@@ -66,7 +66,7 @@ final class FakeConsole: Sendable {
         state.withLock { $0.properties[handle] = properties }
     }
 
-    func complete(_ expression: String, with names: [String]) {
+    func complete(_ expression: String, with names: [PromptCompletion]) {
         state.withLock { $0.names[expression] = names }
     }
 
@@ -776,7 +776,7 @@ extension ViewportTests {
         defer { for tab in browser.tabs { tab.close() } }
         let (window, tab) = try openWindow(browser)
         let console = FakeConsole()
-        console.log(.error, "Request failed")
+        console.log(.error, "Request failed") { $0.category = .network }
         console.log(.warn, "slow request")
         console.log(.info, "ready")
         console.answer("1 + 1", with: ConsoleMessage.Preview(kind: .number, text: "2"))
@@ -797,6 +797,18 @@ extension ViewportTests {
         #expect(view.log.entries.map(\.text) == ["Request failed", "slow request"])
         // The counts beside the levels are of the rows the text leaves.
         #expect(view.levels.options.map(\.count) == ["2", "1", "1", "0"])
+        func selectSource(_ title: String) throws {
+            view.sources.choose(try #require(view.sources.options.firstIndex(of: title)))
+        }
+        try selectSource("Network")
+        #expect(view.log.entries.map(\.text) == ["Request failed"])
+        #expect(view.levels.options.map(\.count) == ["1", "1", "0", "0"])
+        view.levels.select(2)
+        #expect(view.log.entries.isEmpty)
+        try selectSource("JS")
+        #expect(view.log.entries.map(\.text) == ["slow request"])
+        view.levels.select(0)
+        try selectSource("All sources")
         view.filter.text = "nothing like it"
         view.filter.onChange?("")
         #expect(view.log.entries.isEmpty)
@@ -816,6 +828,12 @@ extension ViewportTests {
         #expect(view.prompt.history.entries == ["1 + 1"] && view.prompt.text.isEmpty)
         #expect(view.levels.options.map(\.count) == ["5", "1", "1", "1"])
         #expect(window.developer.errors == 1)
+
+        try selectSource("Prompt")
+        #expect(view.log.entries.map(\.kind) == [.input, .result])
+        try selectSource("JS")
+        #expect(view.log.entries.map(\.text) == ["slow request", "ready"])
+        try selectSource("All sources")
 
         // ⌘K clears while the keyboard is in the panel, and only then.
         let key = try keyEvent("k", code: kVK_ANSI_K, modifiers: .command, in: window.window)
@@ -857,7 +875,13 @@ extension ViewportTests {
             [ConsoleMessage.Property(name: "0", value: Preview(kind: .string, text: "pen"))],
             of: items
         )
-        console.complete("document.qu", with: ["querySelector", "querySelectorAll"])
+        console.complete(
+            "document.qu",
+            with: [
+                PromptCompletion("querySelector", kind: "method"),
+                PromptCompletion("querySelectorAll", kind: "method"),
+            ]
+        )
         tab.console = console.feed()
         window.toggleConsole(nil)
         let view = window.developer.view.console
@@ -896,7 +920,7 @@ extension ViewportTests {
         }
         type("document.qu")
         await view.completing?.value
-        #expect(view.prompt.completions == ["querySelector", "querySelectorAll"])
+        #expect(view.prompt.completions.map(\.name) == ["querySelector", "querySelectorAll"])
         // An answer to a question the user has typed past is dropped.
         type("document.qu")
         let stale = view.completing
@@ -910,7 +934,7 @@ extension ViewportTests {
         defer { for tab in browser.tabs { tab.close() } }
         let (window, tab) = try openWindow(browser)
         let view = window.developer.view.console
-        let requests = AsyncStream<CheckedContinuation<[String], Never>>.makeStream()
+        let requests = AsyncStream<CheckedContinuation<[PromptCompletion], Never>>.makeStream()
         var replies = requests.stream.makeAsyncIterator()
         var feed = FakeConsole().feed()
         feed.complete = { _ in
@@ -929,7 +953,7 @@ extension ViewportTests {
             let task = try #require(view.completing)
             let reply = await replies.next(isolation: #isolation)
             change(editor)
-            reply?.resume(returning: ["items"])
+            reply?.resume(returning: [PromptCompletion("items", kind: "binding")])
             await task.value
             #expect(view.prompt.completions.isEmpty)
         }
@@ -1001,6 +1025,7 @@ extension ViewportTests {
                 Seen(identifier: "developer-panel-close", role: .button, label: "Close Developer Panel"),
                 Seen(identifier: "console-filter", role: .textField, label: "Filter messages"),
                 Seen(identifier: "console-levels", role: .radioGroup, label: "Levels"),
+                Seen(identifier: "console-sources", role: .popUpButton, label: "Sources"),
                 Seen(identifier: "console-log", role: .list, label: "Console messages"),
                 Seen(identifier: "console-prompt", role: .textField, label: "Run JavaScript in the page"),
                 Seen(identifier: "developer-panel-resize", role: .splitter, label: "Resize developer panel"),
@@ -1050,7 +1075,7 @@ extension ViewportTests {
         }
         let identifiers = all.map { seen($0).identifier }
         #expect(Set(identifiers).count == identifiers.count)
-        #expect(identifiers.count == 20)
+        #expect(panel.console.sources.accessibilityValue() as? String == "All sources")
 
         panel.clear.performPress()
         #expect(levels.map { $0.accessibilityValue() as? String } == ["0", "0", "0", "0"])

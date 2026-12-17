@@ -11,7 +11,8 @@ import Web
         let page = Page(html: "<p id=one>test</p>", url: origin)
         try await page.prepare(session: session)
         let console = page.console
-        #expect(page.completeConsole("document.qu", in: console).contains("querySelector"))
+        let methods = page.completeConsole("document.qu", in: console)
+        #expect(methods.first { $0.name == "querySelector" }?.kind == .method)
         _ = try await page.evaluateConsole("1 + 1", in: console, session: session)
         #expect(console.snapshot.map(\.origin) == [.input, .result])
         #expect(console.snapshot.last?.preview?.kind == .number)
@@ -42,6 +43,7 @@ import Web
                   function trap() { document.title = 'read'; throw 0; }
                   const target = new Proxy({}, { ownKeys: trap, getPrototypeOf: trap, get: trap });
                   const value = { get bad() { trap(); }, target, nested: [1], toString: trap, [Symbol.toPrimitive]: trap };
+                  Object.defineProperty(value, "valueOf", { get: trap });
                 </script>
                 """,
             url: origin
@@ -56,7 +58,12 @@ import Web
         #expect(properties.first { $0.name == "target" }?.value.kind == .proxy)
         let array = try #require(properties.first { $0.name == "nested" }?.value.handle)
         #expect(page.expandConsole(array)?.first?.value.text == "1")
-        #expect(page.completeConsole("value.ne", in: console) == ["nested"])
+        let names = page.completeConsole("value.", in: console)
+        #expect(names.first { $0.name == "nested" }?.kind == .property)
+        #expect(names.first { $0.name == "toString" }?.kind == .method)
+        #expect(names.first { $0.name == "valueOf" }?.kind == .accessor)
+        #expect(names.first { $0.name == "bad" }?.kind == .accessor)
+        #expect(page.completeConsole("tra", in: console).first { $0.name == "trap" }?.kind == .function)
         #expect(page.completeConsole("value.bad.", in: console).isEmpty)
         #expect(page.completeConsole("value.target.", in: console).isEmpty)
         _ = try await page.evaluateConsole("throw value", in: console, session: session)
