@@ -112,7 +112,11 @@ extension JSInterpreter {
             guard let name = node.name else { return }
             scope.bindings[name] = JSScope.Binding(value: try evaluateClass(node, in: scope), lexical: true)
         case .variable(let kind, let declarators):
-            try declare(kind, declarators, in: scope)
+            for declarator in declarators {
+                try declare(kind, declarator, in: scope) {
+                    try declarator.initializer.map { try evaluate($0, in: scope) } ?? .undefined
+                }
+            }
         default: preconditionFailure("statement classification changed")
         }
     }
@@ -230,34 +234,31 @@ extension JSInterpreter {
         return inner
     }
 
-    private func declare(_ kind: JSVariableKind, _ declarators: [JSVariableDeclarator], in scope: JSScope)
-        throws
-    {
-        for declarator in declarators {
-            if let pattern = declarator.pattern {
-                let value = try declarator.initializer.map { try evaluate($0, in: scope) } ?? .undefined
-                try bind(
-                    pattern,
-                    to: value,
-                    mode: kind == .var ? .variable : .lexical(mutable: kind == .let),
-                    in: scope
-                )
-                continue
-            }
-            switch kind {
-            case .var:
-                guard let initializer = declarator.initializer else { continue }
-                let holder = try lookup(declarator.name, in: scope)
-                let value = try evaluate(initializer, in: scope)
-                try writeBinding(declarator.name, value, in: holder)
-            case .let, .const:
-                let value = try declarator.initializer.map { try evaluate($0, in: scope) } ?? .undefined
-                scope.bindings[declarator.name] = JSScope.Binding(
-                    value: value,
-                    mutable: kind == .let,
-                    lexical: true
-                )
-            }
+    /// A simple var resolves its binding before evaluating the initializer.
+    /// A pattern instead consumes the initializer's value before resolving its targets.
+    func declare(
+        _ kind: JSVariableKind,
+        _ declarator: JSVariableDeclarator,
+        in scope: JSScope,
+        value: () throws -> JSValue
+    ) throws {
+        if let pattern = declarator.pattern {
+            try bind(
+                pattern,
+                to: value(),
+                mode: kind == .var ? .variable : .lexical(mutable: kind == .let),
+                in: scope
+            )
+        } else if kind == .var {
+            guard declarator.initializer != nil else { return }
+            let holder = try lookup(declarator.name, in: scope)
+            try writeBinding(declarator.name, value(), in: holder)
+        } else {
+            scope.bindings[declarator.name] = JSScope.Binding(
+                value: try value(),
+                mutable: kind == .let,
+                lexical: true
+            )
         }
     }
 

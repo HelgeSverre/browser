@@ -848,77 +848,34 @@ final class JSAsyncExecution: JSReferenceHolder {
         unowned let frame = self
         var index = 0
 
-        func initialize(_ declaration: JSVariableDeclarator, with value: JSValue) -> Error? {
-            let scope = frame.scope
-            do {
-                switch kind {
-                case .var:
-                    let holder = try frame.interpreter.lookup(declaration.name, in: scope)
-                    try frame.interpreter.writeBinding(declaration.name, value, in: holder)
-                case .let, .const:
-                    if scope.bindings[declaration.name] == nil {
-                        scope.bindings[declaration.name] = JSScope.Binding(
-                            value: value,
-                            mutable: kind == .let,
-                            lexical: true
-                        )
-                    } else {
-                        scope.bindings[declaration.name]?.value = value
-                        scope.bindings[declaration.name]?.initialized = true
-                    }
-                }
-                return nil
-            } catch {
-                return error
+        func initialize(_ result: Result<JSValue, Error>) -> Bool {
+            let initialized = frame.strictResult {
+                let value = try result.get()
+                try frame.interpreter.declare(kind, declarations[index], in: frame.scope) { value }
             }
-        }
-
-        func resume(_ result: Result<JSValue, Error>) {
-            switch result {
-            case .failure(let error): completion(.failure(error))
-            case .success(let value):
-                guard let error = initialize(declarations[index], with: value) else {
-                    index += 1
-                    drive()
-                    return
-                }
+            if case .failure(let error) = initialized {
                 completion(.failure(error))
+                return false
             }
+            index += 1
+            return true
         }
 
         func drive() {
             while index < declarations.count {
-                let declaration = declarations[index]
-                guard declaration.pattern == nil, !declaration.name.isEmpty else {
-                    completion(
-                        .failure(JSError.syntax("await with destructuring declaration is not yet supported"))
-                    )
-                    return
-                }
-                guard let initializer = declaration.initializer else {
-                    completion(.failure(JSError.syntax("missing initializer")))
-                    return
+                guard let initializer = declarations[index].initializer else {
+                    guard initialize(.success(.undefined)) else { return }
+                    continue
                 }
                 guard
                     let result = immediate(
                         { frame.evaluate(initializer, completion: $0) },
-                        afterSuspension: resume
+                        afterSuspension: { if initialize($0) { drive() } }
                     )
                 else {
                     return
                 }
-                switch result {
-                case .failure(let error):
-                    completion(.failure(error))
-                    return
-                case .success(let value):
-                    guard let error = initialize(declaration, with: value) else {
-                        index += 1
-                        continue
-                    }
-                    completion(.failure(error))
-                    return
-                }
+                guard initialize(result) else { return }
             }
             completion(.success(.normal(nil)))
         }

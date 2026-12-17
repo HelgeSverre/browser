@@ -60,6 +60,38 @@ describe("async functions", () => {
         });
     });
 
+    test("awaited declarations bind patterns in order in the enclosing scopes", () => {
+        async function read(source) {
+            var total = 1;
+            {
+                const { values, step = 2 } = await source, [first, second = first + step] = values;
+                var total, [amount = second] = await [];
+                total += amount;
+            }
+            return [total, amount, typeof first];
+        }
+        return Promise.all([read(Promise.resolve({ values: [3] })), read({ values: [2, 8] })])
+            .then(results => expect(results).toEqual([[6, 5, "undefined"], [9, 8, "undefined"]]));
+    });
+
+    test("rejection skips binding and a throwing default closes the iterator before rejecting", () => {
+        const trace = [];
+        const items = {
+            [Symbol.iterator]() { return this; },
+            next() { return { value: undefined }; },
+            return() { trace.push("close"); throw "close failed"; }
+        };
+        function fail() { trace.push("default"); throw "binding failed"; }
+        async function read(source) {
+            let [value = fail()] = await source, later = trace.push("later");
+        }
+        return Promise.all([read(Promise.reject("rejected")).catch(e => e), read(items).catch(e => e)])
+            .then(reasons => {
+                expect(reasons).toEqual(["rejected", "binding failed"]);
+                expect(trace).toEqual(["default", "close"]);
+            });
+    });
+
     test("rejections, thenables, captured assignment references and rejected member bases resume correctly", () => {
         const trace = [];
         const target = { value: 1 };
