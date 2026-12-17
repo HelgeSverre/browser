@@ -257,34 +257,32 @@ extension Engine {
                     }
                 }
                 if let image = box.image, rect.intersects(canvas) {
-                    let size = content.size
-                    var area = content
-                    if ["cover", "contain"].contains(box["object-fit"]) {
-                        let natural = image.naturalSize
-                        let sx = size.width / natural.width
-                        let sy = size.height / natural.height
-                        let scale = box["object-fit"] == "cover" ? max(sx, sy) : min(sx, sy)
-                        area.size = CGSize(width: natural.width * scale, height: natural.height * scale)
-                        let position = box["object-position"]
-                        area.origin.x +=
-                            (size.width - area.width)
-                            * (position.contains("left") ? 0 : position.contains("right") ? 1 : 0.5)
-                        area.origin.y +=
-                            (size.height - area.height)
-                            * (position.contains("top") ? 0 : position.contains("bottom") ? 1 : 0.5)
-                    }
-                    let destination = space.snapped(area)
+                    let fitted = box.objectRect(image.naturalSize, in: content)
+                    let destination = space.snapped(fitted)
+                    let clip = space.snapped(content)
                     let sampling: BitmapSampling =
                         switch box["image-rendering"] {
                         case "pixelated": .pixelated
                         case "crisp-edges", "optimizespeed": .crispEdges
                         default: .auto
                         }
-                    result.displayList.commands.append(
-                        .image(image.bitmap, destination, sampling: sampling),
-                        bounds: destination,
-                        clippedTo: space.snapped(content)
-                    )
+                    // Resolve the crop from the fitted image's CSS pixel edges.
+                    // Keep the visible area on the same backing grid as its box.
+                    if case .auto = sampling, !clip.contains(destination),
+                        let command = image.cropped(
+                            in: space.map(fitted.snapped(to: 1)),
+                            visible: destination.intersection(clip),
+                            scale: scale
+                        )
+                    {
+                        result.displayList.commands.append(command)
+                    } else {
+                        result.displayList.commands.append(
+                            .image(image.bitmap, destination, sampling: sampling),
+                            bounds: destination,
+                            clippedTo: clip
+                        )
+                    }
                 }
                 if let control = box.select, rect.intersects(canvas),
                     let indicator = control.indicatorCommand(
@@ -447,7 +445,36 @@ extension Engine {
     }
 }
 
+extension DecodedImage {
+    /// Map only the object's content clip to source pixels. Ancestor and viewport
+    /// clips must not change which source samples contribute to the visible pixels.
+    fileprivate func cropped(in destination: CGRect, visible: CGRect, scale: Double) -> DrawCommand? {
+        guard !visible.isEmpty, destination.intersects(visible),
+            destination.width * scale * 2 <= CGFloat(bitmap.width),
+            destination.height * scale * 2 <= CGFloat(bitmap.height)
+        else { return nil }
+        let source = CGRect(
+            x: (visible.minX - destination.minX) * CGFloat(bitmap.width) / destination.width,
+            y: (visible.minY - destination.minY) * CGFloat(bitmap.height) / destination.height,
+            width: visible.width * CGFloat(bitmap.width) / destination.width,
+            height: visible.height * CGFloat(bitmap.height) / destination.height
+        )
+        return .image(bitmap, visible, sampling: .cropped(source))
+    }
+}
+
 extension Box {
+    /// CSS Images §4. Position the concrete object in the content box before
+    /// snapping either edge. A cover crop can leave negative space on one axis.
+    fileprivate func objectRect(_ natural: CGSize, in content: CGRect) -> CGRect {
+        let size = natural.fittedImageSize(in: content.size, fit: self["object-fit"])
+        let value = self["object-position"]
+        if value.isEmpty, size == content.size { return content }
+        let remaining = CGSize(width: content.width - size.width, height: content.height - size.height)
+        let offset = position(splitWhitespace(value), in: remaining)
+        return CGRect(origin: content.origin, size: size).offsetBy(dx: offset.x, dy: offset.y)
+    }
+
     func contentBox(in rect: CGRect) -> CGRect {
         rect.inset(by: border).inset(by: padding)
     }

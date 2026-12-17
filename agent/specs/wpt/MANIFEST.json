@@ -76,6 +76,10 @@
    },
    "dom": {
     "nodes": {
+     "DOMImplementation-createHTMLDocument.js": [
+      "3e7e9aa9b787a1f628043b43dc187c406eb33e7f",
+      []
+     ],
      "mutationobservers.js": [
       "a95529ab39cdcbc19c627d1b1dc998ac426c5e9b",
       []
@@ -588,6 +592,20 @@
      ]
     },
     "nodes": {
+     "DOMImplementation-createHTMLDocument.html": [
+      "c6e0beaf75f4ee427aeaabbb4cfda98e174010e0",
+      [
+       null,
+       {}
+      ]
+     ],
+     "Document-implementation.html": [
+      "aed5259659b4d54cc3822951843b89ac9fc3d850",
+      [
+       null,
+       {}
+      ]
+     ],
      "MutationObserver-callback-arguments.html": [
       "d64758cb4fa00d25ad3dafe576a0098c902922b7",
       [
@@ -631,6 +649,15 @@
       ]
      ]
     }
+   },
+   "domparsing": {
+    "DOMParser-parseFromString-html.html": [
+     "86e516d6180acb4bd614e91067df625765d28352",
+     [
+      null,
+      {}
+     ]
+    ]
    },
    "encoding": {
     "api-surrogates-utf8.any.js": [

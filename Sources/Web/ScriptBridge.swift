@@ -33,12 +33,7 @@ final class ScriptBridge {
         self?.policy.referrerPolicy ?? .noReferrer
     }
     let document: Node
-    /// All templates in this document, including nested ones, share one windowless owner.
-    lazy var templateDocument: Node = {
-        let owner = Node(tag: "#document")
-        owner.inTemplateDocument = true
-        return owner
-    }()
+    let implementation = JSHostSlot("implementation")
     let authorSheets: DocumentStyleSheets
     let timers: ScriptTimers
     let audio: DocumentAudio
@@ -89,7 +84,7 @@ final class ScriptBridge {
     lazy var collectionInterfaces = CollectionInterfaces(self)
     var attributeInterfaces: AttributeInterfaces { nodeInterfaces.attributes }
     lazy var customElements = CustomElements(self)
-    private lazy var nodeInterfaces = NodeInterfaces(self)
+    private(set) lazy var nodeInterfaces = NodeInterfaces(self)
     lazy var canvases = CanvasBindings(self)
     let ruleInterfaces: RuleInterfaces
     let textEncoding: TextEncodingInstaller
@@ -106,6 +101,9 @@ final class ScriptBridge {
     var writes: [String] = []
     var parserInsertion: ParserInsertion?
     var parserWriteDepth = 0
+    // The wrapper table retains parsed trees until this realm closes.
+    private var remainingParsedHTMLBytes = 1_048_576
+    private var remainingParsedHTMLNodes = 16_384
     var remainingParserWrites = 4096
     var remainingParserBytes = 1_048_576
     var remainingWrittenScripts = 128
@@ -160,12 +158,11 @@ final class ScriptBridge {
         context.installGlobalInterface("Window", inheriting: events.targetPrototype)
         let host = context.makeHostObject(prototype: nodeInterfaces.prototype(for: document))
         document.documentWindow = windowTarget
-        objects[ObjectIdentifier(document)] = host
-        nodes[ObjectIdentifier(host)] = document
         objects[ObjectIdentifier(windowTarget)] = window
-        window["document"] = .object(host)
+        window["document"] = bind(document, to: host, origin: HTTPOrigin(location.url))
         _ = customElements
         DOMException.install(in: context)
+        installDOMParser()
         Navigator.window.install(in: context)
         URLBindings.install(in: context)
         _ = mutationObservers
@@ -177,10 +174,6 @@ final class ScriptBridge {
         installWindowNames()
         location.install(document: host, window: window)
         history.install(in: self)
-        host.hostState = document
-        installTreeTraversal(on: host)
-        installNodeFactory(on: host, for: document)
-        installNodeOperations(on: host, node: document)
         installDocumentWrites(on: host)
         installDocumentFocus(on: host)
         installStyleSheets(on: host)
@@ -204,14 +197,6 @@ final class ScriptBridge {
         )
         host.defineAccessor("defaultView", getter: { [weak window] in window.map(JSValue.object) ?? .null })
         host.defineAccessor("readyState", getter: { [weak self] in .string(self?.readyState.rawValue ?? "") })
-        host.defineAccessor(
-            "title",
-            getter: { .string(document.documentTitle ?? "") },
-            setter: { [weak self] value in
-                document.setDocumentTitle(value.description)
-                self?.titleChanged = true
-            }
-        )
         host.defineAccessor(
             "cookie",
             getter: { [weak self] in .string(self?.cookies?.value ?? "") },
@@ -384,7 +369,25 @@ final class ScriptBridge {
 
     func wrapNewNode(_ node: Node, using object: JSObject? = nil) throws -> JSValue {
         try checkNodeCapacity()
+        if node.nodeDocument == nil { node.ownerDocument = document }
         return bind(node, to: object)
+    }
+
+    func createHTMLDocument(title: String?, origin: HTTPOrigin?) throws -> JSValue {
+        try checkNodeCapacity()
+        return bind(Node.htmlDocument(title: title), origin: origin)
+    }
+
+    func parseHTMLDocument(_ source: String) throws -> JSValue {
+        try checkNodeCapacity()
+        let bytes = source.utf8.count
+        guard bytes <= remainingParsedHTMLBytes else { throw JSError.range("HTML source limit reached") }
+        remainingParsedHTMLBytes -= bytes
+        guard let parsed = HTMLParser.parseInert(source, remainingNodes: &remainingParsedHTMLNodes) else {
+            throw JSError.range("HTML tree limit reached")
+        }
+        let url = location.url
+        return bind(parsed, origin: HTTPOrigin(url), address: url.absoluteString)
     }
 
     func wrap(_ target: DOMEventTarget?) -> JSValue {
@@ -395,7 +398,12 @@ final class ScriptBridge {
         return bind(node)
     }
 
-    private func bind(_ node: Node, to instance: JSObject? = nil) -> JSValue {
+    private func bind(
+        _ node: Node,
+        to instance: JSObject? = nil,
+        origin: HTTPOrigin? = nil,
+        address: String = "about:blank"
+    ) -> JSValue {
         let object = instance ?? context.makeHostObject(prototype: nodeInterfaces.prototype(for: node))
         objects[ObjectIdentifier(node)] = object
         nodes[ObjectIdentifier(object)] = node
@@ -403,10 +411,10 @@ final class ScriptBridge {
         if node.isElement { installElementCollections(on: object, scope: node) }
         installNodeOperations(on: object, node: node)
         if node.tag == "#document" {
-            installNodeFactory(on: object, for: node)
-            object.defineAccessor("defaultView", getter: { .null })
+            installDocument(on: object, for: node, origin: origin, address: address)
             return .object(object)
         }
+        if node.tag == "#doctype" { return .object(object) }
         let setText: (JSValue) -> Void = { [weak self] value in
             let text = value.description
             if node.tag == "style" {

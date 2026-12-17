@@ -1,7 +1,8 @@
 import Foundation
 import Networking
 import Testing
-import Web
+
+@testable import Web
 
 @Suite struct TreeTraversalTests {
     private func check(_ markup: String, _ script: String) async throws {
@@ -139,6 +140,130 @@ import Web
             check(root.firstChild === item && item.firstChild === text && !observer.takeRecords().length, "unchanged");
             """
         )
+    }
+
+    @Test func detachedHTMLDocumentsHaveTheirOwnTreeAndFactories() async throws {
+        try await check(
+            "<b id=one></b>",
+            """
+            const impl = document.implementation, create = DOMImplementation.prototype.createHTMLDocument;
+            const get = Object.getOwnPropertyDescriptor(Document.prototype, "implementation").get;
+            check(get.call(document) === impl && create === impl.createHTMLDocument &&
+              create.length === 0 && rejects("TypeError", () => get.call(root)), "implementation");
+            check(rejects("TypeError", () => create.call(Object.create(DOMImplementation.prototype))) &&
+              rejects("TypeError", () => new DOMImplementation()), "receivers");
+            const a = create.call(impl), b = a.implementation.createHTMLDocument("");
+            check(a instanceof Document && a !== b && a.implementation !== impl &&
+              a.implementation !== b.implementation && a.defaultView === null && a.location === null &&
+              a.URL === "about:blank" && b.domain === "example.org" && b.contentType === "text/html", "metadata");
+            const type = a.doctype;
+            check(a.firstChild === type && type instanceof DocumentType && type.nodeName === "html" &&
+              type.ownerDocument === a && type.nodeType === Node.DOCUMENT_TYPE_NODE && type.textContent === null &&
+              type.nextSibling === a.documentElement && a.documentElement.firstChild === a.head &&
+              a.documentElement.lastChild === a.body && a.body.ownerDocument === a, "tree");
+            check(create.call(impl, {toString() {return " more  text ";}}).title === "more text", "title conversion");
+            a.title = " one  two ";
+            check(a.title === "one two" && b.title === "" && document.title === "", "independent title");
+            const item = document.createElement.call(a, "DIV"), frag = a.createDocumentFragment();
+            item.id = "one";
+            const note = a.createComment("note"), text = a.createTextNode("data");
+            check(item.ownerDocument === a && text.ownerDocument === a && note.ownerDocument === a &&
+              a.createAttribute("key").ownerDocument === a, "factory ownership");
+            item.append(text, note);
+            frag.append(item);
+            a.body.append(frag);
+            const attr = item.getAttributeNode("id");
+            check(attr.ownerDocument === a && frag.ownerDocument === a &&
+              a.getElementById("one") === item && a.querySelector("body > div") === item &&
+              item.getRootNode() === a && item.isConnected && document.getElementById("one") === root.firstChild,
+              "scoped factories");
+            const template = a.createElement("template"), shadow = item.attachShadow({mode:"open"});
+            shadow.append(template);
+            b.body.append(item);
+            item.remove();
+            check(item.ownerDocument === b && text.ownerDocument === b && attr.ownerDocument === b &&
+              shadow.ownerDocument === b && template.ownerDocument === b &&
+              template.content.ownerDocument === b.createElement("template").content.ownerDocument &&
+              template.content.ownerDocument !== a.createElement("template").content.ownerDocument,
+              "adopted subtree");
+            const base = a.createElement("base"), link = a.createElement("a"), script = a.createElement("script");
+            base.setAttribute("href", "https://other.test/folder/");
+            a.head.append(base);
+            link.href = script.src = "a b";
+            check(link.href === "https://other.test/folder/a%20b" && script.src === link.href, "local base");
+            b.body.append(script);
+            check(script.src === "a b", "new base");
+            check(rejects("HierarchyRequestError", () => b.body.append(type)) &&
+              rejects("HierarchyRequestError", () => b.append(type)) && a.doctype === type, "doctype placement");
+            """
+        )
+    }
+
+    @Test func parsingHTMLUsesTheCurrentDocumentURLWithoutItsBrowsingContext() async throws {
+        try await check(
+            "<base href='https://other.test/outer/'>",
+            """
+            const parser = new DOMParser(), parse = DOMParser.prototype.parseFromString;
+            check(parse.length === 2 && parser.parseFromString === parse && rejects("TypeError", () => DOMParser()),
+              "interface");
+            let order = "";
+            const markup = {toString() {order += "s"; return "<p>text";}};
+            const type = {toString() {order += "t"; return "text/html; charset=UTF-8";}};
+            check(rejects("TypeError", () => parse.call(Object.create(DOMParser.prototype), markup, type)) &&
+              rejects("TypeError", () => parser.parseFromString(markup)) && !order, "receiver and arity");
+            check(rejects("TypeError", () => parser.parseFromString(markup, type)) && order === "st" &&
+              rejects("TypeError", () => parser.parseFromString("", "TEXT/HTML")), "enum conversion");
+            for (const xml of ["application/xml", "text/xml", "application/xhtml+xml", "image/svg+xml"]) {
+              check(rejects("NotSupportedError", () => parse.call(parser, "<a/>", xml)), "unsupported XML");
+            }
+            history.pushState(null, "", "https://example.org/dir/start#part");
+            const a = parser.parseFromString(
+              "<!--start--><!DOCTYPE HTML SYSTEM 'about:legacy-compat'><base href='local/'><a id=x href='next'>A &amp; B",
+              "text/html");
+            const link = a.getElementById("x");
+            check(a.URL === document.URL && a.documentURI === a.URL && a.domain === "example.org" &&
+              a.defaultView === null && a.readyState === "complete" && a.baseURI === "https://example.org/dir/local/" &&
+              link.href === a.baseURI + "next" && link.textContent === "A & B", "document URL and base");
+            check(a.firstChild.data === "start" && a.firstChild.nextSibling === a.doctype &&
+              a.doctype.name === "html" && a.doctype.systemId === "about:legacy-compat" &&
+              a.doctype.ownerDocument === a && link.ownerDocument === a, "ownership");
+            const attr = link.getAttributeNode("href");
+            check(attr.baseURI === a.baseURI && link.baseURI === a.baseURI, "node base");
+            history.pushState(null, "", "https://example.org/second");
+            const b = parser.parseFromString(markup, "text/html");
+            check(a.URL !== b.URL && b.URL === document.URL && b.baseURI === b.URL &&
+              !b.doctype && b.body.firstChild.textContent === "text", "independent snapshots");
+            b.body.append(link);
+            check(!a.getElementById("x") && b.querySelector("a") === link &&
+              link.ownerDocument === b && attr.baseURI === b.URL && link.href === "https://example.org/next", "adoption");
+            """
+        )
+    }
+
+    @Test(arguments: [
+        "document.implementation.createHTMLDocument(\"owner\")",
+        "new DOMParser().parseFromString('<title>owner</title>', 'text/html')",
+    ])
+    func retainedNodeKeepsItsDetachedOwnerUntilPageTeardown(source: String) async throws {
+        let page = Page(
+            html: """
+                <script>
+                  const leaf = \(source).createElement("template");
+                </script>
+                """,
+            url: URL(string: "https://example.test/")!
+        )
+        try await page.prepare(session: BrowserSession())
+        let bridge = try #require(page.scripts)
+        bridge.context.collectCycles()
+        weak var owner: AnyObject?
+        try autoreleasepool {
+            owner = try bridge.wrappedNode(from: bridge.context.evaluate("leaf.ownerDocument"))
+        }
+        #expect(try bridge.context.evaluate("leaf.ownerDocument.title").description == "owner")
+        #expect(owner != nil)
+        page.close()
+        #expect(owner == nil)
     }
 
     @Test func nestedTemplateContentsShareAnInertOwnerUntilAdoption() async throws {

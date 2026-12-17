@@ -15,15 +15,16 @@ struct ImageSamplingTests {
         #expect(Array(half.pixels) == [63, 63, 0, 127])
 
         // A 1:2:1 filter in each direction gives the center four times the corner's weight.
-        let odd = try rgbaImage(
-            width: 3,
-            height: 3,
-            pixels: [
-                clear, clear, clear, clear, red, clear, clear, clear, green,
-            ].flatMap { $0 }
-        )
-        let reduced = try #require(ImageSampling.resize(odd, width: 1, height: 1))
-        #expect(Array(reduced.pixels) == [63, 15, 0, 79])
+        let odd = [clear, clear, clear, clear, red, clear, clear, clear, green]
+        var reduced = [BitmapMip.Pixel.zero]
+        BitmapMip(width: 3, height: 3).reduced(odd.map { BitmapMip.Pixel($0) }, into: &reduced)
+        #expect(reduced[0] == [63, 15, 0, 79])
+
+        // A 3×3 image prepares to 2×2. Each sample sees 1/16 of the center red,
+        // and the bottom right also sees 9/16 of the green corner.
+        let source = try rgbaImage(width: 3, height: 3, pixels: odd.flatMap { $0 })
+        let result = try #require(ImageSampling.resize(source, width: 1, height: 1))
+        #expect(Array(result.pixels) == [16, 35, 0, 51])
     }
 
     @Test func interpolationBetweenMipSamplesUsesDestinationPixelCenters() throws {
@@ -32,6 +33,13 @@ struct ImageSamplingTests {
         let source = try rgbaImage(width: 8, height: 2, pixels: row + row)
         let result = try #require(ImageSampling.resize(source, width: 3, height: 1))
         #expect(Array(result.pixels) == [8, 0, 0, 255, 96, 0, 0, 255, 180, 0, 0, 255])
+
+        // Nine alternating samples reduce to five centers (90, 45, 0, 45, 90)
+        // before the final interpolation to four. A floor-sized mip loses their phase.
+        let stripe: [UInt8] = (0..<9).flatMap { [0, UInt8($0 % 2) * 224, 0, 255] }
+        let horizontal = try rgbaImage(width: 9, height: 2, pixels: stripe + stripe)
+        let filtered = try #require(ImageSampling.resize(horizontal, width: 4, height: 1))
+        #expect(Array(filtered.pixels) == [0, 84, 0, 255, 0, 28, 0, 255, 0, 28, 0, 255, 0, 84, 0, 255])
     }
 
     @Test func reuseRequiresMatchingSizeAndRespectsMemoryBudget() throws {

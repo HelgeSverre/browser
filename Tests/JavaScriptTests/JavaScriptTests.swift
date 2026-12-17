@@ -318,7 +318,19 @@ struct JavaScriptTests {
         #expect(try context.evaluate(grouped(32)).description == "1")
         let calls = String(repeating: "id((", count: 22) + "7" + String(repeating: "))", count: 22)
         #expect(try context.evaluate("function id(value) { return value } " + calls).description == "7")
-        #expect(throws: JSError.self) { try context.evaluate(grouped(513)) }
+        let layers = 12
+        let cells =
+            String(repeating: "[{next: () => ", count: layers) + "7" + String(repeating: "}]", count: layers)
+        let source = """
+            let cell = \(cells);
+            for (let i = 0; i < \(layers); i++) cell = cell[0].next();
+            cell
+            """
+        #expect(try context.evaluate(source).description == "7")
+        let arrays = String(repeating: "[", count: 513) + "1" + String(repeating: "]", count: 513)
+        for source in [grouped(513), arrays] {
+            #expect(throws: JSError.range("parser nesting is too deep")) { try context.checkSyntax(source) }
+        }
         let operators = String(repeating: "!", count: 256)
         #expect(throws: JSError.self) { try context.evaluate("false && " + operators + "1") }
     }
@@ -828,6 +840,8 @@ struct JavaScriptTests {
             "const owner = {}; owner.values = [owner].values(); return owner",
             "function* read(item) { yield item } const item = {}; item.it = read(item); return item",
             "function* read(item) { yield 1; return item } const item = {}; item.it = read(item); item.it.next(); return item",
+            "function* read(item) { return item + (yield) } const item = {}; item.it = read(item); item.it.next(); return item",
+            "function* read(item) { for (const entry of [item]) yield } const item = {}; item.it = read(item); item.it.next(); return item",
             "const owner = {}; owner.settled = Promise.resolve(owner); return owner",
             "const owner = {}; owner.get = (function () { return owner }).bind(owner); return owner",
             "const owner = {}; (function () { owner.arguments = arguments })(owner); return owner",
@@ -864,8 +878,7 @@ struct JavaScriptTests {
             """
             function* read(input) {
                 const local = input;
-                yield { label: 'yielded' };
-                return local;
+                return [local].concat(yield { label: 'yielded' })[0];
             }
             var stream = read({ label: 'held' });
             """
@@ -885,6 +898,93 @@ struct JavaScriptTests {
             #expect(delivered == nil)
         }
         #expect(try context.evaluate("stream.next().done").description == "true")
+    }
+
+    @Test(
+        "a cycle pass frees an async body suspended forever with the values it waits to use",
+        arguments: [
+            "await never",
+            "local + await never",
+            "local.call(local, await never)",
+            "local?.call(local, await never)",
+            "[local, await never]",
+            "`${local}${await never}`",
+            "local[await never]",
+            "local?.[await never]",
+            "local.value = await never",
+            "let total = local; total += await never",
+            "(local, await never)",
+            "(await never) ? local : local",
+            "const pair = [local], next = await never",
+            "label: while (true) { if (await never) break label }",
+            "do {} while (await never)",
+            "for (const item of [local]) await item.never",
+            "for (const item of await never) {}",
+            "for (let item = local; ; ) await never",
+            "for (let item = local; await never; ) {}",
+            "for (let item = local; ; await never) {}",
+            "try { return local } finally { await never }",
+            "try { throw local } finally { await never }",
+            "try { throw local } catch (error) { await error.never }",
+            "await (async item => { await item.never })(local)",
+        ]
+    )
+    func cyclePassFreesSuspendedAsyncBody(statement: String) throws {
+        let context = JSContext()
+        weak var cyclic: JSObject?
+        do {
+            let result = try context.evaluate(
+                """
+                (() => {
+                    const never = new Promise(() => {}), local = { never };
+                    (async () => { \(statement) })();
+                    return local;
+                })()
+                """
+            )
+            guard case .object(let object) = result else {
+                Issue.record("expected an object")
+                return
+            }
+            cyclic = object
+        }
+        #expect(cyclic != nil)
+        context.collectCycles()
+        #expect(cyclic == nil)
+    }
+
+    @Test("a suspended async body resumes with everything it holds after each cycle pass")
+    func cyclePassKeepsSuspendedAsyncBody() throws {
+        let context = JSContext()
+        let gates = try (0..<5).map { _ in try context.makePromise() }
+        context.setGlobal("gates", value: try context.makeArray(gates.map(\.value)))
+        try context.evaluate(
+            """
+            var log = [];
+            (async () => {
+                const local = { label: 'local' };
+                for (const item of [{ label: 'first' }, { label: 'second' }]) {
+                    for (let index = { count: 0 }; index.count < 1; index.count++) {
+                        try {
+                            log.push([local.label, item.label].concat({ label: 'held' }.label + (await gates.shift()).label).join());
+                        } finally {
+                            log.push(String(index.count) + (await gates.shift()).label);
+                        }
+                    }
+                }
+                try { return { label: 'returned' } } finally { log.push((await gates.shift()).label) }
+            })().then(value => log.push(value.label));
+            """
+        )
+        for (index, gate) in gates.enumerated() {
+            context.collectCycles()
+            try context.resolve(gate, with: context.evaluate("({ label: ' gate \(index)' })"))
+            try context.performMicrotaskCheckpoint()
+        }
+        #expect(
+            try context.evaluate("log.join('|')").description
+                == "local,first,held gate 0|0 gate 1|local,second,held gate 2|0 gate 3| gate 4|returned"
+        )
     }
 
     @Test("a cycle pass drops a primitive WeakMap value with its unreachable key")

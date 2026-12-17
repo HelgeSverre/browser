@@ -190,7 +190,7 @@ final class CustomElements {
     }
 
     func disablesShadow(for node: Node) -> Bool {
-        !node.inTemplateDocument && definitions[node.tag]?.disablesShadow == true
+        node.ownerDocument === bridge.document && definitions[node.tag]?.disablesShadow == true
     }
 
     /// HTML §3.2.3. Construct a new host or adopt the wrapper being upgraded.
@@ -222,13 +222,14 @@ final class CustomElements {
     }
 
     func create(_ node: Node) throws -> JSValue {
-        guard !node.inTemplateDocument, let definition = definitions[node.tag] else {
+        guard node.ownerDocument === bridge.document, let definition = definitions[node.tag] else {
             return try bridge.wrapNewNode(node)
         }
         do {
             let value = try context.construct(definition.constructor)
             let element = try bridge.wrappedElement(from: value)
-            guard element.tag == node.tag, element.namespace == .html, !element.inTemplateDocument,
+            guard element.tag == node.tag, element.namespace == .html,
+                element.ownerDocument === bridge.document,
                 element.parent == nil, element.children.isEmpty, element.attributes.isEmpty
             else {
                 throw JSHostException("NotSupportedError", "Invalid custom element constructor result")
@@ -261,7 +262,8 @@ final class CustomElements {
 
     private func upgrade(_ node: Node) {
         let id = ObjectIdentifier(node)
-        guard !node.inTemplateDocument, let definition = definitions[node.tag], attempted.insert(id).inserted,
+        guard node.ownerDocument === bridge.document, let definition = definitions[node.tag],
+            attempted.insert(id).inserted,
             case .object(let wrapper) = bridge.wrap(node)
         else { return }
         let attributes = node.attributeList

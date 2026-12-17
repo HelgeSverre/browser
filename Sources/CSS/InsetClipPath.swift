@@ -18,8 +18,6 @@ package struct CSSInsetClipPath {
         }
     }
 
-    private static let validationContext = CSSLength(fontSize: 16, viewport: CGSize(width: 1, height: 1))
-
     package let reference: ReferenceBox
     package let top: String
     package let right: String
@@ -44,7 +42,7 @@ package struct CSSInsetClipPath {
         }
         let inner = shape[shape.index(after: open)..<shape.index(before: shape.endIndex)]
         let offsets = splitWhitespace(String(inner))
-        guard (1...4).contains(offsets.count), offsets.allSatisfy(Self.isOffset) else {
+        guard (1...4).contains(offsets.count), offsets.allSatisfy(CSSLength.accepts) else {
             return nil
         }
         let sides = expandedQuad(offsets)
@@ -52,13 +50,5 @@ package struct CSSInsetClipPath {
         right = sides[1]
         bottom = sides[2]
         left = sides[3]
-    }
-
-    private static func isOffset(_ value: String) -> Bool {
-        if lengthComponent(value) != nil { return true }
-        guard isLengthOrPercentage(value), case .length = validationContext.evaluate(value, basis: 1) else {
-            return false
-        }
-        return true
     }
 }

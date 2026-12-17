@@ -61,9 +61,7 @@ extension ScriptBridge {
                     let raw = node[attribute]
                     switch key {
                     case "src":
-                        guard let raw else { return .string("") }
-                        let url = URLRecord.parse(raw, base: bridge.scriptBaseURL(for: node))
-                        return .string(url?.href ?? raw)
+                        return bridge.reflectedURL(raw, of: node)
                     case "crossOrigin":
                         guard let raw else { return .null }
                         return .string(
@@ -131,21 +129,6 @@ extension ScriptBridge {
             throw JSError.type("Expected an HTMLScriptElement")
         }
         return node
-    }
-
-    private func scriptBaseURL(for node: Node) -> URLRecord? {
-        guard !node.inTemplateDocument else { return nil }
-        return documentBaseURL
-    }
-
-    var documentBaseURL: URLRecord? {
-        let fallback = URLRecord.parse(location.url.absoluteString)
-        guard
-            let href = document.descendants.first(where: {
-                $0.namespace == .html && $0.tag == "base" && $0["href"] != nil
-            })?["href"]
-        else { return fallback }
-        return URLRecord.parse(href, base: fallback) ?? fallback
     }
 }
 
