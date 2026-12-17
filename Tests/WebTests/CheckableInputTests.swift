@@ -35,7 +35,7 @@ import Testing
             let update = try await page.runDueTask(session: session, input: event)
             _ = update?.applyLayout(to: &layout)
             if layout == nil { layout = page.makeLayout(viewport: viewport) }
-            #expect(layout?.paint(scroll: 0).frames[id]?.width == width)
+            #expect(layout?.paint(scroll: 0).frames[id]?.width == CGFloat(width))
             #expect(input["checked"] == nil)
         }
     }
