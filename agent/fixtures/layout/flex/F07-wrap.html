@@ -1,0 +1,6 @@
+<!doctype html><meta charset="utf-8"><link rel="stylesheet" href="../common.css"><title>Wrapping at the gap boundary</title>
+<style>div{display:flex;flex-wrap:wrap;gap:4px;width:315px}b{flex:none;width:76px}</style>
+<section title="One pixel short"><div><b></b><b></b><b></b><b></b></div></section>
+<section title="Exact fit"><div style="width:316px"><b></b><b></b><b></b><b></b></div></section>
+<section title="One pixel spare"><div style="width:317px"><b></b><b></b><b></b><b></b></div></section>
+<section title="Reversed lines"><div style="flex-wrap:wrap-reverse"><b></b><b></b><b></b><b></b></div></section>

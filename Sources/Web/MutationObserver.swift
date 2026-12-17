@@ -147,6 +147,19 @@ final class MutationObserverInstaller {
         }
     }
 
+    func visitPendingNodes(_ visit: (Node) -> Void) {
+        signaledSlots.forEach(visit)
+        for state in pending.values {
+            for record in state.records {
+                visit(record.target)
+                record.addedNodes.forEach(visit)
+                record.removedNodes.forEach(visit)
+                if let previous = record.previousSibling { visit(previous) }
+                if let next = record.nextSibling { visit(next) }
+            }
+        }
+    }
+
     func close() {
         bridge?.document.signalSlotChange = nil
         let live = observers.objectEnumerator()?.allObjects ?? []
@@ -258,18 +271,7 @@ final class MutationObserverInstaller {
 
     private func attributeNames(from value: JSValue) throws -> Set<String> {
         let list = try context.property("attributeFilter", of: value)
-        guard try context.hasProperty("length", of: list) else {
-            throw JSError.type("MutationObserver attributeFilter must be a sequence")
-        }
-        let length = Int(try context.int32(try context.property("length", of: list)))
-        guard length >= 0, length <= 16_384 else {
-            throw JSError.range("MutationObserver attributeFilter is too large")
-        }
-        return try Set(
-            (0..<length).map { index in
-                try context.string(context.property(String(index), of: list))
-            }
-        )
+        return try Set(context.iterate(list).map(context.string))
     }
 
     private func makeRecord(_ mutation: DOMMutation) throws -> JSValue {

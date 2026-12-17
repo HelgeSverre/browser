@@ -3,7 +3,7 @@ import Foundation
 /// One entry of a document's console as the shell shows it. Its shape follows the engine's
 /// `PageConsole.Entry` field for field, so the adapter only copies.
 ///
-/// Everything that comes from the page is untrusted display text, already bounded by the engine.
+/// Everything that comes from the page is untrusted display text.
 /// The shell draws it as plain text and never reads it as markup, a link or formatting.
 struct ConsoleMessage: Identifiable, Equatable, Sendable {
     enum Level: String, CaseIterable, Sendable {

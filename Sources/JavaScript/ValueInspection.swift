@@ -25,9 +25,8 @@ extension JSContext {
     /// Resolve only dotted paths through stored data. Never parse or execute
     /// partial source, and stop at shadowing accessors and proxy boundaries.
     package func completions(for expression: String) -> [Completion] {
-        guard expression.utf8.count <= 512 else { return [] }
         var path = expression.split(separator: ".", omittingEmptySubsequences: false)
-        guard let last = path.popLast(), path.count <= 8 else { return [] }
+        guard let last = path.popLast() else { return [] }
         var target = globalObject
         for (index, part) in path.enumerated() {
             let name = String(part)
@@ -43,21 +42,19 @@ extension JSContext {
 
         var matches = Set<JSString>()
         func collect(_ names: some Sequence<JSString>) {
-            for name in names.prefix(512)
-            where name.text.utf8.count <= 128 && name.text.utf8.starts(with: last.utf8) {
+            for name in names where name.text.utf8.starts(with: last.utf8) {
                 matches.insert(name)
             }
         }
         if path.isEmpty { collect(interpreter.globalScope.bindings.keys) }
         var cursor: JSObject? = target
-        for _ in 0..<8 {
-            guard let object = cursor, object.proxy == nil else { break }
+        var seen = Set<ObjectIdentifier>()
+        while let object = cursor, object.proxy == nil, seen.insert(ObjectIdentifier(object)).inserted {
             collect(object.storage.keys)
             if object.kind == .array, "length".hasPrefix(last) { matches.insert(JSString("length")) }
             cursor = object.prototype
         }
-        // Inspect only the returned names. Look up each from the receiver so that
-        // even an own property outside the enumeration budget shadows a prototype.
+        // Look up each match from the receiver so an own property shadows its prototype.
         func kind(of name: String) -> Completion.Kind {
             if path.isEmpty, let binding = interpreter.globalScope.bindings[name] {
                 guard binding.initialized, case .object(let value) = binding.value,
@@ -72,7 +69,7 @@ extension JSContext {
             default: return .property
             }
         }
-        return matches.map(\.text).sorted().prefix(64).map { Completion(name: $0, kind: kind(of: $0)) }
+        return matches.map(\.text).sorted().map { Completion(name: $0, kind: kind(of: $0)) }
     }
 }
 
@@ -120,8 +117,8 @@ extension JSValue {
 extension JSObject {
     fileprivate func storedSlot(_ name: String) -> JSProperty.Slot? {
         var cursor: JSObject? = self
-        for _ in 0..<8 {
-            guard let object = cursor, object.proxy == nil else { return nil }
+        var seen = Set<ObjectIdentifier>()
+        while let object = cursor, object.proxy == nil, seen.insert(ObjectIdentifier(object)).inserted {
             if let slot = object.storage[name]?.slot { return slot }
             cursor = object.prototype
         }
@@ -158,11 +155,10 @@ extension JSObject {
         }
     }
 
-    /// A nil value marks an accessor. Bound the scan before ordering keys,
-    /// including for sparse arrays and objects with very large property tables.
-    package func inspectProperties(limit: Int) -> [(name: String, value: JSValue?)] {
+    /// A nil value marks an accessor. Apply the caller's limit in property order.
+    package func inspectProperties(limit: Int = .max) -> [(name: String, value: JSValue?)] {
         guard proxy == nil else { return [] }
-        let count = max(0, min(limit, 64))
+        let count = max(0, limit)
         var result: [(String, JSValue?)] = []
         for (i, value) in elements.prefix(count).enumerated() {
             result.append((String(i), value))
@@ -190,7 +186,7 @@ extension JSObject {
                 result.append((name, nil))
             }
         }
-        let fields = storage.prefix(256).sorted {
+        let fields = storage.sorted {
             let lhs = Self.arrayIndex($0.key.text) ?? Int.max
             let rhs = Self.arrayIndex($1.key.text) ?? Int.max
             return (lhs, $0.value.sequence) < (rhs, $1.value.sequence)
@@ -211,9 +207,9 @@ extension JSObject {
             if result.count == count { return result }
         }
         if needsLength { result.append(("length", .number(Double(arrayLength)))) }
-        let symbols = symbolStorage.prefix(64).sorted { $0.value.sequence < $1.value.sequence }
+        let symbols = symbolStorage.sorted { $0.value.sequence < $1.value.sequence }
         for (symbol, property) in symbols.prefix(count - result.count) {
-            append("Symbol(\(jsDisplayText(symbol.label ?? "", limit: 96)))", property)
+            append("Symbol(\(symbol.label ?? ""))", property)
         }
         return result
     }

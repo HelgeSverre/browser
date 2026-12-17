@@ -72,13 +72,13 @@ struct MediaQueryTests {
         #expect(sheet.style(for: sheet.match(node), inheriting: [:])["color"] == "green")
     }
 
-    @Test("deeply nested conditions stop before exhausting the parser stack")
-    func nestingLimit() {
+    @Test("deeply nested conditions preserve the innermost feature")
+    func nestedConditions() {
         let shallow = String(repeating: "(", count: 8) + "min-width: 0" + String(repeating: ")", count: 8)
         let deep = String(repeating: "(", count: 80) + "min-width: 0" + String(repeating: ")", count: 80)
 
         #expect(MediaQuery(shallow).matches(viewportWidth: 320))
-        #expect(!MediaQuery(deep).matches(viewportWidth: 320))
+        #expect(MediaQuery(deep).matches(viewportWidth: 320))
     }
 
     @Test("stylesheet resize reuses parsed conditions and recalculates matching rules")

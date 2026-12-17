@@ -133,18 +133,10 @@ private struct BinaryCase {
     let assertion: Assertion
     let bytes: [UInt8]
 
-    private var limits: WebAssemblyDecodingLimits {
-        // Run-length encoded locals can reach the Core u32 overflow check before the resource cap.
-        if case .malformed("too many locals") = assertion {
-            return .init(maximumVectorLength: Int(UInt32.max) + 2)
-        }
-        return .default
-    }
-
     func validate() throws -> Outcome {
         let module: WebAssemblyModule
         do {
-            module = try WebAssemblyModule(bytes: bytes, limits: limits)
+            module = try WebAssemblyModule(bytes: bytes)
         } catch let error as WebAssemblyBinaryError {
             return .framing(error)
         }
@@ -153,7 +145,7 @@ private struct BinaryCase {
 
     func matchesStreaming(_ buffered: Outcome) throws -> Bool {
         let streamed = try outcome {
-            var stream = WebAssemblyStreamingDecoder(limits: limits)
+            var stream = WebAssemblyStreamingDecoder()
             for byte in bytes { try stream.append([byte]) }
             return try stream.finish()
         }
@@ -163,7 +155,7 @@ private struct BinaryCase {
         // Verify the exact error on the longest completely framed prefix.
         guard case .malformed = assertion, streamed != .valid else { return false }
         for end in bytes.indices.reversed() {
-            guard let prefix = try? WebAssemblyModule(bytes: Array(bytes.prefix(end)), limits: limits) else {
+            guard let prefix = try? WebAssemblyModule(bytes: Array(bytes.prefix(end))) else {
                 continue
             }
             return try outcome { try prefix.validate() } == streamed

@@ -15,16 +15,17 @@ public enum WebAssemblyLinkError: Error, Equatable {
 public struct WebAssemblyExecutionLimits: Sendable {
     public var maximumCallDepth: Int
     public var maximumStackValues: Int
-    public var fuel: Int
+    /// A nil fuel budget allows execution until completion, a trap, or cancellation.
+    public var fuel: Int?
     public var maximumMemoryPages: Int
     public var maximumTableElements: Int
 
     public init(
-        maximumCallDepth: Int = 1024,
-        maximumStackValues: Int = 1_000_000,
-        fuel: Int = 10_000_000,
-        maximumMemoryPages: Int = 4096,
-        maximumTableElements: Int = 1_000_000
+        maximumCallDepth: Int = .max,
+        maximumStackValues: Int = .max,
+        fuel: Int? = nil,
+        maximumMemoryPages: Int = .max,
+        maximumTableElements: Int = .max
     ) {
         self.maximumCallDepth = maximumCallDepth
         self.maximumStackValues = maximumStackValues
@@ -56,25 +57,31 @@ package final class WebAssemblyExecutionContext {
 }
 
 final class WebAssemblyExecutionBudget {
-    private var fuel: Int
+    private var fuel: Int?
+    private var pollCounter: UInt8 = 0
     private let isCancelled: () -> Bool
 
-    init(fuel: Int, isCancelled: @escaping () -> Bool) {
+    init(fuel: Int?, isCancelled: @escaping () -> Bool) {
         self.fuel = fuel
         self.isCancelled = isCancelled
     }
 
     func consume(_ count: Int = 1) throws {
         guard !isCancelled() else { throw WebAssemblyTrap.cancelled }
+        try charge(count)
+    }
+
+    private func charge(_ count: Int) throws {
+        guard let fuel else { return }
         guard fuel >= count else { throw WebAssemblyTrap.fuelExhausted }
-        fuel -= count
+        self.fuel = fuel - count
     }
 
     // Non-instruction charges always poll, including host calls and bulk transfers.
     // Straight-line guest code polls at least once every 256 instructions.
     func step() throws {
-        guard fuel > 0 else { throw WebAssemblyTrap.fuelExhausted }
-        fuel -= 1
-        if fuel & 255 == 0, isCancelled() { throw WebAssemblyTrap.cancelled }
+        try charge(1)
+        pollCounter &+= 1
+        if pollCounter == 0, isCancelled() { throw WebAssemblyTrap.cancelled }
     }
 }

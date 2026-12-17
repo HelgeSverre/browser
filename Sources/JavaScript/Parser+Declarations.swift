@@ -12,7 +12,7 @@ extension JSParser {
     ) throws
         -> JSFunctionNode
     {
-        try nested {
+        try recursing {
             let outer = state
             let inner = FunctionState(strict: outer.strict, isFunction: true)
             inner.isAsync = isAsync
@@ -141,7 +141,7 @@ extension JSParser {
         let wasStrict = state.strict
         state.strict = true
         defer { state.strict = wasStrict }
-        return try nested {
+        return try recursing {
             var heritage: JSExpression?
             if consumeKeyword("extends") { heritage = try leftHandSide() }
             // The heritage is outside the scope of the private names the body declares.
@@ -300,7 +300,7 @@ extension JSParser {
     private func classElementFunction(isStaticBlock: Bool, _ body: () throws -> [JSStatement]) throws
         -> JSFunctionNode
     {
-        try nested {
+        try recursing {
             let outer = state
             let inner = FunctionState(strict: true, isFunction: true)
             inner.allowsSuperProperty = true
@@ -390,7 +390,7 @@ extension JSParser {
             index = start
             return nil
         }
-        return try nested {
+        return try recursing {
             let outer = state
             let inner = FunctionState(strict: outer.strict, isFunction: true)
             inner.allowsSuperProperty = outer.allowsSuperProperty

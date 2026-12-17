@@ -50,8 +50,7 @@ final class JSSourceStack {
 
     var frames: [JSSourceFrame] {
         var result = [current]
-        for caller in callers.reversed().prefix(15) where caller.position != nil || caller.functionName != nil
-        {
+        for caller in callers.reversed() where caller.position != nil || caller.functionName != nil {
             result.append(caller)
         }
         return result

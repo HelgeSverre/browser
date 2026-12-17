@@ -97,7 +97,7 @@ enum NetworkList {
     ) -> TableRow {
         let name = NetworkFormat.name(of: request.address)
         let host = NetworkFormat.hostSuffix(of: request.address, document: documentHost).map {
-            " · " + NetworkFormat.shown($0, limit: NetworkFormat.longestName)
+            " · " + $0
         }
         let status = NetworkFormat.status(of: request)
         let kind = NetworkFormat.title(of: request.kind)

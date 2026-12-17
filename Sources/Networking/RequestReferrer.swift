@@ -38,6 +38,7 @@ package struct RequestReferrer: Sendable {
         let local = origin == HTTPOrigin(target)
         let downgrade = origin.scheme == "https" && target.scheme?.lowercased() != "https"
         let root = URL(string: origin.serialized + "/")
+        // Referrer Policy replaces a serialized referrer longer than 4096 characters with its origin.
         let full = source.absoluteString.utf8.count > 4096 ? root : source
         self.source =
             switch policy {

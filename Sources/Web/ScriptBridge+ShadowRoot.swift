@@ -13,7 +13,6 @@ extension ScriptBridge {
             guard let self else { return .undefined }
             let host = try wrappedElement(from: receiver)
             let options = try shadowRootOptions(arguments.first)
-            try checkNodeCapacity()
             guard !customElements.disablesShadow(for: host), let root = host.attachShadow(options) else {
                 throw JSHostException("NotSupportedError", "Cannot attach a shadow root to this element")
             }

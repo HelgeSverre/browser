@@ -8,6 +8,8 @@ describe("Date", () => {
         expect(Date.parse("1970-01-02T00:00:00Z")).toBe(86400000);
         expect(new Date(0).toUTCString()).toBe("Thu, 01 Jan 1970 00:00:00 GMT");
         expect(`${rolled.getMonth()}:${rolled.getDate()}`).toBe("2:3");
+        // A Gregorian cycle is 400 years or 146097 days. Balance the calendar before TimeClip.
+        expect(Date.UTC(1970 + 2500 * 400, 0, 1 - 2500 * 146097)).toBe(0);
         expect(new Date(8.64e15 + 1).getTime()).toBe(NaN);
         expect(Date.parse(new Date(1e12).toString())).toBe(1000000000000);
         expect(Date.parse(new Date(-1e12).toUTCString())).toBe(-1000000000000);

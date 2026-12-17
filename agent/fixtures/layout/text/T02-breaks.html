@@ -1,0 +1,10 @@
+<!doctype html><meta charset="utf-8"><link rel="stylesheet" href="../common.css"><title>Line breaks</title>
+<style>
+section > div { display:flex; gap:8px }
+b { width:14ch; padding:8px }
+span { display:inline-block }
+</style>
+<section title="Nonbreaking spaces"><div><b>Depart at 10 am <span>today</span></b><b>Depart at 10&nbsp;am <span>today</span></b><b>Depart at&nbsp;10&nbsp;am <span>today</span></b></div></section>
+<section title="Hyphen opportunities"><div><b>Check north-east route</b><b style="hyphens:manual">Check north&shy;east route</b><b style="hyphens:none">Check north&shy;east route</b></div></section>
+<section title="Emergency breaks"><div><b style="overflow-wrap:anywhere">abcdefghijklmnopqrstuvwxyz012345</b><b style="word-break:break-all">Part abcdefghijklmnop</b><b style="overflow-wrap:break-word">Part abcdefghijklmnop</b></div></section>
+<section title="Long token minimum"><div style="width:32ch"><b style="width:auto;flex:1">abcdefghijklmnopqrst</b><b style="width:auto;flex:1;overflow-wrap:anywhere">abcdefghijklmnopqrst</b></div></section>

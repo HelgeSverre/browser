@@ -68,21 +68,21 @@ package struct FetchHeader: Sendable {
 /// Cookie, Origin and Referer are computed independently for each hop.
 package struct AuthorRequestHeaders: Sendable {
     private var fields: [String: String] = [:]
-    private var remainingBytes = 64 * 1024
 
     package init() {}
 
     /// Fetch combine, including the separator for a previous empty value.
-    /// Reject a capacity overflow atomically and ignore forbidden headers.
-    package mutating func combine(_ header: FetchHeader) -> Bool {
-        if header.forbiddenRequestHeader { return true }
-        let name = header.name
-        let existing = fields[name] != nil
-        let size = (existing ? 2 : name.utf8.count + 4) + header.value.utf8.count
-        guard size <= remainingBytes, existing || fields.count < 128 else { return false }
-        remainingBytes -= size
-        if existing { fields[name]?.append(", " + header.value) } else { fields[name] = header.value }
-        return true
+    package mutating func combine(_ header: FetchHeader) {
+        guard !header.forbiddenRequestHeader else { return }
+        if fields[header.name] == nil {
+            fields[header.name] = header.value
+        } else {
+            fields[header.name]?.append(", " + header.value)
+        }
+    }
+
+    package mutating func remove(_ name: String) {
+        fields.removeValue(forKey: name)
     }
 
     mutating func stripAuthorization() {
@@ -96,10 +96,10 @@ package struct AuthorRequestHeaders: Sendable {
     }
 
     /// XMLHttpRequest sends UTF-8 strings even when the author supplied a different charset.
-    package mutating func prepareTextBody() -> Bool {
+    package mutating func prepareTextBody() {
         guard let value = fields["content-type"], let charset = Response.mediaType([value]).charset,
             charset != "utf-8"
-        else { return true }
+        else { return }
         let parts = FetchHeader.split(value[...], on: ";")
         let normalized = parts.map { field -> String in
             guard let equals = field.firstIndex(of: "="),
@@ -107,11 +107,7 @@ package struct AuthorRequestHeaders: Sendable {
             else { return String(field) }
             return "charset=UTF-8"
         }.joined(separator: ";")
-        let extra = normalized.utf8.count - value.utf8.count
-        guard extra <= remainingBytes else { return false }
-        remainingBytes -= extra
         fields["content-type"] = normalized
-        return true
     }
 
     func apply(to request: inout URLRequest) {

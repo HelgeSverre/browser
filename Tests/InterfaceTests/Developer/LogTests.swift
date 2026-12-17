@@ -151,7 +151,12 @@ struct LogStyleTests {
         #expect(history.previous(from: "") == "four")
     }
 
-    @Test func promptHistoryDropsItsOldestEntriesPastTheLimit() {
+    @Test func promptHistoryKeepsAllEntriesUnlessGivenALimit() {
+        var complete = PromptHistory()
+        let entries = (1...120).map(String.init)
+        for entry in entries { complete.record(entry) }
+        #expect(complete.entries == entries)
+
         var history = PromptHistory(limit: 2)
         for entry in ["a", "b", "c"] { history.record(entry) }
         #expect(history.entries == ["b", "c"])
@@ -569,6 +574,11 @@ struct LogComponentTests {
         #expect(editor.selectedRange().location == 25)
         #expect(field.ghost.isHidden)
         #expect(field.completions.isEmpty)
+
+        field.showCompletions((1...12).map { PromptCompletion("entry\($0)") })
+        #expect(send(up))
+        #expect(field.highlightedCompletion == 11)
+        #expect(send(escape))
 
         // Keep the rest of the line visible, and retire the list if the caret moves.
         editor.setSelectedRange(NSRange(location: 11, length: 0))

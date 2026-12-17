@@ -1,0 +1,10 @@
+<!doctype html><meta charset="utf-8"><link rel="stylesheet" href="../common.css"><title>Text overflow</title>
+<style>
+section > div { display:flex; gap:12px; width:360px }
+b { padding:8px }
+b:first-child { flex:1; overflow:hidden; white-space:nowrap; text-overflow:ellipsis }
+</style>
+<section title="Single line ellipsis"><div><b>Long description with several extra words</b><b>Open</b></div></section>
+<section title="Single line clip"><div><b style="text-overflow:clip">Long description with several extra words</b><b>Open</b></div></section>
+<section title="Two line clamp"><div><b style="white-space:normal"><span style="display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden">Long description with several extra words that would normally wrap to a third line.</span></b><b>Open</b></div></section>
+<section title="Padded ellipsis"><div><b style="padding-inline:36px">Long description with several extra words</b><b>Open</b></div></section>

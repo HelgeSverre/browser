@@ -91,8 +91,7 @@ final class DocumentLocation {
 
     private func request(_ input: String, replace: Bool = false) {
         let reference = input.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard reference.utf8.count <= 65_536,
-            let destination = URL(string: reference, relativeTo: url)?.absoluteURL
+        guard let destination = URL(string: reference, relativeTo: url)?.absoluteURL
         else {
             rejected = true
             return

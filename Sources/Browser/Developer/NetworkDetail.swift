@@ -23,7 +23,7 @@ enum NetworkDetail {
         headers.sorted { ($0.key.lowercased(), $0.key) < ($1.key.lowercased(), $1.key) }.flatMap {
             name,
             values in
-            values.map { KeyValueItem(NetworkFormat.shown(name, limit: 256), NetworkFormat.shown($0)) }
+            values.map { KeyValueItem(name, $0) }
         }
     }
 
@@ -35,12 +35,12 @@ enum NetworkDetail {
             case .pending, .finished: .primary
             }
         var summary = [
-            KeyValueItem("Address", NetworkFormat.shown(request.address)),
-            KeyValueItem("Method", NetworkFormat.shown(request.method, limit: 64)),
+            KeyValueItem("Address", request.address),
+            KeyValueItem("Method", request.method),
             KeyValueItem("Status", NetworkFormat.statusLine(of: request), tone: tone),
         ]
         if let server = request.serverAddress {
-            summary.append(KeyValueItem("Server address", NetworkFormat.shown(server, limit: 256)))
+            summary.append(KeyValueItem("Server address", server))
         }
         summary.append(KeyValueItem("Started by", NetworkFormat.initiator(of: request)))
         var groups = [KeyValueGroup("Request", summary)]
@@ -53,10 +53,6 @@ enum NetworkDetail {
     }
 
     // MARK: Response
-
-    /// The most bytes of a body that are turned into text, and the most lines of it that are shown.
-    static let largestBody = 256 * 1024
-    static let mostLines = 2000
 
     /// What the Response tab shows for a request.
     struct Response: Equatable {
@@ -96,20 +92,17 @@ enum NetworkDetail {
         return type.hasPrefix("text/") || isJSON(type) || type.hasSuffix("+xml") || textual.contains(type)
     }
 
-    /// Text as lines for the code view, cut after `mostLines`.
+    /// Text as lines for the code view.
     static func lines(of text: String) -> [CodeLine] {
         // A line ends at any line break; a carriage return with a line feed is one.
         var lines = text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).map(String.init)
         if lines.count > 1, lines.last?.isEmpty == true { lines.removeLast() }
-        guard lines.count > mostLines else { return lines.map { CodeLine($0) } }
-        let more = lines.count - mostLines
-        return lines.prefix(mostLines).map { CodeLine($0) }
-            + [CodeLine([LogRun("… \(NetworkFormat.count(more, "more line")) not shown", .tertiary)])]
+        return lines.map { CodeLine($0) }
     }
 
     static func response(for request: NetworkRequest, body: NetworkRequest.Body?) -> Response {
         let kind = NetworkFormat.title(of: request.kind)
-        let type = NetworkFormat.shown(body?.mediaType ?? request.mediaType ?? "Unknown type", limit: 256)
+        let type = body?.mediaType ?? request.mediaType ?? "Unknown type"
         guard let body else {
             let note =
                 switch request.state {
@@ -131,14 +124,12 @@ enum NetworkDetail {
             return response
         }
         let mediaType = body.mediaType ?? request.mediaType
-        let bytes = body.data.prefix(largestBody)
-        guard isText(mediaType, bytes) else {
+        guard isText(mediaType, body.data) else {
             let size = NetworkFormat.bytes(max(request.decodedSize, body.data.count))
             response.note = "\(kind), \(size). Binary data is not shown."
             return response
         }
-        if bytes.count < body.data.count { response.truncated = true }
-        let text = WebTextEncoding.decode(bytes, charset: body.charset)
+        let text = WebTextEncoding.decode(body.data, charset: body.charset)
         response.raw = lines(of: text)
         if isJSON(mediaType) { response.formatted = NetworkJSON.lines(text) }
         return response

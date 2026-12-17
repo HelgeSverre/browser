@@ -130,18 +130,6 @@ struct WebAssemblySegmentTests {
 
     private func export(kind: UInt8) -> [UInt8] { [1, 1, 0x78, kind, 0] }
 
-    private func unsignedLEB(_ value: UInt64) -> [UInt8] {
-        var value = value
-        var bytes: [UInt8] = []
-        repeat {
-            var byte = UInt8(value & 0x7f)
-            value >>= 7
-            if value != 0 { byte |= 0x80 }
-            bytes.append(byte)
-        } while value != 0
-        return bytes
-    }
-
     private func expectError(_ expected: WebAssemblyBinaryError, bytes: [UInt8]) {
         do {
             let module = try WebAssemblyModule(bytes: bytes)

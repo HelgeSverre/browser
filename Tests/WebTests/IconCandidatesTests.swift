@@ -53,9 +53,9 @@ struct IconCandidatesTests {
             <link rel="icon" href="bad" sizes="032x32 32x+32 32x32x32 32x0 32x 999999999999999999999x32">
             """
         let root = "https://example.test/"
-        #expect(candidates(html) == ["vector", "multi", "big", "small"].map { root + $0 })
-        #expect(candidates(html, pixels: 16) == ["vector", "multi", "small", "big"].map { root + $0 })
-        #expect(candidates(html, pixels: 64) == ["vector", "big", "multi", "small"].map { root + $0 })
+        #expect(candidates(html) == ["vector", "multi", "big", "small", "bad"].map { root + $0 })
+        #expect(candidates(html, pixels: 16) == ["vector", "multi", "small", "big", "bad"].map { root + $0 })
+        #expect(candidates(html, pixels: 64) == ["vector", "big", "multi", "small", "bad"].map { root + $0 })
 
         let shapes = """
             <link rel=icon href=square sizes=24x24>
@@ -65,7 +65,7 @@ struct IconCandidatesTests {
         #expect(candidates(shapes) == ["square", "wide", "unknown"].map { root + $0 })
     }
 
-    @Test func normalizedDuplicatesKeepTheirBestRankWithoutConsumingAttempts() {
+    @Test func normalizedDuplicatesKeepTheirBestRankAndAllDistinctFallbacks() {
         let html = """
             <link rel="icon" href="one" sizes="32x32">
             <link rel="icon" href="extra">
@@ -75,7 +75,7 @@ struct IconCandidatesTests {
             <link rel="icon" href="https://EXAMPLE.TEST:443/dir/%2e%2e/one#mark">
             <link rel="icon" href="https://other.test/disallowed" sizes="any">
             """
-        let expected = ["one", "two", "three", "four"].map { "https://example.test/" + $0 }
+        let expected = ["one", "two", "three", "four", "extra"].map { "https://example.test/" + $0 }
         #expect(candidates(html, csp: ["img-src 'self'"]) == expected)
     }
 

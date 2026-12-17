@@ -220,21 +220,25 @@ struct ScriptStreamsTests {
         )
     }
 
-    @Test func zeroSizedChunksRemainBounded() throws {
-        try check(
+    @Test func zeroSizedChunksFollowTheQueuingStrategy() async {
+        let worker = DedicatedWorkerRuntime()
+        defer { worker.terminate() }
+        let result = await worker.run(
             """
             const zero = { size() { return 0; }, highWaterMark: Infinity };
-            let overflow = false;
-            try {
-              new ReadableStream({ start(c) {
-                for (let i = 0; i <= \(ScriptStream.capacity); ++i) c.enqueue(i);
-              }}, zero);
-            } catch (e) { overflow = e instanceof RangeError; }
-            const w = new TransformStream({}, zero).writable.getWriter();
-            for (let i = 0; i < \(ScriptStream.capacity); ++i) w.write(i);
-            w.write(1).catch(e => passed = overflow && e instanceof RangeError);
+            const stream = new TransformStream({}, zero, zero);
+            const writer = stream.writable.getWriter(), reader = stream.readable.getReader();
+            for (let i = 0; i < 600; ++i) writer.write(i);
+            let passed = false;
+            writer.close().then(async () => {
+                for (let i = 0; i < 600; ++i) if ((await reader.read()).value !== i) return;
+                passed = (await reader.read()).done;
+            });
+            undefined;
             """
         )
+        #expect(result == .value("undefined"))
+        #expect(await worker.run("passed") == .value("true"))
     }
 
     @Test(arguments: [

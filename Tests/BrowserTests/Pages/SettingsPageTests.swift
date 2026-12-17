@@ -605,6 +605,11 @@ extension ViewportTests {
         cancel(false)
         #expect(history.value.visits.count == 3)
         answer = nil
+        for index in 1...12 {
+            history.record(url: URL(string: "https://example.test/\(index)")!, title: "Visit \(index)")
+        }
+        delegate.fill(menu, from: window)
+        #expect(menu.items.last?.title == "First")
         try press("setting-clear-history", in: page)
         let confirm = try #require(answer)
         confirm(true)

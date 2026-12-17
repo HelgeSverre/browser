@@ -71,12 +71,11 @@ final class ResizeObservers {
     private let freeze: Result<JSCallback, Error>
     private var nextOrder = 0
     private var active: [Int: JSObject] = [:]
-    private var targetCount = 0
     private var deferredUntil: ContinuousClock.Instant?
     private(set) var deadline: ContinuousClock.Instant?
     var wake: AsyncStream<Void>.Continuation?
     var invalidated = false
-    var hasTargets: Bool { targetCount > 0 }
+    var hasTargets: Bool { !active.isEmpty }
 
     init(bridge: ScriptBridge) {
         self.bridge = bridge
@@ -102,7 +101,6 @@ final class ResizeObservers {
                 else { throw JSError.type("Expected a ResizeObserver") }
                 guard let self, let bridge = self.bridge else { return .undefined }
                 if method == "disconnect" {
-                    targetCount -= observer.targets.count
                     observer.targets.removeAll()
                 } else {
                     let target = try bridge.wrappedElement(from: arguments.first ?? .undefined)
@@ -117,14 +115,9 @@ final class ResizeObservers {
                     if let index = observer.targets.firstIndex(where: { $0.node === target }) {
                         if observer.targets[index].box == box { return .undefined }
                         observer.targets.remove(at: index)
-                        targetCount -= 1
                     }
                     if let box {
-                        guard targetCount < 16_384 else {
-                            throw JSError.budgetExceeded("Too many observed targets")
-                        }
                         observer.targets.append(.init(node: target, box: box))
-                        targetCount += 1
                         active[observer.order] = object
                         bridge.clientGeometry?.resizeObservers = self
                         bridge.needsLayout = true
@@ -141,10 +134,16 @@ final class ResizeObservers {
         }
     }
 
+    func visitActiveNodes(_ visit: (Node) -> Void) {
+        for object in active.values {
+            guard let observer = object.hostState as? ResizeObserver else { continue }
+            for target in observer.targets { visit(target.node) }
+        }
+    }
+
     func close() {
         bridge?.clientGeometry?.resizeObservers = nil
         active.removeAll()
-        targetCount = 0
         deferredUntil = nil
         deadline = nil
         wake = nil

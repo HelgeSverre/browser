@@ -49,7 +49,8 @@ public struct JSCallback: Hashable {
     }
 }
 
-/// Explicit resource limits for a single evaluation.
+/// Optional host quotas. By default counters range over the full Int domain,
+/// so only native stack and representation constraints apply.
 public struct JSExecutionLimits: Sendable, Equatable {
     public var maximumSourceLength: Int
     public var maximumTokens: Int
@@ -60,16 +61,13 @@ public struct JSExecutionLimits: Sendable, Equatable {
     /// The largest number of language jobs one host checkpoint may execute.
     public var maximumJobsPerCheckpoint: Int
 
-    /// Array and proxy walks keep an independent ceiling even on larger script stacks.
-    var maximumTraversalDepth: Int { min(maximumCallDepth, 256) }
-
     public init(
-        maximumSourceLength: Int = 1_000_000,
-        maximumTokens: Int = 100_000,
-        maximumSteps: Int = 1_000_000,
-        maximumCallDepth: Int = 256,
-        maximumQueuedJobs: Int = 1_024,
-        maximumJobsPerCheckpoint: Int = 256
+        maximumSourceLength: Int = .max,
+        maximumTokens: Int = .max,
+        maximumSteps: Int = .max,
+        maximumCallDepth: Int = .max,
+        maximumQueuedJobs: Int = .max,
+        maximumJobsPerCheckpoint: Int = .max
     ) {
         self.maximumSourceLength = maximumSourceLength
         self.maximumTokens = maximumTokens
@@ -184,6 +182,7 @@ public final class JSContext {
     let limits: JSExecutionLimits
     let interpreter: JSInterpreter
     private var invalidated = false
+    package weak var hostObjectCache: (any JSHostObjectCache)?
 
     public init(limits: JSExecutionLimits = .init()) {
         self.limits = limits
@@ -602,7 +601,7 @@ public final class JSContext {
         guard !invalidated, interpreter.activations == 0 else {
             return JSCycleCollection(examined: 0, reclaimed: 0)
         }
-        return interpreter.realm.collectCycles()
+        return interpreter.realm.collectCycles(cache: hostObjectCache)
     }
 
     /// Installs an explicit bridge from JavaScript to the embedding application.
@@ -717,7 +716,7 @@ public final class JSContext {
         if invalidated {
             interpreter.releaseObjectGraph()
         } else if interpreter.realm.isDueForCollection {
-            interpreter.realm.collectCycles()
+            interpreter.realm.collectCycles(cache: hostObjectCache)
         }
     }
 }

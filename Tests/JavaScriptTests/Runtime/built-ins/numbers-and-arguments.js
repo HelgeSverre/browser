@@ -62,14 +62,16 @@ describe("coercion and numeric formatting", () => {
         expect(() => 1n << n).toThrow(RangeError);
     });
 
-    test("integer strings beyond the storage limit remain comparable and require valid digits", () => {
+    test("large integer strings remain comparable and require valid digits", () => {
         const large = "9".repeat(5000);
         expect(large > 0n).toBe(true);
         expect(0n > "-" + large).toBe(true);
         expect(large + "x" >= 0n).toBe(false);
         expect(0n == large + "x").toBe(false);
         expect(() => BigInt(large + "x")).toThrow(SyntaxError);
-        expect(() => BigInt(large)).toThrow(RangeError);
+        expect(BigInt(large).toString()).toBe(large);
+        expect(1n << 20000n).toBe(2n ** 20000n);
+        expect(BigInt.asUintN(20000, -1n)).toBe((1n << 20000n) - 1n);
     });
 
     test("number formatting uses the binary value and specified precision", () => {

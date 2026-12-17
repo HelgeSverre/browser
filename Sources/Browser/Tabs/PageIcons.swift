@@ -6,10 +6,6 @@ import AppKit
 final class PageIcons {
     private let images = NSCache<NSString, NSImage>()
 
-    init() {
-        images.countLimit = 256
-    }
-
     static func key(_ url: URL) -> String {
         String(url.absoluteString.prefix { $0 != "#" })
     }

@@ -92,19 +92,13 @@ final class ScriptHistory {
         case nil, .null, .undefined: address = ""
         case let value?: address = try context.string(value)
         }
-        let limits = JSStructuredCloneLimits(maximumBytes: 256 * 1024)
         do {
-            try context.withStructuredClone(args[0], transfer: .sequence(.undefined), limits: limits) {
-                clone in
-                guard clone.storageBytes <= limits.maximumBytes else {
-                    throw JSStructuredCloneError.maximumByteCountExceeded
-                }
+            try context.withStructuredClone(args[0], transfer: .sequence(.undefined)) { clone in
                 var url = location.url
                 if !address.isEmpty {
-                    guard address.utf8.count <= 65_536,
-                        let current = URLRecord.parse(url.absoluteString),
+                    guard let current = URLRecord.parse(url.absoluteString),
                         let target = URLRecord.parse(address, base: bridge.documentBaseURL),
-                        current.canRewrite(to: target), target.href.utf8.count <= 65_536,
+                        current.canRewrite(to: target),
                         let resolved = URL(string: target.href)
                     else { throw JSHostException("SecurityError", "Cannot rewrite the document URL") }
                     url = resolved
@@ -119,7 +113,6 @@ final class ScriptHistory {
     }
 
     private func enqueue(_ task: Task) {
-        guard tasks.count < 256 else { return }
         tasks.append((now(), task))
     }
 

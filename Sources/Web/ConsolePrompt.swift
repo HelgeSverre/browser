@@ -40,9 +40,8 @@ extension Page {
 
 extension ScriptBridge {
     func evaluatePrompt(_ source: String, in console: PageConsole) {
-        console.append(.log, .input, jsDisplayText(source))
+        console.append(.log, .input, source)
         do {
-            guard source.utf8.count <= 65536 else { throw JSError.budgetExceeded("source too long") }
             let result = try context.evaluateForInspection(source)
             let preview = prompt.describe(result.value)
             console.append(result.thrown ? .error : .log, .result, preview.text, preview: preview)
@@ -60,45 +59,36 @@ final class ConsolePrompt {
     typealias Preview = PageConsole.Preview
     typealias Property = PageConsole.Property
     typealias Handle = PageConsole.Handle
-    private var objects: [(handle: Handle, object: JSObject, depth: Int)] = []
-    private var next = 0
+    private var objects: [Handle: JSObject] = [:]
 
     func expand(_ handle: Handle) -> [Property]? {
-        guard let value = objects.first(where: { $0.handle == handle }) else { return nil }
-        return properties(of: value.object, depth: value.depth, limit: 64)
+        guard let object = objects[handle] else { return nil }
+        return properties(of: object, limit: .max)
     }
 
-    private func retain(_ object: JSObject, depth: Int) -> Handle? {
-        guard depth < 8 else { return nil }
-        let handle = Handle()
-        if objects.count < 256 {
-            objects.append((handle, object, depth))
-        } else {
-            objects[next] = (handle, object, depth)
-            next = (next + 1) % objects.count
-        }
-        return handle
-    }
-
-    private func properties(of object: JSObject, depth: Int, limit: Int) -> [Property] {
+    private func properties(of object: JSObject, limit: Int) -> [Property] {
         object.inspectProperties(limit: limit).map { name, value in
             let nested =
-                value.map { describe($0, depth: depth + 1) }
+                value.map { describe($0, inline: false) }
                 ?? Preview(kind: .accessor, text: "[Accessor]", handle: nil, properties: [])
-            return Property(name: jsDisplayText(name, limit: 128), value: nested)
+            return Property(name: name, value: nested)
         }
     }
 
-    func describe(_ value: JSValue, depth: Int = 0) -> Preview {
+    func describe(_ value: JSValue, inline: Bool = true) -> Preview {
         let (kind, text) = Self.label(value)
         guard case .object(let object) = value, kind != .proxy else {
             return Preview(kind: kind, text: text, handle: nil, properties: [])
         }
+        // Each expansion is one level. A self-reference can be opened on
+        // demand without recursively walking it or re-opening its parent.
+        let handle = Handle()
+        objects[handle] = object
         return Preview(
             kind: kind,
             text: text,
-            handle: retain(object, depth: depth),
-            properties: depth == 0 ? properties(of: object, depth: depth, limit: 5) : []
+            handle: handle,
+            properties: inline ? properties(of: object, limit: 5) : []
         )
     }
 
@@ -108,24 +98,24 @@ final class ConsolePrompt {
         case .null: return (.null, "null")
         case .boolean(let flag): return (.boolean, flag ? "true" : "false")
         case .number(let text): return (.number, text)
-        case .bigInt(let text): return (.bigint, jsDisplayText(text, limit: 512))
-        case .string(let text): return (.string, jsDisplayText(text, limit: 512))
-        case .symbol(let name): return (.symbol, "Symbol(\(jsDisplayText(name, limit: 128)))")
-        case .function(let name): return (.function, "ƒ \(jsDisplayText(name, limit: 128))()")
+        case .bigInt(let text): return (.bigint, text)
+        case .string(let text): return (.string, text)
+        case .symbol(let name): return (.symbol, "Symbol(\(name))")
+        case .function(let name): return (.function, "ƒ \(name)()")
         case .array(let length): return (.array, "Array(\(length))")
         case .proxy: return (.proxy, "Proxy")
         case .error(let name, let message):
             guard let message, !message.isEmpty else { return (.error, name) }
-            return (.error, "\(name): \(jsDisplayText(message, limit: 512))")
+            return (.error, "\(name): \(message)")
         case .object(let name):
             if case .object(let object) = value, let node = object.hostState as? Node, node.isElement {
-                var text = "<" + jsDisplayText(node.tag, limit: 64)
-                for (key, value) in node.attributes.prefix(3) {
-                    text += " \(jsDisplayText(key, limit: 32))=\"\(jsDisplayText(value, limit: 64))\""
+                var text = "<" + node.tag
+                for (key, value) in node.attributes {
+                    text += " \(key)=\"\(value)\""
                 }
                 return (.element, text + ">")
             }
-            return (.object, jsDisplayText(name, limit: 128))
+            return (.object, name)
         }
     }
 }

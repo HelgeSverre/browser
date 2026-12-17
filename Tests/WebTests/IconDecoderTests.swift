@@ -20,10 +20,10 @@ import Testing
     }
 
     @Test(arguments: [1, 2, 256])
-    func rasterPreservesSmallImagesAndCapsLargerOnes(_ side: Int) throws {
+    func rasterPreservesSmallImagesAndScalesToRequestedSize(_ side: Int) throws {
         let data = try png(side, red: 1)
-        let image = try #require(IconDecoder.decode(data, mediaType: nil, targetPixels: .max))
-        #expect(image.width == min(128, side) && image.height == image.width)
+        let image = try #require(IconDecoder.decode(data, mediaType: nil, targetPixels: 192))
+        #expect(image.width == min(192, side) && image.height == image.width)
         #expect(try pixel(image) == [255, 0, 0, 255])
     }
 
@@ -68,19 +68,19 @@ import Testing
         #expect(try pixel(scaled, x: 15) == [0, 0, 255, 255])
     }
 
-    @Test func rejectsInvalidOrOverBudgetInputs() throws {
-        let valid = try png(2, red: 1)
-        let oversized = valid + Data(count: IconDecoder.maximumBytes)
-        let tooWide = try png(4097, height: 1, red: 1)
-        let tooManyFrames = ico(Array(repeating: (2, valid), count: 65))
-        for bytes in [Data(), Data([1, 2, 3]), oversized, tooWide, tooManyFrames] {
-            #expect(IconDecoder.decode(bytes, mediaType: "image/png", targetPixels: 64) == nil)
+    @Test func validatesIconDataBeforeDecodingAtTheRequestedSize() throws {
+        let valid = try png(16, red: 1)
+        let wide = try png(4097, height: 64, red: 1)
+        let directory = ico(Array(repeating: (16, valid), count: 65))
+        for bytes in [wide, directory] {
+            #expect(IconDecoder.decode(bytes, mediaType: nil, targetPixels: 64) != nil)
+        }
+        for bytes in [Data(), Data([1, 2, 3]), directory.prefix(7)] {
+            #expect(IconDecoder.decode(bytes, mediaType: nil, targetPixels: 64) == nil)
         }
         for text in [
             "<html><body><svg/></body></html>", "<svg><rect/>", "<svg></svg><svg></svg>",
             "<svg xmlns='urn:other'><rect width='1' height='1'/></svg>",
-            "<svg>" + String(repeating: "<g>", count: 50) + String(repeating: "</g>", count: 50) + "</svg>",
-            "<svg>" + String(repeating: "<g/>", count: 2000) + "</svg>",
         ] {
             #expect(IconDecoder.decode(Data(text.utf8), mediaType: "image/svg+xml", targetPixels: 16) == nil)
         }

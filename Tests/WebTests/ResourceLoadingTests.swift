@@ -152,7 +152,7 @@ struct ResourceLoadingTests {
         #expect(page.diagnostics == [.scriptPolicyRejected, .resourceLoadFailure])
     }
 
-    @Test func scriptPreparationLimitStillAllowsDocumentLoad() async throws {
+    @Test func emptyScriptSourcesDoNotPreventLaterScriptsFromLoading() async throws {
         let session = moduleSession()
         let page = Page(
             html: """
@@ -171,23 +171,21 @@ struct ResourceLoadingTests {
         )
         try await page.prepare(session: session)
         try await drainImports(on: page, session: session)
-        #expect(ModuleLoadingProtocol.paths.isEmpty)
+        #expect(ModuleLoadingProtocol.paths == ["/active.js"])
         #expect(page.title == "loaded 128")
-        #expect(page.diagnostics.contains(.scriptResourceLimit))
+        #expect(!page.diagnostics.contains(.scriptResourceLimit))
     }
 
-    @Test func scriptsInsertedAfterLoadShareTheDocumentRequestLimit() async throws {
+    @Test func scriptsInsertedAfterLoadCanFollowLargeModuleGraphs() async throws {
         let session = moduleSession()
-        let limit = 256
+        let inserted = 100
         let imports = (0..<160).map { "import './shared.js?part=\($0)';" }
-        // The parser script, static graph and dynamic import share one budget.
-        let remaining = limit - 1 - imports.count - 1
         let page = Page(
             html: """
                 <title></title><script src="/active.js"></script>
                 <script type=module>\(imports.joined())</script><script>
                 window.onload = () => import('./shared.js').then(() => {
-                  for (let i = 0; i <= \(remaining); ++i) {
+                  for (let i = 0; i < \(inserted); ++i) {
                     const script = document.createElement('script');
                     script.src = '/active.js';
                     script.onerror = () => document.title += 'E';
@@ -200,10 +198,9 @@ struct ResourceLoadingTests {
         )
         try await page.prepare(session: session)
         try await drainImports(on: page, session: session)
-        #expect(ModuleLoadingProtocol.paths.count == limit)
-        #expect(page.title.filter { $0 == "!" }.count == remaining + 1)
-        #expect(page.title.filter { $0 == "E" }.count == 1)
-        #expect(page.diagnostics == [.resourceLoadFailure])
+        #expect(page.title.filter { $0 == "!" }.count == inserted + 1)
+        #expect(!page.title.contains("E"))
+        #expect(page.diagnostics.isEmpty)
     }
 
     @Test(arguments: [false, true])
@@ -803,7 +800,11 @@ struct ResourceLoadingTests {
         let session = BrowserSession(configuration: configuration)
         let url = try #require(URL(string: "https://resources.example.test" + path))
         do {
-            _ = try await Page.load(url, session: session, waitingForLoad: .milliseconds(50))
+            _ = try await Page.load(
+                url,
+                session: session,
+                waitingFor: .windowLoad(timeout: .milliseconds(50))
+            )
             Issue.record("Returned a page with a script still holding its load event")
         } catch let error as URLError {
             #expect(error.code == .timedOut)
@@ -956,20 +957,22 @@ struct ResourceLoadingTests {
     @Test("Each free slot admits a request even while earlier ones are pending", arguments: [false, true])
     func rollingRequests(cancel: Bool) async throws {
         let configuration = URLSessionConfiguration.ephemeral
+        let slots = 2
+        configuration.httpMaximumConnectionsPerHost = slots
         configuration.protocolClasses = [ResourceWindowProtocol.self]
         let session = BrowserSession(configuration: configuration)
         let task = Task {
-            let links = (0..<7).map { "<link rel=stylesheet href='/style-\($0).css'>" }.joined()
+            let links = (0...slots).map { "<link rel=stylesheet href='/style-\($0).css'>" }.joined()
             let page = Page(html: links, url: URL(string: "https://resources.example.test/")!)
             try await page.prepare(session: session)
             return page.diagnostics
         }
         defer { task.cancel() }
 
-        // Hold every request. Releasing one of the six must admit the seventh.
-        try await ResourceWindowProtocol.waitForRequests(6)
+        // Hold the configured window open. Releasing one request must immediately admit the last.
+        try await ResourceWindowProtocol.waitForRequests(slots)
         try #require(ResourceWindowProtocol.pending.withLock { $0.popLast() }).finish()
-        try await ResourceWindowProtocol.waitForRequests(6)
+        try await ResourceWindowProtocol.waitForRequests(slots)
         if cancel {
             task.cancel()
             await #expect(throws: CancellationError.self) { try await task.value }

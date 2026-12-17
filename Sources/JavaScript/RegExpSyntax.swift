@@ -1,4 +1,5 @@
 import Foundation
+import Platform
 
 /// The flags of a regular expression.
 struct JSRegExpFlags: OptionSet, Hashable {
@@ -122,22 +123,28 @@ indirect enum JSRegExpNode: Sendable {
     case strings(Set<[UInt32]>)
     case sequence([JSRegExpNode])
     case alternation([JSRegExpNode])
-    /// A capturing group. Index 1 is the first.
-    case group(JSRegExpNode, index: Int)
-    /// `(?i-m:...)`.
-    case modifiers(JSRegExpNode, add: JSRegExpFlags, remove: JSRegExpFlags)
+    /// Group bodies live in a flat table so releasing a pattern does not recurse through parentheses.
+    case group(JSRegExpGroup, body: Int)
     /// `groups` is the range of capturing groups inside the repeated term. `max` is nil for no limit.
     case quantified(JSRegExpNode, min: Int, max: Int?, greedy: Bool, groups: Range<Int>)
     case lineStart
     case lineEnd
     case wordBoundary(negated: Bool)
-    case look(JSRegExpNode, behind: Bool, negated: Bool)
     /// The groups a reference may stand for. Duplicate names give more than one.
     case backreference([Int])
     case namedBackreference(String)
 }
 
+enum JSRegExpGroup: Sendable {
+    case capture(Int)
+    case noncapturing
+    case modifiers(add: JSRegExpFlags, remove: JSRegExpFlags)
+    case look(behind: Bool, negated: Bool)
+}
+
 struct JSRegExpPattern {
+    let bodies: [JSRegExpNode]
+    let groupsByName: [String: [Int]]
     let node: JSRegExpNode
     /// The number of capturing groups, not counting the whole match.
     let groupCount: Int
@@ -148,7 +155,6 @@ struct JSRegExpPattern {
 /// Parses the pattern grammar of ECMA-262, with the Annex B extensions when neither `u` nor `v` is set.
 final class JSRegExpParser {
     private let units: [UInt32]
-    private let flags: JSRegExpFlags
     private let isUnicode: Bool
     private let isSets: Bool
     private var index = 0
@@ -158,18 +164,15 @@ final class JSRegExpParser {
     /// The alternatives enclosing each named group, to tell duplicates in the same alternative.
     private var groupPaths: [Int: [(alternation: Int, branch: Int)]] = [:]
     private var path: [(alternation: Int, branch: Int)] = []
-    private var alternations = 0
+    private var bodies: [JSRegExpNode] = []
     private var totalGroups = 0
     private var hasNamedGroups = false
-    private var hasNamedReferences = false
-    private var depth = 0
-    private let maximumDepth = 96
+    private let stackLimit = NativeStackLimit()
     private let maximumGroups: Int
     /// Whether case is ignored at the current position, which modifier groups change.
     private var ignoresCase: Bool
 
     private init(_ source: JSString, _ flags: JSRegExpFlags, maximumGroups: Int) {
-        self.flags = flags
         isUnicode = flags.isUnicode
         isSets = flags.contains(.unicodeSets)
         ignoresCase = flags.contains(.ignoreCase)
@@ -188,14 +191,14 @@ final class JSRegExpParser {
         }
         let parser = JSRegExpParser(source, flags, maximumGroups: maximumGroups)
         try parser.scanGroups()
-        var node = try parser.disjunction()
-        guard parser.index == parser.units.count else {
-            throw JSSyntaxFailure(
-                parser.peek() == 41 ? "unmatched ')' in regular expression" : "invalid regular expression"
-            )
-        }
-        node = try parser.resolve(node)
-        return JSRegExpPattern(node: node, groupCount: parser.groupCount, groupNames: parser.groupNames)
+        let node = try parser.disjunction()
+        return JSRegExpPattern(
+            bodies: parser.bodies,
+            groupsByName: parser.groupsByName,
+            node: node,
+            groupCount: parser.groupCount,
+            groupNames: parser.groupNames
+        )
     }
 
     // MARK: Cursor
@@ -267,28 +270,82 @@ final class JSRegExpParser {
 
     // MARK: Disjunction and terms
 
-    private func disjunction() throws -> JSRegExpNode {
-        guard depth < maximumDepth else { throw failure("nesting is too deep") }
-        depth += 1
-        defer { depth -= 1 }
-        alternations += 1
-        let identifier = alternations
+    private struct Disjunction {
+        let group: JSRegExpGroup
+        let firstCapture: Int
+        let outerIgnoreCase: Bool
         var branches: [JSRegExpNode] = []
-        repeat {
-            path.append((identifier, branches.count))
-            defer { path.removeLast() }
-            var terms: [JSRegExpNode] = []
-            while let unit = peek(), unit != 124, unit != 41 { terms.append(try term()) }
+        var terms: [JSRegExpNode] = []
+
+        mutating func finishBranch() {
             branches.append(terms.count == 1 ? terms[0] : terms.isEmpty ? .empty : .sequence(terms))
-        } while consume("|")
-        return branches.count == 1 ? branches[0] : .alternation(branches)
+            terms = []
+        }
+
+        mutating func finish() -> JSRegExpNode {
+            finishBranch()
+            return branches.count == 1 ? branches[0] : .alternation(branches)
+        }
     }
 
-    private func term() throws -> JSRegExpNode {
-        let firstGroup = groupCount + 1
-        var atom: JSRegExpNode
-        var isQuantifiable = true
-        guard let unit = peek() else { return .empty }
+    /// Suspend a disjunction at each opening parenthesis. A closed group becomes
+    /// one atom in its parent, with every enclosed capture in its quantifier range.
+    private func disjunction() throws -> JSRegExpNode {
+        var parents: [Disjunction] = []
+        var current = Disjunction(group: .noncapturing, firstCapture: 1, outerIgnoreCase: ignoresCase)
+        // Opening positions identify disjunctions. Zero denotes the outer pattern.
+        path.append((0, 0))
+        while let unit = peek() {
+            switch unit {
+            case 40:
+                index += 1
+                parents.append(current)
+                let firstCapture = groupCount + 1
+                let outerIgnoreCase = ignoresCase
+                let group = try groupPrefix()
+                current = Disjunction(
+                    group: group,
+                    firstCapture: firstCapture,
+                    outerIgnoreCase: outerIgnoreCase
+                )
+                path.append((index, 0))
+            case 124:
+                index += 1
+                current.finishBranch()
+                path[path.count - 1].branch += 1
+            case 41:
+                guard var parent = parents.popLast() else {
+                    throw JSSyntaxFailure("unmatched ')' in regular expression")
+                }
+                index += 1
+                path.removeLast()
+                ignoresCase = current.outerIgnoreCase
+                let quantifiable: Bool
+                if case .look(let behind, _) = current.group {
+                    quantifiable = !behind && !isUnicode
+                } else {
+                    quantifiable = true
+                }
+                let atom = JSRegExpNode.group(current.group, body: bodies.count)
+                bodies.append(current.finish())
+                parent.terms.append(
+                    try quantifier(
+                        atom,
+                        isQuantifiable: quantifiable,
+                        groups: current.firstCapture..<groupCount + 1
+                    )
+                )
+                current = parent
+            default:
+                current.terms.append(try term(unit))
+            }
+        }
+        guard parents.isEmpty else { throw failure("unterminated group") }
+        return current.finish()
+    }
+
+    private func term(_ unit: UInt32) throws -> JSRegExpNode {
+        let atom: JSRegExpNode
         switch unit {
         case 94:
             index += 1
@@ -296,9 +353,6 @@ final class JSRegExpParser {
         case 36:
             index += 1
             return .lineEnd
-        case 40:
-            index += 1
-            (atom, isQuantifiable) = try group()
         case 92:
             if peek(1) == 98 || peek(1) == 66 {
                 let negated = peek(1) == 66
@@ -327,7 +381,7 @@ final class JSRegExpParser {
             index += 1
             atom = .character(unit)
         }
-        return try quantifier(atom, isQuantifiable: isQuantifiable, groups: firstGroup..<groupCount + 1)
+        return try quantifier(atom)
     }
 
     /// Reads `{n}`, `{n,}` or `{n,m}` at the cursor.
@@ -356,7 +410,8 @@ final class JSRegExpParser {
         return (minimum, maximum)
     }
 
-    private func quantifier(_ atom: JSRegExpNode, isQuantifiable: Bool, groups: Range<Int>) throws
+    private func quantifier(_ atom: JSRegExpNode, isQuantifiable: Bool = true, groups: Range<Int> = 0..<0)
+        throws
         -> JSRegExpNode
     {
         var minimum = 0
@@ -377,43 +432,13 @@ final class JSRegExpParser {
         return .quantified(atom, min: minimum, max: maximum, greedy: greedy, groups: groups)
     }
 
-    private func closeGroup() throws {
-        guard consume(")") else { throw failure("unterminated group") }
-    }
-
-    private func group() throws -> (JSRegExpNode, isQuantifiable: Bool) {
-        if consume("?") {
-            if consume(":") {
-                let body = try disjunction()
-                try closeGroup()
-                return (body, true)
-            }
-            if isAt("=") || isAt("!") {
-                let negated = isAt("!")
-                index += 1
-                let body = try disjunction()
-                try closeGroup()
-                return (.look(body, behind: false, negated: negated), !isUnicode)
-            }
-            if consume("<=") || consume("<!") {
-                let negated = units[index - 1] == 33
-                let body = try disjunction()
-                try closeGroup()
-                return (.look(body, behind: true, negated: negated), false)
-            }
-            if consume("<") {
-                let name = try groupName()
-                let number = try openGroup(name: name)
-                let body = try disjunction()
-                try closeGroup()
-                return (.group(body, index: number), true)
-            }
-            return (try modifierGroup(), true)
-        }
-        let number = try openGroup(name: nil)
-        let body = try disjunction()
-        try closeGroup()
-        return (.group(body, index: number), true)
+    private func groupPrefix() throws -> JSRegExpGroup {
+        guard consume("?") else { return .capture(try openGroup(name: nil)) }
+        if consume(":") { return .noncapturing }
+        if consume("=") || consume("!") { return .look(behind: false, negated: units[index - 1] == 33) }
+        if consume("<=") || consume("<!") { return .look(behind: true, negated: units[index - 1] == 33) }
+        if consume("<") { return .capture(try openGroup(name: groupName())) }
+        return try modifierGroup()
     }
 
     private func openGroup(name: String?) throws -> Int {
@@ -437,7 +462,7 @@ final class JSRegExpParser {
         return groupCount
     }
 
-    private func modifierGroup() throws -> JSRegExpNode {
+    private func modifierGroup() throws -> JSRegExpGroup {
         func letters() throws -> JSRegExpFlags {
             var result: JSRegExpFlags = []
             while let unit = peek(), unit == 105 || unit == 109 || unit == 115 {
@@ -457,13 +482,9 @@ final class JSRegExpParser {
             }
         }
         guard consume(":") else { throw failure("invalid group") }
-        let outer = ignoresCase
         if add.contains(.ignoreCase) { ignoresCase = true }
         if remove.contains(.ignoreCase) { ignoresCase = false }
-        defer { ignoresCase = outer }
-        let body = try disjunction()
-        try closeGroup()
-        return .modifiers(body, add: add, remove: remove)
+        return .modifiers(add: add, remove: remove)
     }
 
     /// Reads a group name after `<`, up to and including `>`.
@@ -658,7 +679,6 @@ final class JSRegExpParser {
         if unit == 107, isUnicode || hasNamedGroups {
             index += 1
             guard consume("<") else { throw failure("invalid named reference") }
-            hasNamedReferences = true
             return .namedBackreference(try groupName())
         }
         let start = index
@@ -822,9 +842,7 @@ final class JSRegExpParser {
 
     /// The contents of a `v`-mode class after `[` and `^`, up to and including `]`.
     private func classSetExpression(negated: Bool) throws -> JSRegExpClassSet {
-        guard depth < maximumDepth else { throw failure("nesting is too deep") }
-        depth += 1
-        defer { depth -= 1 }
+        guard stackLimit.hasSpace else { throw JSError.range("regular expression nesting is too deep") }
         if consume("]") { return .init(negated ? .negated(.ranges([])) : .ranges([])) }
         var (result, character) = try classSetOperand()
         enum Operation {
@@ -895,29 +913,5 @@ final class JSRegExpParser {
             result.members = .negated(result.members)
         }
         return result
-    }
-
-    // MARK: Named references
-
-    /// Replaces each named reference with the groups of that name.
-    private func resolve(_ node: JSRegExpNode) throws -> JSRegExpNode {
-        guard hasNamedReferences else { return node }
-        switch node {
-        case .namedBackreference(let name):
-            guard let indices = groupsByName[name] else {
-                throw failure("reference to a group that does not exist")
-            }
-            return .backreference(indices)
-        case .sequence(let nodes): return .sequence(try nodes.map(resolve))
-        case .alternation(let nodes): return .alternation(try nodes.map(resolve))
-        case .group(let inner, let index): return .group(try resolve(inner), index: index)
-        case .modifiers(let inner, let add, let remove):
-            return .modifiers(try resolve(inner), add: add, remove: remove)
-        case .quantified(let inner, let min, let max, let greedy, let groups):
-            return .quantified(try resolve(inner), min: min, max: max, greedy: greedy, groups: groups)
-        case .look(let inner, let behind, let negated):
-            return .look(try resolve(inner), behind: behind, negated: negated)
-        default: return node
-        }
     }
 }

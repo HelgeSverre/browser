@@ -1,5 +1,6 @@
 import DOM
 import Foundation
+import Platform
 
 /// A selector list shared by stylesheet matching and the DOM query API.
 public struct ElementSelector: Sendable {
@@ -178,7 +179,7 @@ private func addingSpecificity(_ lhs: Int, _ rhs: Int) -> Int {
 private struct MatchContext {
     let scope: Node?
     var shadowHost: Node?
-    var remaining = 8_192
+    let stack = NativeStackLimit()
 
     // The host replaces the shadow root for child and descendant selectors,
     // but traversal from the shadow sheet cannot continue into the outer tree.
@@ -285,83 +286,100 @@ struct Selector: Sendable {
     func matchesOriginating(_ node: Node, scope: Node? = nil, shadowHost: Node? = nil) -> Bool {
         guard !components.isEmpty else { return false }
         var context = MatchContext(scope: scope, shadowHost: shadowHost)
-        return matches(node, index: components.count - 1, context: &context)
+        return matches(node, context: &context)
     }
 
-    private func matches(_ node: Node, index: Int, context: inout MatchContext) -> Bool {
-        guard context.remaining > 0 else { return false }
-        context.remaining -= 1
-        let component = components[index]
-        guard component.matches(node, context: &context) else { return false }
-        if index == 0 { return true }
-        guard let parent = context.parent(of: node) else { return false }
-        switch component.relation {
-        case ">":
-            return matches(parent, index: index - 1, context: &context)
-        case "+", "~":
-            guard let siblings = node.parent?.children,
-                let i = siblings.firstIndex(where: { $0 === node })
-            else { return false }
-            for sibling in siblings[..<i].reversed() where sibling.isElement {
-                if matches(sibling, index: index - 1, context: &context) { return true }
-                if component.relation == "+" || context.remaining == 0 { return false }
+    // At each combinator a node's remaining predicates are independent of
+    // the path used to reach it. Merge overlapping paths before the next
+    // step, so descendant and general sibling chains do not backtrack.
+    fileprivate func matches(_ node: Node, context: inout MatchContext) -> Bool {
+        guard context.stack.hasSpace, let last = components.last, last.matches(node, context: &context)
+        else { return false }
+        if components.count == 1 { return true }
+        var candidates = [node]
+        for index in (1..<components.count).reversed() {
+            let relation = components[index].relation
+            var seen = Set<ObjectIdentifier>()
+            var next = [Node]()
+            func check(_ candidate: Node) -> Bool {
+                guard components[index - 1].matches(candidate, context: &context) else { return false }
+                if index == 1 { return true }
+                next.append(candidate)
+                return false
             }
-        default:
-            var ancestor: Node? = parent
-            while let current = ancestor, context.remaining > 0 {
-                if matches(current, index: index - 1, context: &context) { return true }
-                ancestor = context.parent(of: current)
+            for node in candidates {
+                guard let parent = context.parent(of: node) else { continue }
+                switch relation {
+                case ">":
+                    if seen.insert(ObjectIdentifier(parent)).inserted, check(parent) { return true }
+                case "+", "~":
+                    guard let siblings = node.parent?.children,
+                        let position = siblings.firstIndex(where: { $0 === node })
+                    else { continue }
+                    for sibling in siblings[..<position].reversed() where sibling.isElement {
+                        if !seen.insert(ObjectIdentifier(sibling)).inserted { break }
+                        if check(sibling) { return true }
+                        if relation == "+" { break }
+                    }
+                default:
+                    var ancestor: Node? = parent
+                    while let current = ancestor, seen.insert(ObjectIdentifier(current)).inserted {
+                        if check(current) { return true }
+                        ancestor = context.parent(of: current)
+                    }
+                }
             }
+            guard !next.isEmpty else { return false }
+            candidates = next
         }
         return false
     }
 
-    fileprivate func matches(_ node: Node, context: inout MatchContext) -> Bool {
-        !components.isEmpty && matches(node, index: components.count - 1, context: &context)
-    }
-
     /// Relative selectors start at the anchor and walk each combinator
     /// forward. Functional predicates on a candidate still match normally.
-    fileprivate func matchesRelative(to anchor: Node, index: Int = 0, context: inout MatchContext) -> Bool {
-        let component = components[index]
-        func check(_ node: Node) -> Bool {
-            guard context.remaining > 0 else { return false }
-            context.remaining -= 1
-            guard component.matches(node, context: &context) else { return false }
-            return index + 1 == components.count
-                || matchesRelative(to: node, index: index + 1, context: &context)
-        }
-
-        let root = anchor === context.shadowHost ? anchor.shadowRoot ?? anchor : anchor
-        switch component.relation {
-        case "+", "~":
-            guard let siblings = root.parent?.children,
-                let position = siblings.firstIndex(where: { $0 === anchor })
-            else { return false }
-            for sibling in siblings[(position + 1)...] {
-                if check(sibling) { return true }
-                if context.remaining == 0 || (component.relation == "+" && sibling.isElement) {
-                    break
+    fileprivate func matchesRelative(to anchor: Node, context: inout MatchContext) -> Bool {
+        guard context.stack.hasSpace else { return false }
+        var candidates = [anchor]
+        for (index, component) in components.enumerated() {
+            var seen = Set<ObjectIdentifier>()
+            var next = [Node]()
+            func check(_ candidate: Node) -> Bool {
+                guard component.matches(candidate, context: &context) else { return false }
+                if index + 1 == components.count { return true }
+                next.append(candidate)
+                return false
+            }
+            for candidate in candidates {
+                let root = candidate === context.shadowHost ? candidate.shadowRoot ?? candidate : candidate
+                switch component.relation {
+                case "+", "~":
+                    guard let siblings = root.parent?.children,
+                        let position = siblings.firstIndex(where: { $0 === candidate })
+                    else { continue }
+                    for sibling in siblings[(position + 1)...] where sibling.isElement {
+                        if !seen.insert(ObjectIdentifier(sibling)).inserted { break }
+                        if check(sibling) { return true }
+                        if component.relation == "+" { break }
+                    }
+                case ">":
+                    for child in root.children where check(child) { return true }
+                default:
+                    var path: [(node: Node, next: Int)] = [(root, 0)]
+                    while let frame = path.last {
+                        guard frame.next < frame.node.children.count else {
+                            path.removeLast()
+                            continue
+                        }
+                        let child = frame.node.children[frame.next]
+                        path[path.count - 1].next += 1
+                        if candidates.count > 1 && !seen.insert(ObjectIdentifier(child)).inserted { continue }
+                        if check(child) { return true }
+                        if !child.children.isEmpty { path.append((child, 0)) }
+                    }
                 }
             }
-        case ">":
-            for child in root.children {
-                if check(child) { return true }
-                if context.remaining == 0 { break }
-            }
-        default:
-            // Traverse only as far as needed and keep one index per ancestor.
-            var path: [(node: Node, next: Int)] = [(root, 0)]
-            while let frame = path.last, context.remaining > 0 {
-                guard frame.next < frame.node.children.count else {
-                    path.removeLast()
-                    continue
-                }
-                let child = frame.node.children[frame.next]
-                path[path.count - 1].next += 1
-                if check(child) { return true }
-                if !child.children.isEmpty { path.append((child, 0)) }
-            }
+            guard !next.isEmpty else { return false }
+            candidates = next
         }
         return false
     }
@@ -477,7 +495,7 @@ private enum Condition: Sendable {
             }
         case .alternatives(let selectors, let negated):
             for selector in selectors where selector.matches(node, context: &context) { return !negated }
-            return negated && context.remaining > 0
+            return negated
         case .has(let selectors):
             return selectors.contains { $0.matchesRelative(to: node, context: &context) }
         case .nth(let a, let b, let reversed, let sameType):
@@ -557,7 +575,7 @@ private struct SelectorParser {
     }
 
     mutating func parse(relative: Bool) -> [Compound] {
-        guard depth < 12, input.count < 32_768 else { return [] }
+        guard NativeStackLimit().hasSpace else { return [] }
         var parts = [Compound]()
         var relation: Character = " "
         skipWhitespace()
@@ -567,7 +585,6 @@ private struct SelectorParser {
             skipWhitespace()
         }
         while next != nil {
-            guard parts.count < 64 else { return [] }
             let start = index
             var verbatim = start
             if !parts.isEmpty { serialized?.append(relation == " " ? " " : " \(relation) ") }

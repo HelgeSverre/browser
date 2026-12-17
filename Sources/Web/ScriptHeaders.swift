@@ -48,17 +48,6 @@ final class ScriptHeaders {
         return input.lowercased()
     }
 
-    func authorExcluding(_ name: String) throws -> AuthorRequestHeaders {
-        var result = AuthorRequestHeaders()
-        for (other, values) in fields where other != name {
-            for value in values {
-                guard let field = FetchHeader(name: other, value: value), result.combine(field)
-                else { throw JSError.type("Request header capacity exceeded") }
-            }
-        }
-        return result
-    }
-
     private func update(_ method: String, name: String, value: String) throws {
         guard let header = FetchHeader(name: name, value: value) else {
             throw JSError.type("Invalid header value")
@@ -79,22 +68,14 @@ final class ScriptHeaders {
                     if method == "append", let previous = get(name),
                         let field = FetchHeader(name: name, value: previous)
                     {
-                        guard candidate.combine(field) else { return }
+                        candidate.combine(field)
                     }
-                    guard candidate.combine(header), candidate.isCORSSafelisted else { return }
+                    candidate.combine(header)
+                    guard candidate.isCORSSafelisted else { return }
                 }
             }
-            if method == "append" || fields[name] == nil {
-                guard method != "delete" else { return }
-                guard author.combine(header) else { throw JSError.type("Request header capacity exceeded") }
-            } else {
-                // Replacing or deleting an entry returns its space to the shared transport budget.
-                var replacement = try authorExcluding(name)
-                if method == "set", !replacement.combine(header) {
-                    throw JSError.type("Request header capacity exceeded")
-                }
-                author = replacement
-            }
+            if method != "append" { author.remove(name) }
+            if method != "delete" { author.combine(header) }
         }
         switch method {
         case "append": fields[name, default: []].append(header.value)

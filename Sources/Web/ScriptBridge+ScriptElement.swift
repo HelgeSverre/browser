@@ -164,7 +164,7 @@ extension ScriptBridge {
 
     func prepareInsertedScript(_ node: Node) {
         guard node.tag == "script", let script = node.prepareScript(in: document, parser: false),
-            case .classic = script.kind, case .external(let source) = script.source, reserveGeneratedScript()
+            case .classic = script.kind, case .external(let source) = script.source
         else { return }
         // Capture both the URL and fetch settings before later mutations.
         let address = source.isEmpty ? "" : URLRecord.parse(source, base: documentBaseURL)?.href ?? ""

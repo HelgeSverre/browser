@@ -51,7 +51,6 @@ extension ScriptStream {
             if readClosing && chunks.isEmpty { try closeReadable() } else { try pullIfNeeded() }
             try deliver(request, chunk.take(from: controller))
         } else {
-            guard reads.count < Self.capacity else { throw JSError.range("Too many pending reads") }
             reads.append(request)
             try pullIfNeeded()
         }
@@ -82,9 +81,6 @@ extension ScriptStream {
                 let size = try readable.measure(value, in: self)
                 // User size() can recursively enqueue or close the stream.
                 guard canEnqueue else { return }
-                guard chunks.count < Self.capacity else {
-                    throw try context.hostError("RangeError", "Readable queue full")
-                }
                 chunks.append(StreamChunk(value, size: size, on: try controller))
                 readSize += size
             } catch {

@@ -153,9 +153,9 @@ extension ScriptBridge {
                 if let list = cache[object] { return list }
                 let list: JSValue
                 if name == "options" {
-                    list = makeCollection(.options(select)) { select.options }
+                    list = makeCollection(.options(select), owner: object) { select.options }
                 } else {
-                    list = makeCollection { select.options.filter(\.optionSelected) }
+                    list = makeCollection(owner: object) { select.options.filter(\.optionSelected) }
                 }
                 cache[object] = list
                 return list
@@ -193,6 +193,7 @@ extension ScriptBridge {
 
     private func setOptionsLength(_ length: Int, on select: Node) throws {
         if length > select.options.count {
+            // HTML specifies this threshold for the HTMLOptionsCollection length setter.
             guard length <= 100_000 else { return }
             try appendBlankOptions(length - select.options.count, to: select)
         } else {
@@ -204,7 +205,6 @@ extension ScriptBridge {
     }
 
     private func appendBlankOptions(_ count: Int, to select: Node) throws {
-        try reserveTreeNodes(count)
         // Insert as a batch, like appending the standard's temporary fragment.
         let blanks = try (0..<count).map { _ in
             try context.hostIterationStep()
@@ -248,7 +248,7 @@ extension ScriptBridge {
                 defaultSelected: arguments.count > 2 && arguments[2].isTruthy,
                 selected: arguments.count > 3 && arguments[3].isTruthy
             )
-            return try wrapNewNode(node)
+            return wrapNewNode(node)
         }
     }
 }

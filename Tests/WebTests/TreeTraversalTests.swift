@@ -217,14 +217,13 @@ import Testing
         )
     }
 
-    @Test func deepCloningLimitsRetainedDescendants() async throws {
+    @Test func deepCloningPreservesAllTemplateDescendants() async throws {
         try await check(
             "<template><i></i></template>",
             """
             const template = root.firstChild;
-            check(rejects("RangeError", () => {
-              for (let i = 0; i < 16; ++i) template.content.append(template.cloneNode(true).content);
-            }), "unwrapped template descendants count toward the document limit");
+            for (let i = 0; i < 15; ++i) template.content.append(template.cloneNode(true).content);
+            check(template.content.childNodes.length === 32768, "all descendants copied");
             check(template.content.firstChild.localName === "i", "source remains intact");
             """
         )
@@ -428,9 +427,10 @@ import Testing
               root.firstChild.data === "  &" && old.parentNode === null, "replacement");
             const item = live[0];
             check(rejects("TypeError", () => replace(Symbol())) &&
-              rejects("RangeError", () => replace("<hr>".repeat(17000))) &&
-              rejects("RangeError", () => replace("x".repeat(1048577))) &&
               item === live[0] && !observer.takeRecords().length, "atomic failure");
+            const text = "x".repeat(1048577);
+            replace(text);
+            check(root.innerHTML === text, "complete text round trip");
             replace(null);
             check(!root.firstChild && !live.length, "null clears the element");
             """
@@ -445,7 +445,7 @@ import Testing
             const observer = new MutationObserver(() => {});
             observer.observe(root, {childList: true});
             function replace(element, value) { "use strict"; element.outerHTML = value; }
-            check(rejects("RangeError", () => replace(old, "x".repeat(1048577))) &&
+            check(rejects("TypeError", () => replace(old, Symbol())) &&
               left.nextSibling === old && !observer.takeRecords().length, "atomic failure");
             replace(old, "a<b>b</b>");
             const records = observer.takeRecords(), record = records[0];
@@ -611,6 +611,87 @@ import Testing
               link.ownerDocument === b && attr.baseURI === b.URL && link.href === "https://example.org/next", "adoption");
             """
         )
+    }
+
+    @Test func timerArgumentKeepsADetachedNodeAliveUntilCancellation() async throws {
+        let page = Page(
+            html: "<script>let text = document.createTextNode('value');</script>",
+            url: URL(string: "https://example.test/")!
+        )
+        try await page.prepare(session: BrowserSession())
+        defer { page.close() }
+        let bridge = try #require(page.scripts)
+        weak var wrapper: AnyObject?
+        weak var node: AnyObject?
+        try autoreleasepool {
+            if case .object(let object) = try bridge.context.evaluate("text") {
+                wrapper = object
+                node = try bridge.wrappedNode(from: .object(object))
+            }
+            try bridge.evaluate("const timer = setTimeout(() => {}, 0, text); text = null")
+        }
+        bridge.context.collectCycles()
+        #expect(wrapper != nil && node != nil)
+        try bridge.evaluate("clearTimeout(timer)")
+        bridge.context.collectCycles()
+        #expect(wrapper == nil)
+        #expect(node == nil)
+    }
+
+    @Test func onlyReachableNodesKeepTheirWrappers() async throws {
+        let page = Page(
+            html: """
+                <body><div title="sample"><canvas></canvas></div><script>
+                  let held = document.querySelector("div");
+                  held.value = 1;
+                  held.firstChild.getContext("2d").owner = held;
+                  held.attributes[0].owner = held;
+                  held.firstChild.value = 2;
+                  document.body.value = 3;
+                </script>
+                """,
+            url: URL(string: "https://example.test/")!
+        )
+        try await page.prepare(session: BrowserSession())
+        defer { page.close() }
+        let bridge = try #require(page.scripts)
+        let context = bridge.context
+        weak var wrapper: AnyObject?
+        weak var node: AnyObject?
+        weak var body: AnyObject?
+        try autoreleasepool {
+            if case .object(let object) = try context.evaluate("document.body") { body = object }
+            if case .object(let object) = try context.evaluate("held") {
+                wrapper = object
+                node = try bridge.wrappedNode(from: .object(object))
+            }
+            try bridge.evaluate("held.remove(); held.self = held; held.dataset.key = 'a'")
+        }
+        context.collectCycles()
+        try autoreleasepool {
+            #expect(body != nil && wrapper != nil && node != nil)
+            let result = try context.evaluate("held.value + held.firstChild.value + document.body.value")
+            #expect(result.description == "6")
+            try bridge.evaluate("document.body.append(held); held = null")
+        }
+        context.collectCycles()
+        try autoreleasepool {
+            guard case .object(let object) = try context.evaluate("document.querySelector('div')") else {
+                Issue.record("Expected the reinserted element")
+                return
+            }
+            #expect(wrapper === object)
+            try bridge.evaluate("let snapshot = document.querySelectorAll('div'); snapshot[0].remove()")
+            #expect(try context.evaluate("document.querySelector('div') === null").isTruthy)
+        }
+        context.collectCycles()
+        try autoreleasepool {
+            #expect(try context.evaluate("snapshot[0].value").description == "1")
+            try bridge.evaluate("snapshot = null")
+        }
+        context.collectCycles()
+        #expect(wrapper == nil)
+        #expect(node == nil)
     }
 
     @Test(arguments: [

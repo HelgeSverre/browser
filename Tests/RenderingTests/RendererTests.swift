@@ -181,7 +181,7 @@ final class RendererTests: XCTestCase {
     }
 
     func testImageRenderingScalesCanvasBeforeClippingItsPixels() throws {
-        let canvas = try XCTUnwrap(CanvasBitmap(width: 2, height: 1, availableBytes: 8))
+        let canvas = try XCTUnwrap(CanvasBitmap(width: 2, height: 1))
         let colors: [UInt8] = [255, 0, 0, 255, 0, 0, 255, 255]
         XCTAssertTrue(
             canvas.replace(

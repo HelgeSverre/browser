@@ -18,7 +18,7 @@ final class BrowserSessionTests: XCTestCase {
         XCTAssertNil(nested.get("key"))
     }
 
-    func testLocalStorageLimitsAllowReplacementAndReclaimEmptyBuckets() throws {
+    func testStorageInOtherOriginsDoesNotDisplaceEntries() throws {
         let store = BrowserSession().localStorage
         func area(_ index: Int) throws -> LocalStorage.Area {
             let url = try XCTUnwrap(URL(string: "https://h\(index).example.test/"))
@@ -26,21 +26,20 @@ final class BrowserSessionTests: XCTestCase {
         }
 
         let first = try area(0)
-        for index in 0..<LocalStorage.maximumEntries {
+        for index in 0..<4097 {
             XCTAssertTrue(first.set(String(index), to: ""))
         }
-        XCTAssertFalse(first.set("extra", to: ""))
         XCTAssertTrue(first.set("0", to: "updated"))
         first.remove("1")
         XCTAssertTrue(first.set("extra", to: ""))
-        for index in 1..<LocalStorage.maximumBuckets {
+        for index in 1..<65 {
             XCTAssertTrue(try area(index).set("", to: ""))
         }
-        let next = try area(LocalStorage.maximumBuckets)
-        XCTAssertFalse(next.set("", to: ""))
+        let next = try area(65)
+        XCTAssertTrue(next.set("", to: "last"))
         XCTAssertEqual(first.get("0"), "updated")
         first.clear()
-        XCTAssertTrue(next.set("", to: ""))
+        XCTAssertEqual(next.get(""), "last")
         next.remove("")
         XCTAssertTrue(first.set("0", to: "again"))
     }
@@ -142,8 +141,8 @@ final class BrowserSessionTests: XCTestCase {
         let row = try XCTUnwrap(log.snapshot.first)
         let preview = try XCTUnwrap(log.body(for: row.id))
         XCTAssertEqual(row.decodedSize, body.count)
-        XCTAssertTrue(preview.truncated)
-        XCTAssertEqual(preview.data, body.prefix(65_536))
+        XCTAssertFalse(preview.truncated)
+        XCTAssertEqual(preview.data, body)
     }
 
     func testStreamExposesOnlyTheAllowedFinalResponseBeforeEOF() async throws {
@@ -237,7 +236,7 @@ final class BrowserSessionTests: XCTestCase {
         XCTAssertEqual(log.body(for: row.id)?.data, bytes)
     }
 
-    func testCaptureIsOptInAndPreviewsAreBounded() async throws {
+    func testCaptureIsOptInAndKeepsRecordsUntilCleared() async throws {
         let session = BrowserSession(configuration: configuration())
         let url = URL(string: "https://example.test/preview")!
         StubURLProtocol.handler = { request in
@@ -263,17 +262,17 @@ final class BrowserSessionTests: XCTestCase {
         let row = try XCTUnwrap(log.snapshot.first)
         XCTAssertEqual(result.data.count, 100_000)
         XCTAssertEqual(row.decodedSize, result.data.count)
-        XCTAssertNil(row.responseHeaders["x-large"])
+        XCTAssertEqual(row.responseHeaders["x-large"]?.first?.count, 9000)
         let body = try XCTUnwrap(log.body(for: row.id))
         XCTAssertEqual(body.charset, "iso-8859-1")
-        XCTAssertTrue(body.truncated)
-        XCTAssertEqual(body.data.count, 65_536)
+        XCTAssertFalse(body.truncated)
+        XCTAssertEqual(body.data, result.data)
 
         let secret = URL(string: "https://name:secret@example.test/")!
         for _ in 0..<256 { source.begin(secret).fail(BrowserSessionError.policyRejected) }
-        XCTAssertEqual(log.snapshot.count, 256)
-        XCTAssertEqual(log.snapshot.first?.address, "https://example.test/")
-        XCTAssertNil(log.body(for: row.id))
+        XCTAssertEqual(log.snapshot.count, 257)
+        XCTAssertEqual(log.snapshot.last?.address, "https://example.test/")
+        XCTAssertEqual(log.body(for: row.id)?.data, result.data)
         let pending = source.begin(url)
         XCTAssertEqual(log.snapshot.last?.state, .pending)
         log.clear()
@@ -383,12 +382,18 @@ final class BrowserSessionTests: XCTestCase {
         XCTAssertEqual(independent, "session=independent")
     }
 
-    func testCookieSizeAndPerDomainLimitsAreEnforced() async throws {
+    func testValidCookiesAreKeptAcrossManyWrites() async throws {
         let session = BrowserSession(configuration: configuration())
         let url = URL(string: "https://limits.example.test/")!
         await session.setDocumentCookie("oversized=" + String(repeating: "x", count: 4_100), for: url)
         let oversized = await session.documentCookie(for: url)
         XCTAssertEqual(oversized, "")
+
+        let pair = "x=" + String(repeating: "a", count: 4095)
+        await session.setDocumentCookie(pair + "; Path=/; Secure", for: url)
+        let accepted = await session.documentCookie(for: url)
+        XCTAssertEqual(accepted.count, pair.count)
+        await session.setDocumentCookie("x=; Max-Age=0; Path=/; Secure", for: url)
 
         for index in 0...180 {
             await session.setDocumentCookie("item\(index)=yes", for: url)
@@ -396,8 +401,8 @@ final class BrowserSessionTests: XCTestCase {
         let names = await session.documentCookie(for: url).split(separator: ";").map {
             $0.trimmingCharacters(in: .whitespaces).split(separator: "=")[0]
         }
-        XCTAssertEqual(names.count, 180)
-        XCTAssertFalse(names.contains("item0"))
+        XCTAssertEqual(names.count, 181)
+        XCTAssertTrue(names.contains("item0"))
         XCTAssertTrue(names.contains("item180"))
     }
 
@@ -795,7 +800,7 @@ final class BrowserSessionTests: XCTestCase {
     }
 
     func testResponseSizeLimitChecksBothHeadersAndReceivedBytes() async throws {
-        let size = 20 * 1_024 * 1_024 + 1
+        let size = 9
         let session = BrowserSession(configuration: configuration())
         for declared in [true, false] {
             StubURLProtocol.handler = { request in
@@ -804,7 +809,7 @@ final class BrowserSessionTests: XCTestCase {
                     : response(request.url!, 200, [:], Data(repeating: 0, count: size))
             }
             do {
-                _ = try await session.fetch(URL(string: "https://size.example.test/large")!)
+                _ = try await session.fetch(URL(string: "https://size.example.test/large")!, maxBytes: 8)
                 XCTFail("expected responseTooLarge")
             } catch let error as BrowserSessionError {
                 XCTAssertEqual(error, .responseTooLarge)
@@ -812,17 +817,30 @@ final class BrowserSessionTests: XCTestCase {
         }
     }
 
-    func testStreamRejectsOversizedHeadAndDeclaredBody() async throws {
+    func testResponseBodyLimitIsOptInAndIndependentOfHeaders() async throws {
         let url = URL(string: "https://example.test/")!
         let session = BrowserSession(configuration: configuration())
-        for headers in [["Content-Length": "9"], ["X-Long": String(repeating: "x", count: 131_073)]] {
-            StubURLProtocol.stream = { $0.send(200, headers) }
-            do {
-                _ = try await session.fetchScriptStream(url, from: url, maxBytes: 8)
-                XCTFail("Oversized response was accepted")
-            } catch let error as BrowserSessionError {
-                XCTAssertEqual(error, .responseTooLarge)
-            }
+        let size = 20 * 1024 * 1024 + 1
+        StubURLProtocol.handler = { request in
+            response(request.url!, 200, ["Content-Length": String(size)], Data(count: size))
+        }
+        let result = try await session.fetch(url)
+        XCTAssertEqual(result.data.count, size)
+
+        let value = String(repeating: "x", count: 131_073)
+        StubURLProtocol.stream = {
+            $0.send(200, ["X-Long": value])
+            $0.end()
+        }
+        let stream = try await session.fetchScriptStream(url, from: url, maxBytes: 8)
+        XCTAssertEqual(stream.head.headerValues(for: "x-long").first?.count, value.count)
+
+        StubURLProtocol.stream = { $0.send(200, ["Content-Length": "9"]) }
+        do {
+            _ = try await session.fetchScriptStream(url, from: url, maxBytes: 8)
+            XCTFail("Oversized response was accepted")
+        } catch let error as BrowserSessionError {
+            XCTAssertEqual(error, .responseTooLarge)
         }
     }
 
@@ -847,7 +865,7 @@ final class BrowserSessionTests: XCTestCase {
         ] {
             var headers = AuthorRequestHeaders()
             for value in values {
-                XCTAssertTrue(headers.combine(try XCTUnwrap(FetchHeader(name: name, value: value))))
+                headers.combine(try XCTUnwrap(FetchHeader(name: name, value: value)))
             }
             var request = try ScriptRequest(documentURL: owner, credentials: .include, headers: headers)
             if safe {

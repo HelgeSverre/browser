@@ -10,7 +10,7 @@ import Testing
 
 @Suite("Inline layout")
 struct InlineTests {
-    @Test func textMeasurementsRespectFontAndSpacingAndBoundStorage() {
+    @Test func textMeasurementsRespectFontAndSpacing() {
         let engine = Engine(
             viewport: CGSize(width: 200, height: 80),
             sheet: StyleSheet(author: "", userAgent: userAgentCSS, viewportWidth: 200),
@@ -25,16 +25,6 @@ struct InlineTests {
         #expect(engine.textWidth("measure", box: sample([:])) == first)
         #expect(engine.textWidth("measure", box: sample(["letter-spacing": "2px"])) > first)
         #expect(engine.textWidth("measure", box: sample(["font-size": "32px"])) > first)
-
-        for index in 0...Engine.textMeasurementLimit {
-            _ = engine.textWidth("item \(index)", box: plain)
-        }
-        #expect(engine.textMeasurements.count <= Engine.textMeasurementLimit)
-
-        let oversized = String(repeating: "A", count: Engine.textMeasurementStringLimit + 1)
-        let count = engine.textMeasurements.count
-        _ = engine.textWidth(oversized, box: plain)
-        #expect(engine.textMeasurements.count == count)
     }
 
     @Test func blockDescendantsSplitInlineAncestorsAndResumeTheLine() throws {
@@ -319,6 +309,7 @@ struct InlineTests {
             #expect(abs(CTFontGetSize(first.font) - Double(size.dropLast(2))!) < 0.000_001)
             return second.origin.y - first.origin.y
         }
+        #expect(try spacing("4200px") == 4200)
         #expect(try spacing("9.28px") == 9.28125)
         #expect(try spacing("9.29px") == 9.296875)
     }
@@ -619,6 +610,16 @@ struct InlineTests {
             lines("balance") == [["red", "hot"], ["dry", "air"], ["up", "to", "my"], ["ox", "we", "go"]]
         )
         #expect(lines("balance", whiteSpace: "pre") == lines("auto", whiteSpace: "pre"))
+    }
+
+    @Test func dottedBordersPaintTheFarEdgeOfWideViewports() {
+        let result = render("", style: "border-top:1px dotted red", width: 35_001)
+        #expect(result.fills.last?.maxX == 35_001)
+    }
+
+    @Test func balanceConsidersAllWordsOnWideLines() {
+        let words = Array(repeating: "x", count: 140).joined(separator: " ")
+        #expect(wrappedLines(words, "balance", width: 1800).map(\.count) == [70, 70])
     }
 
     @Test(arguments: [137, 152])

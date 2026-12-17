@@ -65,10 +65,10 @@ struct MutationObserverTests {
         #expect(insertion.previousSibling === first && insertion.nextSibling === reference)
     }
 
-    @Test func insertingAFragmentCountsOnlyItsChildrenAgainstTheDepthLimit() throws {
+    @Test func insertingAFragmentMovesItsChildrenIntoADeepTree() throws {
         let root = Node(tag: "root")
         var deepest = root
-        for _ in 1..<Node.maximumTreeDepth {
+        for _ in 1..<200 {
             let child = Node(tag: "branch")
             deepest.append(child)
             deepest = child
@@ -76,11 +76,8 @@ struct MutationObserverTests {
         let fragment = Node.documentFragment()
         let leaf = Node(tag: "leaf")
         fragment.append(leaf)
-        #expect(!deepest.append(fragment))
-        #expect(fragment.children.first === leaf && leaf.parent === fragment)
-        let parent = try #require(deepest.parent)
-        #expect(parent.append(fragment))
-        #expect(parent.children.last === leaf && leaf.parent === parent && fragment.children.isEmpty)
+        try deepest.insertChildren([fragment])
+        #expect(deepest.children.last === leaf && leaf.parent === deepest && fragment.children.isEmpty)
     }
 
     @Test func removalKeepsSubtreeObservationUntilTheNextDelivery() {

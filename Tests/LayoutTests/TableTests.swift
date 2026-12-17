@@ -95,6 +95,24 @@ struct TableTests {
         #expect(tableBox.children[1].frame.minY > tableBox.children[0].frame.minY)
     }
 
+    @Test func rowSpanReservesCellsPastAThousandRows() {
+        let table = Node(tag: "table")
+        let first = Node(tag: "tr")
+        first.append(Node(tag: "td", attributes: ["rowspan": "1001", "style": "width:20px"]))
+        table.append(first)
+        for _ in 1..<1000 { table.append(Node(tag: "tr")) }
+        let lastRow = Node(tag: "tr")
+        lastRow.append(Node(tag: "td"))
+        table.append(lastRow)
+        let engine = makeEngine()
+        let tableBox = engine.build(table)
+        _ = engine.table(tableBox, width: 100)
+        #expect(
+            tableBox.children.last?.children.first?.frame.minX
+                == tableBox.children.first?.children.first?.frame.maxX
+        )
+    }
+
     @Test("complete column map prevents a spanning cell from widening a legacy table")
     func preservesDeclaredTrackWidth() {
         let table = Node(tag: "table", attributes: ["width": "240"])

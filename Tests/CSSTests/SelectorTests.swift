@@ -63,6 +63,23 @@ import Testing
         #expect(ElementSelector.serializedNested("&, , .item") == nil)
     }
 
+    @Test func selectorsSearchTheEntireSiblingList() {
+        let root = Node(tag: "div")
+        root.append(Node(tag: "b"))
+        for _ in 0..<8_200 { root.append(Node(tag: "i")) }
+        let last = Node(tag: "p")
+        root.append(last)
+        #expect(Selector("b ~ p").matches(last))
+        #expect(Selector("div:has(> p)").matches(root))
+        #expect(Selector(String(repeating: "i + ", count: 70) + "p").matches(last))
+        #expect(
+            Selector(String(repeating: ":is(", count: 16) + "p" + String(repeating: ")", count: 16)).matches(
+                last
+            )
+        )
+        #expect(Selector("div" + String(repeating: " ", count: 33_000) + "> p").matches(last))
+    }
+
     @Test func selectorRelationships() {
         let root = Node(tag: "div")
         let span = Node(tag: "span")

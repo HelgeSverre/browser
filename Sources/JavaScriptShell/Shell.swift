@@ -240,14 +240,7 @@ extension Invocation.Source {
         case .standardInput: input = .standardInput
         }
         defer { if case .file = self { try? input.close() } }
-        let limit = JSExecutionLimits().maximumSourceLength
-        var bytes = Data()
-        while let chunk = try input.read(upToCount: min(64 * 1024, limit - bytes.count + 1)), !chunk.isEmpty {
-            bytes.append(chunk)
-            guard bytes.count <= limit else {
-                throw JSError.budgetExceeded("source is larger than maximumSourceLength")
-            }
-        }
+        let bytes = try input.readToEnd() ?? Data()
         guard let text = String(data: bytes, encoding: .utf8) else {
             throw JSError.syntax("expected UTF-8 input")
         }

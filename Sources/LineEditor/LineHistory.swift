@@ -1,11 +1,11 @@
 import Foundation
 
-/// Ordered command history with consecutive deduplication, bounded retention, and file persistence.
+/// Ordered command history with consecutive deduplication, optional retention limits, and file persistence.
 public struct LineHistory: Sendable, Equatable {
     public private(set) var entries: [String]
     public var maxEntries: Int
 
-    public init(entries: [String] = [], maxEntries: Int = 1000) {
+    public init(entries: [String] = [], maxEntries: Int = .max) {
         self.maxEntries = max(0, maxEntries)
         self.entries = []
         for entry in entries {

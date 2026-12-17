@@ -10,10 +10,6 @@ package final class WebAssemblyHost {
     let limits: WebAssemblyExecutionLimits
     private let execution: WebAssemblyExecutionContext
 
-    // Compiled runtimes may initialize allocators and registries in a single
-    // export. Keep an independent ceiling even in workers without a deadline.
-    package static let webFuel = 64 * 1024 * 1024
-
     private var prototypes: [String: JSObject] = [:]
     private struct WeakWrapper {
         weak var object: JSObject?
@@ -54,7 +50,7 @@ package final class WebAssemblyHost {
 
     package init(
         context: JSContext,
-        fuel: Int = WebAssemblyHost.webFuel,
+        fuel: Int? = nil,
         consumeResponse: @escaping ConsumeResponse
     ) {
         self.context = context

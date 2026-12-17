@@ -19,6 +19,6 @@ enum DimensionHint {
             guard !percentagesAreAuto else { return nil }
             result = basis * percent / 100
         }
-        return min(33_554_431, result).layoutUnit()
+        return result.isFinite ? result.layoutUnit() : nil
     }
 }

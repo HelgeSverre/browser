@@ -295,9 +295,10 @@ struct WorkerLoadingTests {
               () => new Request("detail", {method:"trace"}), () => new Request("detail", {method:"bad name"}),
               () => new Request("detail", {body:"a"}), () => new Request("detail", {signal:{}}),
               () => new Request("detail", {cache:"only-if-cached"}),
-              () => new Request("detail", {headers:{"x":"a".repeat(65536)}}),
               () => Request.prototype.clone.call({})
             ];
+            const long = "a".repeat(65536);
+            const large = new Request("detail?" + long, {headers: {x: long}});
             const guarded = new Request("detail", {mode:"no-cors", headers: new Headers({
                 "X-Value":"x", "Content-Type":"text/plain"
             })}).headers;
@@ -310,6 +311,7 @@ struct WorkerLoadingTests {
             Promise.all([fetch("detail", options).catch(e => e === token),
               ...requests.map(r => fetch(r).catch(e => e instanceof TypeError))])
               .then(results => document.title = String(!guarded.has("x-value") && !guarded.has("content-type")
+                && large.url.endsWith(long) && large.headers.get("x") === long
                 && checks.every(throwsType) && results.every(x => x === true)));
             """
         )
@@ -512,7 +514,7 @@ struct WorkerLoadingTests {
         let page = Page(
             html: """
                 <script>
-                  for (let i = 0; i < 6; ++i) fetch("pending.js");
+                  for (let i = 0; i < \(session.requestConcurrency); ++i) fetch("pending.js");
                   const x = new XMLHttpRequest();
                   x.open("GET", "empty");
                   x.timeout = 30;
@@ -724,7 +726,7 @@ struct WorkerLoadingTests {
         )
         try await drain(
             page,
-            until: "InvalidStateError/TypeError/TypeError/QuotaExceededError/QuotaExceededError/"
+            until: "InvalidStateError/TypeError/TypeError/"
                 + "SyntaxError/SyntaxError/SyntaxError/InvalidStateError"
         )
         let request = try #require(WorkerTransport.requests.withLock { $0.first })
@@ -841,19 +843,19 @@ struct WorkerLoadingTests {
         #expect(WorkerTransport.requests.withLock { $0.isEmpty })
     }
 
-    @Test func requestSharesFetchCapacityAndFailsAsynchronously() async throws {
+    @Test func requestFollowsAQueueOfFetchesAsynchronously() async throws {
         let page = try await load(
             """
-            for (let i = 0; i < 32; ++i) fetch("open");
+            for (let i = 0; i < 40; ++i) fetch("detail");
             const x = new XMLHttpRequest();
             x.open("GET", "empty");
-            x.onerror = () => document.title += "/error";
+            x.onload = () => document.title += "/loaded";
             x.send();
             document.title = "sent";
             """
         )
-        try await drain(page, until: "sent/error")
-        #expect(!WorkerTransport.requests.withLock { $0.contains { $0.url?.path == "/dir/empty" } })
+        try await drain(page, until: "sent/loaded")
+        #expect(WorkerTransport.requests.withLock { $0.contains { $0.url?.path == "/dir/empty" } })
     }
 
     @Test(arguments: [false, true])
@@ -882,33 +884,30 @@ struct WorkerLoadingTests {
         }
     }
 
-    @Test func invalidModulesStillCountTowardsTheCumulativeByteLimit() async throws {
+    @Test func invalidModulesDoNotPreventFurtherFetches() async throws {
         let page = try await load(
             """
             const read = () => WebAssembly.compileStreaming(fetch("large.wasm")).catch(e => e.name);
             Promise.all([read(), read()]).then(errors =>
-              fetch("empty").catch(e => document.title = errors.join("/") + "/" + e.name)
+              fetch("empty").then(r => document.title = errors.join("/") + "/" + r.status)
             );
             """
         )
-        try await drain(page, until: "CompileError/CompileError/TypeError")
-        #expect(!WorkerTransport.requests.withLock { $0.contains { $0.url?.path == "/dir/empty" } })
+        try await drain(page, until: "CompileError/CompileError/200")
+        #expect(WorkerTransport.requests.withLock { $0.contains { $0.url?.path == "/dir/empty" } })
     }
 
-    @Test func openResponseBodiesRetainTheirFetchCapacity() async throws {
+    @Test func fetchesQueuedBehindOpenResponsesRunAfterAbort() async throws {
         let page = try await load(
             """
-            let opened = 0;
+            const controller = new AbortController();
             for (let i = 0; i < 32; i++) {
-              fetch("open").then(() => {
-                document.title = String(++opened);
-                if (opened === 6) fetch("empty").catch(e => document.title = e.name);
-              });
+              fetch("open", {signal: controller.signal}).then(() => controller.abort(), () => {});
             }
+            fetch("empty").then(r => document.title = String(r.status));
             """
         )
-        try await drain(page, until: "TypeError")
-        #expect(WorkerTransport.requests.withLock { $0.count } == 6)
+        try await drain(page, until: "200")
     }
 
     @Test func nativeBodyReadsUseOriginalMetadataAndConsumeTheScriptBody() async throws {

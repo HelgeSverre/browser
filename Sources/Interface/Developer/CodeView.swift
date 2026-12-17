@@ -3,11 +3,16 @@ import AppKit
 /// One line of a `CodeView`, in coloured runs. The text is shown exactly as given.
 public struct CodeLine: Hashable, Sendable {
     public var runs: [LogRun]
+    /// Leading spaces kept separately so that nested code takes space proportional to its source.
+    public let indentation: Int
 
-    public init(_ runs: [LogRun]) { self.runs = runs }
-    public init(_ text: String) { runs = [LogRun(text)] }
+    public init(_ runs: [LogRun], indentation: Int = 0) {
+        self.runs = runs
+        self.indentation = max(0, indentation)
+    }
+    public init(_ text: String) { self.init([LogRun(text)]) }
 
-    public var text: String { runs.map(\.text).joined() }
+    public var text: String { String(repeating: " ", count: indentation) + runs.map(\.text).joined() }
 }
 
 public struct CodeViewAppearance: Hashable, Sendable {
@@ -97,10 +102,20 @@ public final class CodeView: KitView, HeightForWidth {
         return max(0, width - 2 * style.paddingX - style.numberWidth(forLines: lines.count) - style.gap)
     }
 
+    private static let spaceWidth = NSAttributedString(string: " ", attributes: [.font: CodeText.font]).size()
+        .width
+
+    /// Deeply nested lines leave at least half the view for the code itself.
+    private func indent(for line: CodeLine, in width: CGFloat) -> CGFloat {
+        min(width / 2, CGFloat(line.indentation) * Self.spaceWidth)
+    }
+
     private func heights(forWidth width: CGFloat) -> [CGFloat] {
         if let measured, measured.width == width { return measured.heights }
         let available = textWidth(in: width)
-        let heights = rows.map { $0.text.height(forTextWidth: available) }
+        let heights = zip(rows, lines).map { row, line in
+            row.text.height(forTextWidth: available - indent(for: line, in: available))
+        }
         measured = (width, heights)
         return heights
     }
@@ -122,7 +137,10 @@ public final class CodeView: KitView, HeightForWidth {
         let textX = style.paddingX + numberWidth + style.gap
         let available = textWidth(in: bounds.width)
         var y = style.paddingY
-        for (row, height) in zip(rows, heights(forWidth: bounds.width)) {
+        let heights = heights(forWidth: bounds.width)
+        for (index, row) in rows.enumerated() {
+            let height = heights[index]
+            let indentation = indent(for: lines[index], in: available)
             let size = row.number.fittingSize
             // The number ends where the room for numbers ends, on the line's first row.
             row.number.frame = NSRect(
@@ -132,9 +150,9 @@ public final class CodeView: KitView, HeightForWidth {
                 height: size.height
             )
             row.text.frame = NSRect(
-                x: textX - Label.inset,
+                x: textX + indentation - Label.inset,
                 y: y,
-                width: available + 2 * Label.inset,
+                width: available - indentation + 2 * Label.inset,
                 height: height
             )
             y += height

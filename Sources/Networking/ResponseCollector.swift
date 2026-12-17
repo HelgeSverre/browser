@@ -173,7 +173,7 @@ final class ResponseCollector: NSObject, URLSessionDataDelegate {
     ) {
         var pending: PendingDownload?
         if let downloadFolder, let http = response as? HTTPURLResponse, http.isDownload {
-            // Attachments stream to disk without occupying the in-memory body budget.
+            // Attachments stream to disk outside any caller's in-memory size limit.
             // No file is opened and no writer is installed until the session accepts.
             let updates = AsyncStream<Download.State>.makeStream(bufferingPolicy: .bufferingNewest(1))
             let writer = DownloadWriter(folder: downloadFolder, response: http, updates: updates.continuation)
@@ -219,15 +219,15 @@ final class ResponseCollector: NSObject, URLSessionDataDelegate {
             }
             state.count += data.count
             if state.approved != nil, hop?.isRecording == true {
-                state.preview.append(data.prefix(NetworkLog.previewLimit - state.preview.count))
+                // Downloads stream to disk. Retain only the first delivered chunk for their preview.
+                if state.writer == nil || state.preview.isEmpty { state.preview.append(data) }
             }
             guard streaming else { return nil }
             if let reader = state.reader {
                 state.reader = nil
                 reader.resume(returning: state.read())
             }
-            // Allow one extra read ahead. A delegate callback already in
-            // flight still counts against the cumulative response budget.
+            // Allow one extra read ahead. The next read resumes the transport.
             if !state.suspended && state.body.count >= 2 * Self.chunkSize {
                 state.suspended = true
                 dataTask.suspend()

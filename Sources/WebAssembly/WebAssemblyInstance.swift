@@ -30,7 +30,7 @@ public final class WebAssemblyInstance {
         limits = execution.limits
         storage.owner = self
         guard limits.maximumCallDepth >= 0, limits.maximumStackValues >= 0,
-            limits.maximumMemoryPages >= 0, limits.maximumTableElements >= 0, limits.fuel >= 0
+            limits.maximumMemoryPages >= 0, limits.maximumTableElements >= 0, (limits.fuel ?? 0) >= 0
         else { throw WebAssemblyLinkError.resourceLimit }
 
         try execution.withBudget { try instantiate(imports: imports, budget: $0) }
