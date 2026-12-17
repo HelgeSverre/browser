@@ -712,8 +712,7 @@ final class Builder {
 
     private func append(_ node: Node, to parent: Node) {
         if let index = insertion?.index(in: parent) {
-            node.parent = parent
-            parent.children.insert(node, at: index)
+            _ = try? parent.insertChildren([node], before: parent.children[index])
         } else {
             parent.append(node)
         }
@@ -905,7 +904,12 @@ final class Builder {
         if name == "td" || name == "th" {
             closeInScope(["td", "th"], before: ["tr", "table"])
         }
-        if name == "option" { closeThrough("option") }
+        if name == "option" || name == "optgroup" {
+            if current.tag == "option" { stack.removeLast() }
+            if name == "optgroup", current.tag == "optgroup", scope.contains(where: { $0.tag == "select" }) {
+                stack.removeLast()
+            }
+        }
     }
 
     private func closeInScope(_ tags: Set<String>, before boundaries: Set<String>) {
