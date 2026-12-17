@@ -287,6 +287,41 @@ struct LogComponentTests {
         #expect(presses == ["1 -", "1 items", "1 -"])
     }
 
+    @Test func logTextAndStackLinesAllowCopyWithoutEditingOrClosingTheRow() throws {
+        _ = NSApplication.shared
+        let entry = LogEntry(
+            id: 1,
+            runs: [LogRun("read "), LogRun("failed", .error)],
+            lines: [LogLine([LogRun("at load")])]
+        )
+        let list = list([entry])
+        let window = NSWindow(
+            contentRect: list.bounds,
+            styleMask: .borderless,
+            backing: .buffered,
+            defer: true
+        )
+        window.isReleasedWhenClosed = false
+        window.contentView = list
+        window.contentView?.layoutSubtreeIfNeeded()
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        for (line, word) in ["failed", "load"].enumerated() {
+            let point = NSPoint(x: 80, y: LogListStyle.vertical + (CGFloat(line) + 0.5) * CodeText.lineHeight)
+            let field = try #require(list.hitTest(list.convert(point, to: nil)) as? NSTextField)
+            #expect(field.isSelectable && !field.isEditable)
+            field.selectText(nil)
+            let editor = try #require(field.currentEditor() as? NSTextView)
+            editor.setSelectedRange((editor.string as NSString).range(of: word))
+            board.declareTypes(editor.writablePasteboardTypes, owner: nil)
+            #expect(editor.writeSelection(to: board, types: editor.writablePasteboardTypes))
+            #expect(board.string(forType: .string) == word)
+            #expect(list.isExpanded(entry.id))
+            let disclosure = NSPoint(x: LogListStyle.leading + LogListStyle.icon + LogListStyle.gap + 2, y: 8)
+            #expect(list.hitTest(list.convert(disclosure, to: nil)) === list)
+        }
+    }
+
     @Test func theListIsAListOfTextRowsThatReadKindSourceAndText() throws {
         let list = list(
             [
