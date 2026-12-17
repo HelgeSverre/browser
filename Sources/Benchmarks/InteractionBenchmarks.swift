@@ -4,6 +4,7 @@ import Foundation
 import Layout
 import Networking
 import Rendering
+import Synchronization
 import Web
 
 enum InteractionBenchmarks {
@@ -28,7 +29,7 @@ enum InteractionBenchmarks {
     private static let expandedHeight = 32.0
     private static let viewport = CGSize(width: 240, height: 120)
 
-    static func make() -> [Benchmark] { Change.allCases.map(workload) }
+    static func make() -> [Benchmark] { Change.allCases.map(workload) + [visibility()] }
 
     private static func workload(_ change: Change) -> Benchmark {
         Benchmark("interaction.\(change.rawValue)", unit: "transitions") {
@@ -103,6 +104,94 @@ enum InteractionBenchmarks {
                         ? SIMD4(204, 102, 34, 255)
                         : SIMD4(34, 51, 68, 255)
                     return image.checkPixels(size: viewport) { $0(8, 8) == color }
+                }
+            )
+        }
+    }
+
+    /// Time a complete open/close cycle, including the pixels for each visible state.
+    /// Advance the document clock to each animation frame instead of timing a display wait.
+    private static func visibility() -> Benchmark {
+        Benchmark("interaction.visibility.frames", unit: "cycles") {
+            let session = BrowserSession()
+            let clock = Mutex(ContinuousClock.now)
+            let page = Page(
+                html: """
+                    <!doctype html>
+                    <style>
+                      body { margin: 0 }
+                      div { height: \(rowHeight)px; background: #223344 }
+                      .expanded { background: #cc6622 }
+                      #panel { background: #55aa77; display: none }
+                    </style>
+                    <div id=control></div><div id=panel></div>
+                    \(String(repeating: "<div></div>", count: rows))
+                    <script>
+                      const control = document.getElementById("control");
+                      const panel = document.getElementById("panel");
+                      control.addEventListener("click", () => {
+                        const open = control.classList.toggle("expanded");
+                        requestAnimationFrame(() => { panel.style.display = open ? "block" : "none"; });
+                      });
+                    </script>
+                    """,
+                url: URL(fileURLWithPath: "/visibility.html")
+            )
+            try await page.prepare(session: session, now: { clock.withLock { $0 } })
+            guard let control = page.document.descendants.first(where: { $0["id"] == "control" }) else {
+                throw BenchmarkError.invalidResult("Missing visibility control")
+            }
+            var layout: LayoutEngine? = page.makeLayout(viewport: viewport)
+            func input(_ phase: DocumentInput.PointerPhase) -> DocumentInput {
+                DocumentInput(
+                    documentID: ObjectIdentifier(page.document),
+                    action: .pointer(
+                        phase,
+                        target: ObjectIdentifier(control),
+                        focus: nil,
+                        mouse: MouseEventDetails()
+                    )
+                )
+            }
+            func advance(_ event: DocumentInput? = nil) async throws {
+                guard let update = try await page.runDueTask(session: session, input: event) else {
+                    throw BenchmarkError.invalidResult("Missing visibility update")
+                }
+                _ = update.applyLayout(to: &layout)
+            }
+            func paint() throws -> CGImage {
+                let current = layout ?? page.makeLayout(viewport: viewport)
+                layout = current
+                return try SoftwareRenderer.render(current.paint(scroll: 0).displayList)
+            }
+
+            return Trial.asynchronous(
+                {
+                    var images: [CGImage] = []
+                    for _ in 0..<2 {
+                        try await advance(input(.down))
+                        try await advance(input(.up))
+                        images.append(try paint())
+                        guard let frame = page.nextTaskDeadline else {
+                            throw BenchmarkError.invalidResult("Missing visibility frame")
+                        }
+                        clock.withLock { $0 = frame }
+                        try await advance()
+                        images.append(try paint())
+                    }
+                    return images
+                },
+                check: { images in
+                    let row = SIMD4<UInt8>(34, 51, 68, 255)
+                    let active = SIMD4<UInt8>(204, 102, 34, 255)
+                    let panel = SIMD4<UInt8>(85, 170, 119, 255)
+                    let states = [(active, row), (active, panel), (row, panel), (row, row)]
+                    return page.nextTaskDeadline == nil && images.count == states.count
+                        && zip(images, states).allSatisfy { image, colors in
+                            image.checkPixels(size: viewport) { pixel in
+                                pixel(8, 8) == colors.0 && pixel(8, Int(rowHeight) + 8) == colors.1
+                            }
+                        }
                 }
             )
         }

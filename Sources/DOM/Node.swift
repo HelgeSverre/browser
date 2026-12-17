@@ -85,6 +85,10 @@ public final class Node: DOMEventTarget {
     package var userActionState: UserActionState = []
     package weak var documentWindow: DOMEventTarget?
     /// HTML §4.12.1. Parser-created scripts start with this flag cleared.
+    package enum ScriptState {
+        case unprepared, parserInserted, started
+    }
+    package var scriptState: ScriptState = .unprepared
     package var forceAsync = false
     /// First character after the opening tag of a parser-inserted raw text element.
     package var sourceStart: (line: Int, column: Int)?
@@ -246,8 +250,9 @@ public final class Node: DOMEventTarget {
         return additions.reversed().filter { moved.insert(ObjectIdentifier($0)).inserted }.reversed()
     }
 
+    @discardableResult
     package func insertChildren(_ nodes: [Node], before reference: Node? = nil, replacingAll: Bool = false)
-        throws(InsertionError)
+        throws(InsertionError) -> [Node]
     {
         guard isParentNode else { throw .hierarchyRequest }
         // DOM §4.2.3 checks cycles before the reference child's parentage.
@@ -292,6 +297,7 @@ public final class Node: DOMEventTarget {
             }
         }
         updateChildren(adding: additions, replacingAll: replacingAll, before: next)
+        return additions
     }
 
     private func fits(depth: Int) -> Bool {

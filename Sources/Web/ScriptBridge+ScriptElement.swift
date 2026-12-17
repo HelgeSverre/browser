@@ -28,8 +28,12 @@ extension ScriptBridge {
                 },
                 set: { [weak self] receiver, value in
                     guard let self else { return }
-                    try set(self, scriptElement(receiver), value)
+                    let node = try scriptElement(receiver)
+                    try set(self, node, value)
                     needsLayout = true
+                    if name == "src" || name == "textContent" || name == "text" || name == "innerText" {
+                        prepareInsertedScript(node)
+                    }
                 }
             )
         }
@@ -142,5 +146,28 @@ extension Node {
             if !line.isEmpty { nodes.append(Node(tag: "#text", data: String(line))) }
         }
         try insertChildren(nodes, replacingAll: true)
+    }
+}
+
+extension ScriptBridge {
+    /// Use the actual insertion list after fragment expansion and deduplication.
+    /// Shadow trees participate in connection, template contents do not.
+    func prepareConnectedScripts(_ inserted: [Node], in parent: Node) {
+        prepareInsertedScript(parent)
+        var stack = Array(inserted.reversed())
+        while let node = stack.popLast() {
+            prepareInsertedScript(node)
+            stack.append(contentsOf: node.children.reversed())
+            if let shadow = node.shadowRoot { stack.append(shadow) }
+        }
+    }
+
+    func prepareInsertedScript(_ node: Node) {
+        guard node.tag == "script", let script = node.prepareScript(in: document, parser: false),
+            case .classic = script.kind, case .external(let source) = script.source, reserveGeneratedScript()
+        else { return }
+        // Capture both the URL and fetch settings before later mutations.
+        let address = source.isEmpty ? "" : URLRecord.parse(source, base: documentBaseURL)?.href ?? ""
+        scriptLoader.enqueue(script, element: node, address: address, base: location.url, policy: policy)
     }
 }

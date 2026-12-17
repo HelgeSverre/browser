@@ -697,6 +697,9 @@ final class Builder {
         data: String = ""
     ) -> Node {
         let node = Node(tag: tag, namespace: namespace, attributes: attributes, data: data)
+        if tag == "script" && namespace == .html {
+            node.scriptState = scriptingEnabled ? .parserInserted : .started
+        }
         nodeCount += node.templateContents == nil ? 1 : 2
         return node
     }

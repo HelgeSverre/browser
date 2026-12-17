@@ -380,7 +380,7 @@ import Testing
             "<script type=text/plain defer crossorigin=invalid></script>",
             """
             const parsed = root.firstChild, s = document.createElement("script");
-            check(parsed.type === "text/plain" && parsed.defer && !parsed.async &&
+            check(parsed.type === "text/plain" && parsed.defer && parsed.async && !document.currentScript.async &&
               parsed.crossOrigin === "anonymous" && s.crossOrigin === null && s.async &&
               !s.hasAttribute("async") && s.fetchPriority === "auto", "initial");
             s.setAttribute("ASYNC", "false");

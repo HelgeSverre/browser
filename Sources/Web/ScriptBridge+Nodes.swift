@@ -146,7 +146,10 @@ extension ScriptBridge {
             || children.contains { !$0.isDocumentFragment || !$0.children.isEmpty }
         let reactions = customElements.insertionReactions(children, into: parent, replacingAll: replacingAll)
         do {
-            try parent.insertChildren(children, before: reference, replacingAll: replacingAll)
+            let inserted = try parent.insertChildren(children, before: reference, replacingAll: replacingAll)
+            if changed && parent.root(composed: true).tag == "#document" {
+                prepareConnectedScripts(inserted, in: parent)
+            }
         } catch {
             switch error {
             case .hierarchyRequest:
