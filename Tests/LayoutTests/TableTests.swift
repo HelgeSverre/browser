@@ -285,6 +285,35 @@ struct TableTests {
         #expect(cells[0].frame.width > cells[1].frame.width * 2)
     }
 
+    @Test("A percentage table width resolves after its flex item is sized", arguments: [320, 520])
+    func cyclicTableWidth(width: Int) throws {
+        let document = HTMLParser.parse(
+            """
+            <main>
+                <div><table style="width:100%"><tr><td><b></b></td></tr></table></div>
+                <div><table width="100%"><tr><td><b></b></td></tr></table></div>
+            </main>
+            """
+        )
+        let result = LayoutEngine.render(
+            document,
+            css: """
+                main { display:flex; width:\(width)px }
+                div { flex:0 1 50% }
+                table { border-spacing:0 }
+                td { padding:0 }
+                b { display:block; width:24px; height:16px }
+                """,
+            viewport: CGSize(width: 600, height: 100)
+        )
+        let tables = document.descendants.filter { $0.tag == "table" }
+        try #require(tables.count == 2)
+        for table in tables {
+            let rect = try #require(result.frames[ObjectIdentifier(table)])
+            #expect(rect.width == CGFloat(width) / 2)
+        }
+    }
+
     @Test("Auto table tracks use a percentage-sized image's natural width", arguments: [320.0, 480.0])
     func measuresPercentageSizedReplacedContent(width: Double) throws {
         let image = try #require(

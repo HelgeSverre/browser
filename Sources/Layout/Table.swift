@@ -104,7 +104,13 @@ extension Engine {
         guard !grid.rows.isEmpty else { return 0 }
 
         let spacing = tableSpacing(box, basis: width)
-        let columns = tableColumns(for: grid, table: box, available: width, spacing: spacing.horizontal)
+        let columns = tableColumns(
+            for: grid,
+            table: box,
+            available: width,
+            spacing: spacing.horizontal,
+            requested: parseWidthHint(box, basis: width)?.resolved(against: width)
+        )
         let gridWidth = trackTotal(columns, gap: spacing.horizontal)
 
         var rowHeights = Array(repeating: 0.0, count: grid.rows.count)
@@ -158,12 +164,19 @@ extension Engine {
         return totalHeight
     }
 
-    /// Preferred border-box width before the enclosing block constrains it.
+    /// The caller already checked for a definite width. Resolving a cyclic
+    /// percentage here would make the table contribute its container's width.
     func tableWidth(_ box: Box, width: Double) -> Double {
         let grid = TableGrid(box: box)
         guard !grid.rows.isEmpty else { return 0 }
         let spacing = tableSpacing(box, basis: width)
-        let columns = tableColumns(for: grid, table: box, available: width, spacing: spacing.horizontal)
+        let columns = tableColumns(
+            for: grid,
+            table: box,
+            available: width,
+            spacing: spacing.horizontal,
+            requested: nil
+        )
         return trackTotal(columns, gap: spacing.horizontal)
     }
 }
@@ -286,13 +299,16 @@ extension Engine {
         return TableSpacing(horizontal: max(0, horizontal), vertical: max(0, vertical))
     }
 
-    fileprivate func tableColumns(for grid: TableGrid, table: Box, available: Double, spacing: Double)
-        -> [Double]
-    {
+    fileprivate func tableColumns(
+        for grid: TableGrid,
+        table: Box,
+        available: Double,
+        spacing: Double,
+        requested: Double?
+    ) -> [Double] {
         guard grid.columnCount > 0 else { return [] }
         var minimum = grid.columnHints.map { $0 ?? 0 }
         var maximum = minimum
-        let requested = tableWidthHint(table, basis: available)
 
         // Fully specified columns constrain spanning cells. Excess content overflows.
         if let requested, grid.columnHints.allSatisfy({ $0 != nil }) {
@@ -389,10 +405,6 @@ extension Engine {
             if let length = box.length(css, basis) { return .length(length) }
         }
         return box.node["width"].flatMap(DimensionHint.init(html:))
-    }
-
-    fileprivate func tableWidthHint(_ box: Box, basis: Double) -> Double? {
-        parseWidthHint(box, basis: basis)?.resolved(against: basis)
     }
 
     fileprivate func tableVerticalAlignment(of cell: Box) -> String {
