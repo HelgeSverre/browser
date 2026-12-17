@@ -470,13 +470,14 @@ final class GPUCompositor {
                     )
                     return (run, texture.allocatedSize + string.utf8.count)
                 }
+                let bounds = run.bounds.offsetBy(dx: pixels.x, dy: pixels.y)
                 let mask =
                     run.canUseMask && !transparencyLayer
                     && clips.allSatisfy {
-                        $0.exclude == 0 && $0.radii == .zero && $0.bounds.integral == $0.bounds
+                        $0.exclude == 0 && BitmapClip($0.bounds, radii: $0.radii).allowsGlyphMask(in: bounds)
                     }
                 try encodeItem(
-                    run.bounds.offsetBy(dx: pixels.x, dy: pixels.y),
+                    bounds,
                     color: color,
                     kind: mask ? .glyphMask : .pixelAlignedTexture,
                     texture: run.texture,
