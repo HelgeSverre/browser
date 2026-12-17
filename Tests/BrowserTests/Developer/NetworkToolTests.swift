@@ -400,11 +400,13 @@ extension ViewportTests {
     private func webWindow(_ browser: Browser) async throws -> (BrowserWindow, BrowserTab) {
         let tab = browser.openTab()
         let window = try #require(tab.host as? BrowserWindow)
-        try await load("/start", in: tab)
+        await loadWithoutSettling("/start", in: tab)
         return (window, tab)
     }
 
-    private func load(_ path: String, in tab: BrowserTab) async throws {
+    /// Loads a test page and waits for the load alone, which must leave the tab idle. Unlike
+    /// `load(_:in:)` it does not wait for the page's tasks or drawing.
+    private func loadWithoutSettling(_ path: String, in tab: BrowserTab) async {
         tab.addressText = "https://example.test\(path)"
         tab.go()
         await tab.loading?.value
@@ -735,7 +737,7 @@ extension ViewportTests {
         // Another tab in front shows its own requests and is recorded too; the first no longer
         // has a listener, and keeps recording while the panel is open.
         let second = window.openTab(beside: first)
-        try await load("/next", in: second)
+        await loadWithoutSettling("/next", in: second)
         let two = FakeNetwork()
         two.add("two", .document)
         second.networkFeed = two.feed()

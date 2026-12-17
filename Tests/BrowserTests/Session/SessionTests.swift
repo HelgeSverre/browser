@@ -59,20 +59,6 @@ extension ViewportTests {
         Issue.record("The ended launch still holds its profile.")
     }
 
-    private func settle(_ tab: BrowserTab) async {
-        await tab.loading?.value
-        await tab.viewport.pageTasks?.value
-        await tab.loading?.value
-        await tab.viewport.pageTasks?.value
-        await tab.viewport.drawing?.value
-    }
-
-    private func load(_ path: String, in tab: BrowserTab) async {
-        tab.addressText = "https://example.test\(path)"
-        tab.go()
-        await settle(tab)
-    }
-
     private func sessionFile(in directory: URL) -> URL {
         directory.appending(path: "session.json")
     }

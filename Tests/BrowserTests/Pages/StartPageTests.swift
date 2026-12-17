@@ -217,20 +217,6 @@ struct StartPageLayoutTests {
 
 /// The start page in a window, in the same series as the other AppKit cases.
 extension ViewportTests {
-    private func settleTab(_ tab: BrowserTab) async {
-        await tab.loading?.value
-        await tab.viewport.pageTasks?.value
-        await tab.loading?.value
-        await tab.viewport.pageTasks?.value
-        await tab.viewport.drawing?.value
-    }
-
-    private func open(_ path: String, in tab: BrowserTab) async {
-        tab.addressText = "https://example.test\(path)"
-        tab.go()
-        await settleTab(tab)
-    }
-
     private func makeBrowser(profile: UserProfile) -> Browser {
         _ = NSApplication.shared
         let configuration = URLSessionConfiguration.ephemeral
@@ -314,7 +300,7 @@ extension ViewportTests {
             let unpin = #selector(BrowserWindow.unpinFromFavorites(_:))
             // The pages the shell draws are not pinned.
             #expect(!MenuCommands.isEnabled(pin, in: window) && !MenuCommands.isEnabled(unpin, in: window))
-            await open("/start", in: tab)
+            await load("/start", in: tab)
             #expect(MenuCommands.isEnabled(pin, in: window) && !MenuCommands.isEnabled(unpin, in: window))
             window.pinToFavorites(nil)
             #expect(first.profile.favorites.value.pinned.map(\.title) == ["First"])
@@ -366,7 +352,7 @@ extension ViewportTests {
         #expect(page.tiles.map(\.hue) == [BookmarkLook.hue(for: address), .purple])
 
         press(try #require(children(of: row).first))
-        await settleTab(tab)
+        await settle(tab)
         #expect(tab.current == address)
         #expect(tab.title == "First")
         #expect(window.selectedTab === tab && first.current == InternalPage.start.url)
@@ -521,7 +507,7 @@ extension ViewportTests {
         // Favorites and group chips take their places in the order they are read; the empty state
         // goes with its button.
         let second = window.openTab(beside: start)
-        await open("/start", in: second)
+        await load("/start", in: second)
         window.pinToFavorites(nil)
         let third = window.openTab(beside: second, selected: false)
         try #require(window.groupTabs([second.id, third.id], name: "Reading", color: .green) != nil)

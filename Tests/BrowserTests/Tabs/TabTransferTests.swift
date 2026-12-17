@@ -8,20 +8,6 @@ import Workspace
 /// Tabs dragged between windows and out of them, driven as the pointer drives them. Each test says
 /// where its windows and its screen are, so the host's screens play no part.
 extension ViewportTests {
-    private func settle(_ tab: BrowserTab) async {
-        await tab.loading?.value
-        await tab.viewport.pageTasks?.value
-        await tab.loading?.value
-        await tab.viewport.pageTasks?.value
-        await tab.viewport.drawing?.value
-    }
-
-    private func load(_ path: String, in tab: BrowserTab) async {
-        tab.addressText = "https://example.test\(path)"
-        tab.go()
-        await settle(tab)
-    }
-
     /// Two windows side by side with a gap between them, the first with `counts.0` tabs and the
     /// second with `counts.1`, on one screen that holds both. The first tab of each is selected.
     private func twoWindows(

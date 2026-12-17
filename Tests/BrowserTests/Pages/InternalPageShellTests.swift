@@ -5,20 +5,6 @@ import Testing
 
 /// Internal pages in a window, in the same series as the other AppKit cases.
 extension ViewportTests {
-    private func settle(_ tab: BrowserTab) async {
-        await tab.loading?.value
-        await tab.viewport.pageTasks?.value
-        await tab.loading?.value
-        await tab.viewport.pageTasks?.value
-        await tab.viewport.drawing?.value
-    }
-
-    private func load(_ path: String, in tab: BrowserTab) async {
-        tab.addressText = "https://example.test\(path)"
-        tab.go()
-        await settle(tab)
-    }
-
     private func identifier(_ element: NSObject) -> String {
         (element as? NSAccessibilityProtocol)?.accessibilityIdentifier() ?? ""
     }

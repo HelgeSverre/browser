@@ -7,20 +7,6 @@ import Testing
 
 /// Suggestions under the address field, and how the field shows an address.
 extension ViewportTests {
-    private func settle(_ tab: BrowserTab) async {
-        await tab.loading?.value
-        await tab.viewport.pageTasks?.value
-        await tab.loading?.value
-        await tab.viewport.pageTasks?.value
-        await tab.viewport.drawing?.value
-    }
-
-    private func load(_ path: String, in tab: BrowserTab) async {
-        tab.addressText = "https://example.test\(path)"
-        tab.go()
-        await settle(tab)
-    }
-
     private struct Stage {
         let window: BrowserWindow
         /// The selected tab of `window`, on the start page.

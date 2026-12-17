@@ -61,4 +61,21 @@ extension ViewportTests {
         configuration.protocolClasses = [TabPages.self]
         return Browser(session: BrowserSession(configuration: configuration))
     }
+
+    /// Waits until a tab has loaded, run its page's tasks and drawn. A page's script may start
+    /// another load, so the load and the tasks are awaited twice.
+    func settle(_ tab: BrowserTab) async {
+        await tab.loading?.value
+        await tab.viewport.pageTasks?.value
+        await tab.loading?.value
+        await tab.viewport.pageTasks?.value
+        await tab.viewport.drawing?.value
+    }
+
+    /// Loads a test page in a tab and waits for it to settle.
+    func load(_ path: String, in tab: BrowserTab) async {
+        tab.addressText = "https://example.test\(path)"
+        tab.go()
+        await settle(tab)
+    }
 }

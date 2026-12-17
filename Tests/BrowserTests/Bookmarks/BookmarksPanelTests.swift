@@ -187,14 +187,6 @@ private struct Made {
 
 /// The bookmarks panel in a window, in the same series as the other AppKit cases.
 extension ViewportTests {
-    private func settle(_ tab: BrowserTab) async {
-        await tab.loading?.value
-        await tab.viewport.pageTasks?.value
-        await tab.loading?.value
-        await tab.viewport.pageTasks?.value
-        await tab.viewport.drawing?.value
-    }
-
     private func link(_ title: String, _ path: String) throws -> Bookmark {
         Bookmark(title: title, url: try #require(URL(string: "https://example.test\(path)")))
     }
