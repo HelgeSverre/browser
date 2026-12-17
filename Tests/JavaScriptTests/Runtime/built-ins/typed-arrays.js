@@ -24,26 +24,46 @@ describe("integer typed arrays", () => {
         expect(Array.from(tail)).toEqual([4, 254, 255, 0, 255]);
     });
 
+    test("16-bit views wrap values and share writes through subarrays", () => {
+        const values = new Uint16Array([65537, 300]);
+        expect(Array.from(values)).toEqual([1, 300]);
+        expect(values.byteLength).toBe(4);
+        const tail = values.subarray(1);
+        const signed = new Int16Array(values.buffer);
+        tail[0] = -32768.9;
+        expect(signed[1]).toBe(-32768);
+        signed.fill(-1);
+        expect(Array.from(values)).toEqual([65535, 65535]);
+        expect(Array.from(Int16Array.from([NaN, Infinity, -65537.5]))).toEqual([0, 0, -1]);
+    });
+
     test("signed and unsigned words share native byte order and scaled offsets", () => {
-        const buffer = new ArrayBuffer(16);
-        const words = new Uint32Array(buffer, 4, 3);
-        const signed = new Int32Array(buffer, 4);
-        const data = new DataView(buffer);
-        words[0] = 0x01020304;
-        const littleEndian = data.getUint8(4) === 4;
-        signed.set([-1.9, 0x180000000], 1);
-        expect(data.getUint32(4, littleEndian)).toBe(0x01020304);
-        expect(data.getInt32(8, littleEndian)).toBe(-1);
-        expect(words[1]).toBe(4294967295);
-        expect(signed[2]).toBe(-2147483648);
-        expect(words.subarray(1).byteOffset).toBe(8);
-        expect(signed.byteLength).toBe(12);
-        expect(Int32Array.BYTES_PER_ELEMENT).toBe(4);
-        expect(new Int32Array(2).byteLength).toBe(8);
-        expect(() => new Uint32Array(buffer, 1, 1)).toThrow(RangeError);
-        expect(() => new Int32Array(new ArrayBuffer(5))).toThrow(RangeError);
-        expect(() => new Uint32Array(buffer, 4, 4)).toThrow(RangeError);
-        expect(() => new Int32Array(2 ** 31)).toThrow(RangeError);
+        const littleEndian = new Uint8Array(new Uint32Array([1]).buffer)[0] === 1;
+        for (const [Signed, Unsigned, width, pattern] of [
+            [Int16Array, Uint16Array, 2, 0x0102],
+            [Int32Array, Uint32Array, 4, 0x01020304]
+        ]) {
+            const buffer = new ArrayBuffer(4 * width);
+            const words = new Unsigned(buffer, width, 3);
+            const signed = new Signed(buffer, width);
+            const data = new DataView(buffer);
+            const bits = width * 8;
+            words[0] = pattern;
+            signed.set([-1.9, 1.5 * 2 ** bits], 1);
+            expect(data["getUint" + bits](width, littleEndian)).toBe(pattern);
+            expect(data["getInt" + bits](2 * width, littleEndian)).toBe(-1);
+            expect(words[1]).toBe(2 ** bits - 1);
+            expect(signed[2]).toBe(-(2 ** (bits - 1)));
+            expect(words.subarray(1).byteOffset).toBe(2 * width);
+            expect(signed.byteLength).toBe(3 * width);
+            expect(Signed.BYTES_PER_ELEMENT).toBe(width);
+            expect(words.BYTES_PER_ELEMENT).toBe(width);
+            expect(new Signed(2).byteLength).toBe(2 * width);
+            expect(() => new Unsigned(buffer, 1, 1)).toThrow(RangeError);
+            expect(() => new Signed(new ArrayBuffer(5))).toThrow(RangeError);
+            expect(() => new Unsigned(buffer, width, 4)).toThrow(RangeError);
+            expect(() => new Signed(2 ** 31)).toThrow(RangeError);
+        }
     });
 
     test("set snapshots overlapping views but reads array-like properties in order", () => {

@@ -244,7 +244,6 @@ final class JSInterpreter {
             ).lex(recording: locations)
             let parser = JSParser(
                 tokens: tokens,
-                maximumTokens: limits.maximumTokens,
                 strict: strict,
                 goal: goal,
                 sourceName: sourceName,

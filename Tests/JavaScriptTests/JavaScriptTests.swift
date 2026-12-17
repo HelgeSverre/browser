@@ -276,7 +276,9 @@ struct JavaScriptTests {
         let backing = try context.evaluate(
             "const detached = new ArrayBuffer(2); const detachedTyped = new Uint8Array(detached); const detachedData = new DataView(detached); detached"
         )
-        try context.evaluate("const iterator = detachedTyped.values()")
+        try context.evaluate(
+            "const iterator = detachedTyped.values(); const words = new Int16Array(detached)"
+        )
         context.setHostFunction("detach") { [unowned context] _ in
             try context.detachArrayBuffer(backing)
             return .number(0)
@@ -288,6 +290,10 @@ struct JavaScriptTests {
             try context.evaluate("detachedTyped[0] === undefined && detachedTyped.length === 0").description
                 == "true"
         )
+        #expect(
+            try context.evaluate("words[0] === undefined && words.byteLength === 0").description == "true"
+        )
+        #expect(throws: JSError.self) { try context.evaluate("new Uint16Array(detached)") }
         #expect(throws: JSError.self) { try context.evaluate("detachedData.getUint8(0)") }
         #expect(throws: JSError.self) { try context.evaluate("iterator.next()") }
         #expect(throws: JSError.self) { try context.evaluate("Uint8Array.from(detachedTyped)") }

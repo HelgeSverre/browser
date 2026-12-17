@@ -145,6 +145,9 @@ enum CSSPropertyValue {
         else { return nil }
 
         switch name {
+        case "all":
+            // Only CSS-wide keywords and pending substitutions (above) are valid.
+            return nil
         case "overflow", "overflow-x", "overflow-y":
             let axes = splitWhitespace(input.lowercased())
             guard (1...(name == "overflow" ? 2 : 1)).contains(axes.count),

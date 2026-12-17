@@ -320,12 +320,15 @@ public struct StyleSheet: Sendable {
     ) -> SelectionStyle {
         let matched = match(node, pseudoElement: "selection")
         guard !matched.isEmpty else { return parent }
-        let candidates = cascadeCandidates(for: matched) { declaration in
+        var candidates = cascadeCandidates(for: matched) { declaration in
             let name = declaration.name
-            return name == "color" || name == "background-color" || name.hasPrefix("--")
+            return name == "all" || name == "color" || name == "background-color" || name.hasPrefix("--")
+        }
+        if let resets = candidates.removeValue(forKey: "all") {
+            applyAll(resets, to: &candidates, inheriting: originatingStyle, highlight: true)
         }
         return SelectionStyle(
-            declarations: candidates.compactMapValues { Candidate.highlightWinner($0)?.declaration },
+            declarations: candidates.compactMapValues { Candidate.winner($0)?.declaration },
             originatingStyle: originatingStyle,
             inheriting: parent,
             registrations: registeredProperties
@@ -384,8 +387,47 @@ public struct StyleSheet: Sendable {
         return candidates
     }
 
-    public func style(for matched: MatchedRules, inheriting parent: [String: String]) -> [String: String] {
-        let candidates = cascadeCandidates(for: matched)
+    /// CSS Cascade §3.2. A reset can affect only properties declared here
+    /// or supplied by the parent. Keep its original rank and source order.
+    private func applyAll(
+        _ declarations: [Candidate],
+        to candidates: inout [String: [Candidate]],
+        inheriting parent: [String: String],
+        highlight: Bool = false
+    ) {
+        var resets = declarations
+        // Custom properties are independent of the reset. Resolve a pending
+        // substitution once before deciding which layer or origin it affects.
+        if resets.contains(where: { $0.declaration.value.contains("(") }) {
+            let custom = candidates.filter { $0.key.hasPrefix("--") }
+            var values = cascadedValues(custom, inheriting: parent)
+            for index in resets.indices where resets[index].declaration.value.contains("(") {
+                values["all"] = resets[index].declaration.value
+                var resolver = CustomPropertyResolver(values: values, registrations: registeredProperties)
+                let value = resolver.resolve("all")?.lowercased() ?? ""
+                resets[index].declaration = Declaration(
+                    name: "all",
+                    value: CSSPropertyValue.cssWideKeywords.contains(value) ? value : "unset",
+                    important: resets[index].important
+                )
+            }
+        }
+        let properties: Set<String> =
+            highlight
+            ? ["color", "background-color"] : Set(candidates.keys).union(parent.keys)
+        for name in properties
+        where name != "direction" && name != "unicode-bidi" && !name.hasPrefix("--") {
+            if let choices = candidates[name] {
+                candidates[name] = Candidate.winner(choices + resets).map { [$0] }
+            } else {
+                candidates[name] = resets
+            }
+        }
+    }
+
+    private func cascadedValues(_ candidates: [String: [Candidate]], inheriting parent: [String: String])
+        -> [String: String]
+    {
         // Unregistered custom properties inherit universally. A registration can
         // opt out while still exposing its initial value to var().
         var result = parent.filter { name, _ in
@@ -394,8 +436,13 @@ public struct StyleSheet: Sendable {
         }
         var deferred: [Declaration] = []
         for (name, choices) in candidates {
-            guard let winner = choices.max(by: { $0.precedes($1) }) else { continue }
-            let keyword = winner.declaration.value.lowercased()
+            guard var winner = choices.max(by: { $0.precedes($1) }) else { continue }
+            var keyword = winner.declaration.value.lowercased()
+            if keyword == "revert" || keyword == "revert-layer" {
+                guard let previous = Candidate.winner(choices) else { continue }
+                winner = previous
+                keyword = winner.declaration.value.lowercased()
+            }
             switch keyword {
             case "inherit":
                 result[name] = parent[name] ?? registeredProperties[name]?.initialValue
@@ -414,6 +461,15 @@ public struct StyleSheet: Sendable {
         if !deferred.isEmpty {
             resolveVariables(deferred, in: &result, inheriting: parent)
         }
+        return result
+    }
+
+    public func style(for matched: MatchedRules, inheriting parent: [String: String]) -> [String: String] {
+        var candidates = cascadeCandidates(for: matched)
+        if let resets = candidates.removeValue(forKey: "all") {
+            applyAll(resets, to: &candidates, inheriting: parent)
+        }
+        var result = cascadedValues(candidates, inheriting: parent)
         result["font-width"] = CSSFontWidth.computed(result["font-width"], inheriting: parent["font-width"])
         result["font-weight"] = CSSFontWeight.computed(
             result["font-weight"],
@@ -735,7 +791,7 @@ private struct SelectorRule: Sendable {
 
 private enum Origin: Int, Sendable { case userAgent, presentation, author }
 private struct Candidate {
-    let declaration: Declaration
+    var declaration: Declaration
     var important: Bool { declaration.important }
     let layer: Layer
     let inline: Bool
@@ -743,7 +799,7 @@ private struct Candidate {
     let specificity: Int
     let order: Int
 
-    static func highlightWinner(_ candidates: [Candidate]) -> Candidate? {
+    static func winner(_ candidates: [Candidate]) -> Candidate? {
         var remaining = candidates
         while let winner = remaining.max(by: { $0.precedes($1) }) {
             switch winner.declaration.value.lowercased() {
@@ -753,7 +809,8 @@ private struct Candidate {
                 // Skip this layer and the cascade levels between its important
                 // and normal declarations.
                 remaining.removeAll {
-                    $0.important || ($0.origin == winner.origin && $0.layer >= winner.layer)
+                    if winner.inline { return $0.inline }
+                    return $0.important || ($0.origin == winner.origin && $0.layer >= winner.layer)
                 }
             default:
                 return winner

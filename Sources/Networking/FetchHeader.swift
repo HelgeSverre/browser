@@ -49,7 +49,7 @@ package struct FetchHeader: Sendable {
         "origin", "referer", "set-cookie", "te", "trailer", "transfer-encoding", "upgrade", "via",
     ]
 
-    fileprivate var forbiddenRequestHeader: Bool {
+    package var forbiddenRequestHeader: Bool {
         if Self.forbidden.contains(name) || name.hasPrefix("proxy-") || name.hasPrefix("sec-") { return true }
         switch name {
         case "x-http-method", "x-http-method-override", "x-method-override":
@@ -96,7 +96,7 @@ package struct AuthorRequestHeaders: Sendable {
         charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789 *,-.;="
     )
 
-    var isCORSSafelisted: Bool {
+    package var isCORSSafelisted: Bool {
         // At most five safelisted names, each combined into one ByteString,
         // so the 128-byte individual limit also guarantees the 1024-byte total.
         fields.allSatisfy { name, value in

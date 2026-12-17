@@ -189,9 +189,10 @@ final class ScriptBridge {
         _ = customElements
         DOMException.install(in: context)
         installDOMParser()
+        WebGlobals.install(in: context, isSecureContext: policy.isSecureContext)
         Navigator.window.install(in: context)
         URLBindings.install(in: context)
-        ScriptStreams.install(in: context)
+        fetches.installStreams(in: context, events: events)
         _ = mutationObservers
         _ = intersectionObservers
         for name in ["window", "self", "frames", "parent", "top"] {
@@ -225,7 +226,7 @@ final class ScriptBridge {
         animationFrames.install(in: context)
         installMessaging()
         fetches.install(in: context) { [weak self] in
-            (self?.location.url ?? url, self?.policy ?? policy)
+            (self?.location.url ?? url, { [weak self] in self?.documentBaseURL }, self?.policy ?? policy)
         }
         ScriptXMLHttpRequest.install(in: self)
         workers = WorkerHost(
