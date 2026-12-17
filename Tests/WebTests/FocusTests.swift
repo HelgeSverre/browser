@@ -10,6 +10,58 @@ import Testing
 @Suite struct FocusTests {
     private let origin = URL(string: "https://example.test/")!
 
+    @Test func nativeEditingFollowsTheHitControlWhileEachTreeSeesItsOwnFocus() async throws {
+        let page = Page(
+            html: """
+                <section></section><script>
+                const host = document.querySelector('section');
+                const root = host.attachShadow({mode:'closed'});
+                const field = root.appendChild(document.createElement('input'));
+                const events = [];
+                for (const type of ['mousedown', 'focusin', 'click', 'keydown', 'input']) {
+                    document.addEventListener(type, e => {
+                        if (e.target === host && e.composed) events.push(type);
+                        document.title = events.join(' ');
+                    });
+                }
+                field.addEventListener('input', () => {
+                    if (document.activeElement === host && root.activeElement === field) {
+                        events.push(field.value);
+                    }
+                });
+                field.onblur = () => { document.title = String(root.activeElement === null) };
+                </script>
+                """,
+            url: origin
+        )
+        defer { page.close() }
+        let session = BrowserSession()
+        let viewport = CGSize(width: 300, height: 120)
+        try await page.prepare(session: session, viewport: LayoutViewport(size: viewport))
+        let field = try #require(page.document.flatTreeDescendants.first { $0.tag == "input" })
+        let host = try #require(field.parent?.documentFragmentHost)
+        let hit = try #require(
+            page.layout(viewport: viewport).hitRegions.first { $0.nodeID == ObjectIdentifier(field) }
+        )
+        func send(_ action: DocumentInput.Action) async throws {
+            let input = DocumentInput(documentID: ObjectIdentifier(page.document), action: action)
+            _ = try await page.runDueTask(session: session, input: input)
+        }
+        var mouse = MouseEventDetails()
+        mouse.clientX = hit.rect.midX
+        mouse.clientY = hit.rect.midY
+        mouse.buttons = 1
+        try await send(.pointer(.down, target: hit.nodeID, focus: hit.focusID, mouse: mouse))
+        #expect(host.userActionState.isSuperset(of: [.hover, .active, .focusWithin]))
+        mouse.buttons = 0
+        try await send(.pointer(.up, target: hit.nodeID, focus: hit.focusID, mouse: mouse))
+        try await send(.key(KeyboardEventDetails(key: "a", code: "KeyA"), down: true))
+        #expect(page.title == "mousedown focusin click keydown a input")
+        try await send(.focus(nil))
+        #expect(page.title == "true")
+        #expect(!host.userActionState.contains(.focusWithin))
+    }
+
     @Test func scriptCannotFocusNonRenderedElementsBeforeFirstPaint() async throws {
         let page = Page(
             html: """

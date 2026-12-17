@@ -135,8 +135,8 @@ final class DocumentInteraction {
     private func element(_ id: ObjectIdentifier?) -> Node? {
         guard let id else { return nil }
         if elements == nil {
-            elements = document.descendants.reduce(into: [:]) { nodes, node in
-                if !node.tag.hasPrefix("#") { nodes[ObjectIdentifier(node)] = node }
+            elements = document.flatTreeDescendants.reduce(into: [:]) { nodes, node in
+                if node.isElement { nodes[ObjectIdentifier(node)] = node }
             }
         }
         return elements?[id]
@@ -146,12 +146,12 @@ final class DocumentInteraction {
         elements = nil
         focus.reconcile()
         if let node = hovered.first {
-            let path = node.elementAncestors
+            let path = node.flatTreeElementAncestors
             let current = path.last?.parent === document ? path : []
             set(.hover, from: hovered, to: current)
             hovered = current
         }
-        if let press, press.path.first?.elementAncestors.last?.parent !== document { releasePress() }
+        if let press, press.path.first?.flatTreeElementAncestors.last?.parent !== document { releasePress() }
         focusDidChange()
     }
 
@@ -197,7 +197,7 @@ final class DocumentInteraction {
                 focus.keyboardDidPress()
             }
             let focused = focus.focused
-            let target = focused ?? focus.activeElement ?? document
+            let target = focused ?? focus.activeElement(in: document) ?? document
             let event = DOMEvent(type: down ? "keydown" : "keyup", bubbles: true, cancelable: true)
             event.composed = true
             event.keyboard = details
@@ -221,7 +221,7 @@ final class DocumentInteraction {
         case .pointer(let phase, let id, let focusID, let mouse):
             let captured = phase == .move || phase == .up ? rangeInteraction.captured : nil
             let target = captured ?? element(id)
-            let path = target?.elementAncestors ?? []
+            let path = target?.flatTreeElementAncestors ?? []
             if !hovered.elementsEqual(path, by: { $0 === $1 }) {
                 try transition(to: path, mouse: mouse)
                 result.changes.insert(.hover)
@@ -272,7 +272,7 @@ final class DocumentInteraction {
                 // nearest common inclusive ancestor, never an unrelated link.
                 if !suppressesClick, let original, original.button == mouse.button,
                     let common = commonAncestor(of: original.path, and: path),
-                    !common.excludedFromInteraction, common.elementAncestors.last?.parent === document
+                    !common.excludedFromInteraction, common.flatTreeElementAncestors.last?.parent === document
                 {
                     if let list, let start = original.path.first {
                         if try send("click", to: common, mouse: mouse), allowed {
@@ -329,10 +329,10 @@ final class DocumentInteraction {
     }
 
     private func activate(_ node: Node, mouse: MouseEventDetails) throws -> (href: String, target: String?)? {
-        let link = node.elementAncestors.first { $0.tag == "a" && $0["href"] != nil }
+        let link = node.flatTreeElementAncestors.first { $0.tag == "a" && $0["href"] != nil }
         guard try send(mouse.button == 0 ? "click" : "auxclick", to: node, mouse: mouse),
             let link, let href = link["href"], !link.excludedFromInteraction,
-            link.elementAncestors.last?.parent === document
+            link.flatTreeElementAncestors.last?.parent === document
         else { return nil }
         return (href, link["target"])
     }
@@ -397,7 +397,7 @@ final class DocumentInteraction {
             let key = ActivationKey(details.code), let target, focus.focused === target,
             !target.excludedFromInteraction, key.activates(target)
         else { return }
-        let path = target.elementAncestors
+        let path = target.flatTreeElementAncestors
         guard path.last?.parent === document else { return }
         result.handledKeyboardActivation = true
         // Repeated Space keydowns must not fall through to page scrolling.
@@ -462,6 +462,7 @@ final class DocumentInteraction {
         bubbles: Bool = true
     ) throws -> Bool {
         let event = DOMEvent(type: type, bubbles: bubbles, cancelable: bubbles)
+        event.composed = type != "mouseenter" && type != "mouseleave"
         event.mouse = mouse
         event.relatedTarget = related
         return try target.dispatchEvent(event)
