@@ -561,11 +561,16 @@ struct LanguageSemanticsTests {
         #expect(try context.evaluate("resolved").description == "script-value")
 
         try context.evaluate(
-            "function retained() { return import('retained-value'); }",
+            """
+            function retained(name, initial = import(name)) {
+                return () => eval("import(name + '-later')");
+            }
+            """,
             sourceName: "first.js"
         )
-        _ = try context.evaluate("0", sourceName: "later.js")
-        _ = try context.evaluate("retained()")
+        try context.evaluate("const deferred = retained('value')", sourceName: "later.js")
+        try context.evaluate("deferred()", sourceName: "caller.js")
+        #expect(requests.suffix(2).map(\.specifier) == ["value", "value-later"])
 
         try context.evaluate(
             "var asynchronous; async function load() { asynchronous = await import(await Promise.resolve('async-value')); } load()",
@@ -582,6 +587,7 @@ struct LanguageSemanticsTests {
         #expect(
             requests.map(\.referrer) == [
                 .script("script.js"),
+                .script("first.js"),
                 .script("first.js"),
                 .script("async.js"),
                 .module("module.js"),
