@@ -770,6 +770,66 @@ import Web
         #expect(page.title == "rgb(0, 0, 255)|rgb(255, 0, 0)/2|rgb(0, 128, 0)/green|rgb(0, 0, 255)|1")
     }
 
+    @Test func screenIsIndependentOfWindowResize() async throws {
+        let page = Page(
+            html: """
+                <script>
+                  const display = window.screen, rotation = display.orientation;
+                  const width = Object.getOwnPropertyDescriptor(Screen.prototype, 'width').get;
+                  let rejected = false;
+                  try { width.call(rotation); } catch (e) { rejected = e instanceof TypeError; }
+                  display.width = 1;
+                  display.orientation = null;
+                  rotation.type = 'changed';
+                  if (rejected && display instanceof Screen && rotation instanceof ScreenOrientation &&
+                      rotation instanceof EventTarget && screen === display && rotation === screen.orientation) {
+                    document.title = [display.width, display.height, display.availWidth, display.availHeight,
+                      display.colorDepth, display.pixelDepth, rotation.type, rotation.angle].join('/');
+                  }
+                  onresize = () => document.title += '/' + innerWidth + ':' + display.width + ':' + devicePixelRatio;
+                  display.onchange = () => document.title += '/screen:' + screen.width;
+                  rotation.addEventListener('change', e => {
+                    if (e.target === rotation && !e.bubbles && !e.cancelable)
+                      document.title += '/' + rotation.type + ':' + rotation.angle;
+                  });
+                </script>
+                """,
+            url: origin
+        )
+        let session = BrowserSession()
+        try await page.prepare(
+            session: session,
+            viewport: .init(size: CGSize(width: 160, height: 300)),
+            screen: ScreenMetrics(
+                size: CGSize(width: 800, height: 600),
+                availableSize: CGSize(width: 800, height: 575),
+                colorDepth: 30
+            )
+        )
+        #expect(page.diagnostics.isEmpty)
+        let initial = "800/600/800/575/30/30/landscape-primary/0"
+        #expect(page.title == initial)
+        _ = page.layout(viewport: CGSize(width: 300, height: 160), scale: 2)
+        let resized = initial + "/300:800:2"
+        #expect(page.title == resized)
+        #expect(try await page.runDueTask(session: session) == nil)
+        let portrait = ScreenMetrics(size: CGSize(width: 600, height: 800), angle: 90)
+        page.updateScreen(portrait)
+        #expect(page.title == resized)
+        _ = try await page.runDueTask(session: session)
+        let rotated = resized + "/screen:600/portrait-primary:90"
+        #expect(page.title == rotated)
+        page.updateScreen(portrait)
+        #expect(try await page.runDueTask(session: session) == nil)
+        page.updateScreen(ScreenMetrics(size: CGSize(width: 400, height: 680), angle: 90))
+        _ = try await page.runDueTask(session: session)
+        #expect(page.title == rotated + "/screen:400")
+        page.updateScreen(ScreenMetrics(size: CGSize(width: 400, height: 680), angle: -90))
+        _ = try await page.runDueTask(session: session)
+        #expect(page.title == rotated + "/screen:400/screen:400/portrait-secondary:270")
+        #expect(page.diagnostics.isEmpty)
+    }
+
     @Test(arguments: [true, false])
     func windowResizeUsesTheCurrentCSSViewport(initialViewport: Bool) async throws {
         let page = Page(
@@ -2072,6 +2132,91 @@ import Web
         #expect(result.frames[ObjectIdentifier(image)]?.size == CGSize(width: 6, height: 4))
     }
 
+    @Test func detachedImageFactorySharesTheElementPrototypeAndLoadsBeforeWindow() async throws {
+        let source = try pngURL(imageContext(width: 8, height: 6))
+        let page = Page(
+            html: """
+                <title></title><body><script>
+                  const image = new window.Image(11.8, 7);
+                  if (Image.prototype === HTMLImageElement.prototype &&
+                      image.constructor === HTMLImageElement && image instanceof Image &&
+                      image.ownerDocument === document && image.parentNode === null &&
+                      image.width === 11 && image.getAttribute("height") === "7" &&
+                      image.complete && image.currentSrc === "" && image.naturalWidth === 0)
+                    document.title = "ready";
+                  image.onload = () => {
+                    if (image.complete && image.currentSrc === image.src &&
+                        image.naturalWidth === 8 && image.naturalHeight === 6)
+                      document.title += " loaded";
+                    document.body.append(image);
+                  };
+                  image.src = "\(source)";
+                  if (!image.complete) document.title += " pending";
+                  window.onload = () => { document.title += " window" };
+                </script>
+                """,
+            url: origin
+        )
+        let session = BrowserSession()
+        try await page.prepare(session: session)
+        try await drainImports(on: page, session: session)
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "ready pending loaded window")
+    }
+
+    @Test(arguments: [false, true])
+    func detachedImagesReportDecodeAndPolicyFailures(blocked: Bool) async throws {
+        let source = blocked ? try pngURL(imageContext(width: 4, height: 3)) : "data:image/png,broken"
+        let page = Page(
+            html: """
+                <title></title><script>
+                  const image = document.createElement("img");
+                  image.onerror = () => {
+                    if (image.complete && image.currentSrc === image.src && !image.naturalHeight)
+                      document.title += "error";
+                  };
+                  image.onload = () => { document.title += "load" };
+                  image.setAttribute("src", "\(source)");
+                </script>
+                """,
+            url: origin
+        )
+        let session = BrowserSession()
+        try await page.prepare(session: session, policyHeaders: blocked ? ["img-src 'none'"] : [])
+        try await drainImports(on: page, session: session)
+        #expect(page.title == "error")
+    }
+
+    @Test func reassigningTheSameImageSourceReusesTheBitmapAndQueuesAnotherLoad() async throws {
+        let source = try pngURL(imageContext(width: 5, height: 3))
+        let network = NetworkLog()
+        network.isRecording = true
+        let page = Page(
+            html: """
+                <title></title><img src="\(source)"><script>
+                  const image = document.querySelector("img");
+                  image.onload = () => {
+                    document.title += image.naturalWidth;
+                    if (document.title === "5") {
+                      image.remove();
+                      image.src = image.src;
+                    } else {
+                      image.removeAttribute("src");
+                      if (image.complete && !image.currentSrc && !image.naturalWidth)
+                        document.title += " cleared";
+                    }
+                  };
+                </script>
+                """,
+            url: origin
+        )
+        let session = BrowserSession()
+        try await page.prepare(session: session, networkLog: network)
+        try await drainImports(on: page, session: session)
+        #expect(page.title == "55 cleared")
+        #expect(network.snapshot.filter { $0.kind == .image }.count == 1)
+    }
+
     @Test(arguments: [false, true])
     func insertedImagesUseTheCurrentSourceAndShareTheFetch(replaceBeforeDelivery: Bool) async throws {
         let small = try pngURL(imageContext(width: 4, height: 2))
@@ -2088,11 +2233,18 @@ import Web
                     const first = document.createElement("img");
                     first.src = "\(small)";
                     first.srcset = "\(large) 2x";
-                    first.onload = () => { document.title += 'A'; \(change) };
-                    const second = document.createElement("img");
+                    first.onload = () => {
+                      if (first.currentSrc === "\(large)" && first.naturalWidth === 6)
+                        document.title += 'A';
+                      \(change)
+                    };
+                    const second = new Image();
                     second.setAttribute("src", "\(small)");
-                    second.onload = () => { document.title += 'B' };
-                    document.body.append(first, second);
+                    second.onload = () => {
+                      document.title += 'B';
+                      document.body.append(second);
+                    };
+                    document.body.append(first);
                     second.src = "\(large)";
                   };
                 </script>

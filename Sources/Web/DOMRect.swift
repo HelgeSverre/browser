@@ -154,15 +154,18 @@ struct RectangleInterfaces {
 
 extension ScriptBridge {
     func installViewportMetrics() {
-        func expose(_ names: [String], value: @escaping (LayoutViewport) -> Double) {
+        func expose(_ names: [String], fallback: Double = 0, value: @escaping (LayoutViewport) -> Double) {
             for name in names {
                 window.defineThrowingAccessor(
                     name,
-                    getter: { [weak clientGeometry] in .number(clientGeometry?.viewport.map(value) ?? 0) },
+                    getter: { [weak clientGeometry] in
+                        .number(clientGeometry?.viewport.map(value) ?? fallback)
+                    },
                     setter: { [weak context] value in context?.setGlobal(name, value: value) }
                 )
             }
         }
+        expose(["devicePixelRatio"], fallback: 1) { $0.scale }
         expose(["innerWidth"]) { $0.size.width.rounded() }
         expose(["innerHeight"]) { $0.size.height.rounded() }
         expose(["scrollX", "pageXOffset"]) { $0.scrollOffset.x }

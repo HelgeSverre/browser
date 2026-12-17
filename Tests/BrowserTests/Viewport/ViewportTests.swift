@@ -358,7 +358,12 @@ struct ViewportTests {
         await tab.loading?.value
         await tab.viewport.drawing?.value
         let size = try #require(tab.viewport.frameData?.request.cssSize)
-        #expect(tab.title == "\(Int(size.width)),\(Int(size.height))")
+        let window = try #require(tab.viewport.window)
+        let screen = try #require(window.screen ?? NSScreen.main)
+        let width = Int(screen.frame.width.rounded())
+        let available = Int(screen.visibleFrame.height.rounded())
+        let ratio = Int(window.backingScaleFactor * tab.viewport.zoom.factor)
+        #expect(tab.title == "\(Int(size.width)),\(Int(size.height)),\(width),\(available),\(ratio)")
     }
 
     @Test(arguments: [false, true])

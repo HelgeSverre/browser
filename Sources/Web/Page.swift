@@ -51,6 +51,7 @@ public final class Page {
     private var layeredSheet: (source: String, sheet: StyleSheet)?
     private var shadowSheets: [[String]: StyleSheet] = [:]
     package private(set) var authorSheetParseCount = 0
+    private(set) var screenMetrics = ScreenMetrics(size: .zero)
     private var viewportWidth: Double = 0
     private var computedStyleInputs: (selectors: UInt64, sheets: UInt64, width: Double) = (0, 0, 0)
     private var computedStyles: [ObjectIdentifier: [String: String]] = [:]
@@ -386,6 +387,7 @@ public final class Page {
         session: BrowserSession = BrowserSession(),
         scripting: Bool = true,
         viewport: LayoutViewport? = nil,
+        screen: ScreenMetrics? = nil,
         downloadFolder: URL? = nil,
         networkLog: NetworkLog? = nil,
         waitingForLoad timeout: Duration? = nil,
@@ -398,6 +400,7 @@ public final class Page {
             session: session,
             scripting: scripting,
             viewport: viewport,
+            screen: screen,
             downloadFolder: downloadFolder,
             networkLog: networkLog,
             history: NavigationHistory(),
@@ -413,6 +416,7 @@ public final class Page {
         session: BrowserSession = BrowserSession(),
         scripting: Bool = true,
         viewport: LayoutViewport? = nil,
+        screen: ScreenMetrics? = nil,
         downloadFolder: URL? = nil,
         networkLog: NetworkLog? = nil,
         history: NavigationHistory,
@@ -439,6 +443,7 @@ public final class Page {
                 session: session,
                 scripting: scripting,
                 viewport: viewport,
+                screen: screen,
                 downloadFolder: downloadFolder,
                 progress: progress,
                 navigation: attempt,
@@ -478,6 +483,7 @@ public final class Page {
         session: BrowserSession,
         scripting: Bool,
         viewport: LayoutViewport?,
+        screen: ScreenMetrics?,
         downloadFolder: URL?,
         progress: @escaping ProgressHandler,
         navigation: NetworkLog.Navigation?,
@@ -530,6 +536,7 @@ public final class Page {
             response: response,
             session: session,
             viewport: viewport,
+            screen: screen,
             network: network,
             progress: progress,
             timeOrigin: timeOrigin,
@@ -542,6 +549,7 @@ public final class Page {
         session: BrowserSession,
         scripting: Bool = true,
         viewport: LayoutViewport? = nil,
+        screen: ScreenMetrics? = nil,
         policyHeaders: [String] = [],
         referrerHeaders: [String] = [],
         embedderPolicy: String? = nil,
@@ -554,6 +562,7 @@ public final class Page {
                 session: session,
                 scripting: scripting,
                 viewport: viewport,
+                screen: screen,
                 policyHeaders: policyHeaders,
                 referrerHeaders: referrerHeaders,
                 embedderPolicy: embedderPolicy,
@@ -569,6 +578,7 @@ public final class Page {
         response: Response,
         session: BrowserSession,
         viewport: LayoutViewport?,
+        screen: ScreenMetrics?,
         network: DocumentNetwork,
         progress: ProgressHandler = { _ in },
         timeOrigin: ContinuousClock.Instant,
@@ -580,6 +590,7 @@ public final class Page {
                 session: session,
                 scripting: scriptingEnabled,
                 viewport: viewport,
+                screen: screen,
                 policyHeaders: response.headerValues(for: "Content-Security-Policy"),
                 referrerHeaders: response.headerValues(for: "Referrer-Policy"),
                 embedderPolicy: response.headerValues(for: "Cross-Origin-Embedder-Policy").first,
@@ -596,6 +607,7 @@ public final class Page {
         session: BrowserSession,
         scripting: Bool,
         viewport: LayoutViewport?,
+        screen: ScreenMetrics?,
         policyHeaders: [String],
         referrerHeaders: [String],
         embedderPolicy: String?,
@@ -606,6 +618,8 @@ public final class Page {
         now: @escaping @Sendable () -> ContinuousClock.Instant
     ) async throws {
         close()
+        // Headless renders use the initial output canvas as a fixed virtual display.
+        screenMetrics = screen ?? ScreenMetrics(size: viewport?.size ?? .zero)
         viewportWidth = Double(viewport?.size.width ?? 0)
         console = network.console
         let sandboxPolicies = policyHeaders.flatMap(splitCSPPolicies).compactMap {
@@ -734,6 +748,7 @@ public final class Page {
         }
         resources.base = url
         try await loadAssets(using: &resources, viewport: viewport)
+        if let bridge { updateImages(using: bridge) }
         let complete = { [weak self, weak bridge] in
             guard let self else { return }
             bridge?.readyState = .complete
@@ -741,7 +756,7 @@ public final class Page {
             if inlineFrameContext.ancestorURLs.isEmpty { network.navigation?.markLoad() }
             try bridge?.windowTarget.dispatchEvent(DOMEvent(type: "load"), targetOverride: document)
         }
-        if let bridge, bridge.scriptLoader.delaysLoad {
+        if let bridge, bridge.scriptLoader.delaysLoad || bridge.imageRequests.hasEvents {
             bridge.pendingLoad = (
                 framesReady: { [weak self] in self?.inlineFrames.values.contains(where: \.isLoading) == false
                 },
@@ -807,6 +822,7 @@ public final class Page {
             focus: interaction.focus,
             audio: audio,
             clientGeometry: clientGeometry,
+            screen: screenMetrics,
             computedStyle: { [weak self] node in self?.computedStyle(for: node) ?? [:] },
             workerScriptLoader: workerScriptLoader
         )
@@ -831,11 +847,15 @@ public final class Page {
         let bridge = try installScripts(policy: framePolicy, session: resources.session)
         bridge.readyState = .complete
         bridge.scriptLoader.resources = resources
+        let elements = document.descendants
         _ = bridge.imageRequests.begin(
             in: document,
-            elements: document.descendants,
-            viewport: clientGeometry?.viewport
+            elements: elements,
+            viewport: clientGeometry?.viewport,
+            base: bridge.documentBaseURL
         )
+        refreshResponsiveImages(bridge.imageRequests)
+        bridge.imageRequests.finishInitial(elements, notify: false)
         promptResources = nil
         return bridge
     }
@@ -886,6 +906,14 @@ public final class Page {
 
     /// After preparation the page may still need document tasks before window.load.
     package var isLoadPending: Bool { scripts?.pendingLoad != nil }
+
+    /// A move to another display can leave every document's viewport unchanged.
+    public func updateScreen(_ screen: ScreenMetrics) {
+        guard screenMetrics != screen else { return }
+        screenMetrics = screen
+        scripts?.screen.update(to: screen)
+        for child in inlineFrames.values { child.page.updateScreen(screen) }
+    }
 
     /// The embedding surface calls this before reflow so queries and their
     /// listeners observe the same viewport used for the following paint.
@@ -1112,7 +1140,7 @@ public final class Page {
                     defer { audio.activated = false }
                     outcome = try interaction.handle(input)
                 } else if let arrival {
-                    try arrival.finishNavigation()
+                    try arrival.finishNavigation(screen: screenMetrics)
                 } else {
                     try bridge.runNextTask(session: session) { node, result in
                         if node.tag == "link" {
@@ -1133,7 +1161,7 @@ public final class Page {
             outcome = try interaction.handle(input)
             focus = interaction.focus.takeChange()
         } else if let arrival {
-            try arrival.finishNavigation()
+            try arrival.finishNavigation(screen: screenMetrics)
         }
         if scripts?.needsLayout == true { startFrameNavigations(using: session) }
         outcome.changes.formUnion(interaction.takePendingChanges())
@@ -1211,7 +1239,12 @@ public final class Page {
         let nodes = document.descendants
         let (cssImages, faces) = styleSheet.referencedResources(in: nodes)
         let requests = scripts?.imageRequests ?? DocumentImages()
-        let elements = requests.begin(in: document, elements: nodes, viewport: viewport)
+        let elements = requests.begin(
+            in: document,
+            elements: nodes,
+            viewport: viewport,
+            base: scripts?.documentBaseURL
+        )
         let sources = cssImages.union(elements)
         let requested = sources.union(faces.map(\.source))
         let files = try await resources.fetch(requested) { sources.contains($0) ? .image : .font }
@@ -1234,6 +1267,7 @@ public final class Page {
         }
         try Task.checkCancellation()
         refreshResponsiveImages(requests)
+        scripts?.imageRequests.finishInitial(nodes)
     }
 
     private func refreshResponsiveImages(_ requests: DocumentImages) {
@@ -1252,9 +1286,13 @@ public final class Page {
     }
 
     private func applyImage(_ selection: DocumentImages.Selection) -> Bool {
-        guard let image = images[selection.source] else { return false }
+        guard selection.state != .broken, let image = images[selection.source] else { return false }
         if let key = selection.responsive, let candidate = selection.candidate {
-            responsiveImages[key] = candidate.adjusted(image)
+            let adjusted = candidate.adjusted(image)
+            responsiveImages[key] = adjusted
+            selection.naturalSize = adjusted.naturalSize
+        } else {
+            selection.naturalSize = image.naturalSize
         }
         return true
     }

@@ -319,7 +319,8 @@ final class TabPages: URLProtocol, @unchecked Sendable {
                   const initial = document.body.getBoundingClientRect();
                   window.onload = () => {
                     const loaded = document.body.getClientRects()[0];
-                    document.title = [Math.floor(initial.width), Math.floor(loaded.height)].join();
+                    document.title = [Math.floor(initial.width), Math.floor(loaded.height),
+                      screen.width, screen.availHeight, devicePixelRatio].join();
                   };
                 </script>
                 <style>body { height:100vh }</style>
