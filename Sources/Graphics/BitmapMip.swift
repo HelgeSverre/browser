@@ -137,6 +137,7 @@ package struct BitmapMip {
     ) -> Bool {
         precondition(pixels.count == width * height)
         let bandHeight = scratchHeight
+        let curve = ImageToneCurve(image)
         var scratch = [Pixel](repeating: .zero, count: sourceWidth * bandHeight)
         return scratch.withUnsafeMutableBytes { rows in
             guard
@@ -146,13 +147,13 @@ package struct BitmapMip {
                     height: bandHeight,
                     bitsPerComponent: 8,
                     bytesPerRow: sourceWidth * 4,
-                    space: Self.colorSpace,
+                    space: curve?.space ?? Self.colorSpace,
                     bitmapInfo: Self.bitmapInfo.rawValue
                 )
             else { return false }
             context.setBlendMode(.copy)
             context.interpolationQuality = .none
-            let input = UnsafeBufferPointer(rows.bindMemory(to: Pixel.self))
+            let input = rows.bindMemory(to: Pixel.self)
             for start in stride(from: 0, to: height, by: Self.batchRows) {
                 let count = min(Self.batchRows, height - start)
                 let sourceY = start * verticalStep
@@ -165,9 +166,10 @@ package struct BitmapMip {
                         height: CGFloat(image.height)
                     )
                 )
+                curve?.apply(to: input)
                 let position = pixels.baseAddress!.advanced(by: start * width)
                 let destination = UnsafeMutableBufferPointer(start: position, count: count * width)
-                filter(input, outputRows: count, into: destination)
+                filter(UnsafeBufferPointer(input), outputRows: count, into: destination)
             }
             return true
         }
