@@ -1,10 +1,14 @@
 import Foundation
 
-/// Parses a CSS Color 4 color into unpremultiplied, gamma-encoded sRGB.
+/// Parses an absolute CSS color into unpremultiplied, gamma-encoded sRGB.
 /// `currentColor` intentionally remains unresolved: it is a property-level
 /// dependency and is handled by cascade/layout.
 package func parseColor(_ source: String) -> SIMD4<Float>? {
-    let input = source.trimmingCharacters(in: .cssWhitespace).lowercased()
+    guard source.utf8.count <= 65_536 else { return nil }
+    return parseColor(source.trimmingCharacters(in: .cssWhitespace).lowercased(), depth: 0)
+}
+
+private func parseColor(_ input: String, depth: Int) -> SIMD4<Float>? {
     guard !input.isEmpty, input != "currentcolor" else { return nil }
     if input == "transparent" { return SIMD4<Float>(0, 0, 0, 0) }
     if input.first == "#" { return parseHexColor(String(input.dropFirst())) }
@@ -20,8 +24,75 @@ package func parseColor(_ source: String) -> SIMD4<Float>? {
     case "oklab": return parseOKLab(body)
     case "oklch": return parseOKLCH(body)
     case "color": return parseColorFunction(body)
+    case "color-mix" where depth < 16: return parseSRGBMix(body, depth: depth + 1)
     default: return nil
     }
+}
+
+/// CSS Color 5 §3. Omitted weights share the unused percentage. Interpolate in
+/// premultiplied sRGB, then apply any remaining transparency to alpha alone.
+private func parseSRGBMix(_ body: String, depth: Int) -> SIMD4<Float>? {
+    let arguments = CSSComponentScanner.splitTopLevel(body, separator: ",", keepEmptyLast: true)
+    guard arguments.count >= 2, splitWhitespace(arguments[0]) == ["in", "srgb"] else { return nil }
+    var specified = SIMD4<Double>.zero
+    var unspecified = SIMD4<Double>.zero
+    var midpoint = SIMD4<Double>.zero
+    var total = 0.0
+    var omitted = 0
+    for (index, argument) in arguments.dropFirst().enumerated() {
+        guard let item = mixItem(argument, depth: depth) else { return nil }
+        if arguments.count == 2 {
+            var color = item.color
+            color.w *= Float((item.percentage ?? 100) / 100)
+            return color
+        }
+        let color = SIMD4<Double>(item.color)
+        let premultiplied = color * SIMD4(color.w, color.w, color.w, 1)
+        if let weight = item.percentage {
+            specified += premultiplied * weight
+            total += weight
+            // With all weights zero the specification uses successive
+            // midpoints, then sets the final alpha to zero.
+            if total == 0, omitted == 0 {
+                midpoint = index == 0 ? premultiplied : (midpoint + premultiplied) / 2
+            }
+        } else {
+            unspecified += premultiplied
+            omitted += 1
+        }
+    }
+    let share = omitted == 0 ? 0 : max(0, 100 - total) / Double(omitted)
+    let allZero = total == 0 && omitted == 0
+    let mixed = allZero ? midpoint : specified + unspecified * share
+    guard mixed.w > 0 else { return .zero }
+    var result = mixed / mixed.w
+    result.w = allZero ? 0 : mixed.w / max(100, total)
+    return SIMD4<Float>(result)
+}
+
+private func mixItem(_ argument: String, depth: Int) -> (color: SIMD4<Float>, percentage: Double?)? {
+    let parts = splitWhitespace(argument)
+    guard (1...2).contains(parts.count) else { return nil }
+    if parts.count == 1 {
+        guard let color = parseColor(parts[0], depth: depth) else { return nil }
+        return (color, nil)
+    }
+    if let weight = mixPercentage(parts[1]), let color = parseColor(parts[0], depth: depth) {
+        return (color, weight)
+    }
+    guard let weight = mixPercentage(parts[0]), let color = parseColor(parts[1], depth: depth)
+    else { return nil }
+    return (color, weight)
+}
+
+private func mixPercentage(_ token: String) -> Double? {
+    if token.last == "%" {
+        guard let value = cssNumber(String(token.dropLast())), (0...100).contains(value) else { return nil }
+        return value
+    }
+    guard token.last == ")", isLengthOrPercentage(token), let value = CSSLength.calculatedPercentage(token)
+    else { return nil }
+    return min(100, max(0, value))
 }
 
 /// Serializes a parsed CSS color in the legacy CSSOM form used by computed

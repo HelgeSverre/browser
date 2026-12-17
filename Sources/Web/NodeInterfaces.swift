@@ -125,9 +125,18 @@ struct NodeInterfaces {
             }
             elements[kind] = context.installHostInterface(kind.rawValue, inheriting: inherited) { interface in
                 switch kind {
+                case .webHTMLButtonElement, .webHTMLInputElement, .webHTMLMeterElement, .webHTMLOutputElement,
+                    .webHTMLProgressElement, .webHTMLSelectElement, .webHTMLTextAreaElement:
+                    bridge.installLabels(on: interface, kind: kind)
+                default: break
+                }
+                switch kind {
                 case .webHTMLAnchorElement: bridge.installAnchorPrototype(interface)
+                case .webHTMLButtonElement: bridge.installButtonPrototype(interface)
+                case .webHTMLFormElement: bridge.installFormPrototype(interface)
                 case .webHTMLInputElement, .webHTMLTextAreaElement:
                     bridge.installInputPrototype(interface, kind: kind)
+                case .webHTMLLabelElement: bridge.installLabelPrototype(interface)
                 case .webHTMLMetaElement: bridge.installMetaPrototype(interface)
                 case .webHTMLSelectElement, .webHTMLOptionElement, .webHTMLOptGroupElement:
                     bridge.installSelectionMembers(on: interface, kind: kind)

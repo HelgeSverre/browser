@@ -881,6 +881,202 @@
          null,
          {}
         ]
+       ],
+       "checkbox-click-events.html": [
+        "5051fdd4e6f825526ab2de418ce426a81e6dddc2",
+        [
+         null,
+         {}
+        ]
+       ],
+       "radio-click-events.html": [
+        "0a6d8380ff505f46f733b3cc50c4f872ab5225b4",
+        [
+         null,
+         {}
+        ]
+       ],
+       "selection.html": [
+        "1f5c8378ff0c3c8b5747686295cd4dee3717ebf7",
+        [
+         null,
+         {}
+        ]
+       ]
+      },
+      "resetting-a-form": {
+       "reset-event.html": [
+        "f7d98f721653cd5ed98aa602e367cea635cd5820",
+        [
+         null,
+         {}
+        ]
+       ],
+       "reset-form-2.html": [
+        "6ce0040c4a2c52b0e681051449db9c49edbc53e6",
+        [
+         null,
+         {}
+        ]
+       ]
+      },
+      "the-label-element": {
+       "disabled-labeled-control.html": [
+        "d5b338594e19c8fa4fcb24f72e23b2a9bbdafa16",
+        [
+         null,
+         {}
+        ]
+       ],
+       "proxy-click-to-associated-element.html": [
+        "fbfeda8a5114c3a24c767a04ecc290f93761a013",
+        [
+         null,
+         {}
+        ]
+       ]
+      },
+      "the-select-element": {
+       "common-HTMLOptionsCollection-add.html": [
+        "cf4306e27117035b4e733c011f118d1a6ca05582",
+        [
+         null,
+         {}
+        ]
+       ],
+       "common-HTMLOptionsCollection-namedItem.html": [
+        "c5c8510a4746c9c6dffed574a45e51da831a2592",
+        [
+         null,
+         {}
+        ]
+       ],
+       "common-HTMLOptionsCollection.html": [
+        "737e9be87683c02997885d161037550d58c3dfbf",
+        [
+         null,
+         {}
+        ]
+       ],
+       "option-selectedness-script-mutation.html": [
+        "c1a5adc2127b81936f88b5ca44a4b67cdbb2a944",
+        [
+         null,
+         {}
+        ]
+       ],
+       "select-add-optgroup.html": [
+        "fab5332f26bf74ac23faa2affdca8c25d09de490",
+        [
+         null,
+         {}
+        ]
+       ],
+       "select-add.html": [
+        "910be348ae765df079970f4fc7f38cbbf955454d",
+        [
+         null,
+         {}
+        ]
+       ],
+       "select-remove.html": [
+        "cf2128bd1584f3ca523ecdf8620c0c0f1f2329f6",
+        [
+         null,
+         {}
+        ]
+       ],
+       "select-setter-dirtiness.html": [
+        "5c146b4c9e359565f44571b5b30636aa5799989e",
+        [
+         null,
+         {}
+        ]
+       ],
+       "selected-index.html": [
+        "8f99e90ce6a31f49b3a4225d551d97719250f470",
+        [
+         null,
+         {}
+        ]
+       ]
+      },
+      "textfieldselection": {
+       "defaultSelection.html": [
+        "ed53fc5ed685e188d86ab1fe26ee717dbdec6ab5",
+        [
+         null,
+         {}
+        ]
+       ],
+       "selection-after-content-change.html": [
+        "60390085c6d93475ac94d880bc976995561740fc",
+        [
+         null,
+         {}
+        ]
+       ],
+       "selection-not-application-textarea.html": [
+        "48c6313f3241ff7f7afd2e188e90257860a2f355",
+        [
+         null,
+         {}
+        ]
+       ],
+       "selection-start-end-extra.html": [
+        "c8ba83bb988006daec57eb2f0ccf9e9dcf421f5d",
+        [
+         null,
+         {}
+        ]
+       ],
+       "selection-start-end.html": [
+        "768bce41298e6400371819f25cefbb42d62281af",
+        [
+         null,
+         {}
+        ]
+       ],
+       "selection-value-interactions.html": [
+        "0fd8a5b182c6aac3e8ad39ef4ca206642260351c",
+        [
+         null,
+         {}
+        ]
+       ],
+       "setSelectionRange.html": [
+        "bdf52a77f873069e2e49972e4ea484555f59975b",
+        [
+         null,
+         {}
+        ]
+       ],
+       "textfieldselection-setRangeText.html": [
+        "b435fe78813333df2b791045db220935d0e03cc2",
+        [
+         null,
+         {}
+        ]
+       ],
+       "textfieldselection-setSelectionRange.html": [
+        "3aba6b7adb347c508e34d3e895e316b0cb453a90",
+        [
+         null,
+         {}
+        ]
+       ]
+      }
+     }
+    },
+    "infrastructure": {
+     "common-dom-interfaces": {
+      "collections": {
+       "htmloptionscollection.html": [
+        "d1596887e33825a79f017bd647f4a52969c1c844",
+        [
+         null,
+         {}
+        ]
        ]
       }
      }

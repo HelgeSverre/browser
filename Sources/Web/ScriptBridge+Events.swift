@@ -12,7 +12,9 @@ extension ScriptBridge {
         window["onload"] = handler
     }
 
-    static let formEventTypes = ["beforeinput", "input", "change", "click"]
+    static let formEventTypes = [
+        "beforeinput", "input", "change", "click", "reset", "select", "selectionchange",
+    ]
 
     func installFormEventHandlers(on interface: JSHostInterface, document: Bool = false) {
         func target(_ bridge: ScriptBridge, _ receiver: JSValue) throws -> Node {

@@ -31,6 +31,10 @@ extension Node {
 
     package var optionGroup: Node? { parent?.optionScope?.group }
 
+    package func option(at index: Int) -> Node? {
+        options.indices.contains(index) ? options[index] : nil
+    }
+
     package var isDropDownSelect: Bool {
         namespace == .html && tag == "select" && self["multiple"] == nil && selectSize <= 1
     }
@@ -58,7 +62,7 @@ extension Node {
 
     package var selectedIndex: Int {
         get { options.firstIndex(where: \.selected) ?? -1 }
-        set { selectOnly(options.indices.contains(newValue) ? options[newValue] : nil) }
+        set { selectOnly(option(at: newValue)) }
     }
 
     package var selectValue: String {
@@ -70,6 +74,14 @@ extension Node {
     private func selectOnly(_ match: Node?) {
         for option in options { option.selected = option === match }
         match?.selectionDirty = true
+    }
+
+    func resetOptions() {
+        for option in options {
+            option.selected = option["selected"] != nil
+            option.selectionDirty = false
+        }
+        resetSelection(preferring: options.last(where: \.selected))
     }
 
     private func resetSelection(preferring preferred: Node? = nil) {
@@ -134,6 +146,9 @@ extension Node {
         guard !inserted.isEmpty || !Self.collectOptions(removed, group: group).isEmpty else { return }
         if self === select, removed.isEmpty, children.last === added.last {
             select.options.append(contentsOf: inserted)
+        } else if added.isEmpty, removed.count == 1, removed[0] === select.options.last {
+            // Truncating the options collection removes its tail one node at a time.
+            select.options.removeLast()
         } else {
             select.options = Self.collectOptions(select.children, group: nil)
         }

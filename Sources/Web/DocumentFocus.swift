@@ -24,6 +24,7 @@ final class DocumentFocus {
 
     init(document: Node) {
         self.document = document
+        document.focusLabeledControl = { [weak self] in self?.focusFromPointer($0) }
     }
 
     var activeElement: Node? {
