@@ -40,6 +40,7 @@ package struct DOMEventModifiers: Sendable {
     package var shiftKey = false
     package var ctrlKey = false
     package var altKey = false
+    package var additional: Set<String> = []
 
     package init() {}
 }
@@ -59,7 +60,11 @@ package struct MouseEventDetails: Sendable {
 package struct KeyboardEventDetails: Sendable {
     package let key: String
     package let code: String
+    package var location: UInt32 = 0
+    package var charCode: UInt32 = 0
+    package var keyCode: UInt32 = 0
     package var isRepeat = false
+    package var isComposing = false
     package var modifiers = DOMEventModifiers()
 
     package init(key: String, code: String) {
@@ -82,6 +87,7 @@ public final class DOMEvent {
     fileprivate var dispatchObjects: [AnyObject] = []
     package var mouse: MouseEventDetails?
     package var input: InputEventDetails?
+    package var compositionData: String?
     package var clipboardData: DataTransfer?
     package var keyboard: KeyboardEventDetails?
     package var relatedTarget: DOMEventTarget?

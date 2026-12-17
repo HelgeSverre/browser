@@ -12,7 +12,23 @@ package struct InputEventDetails: Sendable {
     }
 }
 
+package enum CompositionPhase: String, Sendable {
+    case start = "compositionstart"
+    case update = "compositionupdate"
+    case end = "compositionend"
+}
+
 extension Node {
+    /// Only compositionstart can prevent a session from starting. The editor
+    /// supplies the text for each phase and owns any resulting control changes.
+    @discardableResult
+    package func dispatchComposition(_ phase: CompositionPhase, data: String) throws(DOMEventError) -> Bool {
+        let event = DOMEvent(type: phase.rawValue, bubbles: true, cancelable: phase == .start)
+        event.composed = true
+        event.compositionData = data
+        return try dispatchEvent(event)
+    }
+
     /// A committed choice fires two plain events. Only input is composed.
     package func dispatchInputAndChange() throws(DOMEventError) {
         let input = DOMEvent(type: "input", bubbles: true)

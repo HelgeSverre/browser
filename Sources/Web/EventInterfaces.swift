@@ -27,6 +27,8 @@ final class EventInterfaces {
 
     private(set) lazy var eventPrototype = installEvent("Event")
     private lazy var uiPrototype = installEvent("UIEvent")
+    private lazy var compositionPrototype = installEvent("CompositionEvent")
+    private lazy var keyboardPrototype = installEvent("KeyboardEvent")
     private lazy var inputPrototype = installEvent("InputEvent")
     private lazy var clipboardPrototype = installEvent("ClipboardEvent")
     private lazy var transferPrototype = ScriptDataTransfer.install(in: context)
@@ -75,6 +77,8 @@ final class EventInterfaces {
         if isWindow {
             _ = transferPrototype
             _ = clipboardPrototype
+            _ = compositionPrototype
+            _ = keyboardPrototype
             _ = inputPrototype
             _ = mousePrototype
         }
@@ -93,27 +97,25 @@ final class EventInterfaces {
         installTrusted(object)
     }
 
+    private func nativeUIPrototype(for event: DOMEvent) -> JSObject? {
+        if event.compositionData != nil { return compositionPrototype }
+        if event.keyboard != nil { return keyboardPrototype }
+        if event.input != nil { return inputPrototype }
+        if event.mouse != nil { return mousePrototype }
+        return nil
+    }
+
     func wrap(_ event: DOMEvent, prototype: JSObject? = nil) -> JSObject {
         if let cached = wrappers.object(forKey: event) { return cached }
-        let intrinsic: JSObject
-        if let prototype {
-            intrinsic = prototype
-        } else if event.clipboardData != nil {
-            intrinsic = clipboardPrototype
-        } else if event.input != nil {
-            intrinsic = inputPrototype
-        } else if event.mouse != nil {
-            intrinsic = mousePrototype
-        } else {
-            intrinsic = eventPrototype
-        }
+        let ui = nativeUIPrototype(for: event)
+        let intrinsic = prototype ?? ui ?? (event.clipboardData == nil ? eventPrototype : clipboardPrototype)
         let object = context.makeHostObject(prototype: intrinsic)
         if let store = event.clipboardData {
             let transfer = context.makeHostObject(prototype: transferPrototype)
             transfer.hostState = store
             clipboardData.slot[object] = .object(transfer)
         }
-        if event.input != nil || event.mouse != nil {
+        if ui != nil {
             let window = (event.target as? Node)?.nodeDocument?.documentWindow
             uiFields.initializeNative(
                 object,
@@ -124,7 +126,7 @@ final class EventInterfaces {
         }
         bind(object, to: event, created: event.created)
         event.retainDuringDispatch(object)
-        installNativeProperties(object, event)
+        if ui == nil { installNativeProperties(object, event) }
         return object
     }
 
@@ -241,7 +243,7 @@ final class EventInterfaces {
     private func installEvent(_ name: String) -> JSObject {
         let custom = name == "CustomEvent"
         let message = name == "MessageEvent"
-        let inheritsUI = name == "InputEvent" || name == "MouseEvent"
+        let inheritsUI = ["InputEvent", "MouseEvent", "CompositionEvent", "KeyboardEvent"].contains(name)
         let ui = inheritsUI || name == "UIEvent"
         let interface = context.installHostInterface(
             name,
@@ -314,7 +316,9 @@ final class EventInterfaces {
         if ui {
             switch name {
             case "InputEvent": uiFields.installInput(on: interface, in: context)
-            case "MouseEvent": uiFields.installMouse(on: interface)
+            case "MouseEvent": uiFields.installMouse(on: interface, in: context)
+            case "KeyboardEvent": uiFields.installKeyboard(on: interface, in: context)
+            case "CompositionEvent": uiFields.installComposition(on: interface)
             default: uiFields.install(on: interface)
             }
             return interface.prototype
