@@ -139,6 +139,72 @@ struct StyleSheetTests {
         #expect(style["text-wrap-style"] == "pretty")
     }
 
+    @Test func allResetsEligiblePropertiesAtItsCascadePosition() {
+        let sheet = StyleSheet(
+            author: """
+                #item { margin-top: 4px }
+                .box { direction: rtl; unicode-bidi: isolate; --tone: blue;
+                    margin: 8px; all: unset; margin-left: 2px; background-color: var(--tone) }
+                span { color: orange; padding: 3px }
+                """,
+            userAgent: "span { display: block; color: black; border: 1px solid; width: 10px !important }",
+            viewportWidth: 320
+        )
+        let element = Node(tag: "span", attributes: ["class": "box", "id": "item"])
+        let style = sheet.style(for: element, inheriting: ["color": "purple", "display": "grid"])
+        #expect(style["display"] == nil)
+        #expect(style["border-left-style"] == nil)
+        #expect(style["padding-top"] == nil)
+        #expect(style["margin-top"] == "4px")
+        #expect(style["margin-left"] == "2px")
+        #expect(style["margin-bottom"] == nil)
+        #expect(style["color"] == "purple")
+        #expect(style["direction"] == "rtl")
+        #expect(style["unicode-bidi"] == "isolate")
+        #expect(style["background-color"] == "blue")
+        #expect(style["width"] == "10px")
+        #expect(style["all"] == nil)
+    }
+
+    @Test func inlineAllUsesParentValuesAndRejectsInvalidKeywords() {
+        let sheet = StyleSheet("i { color: red !important; display: block }", viewportWidth: 320)
+        let parent = ["color": "purple", "display": "flex", "width": "12px", "letter-spacing": "2px"]
+        func style(_ value: String) -> [String: String] {
+            sheet.style(for: Node(tag: "i", attributes: ["style": "all: " + value]), inheriting: parent)
+        }
+        let inherited = style("inherit")
+        #expect(inherited["width"] == "12px")
+        #expect(inherited["display"] == "flex")
+        #expect(inherited["color"] == "red")
+        let reset = style("initial !important; color: green !important")
+        #expect(reset["color"] == "green")
+        #expect(reset["letter-spacing"] == nil)
+        #expect(style("unset !important")["color"] == "purple")
+        #expect(style("var(--absent, inherit)")["width"] == "12px")
+        #expect(style("var(--absent, auto)")["display"] == nil)
+        #expect(style("unset initial")["display"] == "block")
+        #expect(!StyleSheet.supports("all: none"))
+        #expect(StyleSheet.inlineStyle("all: UNSET; all: auto").value(for: "all") == "unset")
+    }
+
+    @Test func allRollsBackOriginsAndLayers() {
+        let sheet = StyleSheet(
+            author: """
+                @layer base { a { color: green } }
+                @layer next { a { color: blue; all: revert-layer } }
+                a { padding: 2px }
+                """,
+            userAgent: "a { color: purple; padding: 4px }",
+            viewportWidth: 320
+        )
+        func style(_ inline: String) -> [String: String] {
+            sheet.style(for: Node(tag: "a", attributes: ["style": inline]))
+        }
+        #expect(style("")["color"] == "green")
+        #expect(style("all: revert")["color"] == "purple")
+        #expect(style("padding: 8px; all: revert-layer")["padding-top"] == "2px")
+    }
+
     @Test("Relative font weights use the inherited weight before face matching")
     func relativeFontWeights() {
         let sheet = StyleSheet(
