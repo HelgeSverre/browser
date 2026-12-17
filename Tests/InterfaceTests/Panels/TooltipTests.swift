@@ -301,6 +301,167 @@ struct TooltipTests {
         #expect(surface.accessibilityLabel() == "Reload  ⌘R")
     }
 
+    // MARK: Tab titles
+
+    /// A tab item in the host's window, `width` wide, laid out.
+    private func tab(_ title: String, width: CGFloat, in host: Host) -> TabItem {
+        let item = TabItem(title)
+        item.tooltip = tooltip
+        item.frame = NSRect(x: 10, y: 150, width: width, height: TabItemStyle.height)
+        host.window.contentView?.addSubview(item)
+        item.layoutSubtreeIfNeeded()
+        return item
+    }
+
+    /// The pointer at `x` points from the item's leading edge, halfway up.
+    private func point(_ x: CGFloat, on item: TabItem) -> NSPoint {
+        item.convert(NSPoint(x: x, y: item.bounds.midY), to: nil)
+    }
+
+    private func enter(_ item: TabItem, at x: CGFloat = 12) throws {
+        let event = try #require(
+            NSEvent.enterExitEvent(
+                with: .mouseEntered,
+                location: point(x, on: item),
+                modifierFlags: [],
+                timestamp: 0,
+                windowNumber: item.window?.windowNumber ?? 0,
+                context: nil,
+                eventNumber: 0,
+                trackingNumber: 0,
+                userData: nil
+            )
+        )
+        item.mouseEntered(with: event)
+    }
+
+    private func move(_ item: TabItem, to x: CGFloat) throws {
+        item.mouseMoved(with: try mouse(.mouseMoved, at: point(x, on: item), in: item.window))
+    }
+
+    private func exit(_ item: TabItem) throws {
+        item.mouseExited(with: try pointer(.mouseExited, item))
+    }
+
+    /// What a tab's tooltip says after the pointer rests on its title, then leaves it.
+    private func titleShown(on item: TabItem, at x: CGFloat = 12) throws -> String? {
+        try enter(item, at: x)
+        clock.advance(by: TooltipStyle.delay)
+        let shown = tooltip.shownText
+        try exit(item)
+        clock.advance(by: TooltipStyle.warmPeriod)
+        return shown
+    }
+
+    /// The width at which an item without a leading mark has exactly room for `title`.
+    private func fittingWidth(_ title: String) -> CGFloat {
+        let text = Label(title, style: TabItemStyle.text).textWidth
+        return 8 + text + 4 + 18 + 6
+    }
+
+    @Test func aTabShowsItsTitleOnlyWhileItIsCutOffOrShowsOnlyItsMark() throws {
+        let host = host()
+        let short = "Docs"
+        #expect(try titleShown(on: tab(short, width: fittingWidth(short), in: host)) == nil)
+        #expect(try titleShown(on: tab(short, width: fittingWidth(short) - 1, in: host)) == short)
+        #expect(try titleShown(on: tab(short, width: TabItemStyle.maxWidth, in: host)) == nil)
+
+        let long = "The Annual Report of the Society for Very Long Page Titles, Volume Two"
+        #expect(try titleShown(on: tab(long, width: TabItemStyle.maxWidth, in: host)) == long)
+        // A compact tab shows only its mark, as a pinned one does. Under the pointer its close mark
+        // covers its middle, so the title shows beside it.
+        #expect(try titleShown(on: tab(short, width: 34, in: host), at: 4) == short)
+        #expect(try titleShown(on: tab(short, width: 34, in: host), at: 17) == nil)
+        let pinned = tab(short, width: TabItemStyle.maxWidth, in: host)
+        pinned.isPinned = true
+        pinned.frame.size.width = TabItemStyle.pinnedWidth
+        pinned.layoutSubtreeIfNeeded()
+        #expect(try titleShown(on: pinned) == short)
+        // A narrower audio mark leaves less room for the title.
+        let audible = tab(short, width: fittingWidth(short) + 21, in: host)
+        #expect(try titleShown(on: audible) == nil)
+        audible.isAudible = true
+        audible.layoutSubtreeIfNeeded()
+        #expect(try titleShown(on: audible) == short)
+        // The full title stays the tab's name either way.
+        #expect(audible.accessibilityLabel() == short)
+        #expect(clock.waiting == 0)
+    }
+
+    @Test func aTabTitleNeverCoversTheCloseOrAudioMark() throws {
+        let host = host()
+        let item = tab("The Annual Report of the Society", width: 120, in: host)
+        item.isAudible = true
+        item.layoutSubtreeIfNeeded()
+        let close = 120 - 6 - 9.0
+        let audio = try #require(item.accessibilityChildren()?.first as? NSView).frame.midX
+
+        try enter(item, at: close)
+        clock.advance(by: TooltipStyle.delay)
+        #expect(!tooltip.isShown)
+        try move(item, to: audio)
+        clock.advance(by: TooltipStyle.delay)
+        #expect(!tooltip.isShown)
+        try move(item, to: 12)
+        clock.advance(by: TooltipStyle.delay)
+        #expect(tooltip.shownText == item.title)
+        // Moving onto a mark hides the title; back on the title it returns at once.
+        try move(item, to: close)
+        #expect(!tooltip.isShown)
+        try move(item, to: 14)
+        #expect(tooltip.shownText == item.title)
+    }
+
+    @Test func aTabTitleFollowsItsRoomAndItsText() throws {
+        let host = host()
+        let item = tab("Docs", width: fittingWidth("Docs"), in: host)
+        try enter(item)
+        clock.advance(by: TooltipStyle.delay)
+        #expect(!tooltip.isShown)
+
+        // The strip narrows under a resting pointer: the title shows after the delay.
+        item.frame.size.width -= 1
+        item.layoutSubtreeIfNeeded()
+        #expect(!tooltip.isShown)
+        clock.advance(by: TooltipStyle.delay)
+        #expect(tooltip.shownText == "Docs")
+
+        item.title = "Docs and Guides"
+        item.layoutSubtreeIfNeeded()
+        #expect(tooltip.shownText == "Docs and Guides")
+
+        // It fits again: the tooltip goes and does not come back as time passes.
+        item.frame.size.width = TabItemStyle.maxWidth
+        item.layoutSubtreeIfNeeded()
+        #expect(!tooltip.isShown)
+        clock.advance(by: 2 * TooltipStyle.delay)
+        #expect(!tooltip.isShown)
+        #expect(clock.waiting == 0)
+    }
+
+    /// The strip takes presses on its tabs, so the shared monitor hears them; the item itself hears
+    /// that it leaves its window or is hidden.
+    @Test(arguments: [Trigger.press, .scroll, .resignKey, .leavesWindow, .isHidden])
+    func aTabTitleHides(on trigger: Trigger) throws {
+        let host = host()
+        let item = tab("The Annual Report of the Society", width: 120, in: host)
+        try enter(item)
+        clock.advance(by: TooltipStyle.delay)
+        #expect(tooltip.shownText == item.title)
+        switch trigger {
+        case .press: tooltip.handle(try mouse(.leftMouseDown, at: point(12, on: item), in: host.window))
+        case .scroll: tooltip.handle(try scrollWheel(.pixel, by: -4))
+        case .resignKey:
+            NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: host.window)
+        case .leavesWindow: item.removeFromSuperview()
+        default: item.isHidden = true
+        }
+        #expect(!tooltip.isShown)
+        clock.advance(by: 2 * TooltipStyle.delay)
+        #expect(!tooltip.isShown)
+        #expect(clock.waiting == 0)
+    }
+
     @Test func aTooltipCanHaveSeveralLinesAndAWidthItStopsAt() {
         let one = TooltipView("Grid layout")
         let two = TooltipView("Grid layout\nexample.org/css/grid", shortcut: "⌘1")
@@ -313,8 +474,20 @@ struct TooltipTests {
         let labels = two.subviews.compactMap { $0 as? Label }
         #expect(labels.map(\.text) == ["Grid layout  ⌘1", "example.org/css/grid"])
         #expect(labels.map(\.frame.minY) == [4 + line, 4])
-        let long = TooltipView(String(repeating: "example.org/a/long/address/", count: 30))
-        #expect(long.fittingSize.width == TooltipStyle.maximumWidth)
+        // A line wider than the tooltip wraps onto rows that each fit, between words where it can.
+        let room = TooltipStyle.maximumWidth - 2 * TooltipStyle.paddingX
+        let address = String(repeating: "example.org/a/long/address/", count: 30)
+        let words = Array(repeating: "A long page title", count: 12).joined(separator: " ")
+        for (text, separator) in [(address, ""), (words, " ")] {
+            let long = TooltipView(text)
+            #expect(long.fittingSize.width <= TooltipStyle.maximumWidth)
+            let rows = long.subviews.compactMap { $0 as? Label }
+            #expect(rows.count > 1)
+            #expect(rows.allSatisfy { $0.textWidth <= room })
+            #expect(rows.map(\.text).joined(separator: separator) == text)
+            #expect(long.fittingSize.height == CGFloat(rows.count) * line + 8)
+            #expect(long.accessibilityLabel() == text)
+        }
     }
 
     @Test func timingAndLookFollowTheKit() {

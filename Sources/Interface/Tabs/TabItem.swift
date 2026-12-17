@@ -80,7 +80,8 @@ public enum TabItemStyle {
 }
 
 /// One item of a strip: a leading mark, a title, and a close mark while selected or under the pointer.
-public final class TabItem: InteractiveView {
+/// The kit tooltip shows the title while the item cuts it off or shows only its mark.
+public final class TabItem: InteractiveView, TooltipOwner {
     public var title: String {
         didSet { update() }
     }
@@ -200,6 +201,8 @@ public final class TabItem: InteractiveView {
 
     public override func layout() {
         super.layout()
+        defer { refreshTooltip() }
+        titleRoom = 0
         let slotY = ((bounds.height - slot.side) / 2).rounded()
         slot.isHidden = !slot.isOccupied || (isPinned && showsAudio)
         label.isHidden = isPinned
@@ -233,7 +236,8 @@ public final class TabItem: InteractiveView {
             )
             textEnd = audioX - TabItemStyle.gap
         }
-        label.place(textX: textX, width: textEnd - textX, parentHeight: bounds.height)
+        titleRoom = max(0, textEnd - textX)
+        label.place(textX: textX, width: titleRoom, parentHeight: bounds.height)
     }
 
     public override func refresh() { apply(TabItemStyle.resolve(state, interfaceTheme)) }
@@ -258,11 +262,83 @@ public final class TabItem: InteractiveView {
         !closeBacking.isHidden && closeRect.contains(convert(event.locationInWindow, from: nil))
     }
 
-    public override func mouseMoved(with event: NSEvent) { closeHovered = isOverClose(event) }
+    public override func mouseEntered(with event: NSEvent) {
+        super.mouseEntered(with: event)
+        followTitle(event)
+    }
+
+    public override func mouseMoved(with event: NSEvent) {
+        closeHovered = isOverClose(event)
+        followTitle(event)
+    }
 
     public override func mouseExited(with event: NSEvent) {
         super.mouseExited(with: event)
         closeHovered = false
+        followTitle(nil)
+    }
+
+    // MARK: Tooltip
+
+    /// The tooltip the title shows in. Items share the kit's one with every control.
+    var tooltip = Tooltip.shared
+
+    /// The width the title was given at the last layout.
+    private var titleRoom: CGFloat = 0
+    /// The tooltip text at the last layout, to notice when it changes.
+    private var offeredTooltip: String?
+    /// Whether the pointer rests on the item away from its close and audio marks.
+    private var isPointerOnTitle = false
+
+    var tooltipText: String? {
+        guard !title.isEmpty, isPinned || label.textWidth > titleRoom else { return nil }
+        return title
+    }
+    var tooltipShortcut: String? { nil }
+
+    /// The close and audio marks are actions with looks of their own, so the title never covers them.
+    private func followTitle(_ event: NSEvent?) {
+        let onTitle =
+            event.map { event in
+                let point = convert(event.locationInWindow, from: nil)
+                let onClose = !isPinned && closeRect.contains(point)
+                return !onClose && !(showsAudio && audio.frame.contains(point))
+            } ?? false
+        guard onTitle != isPointerOnTitle else { return }
+        isPointerOnTitle = onTitle
+        if isPointerOnTitle {
+            tooltip.pointerEntered(self)
+        } else {
+            tooltip.pointerExited(self)
+        }
+    }
+
+    /// The title came to fit, stopped fitting or changed: the tooltip under the pointer follows.
+    private func refreshTooltip() {
+        let text = tooltipText
+        guard text != offeredTooltip else { return }
+        offeredTooltip = text
+        if tooltip.owner === self {
+            tooltip.contentChanged(of: self)
+        } else if isPointerOnTitle {
+            tooltip.pointerEntered(self)
+        }
+    }
+
+    // An item that leaves its window or is hidden hears no exit, so its tooltip goes here.
+    public override func viewWillMove(toWindow newWindow: NSWindow?) {
+        super.viewWillMove(toWindow: newWindow)
+        if newWindow !== window { leaveTooltip() }
+    }
+
+    public override func viewDidHide() {
+        super.viewDidHide()
+        leaveTooltip()
+    }
+
+    private func leaveTooltip() {
+        isPointerOnTitle = false
+        tooltip.controlLeft(self)
     }
 
     override func pressed(at point: NSPoint) {
