@@ -73,6 +73,7 @@ public final class Node: DOMEventTarget {
     var hasExplicitRadioOwners = false
     var selectionDirty = false
     var valueState: ControlValue?
+    var selectionState: TextControlSelection?
     public var children: [Node] {
         didSet { nodeDocument?.selectorRevision &+= 1 }
     }
@@ -122,6 +123,7 @@ public final class Node: DOMEventTarget {
     /// Document-wide because a change can affect ancestors and siblings as well as descendants.
     package private(set) var selectorRevision: UInt64 = 0
     package var controlStyleDidChange: ((_ committed: Bool) -> Void)?
+    package var textSelectionDidChange: ((_ control: Node, _ explicit: Bool) -> Void)?
 
     // Tentative activation must already be visible to synchronous style and
     // geometry reads. Only committed changes invalidate the retained layout.
@@ -154,6 +156,9 @@ public final class Node: DOMEventTarget {
     /// Character data for text and comment nodes.
     public var data: String {
         didSet {
+            if tag == "#text", let parent, parent.tag == "textarea", parent.valueState == nil {
+                parent.clampTextSelection()
+            }
             guard oldValue != data else { return }
             nodeDocument?.selectorRevision &+= 1
             queueMutation(
@@ -438,6 +443,7 @@ public final class Node: DOMEventTarget {
         let previous = index == 0 ? nil : children[index - 1]
         for child in added { child.parent = self }
         children.insert(contentsOf: added, at: index)
+        if tag == "textarea", valueState == nil { clampTextSelection() }
         updateOptions(adding: added, removing: removed)
         updateRadioGroups(adding: added, removing: removed)
         queueMutation(
@@ -467,6 +473,7 @@ public final class Node: DOMEventTarget {
         let previous = index > 0 ? children[index - 1] : nil
         let next = children.indices.contains(index + 1) ? children[index + 1] : nil
         detachChild(at: index)
+        if tag == "textarea", valueState == nil { clampTextSelection() }
         updateOptions(adding: [], removing: [child])
         updateRadioGroups(adding: [], removing: [child])
         queueMutation(

@@ -80,7 +80,10 @@ extension Node {
         if tag == "textarea" {
             let old = controlValue
             valueState = ControlValue(raw: value, dirty: true)
-            if !controlValue.utf8.elementsEqual(old.utf8) { formControlStateChanged() }
+            if !controlValue.utf8.elementsEqual(old.utf8) {
+                moveTextCursorToEnd()
+                formControlStateChanged()
+            }
             return true
         }
         let type = inputType
@@ -94,7 +97,10 @@ extension Node {
             let raw = sanitized(value, for: type)
             let changed = !raw.utf8.elementsEqual(controlValue.utf8)
             valueState = ControlValue(raw: raw, dirty: true)
-            if changed { formControlStateChanged() }
+            if changed {
+                moveTextCursorToEnd()
+                formControlStateChanged()
+            }
         }
         return true
     }
@@ -115,8 +121,10 @@ extension Node {
             } else if oldMode == .value, newMode == .value, wasDirty {
                 valueState = ControlValue(raw: sanitized(prior, for: type), dirty: true)
             }
+            clampTextSelection()
         } else if key == "value", valueState?.dirty != true {
             valueState = nil
+            clampTextSelection()
         } else if type == "range", ["min", "max", "step", "value"].contains(key) {
             let initial = valueState?.raw ?? defaultControlValue
             valueState = ControlValue(raw: sanitized(initial, for: type), dirty: valueState?.dirty == true)
