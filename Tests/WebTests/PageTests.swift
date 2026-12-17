@@ -1304,6 +1304,7 @@ import Web
     }
 
     @Test func uncaughtValuesKeepTheirNamesAndMessagesOnlyInTheConsole() async throws {
+        let messageLength = 4096
         let page = Page(
             html: """
                 <script>throw new Error('plain')</script>
@@ -1312,7 +1313,7 @@ import Web
                 <script>throw new AggregateError([], 'aggregate')</script>
                 <script>throw 'a string'</script>
                 <script>throw 42</script>
-                <script>throw 'x'.repeat(4096)</script>
+                <script>throw 'x'.repeat(\(messageLength))</script>
                 """,
             url: origin
         )
@@ -1323,7 +1324,8 @@ import Web
         )
         #expect(
             entries.map(\.message) == [
-                "plain", "eval", "uri", "aggregate", "a string", "42", String(repeating: "x", count: 2048),
+                "plain", "eval", "uri", "aggregate", "a string", "42",
+                String(repeating: "x", count: messageLength),
             ]
         )
         #expect(page.diagnosticSummary == "Script runtime failure")
@@ -1832,29 +1834,29 @@ import Web
         #expect(page.diagnostics.isEmpty)
     }
 
-    @Test(arguments: [false, true])
-    func longMicrotaskChainsKeepTheirRealmAndYieldToTimers(unbounded: Bool) async throws {
+    @Test(arguments: [300, 2048])
+    func microtasksRunToCompletionBeforeTheNextTimer(length: Int) async throws {
         let session = BrowserSession()
         let now = ContinuousClock.now
         let page = Page(
             html: """
                 <title>start</title><script>
-                  let count = 0, stopped = false;
+                  let count = 0;
                   function next() {
-                    if (!stopped && (\(unbounded) || ++count < 300)) queueMicrotask(next);
+                    if (++count < \(length)) queueMicrotask(next);
                     else document.title += " jobs";
                   }
                   setTimeout(() => queueMicrotask(next), 0);
-                  setTimeout(() => { stopped = true; document.title += " timer"; }, 0);
+                  setTimeout(() => document.title += " timer", 0);
                 </script>
                 """,
             url: origin
         )
         try await page.prepare(session: session, now: { now })
-        for _ in 0..<5 where page.nextTaskDeadline != nil {
-            _ = try await page.runDueTask(session: session)
-        }
-        #expect(page.title == (unbounded ? "start timer jobs" : "start jobs timer"))
+        _ = try await page.runDueTask(session: session)
+        #expect(page.title == "start jobs")
+        _ = try await page.runDueTask(session: session)
+        #expect(page.title == "start jobs timer")
         #expect(page.nextTaskDeadline == nil)
         #expect(page.diagnostics.isEmpty)
     }

@@ -5,17 +5,11 @@ import JavaScript
 import Networking
 import WebAssemblyBindings
 
-extension JSExecutionLimits {
-    // Web event loops resume the same queue after each batch. No job is
-    // rejected or discarded, even if callbacks continually enqueue successors.
-    static let webContent = Self(maximumJobsPerCheckpoint: 256)
-}
-
 /// Installs the browser host objects in a fresh realm per document.
 final class ScriptBridge {
     enum ReadyState: String { case loading, interactive, complete }
 
-    let context = JSContext(limits: .webContent, redactThrownValues: true)
+    let context = JSContext(limits: .init(), redactThrownValues: true)
     let prompt = ConsolePrompt()
     let imageRequests = DocumentImages()
     lazy var scriptLoader = DocumentScriptLoader(context: context) { [weak self] in
@@ -34,11 +28,6 @@ final class ScriptBridge {
     let fetches = ScriptFetches()
     var workers: WorkerHost?
     var policy: ScriptPolicy
-    private enum JobContinuation {
-        case ready
-        case deferred(ContinuousClock.Instant)
-    }
-    private var continuation: JobContinuation?
     private var rejections = JSPendingRejections<PageConsole.Rejection>(limit: .max)
     var cachedNames: [String: [Node]]?
     var needsLayout = false {
@@ -275,11 +264,7 @@ final class ScriptBridge {
         if let reply = scriptLoader.nextDeadline(now: timers.now()) {
             deadline = min(deadline ?? reply, reply)
         }
-        switch continuation {
-        case .none: return deadline
-        case .ready: return timers.now()
-        case .deferred(let time): return min(deadline ?? time, time)
-        }
+        return deadline
     }
 
     var hasDueTask: Bool {
@@ -288,9 +273,6 @@ final class ScriptBridge {
 
     func runNextTask(session: BrowserSession, execute: (Node, Result<Response, Error>) throws -> Void) throws
     {
-        // The host performs a checkpoint after each task. An immediate continuation
-        // takes that turn before a timer, while a sustained chain lets timers run.
-        if case .ready = continuation { return }
         if let load = readyLoad {
             pendingLoad = nil
             try load()
@@ -365,15 +347,9 @@ final class ScriptBridge {
             if needsLayout { try audio.reconcile(in: context) }
             let result = try context.performMicrotaskCheckpoint { reportException($0) }
             if result.pendingJobs == 0 {
-                continuation = nil
                 for rejection in rejections.drain() { reportException(rejection) }
-            } else if continuation == nil {
-                continuation = .ready
-            } else {
-                continuation = .deferred(timers.now().advanced(by: .milliseconds(4)))
             }
         } catch {
-            continuation = nil
             reportException(error)
         }
     }
@@ -390,7 +366,6 @@ final class ScriptBridge {
         }
         selectionEvents.removeAll()
         pendingSelectionChanges.removeAll()
-        continuation = nil
         context.promiseRejectionTracker = nil
         _ = rejections.drain()
         timers.cancelAll()

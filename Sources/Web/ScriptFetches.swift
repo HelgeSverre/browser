@@ -267,7 +267,7 @@ final class ScriptFetches {
 
     /// Start at a task boundary, after any document.cookie writes have committed.
     func startPending(session: BrowserSession, now: @escaping @Sendable () -> ContinuousClock.Instant) {
-        while !pending.isEmpty && active.count < Resources.maximumConcurrentRequests {
+        while !pending.isEmpty && active.count < session.requestConcurrency {
             let request = pending.removeFirst()
             if request.notifyChunks && deadlines.expired(request.id, at: now()) { continue }
             active[request.id] = Task { [inbox, deadlines] in

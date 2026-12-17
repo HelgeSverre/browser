@@ -1,0 +1,6 @@
+<!doctype html><meta charset="utf-8"><link rel="stylesheet" href="../common.css"><title>Item alignment inside grid cells</title>
+<style>div{display:grid;grid-template-columns:repeat(3,104px);grid-template-rows:80px;gap:4px}b{min-width:40px}</style>
+<section title="Stretch both axes"><div><b></b><b></b><b></b></div></section>
+<section title="Inline positions"><div><b style="justify-self:start"></b><b style="justify-self:center"></b><b style="justify-self:end"></b></div></section>
+<section title="Block positions"><div><b style="align-self:start"></b><b style="align-self:center"></b><b style="align-self:end"></b></div></section>
+<section title="Override centered items"><div style="place-items:center"><b style="place-self:stretch start"></b><b></b><b style="place-self:end stretch"></b></div></section>

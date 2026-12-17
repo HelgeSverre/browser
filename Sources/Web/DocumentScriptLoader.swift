@@ -80,11 +80,11 @@ final class DocumentScriptLoader {
     }
 
     func nextDeadline(now: ContinuousClock.Instant) -> ContinuousClock.Instant? {
-        guard hasPending, resources != nil else { return nil }
+        guard hasPending, let resources else { return nil }
         let response = ordered.first.flatMap { waiting[$0]?.ready } ?? inbox.nextDeadline
         if let importReady { return min(importReady, response ?? importReady) }
         if let response { return response }
-        if active.count < Resources.maximumConcurrentRequests {
+        if active.count < resources.session.requestConcurrency {
             // Host callbacks (for example a resize) may enqueue work outside a task.
             if !pending.isEmpty { return now }
             if let graph = dynamicImports.first?.graph, active[ObjectIdentifier(graph)] == nil { return now }
@@ -98,7 +98,7 @@ final class DocumentScriptLoader {
         if importReady == nil, let graph = dynamicImports.first?.graph, active[ObjectIdentifier(graph)] == nil
         {
             if let request = map.pendingFetch(in: graph) {
-                guard active.count < Resources.maximumConcurrentRequests else { return }
+                guard active.count < resources.session.requestConcurrency else { return }
                 start(ObjectIdentifier(graph), module: request, now: now) {
                     try await resources.module(request, policy: policy)
                 }
@@ -108,7 +108,7 @@ final class DocumentScriptLoader {
                 importReady = now()
             }
         }
-        while active.count < Resources.maximumConcurrentRequests, !pending.isEmpty {
+        while active.count < resources.session.requestConcurrency, !pending.isEmpty {
             let request = pending.removeFirst()
             start(request.id, now: now) { try await request.fetch(resources) }
         }

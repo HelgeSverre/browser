@@ -514,7 +514,7 @@ struct WorkerLoadingTests {
         let page = Page(
             html: """
                 <script>
-                  for (let i = 0; i < 6; ++i) fetch("pending.js");
+                  for (let i = 0; i < \(session.requestConcurrency); ++i) fetch("pending.js");
                   const x = new XMLHttpRequest();
                   x.open("GET", "empty");
                   x.timeout = 30;

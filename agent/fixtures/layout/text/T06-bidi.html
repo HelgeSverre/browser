@@ -1,0 +1,9 @@
+<!doctype html><meta charset="utf-8"><link rel="stylesheet" href="../common.css"><title>Text direction and clusters</title>
+<style>
+section > div { display:flex; gap:10px }
+b { padding:6px }
+</style>
+<section title="Bidirectional labels"><div dir="rtl"><b>שלום 123</b><b>رقم <bdi dir="ltr">A-42</bdi></b><b dir="ltr">Left שלום 12</b></div></section>
+<section title="CJK wrapping"><div lang="ja"><b style="width:7em">春の空、夏の海。秋の山、冬の雪。</b><b style="width:7em;word-break:keep-all">春の空、夏の海。秋の山、冬の雪。</b></div></section>
+<section title="Combining marks and emoji"><div style="overflow-wrap:anywhere;font:18px/24px sans-serif"><b style="width:3em">e&#769;e&#769;e&#769;e&#769;e&#769;e&#769;</b><b style="width:2.5em">👩‍🚀👩‍🚀👩‍🚀</b><b style="width:2.5em">👍🏽👍🏽👍🏽</b></div></section>
+<section title="Vertical inline flow"><div style="writing-mode:vertical-rl;height:100px;flex-direction:column" lang="ja"><b>春夏秋冬</b><b>第12章</b><b>第<i style="font-style:normal;text-combine-upright:all">12</i>章</b></div></section>

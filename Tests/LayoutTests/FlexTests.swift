@@ -38,19 +38,41 @@ struct FlexTests {
         #expect(width(of: fixture.items[1], in: result) == 200)
     }
 
-    @Test("flex-shrink uses scaled shrink factors")
-    func shrink() {
+    @Test("flex-shrink scales by the inner basis", arguments: [0, 20])
+    func shrink(padding: Int) {
+        let basis = "flex-basis:100px; flex-shrink:1"
         let fixture = flexFixture(
             container: "display:flex; width:150px",
-            items: ["flex-basis:100px; flex-shrink:1", "flex-basis:100px; flex-shrink:1"]
+            items: [basis + "; padding-left:\(padding)px", basis]
         )
         let result = LayoutEngine.render(
             fixture.document,
             css: fixture.css,
             viewport: CGSize(width: 500, height: 200)
         )
-        #expect(width(of: fixture.items[0], in: result) == 75)
-        #expect(width(of: fixture.items[1], in: result) == 75)
+        let content = (150 - CGFloat(padding)) / 2
+        #expect(width(of: fixture.items[0], in: result) == content + CGFloat(padding))
+        #expect(width(of: fixture.items[1], in: result) == content)
+    }
+
+    @Test("A definite flex basis uses box sizing on the main axis", arguments: ["row", "column"])
+    func basisBoxSizing(direction: String) {
+        let style = "flex:0 0 40px; padding:3px 5px; border:1px solid"
+        let fixture = flexFixture(
+            container: "display:flex; flex-direction:\(direction); width:max-content",
+            items: [style, style + "; box-sizing:border-box"]
+        )
+        let result = LayoutEngine.render(
+            fixture.document,
+            css: fixture.css,
+            viewport: CGSize(width: 300, height: 200)
+        )
+        let axis: KeyPath<CGRect, CGFloat> = direction == "row" ? \.width : \.height
+        let contentBox = frame(of: fixture.items[0], in: result)[keyPath: axis]
+        let borderBox = frame(of: fixture.items[1], in: result)[keyPath: axis]
+        #expect(contentBox == (direction == "row" ? 52 : 48))
+        #expect(borderBox == 40)
+        #expect(frame(of: fixture.container, in: result)[keyPath: axis] == contentBox + borderBox)
     }
 
     @Test("a max main size freezes a growing item before redistribution")
@@ -406,6 +428,75 @@ struct FlexTests {
         #expect(first.width == 30.25)
         #expect(second.width == 19.75)
         #expect(second.minX == first.maxX)
+    }
+
+    @Test("Nested flex items contribute their full width before flex shrinking", arguments: [140, 170])
+    func nestedContributions(available: Int) {
+        for (sizing, itemStyle, expected): (String, String, CGFloat) in [
+            ("max-content", "min-width:0", 400),
+            ("max-content", "flex:0 0 140px; min-width:0", 280),
+            ("max-content", "flex:0 0 140px", 400),
+            ("max-content", "flex:0 0 140px; width:160px", 320),
+            ("240px", "min-width:0", 240),
+        ] {
+            let fixture = flexFixture(
+                container: "display:flex; width:\(sizing)",
+                items: Array(repeating: "display:flex; \(itemStyle)", count: 2)
+            )
+            for item in fixture.items {
+                item.append(Node(tag: "div"))
+                item.append(Node(tag: "div"))
+            }
+            let result = LayoutEngine.render(
+                fixture.document,
+                css: fixture.css + "body { margin:0 } #flex > div > div { width:100px }",
+                viewport: CGSize(width: available, height: 200)
+            )
+            #expect(width(of: fixture.container, in: result) == expected)
+            #expect(frame(of: fixture.items[0].children[1], in: result).minX == expected / 4)
+        }
+    }
+
+    @Test("A shrink-to-fit flex row allows its nested items to wrap", arguments: [140, 170])
+    func nestedWrapping(available: Int) {
+        let fixture = flexFixture(
+            container: "position:absolute; left:0; display:flex",
+            items: ["display:flex; flex-wrap:wrap"]
+        )
+        let item = fixture.items[0]
+        item.append(Node(tag: "div"))
+        item.append(Node(tag: "div"))
+        let result = LayoutEngine.render(
+            fixture.document,
+            css: fixture.css
+                + "body { position:relative; margin:0 } #item0 > div { flex:none; width:100px; height:10px }",
+            viewport: CGSize(width: available, height: 200)
+        )
+        #expect(width(of: fixture.container, in: result) == CGFloat(available))
+        #expect(frame(of: item.children[1], in: result).minY == frame(of: item.children[0], in: result).maxY)
+    }
+
+    @Test(
+        "Only intrinsic word breaks reduce the automatic flex minimum",
+        arguments: ["overflow-wrap:anywhere", "word-break:break-all"]
+    )
+    func wordBreakMinimum(style: String) {
+        let fixture = flexFixture(
+            container: "display:flex; width:160px; align-items:flex-start; font:16px/20px Menlo",
+            items: ["flex:1; overflow-wrap:break-word", "flex:1; \(style)"],
+            contents: ["yellowjacket", "grasshoppers"]
+        )
+        let result = LayoutEngine.render(
+            fixture.document,
+            css: fixture.css,
+            viewport: CGSize(width: 300, height: 200)
+        )
+        let first = frame(of: fixture.items[0], in: result)
+        let second = frame(of: fixture.items[1], in: result)
+        #expect(first.width > 80)
+        #expect(first.height == 20)
+        #expect(second.maxX == frame(of: fixture.container, in: result).maxX)
+        #expect(second.height > first.height)
     }
 
     @Test("A max-content row fits the measured widths of its text items without shrinking them")

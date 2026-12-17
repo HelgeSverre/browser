@@ -1,0 +1,6 @@
+<!doctype html><meta charset="utf-8"><link rel="stylesheet" href="../common.css"><title>Automatic column minima</title>
+<style>div{display:flex;flex-direction:column;width:220px;height:80px;gap:4px}b:first-child{min-height:auto}span{display:block;height:80px}b:last-child{flex:none}</style>
+<section title="Visible minimum"><div><b><span></span></b><b></b></div></section>
+<section title="Explicit zero minimum"><div><b style="min-height:0"><span></span></b><b></b></div></section>
+<section title="Hidden overflow"><div><b style="overflow:hidden"><span></span></b><b></b></div></section>
+<section title="Scrollable overflow"><div><b style="overflow:auto"><span></span></b><b></b></div></section>

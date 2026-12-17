@@ -1,0 +1,11 @@
+<!doctype html><meta charset="utf-8"><link rel="stylesheet" href="../common.css"><title>Form alignment</title>
+<style>
+section > div { display:grid; grid-template-columns:max-content minmax(0,1fr); gap:8px 12px; align-items:baseline; padding:8px }
+label { justify-self:end; font-size:16px }
+input { font:inherit; min-width:0; padding:6px 8px; border:1px solid #2f5fd0; border-radius:4px }
+input:last-child { padding-block:10px; border-color:#0f7480 }
+</style>
+<section title="Grid baselines"><div><label for="a">Name</label><input id="a" value="River"><label for="b">Location</label><input id="b" value="West bank"></div></section>
+<section title="Centered labels"><div style="align-items:center"><label for="c">Name</label><input id="c" value="River"><label for="d">Location</label><input id="d" value="West bank"></div></section>
+<section title="Proportional label column"><div style="grid-template-columns:30% 1fr"><label for="e">Name</label><input id="e" value="River"><label for="f">Location</label><input id="f" value="West bank"></div></section>
+<section title="Flexible inline field"><div style="display:flex"><label for="g">Location</label><input id="g" style="flex:1" value="West bank"><b style="padding:6px 12px">Find</b></div></section>

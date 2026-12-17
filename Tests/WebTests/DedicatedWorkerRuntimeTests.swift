@@ -73,9 +73,10 @@ struct DedicatedWorkerRuntimeTests {
         #expect(await worker.run("1") == .terminated)
     }
 
-    @Test func terminateDiscardsWorkQueuedBehindTheCurrentTask() async {
-        let worker = DedicatedWorkerRuntime(limits: .init(maximumSteps: 10_000_000))
-        let active = Task { await worker.run("while (true) {}") }
+    @Test(arguments: ["while (true) {}", "function spin() { queueMicrotask(spin) } spin()"])
+    func terminateDiscardsWorkQueuedBehindTheCurrentTask(_ source: String) async {
+        let worker = DedicatedWorkerRuntime()
+        let active = Task { await worker.run(source) }
         for _ in 0..<100 where !worker.isExecuting { try? await Task.sleep(for: .milliseconds(1)) }
         #expect(worker.isExecuting)
 
