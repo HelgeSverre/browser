@@ -22,7 +22,7 @@ Browser is experimental. Web standards support is incomplete. The engine uses Sw
 
 ## Build and run
 
-Use macOS 15 or later and Xcode with Swift 6.2 or newer. The [preferred toolchain](.swift-version) is Swift 6.4.4. Install [just](https://just.systems/) for the app commands.
+Use macOS 15 or later and Xcode with Swift 6.2 or newer. The [preferred toolchain](.swift-version) is Swift 6.4.3. Install [just](https://just.systems/) for the app commands.
 
 ```sh
 swift run Browser                     # Launch without a saved profile
