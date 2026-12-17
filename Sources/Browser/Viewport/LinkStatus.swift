@@ -3,67 +3,6 @@ import Interface
 import Layout
 import Web
 
-/// A link's address split as the pill that shows it draws it: the scheme, the host and the rest.
-struct LinkAddress: Equatable, Sendable {
-    /// The scheme with what separates it from the rest, as `https://` or `mailto:`.
-    var scheme: String
-    /// The host with its port, drawn in the primary colour. For an address without a host, such as
-    /// `mailto:`, everything after the scheme.
-    var host: String
-    /// The path, query and fragment.
-    var rest: String
-
-    /// The address as the pill reads.
-    var text: String { scheme + host + rest }
-}
-
-extension LinkAddress {
-    /// Splits an absolute address, leaving out the user name and password. A script address shows
-    /// only its scheme, never its code.
-    init(_ url: URL) {
-        let text = url.absoluteString
-        guard let colon = text.firstIndex(of: ":") else {
-            self.init(scheme: "", host: text, rest: "")
-            return
-        }
-        let name = text[..<colon].lowercased()
-        let remainder = text[text.index(after: colon)...]
-        if name == "javascript" {
-            self.init(scheme: "javascript:", host: "", rest: "")
-        } else if remainder.hasPrefix("//") {
-            let afterSlashes = remainder.dropFirst(2)
-            let end = afterSlashes.firstIndex { "/?#".contains($0) } ?? afterSlashes.endIndex
-            let authority = afterSlashes[..<end]
-            let host =
-                authority.lastIndex(of: "@").map { authority[authority.index(after: $0)...] } ?? authority
-            self.init(scheme: name + "://", host: String(host), rest: String(afterSlashes[end...]))
-        } else {
-            self.init(scheme: name + ":", host: String(remainder), rest: "")
-        }
-    }
-}
-
-/// The link under the pointer in a viewport.
-struct LinkHover: Equatable {
-    /// The link's address as the document wrote it.
-    let href: String
-    /// Where the pointer is, in the viewport's coordinates.
-    let point: CGPoint
-}
-
-extension Frame {
-    /// The link the pointer at `point` is over, when the region it hit belongs to one. A link
-    /// inside an embedded document is not reported: its regions stay with that document.
-    func linkHover(over hit: DocumentHitRegion?, at point: CGPoint) -> LinkHover? {
-        guard
-            hit?.documentID == documentID,
-            let id = hitRegions.last(where: { $0.contains(point) })?.linkID,
-            let link = links.first(where: { $0.nodeID == id })
-        else { return nil }
-        return LinkHover(href: link.href, point: point)
-    }
-}
-
 /// Shows the address of the link under the pointer in a pill laid over the bottom of the page area.
 ///
 /// The pill shows at once when the pointer enters a link and follows it from link to link. When the
@@ -160,20 +99,5 @@ final class LinkStatus {
     private func stopFading() {
         pill.layer?.removeAllAnimations()
         pill.alphaValue = 1
-    }
-}
-
-extension BrowserWindow {
-    /// Shows the address of the link under the pointer in `tab`'s document while the tab is selected.
-    func showLinkAddresses(of tab: BrowserTab) {
-        tab.viewport.onLinkHover = { [weak self, weak tab] hover in
-            guard let self, let tab, tab === selectedTab, tab.page == nil else { return }
-            guard let hover, let url = tab.destination(of: hover.href), let area = linkStatus.pill.superview
-            else {
-                linkStatus.withdraw()
-                return
-            }
-            linkStatus.show(url, pointer: area.convert(hover.point, from: tab.viewport))
-        }
     }
 }
