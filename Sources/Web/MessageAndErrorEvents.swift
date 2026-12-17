@@ -28,7 +28,7 @@ package struct ScriptErrorInfo: Sendable, Equatable {
 }
 
 /// Event values are private slots so that cycles through data or error are collectible.
-private struct Attribute {
+struct EventAttribute {
     let name: String
     let slot: JSHostSlot
 
@@ -49,11 +49,11 @@ private struct Attribute {
 
 struct MessageEventFields {
     private let isWindow: Bool
-    private let data = Attribute("data")
-    private let origin = Attribute("origin")
-    private let lastEventID = Attribute("lastEventId")
-    private let source = Attribute("source")
-    private let ports = Attribute("ports")
+    private let data = EventAttribute("data")
+    private let origin = EventAttribute("origin")
+    private let lastEventID = EventAttribute("lastEventId")
+    private let source = EventAttribute("source")
+    private let ports = EventAttribute("ports")
     private let freeze: Result<JSCallback, Error>
 
     init(context: JSContext, isWindow: Bool) {
@@ -103,11 +103,11 @@ struct MessageEventFields {
 }
 
 struct ErrorEventFields {
-    private let message = Attribute("message")
-    private let filename = Attribute("filename")
-    private let line = Attribute("lineno")
-    private let column = Attribute("colno")
-    private let error = Attribute("error")
+    private let message = EventAttribute("message")
+    private let filename = EventAttribute("filename")
+    private let line = EventAttribute("lineno")
+    private let column = EventAttribute("colno")
+    private let error = EventAttribute("error")
 
     func install(on interface: JSHostInterface) {
         for field in [message, filename, line, column, error] { field.install(on: interface) }

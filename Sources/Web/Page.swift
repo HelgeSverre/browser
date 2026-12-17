@@ -789,6 +789,7 @@ public final class Page {
         package let focus: FocusChange?
         package let canceled: Bool
         package let handledKeyboardActivation: Bool
+        package let selectPicker: SelectPicker?
         package let title: String?
         package let navigation: DocumentNavigation?
         package let link: DocumentLink?
@@ -1073,6 +1074,7 @@ public final class Page {
             focus: focus,
             canceled: outcome.canceled,
             handledKeyboardActivation: outcome.handledKeyboardActivation,
+            selectPicker: outcome.selectPicker,
             title: scripts?.titleChanged == true ? title : nil,
             navigation: location.takeRequest(),
             link: outcome.link.map { DocumentLink(href: $0.href, target: $0.target, base: linkBaseURL) },
@@ -1103,6 +1105,7 @@ public final class Page {
             focus: update.focus,
             canceled: update.canceled,
             handledKeyboardActivation: update.handledKeyboardActivation,
+            selectPicker: update.selectPicker,
             title: nil,
             navigation: nil,
             link: update.link

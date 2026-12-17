@@ -1,3 +1,4 @@
+import DOM
 import Foundation
 import Networking
 import Testing
@@ -13,6 +14,63 @@ import Web
         try await page.prepare(session: BrowserSession())
         #expect(page.diagnostics.isEmpty)
         return page.title
+    }
+
+    @Test func pickerCommitsLiveSelectionBeforeBubblingEvents() async throws {
+        let page = Page(
+            html: """
+                <title></title><select><option>One</option><optgroup disabled label="Group"><option>X</option></optgroup>
+                <option value="two" label="Two">Other</option></select>
+                <script>
+                  const s = document.querySelector("select");
+                  for (const type of ["input", "change"]) {
+                    document.addEventListener(type, e => {
+                      if (e.target === s)
+                        document.title += [type, s.value, s.selectedIndex, e.composed].join(":") + ";";
+                    });
+                  }
+                  s.addEventListener("keydown", e => e.preventDefault(), {once:true});
+                  s.value = "two";
+                  s.selectedIndex = 0;
+                </script>
+                """,
+            url: URL(string: "https://example.org/")!
+        )
+        defer { page.close() }
+        let session = BrowserSession()
+        try await page.prepare(session: session)
+        let select = try #require(page.document.descendants.first { $0.tag == "select" })
+        let id = ObjectIdentifier(select)
+        func send(_ action: DocumentInput.Action) async throws -> Page.TaskUpdate? {
+            let input = DocumentInput(documentID: ObjectIdentifier(page.document), action: action)
+            return try await page.runDueTask(session: session, input: input)
+        }
+        _ = try await send(.focus(id))
+        let key = KeyboardEventDetails(key: " ", code: "Space")
+        let canceled = try await send(.key(key, down: true))
+        #expect(canceled?.canceled == true)
+        #expect(canceled?.selectPicker == nil)
+        func open() async throws -> SelectPicker {
+            let update = try await send(.key(key, down: true))
+            #expect(update?.handledKeyboardActivation == true)
+            return try #require(update?.selectPicker)
+        }
+        for choice in [nil, 0, 1] {
+            let picker = try await open()
+            _ = try await send(.select(picker.id, index: choice))
+            _ = try await send(.select(picker.id, index: 2))
+            #expect(select.selectedIndex == 0)
+        }
+        let stale = try await open()
+        select.options[2].setAttribute("disabled", value: "")
+        _ = try await send(.select(stale.id, index: 2))
+        select.options[2].removeAttribute("disabled")
+        #expect(page.title.isEmpty)
+        let picker = try await open()
+        let update = try await send(.select(picker.id, index: 2))
+        #expect(update?.needsLayout == true)
+        #expect(page.title == "input:two:2:true;change:two:2:false;")
+        #expect(page.diagnostics.isEmpty)
     }
 
     @Test func liveOptionsFollowOwnershipAndTreeOrder() async throws {

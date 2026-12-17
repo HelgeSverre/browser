@@ -192,11 +192,4 @@ extension Node {
             try input.dispatchInputAndChange()
         }
     }
-
-    private func dispatchInputAndChange() throws(DOMEventError) {
-        let input = DOMEvent(type: "input", bubbles: true)
-        input.composed = true
-        try dispatchEvent(input)
-        try dispatchEvent(DOMEvent(type: "change", bubbles: true))
-    }
 }

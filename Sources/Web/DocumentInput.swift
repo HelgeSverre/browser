@@ -29,6 +29,7 @@ package struct DocumentInput: Sendable {
             mouse: MouseEventDetails
         )
         case focus(ObjectIdentifier?)
+        case select(UUID, index: Int?)
         case key(KeyboardEventDetails, down: Bool)
     }
 
@@ -105,6 +106,7 @@ final class DocumentInteraction {
     private var press: (path: [Node], button: Int)?
     private var keyboardPress: [Node] = []
     private var pendingChanges: UserActionState = []
+    private var selectSession: SelectSession?
 
     init(document: Node) {
         self.document = document
@@ -117,6 +119,7 @@ final class DocumentInteraction {
         var link: (href: String, target: String?)?
         var canceled = false
         var handledKeyboardActivation = false
+        var selectPicker: SelectPicker?
     }
 
     private func element(_ id: ObjectIdentifier?) -> Node? {
@@ -157,6 +160,11 @@ final class DocumentInteraction {
     ) throws -> Result {
         var result = Result()
         switch action {
+        case .select(let id, let index):
+            guard let session = selectSession, session.picker.id == id else { break }
+            selectSession = nil
+            guard canPick(session.select) else { break }
+            try session.commit(index)
         case .focus(let id):
             releaseKeyboardPress()
             if let id {
@@ -177,6 +185,14 @@ final class DocumentInteraction {
             let pressed = keyboardPress.first
             if !down, details.code == "Space" { releaseKeyboardPress() }
             guard !result.canceled else { break }
+            if down, !details.modifiers.metaKey, !details.modifiers.ctrlKey,
+                ["Space", "Enter", "NumpadEnter", "ArrowUp", "ArrowDown"].contains(details.code),
+                let focused, canPick(focused)
+            {
+                result.handledKeyboardActivation = true
+                if !details.isRepeat { result.selectPicker = openPicker(focused) }
+                break
+            }
             try activateFromKeyboard(details, down: down, target: focused, pressed: pressed, into: &result)
         case .pointer(let phase, let id, let focusID, let mouse):
             let target = element(id)
@@ -202,6 +218,7 @@ final class DocumentInteraction {
                 result.canceled = !allowed
                 if allowed, mouse.button == 0 {
                     focus.focusFromPointer(element(focusID))
+                    if let target, canPick(target) { result.selectPicker = openPicker(target) }
                 }
             case .up:
                 let original = press
@@ -228,6 +245,18 @@ final class DocumentInteraction {
         }
         result.changes.formUnion(takePendingChanges())
         return result
+    }
+
+    private func canPick(_ select: Node) -> Bool {
+        select.isDropDownSelect && focus.focused === select && !select.excludedFromInteraction
+            && select.elementAncestors.last?.parent === document && focus.isRendered?(select) != false
+    }
+
+    private func openPicker(_ select: Node) -> SelectPicker? {
+        guard !select.options.isEmpty else { return nil }
+        let session = SelectSession(select)
+        selectSession = session
+        return session.picker
     }
 
     func takePendingChanges() -> UserActionState {
@@ -257,6 +286,7 @@ final class DocumentInteraction {
     }
 
     private func focusDidChange() {
+        if focus.focused !== selectSession?.select { selectSession = nil }
         if focus.focused !== keyboardPress.first { releaseKeyboardPress() }
     }
 
