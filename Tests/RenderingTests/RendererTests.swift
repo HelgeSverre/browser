@@ -10,6 +10,26 @@ import XCTest
 @testable import Rendering
 
 final class RendererTests: XCTestCase {
+    func testAutomaticReductionSamplesPixelCentersBeforeTheFirstMipLevel() throws {
+        let row: [UInt8] = (0..<6).flatMap { [0, UInt8($0 % 2) * 224, 0, 255] }
+        let source = try rgbaImage(width: 6, height: 3, pixels: row + row + row)
+        let list = DisplayList(
+            size: CGSize(width: 5, height: 4),
+            commands: [
+                .image(source, CGRect(x: 0, y: 0, width: 5, height: 2)),
+                .image(source, CGRect(x: 0, y: 2, width: 4, height: 2)),
+            ]
+        )
+        func check(_ image: CGImage) {
+            // Map destination centers to the source and truncate the bilinear weights to sixteenths.
+            XCTAssertEqual((0..<5).map { pixel(image, x: $0, y: 0)[1] }, [14, 168, 112, 70, 196])
+            XCTAssertEqual((0..<4).map { pixel(image, x: $0, y: 2)[1] }, [56, 56, 168, 168])
+        }
+        check(try SoftwareRenderer.render(list))
+        try requireMetal()
+        check(try MetalRenderer().render(list))
+    }
+
     func testImageRenderingInheritsAndKeepsIntegralEnlargementsSharp() throws {
         let colors: [UInt8] = [255, 0, 0, 255, 0, 0, 255, 255]
         let source = try rgbaImage(width: 2, height: 1, pixels: colors)
