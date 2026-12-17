@@ -14,6 +14,7 @@ let package = Package(
     ],
     targets: [
         .target(name: "Commands"),
+        .target(name: "LineEditor"),
         .target(name: "DOM"),
         .target(name: "HTML", dependencies: ["DOM"]),
         .target(name: "CSS", dependencies: ["DOM"]),
@@ -50,7 +51,7 @@ let package = Package(
         .executableTarget(name: "Gallery", dependencies: ["Interface"]),
         .executableTarget(
             name: "JavaScriptShell",
-            dependencies: ["Commands", "JavaScript", "JavaScriptTesting"],
+            dependencies: ["Commands", "JavaScript", "JavaScriptTesting", "LineEditor"],
             resources: [.copy("../../VERSION")]
         ),
         .executableTarget(
@@ -69,6 +70,7 @@ let package = Package(
         .target(name: "ConformanceSupport", dependencies: ["Networking"], path: "Tests/ConformanceSupport"),
         .testTarget(name: "BenchmarkTests", dependencies: ["Benchmarks"]),
         .testTarget(name: "CommandsTests", dependencies: ["Commands"]),
+        .testTarget(name: "LineEditorTests", dependencies: ["LineEditor"]),
         .testTarget(name: "JavaScriptShellTests", dependencies: ["JavaScriptShell"]),
         .testTarget(name: "SnapshotTests", dependencies: ["Snapshot", "PixelTest"]),
         .testTarget(name: "SpecGenTests", dependencies: ["SpecGen"]),

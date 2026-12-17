@@ -1,4 +1,5 @@
 import Foundation
+import LineEditor
 import Testing
 
 @testable import JavaScriptShell
@@ -142,13 +143,121 @@ struct ShellTests {
         #expect(shell.lines == ["9"])
     }
 
+    @Test("REPL binds _ and _error, respects user reassignment, and quotes top-level strings")
+    func replAutoBindingsAndFormatting() {
+        let shell = Session()
+        shell.lines = [
+            "6 * 7",
+            "_ + 1",
+            #""123""#,
+            #"console.log("123")"#,
+            "123",
+            "missingIdentifier",
+            "_error.includes('ReferenceError')",
+            "_ = 99",
+            "1 + 1",
+            "_",
+            ".exit",
+        ]
+        #expect(shell.run("-i") == 0)
+        #expect(shell.output == "42\n43\n\"123\"\n123\n123\ntrue\n99\n2\n99\n")
+        #expect(shell.errors.contains("ReferenceError"))
+    }
+
+    @Test("REPL Ctrl-C clears multiline input and exits on two consecutive interrupts")
+    func replInterrupts() {
+        let shell = Session()
+        shell.inputs = [
+            .line("function partial() {"),
+            .interrupted,
+            .line("1 + 2"),
+            .interrupted,
+            .interrupted,
+            .line("999"),
+        ]
+        #expect(shell.run("-i") == 0)
+        #expect(shell.output.contains("3\n"))
+        #expect(shell.output.contains("Ctrl+C again"))
+        #expect(!shell.output.contains("999"))
+        #expect(shell.inputs == [.line("999")])
+    }
+
+    @Test("REPL dot-commands support .clear, .load, .save, numeric .5, and unknown commands")
+    func replDotCommands() throws {
+        let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let loadedFile = dir.appending(path: "helper.js")
+        let savedFile = dir.appending(path: "saved.js")
+        try "const loadedValue = 19; loadedValue + 1".write(to: loadedFile, atomically: true, encoding: .utf8)
+
+        let shell = Session()
+        shell.lines = [
+            "let temp = 5",
+            ".5",
+            ".bogus",
+            ".load \(loadedFile.path(percentEncoded: false))",
+            "loadedValue",
+            ".save \(savedFile.path(percentEncoded: false))",
+            ".clear",
+            "typeof temp",
+            ".exit",
+        ]
+        #expect(shell.run("-i") == 0)
+        #expect(shell.output.contains("0.5\n"))
+        #expect(shell.output.contains("20\n"))
+        #expect(shell.output.contains("19\n"))
+        #expect(shell.output.contains("Session cleared.\n"))
+        #expect(shell.output.contains("\"undefined\"\n"))
+        #expect(shell.errors.contains("Unknown command: .bogus"))
+
+        let saved = try String(contentsOf: savedFile, encoding: .utf8)
+        #expect(saved.contains("let temp = 5"))
+        #expect(saved.contains("loadedValue"))
+        #expect(!saved.contains(".clear"))
+    }
+
+    @Test("REPL resolves history path from environment")
+    func replHistoryPath() {
+        #expect(REPL.defaultHistoryURL(environment: ["JS_HISTORY_FILE": ""]) == nil)
+        #expect(
+            REPL.defaultHistoryURL(environment: ["JS_HISTORY_FILE": "/tmp/custom_hist"])?.path(
+                percentEncoded: false
+            )
+                == "/tmp/custom_hist"
+        )
+        #expect(
+            REPL.defaultHistoryURL(environment: ["XDG_STATE_HOME": "/tmp/state"])?.path(percentEncoded: false)
+                == "/tmp/state/browser-js/history"
+        )
+        #expect(
+            REPL.defaultHistoryURL(environment: ["HOME": "/tmp/home"])?.path(percentEncoded: false)
+                == "/tmp/home/.local/state/browser-js/history"
+        )
+    }
+
     private final class Session {
         var lines: [String] = []
+        var inputs: [LineEditorResult]?
         var output = ""
         var errors = ""
 
         func run(_ arguments: String...) -> Int32 {
-            Shell(
+            if inputs != nil {
+                return Shell(
+                    interactive: false,
+                    readPrompt: { _ in
+                        guard var list = self.inputs, !list.isEmpty else { return .eof }
+                        let first = list.removeFirst()
+                        self.inputs = list
+                        return first
+                    },
+                    write: { self.output += $0 },
+                    diagnose: { self.errors += $0 }
+                ).run(arguments)
+            }
+            return Shell(
                 interactive: false,
                 nextLine: { self.lines.isEmpty ? nil : self.lines.removeFirst() },
                 write: { self.output += $0 },
