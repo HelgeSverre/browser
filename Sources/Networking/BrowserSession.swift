@@ -24,6 +24,8 @@ public enum NavigationSource: Sendable, Equatable {
 }
 
 public struct Response: Sendable {
+    /// For a streamed attachment the body is delivered here and data remains empty.
+    public fileprivate(set) var download: Download?
     public let data: Data
     public let url: URL
     public let status: Int
@@ -192,10 +194,12 @@ public actor BrowserSession {
     }
 
     /// Loads a top-level document with the request context established by its source.
+    /// A download folder opts in to handing off attachments after the headers pass policy.
     public func navigate(
         to url: URL,
         source: NavigationSource = .direct,
         requestPolicy: ResourceRequestPolicy? = nil,
+        downloadFolder: URL? = nil,
         inspector: NetworkLog.Source? = nil
     ) async throws -> Response {
         let provenance: (site: URL?, context: CookieContext) =
@@ -212,6 +216,7 @@ public actor BrowserSession {
             kind: .navigation,
             cachePolicy: source.cachePolicy,
             requestPolicy: requestPolicy,
+            downloadFolder: downloadFolder,
             inspector: inspector
         ).response
     }
@@ -349,6 +354,7 @@ public actor BrowserSession {
         script: ScriptRequest? = nil,
         referrer: RequestReferrer? = nil,
         opaqueImport: Bool = false,
+        downloadFolder: URL? = nil,
         streamLimit: Int? = nil,
         inspector: NetworkLog.Source?
     ) async throws -> Transfer {
@@ -392,21 +398,24 @@ public actor BrowserSession {
                 hop?.prepare(&request)
                 let collector = ResponseCollector(
                     limit: streamLimit ?? Self.maximumResponseBytes,
+                    downloadFolder: downloadFolder,
                     hop: hop,
                     streaming: streamLimit != nil
                 )
                 let task = session.dataTask(with: request)
-                let (data, http) = try await collector.load(task)
+                let result = try await collector.load(task)
+                let http = result.response
+                let awaitingDecision = streamLimit != nil || result.pending != nil
                 var handedOff = false
                 defer {
-                    if streamLimit != nil && !handedOff { collector.cancel(task) }
+                    if awaitingDecision && !handedOff { collector.cancel(task) }
                 }
                 try Task.checkCancellation()
                 var fields = try responseHeaders(http, streaming: streamLimit != nil)
                 let cookies = fields.removeValue(forKey: "set-cookie") ?? []
                 fields.removeValue(forKey: "set-cookie2")
                 var response = Response(
-                    data: data,
+                    data: result.data,
                     url: current,
                     status: http.statusCode,
                     mimeType: nil,
@@ -425,9 +434,13 @@ public actor BrowserSession {
                 guard let redirected = redirectURL(from: http, relativeTo: current) else {
                     response.redirected = redirects > 0
                     response.crossedOrigin = crossedOrigin
-                    if streamLimit != nil {
-                        try collector.accept(received ?? response)
+                    if awaitingDecision {
+                        // Hand off only after policy and cookie processing. The collector
+                        // owns the inspector hop until the body finishes or is cancelled.
+                        try Task.checkCancellation()
+                        try collector.accept(received ?? response, writer: result.pending?.writer)
                         handedOff = true
+                        response.download = result.pending?.download
                     } else {
                         hop?.finish(received ?? response)
                     }

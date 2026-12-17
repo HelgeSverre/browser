@@ -1,0 +1,242 @@
+import CoreGraphics
+
+/// The kit's line icons. Each is drawn in a 24-unit box with the y axis pointing down, and stroked.
+public enum Icon: CaseIterable, Sendable {
+    case back, forward, reload, download, sidebar, more
+    case search, star, close, plus, check, chevronRight, chevronDown
+    case folder, audio, muted, appearance, tabs, bookmark, shield, history, sliders
+    case terminal, errorMark, warningMark, infoMark, chevronLeft, clear, filter, dockSide, dockBottom
+
+    /// The side of the box the paths are drawn in.
+    public static let box: CGFloat = 24
+
+    /// Stroke width in box units.
+    public var lineWidth: CGFloat {
+        switch self {
+        case .close, .chevronRight, .chevronDown, .chevronLeft, .errorMark, .warningMark, .infoMark: 2
+        case .check, .more: 3
+        default: 1.75
+        }
+    }
+
+    /// The glyph's outline in box units, y down.
+    public var path: CGPath {
+        switch self {
+        case .back: PathData.path("M15 5l-7 7 7 7")
+        case .forward: PathData.path("M9 5l7 7-7 7")
+        case .reload: PathData.path("M20 12a8 8 0 1 1-2.3-5.6M20 4v5h-5")
+        case .download: PathData.path("M12 4v11M7 11l5 5 5-5M5 20h14")
+        case .sidebar: PathData.path("M4 5h16v14H4zM9 5v14")
+        case .more: PathData.path("M5 12h.01M12 12h.01M19 12h.01")
+        case .search: PathData.path("M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM20 20l-4-4")
+        case .star:
+            PathData.path("M12 4l2.5 5.2 5.7.8-4.1 4 1 5.6L12 17l-5.1 2.6 1-5.6-4.1-4 5.7-.8z")
+        case .close: PathData.path("M6 6l12 12M18 6L6 18")
+        case .plus: PathData.path("M12 5v14M5 12h14")
+        case .check: PathData.path("M5 12l5 5 9-10")
+        case .chevronRight: PathData.path("M9 6l6 6-6 6")
+        case .chevronDown: PathData.path("M6 9l6 6 6-6")
+        case .folder:
+            PathData.path("M3 7a1 1 0 0 1 1-1h5l2 2h9a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z")
+        case .audio: PathData.path("M4 10v4h3l5 4V6L7 10zM16 9a4 4 0 0 1 0 6")
+        case .muted: PathData.path("M4 10v4h3l5 4V6L7 10zM16 10l4 4M20 10l-4 4")
+        case .appearance:
+            PathData.path(
+                "M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8zM12 2v2M12 20v2M2 12h2M20 12h2"
+                    + "M5 5l1.5 1.5M17.5 17.5L19 19M19 5l-1.5 1.5M6.5 17.5L5 19"
+            )
+        case .tabs: PathData.path("M4 9h16v10H4zM4 9V5h7v4")
+        case .bookmark: PathData.path("M7 4h10v16l-5-4-5 4z")
+        case .shield: PathData.path("M12 3l8 3v6c0 4.5-3.2 7.9-8 9-4.8-1.1-8-4.5-8-9V6z")
+        case .history: PathData.path("M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 7v5l3 2")
+        case .sliders: PathData.path("M4 7h10M18 7h2M4 17h4M12 17h8M14 5v4M8 15v4")
+        case .terminal: PathData.path("M4 5h16v14H4zM8 10l3 2.5L8 15M13 15h3")
+        case .errorMark: PathData.path("M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM9 9l6 6M15 9l-6 6")
+        case .warningMark: PathData.path("M12 4l9 16H3l9-16zM12 10v4M12 17v.5")
+        case .infoMark: PathData.path("M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 11v6M12 7.5v.5")
+        case .chevronLeft: PathData.path("M15 6l-6 6 6 6")
+        case .clear: PathData.path("M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16zM6.5 6.5l11 11")
+        case .filter: PathData.path("M4 6h16M7 12h10M10 18h4")
+        case .dockSide: PathData.path("M4 5h16v14H4zM14 5v14")
+        case .dockBottom: PathData.path("M4 5h16v14H4zM4 14h16")
+        }
+    }
+
+    /// The outline scaled to a square of `side` points for a layer whose y axis points up.
+    public func path(side: CGFloat) -> CGPath {
+        let scale = side / Self.box
+        var flip = CGAffineTransform(translationX: 0, y: side).scaledBy(x: scale, y: -scale)
+        return path.copy(using: &flip) ?? path
+    }
+}
+
+/// Builds a path from the subset of SVG path data the kit's icons use: M, L, H, V, C, A and Z in both cases.
+enum PathData {
+    static func path(_ data: String) -> CGPath {
+        var scanner = Scanner(data)
+        let path = CGMutablePath()
+        var current = CGPoint.zero
+        var start = CGPoint.zero
+        var command: Character = "M"
+        while let next = scanner.command(after: command) {
+            command = next
+            let relative = next.isLowercase
+            func point() -> CGPoint? {
+                guard let x = scanner.number(), let y = scanner.number() else { return nil }
+                return relative ? CGPoint(x: current.x + x, y: current.y + y) : CGPoint(x: x, y: y)
+            }
+            switch next.uppercased() {
+            case "M":
+                guard let target = point() else { return path }
+                path.move(to: target)
+                current = target
+                start = target
+                // Further coordinate pairs after a move are lines.
+                command = relative ? "l" : "L"
+            case "L":
+                guard let target = point() else { return path }
+                path.addLine(to: target)
+                current = target
+            case "H":
+                guard let x = scanner.number() else { return path }
+                current.x = relative ? current.x + x : x
+                path.addLine(to: current)
+            case "V":
+                guard let y = scanner.number() else { return path }
+                current.y = relative ? current.y + y : y
+                path.addLine(to: current)
+            case "C":
+                guard let first = point(), let second = point(), let target = point() else { return path }
+                path.addCurve(to: target, control1: first, control2: second)
+                current = target
+            case "A":
+                guard let rx = scanner.number(), let ry = scanner.number(), let rotation = scanner.number(),
+                    let large = scanner.flag(), let sweep = scanner.flag(), let target = point()
+                else { return path }
+                addArc(
+                    to: path,
+                    from: current,
+                    to: target,
+                    radii: CGSize(width: abs(rx), height: abs(ry)),
+                    rotation: rotation * .pi / 180,
+                    large: large,
+                    sweep: sweep
+                )
+                current = target
+            case "Z":
+                path.closeSubpath()
+                current = start
+            default:
+                return path
+            }
+        }
+        return path
+    }
+
+    /// Adds an SVG elliptical arc, converting its end points to a centre and angles (SVG 2, appendix B.2.4).
+    private static func addArc(
+        to path: CGMutablePath,
+        from: CGPoint,
+        to: CGPoint,
+        radii: CGSize,
+        rotation: CGFloat,
+        large: Bool,
+        sweep: Bool
+    ) {
+        guard radii.width > 0, radii.height > 0, from != to else {
+            path.addLine(to: to)
+            return
+        }
+        var rx = radii.width
+        var ry = radii.height
+        let cosine = cos(rotation)
+        let sine = sin(rotation)
+        let dx = (from.x - to.x) / 2
+        let dy = (from.y - to.y) / 2
+        let x = cosine * dx + sine * dy
+        let y = -sine * dx + cosine * dy
+        let excess = x * x / (rx * rx) + y * y / (ry * ry)
+        if excess > 1 {
+            rx *= excess.squareRoot()
+            ry *= excess.squareRoot()
+        }
+        let numerator = rx * rx * ry * ry - rx * rx * y * y - ry * ry * x * x
+        let denominator = rx * rx * y * y + ry * ry * x * x
+        let factor = (large != sweep ? 1 : -1) * max(0, numerator / denominator).squareRoot()
+        let centerX = factor * rx * y / ry
+        let centerY = factor * -ry * x / rx
+        let center = CGPoint(
+            x: cosine * centerX - sine * centerY + (from.x + to.x) / 2,
+            y: sine * centerX + cosine * centerY + (from.y + to.y) / 2
+        )
+        let startAngle = atan2((y - centerY) / ry, (x - centerX) / rx)
+        var delta = atan2((-y - centerY) / ry, (-x - centerX) / rx) - startAngle
+        if sweep, delta < 0 { delta += 2 * .pi }
+        if !sweep, delta > 0 { delta -= 2 * .pi }
+        let transform = CGAffineTransform(translationX: center.x, y: center.y)
+            .rotated(by: rotation)
+            .scaledBy(x: rx, y: ry)
+        path.addRelativeArc(
+            center: .zero,
+            radius: 1,
+            startAngle: startAngle,
+            delta: delta,
+            transform: transform
+        )
+    }
+
+    private struct Scanner {
+        private let characters: [Character]
+        private var index = 0
+
+        init(_ text: String) { characters = Array(text) }
+
+        private mutating func skipSeparators() {
+            while index < characters.count, characters[index] == " " || characters[index] == "," {
+                index += 1
+            }
+        }
+
+        /// The next command letter, or the previous command when more numbers follow it.
+        mutating func command(after previous: Character) -> Character? {
+            skipSeparators()
+            guard index < characters.count else { return nil }
+            if characters[index].isLetter {
+                index += 1
+                return characters[index - 1]
+            }
+            return previous.uppercased() == "Z" ? nil : previous
+        }
+
+        mutating func number() -> CGFloat? {
+            skipSeparators()
+            var text = ""
+            var seenPoint = false
+            while index < characters.count {
+                let character = characters[index]
+                if character.isNumber {
+                    text.append(character)
+                } else if character == ".", !seenPoint {
+                    seenPoint = true
+                    text.append(character)
+                } else if character == "-" || character == "+", text.isEmpty {
+                    text.append(character)
+                } else {
+                    break
+                }
+                index += 1
+            }
+            return Double(text).map { CGFloat($0) }
+        }
+
+        /// An arc flag: one digit, which may touch the number after it.
+        mutating func flag() -> Bool? {
+            skipSeparators()
+            guard index < characters.count, characters[index] == "0" || characters[index] == "1" else {
+                return nil
+            }
+            index += 1
+            return characters[index - 1] == "1"
+        }
+    }
+}

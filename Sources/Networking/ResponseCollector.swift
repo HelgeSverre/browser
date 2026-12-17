@@ -31,8 +31,19 @@ package final class ResponseStream: Sendable {
 /// A streaming request hands the response decision back to BrowserSession
 /// before accepting the body. Buffered requests still complete at EOF.
 final class ResponseCollector: NSObject, URLSessionDataDelegate {
+    struct PendingDownload: Sendable {
+        let download: Download
+        let writer: DownloadWriter
+    }
+
+    struct Received: Sendable {
+        let data: Data
+        let response: HTTPURLResponse
+        var pending: PendingDownload?
+    }
+
     private static let chunkSize = 64 * 1024
-    private typealias Head = CheckedContinuation<(Data, HTTPURLResponse), Error>
+    private typealias Head = CheckedContinuation<Received, Error>
     private typealias Decision = @Sendable (URLSession.ResponseDisposition) -> Void
     private struct Transfer {
         var head: Head?
@@ -45,6 +56,7 @@ final class ResponseCollector: NSObject, URLSessionDataDelegate {
         var finished = false
         var error: Error?
         var approved: Response?
+        var writer: DownloadWriter?
         var preview = Data()
 
         mutating func read() -> Data {
@@ -57,17 +69,19 @@ final class ResponseCollector: NSObject, URLSessionDataDelegate {
     }
 
     private let limit: Int
+    private let downloadFolder: URL?
     private let hop: NetworkLog.Hop?
     private let streaming: Bool
     private let transfer = Mutex(Transfer())
 
-    init(limit: Int, hop: NetworkLog.Hop?, streaming: Bool) {
+    init(limit: Int, downloadFolder: URL?, hop: NetworkLog.Hop?, streaming: Bool) {
+        self.downloadFolder = downloadFolder
         self.hop = hop
         self.limit = limit
         self.streaming = streaming
     }
 
-    func load(_ task: URLSessionDataTask) async throws -> (Data, HTTPURLResponse) {
+    func load(_ task: URLSessionDataTask) async throws -> Received {
         task.delegate = self
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
@@ -85,10 +99,11 @@ final class ResponseCollector: NSObject, URLSessionDataDelegate {
 
     /// Only called for an allowed, final streaming response. The inspector
     /// gets the unfiltered metadata separately from the script-facing head.
-    func accept(_ response: Response) throws {
+    func accept(_ response: Response, writer: DownloadWriter?) throws {
         let decision = try transfer.withLock { state -> Decision? in
             if let error = state.error { throw error }
             state.approved = response
+            state.writer = writer
             defer { state.decision = nil }
             return state.decision
         }
@@ -144,11 +159,23 @@ final class ResponseCollector: NSObject, URLSessionDataDelegate {
         didReceive response: URLResponse,
         completionHandler: @escaping @Sendable (URLSession.ResponseDisposition) -> Void
     ) {
-        // A HEAD Content-Length describes the corresponding GET representation.
-        if dataTask.originalRequest?.httpMethod != "HEAD", response.expectedContentLength > Int64(limit) {
+        var pending: PendingDownload?
+        if let downloadFolder, let http = response as? HTTPURLResponse, http.isDownload {
+            // Attachments stream to disk without occupying the in-memory body budget.
+            // No file is opened and no writer is installed until the session accepts.
+            let updates = AsyncStream<Download.State>.makeStream(bufferingPolicy: .bufferingNewest(1))
+            let writer = DownloadWriter(folder: downloadFolder, response: http, updates: updates.continuation)
+            let download = Download(filename: writer.filename, updates: updates.stream, task: dataTask)
+            pending = PendingDownload(download: download, writer: writer)
+        } else if dataTask.originalRequest?.httpMethod != "HEAD",
+            response.expectedContentLength > Int64(limit)
+        {
+            // HEAD reports the size of the corresponding GET without transferring its body.
             finish(dataTask, error: BrowserSessionError.responseTooLarge)
             completionHandler(.cancel)
-        } else if !streaming {
+            return
+        }
+        if !streaming && pending == nil {
             completionHandler(.allow)
         } else if let http = response as? HTTPURLResponse {
             let head = transfer.withLock { state -> Head? in
@@ -157,7 +184,11 @@ final class ResponseCollector: NSObject, URLSessionDataDelegate {
                 state.decision = completionHandler
                 return head
             }
-            if let head { head.resume(returning: (Data(), http)) } else { completionHandler(.cancel) }
+            if let head {
+                head.resume(returning: Received(data: Data(), response: http, pending: pending))
+            } else {
+                completionHandler(.cancel)
+            }
         } else {
             finish(dataTask, error: BrowserSessionError.nonHTTPResponse(response.url))
             completionHandler(.cancel)
@@ -166,15 +197,19 @@ final class ResponseCollector: NSObject, URLSessionDataDelegate {
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
         guard !data.isEmpty else { return }
-        let overflow = transfer.withLock { state in
-            guard !state.closed else { return false }
-            guard data.count <= limit - state.count else { return true }
+        let failure = transfer.withLock { state -> Error? in
+            guard !state.closed else { return nil }
+            if let written = state.writer?.append(data) {
+                guard written else { return URLError(.cannotWriteToFile) }
+            } else {
+                guard data.count <= limit - state.count else { return BrowserSessionError.responseTooLarge }
+                state.body.append(data)
+            }
             state.count += data.count
-            state.body.append(data)
-            guard streaming else { return false }
-            if hop?.isRecording == true {
+            if state.approved != nil, hop?.isRecording == true {
                 state.preview.append(data.prefix(NetworkLog.previewLimit - state.preview.count))
             }
+            guard streaming else { return nil }
             if let reader = state.reader {
                 state.reader = nil
                 reader.resume(returning: state.read())
@@ -185,10 +220,10 @@ final class ResponseCollector: NSObject, URLSessionDataDelegate {
                 state.suspended = true
                 dataTask.suspend()
             }
-            return false
+            return nil
         }
-        if overflow {
-            finish(dataTask, error: BrowserSessionError.responseTooLarge)
+        if let failure {
+            finish(dataTask, error: failure)
             dataTask.cancel()
         }
     }
@@ -220,6 +255,7 @@ final class ResponseCollector: NSObject, URLSessionDataDelegate {
                 if !streaming { state.body = Data() }
                 state.preview = Data()
                 state.approved = nil
+                state.writer = nil
             }
             return state
         }
@@ -232,6 +268,9 @@ final class ResponseCollector: NSObject, URLSessionDataDelegate {
             } else {
                 hop?.finish(response, preview: completed.preview, decodedSize: completed.count)
             }
+        }
+        if var writer = completed.writer {
+            writer.finish(error: completed.error)
         }
         // Publish EOF only after the corresponding inspector update. A read
         // racing that update waits here, without invoking observers under lock.
@@ -246,7 +285,7 @@ final class ResponseCollector: NSObject, URLSessionDataDelegate {
         } else {
             if let head = completed.head {
                 if let http = task.response as? HTTPURLResponse {
-                    head.resume(returning: (completed.body, http))
+                    head.resume(returning: Received(data: completed.body, response: http))
                 } else {
                     head.resume(throwing: BrowserSessionError.nonHTTPResponse(task.response?.url))
                 }

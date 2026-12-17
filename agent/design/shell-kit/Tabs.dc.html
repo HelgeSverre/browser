@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Tabs, tab groups and bookmark items</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+</style>
+</helmet>
+<div style="width: 1280px; height: 720px; box-sizing: border-box; display: flex; flex-direction: column; font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', Inter, system-ui, sans-serif; font-size: 13px; line-height: 1.3">
+<sc-for list="{{themes}}" as="th" hint-placeholder-count="2">
+<section style="flex: 1; min-height: 0; box-sizing: border-box; display: flex; flex-direction: column; gap: 20px; padding: 24px 32px; background: {{th.window}}; color: {{th.text}}">
+<h1 style="margin: 0; font-size: 15px; font-weight: 600">{{th.name}}</h1>
+
+<div style="display: flex; flex-direction: column; gap: 8px">
+<h2 style="margin: 0; font-size: 12px; font-weight: 600; color: {{th.text3}}">Tab states</h2>
+<div style="display: flex; align-items: flex-start; gap: 16px">
+<sc-for list="{{th.states}}" as="s" hint-placeholder-count="6">
+<div style="display: flex; flex-direction: column; gap: 6px">
+<div style="width: {{s.w}}; height: 28px; box-sizing: border-box; display: flex; align-items: center; justify-content: center; gap: 8px; padding: 0 8px; border-radius: 7px; font-size: 12.5px; background: {{s.bg}}; color: {{s.fg}}; box-shadow: {{s.ring}}">
+<sc-if value="{{s.fav}}" hint-placeholder-val="{{true}}"><span aria-hidden="true" style="flex: none; width: 16px; height: 16px; border-radius: 4px; display: grid; place-items: center; font-size: 10px; font-weight: 700; color: #FFFFFF; background: {{s.favBg}}">{{s.letter}}</span></sc-if>
+<sc-if value="{{s.spin}}" hint-placeholder-val="{{false}}"><span aria-hidden="true" style="flex: none; width: 12px; height: 12px; border-radius: 50%; border: 2px solid {{s.track}}; border-top-color: {{s.accent}}"></span></sc-if>
+<sc-if value="{{s.titled}}" hint-placeholder-val="{{true}}"><span style="flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis">{{s.title}}</span></sc-if>
+<sc-if value="{{s.audio}}" hint-placeholder-val="{{false}}"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" role="img" aria-label="Playing audio"><path d="M4 10v4h3l5 4V6L7 10zM16 9a4 4 0 0 1 0 6"></path></svg></sc-if>
+<sc-if value="{{s.close}}" hint-placeholder-val="{{false}}"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"></path></svg></sc-if>
+</div>
+<span style="font-size: 11.5px; color: {{s.cap}}">{{s.label}}</span>
+</div>
+</sc-for>
+</div>
+</div>
+
+<div style="display: flex; flex-direction: column; gap: 8px">
+<h2 style="margin: 0; font-size: 12px; font-weight: 600; color: {{th.text3}}">Tab groups: open, open with the active tab, collapsed, and the six group colours</h2>
+<div style="display: flex; align-items: center; gap: 16px">
+<sc-for list="{{th.groups}}" as="g" hint-placeholder-count="3">
+<div style="display: flex; align-items: center; gap: 2px; border-bottom: {{g.border}}">
+<span style="flex: none; height: 22px; line-height: 22px; padding: 0 8px; margin-right: 2px; border-radius: 6px; font-size: 11.5px; font-weight: 600; background: {{g.chipBg}}; color: {{g.chipFg}}">{{g.label}}</span>
+<sc-for list="{{g.tabs}}" as="tab" hint-placeholder-count="2">
+<div style="width: 140px; height: 28px; margin: 2px 0; box-sizing: border-box; display: flex; align-items: center; gap: 8px; padding: 0 8px; border-radius: 7px; font-size: 12.5px; background: {{tab.bg}}; color: {{tab.fg}}; box-shadow: {{tab.ring}}">
+<span aria-hidden="true" style="flex: none; width: 16px; height: 16px; border-radius: 4px; display: grid; place-items: center; font-size: 10px; font-weight: 700; color: #FFFFFF; background: {{tab.favBg}}">{{tab.letter}}</span>
+<span style="overflow: hidden; white-space: nowrap; text-overflow: ellipsis">{{tab.title}}</span>
+</div>
+</sc-for>
+</div>
+</sc-for>
+<div style="flex: 1"></div>
+<div style="display: flex; gap: 6px">
+<sc-for list="{{th.palette}}" as="p" hint-placeholder-count="6">
+<span style="height: 22px; line-height: 22px; padding: 0 8px; border-radius: 6px; font-size: 11.5px; font-weight: 600; background: {{p.bg}}; color: {{p.on}}">{{p.label}}</span>
+</sc-for>
+</div>
+</div>
+</div>
+
+<div style="display: flex; flex-direction: column; gap: 8px">
+<h2 style="margin: 0; font-size: 12px; font-weight: 600; color: {{th.text3}}">Bookmark items: link, hover, folder, open folder</h2>
+<div style="display: flex; align-items: center; gap: 12px; font-size: 12px">
+<sc-for list="{{th.marks}}" as="m" hint-placeholder-count="4">
+<div style="display: flex; align-items: center; gap: 6px; height: 24px; padding: 0 8px; border-radius: 6px; background: {{m.bg}}; color: {{m.fg}}">
+<sc-if value="{{m.folder}}" hint-placeholder-val="{{false}}"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round" aria-hidden="true"><path d="M3 7a1 1 0 0 1 1-1h5l2 2h9a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z"></path></svg></sc-if>
+<sc-if value="{{m.link}}" hint-placeholder-val="{{true}}"><span aria-hidden="true" style="width: 14px; height: 14px; border-radius: 4px; display: grid; place-items: center; font-size: 9px; font-weight: 700; color: #FFFFFF; background: {{m.favBg}}">{{m.letter}}</span></sc-if>
+<span>{{m.label}}</span>
+</div>
+</sc-for>
+</div>
+</div>
+</section>
+</sc-for>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":720}}'>
+class Component extends DCLogic {
+  theme(name) {
+    const light = name === 'Light';
+    const t = light
+      ? { window: '#E8E9EC', surface: '#FFFFFF', border: '#CFD2D8', text: '#1B1C1F', text2: '#4E5259', text3: '#5F636B', accent: '#3457D5', hover: '#DCDEE3' }
+      : { window: '#18191C', surface: '#2B2D33', border: '#34373E', text: '#ECEDEF', text2: '#B1B5BD', text3: '#8E939D', accent: '#7C9CFF', hover: '#26282D' };
+    const on = light ? '#FFFFFF' : '#0E1220';
+    const hues = light
+      ? { Blue: '#2F5FD0', Orange: '#B4530A', Green: '#1F7A46', Purple: '#7445C7', Pink: '#B93A7A', Teal: '#0F7480' }
+      : { Blue: '#8AB4FF', Orange: '#F2A65A', Green: '#7DD3A0', Purple: '#B79CFF', Pink: '#F28DB8', Teal: '#6FD0DA' };
+    const ring = 'inset 0 0 0 1px ' + t.border;
+    const state = (label, title, o) => Object.assign({
+      label, title, letter: title[0], favBg: '#2F5FD0', cap: t.text3, w: '168px',
+      bg: 'transparent', fg: t.text2, ring: 'none', fav: true, spin: false, titled: true, audio: false, close: false,
+      track: t.border, accent: t.accent,
+    }, o);
+    const tab = (title, favBg, active) => ({
+      title, letter: title[0], favBg,
+      bg: active ? t.surface : 'transparent', fg: active ? t.text : t.text2, ring: active ? ring : 'none',
+    });
+    const ink = light
+      ? { Blue: '#1B3A85', Orange: '#6E3104', Green: '#0F4A29' }
+      : { Blue: '#A9C8FF', Orange: '#F5BB80', Green: '#9BE0B8' };
+    const grp = (label, hue, tabs) => ({
+      label, tabs, chipFg: ink[hue], chipBg: hues[hue] + '2E', border: '2px solid ' + hues[hue] + '8C',
+    });
+    const mark = (label, kind, hot) => ({
+      label, letter: label[0], favBg: '#1F7A46', folder: kind === 'folder', link: kind === 'link',
+      bg: hot ? t.hover : 'transparent', fg: hot ? t.text : t.text2,
+    });
+    return Object.assign({ name }, t, {
+      states: [
+        state('Default', 'Grid layout draft', {}),
+        state('Hover', 'Grid layout draft', { bg: t.hover, fg: t.text, close: true }),
+        state('Active', 'Grid layout draft', { bg: t.surface, fg: t.text, ring, close: true }),
+        state('Loading', 'Loading…', { fav: false, spin: true }),
+        state('Playing audio', 'Music', { audio: true, favBg: '#B93A7A' }),
+        state('Pinned', 'Mail', { w: '34px', titled: false, favBg: '#7445C7' }),
+      ],
+      groups: [
+        grp('Layout', 'Blue', [tab('Grid layout', '#2F5FD0'), tab('Flexbox notes', '#0F7480')]),
+        grp('Specs', 'Orange', [tab('Fetch standard', '#B4530A', true), tab('Test results', '#1F7A46')]),
+        grp('Reading  4', 'Green', []),
+      ],
+      palette: Object.keys(hues).map((label) => ({ label, bg: hues[label], on })),
+      marks: [mark('Docs', 'link'), mark('Docs', 'link', true), mark('Standards', 'folder'), mark('Standards', 'folder', true)],
+    });
+  }
+  renderVals() {
+    return { themes: [this.theme('Dark'), this.theme('Light')] };
+  }
+}
+</script>
+</body>
+</html>

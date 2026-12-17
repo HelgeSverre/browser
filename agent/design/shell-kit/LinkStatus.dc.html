@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Link address shown while hovering</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+</style>
+</helmet>
+<div style="width: 1280px; height: 560px; box-sizing: border-box; padding: 32px; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px 32px; align-content: start; background: {{bg}}; font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', Inter, system-ui, sans-serif; font-size: 13px; line-height: 1.3">
+<sc-for list="{{cases}}" as="k" hint-placeholder-count="6">
+<div style="display: flex; flex-direction: column; gap: 8px">
+<div style="font-size: 12px; font-weight: 600; color: {{k.t.text3}}">{{k.title}}</div>
+<div style="position: relative; height: 120px; border-radius: 0 0 10px 10px; overflow: hidden; background: {{k.t.page}}; box-shadow: inset 0 0 0 1px {{k.t.border}}; color: {{k.t.text}}">
+<div style="padding: 16px 20px; font-size: 14px; line-height: 1.5">Read the <span style="color: {{k.t.accent}}; text-decoration: underline">{{k.link}}</span> before you start.</div>
+<div aria-hidden="true" style="position: absolute; bottom: 6px; left: {{k.left}}; right: {{k.right}}; max-width: {{k.maxW}}; box-sizing: border-box; height: 24px; display: flex; align-items: center; padding: 0 10px; border-radius: 7px; background: {{k.t.surface}}; box-shadow: {{k.t.pop}}; font-size: 12px; white-space: nowrap">
+<span style="flex: none; color: {{k.t.text3}}">{{k.scheme}}</span><span style="flex: none; color: {{k.t.text}}">{{k.host}}</span><span style="min-width: 0; overflow: hidden; text-overflow: ellipsis; color: {{k.t.text2}}">{{k.rest}}</span>
+</div>
+</div>
+<div style="font-size: 12px; line-height: 1.45; color: {{k.t.text2}}">{{k.note}}</div>
+</div>
+</sc-for>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":560}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const dark = { page: '#111214', surface: '#2B2D33', border: '#34373E', text: '#ECEDEF', text2: '#B1B5BD', text3: '#8E939D', accent: '#7C9CFF', pop: '0 0 0 1px #3D4048, 0 4px 12px rgba(0, 0, 0, 0.35)' };
+    const light = { page: '#FFFFFF', surface: '#FFFFFF', border: '#CFD2D8', text: '#1B1C1F', text2: '#4E5259', text3: '#5F636B', accent: '#3457D5', pop: '0 0 0 1px #CFD2D8, 0 4px 12px rgba(20, 22, 28, 0.12)' };
+    const make = (title, t, link, scheme, host, rest, side, note) => ({
+      title, t, link, scheme, host, rest, note,
+      left: side === 'right' ? 'auto' : '6px', right: side === 'right' ? '6px' : 'auto', maxW: 'calc(50% - 6px)',
+    });
+    return {
+      bg: '#1E1F23',
+      cases: [
+        make('Hovering a link · dark', dark, 'layout guide', 'https://', 'example.org', '/guides/layout', 'left', 'A 24 point pill, 6 points in from the bottom and leading edges of the page. The host is in the primary text colour, the rest is quieter.'),
+        make('Hovering a link · light', light, 'layout guide', 'https://', 'example.org', '/guides/layout', 'left', 'It shows at once when the pointer enters a link and fades out 150 ms after it leaves.'),
+        make('A long address', dark, 'full specification', 'https://', 'standards.example.org', '/drafts/css/grid-layout/level-2/sections/track-sizing-and-placement?view=single#algorithm', 'left', 'At most half the page wide; the end of the address is cut with an ellipsis, never the host.'),
+        make('A long address · light', light, 'full specification', 'https://', 'standards.example.org', '/drafts/css/grid-layout/level-2/sections/track-sizing-and-placement?view=single#algorithm', 'left', 'Not a link, not selectable and not in the accessibility tree: the link itself carries its address.'),
+        make('Pointer near the bottom leading corner', dark, 'layout guide', 'https://', 'example.org', '/guides/layout', 'right', 'When the pointer is where the pill would be, the pill moves to the trailing corner so it never covers what is under the pointer.'),
+        make('Other schemes', light, 'write to us', 'mailto:', 'hello@example.org', '', 'left', 'The address is shown as it will be opened, after it is resolved against the page. Script addresses show as "javascript:" with no code.'),
+      ],
+    };
+  }
+}
+</script>
+</body>
+</html>
