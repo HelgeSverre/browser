@@ -141,26 +141,10 @@ final class Test262Runner {
             )
         }
 
-        // INTERPRETING.md: strict mode runs prepend the directive to the unmodified source.
-        let text = mode == .strict ? "\"use strict\";\n" + source : source
         let program: JSProgramNode
-        do {
-            program = try interpreter.parse(text)
-        } catch let failure as JSSyntaxFailure {
-            if failure.unsupported {
-                return .fail(category: "unsupported-syntax", detail: failure.message)
-            }
-            if let negative = metadata.negative, negative.phase == "parse" {
-                return negative.type == "SyntaxError"
-                    ? .pass
-                    : .fail(category: "wrong-error", detail: "expected \(negative.type), got SyntaxError")
-            }
-            return .fail(category: "syntax-error", detail: failure.message)
-        } catch {
-            return .fail(category: "limit", detail: String(describing: error))
-        }
-        if let negative = metadata.negative, negative.phase == "parse" {
-            return .fail(category: "missing-early-error", detail: "expected \(negative.type) while parsing")
+        switch Self.parse(source: source, metadata: metadata, mode: mode, interpreter: interpreter) {
+        case .parsed(let node): program = node
+        case .finished(let outcome): return outcome
         }
         if let negative = metadata.negative, negative.phase == "resolution" {
             return .skip("negative phase: resolution")
@@ -189,6 +173,47 @@ final class Test262Runner {
             return finishAsyncScenario(context: context, interpreter: interpreter, completion: completion)
         }
         return .pass
+    }
+
+    enum ParseResult {
+        case parsed(JSProgramNode)
+        case finished(Test262Outcome)
+    }
+
+    /// Check only the entry source. Test262 groups syntax and early errors under the parse phase.
+    static func parse(
+        source: String,
+        metadata: Test262Metadata,
+        mode: Test262Mode,
+        interpreter: JSInterpreter
+    ) -> ParseResult {
+        let module = metadata.flags.contains("module")
+        // INTERPRETING.md prepends a directive for strict scripts. Modules are already strict.
+        let text = mode == .strict && !module ? "\"use strict\";\n" + source : source
+        let negative = metadata.negative.flatMap { $0.phase == "parse" ? $0 : nil }
+        do {
+            let program = try interpreter.parse(text, goal: module ? .module : .script)
+            if let negative {
+                return .finished(
+                    .fail(category: "missing-early-error", detail: "expected \(negative.type) while parsing")
+                )
+            }
+            return .parsed(program)
+        } catch let failure as JSSyntaxFailure {
+            if failure.unsupported {
+                return .finished(.fail(category: "unsupported-syntax", detail: failure.message))
+            }
+            guard let negative else {
+                return .finished(.fail(category: "syntax-error", detail: failure.message))
+            }
+            return .finished(
+                negative.type == "SyntaxError"
+                    ? .pass
+                    : .fail(category: "wrong-error", detail: "expected \(negative.type), got SyntaxError")
+            )
+        } catch {
+            return .finished(.fail(category: "limit", detail: String(describing: error)))
+        }
     }
 
     private func runModule(
