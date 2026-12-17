@@ -135,7 +135,6 @@ final class JSParser {
     ]
 
     let tokens: [JSToken]
-    let maximumTokens: Int
     var sourcePositions: JSParseLocations.Positions?
     var index = 0
     var state: FunctionState
@@ -168,7 +167,6 @@ final class JSParser {
 
     init(
         tokens: [JSToken],
-        maximumTokens: Int,
         strict: Bool = false,
         goal: Goal = .script,
         sourceName: String? = nil,
@@ -176,7 +174,6 @@ final class JSParser {
     ) {
         self.stackLimit = JSStackLimit()
         self.tokens = tokens
-        self.maximumTokens = maximumTokens
         self.goal = goal
         self.sourceReferrer =
             context.dynamicImportReferrer
@@ -194,7 +191,6 @@ final class JSParser {
 
     init(tokens: [JSToken], parent: JSParser) {
         self.tokens = tokens
-        self.maximumTokens = parent.maximumTokens
         self.stackLimit = parent.stackLimit
         self.goal = parent.goal
         self.sourceReferrer = parent.sourceReferrer
@@ -288,7 +284,7 @@ final class JSParser {
         tokens.removeLast()  // Replace the head's EOF with the body.
         let bodyStart = tokens.count
         tokens += try JSLexer(source: block, maximumTokens: limits.maximumTokens - bodyStart).lex()
-        let parser = JSParser(tokens: tokens, maximumTokens: limits.maximumTokens)
+        let parser = JSParser(tokens: tokens)
         let node = try parser.function(
             name: "anonymous",
             isMethod: false,

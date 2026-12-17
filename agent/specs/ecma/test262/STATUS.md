@@ -271,7 +271,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `built-ins/Object/prototype/toLocaleString` | 12 | 22 | 0 | 0 |
 | `built-ins/Object/prototype/toString` | 41 | 68 | 14 | 0 |
 | `built-ins/Object/prototype/valueOf` | 20 | 40 | 0 | 0 |
-| `built-ins/Object/seal` | 94 | 164 | 8 | 14 |
+| `built-ins/Object/seal` | 94 | 168 | 8 | 10 |
 | `built-ins/Object/setPrototypeOf` | 12 | 24 | 0 | 0 |
 | `built-ins/Object/values` | 20 | 40 | 0 | 0 |
 | `built-ins/Proxy` | 28 | 52 | 4 | 0 |
@@ -741,7 +741,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `language/types/string` | 24 | 48 | 0 | 0 |
 | `language/types/undefined` | 8 | 15 | 0 | 0 |
 | `language/white-space` | 67 | 134 | 0 | 0 |
-| **Total** | 32537 | 53494 | 9205 | 231 |
+| **Total** | 32537 | 53498 | 9205 | 227 |
 
 ## Skipped
 
@@ -788,6 +788,6 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | assertion | 45 |
 | exception: SyntaxError | 38 |
 | syntax-error | 20 |
-| exception: ReferenceError | 18 |
+| exception: ReferenceError | 14 |
 | exception: TypeError | 2 |
 | missing-early-error | 2 |
