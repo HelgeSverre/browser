@@ -636,6 +636,9 @@ struct JavaScriptTests {
         let failure = try context.makePromise()
         let parsed = try context.makePromise()
         let invalid = try context.makePromise()
+        // A host can deliver JSON before the realm has evaluated any script.
+        try context.resolve(parsed, json: "{\"item\": 7}")
+        try context.reject(failure, typeError: "unavailable")
         context.setGlobal("failure", value: failure.value)
         context.setGlobal("parsed", value: parsed.value)
         context.setGlobal("invalid", value: invalid.value)
@@ -643,8 +646,6 @@ struct JavaScriptTests {
             "var trace = ''; failure.catch(error => trace += error.name); parsed.then(value => trace += ':' + value.item); invalid.catch(error => trace += ':' + error.name)"
         )
 
-        try context.reject(failure, typeError: "unavailable")
-        try context.resolve(parsed, json: "{\"item\": 7}")
         try context.resolve(invalid, json: "{")
         _ = try context.performMicrotaskCheckpoint()
         #expect(try context.evaluate("trace").description == "TypeError:7:SyntaxError")
