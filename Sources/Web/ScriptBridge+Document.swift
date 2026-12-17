@@ -143,6 +143,12 @@ extension ScriptBridge {
                 return try wrapNewNode(node)
             }
         }
+        prototype.method("importNode", length: 1) { [weak self] receiver, arguments in
+            guard let self else { return .undefined }
+            let owner = try wrappedParent(receiver, as: .document)
+            guard let source = arguments.first else { throw JSError.type("Expected a Node") }
+            return try cloneNode(source, into: owner, options: arguments.dropFirst().first ?? .undefined)
+        }
         prototype.method("createDocumentFragment", length: 0) { [weak self] receiver, _ in
             guard let self else { return .undefined }
             let fragment = Node.documentFragment()
@@ -154,6 +160,24 @@ extension ScriptBridge {
             _ = try wrappedParent(receiver, as: .document)
             guard let argument = arguments.first else { throw JSError.type("Expected an event interface") }
             return try events.createEvent(context.string(argument))
+        }
+    }
+
+    func importSubtree(_ options: JSValue, into owner: Node) throws -> Bool {
+        switch options {
+        case .null: return true  // An empty ImportNodeOptions dictionary.
+        case .object:
+            let registry = try context.property("customElementRegistry", of: options)
+            switch registry {
+            case .undefined: break
+            default: try customElements.checkReceiver(registry)
+            }
+            let selfOnly = try context.property("selfOnly", of: options).isTruthy
+            if case .object = registry, owner !== document {
+                throw JSHostException("NotSupportedError", "The registry belongs to another document")
+            }
+            return !selfOnly
+        default: return options.isTruthy
         }
     }
 

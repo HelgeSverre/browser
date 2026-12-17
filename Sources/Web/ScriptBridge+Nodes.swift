@@ -51,7 +51,7 @@ extension ScriptBridge {
         }
         prototype.method("cloneNode", length: 0) { [weak self] receiver, arguments in
             guard let self else { return .undefined }
-            return try cloneNode(receiver, subtree: arguments.first?.isTruthy ?? false)
+            return try cloneNode(receiver, options: arguments.first ?? .undefined)
         }
         prototype.getter("nodeName") { [weak self] receiver in
             guard let self else { return .undefined }
