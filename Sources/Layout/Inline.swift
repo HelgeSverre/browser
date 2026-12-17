@@ -242,6 +242,8 @@ extension Engine {
             }
         }
         output.flush(.end)
+        // Scroll overflow follows logical line advances, independent of glyph snapping.
+        container.overflowExtent.width = max(container.overflowExtent.width, output.maxLineEnd - width)
         return output.cursor - y
     }
 
@@ -448,6 +450,7 @@ private struct InlineLineAccumulator {
     let engine: Engine
     let container: Box
     var cursor: Double
+    private(set) var maxLineEnd = 0.0
     private let floats: Engine.FloatContext?
     private var left = 0.0
     private var width: Double
@@ -736,6 +739,7 @@ private struct InlineLineAccumulator {
                 paintShift = 0
             }
         }
+        maxLineEnd = max(maxLineEnd, x)
         cursor += height
         items.removeAll(keepingCapacity: true)
         used = 0

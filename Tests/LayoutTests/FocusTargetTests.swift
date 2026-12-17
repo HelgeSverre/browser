@@ -83,7 +83,7 @@ struct FocusTargetTests {
         #expect(initial.frames[fixed]?.minY == 4)
         let point = CGPoint(x: 12, y: 10)
         let top = try #require(engine.textPosition(at: point, scroll: 0))
-        #expect(engine.scroll(at: first.id, by: 40))
+        #expect(engine.scroll(at: first.id, by: CGVector(dx: 0, dy: 40)) == .zero)
         let after = engine.paint(scroll: 0)
         #expect(after.frames[fixed] == initial.frames[fixed])
         #expect(after.focusTargets.last?.rects.first?.minY == -3)
@@ -91,12 +91,83 @@ struct FocusTargetTests {
         #expect(!after.hitRegions.contains { $0.nodeID == first.id })
         let bottom = try #require(engine.textPosition(at: point, scroll: 0))
         #expect(bottom > top)
-        #expect(!engine.scroll(at: last.id, by: 1))
+        #expect(engine.scroll(at: last.id, by: CGVector(dx: 0, dy: 1)).dy == 1)
         #expect(engine.clientBoxes(scroll: 0)[last.id]?.rects == after.focusTargets.last?.rects)
         engine.resize(to: CGSize(width: 100, height: 200))
         #expect(engine.paint(scroll: 0).focusTargets.last?.bounds.minY == 17)
         engine.resize(to: CGSize(width: 100, height: 100))
         #expect(engine.paint(scroll: 0).focusTargets.last?.bounds.minY == 17)
+    }
+
+    @Test(arguments: ["overflow-x:auto", "overflow:auto hidden"])
+    func paddedLineScrollsToBothEdges(_ overflow: String) throws {
+        let document = parse("<pre>abcdefghi<a href='/end'>j</a></pre>")
+        let engine = LayoutEngine(
+            document,
+            css: """
+                body, pre { margin:0 }
+                pre { width:50vw; padding:8px; font:20px/24px Courier; \(overflow) }
+                """,
+            viewport: CGSize(width: 192, height: 60),
+            images: [:],
+            fonts: [:]
+        )
+        let initial = engine.paint(scroll: 0)
+        let link = try #require(initial.focusTargets.first)
+        let pre = ObjectIdentifier(try #require(document.descendants.first { $0.tag == "pre" }))
+        #expect(engine.clientBoxes(scroll: 0)[pre]?.size.width == 112)
+        #expect(!initial.hitRegions.contains { $0.nodeID == link.id })
+        let point = CGPoint(x: 16, y: 18)
+        let start = try #require(engine.textPosition(at: point, scroll: 0))
+        let revealed = engine.reveal(link.id, rect: link.bounds)
+        #expect(abs(revealed.maxX - 112) < 0.01)
+        #expect(engine.paint(scroll: 0).focusTargets.first?.bounds == revealed)
+        #expect(engine.clientBoxes(scroll: 0)[link.id]?.rects == [revealed])
+        #expect(try #require(engine.textPosition(at: point, scroll: 0)) > start)
+        let right = CGVector(dx: 100, dy: 0)
+        let left = CGVector(dx: -100, dy: 0)
+        for width in [96, 72] {
+            engine.resize(to: CGSize(width: width * 2, height: 60))
+            _ = engine.paint(scroll: 0)
+            #expect(engine.scroll(at: pre, by: right) == .zero)
+            let end = engine.paint(scroll: 0)
+            let target = try #require(end.focusTargets.first)
+            #expect(abs(target.bounds.maxX - CGFloat(width + 8)) < 0.01)
+            #expect(end.hitRegions.contains { $0.nodeID == link.id && $0.rect.maxX == target.bounds.maxX })
+            #expect(engine.scroll(at: pre, by: right) == right)
+        }
+        engine.resize(to: CGSize(width: 192, height: 60))
+        #expect(engine.paint(scroll: 0).focusTargets.first?.bounds.maxX == 104)
+        #expect(engine.scroll(at: pre, by: left) == .zero)
+        #expect(engine.scroll(at: pre, by: left) == left)
+        #expect(engine.paint(scroll: 0).focusTargets.first?.bounds == link.bounds)
+    }
+
+    @Test func diagonalWheelChainsEachAxisSeparately() throws {
+        let document = parse("<section><div><a href='/go'></a></div></section>")
+        let engine = LayoutEngine(
+            document,
+            css: """
+                body { margin:0 }
+                section { overflow:auto; width:60px; padding:4px }
+                div { overflow:hidden auto; width:80px; height:20px }
+                a { display:block; margin-left:110px; width:10px; height:40px }
+                """,
+            viewport: CGSize(width: 160, height: 80),
+            images: [:],
+            fonts: [:]
+        )
+        let initial = engine.paint(scroll: 0)
+        let link = try #require(initial.focusTargets.first)
+        let inner = ObjectIdentifier(try #require(document.descendants.first { $0.tag == "div" }))
+        let wheel = CGVector(dx: 30, dy: 8)
+        #expect(engine.scroll(at: inner, by: wheel) == .zero)
+        let moved = engine.paint(scroll: 0)
+        #expect(moved.frames[inner]?.minX == -16)
+        let target = try #require(moved.focusTargets.first)
+        #expect(target.bounds == link.bounds.offsetBy(dx: -20, dy: -8))
+        #expect(engine.scroll(at: inner, by: CGVector(dx: 1, dy: 0)).dx == 1)
+        #expect(engine.reveal(link.id, rect: target.bounds).maxX == 64)
     }
 
     @Test(arguments: [("hidden", 20.0), ("clip", 0.0), ("scroll", 20.0)])
@@ -121,11 +192,11 @@ struct FocusTargetTests {
         let outer = ObjectIdentifier(try #require(document.descendants.first { $0.tag == "div" }))
         let revealed = engine.reveal(link.id, rect: link.bounds)
         #expect(Double(revealed.minY) == 30 - movement)
-        #expect(engine.scroll(at: child, by: 12))
+        #expect(engine.scroll(at: child, by: CGVector(dx: 0, dy: 12)) == .zero)
         let shifted = engine.paint(scroll: 0)
         #expect(shifted.frames[outer]?.minY == -10)
-        #expect(!engine.scroll(at: child, by: 2))
-        #expect(engine.scroll(at: child, by: -8))
+        #expect(engine.scroll(at: child, by: CGVector(dx: 0, dy: 2)).dy == 2)
+        #expect(engine.scroll(at: child, by: CGVector(dx: 0, dy: -8)) == .zero)
         let reversed = engine.paint(scroll: 0)
         #expect(reversed.frames[outer]?.minY == (overflow == "scroll" ? -10 : -2))
     }

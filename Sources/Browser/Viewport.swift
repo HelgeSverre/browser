@@ -181,13 +181,13 @@ actor Content {
         return (layout ?? paintedLayout)?.selectedText(in: range)
     }
 
-    func scroll(at hit: DocumentHitRegion, by delta: Double) -> Bool {
+    func scroll(at hit: DocumentHitRegion, by delta: CGVector) -> CGVector {
         page?.scroll(
             in: hit.documentID,
             at: hit.nodeID,
             by: delta,
             layout: paintedLayout
-        ) == true
+        ) ?? delta
     }
 
     func frame(for request: FrameRequest, target: WindowTarget?) throws -> Frame? {
@@ -519,28 +519,28 @@ final class Viewport: NSView, NSMenuItemValidation {
     }
 
     override func scrollWheel(with event: NSEvent) {
-        let delta = -event.scrollingDeltaY * (event.hasPreciseScrollingDeltas ? 1 : 28)
+        let unit: CGFloat = event.hasPreciseScrollingDeltas ? -1 : -28
+        let delta = CGVector(dx: event.scrollingDeltaX * unit, dy: event.scrollingDeltaY * unit)
         let point = convert(event.locationInWindow, from: nil)
         scroll(at: point, by: delta)
     }
 
-    func scroll(at point: CGPoint, by delta: Double) {
+    func scroll(at point: CGPoint, by delta: CGVector) {
         guard let frame = frameData, let hit = frame.hit(at: point),
             hit.documentID != frame.documentID || hit.hasWheelTarget
         else {
-            scroll(by: delta)
+            scroll(by: delta.dy)
             return
         }
         let documentID = frame.documentID
         Task { [weak self, content] in
-            let changed = await content.scroll(at: hit, by: delta)
+            let remaining = await content.scroll(at: hit, by: delta)
             guard let self, frameData?.documentID == documentID else { return }
-            if changed {
-                revision &+= 1
-                requestFrame()
-            } else {
-                scroll(by: delta)
-            }
+            let changed = remaining != delta
+            if changed { revision &+= 1 }
+            let previous = scroll
+            scroll(by: remaining.dy)
+            if changed, scroll == previous { requestFrame() }
         }
     }
 
@@ -990,8 +990,7 @@ final class Viewport: NSView, NSMenuItemValidation {
         }
         if revealFocus {
             revealFocus = false
-            if let clip = target.scrollClip, clip.isNull || target.bounds.verticalRevealOffset(in: clip) != 0
-            {
+            if let clip = target.scrollClip, clip.isNull || target.bounds.revealOffset(in: clip) != .zero {
                 focusOverlay.isHidden = true
                 requestFrame(revealing: id)
                 return
