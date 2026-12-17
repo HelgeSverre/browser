@@ -27,12 +27,12 @@ package struct HTMLSerializer {
         if includeTags {
             try append("<")
             try writeName(element)
-            for name in element.attributeList.names {
+            for entry in element.attributeList.entries {
                 try step()
                 try append(" ")
-                try append(name)
+                try append(entry.name.qualified)
                 try append("=\"")
-                try escape(element.attributeList[name] ?? "", attribute: true)
+                try escape(entry.value, attribute: true)
                 try append("\"")
             }
             try append(">")

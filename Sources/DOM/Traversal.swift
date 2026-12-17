@@ -273,13 +273,15 @@ extension Node {
         default:
             guard same(namespace.uri ?? "", other.namespace.uri ?? ""),
                 same(prefix ?? "", other.prefix ?? ""),
-                attributes.count == other.attributes.count
+                attributeList.entries.count == other.attributeList.entries.count
             else { return false }
-            for (name, value) in attributes {
+            for entry in attributeList.entries {
                 try step()
-                guard let index = other.attributes.index(forKey: name) else { return false }
-                let match = other.attributes[index]
-                guard same(name, match.key), same(value, match.value) else { return false }
+                guard let match = other.attributeList.entry(named: entry.name),
+                    same(entry.name.localName, match.name.localName),
+                    same(entry.name.namespace ?? "", match.name.namespace ?? ""),
+                    same(entry.value, match.value)
+                else { return false }
             }
             return true
         }

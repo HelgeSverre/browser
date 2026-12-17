@@ -201,7 +201,7 @@ public final class Node: DOMEventTarget {
     }
 
     public subscript(attribute: String) -> String? {
-        attributes[attribute.asciiLowercased]
+        attributeList[attribute.asciiLowercased]
     }
 
     /// The image used as the replaced content of an HTML element.
@@ -531,33 +531,46 @@ public final class Node: DOMEventTarget {
         case namespace = "NamespaceError"
     }
 
-    /// DOM §1.4. Only createElementNS splits a qualified name, at its first colon.
-    package static func element(named name: String, namespace: NodeNamespace? = nil) throws(ElementNameError)
-        -> Node
-    {
+    /// DOM §1.4. Both namespace-aware constructors split at the first colon.
+    package static func validatedName(
+        _ name: String,
+        namespace: String?,
+        attribute: Bool
+    ) throws(ElementNameError) -> QualifiedName {
         var prefix: String?
         var localName = name
-        if namespace != nil, let colon = name.utf8.firstIndex(of: 58) {
+        if let colon = name.utf8.firstIndex(of: 58) {
             let before = name.utf8[..<colon]
             guard !before.isEmpty, !before.contains(where: invalidNameByte) else { throw .invalidCharacter }
             prefix = String(decoding: before, as: UTF8.self)
             localName = String(decoding: name.utf8[name.utf8.index(after: colon)...], as: UTF8.self)
         }
-        guard isValidElementName(localName) else { throw .invalidCharacter }
-        if let namespace {
-            let declaresNamespace = name == "xmlns" || prefix == "xmlns"
-            if prefix != nil && namespace.uri == nil
-                || prefix == "xml" && namespace.uri != "http://www.w3.org/XML/1998/namespace"
-                || declaresNamespace != (namespace.uri == "http://www.w3.org/2000/xmlns/")
-            {
-                throw .namespace
-            }
-        } else {
-            localName = localName.asciiLowercased
+        guard attribute ? isValidAttributeName(localName) : isValidElementName(localName)
+        else { throw .invalidCharacter }
+        let result = QualifiedName(localName, namespace: namespace, prefix: prefix)
+        let declaresNamespace = name == "xmlns" || prefix == "xmlns"
+        if prefix != nil && result.namespace == nil
+            || prefix == "xml" && namespace != "http://www.w3.org/XML/1998/namespace"
+            || declaresNamespace != (namespace == "http://www.w3.org/2000/xmlns/")
+        {
+            throw .namespace
         }
-        let node = Node(tag: localName, namespace: namespace ?? .html)
-        node.prefix = prefix
-        node.forceAsync = node.namespace == .html && localName == "script"
+        return result
+    }
+
+    package static func element(named name: String, namespace: NodeNamespace? = nil) throws(ElementNameError)
+        -> Node
+    {
+        let parts: QualifiedName
+        if let namespace {
+            parts = try validatedName(name, namespace: namespace.uri, attribute: false)
+        } else {
+            guard isValidElementName(name) else { throw .invalidCharacter }
+            parts = QualifiedName(name.asciiLowercased)
+        }
+        let node = Node(tag: parts.localName, namespace: namespace ?? .html)
+        node.prefix = parts.prefix
+        node.forceAsync = node.namespace == .html && node.tag == "script"
         return node
     }
 
@@ -588,33 +601,37 @@ public final class Node: DOMEventTarget {
         !name.isEmpty && !name.utf8.contains(where: { $0 == 61 || Self.invalidNameByte($0) })
     }
 
+    package func attribute(qualified name: String) -> AttributeList.Entry? {
+        attributeList.first(qualified: namespace == .html ? name.asciiLowercased : name)
+    }
+
+    // IDL reflectors address the null namespace even when the same qualified
+    // name occurs earlier in a different namespace.
     @discardableResult
     package func setAttribute(_ name: String, value: String) -> Bool {
         guard Self.isValidAttributeName(name) else { return false }
-        let key = name.asciiLowercased
-        let oldValue = attributes[key]
-        if key == "async", oldValue == nil { forceAsync = false }
-        attributeList[key] = value
-        selectionAttributeChanged(key, presenceChanged: oldValue == nil)
-        inputAttributeChanged(key, presenceChanged: oldValue == nil)
-        queueMutation(
-            DOMMutation(type: .attributes, target: self, attributeName: key, oldValue: oldValue)
-        )
-        valueAttributeChanged(key, oldValue: oldValue)
-        return true
+        return updateAttribute(QualifiedName(name.asciiLowercased), value: value)
     }
 
     @discardableResult
     package func removeAttribute(_ name: String) -> Bool {
-        let key = name.asciiLowercased
-        guard let oldValue = attributes[key] else { return false }
-        attributeList[key] = nil
-        selectionAttributeChanged(key, presenceChanged: true)
-        inputAttributeChanged(key, presenceChanged: true)
-        queueMutation(
-            DOMMutation(type: .attributes, target: self, attributeName: key, oldValue: oldValue)
-        )
-        valueAttributeChanged(key, oldValue: oldValue)
+        updateAttribute(QualifiedName(name.asciiLowercased), value: nil)
+    }
+
+    @discardableResult
+    package func updateAttribute(_ name: QualifiedName, value: String?) -> Bool {
+        let oldValue = attributeList[name]
+        guard value != nil || oldValue != nil else { return false }
+        attributeList[name] = value
+        if name.namespace == nil {
+            let key = name.localName
+            if key == "async", oldValue == nil { forceAsync = false }
+            let presenceChanged = oldValue == nil || value == nil
+            selectionAttributeChanged(key, presenceChanged: presenceChanged)
+            inputAttributeChanged(key, presenceChanged: presenceChanged)
+        }
+        queueMutation(DOMMutation(type: .attributes, target: self, attribute: name, oldValue: oldValue))
+        if name.namespace == nil { valueAttributeChanged(name.localName, oldValue: oldValue) }
         return true
     }
 

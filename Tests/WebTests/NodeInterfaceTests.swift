@@ -87,6 +87,86 @@ import Web
         #expect(page.title == "title=one,length=three,id=end")
     }
 
+    @Test func attributeNamespacesSeparateQualifiedLookupFromReflection() async throws {
+        let page = Page(
+            html: """
+                <script>
+                  const e = document.createElement("input");
+                  e.setAttributeNS("urn:a", "id", "foreign");
+                  e.id = "local";
+                  e.setAttribute("ID", "first");
+                  const copy = e.cloneNode();
+                  const first = copy.getAttributeNodeNS("urn:a", "id");
+                  const same = copy.isEqualNode(e) && first === copy.attributes[0] &&
+                    first !== e.attributes[0] && copy.getAttributeNames().join() === "id,id";
+                  copy.removeAttribute("id");
+                  document.title = [same, first.value, first.ownerElement === null,
+                    e.getAttribute("id"), e.getAttributeNS("", "id"), copy.id,
+                    copy.hasAttributeNS("urn:a", "id"), copy.isEqualNode(e)].join();
+                </script>
+                """,
+            url: url
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "true,first,true,first,local,local,false,false")
+    }
+
+    @Test func attributeNamespacesKeepPrefixAndReportLocalMutationNames() async throws {
+        let page = Page(
+            html: """
+                <script>
+                  const e = document.createElement("b"), ns = "urn:one";
+                  const observer = new MutationObserver(() => {}), filtered = new MutationObserver(() => {});
+                  observer.observe(e, {attributeOldValue:true});
+                  filtered.observe(e, {attributeFilter:["item"]});
+                  e.setAttributeNS(ns, "a:item", "one");
+                  const a = e.attributes.getNamedItemNS(ns, "item");
+                  e.setAttributeNS(ns, "b:item", "two");
+                  const record = observer.takeRecords()[1];
+                  const same = a === e.getAttributeNode("a:item") && a.value === "two";
+                  const replacement = document.createAttributeNS(ns, "c:item");
+                  const prior = e.setAttributeNodeNS(replacement);
+                  replacement.value = "three";
+                  const clone = replacement.cloneNode();
+                  e.removeAttributeNS(ns, "item");
+                  document.title = [same, record.attributeNamespace, record.attributeName, record.oldValue,
+                    prior === a, a.ownerElement === null, clone.prefix, clone.localName, clone.namespaceURI,
+                    clone.value, filtered.takeRecords().length, e.hasAttributes()].join();
+                </script>
+                """,
+            url: url
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "true,urn:one,item,one,true,true,c,item,urn:one,three,0,false")
+    }
+
+    @Test func attributeNamespacesValidateBeforeMutatingAndPreserveCase() async throws {
+        let page = Page(
+            html: """
+                <script>
+                  const e = document.createElementNS("urn:shape", "shape");
+                  const errors = [];
+                  for (const [ns, name] of [[null,"p:x"],["a","xml:x"],["a","xmlns"],["a","p:"],["a","x y"]]) {
+                    try { e.setAttributeNS(ns, name, "bad") } catch (err) { errors.push(err.name) }
+                  }
+                  e.setAttributeNS("", "Size", "big");
+                  if (e.attributes.length === 1 && e.hasAttribute("Size") && !e.hasAttribute("size") &&
+                      e.getAttributeNS(null, "Size") === "big")
+                    document.title = errors.join();
+                </script>
+                """,
+            url: url
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(
+            page.title
+                == "NamespaceError,NamespaceError,NamespaceError,InvalidCharacterError,InvalidCharacterError"
+        )
+    }
+
     @Test func removedAttributeRetainsItsValueAndLosesItsOwner() async throws {
         let page = Page(
             html: """

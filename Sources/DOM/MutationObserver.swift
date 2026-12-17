@@ -12,7 +12,9 @@ package enum DOMMutationType: String {
 package struct DOMMutation {
     package let type: DOMMutationType
     package let target: Node
-    package let attributeName: String?
+    package let attribute: QualifiedName?
+    package var attributeName: String? { attribute?.localName }
+    package var attributeNamespace: String? { attribute?.namespace }
     package let oldValue: String?
     package let addedNodes: [Node]
     package let removedNodes: [Node]
@@ -22,7 +24,7 @@ package struct DOMMutation {
     package init(
         type: DOMMutationType,
         target: Node,
-        attributeName: String? = nil,
+        attribute: QualifiedName? = nil,
         oldValue: String? = nil,
         addedNodes: [Node] = [],
         removedNodes: [Node] = [],
@@ -31,7 +33,7 @@ package struct DOMMutation {
     ) {
         self.type = type
         self.target = target
-        self.attributeName = attributeName
+        self.attribute = attribute
         self.oldValue = oldValue
         self.addedNodes = addedNodes
         self.removedNodes = removedNodes
@@ -43,7 +45,7 @@ package struct DOMMutation {
         Self(
             type: type,
             target: target,
-            attributeName: attributeName,
+            attribute: attribute,
             oldValue: oldValue,
             addedNodes: addedNodes,
             removedNodes: removedNodes,
@@ -207,7 +209,8 @@ extension Node {
             return options.childList
         case .attributes:
             guard options.attributes else { return false }
-            return options.attributeFilter?.contains(mutation.attributeName ?? "") ?? true
+            guard let filter = options.attributeFilter else { return true }
+            return mutation.attributeNamespace == nil && filter.contains(mutation.attributeName ?? "")
         case .characterData:
             return options.characterData
         }
