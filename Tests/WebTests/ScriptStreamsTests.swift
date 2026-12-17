@@ -99,6 +99,10 @@ struct ScriptStreamsTests {
             w.releaseLock();
             checks.push(!readable.locked, !writable.locked, r.read().catch(typeError),
               w.write(1).catch(typeError), throwsType(() => w.desiredSize));
+            const empty = new ReadableStream({ start(c) { c.close(); } });
+            const output = new WritableStream();
+            const drained = empty.pipeTo(output, { preventClose: true });
+            checks.push(empty.locked, output.locked, drained.then(() => !empty.locked && !output.locked));
             const next = readable.getReader();
             checks.push(next.read().then(result => result.value === 7));
             writable.getWriter().write(7);
@@ -352,6 +356,36 @@ struct ScriptStreamsTests {
                 "done && !source.locked && !middle.locked && !sink.locked && written.join() === '3,5'"
             ).description == "true"
         )
+    }
+
+    @Test func abortDuringWriteDrainsAndUnlocksOnce() async {
+        let worker = DedicatedWorkerRuntime()
+        defer { worker.terminate() }
+        let result = await worker.run(
+            """
+            const control = new AbortController(), reason = {}, log = [];
+            let resume;
+            const input = new ReadableStream({
+              start(c) { c.enqueue(1); c.enqueue(2); },
+              cancel(e) { if (e === reason) log.push('cancel'); }
+            });
+            const output = new WritableStream({
+              write(n) {
+                log.push(n);
+                control.abort(reason);
+                return new Promise(resolve => { resume = resolve; });
+              },
+              abort(e) { if (e === reason) log.push('abort'); }
+            });
+            input.pipeTo(output, { signal: control.signal }).catch(e => {
+              log.push(e === reason && !input.locked && !output.locked);
+            });
+            input.locked && output.locked
+            """
+        )
+        #expect(result == .value("true"))
+        #expect(await worker.run("resume(); log.join()") == .value("1"))
+        #expect(await worker.run("log.join()") == .value("1,abort,cancel,true"))
     }
 
     @Test func pendingOperationsAndCallbackCyclesReleaseWithTheirRealm() throws {
