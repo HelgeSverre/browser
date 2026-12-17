@@ -52,7 +52,7 @@ struct MutationObserverTests {
         defer { observer.records.removeAll() }
         _ = source.observeMutations(observer, options: .init(childList: true, subtree: true))
 
-        try destination.insertChildren([moved], before: reference)
+        try destination.insertChildren([moved], at: .before(reference))
 
         #expect(moved.parent === destination)
         #expect(first.nextSibling === moved && moved.nextSibling === reference)

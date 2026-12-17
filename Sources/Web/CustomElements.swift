@@ -309,12 +309,13 @@ final class CustomElements {
     }
 
     /// Capture fragment children before insertion. Failed insertions discard these reactions.
-    func insertionReactions(_ children: [Node], into parent: Node, replacingAll: Bool) -> (() -> Void)? {
+    func insertionReactions(_ children: [Node], into parent: Node, removing replaced: [Node]) -> (() -> Void)?
+    {
         guard !definitions.isEmpty else { return nil }
         let connected = parent.root(composed: true) === bridge.document
         let incoming = children.flatMap { $0.isDocumentFragment ? $0.children : [$0] }
         var removed = incoming.filter { $0.root(composed: true) === bridge.document }
-        if replacingAll && connected { removed += parent.children }
+        if connected { removed += replaced }
         let disconnected = candidates(removed)
         let added = connected ? candidates(incoming) : []
         return {

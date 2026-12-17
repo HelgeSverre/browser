@@ -59,6 +59,7 @@ struct ResourceLoadingTests {
                 const container = document.createElement('div');
                 container.innerHTML = '<script src=/fragment.js><'+'/script>';
                 document.head.appendChild(container.firstChild);
+                document.head.lastChild.outerHTML = '<script src=/replacement.js><'+'/script>';
                 for (const type of ['module', 'text/plain', ' ']) {
                   const block = document.createElement('script');
                   block.type = type;

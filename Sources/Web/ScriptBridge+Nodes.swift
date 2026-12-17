@@ -57,7 +57,7 @@ extension ScriptBridge {
                 case .null, .undefined: reference = nil
                 case let value: reference = try wrappedNode(from: value)
                 }
-                try insertChildren([child], into: parent, before: reference)
+                try insertChildren([child], into: parent, at: .before(reference))
                 return wrap(child)
             }
         }
@@ -128,7 +128,9 @@ extension ScriptBridge {
 
     func installParentNodeMethods(on prototype: JSHostInterface, for kind: ParentNodeKind) {
         installParentSelectors(on: prototype, for: kind)
-        for (name, replacingAll) in [("append", false), ("replaceChildren", true)] {
+        for (name, position) in [
+            ("append", Node.ChildInsertion.before(nil)), ("replaceChildren", .replaceAll),
+        ] {
             prototype.method(name, length: 0) { [weak self] receiver, arguments in
                 guard let self else { return .undefined }
                 let parent = try wrappedParent(receiver, as: kind)
@@ -140,7 +142,7 @@ extension ScriptBridge {
                     _ = try self.wrapNewNode(text)
                     return text
                 }
-                try insertChildren(children, into: parent, replacingAll: replacingAll)
+                try insertChildren(children, into: parent, at: position)
                 return .undefined
             }
         }
@@ -149,15 +151,15 @@ extension ScriptBridge {
     private func insertChildren(
         _ children: [Node],
         into parent: Node,
-        before reference: Node? = nil,
-        replacingAll: Bool = false
+        at position: Node.ChildInsertion
     ) throws {
+        let removed = position.removedChildren(of: parent)
         let changed =
-            (replacingAll && !parent.children.isEmpty)
+            !removed.isEmpty
             || children.contains { !$0.isDocumentFragment || !$0.children.isEmpty }
-        let reactions = customElements.insertionReactions(children, into: parent, replacingAll: replacingAll)
+        let reactions = customElements.insertionReactions(children, into: parent, removing: removed)
         do {
-            let inserted = try parent.insertChildren(children, before: reference, replacingAll: replacingAll)
+            let inserted = try parent.insertChildren(children, at: position)
             if changed && parent.root(composed: true).tag == "#document" {
                 prepareConnectedScripts(inserted, in: parent)
             }
@@ -177,23 +179,30 @@ extension ScriptBridge {
         installShadowHost(on: prototype)
         installElementSelectors(on: prototype)
         installClientRects(on: prototype)
-        prototype.accessor(
-            "innerHTML",
-            get: { [weak self] receiver in
-                try self?.markup(of: receiver, includingElement: false) ?? .undefined
-            },
-            set: { [weak self] receiver, value in
-                guard let self else { return }
-                let element = try wrappedElement(from: receiver)
-                let source: String
-                if case .null = value { source = "" } else { source = try context.string(value) }
-                let target = element.templateContents ?? element
-                let fragment = try parseInertHTML(source, fragmentContext: element)
-                try insertChildren([fragment], into: target, replacingAll: true)
-            }
-        )
-        prototype.getter("outerHTML") { [weak self] receiver in
-            try self?.markup(of: receiver, includingElement: true) ?? .undefined
+        for (name, outer) in [("innerHTML", false), ("outerHTML", true)] {
+            prototype.accessor(
+                name,
+                get: { [weak self] receiver in
+                    try self?.markup(of: receiver, includingElement: outer) ?? .undefined
+                },
+                set: { [weak self] receiver, value in
+                    guard let self else { return }
+                    let element = try wrappedElement(from: receiver)
+                    // DOMString conversion may move the element to another parent.
+                    let source: String
+                    if case .null = value { source = "" } else { source = try context.string(value) }
+                    if outer {
+                        try replaceMarkup(of: element, with: source)
+                    } else {
+                        let fragment = try parseInertHTML(source, fragmentContext: element)
+                        try insertChildren(
+                            [fragment],
+                            into: element.templateContents ?? element,
+                            at: .replaceAll
+                        )
+                    }
+                }
+            )
         }
         prototype.getter("tagName") { [weak self] receiver in
             guard let self else { return .undefined }
@@ -240,6 +249,23 @@ extension ScriptBridge {
             if node.removeAttribute(name) { attributeDidChange(name, on: node) }
             return .undefined
         }
+    }
+
+    private func replaceMarkup(of element: Node, with source: String) throws {
+        guard let parent = element.parent else { return }
+        guard parent.tag != "#document" else {
+            throw JSHostException("NoModificationAllowedError", "Cannot replace a document element")
+        }
+        // HTML §8.5.6. A fragment has no tag to supply the parsing context.
+        let context: Node
+        if parent.isDocumentFragment {
+            context = Node(tag: "body")
+            context.ownerDocument = element.nodeDocument
+        } else {
+            context = parent
+        }
+        let fragment = try parseInertHTML(source, fragmentContext: context)
+        try insertChildren([fragment], into: parent, at: .replace(element))
     }
 
     private func markup(of receiver: JSValue, includingElement: Bool) throws -> JSValue {

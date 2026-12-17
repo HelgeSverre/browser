@@ -758,7 +758,7 @@ final class Builder {
 
     private func append(_ node: Node, to parent: Node) {
         if let index = insertion?.index(in: parent) {
-            _ = try? parent.insertChildren([node], before: parent.children[index])
+            _ = try? parent.insertChildren([node], at: .before(parent.children[index]))
         } else {
             parent.append(node)
         }
