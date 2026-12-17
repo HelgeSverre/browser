@@ -135,6 +135,10 @@
        "second-argument-dictionary.js": [
         "0cb80f8faeb1b4a496ed6cfd29a9ecf531f662d3",
         []
+       ],
+       "structured-clone-message.js": [
+        "db456e1fbaecac52b998db7572dc868ef66ff1ce",
+        []
        ]
       }
      },
@@ -1760,6 +1764,13 @@
       "postMessage": {
        "second-argument-dictionary.html": [
         "1749644908f20bb4704c80325f28604e9b2a32b7",
+        [
+         null,
+         {}
+        ]
+       ],
+       "structured-clone-message.html": [
+        "edf4fb7e0e5c7327e8052fff903ea8c1cf84e6db",
         [
          null,
          {}
