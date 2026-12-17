@@ -503,16 +503,33 @@ struct InlineTests {
         #expect(padded.width > unstyled.width + 16)
     }
 
+    private func wrappedLines(_ text: String, _ wrap: String, width: Int, whiteSpace: String = "normal")
+        -> [[String]]
+    {
+        let style = "font:16px Menlo; text-wrap:\(wrap); white-space:\(whiteSpace)"
+        let runs = render(text, style: style, width: width).runs
+        return Dictionary(grouping: runs, by: \.origin.y).sorted { $0.key < $1.key }
+            .map { $0.value.map(\.text).filter { $0 != " " } }
+    }
+
+    @Test(arguments: ["<br>", "\n"])
+    func balanceDistributesWordsSeparatelyBetweenForcedBreaks(separator: String) {
+        let text = "red hot dry air\(separator)up to <span>my ox</span> we go"
+        func lines(_ wrap: String, whiteSpace: String = "pre-line") -> [[String]] {
+            wrappedLines(text, wrap, width: 116, whiteSpace: whiteSpace)
+        }
+
+        #expect(lines("auto") == [["red", "hot", "dry"], ["air"], ["up", "to", "my", "ox"], ["we", "go"]])
+        #expect(
+            lines("balance") == [["red", "hot"], ["dry", "air"], ["up", "to", "my"], ["ox", "we", "go"]]
+        )
+        #expect(lines("balance", whiteSpace: "pre") == lines("auto", whiteSpace: "pre"))
+    }
+
     @Test(arguments: [137, 152])
     func prettyWrappingCanRebalanceBothBreaksBeforeAnOrphan(width: Int) throws {
         func lines(_ wrap: String) -> [[String]] {
-            let runs = render(
-                "aaaaa bbbbb cc dddddd eeeeee fff",
-                style: "font:16px Menlo; text-wrap:\(wrap)",
-                width: width
-            ).runs
-            return Dictionary(grouping: runs, by: \.origin.y).sorted { $0.key < $1.key }
-                .map { $0.value.map(\.text).filter { $0 != " " } }
+            wrappedLines("aaaaa bbbbb cc dddddd eeeeee fff", wrap, width: width)
         }
 
         #expect(lines("wrap") == [["aaaaa", "bbbbb", "cc"], ["dddddd", "eeeeee"], ["fff"]])
@@ -521,11 +538,8 @@ struct InlineTests {
 
     @Test(arguments: [135, 144])
     func prettyWrappingRedistributesWordsAcrossFourTrailingLines(width: Int) {
-        let prose = "yarrow lupine ivy orchid lilac aster sage"
         func lines(_ wrapping: String) -> [[String]] {
-            let runs = render(prose, style: "font:16px Menlo; text-wrap:\(wrapping)", width: width).runs
-            return Dictionary(grouping: runs, by: \.origin.y).sorted { $0.key < $1.key }
-                .map { $0.value.map(\.text).filter { $0 != " " } }
+            wrappedLines("yarrow lupine ivy orchid lilac aster sage", wrapping, width: width)
         }
 
         #expect(lines("wrap") == [["yarrow", "lupine"], ["ivy", "orchid"], ["lilac", "aster"], ["sage"]])
