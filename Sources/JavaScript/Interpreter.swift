@@ -1536,8 +1536,7 @@ final class JSInterpreter {
             )
         }
         for node in declarations.functions {
-            guard let name = node.name else { continue }
-            scope.declare(name, .object(makeFunction(node, scope: scope)))
+            scope.declare(node.declarationName, .object(makeFunction(node, scope: scope)))
         }
     }
 

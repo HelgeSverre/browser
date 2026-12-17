@@ -613,6 +613,21 @@ struct ResourceLoadingTests {
         )
     }
 
+    @Test("Unsupported static attributes fail before fetching a dependency")
+    func unsupportedModuleAttributes() async throws {
+        let session = moduleSession()
+        let page = Page(
+            html: """
+                <script type=module>import './active.js' with { type: 'json' };</script>
+                <script type=module>export * from './shared.js' with { extra: 'value' };</script>
+                """,
+            url: URL(string: "https://modules.example.test/document")!
+        )
+        try await page.prepare(session: session)
+        #expect(ModuleLoadingProtocol.paths.isEmpty)
+        #expect(!page.diagnostics.isEmpty)
+    }
+
     @Test("Inline module entries do not share an identity")
     func inlineModuleEntriesRemainDistinct() async throws {
         let page = Page(

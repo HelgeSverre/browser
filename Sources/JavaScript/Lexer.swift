@@ -57,6 +57,8 @@ struct JSToken: Equatable {
     var legacyOctal = false
     /// The identifier or string literal was spelled using an escape sequence.
     var escaped = false
+    /// ModuleExportName checks Unicode well-formedness before replacement with U+FFFD.
+    var hasUnpairedSurrogate = false
 }
 
 final class JSLexer {
@@ -343,23 +345,34 @@ final class JSLexer {
         return value
     }
 
-    /// Appends a `\u` escape. Adjacent escaped surrogate halves combine into one code point. A lone
-    /// surrogate becomes U+FFFD because the engine stores strings as Unicode scalar values.
-    private func appendUnicodeEscape(to value: inout String.UnicodeScalarView) throws {
+    private enum EscapeKind { case standard, legacyOctal, unpairedSurrogate }
+
+    /// Adjacent escaped surrogate halves form one scalar, even across line continuations.
+    private func appendUnicodeEscape(to value: inout String.UnicodeScalarView) throws -> EscapeKind {
         let first = try readUnicodeEscapeValue()
-        if (0xD800...0xDBFF).contains(first), index + 5 < scalars.count, scalars[index] == "\\",
-            scalars[index + 1] == "u", scalars[index + 2] != "{"
-        {
+        if let scalar = Unicode.Scalar(first) {
+            value.append(scalar)
+            return .standard
+        }
+        if (0xD800...0xDBFF).contains(first) {
             let saved = index
-            index += 2
-            if let second = try? readHexDigits(4), (0xDC00...0xDFFF).contains(second) {
-                let combined = 0x10000 + ((first - 0xD800) << 10) + (second - 0xDC00)
-                value.append(Unicode.Scalar(combined) ?? "\u{FFFD}")
-                return
+            while peek(0) == "\\", let next = peek(1), JSLexer.isLineTerminator(next) {
+                index += 2
+                if next == "\r", peek(0) == "\n" { index += 1 }
+            }
+            if peek(0) == "\\", peek(1) == "u" {
+                index += 2
+                let second = try readUnicodeEscapeValue()
+                if (0xDC00...0xDFFF).contains(second) {
+                    let combined = 0x10000 + ((first - 0xD800) << 10) + (second - 0xDC00)
+                    value.append(Unicode.Scalar(combined) ?? "\u{FFFD}")
+                    return .standard
+                }
             }
             index = saved
         }
-        value.append(Unicode.Scalar(first) ?? "\u{FFFD}")
+        value.append("\u{FFFD}")
+        return .unpairedSurrogate
     }
 
     private func readString() throws -> JSToken {
@@ -368,6 +381,7 @@ final class JSLexer {
         var value = String.UnicodeScalarView()
         var legacyOctal = false
         var escaped = false
+        var hasUnpairedSurrogate = false
         while true {
             guard index < scalars.count else { throw JSSyntaxFailure("unterminated string literal") }
             let scalar = scalars[index]
@@ -379,13 +393,23 @@ final class JSLexer {
                 continue
             }
             escaped = true
-            if try appendEscape(to: &value, inTemplate: false) { legacyOctal = true }
+            switch try appendEscape(to: &value, inTemplate: false) {
+            case .legacyOctal: legacyOctal = true
+            case .unpairedSurrogate: hasUnpairedSurrogate = true
+            case .standard: break
+            }
         }
-        return JSToken(kind: .string(String(value)), legacyOctal: legacyOctal, escaped: escaped)
+        return JSToken(
+            kind: .string(String(value)),
+            legacyOctal: legacyOctal,
+            escaped: escaped,
+            hasUnpairedSurrogate: hasUnpairedSurrogate
+        )
     }
 
-    /// Decodes the escape sequence after a backslash. Returns true for a legacy octal escape.
-    private func appendEscape(to value: inout String.UnicodeScalarView, inTemplate: Bool) throws -> Bool {
+    /// Decodes the escape sequence after a backslash.
+    private func appendEscape(to value: inout String.UnicodeScalarView, inTemplate: Bool) throws -> EscapeKind
+    {
         guard index < scalars.count else { throw JSSyntaxFailure("unterminated escape sequence") }
         let escaped = scalars[index]
         index += 1
@@ -400,12 +424,12 @@ final class JSLexer {
             if index < scalars.count, scalars[index] == "\n" { index += 1 }
         case "\n", "\u{2028}", "\u{2029}": break
         case "x": value.append(Unicode.Scalar(try readHexDigits(2)) ?? "\u{FFFD}")
-        case "u": try appendUnicodeEscape(to: &value)
+        case "u": return try appendUnicodeEscape(to: &value)
         case "0"..."7":
             let next = index < scalars.count ? scalars[index] : " "
             if escaped == "0", !JSLexer.isDecimalDigit(next) {
                 value.append("\0")
-                return false
+                return .standard
             }
             guard !inTemplate else { throw JSSyntaxFailure("octal escape in a template literal") }
             var code = escaped.value - 48
@@ -419,14 +443,14 @@ final class JSLexer {
                 length += 1
             }
             value.append(Unicode.Scalar(code) ?? "\u{FFFD}")
-            return true
+            return .legacyOctal
         case "8", "9":
             guard !inTemplate else { throw JSSyntaxFailure("invalid escape in a template literal") }
             value.append(escaped)
-            return true
+            return .legacyOctal
         default: value.append(escaped)
         }
-        return false
+        return .standard
     }
 
     // MARK: Templates

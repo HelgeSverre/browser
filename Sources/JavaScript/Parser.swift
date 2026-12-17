@@ -160,7 +160,7 @@ final class JSParser {
     var spreadsBeforeComma: [Int] = []
     var moduleImports: [JSImportEntry] = []
     var moduleExports: [JSExportEntry] = []
-    var moduleRequests: [String] = []
+    var moduleRequests: [JSModuleRequest] = []
     var topLevelAwaitTokenIndex: Int?
     let privateNames: PrivateNames
 
@@ -200,7 +200,8 @@ final class JSParser {
 
     /// Parses a script, a module or the source given to `eval`.
     func parseProgram() throws -> JSProgramNode {
-        let top = BlockState(isFunctionTop: true)
+        // Module-level functions have the lexical redeclaration rules of a strict block.
+        let top = BlockState(isFunctionTop: goal == .script)
         state.blocks = [top]
         let program = JSProgramNode()
         do {
@@ -220,20 +221,20 @@ final class JSParser {
             program.moduleImports = moduleImports
             // Resolve exported imports directly at their original module. This
             // both preserves live identity and detects circular re-exports.
-            var aliases: [String: (String, String)] = [:]
+            var aliases: [String: (JSModuleRequest, String)] = [:]
             for entry in moduleImports {
                 if case .named(let name) = entry.importedName {
-                    aliases[entry.localName] = (entry.specifier, name)
+                    aliases[entry.localName] = (entry.request, name)
                 }
             }
             program.moduleExports = moduleExports.map { entry in
-                guard case .local(let exported, let local) = entry, let (specifier, name) = aliases[local]
+                guard case .local(let exported, let local) = entry, let (request, name) = aliases[local]
                 else {
                     return entry
                 }
-                return .indirect(exportedName: exported, specifier: specifier, importedName: .named(name))
+                return .indirect(exportedName: exported, request: request, importedName: .named(name))
             }
-            var seen = Set<String>()
+            var seen = Set<JSModuleRequest>()
             program.moduleRequests = moduleRequests.filter { seen.insert($0).inserted }
             try validateModule(program)
             if let topLevelAwaitTokenIndex {
@@ -246,20 +247,21 @@ final class JSParser {
     }
 
     private func validateModule(_ program: JSProgramNode) throws {
-        var exported: Set<String> = []
+        var exported: Set<[UInt16]> = []
         for entry in program.moduleExports {
             let name: String? =
                 switch entry {
                 case .local(let exportedName, _), .indirect(let exportedName, _, _): exportedName
                 case .all: nil
                 }
-            if let name, !exported.insert(name).inserted {
+            if let name, !exported.insert(Array(name.utf16)).inserted {
                 throw JSSyntaxFailure("duplicate export '\(name)'")
             }
         }
         let declared = Set(
             program.varNames + program.declarations.lexicals.map(\.name)
-                + program.declarations.functions.compactMap(\.name) + program.moduleImports.map(\.localName)
+                + program.declarations.functions.map(\.declarationName)
+                + program.moduleImports.map(\.localName)
         )
         for case .local(_, let localName) in program.moduleExports where !declared.contains(localName) {
             throw JSSyntaxFailure("exported binding '\(localName)' is not declared")
@@ -452,7 +454,8 @@ final class JSParser {
     }
 
     func declareFunction(_ node: JSFunctionNode) throws {
-        guard let name = node.name, let block = state.blocks.last else { return }
+        guard let block = state.blocks.last else { return }
+        let name = node.declarationName
         if block.isFunctionTop {
             guard !block.lexicalNames.contains(name) else {
                 throw JSSyntaxFailure("'\(name)' has already been declared")

@@ -355,23 +355,31 @@ extension JSParser {
         return false
     }
 
-    func functionDeclaration(_ position: Position, isAsync: Bool = false) throws -> JSStatement {
+    func functionDeclaration(_ position: Position, isAsync: Bool = false, isDefault: Bool = false) throws
+        -> JSStatement
+    {
         advance()
         let isGenerator = consume("*")
         guard position == .list || (!isAsync && !isGenerator) else {
             throw JSSyntaxFailure("this function declaration requires a statement list")
         }
-        guard case .identifier(let name) = current.kind else {
+        let name: String?
+        if case .identifier(let identifier) = current.kind {
+            try checkIdentifier(identifier, token: current)
+            name = identifier
+            advance()
+        } else if isDefault {
+            name = nil
+        } else {
             throw JSSyntaxFailure("expected function name")
         }
-        try checkIdentifier(name, token: current)
-        advance()
         switch position {
         case .list, .labelledItem:
             guard position == .list || !state.strict else {
                 throw JSSyntaxFailure("a function declaration cannot be labelled in strict mode code")
             }
             let node = try function(name: name, isMethod: false, isAsync: isAsync, isGenerator: isGenerator)
+            if name == nil { node.inferredName = "default" }
             try declareFunction(node)
             return .function(node)
         case .ifBody:
