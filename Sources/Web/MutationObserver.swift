@@ -263,7 +263,10 @@ final class MutationObserverInstaller {
         record.defineAccessor("previousSibling", getter: { previousSibling })
         record.defineAccessor("nextSibling", getter: { nextSibling })
         record.defineAccessor("attributeName", getter: { attributeName })
-        record.defineAccessor("attributeNamespace", getter: { .null })
+        record.defineAccessor(
+            "attributeNamespace",
+            getter: { mutation.attributeNamespace.map(JSValue.string) ?? .null }
+        )
         record.defineAccessor("oldValue", getter: { oldValue })
         return .object(record)
     }

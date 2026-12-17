@@ -1,31 +1,90 @@
-/// DOM attributes retain their insertion order when a value is replaced.
-package struct AttributeList {
-    package private(set) var names: [String]
-    private(set) var values: [String: String]
+/// A qualified name includes the original prefix. Attribute identity uses
+/// only the namespace and local name, even when prefixes differ.
+package struct QualifiedName: Hashable {
+    package static let xml = "http://www.w3.org/XML/1998/namespace"
+    package static let xmlns = "http://www.w3.org/2000/xmlns/"
+    package static let xlink = "http://www.w3.org/1999/xlink"
 
-    package init(_ values: [String: String] = [:]) {
-        self.values = values
-        names = values.keys.sorted()
+    package let localName: String
+    package let namespace: String?
+    package let prefix: String?
+
+    package init(_ localName: String, namespace: String? = nil, prefix: String? = nil) {
+        self.localName = localName
+        self.namespace = namespace == "" ? nil : namespace
+        self.prefix = prefix
     }
 
+    package var qualified: String { prefix.map { $0 + ":" + localName } ?? localName }
+}
+
+/// The ordered entries own the values. Index the common null namespace
+/// separately so HTML reflection never falls through to a foreign attribute.
+package struct AttributeList {
+    package struct Entry {
+        package let name: QualifiedName
+        package let value: String
+    }
+
+    package private(set) var entries: [Entry] = []
+    private var indices: [String: Int] = [:]
+
+    package init(_ values: [String: String] = [:]) {
+        for name in values.keys.sorted() { self[name] = values[name] }
+    }
+
+    package var names: [String] { entries.map { $0.name.qualified } }
+    var values: [String: String] { indices.mapValues { entries[$0].value } }
+
     package subscript(name: String) -> String? {
-        get { values[name] }
+        get { indices[name].map { entries[$0].value } }
+        set { self[QualifiedName(name)] = newValue }
+    }
+
+    private func index(of name: QualifiedName) -> Int? {
+        guard let namespace = name.namespace else { return indices[name.localName] }
+        return entries.firstIndex {
+            $0.name.namespace == namespace && $0.name.localName == name.localName
+        }
+    }
+
+    package func entry(named name: QualifiedName) -> Entry? {
+        index(of: name).map { entries[$0] }
+    }
+
+    package func first(qualified name: String) -> Entry? {
+        if indices.count == entries.count { return indices[name].map { entries[$0] } }
+        return entries.first { $0.name.qualified == name }
+    }
+
+    package subscript(name: QualifiedName) -> String? {
+        get { entry(named: name)?.value }
         set {
+            let index = index(of: name)
             if let newValue {
-                if values.updateValue(newValue, forKey: name) == nil { names.append(name) }
-            } else if values.removeValue(forKey: name) != nil {
-                names.removeAll { $0 == name }
+                let entry = Entry(name: name, value: newValue)
+                if let index {
+                    entries[index] = entry
+                } else {
+                    if name.namespace == nil { indices[name.localName] = entries.count }
+                    entries.append(entry)
+                }
+            } else if let index {
+                entries.remove(at: index)
+                if name.namespace == nil { indices[name.localName] = nil }
+                for i in index..<entries.count where entries[i].name.namespace == nil {
+                    indices[entries[i].name.localName] = i
+                }
             }
         }
     }
 
     package mutating func mergeMissing(_ other: Self) {
-        for name in other.names where values[name] == nil { self[name] = other[name] }
+        for entry in other.entries where self[entry.name] == nil { self[entry.name] = entry.value }
     }
 
     mutating func replace(with newValues: [String: String]) {
-        names.removeAll { newValues[$0] == nil }
-        names.append(contentsOf: newValues.keys.filter { values[$0] == nil }.sorted())
-        values = newValues
+        for key in indices.keys where newValues[key] == nil { self[key] = nil }
+        for key in newValues.keys.sorted() { self[key] = newValues[key] }
     }
 }

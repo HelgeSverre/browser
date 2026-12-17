@@ -1,18 +1,14 @@
 import DOM
 import JavaScript
 
-private final class OptionsOwner {
-    let select: Node
-    init(_ select: Node) { self.select = select }
-}
-
 extension ScriptBridge {
     func installSelectionMembers(on prototype: JSHostInterface, kind: WebInterface) {
         func element(_ bridge: ScriptBridge, _ receiver: JSValue) throws -> Node {
-            if kind == .webHTMLOptionsCollection, case .object(let list) = receiver,
-                let owner = list.hostState as? OptionsOwner
-            {
-                return owner.select
+            if kind == .webHTMLOptionsCollection {
+                guard case .options(let select) = try CollectionSource.from(receiver).kind else {
+                    throw JSError.type("Expected an HTMLOptionsCollection")
+                }
+                return select
             }
             let node = try bridge.wrappedElement(from: receiver)
             guard node.htmlInterface == kind else { throw JSError.type("Expected an \(kind.rawValue)") }
@@ -157,8 +153,7 @@ extension ScriptBridge {
                 if let list = cache[object] { return list }
                 let list: JSValue
                 if name == "options" {
-                    list = makeCollection(optionsOf: select) { select.options }
-                    if case .object(let collection) = list { collection.hostState = OptionsOwner(select) }
+                    list = makeCollection(.options(select)) { select.options }
                 } else {
                     list = makeCollection { select.options.filter(\.optionSelected) }
                 }

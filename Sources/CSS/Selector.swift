@@ -764,7 +764,7 @@ private struct SelectorParser {
 
     private mutating func attribute() -> Condition? {
         skipWhitespace()
-        guard let name = identifier()?.lowercased() else { return nil }
+        guard let name = identifier() else { return nil }
         skipWhitespace()
         if take("]") { return .attribute(name, "", "", insensitive: false) }
         if next == nil { return .attribute(name, "", "", insensitive: false) }

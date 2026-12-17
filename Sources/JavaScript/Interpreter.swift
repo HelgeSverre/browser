@@ -668,6 +668,11 @@ final class JSInterpreter {
             guard let value = descriptor.value else { return true }
             return try typedArraySet(object, index: index, value: value)
         }
+        if case .indexed(nil) = object.hostOperations, case .string(let name) = key,
+            JSObject.arrayIndex(name) != nil
+        {
+            return false
+        }
         if let setter = object.hostOperations?.setter(for: key) {
             guard descriptor.isData else { return false }
             return try setHostProperty(setter, descriptor.value ?? .undefined)
