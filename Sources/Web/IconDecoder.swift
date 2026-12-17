@@ -67,8 +67,8 @@ enum IconDecoder {
 
         var side: Int { max(width, height) }
 
-        func rank(_ target: Int) -> (Int, Int, Int) {
-            (width == height ? 0 : 1, side >= target ? 0 : 1, abs(side - target))
+        func rank(_ target: Int) -> IconCandidates.Rank {
+            IconCandidates.Rank(width: width, height: height, target: target)
         }
     }
 

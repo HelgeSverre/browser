@@ -1,0 +1,85 @@
+import CoreGraphics
+import DOM
+import Foundation
+
+/// One document owns the selection and the outstanding request. Only immutable
+/// URLs, policy and transport state cross into the asynchronous decoder.
+final class DocumentIcons {
+    private let resources: Resources
+    private let policy: ScriptPolicy
+    private let pixels: Int
+    private var candidates: IconCandidates?
+    private var last: [URL]?
+    private var loading: Task<Void, Never>?
+    private let channel = AsyncStream<CGImage?>.makeStream(bufferingPolicy: .bufferingNewest(1))
+    var updates: AsyncStream<CGImage?> { channel.stream }
+
+    init(resources: Resources, policy: ScriptPolicy, scale: Double) {
+        self.resources = resources
+        self.policy = policy
+        pixels = Int((16 * min(8, max(1, scale))).rounded(.up))
+    }
+
+    func close() {
+        loading?.cancel()
+        loading = nil
+        channel.continuation.finish()
+    }
+
+    func update(in elements: [Node], url: URL, base: URL, width: Double) {
+        let new = IconCandidates(in: elements, documentURL: url, baseURL: base)
+        guard candidates != new else { return }
+        candidates = new
+        select(from: new, width: width)
+    }
+
+    func resize(to width: Double) {
+        guard let candidates, candidates.dependsOnWidth else { return }
+        select(from: candidates, width: width)
+    }
+
+    private func select(from candidates: IconCandidates, width: Double) {
+        let urls = candidates.urls(
+            viewportWidth: width,
+            targetPixels: pixels,
+            policy: policy.iconRequestPolicy,
+            allowFallback: true
+        )
+        guard urls != last else { return }
+        last = urls
+        loading?.cancel()
+        let result = channel.continuation
+        loading = Task(priority: .utility) { [resources, policy, pixels] in
+            let image = await Self.load(urls, resources: resources, policy: policy, pixels: pixels)
+            guard !Task.isCancelled else { return }
+            result.yield(image)
+        }
+    }
+
+    func declared(in elements: [Node], url: URL, base: URL, width: Double) async throws -> CGImage? {
+        let urls = IconCandidates(in: elements, documentURL: url, baseURL: base).urls(
+            viewportWidth: width,
+            targetPixels: pixels,
+            policy: policy.iconRequestPolicy,
+            allowFallback: false
+        )
+        let image = await Self.load(urls, resources: resources, policy: policy, pixels: pixels)
+        try Task.checkCancellation()
+        return image
+    }
+
+    private static func load(_ urls: [URL], resources: Resources, policy: ScriptPolicy, pixels: Int) async
+        -> CGImage?
+    {
+        for url in urls {
+            guard !Task.isCancelled else { break }
+            guard let file = try? await resources.icon(url, policy: policy), !Task.isCancelled else {
+                continue
+            }
+            if let image = IconDecoder.decode(file.data, mediaType: file.mimeType, targetPixels: pixels) {
+                return image
+            }
+        }
+        return nil
+    }
+}

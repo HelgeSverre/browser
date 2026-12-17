@@ -15,10 +15,11 @@ struct IconCandidatesTests {
         fallback: Bool = true
     ) -> [String] {
         let documentURL = URL(string: url)!
-        return IconCandidates.urls(
+        return IconCandidates(
             in: HTMLParser.parse(html).descendants,
             documentURL: documentURL,
-            baseURL: base.map { URL(string: $0)! } ?? documentURL,
+            baseURL: base.map { URL(string: $0)! } ?? documentURL
+        ).urls(
             viewportWidth: width,
             targetPixels: pixels,
             policy: ScriptPolicy(documentURL: documentURL, headerValues: csp).iconRequestPolicy,

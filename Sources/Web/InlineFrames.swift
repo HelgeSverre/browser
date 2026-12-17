@@ -194,11 +194,7 @@ extension Page {
         inlineFrames.removeAll()
     }
 
-    func synchronizeInlineFrames() {
-        // Refresh the link base during the existing document walk after DOM changes.
-        // Scrolling a retained layout must not search the document for a base on every paint.
-        let elements = document.descendants
-        baseHref = elements.firstBaseHref
+    func synchronizeInlineFrames(in elements: [Node]) {
         let frames = elements.filter { $0.namespace == .html && $0.tag == "iframe" }
         let active = Set(frames.map(ObjectIdentifier.init))
         let stale = inlineFrames.keys.filter { !active.contains($0) }
@@ -223,7 +219,7 @@ extension Page {
     }
 
     func startFrameNavigations(using session: BrowserSession) {
-        synchronizeInlineFrames()
+        synchronizeDocument()
         // Only new external navigations need a measurement. Share one reflow
         // across every frame starting in this turn.
         lazy var viewports = clientGeometry?.frameViewports()

@@ -12,14 +12,17 @@ final class TabPages: URLProtocol, @unchecked Sendable {
         return BrowserSession(configuration: configuration)
     }
 
-    private static let held = Mutex<(@Sendable () -> Void)?>(nil)
+    private struct Pending: Sendable {
+        let request: TabPages
+    }
+    private static let held = Mutex<Pending?>(nil)
     static var readPending: Bool { held.withLock { $0 != nil } }
     static func finishRead() {
         let loading = held.withLock { value in
             defer { value = nil }
             return value
         }
-        loading?()
+        loading?.request.respond(body: "received")
     }
 
     override class func canInit(with request: URLRequest) -> Bool { true }
@@ -27,12 +30,16 @@ final class TabPages: URLProtocol, @unchecked Sendable {
 
     override func startLoading() {
         guard let url = request.url else { return }
+        if url.path == "/favicon.ico", url.host == "icons.test" {
+            respond(data: NetworkPages.pixel, status: 200, contentType: "image/png")
+            return
+        }
         if url.path == "/bytes-data" {
             respond(data: Data([0, 1, 127, 255]), status: 201, contentType: "application/octet-stream")
             return
         }
         if url.path == "/slow" {
-            Self.held.withLock { $0 = { [self] in respond(body: "received") } }
+            Self.held.withLock { $0 = Pending(request: self) }
             return
         }
         if url.path == "/unreachable" {
@@ -63,6 +70,8 @@ final class TabPages: URLProtocol, @unchecked Sendable {
                 <title>Marked</title>
                 <link rel=icon href="data:image/gif;base64,R0lGODlhAgABAIAAAAAAAP///ywAAAAAAgABAAACAkwKADs=">
                 """
+            case "/delayed-mark":
+                "<title>Ready</title><link rel=icon href=/slow>"
             case "/start":
                 "<title>First</title><a href='/next'>Next</a><div style='height:2400px'></div>"
             case "/hover":
@@ -441,6 +450,8 @@ final class TabPages: URLProtocol, @unchecked Sendable {
     }
 
     override func stopLoading() {
-        if request.url?.path == "/slow" { Self.held.withLock { $0 = nil } }
+        if request.url?.path == "/slow" {
+            Self.held.withLock { if $0?.request === self { $0 = nil } }
+        }
     }
 }

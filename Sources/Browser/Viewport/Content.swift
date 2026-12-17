@@ -74,7 +74,7 @@ actor Content {
         let url: URL
         let title: String
         let history: NavigationHistory
-        let icon: CGImage?
+        let icons: AsyncStream<CGImage?>?
         let audio: AudioUpdates
         let console: PageConsole
 
@@ -82,7 +82,7 @@ actor Content {
             url = page.url
             title = page.title
             history = page.history
-            icon = page.icon
+            icons = page.iconUpdates
             audio = AudioUpdates(page: page)
             console = page.console
         }
@@ -141,6 +141,7 @@ actor Content {
             history: history,
             replacing: target,
             restoring: traversing || reload,
+            observeIcons: true,
             isolation: self,
             progress: progress
         )

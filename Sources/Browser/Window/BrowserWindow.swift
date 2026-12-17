@@ -402,7 +402,9 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, TabHost {
 
     func tab(_ tab: BrowserTab, changed change: BrowserTab.Change) {
         guard tabs[tab.id] === tab else { return }
-        if change == .history, let url = tab.current, tab.page == nil, icons[url] !== tab.icon {
+        if change == .icon || (change == .history && tab.icon != nil),
+            let url = tab.current, tab.page == nil, icons[url] !== tab.icon
+        {
             icons[url] = tab.icon
             for window in browser?.windows ?? [self] {
                 window.bookmarks.bar.refreshIcons()
@@ -410,7 +412,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, TabHost {
                 for case let page as StartPage in window.internalViews.values { page.refreshIcons() }
             }
         }
-        if change == .title || change == .load || change == .audio { refreshStrip() }
+        if change == .title || change == .load || change == .audio || change == .icon { refreshStrip() }
         if change == .load { developer.network.updateRecording(for: tab) }
         if change == .page { showContent(of: tab) }
         if change == .title || change == .history { browser?.windowSession.record(self) }
@@ -426,7 +428,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, TabHost {
         case .history, .load: refreshControls()
         case .console: developer.follow(tab)
         case .page, .network: developer.followNetwork(of: tab)
-        case .audio: break
+        case .audio, .icon: break
         }
     }
 

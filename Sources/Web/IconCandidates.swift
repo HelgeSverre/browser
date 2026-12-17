@@ -4,36 +4,58 @@ import Foundation
 import Networking
 
 /// HTML §4.6.8.9. Collect the most suitable icons without starting any requests.
-enum IconCandidates {
+struct IconCandidates: Equatable {
     private static let maximumAttempts = 4
+    private let links: [Link]
+    private let documentURL: URL
+    private let baseURL: URL
 
-    static func urls(
-        in elements: [Node],
-        documentURL: URL,
-        baseURL: URL,
+    private struct Link: Equatable {
+        let href: String?
+        let type: String?
+        let sizes: String?
+        let media: String?
+
+        init?(_ node: Node) {
+            guard node.tag == "link", node.namespace == .html, let rel = node["rel"],
+                classTokens(rel.asciiLowercased).contains("icon")
+            else { return nil }
+            href = node["href"]
+            type = node["type"]
+            sizes = node["sizes"]
+            media = node["media"]
+        }
+    }
+
+    init(in elements: [Node], documentURL: URL, baseURL: URL) {
+        self.documentURL = documentURL
+        self.baseURL = baseURL
+        links = elements.compactMap(Link.init)
+    }
+
+    var dependsOnWidth: Bool { links.contains { $0.media != nil } }
+
+    func urls(
         viewportWidth: Double,
         targetPixels: Int,
         policy: ResourceRequestPolicy,
         allowFallback: Bool
     ) -> [URL] {
-        var hasIconLink = false
         var candidates: [(url: URL, rank: Rank)] = []
-        for link in elements.reversed() where link.tag == "link" && link.namespace == .html {
-            guard let rel = link["rel"], classTokens(rel.asciiLowercased).contains("icon") else { continue }
-            hasIconLink = true
-            guard let href = link["href"], href.utf8.contains(where: { $0 > 32 }),
-                supports(link["type"])
+        for link in links.reversed() {
+            guard let href = link.href, href.utf8.contains(where: { $0 > 32 }),
+                Self.supports(link.type)
             else { continue }
-            if let media = link["media"], !media.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+            if let media = link.media, !media.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                 !MediaQuery(media).matches(viewportWidth: viewportWidth)
             {
                 continue
             }
 
             // Insert after equally good links, which came later in tree order.
-            let rank = Rank(sizes: link["sizes"], target: targetPixels)
+            let rank = Rank(sizes: link.sizes, target: targetPixels)
             let index = candidates.firstIndex { $0.rank > rank } ?? candidates.count
-            guard index < maximumAttempts, let url = requestURL(href, relativeTo: baseURL),
+            guard index < Self.maximumAttempts, let url = Self.requestURL(href, relativeTo: baseURL),
                 policy.allows(url)
             else { continue }
 
@@ -42,9 +64,9 @@ enum IconCandidates {
                 candidates.remove(at: previous)
             }
             candidates.insert((url, rank), at: index)
-            if candidates.count > maximumAttempts { candidates.removeLast() }
+            if candidates.count > Self.maximumAttempts { candidates.removeLast() }
         }
-        if !hasIconLink, allowFallback, let origin = HTTPOrigin(documentURL),
+        if links.isEmpty, allowFallback, let origin = HTTPOrigin(documentURL),
             let fallback = URL(string: origin.serialized + "/favicon.ico"), policy.allows(fallback)
         {
             return [fallback]
@@ -73,7 +95,7 @@ enum IconCandidates {
     }
 
     // Prefer a square source, then the smallest size that avoids upscaling.
-    private enum Rank: Comparable {
+    enum Rank: Comparable {
         case square(Size)
         case rectangular(Size)
         case unspecified
@@ -81,6 +103,12 @@ enum IconCandidates {
         enum Size: Comparable {
             case sufficient(Int)
             case undersized(shortfall: Int)
+        }
+
+        init(width: Int, height: Int, target: Int) {
+            let side = max(width, height)
+            let size: Size = side >= target ? .sufficient(side) : .undersized(shortfall: target - side)
+            self = width == height ? .square(size) : .rectangular(size)
         }
 
         init(sizes: String?, target: Int) {
@@ -95,9 +123,7 @@ enum IconCandidates {
                 guard parts.count == 2, let width = Self.dimension(parts[0]),
                     let height = Self.dimension(parts[1])
                 else { continue }
-                let side = max(width, height)
-                let size: Size = side >= target ? .sufficient(side) : .undersized(shortfall: target - side)
-                self = min(self, width == height ? .square(size) : .rectangular(size))
+                self = min(self, Self(width: width, height: height, target: target))
             }
         }
 

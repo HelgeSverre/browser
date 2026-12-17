@@ -20,7 +20,7 @@ final class BrowserTab: Hashable {
     }
 
     enum Change: Equatable {
-        case title, load, address, history, focus, page, audio, console, network
+        case title, load, address, history, focus, page, icon, audio, console, network
     }
 
     let id: TabID
@@ -31,9 +31,10 @@ final class BrowserTab: Hashable {
     private var history = NavigationHistory()
     private(set) var loading: Task<Void, Never>?
     private(set) var icon: NSImage?
+    private var iconTask: Task<Void, Never>?
     private(set) var progress = Page.LoadProgress.requesting
     private var audioTask: Task<Void, Never>?
-    private var audioDocument: ObjectIdentifier?
+    private var observedDocument: ObjectIdentifier?
     private(set) var audio = TabAudio.silent {
         didSet { if audio != oldValue { host?.tab(self, changed: .audio) } }
     }
@@ -147,16 +148,31 @@ final class BrowserTab: Hashable {
         loading?.cancel()
         loading = nil
         if load == .loading { load = .idle }
-        observeAudio(nil)
+        observeDocument(nil)
         viewport.stop()
         documentConsole = nil
         console = nil
     }
 
-    private func observeAudio(_ updates: AudioUpdates?) {
+    private func observeDocument(_ page: Content.Navigation?) {
+        let updates = page?.audio
+        if observedDocument != updates?.document {
+            observedDocument = updates?.document
+            iconTask?.cancel()
+            iconTask = nil
+            icon = nil
+            if let icons = page?.icons {
+                iconTask = Task { [weak self] in
+                    for await bitmap in icons {
+                        guard let self, !Task.isCancelled else { return }
+                        icon = bitmap.map { NSImage(cgImage: $0, size: .zero) }
+                        host?.tab(self, changed: .icon)
+                    }
+                }
+            }
+        }
         audioTask?.cancel()
         audioTask = nil
-        audioDocument = updates?.document
         audio = .silent
         guard let updates else { return }
         audioTask = Task { [weak self] in
@@ -168,8 +184,8 @@ final class BrowserTab: Hashable {
     }
 
     func toggleAudioMute() {
-        guard let audioDocument, audio != .silent else { return }
-        Task { [content = viewport.content] in await content.toggleAudioMute(for: audioDocument) }
+        guard let observedDocument, audio != .silent else { return }
+        Task { [content = viewport.content] in await content.toggleAudioMute(for: observedDocument) }
     }
 
     private func request(_ focus: Focus) {
@@ -268,9 +284,8 @@ final class BrowserTab: Hashable {
         loading = nil
         awaitsRestoredLoad = false
         // Unloading ends the document's tasks and timers, so it can no longer retitle the tab.
-        observeAudio(nil)
+        observeDocument(nil)
         viewport.stop()
-        icon = nil
         documentConsole = nil
         console = nil
         self.page = page
@@ -336,8 +351,7 @@ final class BrowserTab: Hashable {
                 }
                 guard let self, !Task.isCancelled else { return }
                 self.history = page.history
-                icon = page.icon.map { NSImage(cgImage: $0, size: .zero) }
-                observeAudio(page.audio)
+                observeDocument(page)
                 showConsole(of: page.console)
                 if self.page != nil {
                     let shouldFocusPage = addressInteraction == startingAddressInteraction

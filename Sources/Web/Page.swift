@@ -156,6 +156,8 @@ public final class Page {
     }
     public private(set) var images: [String: DecodedImage] = [:]
     public private(set) var icon: CGImage?
+    private var documentIcons: DocumentIcons?
+    package var iconUpdates: AsyncStream<CGImage?>? { documentIcons?.updates }
     private var loadedFonts: [LoadedFont] = []
     public var fonts: [String: [Data]] {
         Dictionary(grouping: loadedFonts, by: \.family).mapValues { $0.map(\.data) }
@@ -234,6 +236,9 @@ public final class Page {
 
     /// Detach document-owned listeners and release the script realm on replacement.
     public func close() {
+        documentIcons?.close()
+        documentIcons = nil
+        icon = nil
         audio.close()
         computedStyles.removeAll()
         console.close()
@@ -250,7 +255,7 @@ public final class Page {
         scrollbarStyle: ScrollbarStyle = .overlay
     ) -> LayoutEngine {
         _ = viewportDidResize(to: viewport, scale: scale, scrollbarStyle: scrollbarStyle)
-        synchronizeInlineFrames()
+        synchronizeDocument()
         let didPaint: ((CGSize, LayoutResult) -> Void)?
         if let observers = scripts?.intersectionObservers, observers.hasTargets {
             didPaint = { [weak observers] viewport, result in
@@ -384,6 +389,7 @@ public final class Page {
         history: NavigationHistory,
         replacing entry: NavigationHistory.Entry? = nil,
         restoring: Bool = false,
+        observeIcons: Bool = false,
         waitingForLoad timeout: Duration? = nil,
         isolation: isolated (any Actor)? = #isolation,
         progress: @escaping ProgressHandler = { _ in }
@@ -424,12 +430,14 @@ public final class Page {
                 navigationSource = .initiatedBy(page.url)
                 continue
             }
+            if !observeIcons { try await page.loadDeclaredIcon() }
             await progress(.complete)
             // Commit on the caller's executor after the final suspension, so
             // a cancelled load cannot retire the page the caller still owns.
             try Task.checkCancellation()
             try attempt?.commit()
             attempt = nil
+            if observeIcons { page.updateIcons(in: page.document.descendants) }
             return page
         }
         throw BrowserSessionError.tooManyRedirects
@@ -524,6 +532,7 @@ public final class Page {
                 progress: progress,
                 now: now
             )
+            try await loadDeclaredIcon()
         }
     }
 
@@ -714,13 +723,19 @@ public final class Page {
         startFrameNavigations(using: session)
         navigation = location.takeRequest()
         location.scrollToFragment = nil
-        icon = try await loadIcon(using: &resources, policy: policy)
         if bridge?.location.rejected == true { record(.navigationPolicyRejected) }
         if permitsScripting && bridge == nil { promptResources = resources }
         bridge?.scriptLoader.resources = resources
         if let bridge { bridge.scriptLoader.startPending(policy: bridge.policy, now: bridge.timers.now) }
         if let loadDeadline, navigation == nil {
             try await waitForLoad(.window, using: session, until: loadDeadline)
+        }
+        if inlineFrameContext.ancestorURLs.isEmpty {
+            documentIcons = DocumentIcons(
+                resources: resources,
+                policy: bridge?.policy ?? policy,
+                scale: viewport?.scale ?? 1
+            )
         }
     }
 
@@ -843,7 +858,10 @@ public final class Page {
     ) -> Bool {
         let previous = clientGeometry?.viewport?.size
         clientGeometry?.resize(to: size, scale: scale, scrollbarStyle: scrollbarStyle)
-        viewportWidth = size.width
+        if viewportWidth != size.width {
+            viewportWidth = size.width
+            documentIcons?.resize(to: viewportWidth)
+        }
         guard previous != size, let scripts else { return false }
         return withScriptDeadline(using: scripts) {
             scripts.viewportDidResize(from: previous)
@@ -1501,38 +1519,28 @@ public final class Page {
         if !diagnostics.contains(diagnostic) { diagnostics.append(diagnostic) }
     }
 
-    private func loadIcon(using resources: inout Resources, policy: ScriptPolicy) async throws -> CGImage? {
-        // Equally suitable icons are tried in reverse tree order. Keep these optional
-        // requests inside the document's budget and out of page layout and diagnostics.
-        let boundary = policy.iconRequestPolicy
-        var tried = Set<URL>()
-        for link in document.descendants.reversed() where link.tag == "link" {
-            guard let rel = link["rel"] else { continue }
-            let tokens = rel.lowercased().split { " \t\n\r\u{c}".contains($0) }
-            guard tokens.contains("icon"),
-                let href = link["href"]?.trimmingCharacters(in: .whitespacesAndNewlines),
-                !href.isEmpty, let target = URL(string: href, relativeTo: url)?.absoluteURL,
-                boundary.allows(target),
-                link["media"].map({ MediaQuery($0).matches(viewportWidth: viewportWidth) }) ?? true,
-                tried.insert(target).inserted
-            else { continue }
-            let files: [String: Response]
-            do {
-                files = try await resources.fetch([href], policy: boundary, kind: { _ in .image })
-            } catch is CancellationError {
-                throw CancellationError()
-            } catch {
-                return nil
-            }
-            var cropBytes = 0
-            if let file = files[href],
-                let image = Self.decode(file.data, cropBytes: &cropBytes, maximumSide: 128)
-            {
-                return image.bitmap
-            }
-            if tried.count == 4 { break }
-        }
-        return nil
+    /// Direct loads expose a declared icon without polling the origin for an
+    /// implicit icon. Interactive tabs instead subscribe after navigation commits.
+    private func loadDeclaredIcon() async throws {
+        guard let icons = documentIcons else { return }
+        documentIcons = nil
+        icon = try await icons.declared(
+            in: document.descendants,
+            url: url,
+            base: linkBaseURL,
+            width: viewportWidth
+        )
+    }
+
+    func synchronizeDocument() {
+        let elements = document.descendants
+        baseHref = elements.firstBaseHref
+        updateIcons(in: elements)
+        synchronizeInlineFrames(in: elements)
+    }
+
+    private func updateIcons(in elements: [Node]) {
+        documentIcons?.update(in: elements, url: url, base: linkBaseURL, width: viewportWidth)
     }
 
     private static func decode(
