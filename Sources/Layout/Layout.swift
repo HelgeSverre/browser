@@ -525,6 +525,7 @@ final class Box {
     var firstFlexBaseline: Double?
     var margin = Edges(), padding = Edges(), border = Edges()
     var lines: [DrawCommand] = []
+    var ellipsized: EllipsizedContent?
     var textSources: [TextSource] = []
     var interactionFragments: [(CGRect, Node)] = []
     /// Offset from the top border edge to the first baseline of this formatting context.
@@ -751,6 +752,7 @@ final class Engine {
         if box.hasViewportTypography { return build(box.node, parent: parent) }
         box.viewport = viewport
         box.frame = .zero
+        box.ellipsized = nil
         box.lines.removeAll(keepingCapacity: true)
         box.textSources.removeAll(keepingCapacity: true)
         box.interactionFragments.removeAll(keepingCapacity: true)
@@ -1119,6 +1121,7 @@ final class Engine {
     ) {
         prepare(box, width: width)
         box.overflowExtent = .zero
+        box.ellipsized = nil
         box.lines.removeAll(keepingCapacity: true)
         box.textSources.removeAll(keepingCapacity: true)
         box.interactionFragments.removeAll(keepingCapacity: true)

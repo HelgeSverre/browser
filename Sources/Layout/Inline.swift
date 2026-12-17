@@ -159,7 +159,7 @@ extension Engine {
         return CTLineGetTypographicBounds(line, nil, nil, nil) - advance
     }
 
-    private func runWidth(_ text: String, font: CTFont, spacing: TextSpacing) -> Double {
+    fileprivate func runWidth(_ text: String, font: CTFont, spacing: TextSpacing) -> Double {
         guard !text.isEmpty else { return 0 }
         let shouldCache = text.utf8.count <= Self.textMeasurementStringLimit
         let key =
@@ -438,6 +438,13 @@ private enum InlineItem {
         case .text(_, _, _, let context, _), .atomic(_, let context): return context
         }
     }
+}
+
+// A display-only alternative. Keep complete sources and lines for selection,
+// scrolling, baseline calculations, and inline hit testing.
+struct EllipsizedContent {
+    var lines: [DrawCommand]
+    var hidden = Set<ObjectIdentifier>()
 }
 
 private struct InlineLine {
@@ -773,7 +780,10 @@ private struct InlineLineAccumulator {
     }
 
     private mutating func paintCurrentLine() {
-        let (positions, height) = alignLine()
+        let (positions, height, baseline) = alignLine()
+        let elide = used > width && container.overflow.clipsX && container["text-overflow"] == "ellipsis"
+        if elide { transition(to: []) }
+        let lineStart = container.lines.count
         var x = left + alignedX(for: used)
         // Round only at fragment boundaries. Words in one text node share
         // their fractional advance, even when drawn in separate commands.
@@ -867,10 +877,135 @@ private struct InlineLineAccumulator {
                 paintShift = 0
             }
         }
+        if elide {
+            transition(to: [])
+            if container.ellipsized == nil {
+                container.ellipsized = EllipsizedContent(lines: Array(container.lines[..<lineStart]))
+            }
+            appendEllipsizedLine(from: lineStart, baseline: baseline)
+        } else if container.ellipsized != nil {
+            transition(to: [])
+            container.ellipsized?.lines.append(contentsOf: container.lines[lineStart...])
+        }
         maxLineEnd = max(maxLineEnd, x)
         cursor += height
         items.removeAll(keepingCapacity: true)
         used = 0
+    }
+
+    // CSS Overflow 3 §6.1. The block supplies the marker's font, color and
+    // baseline, even when the last visible glyph belongs to a styled span.
+    private func appendEllipsizedLine(from start: Int, baseline: Double) {
+        var markerFont = container.font
+        let markerWidth = engine.textWidth("…", box: container) { _, font, _, _ in markerFont = font }
+        let rtl = container["direction"] == "rtl" && !items.contains(where: \.isAtomic)
+        let edge = rtl ? left + width : left
+        let limit = width - markerWidth
+        var retained = 0.0
+        var firstText = items.first?.isAtomic != true
+        for (index, item) in items.enumerated() where item.isAtomic {
+            let box = item.box
+            let end = box.frame.maxX + box.margin.right - left
+            if index == 0 || end <= limit {
+                retained = max(retained, end)
+            } else {
+                container.ellipsized?.hidden.insert(ObjectIdentifier(box))
+            }
+        }
+
+        func truncate(_ commands: ArraySlice<DrawCommand>) -> [DrawCommand] {
+            var visible: [DrawCommand] = []
+            let ordered = rtl ? ArraySlice(commands.reversed()) : commands
+            for command in ordered {
+                switch command {
+                case .text(let string, let font, let color, var origin, let spacing):
+                    if !rtl, !firstText, origin.x - left >= limit { continue }
+                    let advance = engine.runWidth(string, font: font, spacing: spacing)
+                    let offset = rtl ? used - (origin.x - left) - advance : origin.x - left
+                    let remaining = limit - offset
+                    let keepFirst = firstText
+                    firstText = false
+                    guard remaining > 0 || keepFirst else { continue }
+                    var painted = string
+                    var length = advance
+                    if length > remaining {
+                        painted = fittingText(
+                            string,
+                            font: font,
+                            spacing: spacing,
+                            available: remaining,
+                            rtl: rtl,
+                            keepFirst: keepFirst
+                        )
+                        guard !painted.isEmpty else { continue }
+                        length = engine.runWidth(painted, font: font, spacing: spacing)
+                    }
+                    retained = max(retained, offset + length)
+                    if rtl { origin.x = edge - offset - length }
+                    visible.append(.text(painted, font, color, origin: origin, spacing: spacing))
+                case .fill(var rect, let color, let radii):
+                    // Inline fills are decorations belonging to the preceding run.
+                    if rtl {
+                        rect.origin.x += width - used
+                        let right = rect.maxX
+                        rect.origin.x = max(rect.minX, edge - limit)
+                        rect.size.width = right - rect.origin.x
+                    } else {
+                        rect.size.width = min(rect.width, edge + retained - rect.minX)
+                    }
+                    if rect.size.width > 0 { visible.append(.fill(rect, color, radii: radii)) }
+                case .group(_, let effects, let children):
+                    let group = visible.count
+                    visible.append(contentsOf: truncate(children[...]))
+                    visible.isolate(effects, from: group)
+                default: visible.append(command)
+                }
+            }
+            if rtl { visible.reverse() }
+            return visible
+        }
+        let visible = truncate(container.lines[start...])
+        container.ellipsized?.lines.append(contentsOf: visible)
+        guard retained < width else { return }
+        let x = rtl ? edge - retained - markerWidth : edge + retained
+        container.ellipsized?.lines.append(
+            .text(
+                "…",
+                markerFont,
+                container.color,
+                origin: CGPoint(x: x, y: baseline),
+                spacing: container.spacing
+            )
+        )
+    }
+
+    private func fittingText(
+        _ text: String,
+        font: CTFont,
+        spacing: TextSpacing,
+        available: Double,
+        rtl: Bool,
+        keepFirst: Bool
+    ) -> String {
+        let line = CTLineCreateWithAttributedString(attributedText(text, font: font, spacing: spacing))
+        let runs = CTLineGetGlyphRuns(line) as NSArray
+        let reversed = runs.count > 0 && CTRunGetStatus(runs[0] as! CTRun).contains(.rightToLeft)
+        func fragment(_ count: Int) -> String {
+            String(rtl == reversed ? text.prefix(count) : text.suffix(count))
+        }
+        // Swift Character boundaries protect composed sequences. Measure
+        // shaped fragments because kerning can change at the new edge.
+        var low = keepFirst ? 1 : 0
+        var high = text.count
+        while low < high {
+            let mid = (low + high + 1) / 2
+            if engine.runWidth(fragment(mid), font: font, spacing: spacing) <= available {
+                low = mid
+            } else {
+                high = mid - 1
+            }
+        }
+        return fragment(low)
     }
 
     private func lineWidth() -> Double {
@@ -910,7 +1045,7 @@ private struct InlineLineAccumulator {
 
     /// Resolve every box once in its nearest aligned subtree. A top or bottom
     /// alignment starts a separate subtree whose whole bounds meet the line edge.
-    private func alignLine() -> (positions: [InlinePosition], height: Double) {
+    private func alignLine() -> (positions: [InlinePosition], height: Double, baseline: Double) {
         let root = AlignedSubtree(.baseline)
         let strut = container.fontMetrics.baseline(lineHeight: container.lineHeight)
         root.include(top: -strut, height: container.lineHeight)
@@ -968,7 +1103,7 @@ private struct InlineLineAccumulator {
         for edge in edges {
             edge.offset = cursor + (edge.alignment == .top ? -edge.top : height - edge.bottom)
         }
-        return (leaves, height)
+        return (leaves, height, root.offset)
     }
 
     private func xHeight(of box: Box) -> Double {

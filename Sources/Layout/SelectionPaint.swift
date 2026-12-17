@@ -44,6 +44,10 @@ final class SelectionPaint {
         return style
     }
 
+    func containsText(in box: Box) -> Bool {
+        rectsByContainer[ObjectIdentifier(box.node)] != nil
+    }
+
     func lines(
         in box: Box,
         origin: CGPoint,

@@ -20,7 +20,7 @@ struct StyleSheetTests {
             """
             p { --axes: clip visible; overflow: var(--axes); overflow-y: scroll }
             div { overflow-x: hidden; overflow: auto visible; overflow-y: invalid }
-            span { overflow: visible clip }
+            span { overflow: visible clip; text-overflow: ELLIPSIS; text-overflow: invalid }
             """,
             viewportWidth: 100
         )
@@ -31,6 +31,8 @@ struct StyleSheetTests {
         #expect(axes("p") == ["hidden", "scroll"])
         #expect(axes("div") == ["auto", "auto"])
         #expect(axes("span") == ["visible", "clip"])
+        #expect(sheet.style(for: Node(tag: "span"))["text-overflow"] == "ellipsis")
+        #expect(!StyleSheet.supports("text-overflow: invalid"))
         #expect(!StyleSheet.supports("overflow: auto clip visible"))
         #expect(!StyleSheet.supports("overflow-y: visible hidden"))
     }
