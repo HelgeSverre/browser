@@ -10,7 +10,7 @@ import Testing
 
 @Suite("Inline layout")
 struct InlineTests {
-    @Test func textMeasurementsRespectFontAndSpacingAndBoundStorage() {
+    @Test func textMeasurementsRespectFontAndSpacing() {
         let engine = Engine(
             viewport: CGSize(width: 200, height: 80),
             sheet: StyleSheet(author: "", userAgent: userAgentCSS, viewportWidth: 200),
@@ -25,16 +25,6 @@ struct InlineTests {
         #expect(engine.textWidth("measure", box: sample([:])) == first)
         #expect(engine.textWidth("measure", box: sample(["letter-spacing": "2px"])) > first)
         #expect(engine.textWidth("measure", box: sample(["font-size": "32px"])) > first)
-
-        for index in 0...Engine.textMeasurementLimit {
-            _ = engine.textWidth("item \(index)", box: plain)
-        }
-        #expect(engine.textMeasurements.count <= Engine.textMeasurementLimit)
-
-        let oversized = String(repeating: "A", count: Engine.textMeasurementStringLimit + 1)
-        let count = engine.textMeasurements.count
-        _ = engine.textWidth(oversized, box: plain)
-        #expect(engine.textMeasurements.count == count)
     }
 
     @Test func blockDescendantsSplitInlineAncestorsAndResumeTheLine() throws {

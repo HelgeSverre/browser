@@ -36,7 +36,6 @@ let package = Package(
             name: "Web",
             dependencies: [
                 "DOM", "HTML", "CSS", "JavaScript", "WebAssemblyBindings", "Networking", "Layout", "Graphics",
-                "Platform",
             ]
         ),
         // The shell libraries depend on nothing in this package, and no engine target imports them.

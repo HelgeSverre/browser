@@ -215,12 +215,8 @@ final class CanvasBindings {
         guard let node = target.node else { return }
         let size = CanvasDimensions(node)
         guard
-            let bitmap = target.bitmap
-                ?? CanvasBitmap(
-                    width: size.width,
-                    height: size.height,
-                    availableBytes: .max
-                ), bitmap.replace(bytes, width: source.width, height: source.height, at: origin, dirty: dirty)
+            let bitmap = target.bitmap ?? CanvasBitmap(width: size.width, height: size.height),
+            bitmap.replace(bytes, width: source.width, height: source.height, at: origin, dirty: dirty)
         else { return }
         target.bitmap = bitmap
         bridge.needsLayout = true

@@ -725,8 +725,6 @@ final class Engine {
         var isKerning = false
     }
 
-    static let textMeasurementLimit = 2_048
-    static let textMeasurementStringLimit = 4_096
     var viewport: CGSize
     var scale: Double
     var scrollbarStyle: ScrollbarStyle = .overlay

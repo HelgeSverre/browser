@@ -14,7 +14,6 @@ final class FontBook {
     // Concurrent cold descriptor matches can block every layout thread in
     // the system font service. Page fonts and cached faces never take this lock.
     private static let systemFontMatching = NSLock()
-    private static let cacheLimit = 512
     private static let minimumPointSize = 0.1
     private static let weightAxisTag: UInt32 = 0x7767_6874  // OpenType 'wght'
     private static let widthAxisTag: UInt32 = 0x7764_7468  // OpenType 'wdth'
@@ -102,7 +101,6 @@ final class FontBook {
         let key = FontKey(family: family, size: size, weight: weight, width: width, italic: italic)
         if let fonts = resolved[key] { return fonts }
         let fonts = resolve(family: family, size: size, weight: weight, width: width, italic: italic)
-        if resolved.count >= Self.cacheLimit { resolved.removeAll(keepingCapacity: true) }
         resolved[key] = fonts
         return fonts
     }

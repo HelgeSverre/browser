@@ -170,7 +170,6 @@ public final class Page {
         // Only the connected tree guarantees that removal invalidates the
         // identifier before another node can reuse it.
         if node.root(composed: false) === document {
-            if computedStyles.count == 16 { computedStyles.removeAll(keepingCapacity: true) }
             computedStyles[id] = inherited
         }
         return inherited
@@ -378,8 +377,13 @@ public final class Page {
         public let download: Download
     }
 
-    /// Interactive callers can start presenting the page before window.load.
-    /// A caller needing the completed document may bound the additional wait.
+    /// Interactive callers can present early. Capture tools can wait for the load event
+    /// and optionally supply a deadline, while remaining cancellable in both modes.
+    public enum LoadCompletion: Sendable {
+        case interactive
+        case windowLoad(timeout: Duration? = nil)
+    }
+
     public static func load(
         _ url: URL,
         source: NavigationSource = .direct,
@@ -389,7 +393,7 @@ public final class Page {
         screen: ScreenMetrics? = nil,
         downloadFolder: URL? = nil,
         networkLog: NetworkLog? = nil,
-        waitingForLoad timeout: Duration? = nil,
+        waitingFor completion: LoadCompletion = .interactive,
         isolation: isolated (any Actor)? = #isolation,
         progress: @escaping ProgressHandler = { _ in }
     ) async throws -> sending Page {
@@ -403,7 +407,7 @@ public final class Page {
             downloadFolder: downloadFolder,
             networkLog: networkLog,
             history: NavigationHistory(),
-            waitingForLoad: timeout,
+            waitingFor: completion,
             isolation: isolation,
             progress: progress
         )
@@ -422,7 +426,7 @@ public final class Page {
         replacing entry: NavigationHistory.Entry? = nil,
         restoring: Bool = false,
         observeIcons: Bool = false,
-        waitingForLoad timeout: Duration? = nil,
+        waitingFor completion: LoadCompletion = .interactive,
         isolation: isolated (any Actor)? = #isolation,
         progress: @escaping ProgressHandler = { _ in }
     ) async throws -> sending Page {
@@ -448,7 +452,7 @@ public final class Page {
                 history: history,
                 replacing: entry,
                 restoring: restoring,
-                waitingForLoad: timeout
+                waitingFor: completion
             )
             try Task.checkCancellation()
             switch page.navigation {
@@ -487,7 +491,7 @@ public final class Page {
         history: NavigationHistory,
         replacing entry: NavigationHistory.Entry?,
         restoring: Bool,
-        waitingForLoad timeout: Duration?
+        waitingFor completion: LoadCompletion
     ) async throws -> sending Page {
         let timeOrigin = ContinuousClock.now
         let network = DocumentNetwork(navigation: navigation)
@@ -536,7 +540,7 @@ public final class Page {
             network: network,
             progress: progress,
             timeOrigin: timeOrigin,
-            waitingForLoad: timeout
+            waitingFor: completion
         )
         return page
     }
@@ -578,7 +582,7 @@ public final class Page {
         network: DocumentNetwork,
         progress: ProgressHandler = { _ in },
         timeOrigin: ContinuousClock.Instant,
-        waitingForLoad timeout: Duration? = nil,
+        waitingFor completion: LoadCompletion = .interactive,
         now: @escaping @Sendable () -> ContinuousClock.Instant = { .now }
     ) async throws {
         try await withTaskExecutorPreference(DocumentExecutor.shared) {
@@ -593,7 +597,7 @@ public final class Page {
                 network: network,
                 progress: progress,
                 timeOrigin: timeOrigin,
-                waitingForLoad: timeout,
+                waitingFor: completion,
                 now: now
             )
         }
@@ -610,7 +614,7 @@ public final class Page {
         network: DocumentNetwork,
         progress: ProgressHandler = { _ in },
         timeOrigin: ContinuousClock.Instant? = nil,
-        waitingForLoad timeout: Duration? = nil,
+        waitingFor completion: LoadCompletion = .interactive,
         now: @escaping @Sendable () -> ContinuousClock.Instant
     ) async throws {
         close()
@@ -733,7 +737,11 @@ public final class Page {
         // precede its final load event. Meta CSP above has already updated the
         // policy supplied to each child loader.
         framePolicy = bridge?.policy ?? policy
-        let loadDeadline = timeout.map { ContinuousClock.now + $0 }
+        let loadDeadline: ContinuousClock.Instant?
+        switch completion {
+        case .interactive: loadDeadline = nil
+        case .windowLoad(let timeout): loadDeadline = timeout.map { ContinuousClock.now + $0 }
+        }
         startFrameNavigations(using: session)
         do {
             try await waitForLoad(.frames, using: session, until: loadDeadline)
@@ -770,7 +778,7 @@ public final class Page {
             updateImages(using: bridge)
             bridge.scriptLoader.startPending(policy: bridge.policy, now: bridge.timers.now)
         }
-        if let loadDeadline, navigation == nil {
+        if case .windowLoad = completion, navigation == nil {
             try await waitForLoad(.window, using: session, until: loadDeadline)
         }
         if inlineFrameContext.ancestorURLs.isEmpty {

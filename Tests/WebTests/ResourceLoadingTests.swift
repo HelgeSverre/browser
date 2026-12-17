@@ -800,7 +800,11 @@ struct ResourceLoadingTests {
         let session = BrowserSession(configuration: configuration)
         let url = try #require(URL(string: "https://resources.example.test" + path))
         do {
-            _ = try await Page.load(url, session: session, waitingForLoad: .milliseconds(50))
+            _ = try await Page.load(
+                url,
+                session: session,
+                waitingFor: .windowLoad(timeout: .milliseconds(50))
+            )
             Issue.record("Returned a page with a script still holding its load event")
         } catch let error as URLError {
             #expect(error.code == .timedOut)
