@@ -77,6 +77,7 @@ extension Engine {
         candidates: [Node],
         embeddedContentProvider: LayoutEngine.EmbeddedContentProvider?,
         selection: SelectionPaint? = nil,
+        controlSelectionPalette: SelectionPalette = .fallback,
         observesGeometry: Bool = false
     ) -> LayoutResult {
         let canvas = CGRect(x: 0, y: 0, width: viewport.width, height: canvasHeight ?? viewport.height)
@@ -239,6 +240,32 @@ extension Engine {
             func paintContents() {
                 if box.usesNativeRange, bounds.intersects(canvas) {
                     box.paintRange(in: space.snapped(content), commands: &result.displayList.commands)
+                }
+                if box.usesTextControl, bounds.intersects(canvas) {
+                    let field = TextControlGeometry(box, bounds: space.map(content))
+                    var hint = Color(0.33, 0.33, 0.33, 1)
+                    if field.showsPlaceholder {
+                        let rules = sheet.match(box.node, pseudoElement: "placeholder")
+                        let style = sheet.style(for: rules, inheriting: [:])
+                        if let color = style["color"] { hint = parseColor(color) ?? box.color }
+                        if let opacity = Double(style["opacity"] ?? "") { hint.w *= Float(opacity) }
+                    }
+                    let highlight = sheet.selectionStyle(for: box.node, originatingStyle: box.style)
+                        .colors(currentColor: box.color)
+                    let palette =
+                        highlight.map {
+                            SelectionPalette(
+                                foreground: $0.foreground ?? box.color,
+                                background: $0.background
+                            )
+                        } ?? controlSelectionPalette
+                    field.paint(
+                        box: box,
+                        placeholderColor: hint,
+                        palette: palette,
+                        scale: scale,
+                        commands: &result.displayList.commands
+                    )
                 }
                 for (fragment, target) in box.interactionFragments {
                     let rect = fragment.offsetBy(dx: origin.x, dy: origin.y)

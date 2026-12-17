@@ -318,7 +318,7 @@ extension Box {
 
     var isInlineContainer: Bool {
         display == "inline" && !isReplaced && !isTable && !usesNativeRange && node.tag != "#text"
-            && node.tag != "br"
+            && node.tag != "br" && !usesTextControl
     }
 
     var isWhitespaceOnlyText: Bool {
@@ -851,6 +851,7 @@ private struct InlineLineAccumulator {
 
     private func inlineBaseline(_ box: Box) -> Double {
         let height = box.frame.height
+        if let baseline = box.textControlBaseline { return box.margin.top + baseline }
         if box.display == "inline-flex" || box.display == "inline-grid", let first = box.firstBaseline {
             return box.margin.top + first
         }
