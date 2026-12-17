@@ -18,6 +18,10 @@ struct WorkerLoadingTests {
 
     private func drain(_ page: Page, until expected: String) async throws {
         defer { page.close() }
+        try await waitForTitle(page, expected)
+    }
+
+    private func waitForTitle(_ page: Page, _ expected: String) async throws {
         let deadline = ContinuousClock.now + .seconds(2)
         while page.title != expected, ContinuousClock.now < deadline, page.diagnostics.isEmpty {
             if try await page.runDueTask(session: session) == nil {
@@ -270,6 +274,95 @@ struct WorkerLoadingTests {
         try await runChecks(WorkerTransport.wasmChecks, worker: inWorker ? "wasm.js" : nil)
     }
 
+    enum Ending { case complete, invalid, disconnected, closed }
+
+    @Test(arguments: [false, true], [Ending.complete, .invalid, .disconnected, .closed])
+    func streamedCompilationWaitsForTheFinalChunk(inWorker: Bool, ending: Ending) async throws {
+        let page = try await load(
+            inWorker
+                ? "const w = new Worker('stream.js'); w.onmessage = e => document.title = e.data;"
+                : WorkerTransport.streamChecks
+        )
+        defer { page.close() }
+        try await waitForTitle(page, "reading")
+        if !inWorker {
+            let bridge = try #require(page.scripts)
+            let compilation = try #require(bridge.fetches.readers.values.first?.compilation)
+            let deadline = ContinuousClock.now + .seconds(2)
+            while compilation.validatedFunctionCount == 0 && ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(1))
+            }
+            #expect(compilation.validatedFunctionCount == 1)
+        }
+        let stream = try #require(WorkerTransport.held.withLock { $0?.transport })
+        defer { WorkerTransport.held.withLock { $0 = nil } }
+        if ending == .closed {
+            page.close()
+            let deadline = ContinuousClock.now + .seconds(2)
+            while !WorkerTransport.cancelled.withLock({ $0 }), ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(1))
+            }
+            #expect(WorkerTransport.cancelled.withLock { $0 })
+            return
+        }
+        // A malformed section is a compile error only if the transfer succeeds.
+        stream.client?.urlProtocol(stream, didLoad: ending == .complete ? Data([0, 2, 1, 97]) : Data([255]))
+        if ending == .disconnected {
+            stream.client?.urlProtocol(stream, didFailWithError: URLError(.networkConnectionLost))
+            try await waitForTitle(page, "readingTypeError")
+            return
+        }
+        stream.client?.urlProtocolDidFinishLoading(stream)
+        try await waitForTitle(page, ending == .complete ? "reading/import/9" : "readingCompileError")
+    }
+
+    @Test func ordinaryBodyReadRejectsWhenTheConnectionClosesAfterHeaders() async throws {
+        let page = try await load(
+            """
+            fetch("held.wasm").then(r => {
+              const read = r.text();
+              document.title = r.bodyUsed ? "reading" : "unused";
+              return read;
+            }).then(() => document.title = "unexpected", e => document.title = e.name);
+            """
+        )
+        defer { page.close() }
+        try await waitForTitle(page, "reading")
+        let stream = try #require(WorkerTransport.held.withLock { $0?.transport })
+        defer { WorkerTransport.held.withLock { $0 = nil } }
+        stream.client?.urlProtocol(stream, didFailWithError: URLError(.networkConnectionLost))
+        try await waitForTitle(page, "TypeError")
+    }
+
+    @Test func invalidModulesStillCountTowardsTheCumulativeByteLimit() async throws {
+        let page = try await load(
+            """
+            const read = () => WebAssembly.compileStreaming(fetch("large.wasm")).catch(e => e.name);
+            Promise.all([read(), read()]).then(errors =>
+              fetch("empty").catch(e => document.title = errors.join("/") + "/" + e.name)
+            );
+            """
+        )
+        try await drain(page, until: "CompileError/CompileError/TypeError")
+        #expect(!WorkerTransport.requests.withLock { $0.contains { $0.url?.path == "/dir/empty" } })
+    }
+
+    @Test func openResponseBodiesRetainTheirFetchCapacity() async throws {
+        let page = try await load(
+            """
+            let opened = 0;
+            for (let i = 0; i < 32; i++) {
+              fetch("open").then(() => {
+                document.title = String(++opened);
+                if (opened === 6) fetch("empty").catch(e => document.title = e.name);
+              });
+            }
+            """
+        )
+        try await drain(page, until: "TypeError")
+        #expect(WorkerTransport.requests.withLock { $0.count } == 6)
+    }
+
     @Test func nativeBodyReadsUseOriginalMetadataAndConsumeTheScriptBody() async throws {
         let page = try await load(
             """
@@ -282,15 +375,18 @@ struct WorkerLoadingTests {
             """
         )
         let bridge = try #require(page.scripts)
-        bridge.context.setHostFunction("readBody") { args in
+        bridge.context.setHostFunction("readBody") { [weak bridge] args in
             let state = try ScriptResponse.require(args[0])
             #expect(state.status == 404 && !state.ok)
             #expect(state.type == "basic")
             #expect(state.contentType == "text/plain; charset=utf-8")
-            #expect(try state.consume() == Data("missing".utf8))
+            try state.consume { result in
+                #expect(try result.get() == Data("missing".utf8))
+                _ = try bridge?.context.evaluate("document.title += '/read'")
+            }
             return .undefined
         }
-        try await drain(page, until: "TypeError/true")
+        try await drain(page, until: "TypeError/true/read")
     }
 
     @Test func workerTimersCheckpointMicrotasksAndRespectCancellation() async throws {
@@ -336,6 +432,24 @@ struct WorkerLoadingTests {
 }
 
 private final class WorkerTransport: URLProtocol, @unchecked Sendable {
+    // Once published, only the test drives further protocol callbacks.
+    struct Held: @unchecked Sendable { let transport: WorkerTransport }
+    static let held = Mutex<Held?>(nil)
+    static let streamChecks = """
+        let log = "";
+        const report = value => {
+          log += value;
+          if (typeof document === "undefined") postMessage(log);
+          else document.title = log;
+        };
+        fetch("held.wasm").then(response => {
+          const job = WebAssembly.instantiateStreaming(response, {
+            get e() { report("/import"); return {f: n => n * 2}; }
+          });
+          setTimeout(() => report(response.bodyUsed ? "reading" : "unread"), 0);
+          return job;
+        }).then(pair => report("/" + pair.instance.exports.g(4)), e => report(e.name));
+        """
     private static func reporting(_ checks: String) -> String {
         """
         async function check() {
@@ -447,6 +561,7 @@ private final class WorkerTransport: URLProtocol, @unchecked Sendable {
     static let requests = Mutex<[URLRequest]>([])
     static let cancelled = Mutex(false)
     static func session() -> BrowserSession {
+        held.withLock { $0 = nil }
         requests.withLock { $0.removeAll() }
         cancelled.withLock { $0 = false }
         let configuration = URLSessionConfiguration.ephemeral
@@ -456,7 +571,9 @@ private final class WorkerTransport: URLProtocol, @unchecked Sendable {
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func stopLoading() {
-        if request.url?.path == "/dir/pending.js" { Self.cancelled.withLock { $0 = true } }
+        if request.url?.path == "/dir/pending.js" || request.url?.path == "/dir/held.wasm" {
+            Self.cancelled.withLock { $0 = true }
+        }
     }
 
     override func startLoading() {
@@ -467,6 +584,14 @@ private final class WorkerTransport: URLProtocol, @unchecked Sendable {
         var body = ""
         var binary: Data?
         switch url.path {
+        case "/dir/stream.js": body = Self.streamChecks
+        case "/dir/open": body = "a"
+        case "/dir/held.wasm":
+            headers["Content-Type"] = "application/wasm"
+            binary = Data(ScriptWebAssemblyTests.callbackBytes)
+        case "/dir/large.wasm":
+            headers["Content-Type"] = "application/wasm"
+            binary = Data(repeating: 0, count: 16 * 1024 * 1024)
         case "/dir/response.js": body = Self.constructorChecks
         case "/dir/wasm.js": body = Self.wasmChecks
         case "/dir/callback.wasm", "/dir/unavailable":
@@ -604,6 +729,11 @@ private final class WorkerTransport: URLProtocol, @unchecked Sendable {
         let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: headers)!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: binary ?? Data(body.utf8))
+        if url.path == "/dir/open" { return }
+        if url.path == "/dir/held.wasm" {
+            Self.held.withLock { $0 = Held(transport: self) }
+            return
+        }
         client?.urlProtocolDidFinishLoading(self)
     }
 }

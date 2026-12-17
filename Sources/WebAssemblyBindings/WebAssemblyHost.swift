@@ -1,5 +1,6 @@
 import Foundation
 import JavaScript
+import Synchronization
 import WebAssembly
 
 /// The WebAssembly JS API for a single document or worker realm.
@@ -25,7 +26,28 @@ package final class WebAssemblyHost {
         init(exports: JSObject) { self.exports = exports }
     }
 
-    package init(context: JSContext, consumeResponse: @escaping (JSValue) throws -> [UInt8]) {
+    /// Validation runs on the body reader. Its first validation failure is
+    /// retained by the decoder until EOF, so a failed transfer takes precedence.
+    package final class Compilation: Sendable {
+        private let decoder = Mutex(WebAssemblyStreamingDecoder())
+
+        package var validatedFunctionCount: Int { decoder.withLock { $0.validatedFunctionCount } }
+
+        package func append(_ chunk: Data) {
+            decoder.withLock { decoder in
+                _ = try? decoder.append(chunk)
+            }
+        }
+
+        fileprivate func finish() throws -> WebAssemblyValidatedModule {
+            try decoder.withLock { try $0.finish() }
+        }
+    }
+
+    package typealias ConsumeResponse =
+        (JSValue, Compilation, @escaping (Result<Data, any Error>) throws -> Void) throws -> Void
+
+    package init(context: JSContext, consumeResponse: @escaping ConsumeResponse) {
         self.context = context
         limits = MemoryBuffer.executionLimits(in: context)
         namespace = context.installHostNamespace("WebAssembly")
@@ -148,7 +170,7 @@ package final class WebAssemblyHost {
         method("compile", on: namespace, length: 1) { host, args in
             try host.promise { promise in
                 let bytes = try host.bytes(args.first ?? .undefined)
-                try host.enqueue(promise) { try $0.process(bytes, for: .compile) }
+                try host.enqueue(promise) { try $0.process($0.compile(bytes), for: .compile) }
             }
         }
         method("instantiate", on: namespace, length: 1) { host, args in
@@ -160,7 +182,9 @@ package final class WebAssemblyHost {
                     }
                 } else {
                     let bytes = try host.bytes(args.first ?? .undefined)
-                    try host.enqueue(promise) { try $0.process(bytes, for: .instantiate(imports)) }
+                    try host.enqueue(promise) {
+                        try $0.process($0.compile(bytes), for: .instantiate(imports))
+                    }
                 }
             }
         }
@@ -173,7 +197,7 @@ package final class WebAssemblyHost {
 
     private func installStreaming(
         _ name: String,
-        consume: @escaping (JSValue) throws -> [UInt8],
+        consume: @escaping ConsumeResponse,
         operation: @escaping ([JSValue]) throws -> Operation
     ) {
         method(name, on: namespace, length: 1) { host, args in
@@ -185,8 +209,15 @@ package final class WebAssemblyHost {
                 try host.context.observePromise(source) { [weak host] result in
                     guard let host, let pending else { return }
                     do {
-                        let bytes = try consume(result.get())
-                        try host.enqueue(promise) { try $0.process(bytes, for: pending) }
+                        let compilation = Compilation()
+                        try consume(result.get(), compilation) { [weak host] body in
+                            try host?.enqueue(promise) { host in
+                                let remaining = try body.get()
+                                if !remaining.isEmpty { compilation.append(remaining) }
+                                let module = try host.compile(compilation.finish)
+                                return try host.process(module, for: pending)
+                            }
+                        }
                     } catch {
                         try host.context.reject(promise, because: error)
                     }
@@ -196,8 +227,7 @@ package final class WebAssemblyHost {
         }
     }
 
-    private func process(_ bytes: [UInt8], for operation: Operation) throws -> JSValue {
-        let module = try compile(bytes)
+    private func process(_ module: Compiled, for operation: Operation) throws -> JSValue {
         let value = JSValue.object(try wrap("Module", module))
         guard case .instantiate(let imports) = operation else { return value }
         let instance = try instantiate(module, imports: imports)
@@ -238,8 +268,12 @@ package final class WebAssemblyHost {
     }
 
     private func compile(_ bytes: [UInt8]) throws -> Compiled {
+        try compile { try WebAssemblyModule(bytes: bytes).validate() }
+    }
+
+    private func compile(_ validate: () throws -> WebAssemblyValidatedModule) throws -> Compiled {
         do {
-            return Compiled(try WebAssemblyModule(bytes: bytes).validate())
+            return Compiled(try validate())
         } catch {
             throw context.hostError("CompileError", String(describing: error))
         }
