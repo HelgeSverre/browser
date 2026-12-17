@@ -260,6 +260,7 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
                 inheriting: interfaces.targetPrototype
             )
             context.installGlobalInterface("DedicatedWorkerGlobalScope", inheriting: scope)
+            WebGlobals.install(in: context)
             Navigator.worker.install(in: context)
             URLBindings.install(in: context)
             ScriptStreams.install(in: context)
