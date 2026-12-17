@@ -22,6 +22,8 @@ struct InstructionValidator {
     var budget: WebAssemblyValidationLimits
     var reader: BinaryReader
     var instructions: [Instruction] = []
+    var localSlots: [UInt32: UInt32] = [:]
+    var referencedLocals: [Value] = []
     var controls: [Frame] = []
     // nil represents the unknown value type in stack-polymorphic code.
     var operands: [Value?] = []
@@ -115,6 +117,7 @@ struct InstructionValidator {
 
         let p = UInt32(type.parameters.count)
         let r = UInt32(type.results.count)
+        // Each instruction occupies at least one byte of a u32-sized function body.
         let delimiter = UInt32(instructions.count)
         switch frame.kind {
         case .function: return .end

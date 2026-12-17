@@ -57,22 +57,14 @@ final class DocumentStyleSheets {
     struct Snapshot {
         var links: [(Node, Link)] = []
         var text: String { inputs.map { $0.css + "\n" }.joined() }
-        var byteCount = 0
         var sheets: [Sheet] = []
         var inputs: [Input] = []
-        var exceededLimit = false
         var shadows: [ObjectIdentifier: Snapshot] = [:]
 
         mutating func append(_ id: ObjectIdentifier, css: String, media: String, source: Sheet?) {
-            guard !exceededLimit else { return }
             let input =
                 media.isEmpty || media.lowercased() == "all"
                 ? css : "@media \(media) {\n\(css)\n}"
-            byteCount += input.utf8.count + 1
-            guard byteCount <= 8_388_608 else {
-                self = Snapshot(exceededLimit: true)
-                return
-            }
             inputs.append(Input(identifier: id, css: input, source: source))
         }
 
@@ -201,7 +193,7 @@ final class DocumentStyleSheets {
         let xhtml = document.children.first { $0.tag == "html" }?["xmlns"] == "http://www.w3.org/1999/xhtml"
         for node in root.descendants {
             if let shadow = node.shadowRoot { roots.append(shadow) }
-            guard node.isStyleSheetOwner, !result.exceededLimit else { continue }
+            guard node.isStyleSheetOwner else { continue }
             let id = ObjectIdentifier(node)
             if node.tag == "link" {
                 guard let link = Link(node) else { continue }

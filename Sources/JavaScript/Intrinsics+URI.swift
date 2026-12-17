@@ -88,7 +88,7 @@ extension JSInterpreter {
             } else {
                 result += String(format: unit < 256 ? "%%%02X" : "%%u%04X", unit)
             }
-            guard result.utf8.count <= Self.maximumStringLength else {
+            guard result.utf8.count <= Self.maximumMaterializedBytes else {
                 throw JSError.range("invalid string length")
             }
         }

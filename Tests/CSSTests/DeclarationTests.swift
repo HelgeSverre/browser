@@ -173,7 +173,7 @@ struct DeclarationTests {
         )
 
         let style = sheet.style(for: node)
-        #expect(style["color"] == "green")
+        #expect(style["color"] == "red")
         #expect(style["--words"] == "left/* { ; } */right")
         #expect(style["content"] == #""/* literal */""#)
     }

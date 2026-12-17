@@ -15,9 +15,6 @@ final class ScriptStream: JSReferenceHolder {
         }
     }
 
-    // A size algorithm can report zero, so enforce a separate host bound on
-    // retained chunks and requests, independent of the strategy's water mark.
-    static let capacity = 512
     let kind: Kind
     private weak var realm: JSContext?
     private weak var owner: JSObject?

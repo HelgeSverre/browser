@@ -276,7 +276,7 @@ extension JSInterpreter {
                 if !JSInterpreter.isNullish(element) {
                     result.append(contentsOf: try interpreter.toJSString(element))
                 }
-                guard result.byteCount <= JSInterpreter.maximumStringLength else {
+                guard result.byteCount <= JSInterpreter.maximumMaterializedBytes else {
                     throw JSError.range("invalid string length")
                 }
                 index += 1
@@ -685,12 +685,14 @@ extension JSInterpreter {
             let text = try interpreter.thisString(this, "String.prototype.repeat")
             let count = try interpreter.toIntegerOrInfinity(arguments.at(0))
             guard count >= 0, count.isFinite else { throw JSError.range("invalid repeat count") }
-            guard Double(text.byteCount) * count <= Double(JSInterpreter.maximumStringLength) else {
+            guard !text.isEmpty, count > 0 else { return .string("") }
+            guard let count = Int(exactly: count),
+                count <= JSInterpreter.maximumMaterializedBytes / text.byteCount
+            else {
                 throw JSError.range("invalid string length")
             }
-            guard !text.isEmpty, count > 0 else { return .string("") }
-            if text.isWellFormed { return .string(String(repeating: text.text, count: Int(count))) }
-            return JSInterpreter.text(repeatElement(text.utf16, count: Int(count)).joined())
+            if text.isWellFormed { return .string(String(repeating: text.text, count: count)) }
+            return JSInterpreter.text(repeatElement(text.utf16, count: count).joined())
         }
         installStringText(string)
     }

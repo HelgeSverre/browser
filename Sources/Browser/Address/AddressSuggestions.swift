@@ -31,6 +31,7 @@ final class AddressSuggestions {
 
     init() {
         panel = PopoverPanel(content: list, mode: .passive)
+        panel.maximumHeight = list.height(forRows: 8)
         panel.automationIdentifier = "address-suggestions-panel"
         list.setAccessibilityIdentifier("address-suggestions")
         list.onHighlight = { [weak self] _ in
@@ -77,6 +78,7 @@ final class AddressSuggestions {
         )
         guard !ranked.isEmpty else { return close() }
         list.highlightedID = nil
+        list.scrollOffset = 0
         rows = ranked
         list.items = ranked.enumerated().map { index, suggestion in
             .row(

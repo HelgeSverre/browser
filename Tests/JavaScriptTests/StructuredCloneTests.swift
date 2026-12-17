@@ -157,6 +157,13 @@ struct StructuredCloneTests {
     @Test("cloning enforces graph depth and byte limits")
     func enforcesLimits() throws {
         let context = JSContext()
+        let nested = try context.evaluate("let tree = 7; for (let i = 0; i < 300; i++) tree = [tree]; tree")
+        let clone = try context.reconstructStructuredClone(context.serializeStructuredClone(nested))
+        context.setGlobal("cloned", value: clone)
+        #expect(
+            try context.evaluate("for (let i = 0; i < 300; i++) cloned = cloned[0]; cloned").description
+                == "7"
+        )
         #expect(throws: JSStructuredCloneError.maximumDepthExceeded) {
             try context.serializeStructuredClone(
                 try context.evaluate("({ child: { child: {} } })"),

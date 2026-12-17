@@ -51,8 +51,7 @@ final class ScriptMessageQueue {
         _ clone: JSStructuredClone,
         targetOrigin: MessageTargetOrigin,
         from url: URL
-    ) throws {
-        guard pending.count < 256 else { throw JSError.budgetExceeded("Message queue capacity exceeded") }
+    ) {
         pending.append(
             Pending(
                 clone: clone,
@@ -147,7 +146,7 @@ extension ScriptBridge {
                 transfer = .sequence(arguments.dropFirst(2).first ?? .undefined)
             }
             try context.cloneMessage(arguments, transfer: transfer) { clone in
-                try messages.enqueue(clone, targetOrigin: targetOrigin, from: location.url)
+                messages.enqueue(clone, targetOrigin: targetOrigin, from: location.url)
             }
             return .undefined
         }

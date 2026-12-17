@@ -68,20 +68,17 @@ extension BoardView {
         return (bitmap, results)
     }
 
-    /// The bounds of the connected run of pixels around `start` that differ from the backdrop, or nil
-    /// when the run is larger than any kit shape.
+    /// The bounds of the connected run of pixels around `start` that differ from the backdrop.
     private func shape(
         in bitmap: NSBitmapImageRep,
         from start: (x: Int, y: Int),
         backdrop: RGBA
-    ) -> (minX: Int, maxX: Int, minY: Int, maxY: Int)? {
+    ) -> (minX: Int, maxX: Int, minY: Int, maxY: Int) {
         let width = bitmap.pixelsWide
         var seen = Set<Int>([start.y * width + start.x])
         var queue = [start]
         var extent = (minX: start.x, maxX: start.x, minY: start.y, maxY: start.y)
         while let (x, y) = queue.popLast() {
-            // No kit shape is this large; the sample is not on a shape set against the backdrop.
-            guard seen.count < 40_000 else { return nil }
             extent = (min(extent.minX, x), max(extent.maxX, x), min(extent.minY, y), max(extent.maxY, y))
             for (nextX, nextY) in [(x - 1, y), (x + 1, y), (x, y - 1), (x, y + 1)] {
                 guard let color = bitmap.rgba(x: nextX, y: nextY), channelDelta(color, backdrop) > 2,

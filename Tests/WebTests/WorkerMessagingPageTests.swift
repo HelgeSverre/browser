@@ -59,7 +59,6 @@ struct WorkerMessagingPageTests {
     func nestedDocumentsAndTheirWorkersRequireSecureAncestors(_ scheme: String) async throws {
         let parent = URL(string: "https://parent.test/")!
         let frame = InlineFrameContext(
-            budget: InlineFrameBudget(),
             ancestorURLs: [parent, URL(string: "\(scheme)://outer.test/")!],
             sandboxedOrigin: false
         )

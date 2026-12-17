@@ -95,13 +95,8 @@ final class DocumentAudio {
         tracks.values.first { $0.element === element }
     }
 
-    private func reserve(_ element: AudioElement) -> Track? {
+    private func reserve(_ element: AudioElement) -> Track {
         if let existing = track(for: element) { return existing }
-        // Prefer releasing a paused player to interrupting a playing sound.
-        if tracks.count >= 4 {
-            guard let paused = tracks.values.first(where: { $0.element.paused }) else { return nil }
-            tracks.removeValue(forKey: paused.id)?.stop()
-        }
         nextID &+= 1
         let track = Track(id: nextID, element: element)
         tracks[track.id] = track
@@ -118,10 +113,7 @@ final class DocumentAudio {
             return promise.value
         }
         try reconcile(in: bridge.context)
-        guard inbox.count < 128, let track = reserve(element), track.promises.count < 32 else {
-            try bridge.context.reject(promise, typeError: "Audio playback capacity exceeded")
-            return promise.value
-        }
+        let track = reserve(element)
         if !element.paused {
             if track.promises.isEmpty {
                 try bridge.context.resolve(promise, with: .undefined)

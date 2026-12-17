@@ -28,17 +28,18 @@ let noteMigrations: [Migration] = [
         try? FileManager.default.removeItem(at: directory)
     }
 
-    @Test func historyOnlyKeepsWebVisitsUpToTheLimitInCommitOrder() {
+    @Test func historyKeepsAllWebVisitsInCommitOrder() throws {
         let history = UserProfile().history
         history.record(url: URL(string: "about:start")!, title: "Start")
         history.record(url: URL(string: "https://name:pass@example.test/")!, title: "Private")
         #expect(history.value.visits.isEmpty)
-        for index in 0...BrowsingHistory.limit {
-            history.record(url: page("read"), title: "Visit \(index)", at: day)
+        let titles = (1...1_010).map { "Visit \($0)" }
+        for title in titles {
+            history.record(url: page("read"), title: title, at: day)
         }
-        #expect(history.value.visits.count == BrowsingHistory.limit)
-        #expect(history.value.visits.first?.title == "Visit \(BrowsingHistory.limit)")
-        #expect(history.value.visits.last?.title == "Visit 1")
+        let saved = try JSONEncoder().encode(history.value)
+        let restored = try JSONDecoder().decode(BrowsingHistory.self, from: saved)
+        #expect(restored.visits.map(\.title) == Array(titles.reversed()))
     }
 
     @Test func historyIsReadOnlyUnderALockAndClearingCannotBeUndoneByAQueuedWrite() throws {

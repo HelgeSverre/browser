@@ -15,7 +15,7 @@ import Testing
         #expect(lengths.resolve("10vw", basis: 1) == 80)
         #expect(lengths.resolve("1in", basis: 1) == 96)
         #expect(lengths.resolve("12pt", basis: 1) == 16)
-        #expect(lengths.resolve("-4e7PX", basis: 1) == -33_554_431)
+        #expect(lengths.resolve("-4e7PX", basis: 1) == -40_000_000)
         for value in ["+.5", "-2.5e1%", ".25EM", "1e-1vmin", "2ch"] {
             #expect(lengths.evaluate(value, basis: 320) == lengths.evaluate("calc(\(value))", basis: 320))
         }
@@ -72,11 +72,16 @@ import Testing
         ] {
             #expect(parseColor("color-mix(\(value))") == nil)
         }
-        let deep = String(repeating: "color-mix(in srgb, red,", count: 128)
-        #expect(parseColor(deep + "blue" + String(repeating: ")", count: 128)) == nil)
+        let spaces = String(repeating: " ", count: 66_000)
+        #expect(parseColor(spaces + "red") == Color(1, 0, 0, 1))
+        #expect(lengths.resolve(String(repeating: "0", count: 65_535) + "px", basis: 20) == 0)
+        let nested = String(repeating: "calc(", count: 60) + "3px" + String(repeating: ")", count: 60)
+        #expect(lengths.resolve(nested, basis: 20) == 3)
+        let deep = String(repeating: "color-mix(in srgb, red,", count: 24)
+        #expect(parseColor(deep + "red" + String(repeating: ")", count: 24)) == Color(1, 0, 0, 1))
         for value in [
             "1e999px", "1e308in", "2empx", "min(2px,", "max(3px,)", "calc(1px / 0)",
-            String(repeating: "-", count: 4000) + "1px", String(repeating: "0", count: 65_535) + "px",
+            String(repeating: "-", count: 4000) + "1px",
         ] {
             #expect(lengths.resolve(value, basis: 20) == nil)
         }

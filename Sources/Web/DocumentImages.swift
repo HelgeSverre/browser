@@ -190,7 +190,7 @@ extension ScriptBridge {
                 if case .undefined = argument { continue }
                 node.setAttribute(name, value: String(UInt32(bitPattern: try context.int32(argument))))
             }
-            return try wrapNewNode(node)
+            return wrapNewNode(node)
         }
 
         prototype.getter("complete") { [weak self] receiver in

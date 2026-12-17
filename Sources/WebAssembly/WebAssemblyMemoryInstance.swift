@@ -1,11 +1,13 @@
 /// A 32-bit linear memory shared by reference across imports and exports.
 public final class WebAssemblyMemoryInstance {
     public static let pageSize = 65_536
+    // A memory32 address spans 2^32 bytes, measured here in 64 KiB pages.
+    static let maximumPages = (1 << 32) / pageSize
     private static let zeroBlock = [UInt8](repeating: 0, count: 4096)
     public let maximum: Int?
     public var pages: Int { bytes.count / Self.pageSize }
     private let capacity: Int
-    private let fuel: Int
+    private let fuel: Int?
     private var bytes: [UInt8] = []
     private weak var currentView: FixedView?
 
@@ -46,8 +48,8 @@ public final class WebAssemblyMemoryInstance {
     ) throws {
         self.maximum = maximum
         fuel = limits.fuel
-        capacity = min(limits.maximumMemoryPages, maximum ?? 65_536)
-        guard minimum >= 0, (maximum ?? 0) <= 65_536, minimum <= capacity else {
+        capacity = min(limits.maximumMemoryPages, maximum ?? Self.maximumPages)
+        guard minimum >= 0, (maximum ?? 0) <= Self.maximumPages, minimum <= capacity else {
             throw WebAssemblyLinkError.resourceLimit
         }
         _ = try grow(minimum, limit: capacity, budget: budget)

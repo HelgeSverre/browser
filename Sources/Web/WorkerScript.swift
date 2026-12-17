@@ -89,8 +89,6 @@ final class WorkerScriptFetch: Sendable {
         var cancelled = false
         var task: Task<Void, Never>?
         var result: Result<Response, Error>?
-        var requests = 95  // The entry consumes the first of 96 requests.
-        var bytes = 32 * 1024 * 1024
     }
 
     private let state = Mutex(State())
@@ -105,19 +103,10 @@ final class WorkerScriptFetch: Sendable {
         ready.signal()
     }
 
-    /// Synchronous imports and asynchronous graph fetches share one budget.
     func fetch(_ operation: @Sendable () async throws -> Response) async throws -> Response {
-        try state.withLock { state in
-            guard !state.cancelled else { throw CancellationError() }
-            guard state.requests > 0, state.bytes > 0 else { throw BrowserSessionError.responseTooLarge }
-            state.requests -= 1
-        }
+        guard !state.withLock({ $0.cancelled }) else { throw CancellationError() }
         let response = try await operation()
-        try state.withLock { state in
-            guard !state.cancelled else { throw CancellationError() }
-            state.bytes -= response.data.count
-            guard state.bytes >= 0 else { throw BrowserSessionError.responseTooLarge }
-        }
+        guard !state.withLock({ $0.cancelled }) else { throw CancellationError() }
         return response
     }
 
@@ -134,10 +123,7 @@ final class WorkerScriptFetch: Sendable {
                 }
             }
         }
-        guard ready.wait(timeout: .now() + 30) == .success else {
-            cancel()
-            throw URLError(.timedOut)
-        }
+        ready.wait()
         return try state.withLock { state in
             state.task = nil
             guard !state.cancelled else { throw CancellationError() }
@@ -172,7 +158,7 @@ struct WorkerScript: Sendable {
                 throw JSError.type("Cannot import classic scripts into a module worker")
             }
             let urls = try paths.map { path in
-                guard path.utf8.count <= 65_536, let url = URL(string: path, relativeTo: base)?.absoluteURL
+                guard let url = URL(string: path, relativeTo: base)?.absoluteURL
                 else {
                     throw JSHostException("SyntaxError", "Invalid script URL")
                 }

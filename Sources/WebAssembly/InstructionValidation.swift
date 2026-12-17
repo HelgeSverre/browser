@@ -104,10 +104,22 @@ extension InstructionValidator {
         guard let type = body.valueType(at: index) else { throw Failure.invalidLocal(index) }
         if opcode != 0x20 { try pop(type) }
         if opcode != 0x21 { try push(type) }
+        // A compressed declaration can cover billions of locals. Keep parameters in place
+        // and assign dense stack slots only to the declared locals used by this function.
+        let slot: UInt32
+        if index < body.parameterCount {
+            slot = index
+        } else if let existing = localSlots[index] {
+            slot = existing
+        } else {
+            slot = UInt32(body.parameterCount + referencedLocals.count)
+            localSlots[index] = slot
+            referencedLocals.append(type)
+        }
         switch opcode {
-        case 0x20: return .localGet(index)
-        case 0x21: return .localSet(index)
-        default: return .localTee(index)
+        case 0x20: return .localGet(slot)
+        case 0x21: return .localSet(slot)
+        default: return .localTee(slot)
         }
     }
 

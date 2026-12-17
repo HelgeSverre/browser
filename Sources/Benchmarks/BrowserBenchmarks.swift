@@ -58,8 +58,7 @@ enum BrowserBenchmarks {
                         record.status == 200,
                         let body = log.body(for: record.id)
                     else { return false }
-                    return record.decodedSize == size && body.truncated
-                        && body.data == response.data.prefix(65_536)
+                    return record.decodedSize == size && !body.truncated && body.data == response.data
                 }
             )
         }

@@ -46,8 +46,6 @@ package struct ShadowRootOptions {
 /// state belong to their own layers and reference this model through stable DOM
 /// APIs as those layers are introduced.
 public final class Node: DOMEventTarget {
-    package static let maximumTreeDepth = 128
-
     var nodeIteratorRegistrations: [ObjectIdentifier: NodeIteratorRegistration] = [:]
 
     public let tag: String
@@ -210,6 +208,31 @@ public final class Node: DOMEventTarget {
         }
     }
 
+    deinit {
+        // ARC would otherwise destroy a deep tree recursively. Release only
+        // uniquely owned subtrees here. A surviving child keeps its entire tree.
+        guard !children.isEmpty || shadowRoot != nil || templateContents != nil else { return }
+        var pending: [Node] = []
+        func enqueueChildren(of node: Node) {
+            if !node.children.isEmpty {
+                pending.append(contentsOf: node.children)
+                node.children = []
+            }
+            if let root = node.shadowRoot {
+                pending.append(root)
+                node.shadowRoot = nil
+            }
+            if let contents = node.templateContents {
+                pending.append(contents)
+                node.templateContents = nil
+            }
+        }
+        enqueueChildren(of: self)
+        while var child = pending.popLast() {
+            if isKnownUniquelyReferenced(&child) { enqueueChildren(of: child) }
+        }
+    }
+
     public subscript(attribute: String) -> String? {
         attributeList[attributeKey(attribute)]
     }
@@ -360,11 +383,9 @@ public final class Node: DOMEventTarget {
     {
         guard isParentNode else { throw .hierarchyRequest }
         // DOM §4.2.3 checks cycles before the reference child's parentage.
-        var remaining = Self.maximumTreeDepth
         var ancestor: Node? = self
         while let current = ancestor {
             if nodes.contains(where: { $0 === current }) { throw .hierarchyRequest }
-            remaining -= 1
             ancestor = current.parent ?? current.documentFragmentHost
         }
         if case .before(let sibling?) = position, sibling.parent !== self { throw .notFound }
@@ -373,7 +394,7 @@ public final class Node: DOMEventTarget {
         let acceptsDoctype = tag == "#document" && nodes.count == 1
         guard
             additions.allSatisfy({
-                $0.tag != "#document" && ($0.tag != "#doctype" || acceptsDoctype) && $0.fits(depth: remaining)
+                $0.tag != "#document" && ($0.tag != "#doctype" || acceptsDoctype)
             })
         else {
             throw .hierarchyRequest
@@ -435,10 +456,6 @@ public final class Node: DOMEventTarget {
         }
         updateChildren(adding: additions, removing: removed, before: next, previousSibling: previous)
         return additions
-    }
-
-    private func fits(depth: Int) -> Bool {
-        depth > 0 && children.allSatisfy { $0.fits(depth: depth - 1) }
     }
 
     /// Appends a child, moving it from its prior parent when necessary.
@@ -668,10 +685,16 @@ public final class Node: DOMEventTarget {
             if tag == "#text" || tag == "#comment" {
                 return data
             }
-            return children.lazy
-                .filter { $0.tag != "#comment" }
-                .map(\.textContent)
-                .joined()
+            var result = ""
+            var pending = Array(children.reversed())
+            while let node = pending.popLast() {
+                if node.tag == "#text" {
+                    result += node.data
+                } else if node.tag != "#comment" {
+                    pending.append(contentsOf: node.children.reversed())
+                }
+            }
+            return result
         }
         set {
             if tag == "#text" || tag == "#comment" {

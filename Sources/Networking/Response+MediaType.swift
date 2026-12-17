@@ -38,7 +38,7 @@ extension Response {
                     if label.count >= 2, label.first == "\"", label.last == "\"" {
                         label = label.dropFirst().dropLast().trimmingCharacters(in: FetchHeader.whitespace)
                     }
-                    guard label.utf8.count <= 256, FetchHeader.isToken(label[...]) else { continue }
+                    guard FetchHeader.isToken(label[...]) else { continue }
                     charset = label.lowercased()
                     break
                 }

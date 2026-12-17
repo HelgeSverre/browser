@@ -24,7 +24,7 @@ final class ScriptAnimationFrames {
             [weak self, weak context] arguments in
             guard let self, let context else { return .undefined }
             let callback = try context.callback(from: arguments.first ?? .undefined)
-            return .number(Double(try schedule(callback)))
+            return .number(Double(schedule(callback)))
         }
         let cancel = context.makeHostFunction("cancelAnimationFrame", length: 1) {
             [weak self, weak context] arguments in
@@ -40,10 +40,7 @@ final class ScriptAnimationFrames {
         context.globalObject["cancelAnimationFrame"] = .object(cancel)
     }
 
-    private func schedule(_ callback: JSCallback) throws -> UInt32 {
-        guard pending.count + delivering.count < 1_024 else {
-            throw JSError.budgetExceeded("Animation frame capacity exceeded")
-        }
+    private func schedule(_ callback: JSCallback) -> UInt32 {
         lastHandle &+= 1
         if pending.isEmpty { nextDeadline = clock.now() + Self.interval }
         pending.append(Request(handle: lastHandle, callback: callback))

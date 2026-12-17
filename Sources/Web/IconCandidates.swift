@@ -5,7 +5,6 @@ import Networking
 
 /// HTML §4.6.8.9. Collect the most suitable icons without starting any requests.
 struct IconCandidates: Equatable {
-    private static let maximumAttempts = 4
     private let links: [Link]
     private let documentURL: URL
     private let baseURL: URL
@@ -52,26 +51,20 @@ struct IconCandidates: Equatable {
                 continue
             }
 
-            // Insert after equally good links, which came later in tree order.
-            let rank = Rank(sizes: link.sizes, target: targetPixels)
-            let index = candidates.firstIndex { $0.rank > rank } ?? candidates.count
-            guard index < Self.maximumAttempts, let url = Self.requestURL(href, relativeTo: baseURL),
-                policy.allows(url)
-            else { continue }
-
-            if let previous = candidates.firstIndex(where: { $0.url == url }) {
-                guard previous >= index else { continue }
-                candidates.remove(at: previous)
-            }
-            candidates.insert((url, rank), at: index)
-            if candidates.count > Self.maximumAttempts { candidates.removeLast() }
+            guard let url = Self.requestURL(href, relativeTo: baseURL), policy.allows(url) else { continue }
+            candidates.append((url, Rank(sizes: link.sizes, target: targetPixels)))
         }
         if links.isEmpty, allowFallback, let origin = HTTPOrigin(documentURL),
             let fallback = URL(string: origin.serialized + "/favicon.ico"), policy.allows(fallback)
         {
             return [fallback]
         }
-        return candidates.map(\.url)
+        // Stable sorting preserves reverse tree order for equally suitable icons.
+        // Deduplicate after ranking so every URL keeps its best declaration.
+        var seen: Set<URL> = []
+        return candidates.sorted { $0.rank < $1.rank }.compactMap {
+            seen.insert($0.url).inserted ? $0.url : nil
+        }
     }
 
     // A fragment changes neither the fetched bytes nor the static icon decoder's output.

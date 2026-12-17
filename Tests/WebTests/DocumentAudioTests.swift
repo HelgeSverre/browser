@@ -59,7 +59,10 @@ import Testing
                 sound.onpause = () => document.title += "pause/";
                 sound.onended = () => document.title += sound.ended;
                 document.addEventListener("keydown", () => {
-                  if (sound.paused) sound.play().then(() => document.title += "started/");
+                  if (sound.paused) {
+                    const requests = Array.from({length: 40}, () => sound.play());
+                    Promise.all(requests).then(() => document.title += "started/");
+                  }
                   else sound.pause();
                 });
                 </script>

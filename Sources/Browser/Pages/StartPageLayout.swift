@@ -13,7 +13,7 @@ enum StartPageLayout {
     /// Space between the column's parts.
     static let gap: CGFloat = 32
     private static let searchHeight: CGFloat = 48
-    static let favoriteColumns = 8
+    private static let favoriteColumns = 8
     private static let favoriteGap = Space.x8
     static let chipGap = Space.x8
     /// The page never lays out shorter than this; a shorter window scrolls.
@@ -89,15 +89,19 @@ enum StartPageLayout {
         if content.favorites > 0 {
             let gaps = CGFloat(favoriteColumns - 1) * favoriteGap
             let cell = ((width - gaps) / CGFloat(favoriteColumns)).rounded(.down)
-            let shown = min(content.favorites, favoriteColumns)
-            let used = CGFloat(shown) * cell + CGFloat(shown - 1) * favoriteGap
-            // Fewer than a full row sit in the middle, like everything else in the column.
-            var left = x + ((width - used) / 2).rounded()
-            for _ in 0..<shown {
-                favorites.append(CGRect(x: left, y: bottom, width: cell, height: StartPageStyle.tileHeight))
-                left += cell + favoriteGap
+            for start in stride(from: 0, to: content.favorites, by: favoriteColumns) {
+                if start > 0 { bottom += favoriteGap }
+                let count = min(content.favorites - start, favoriteColumns)
+                let used = CGFloat(count) * cell + CGFloat(count - 1) * favoriteGap
+                var left = x + ((width - used) / 2).rounded()
+                for _ in 0..<count {
+                    favorites.append(
+                        CGRect(x: left, y: bottom, width: cell, height: StartPageStyle.tileHeight)
+                    )
+                    left += cell + favoriteGap
+                }
+                bottom += StartPageStyle.tileHeight
             }
-            bottom += StartPageStyle.tileHeight
         } else {
             let block = CGRect(x: x, y: bottom, width: width, height: content.emptyHeight(width))
             empty = block

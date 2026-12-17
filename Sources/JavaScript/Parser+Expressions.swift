@@ -373,7 +373,7 @@ extension JSParser {
         case .punctuator("("):
             let start = index
             advance()
-            return try nested {
+            return try recursing {
                 let value = try expression()
                 try expect(")")
                 lastParenthesized = (start, index)

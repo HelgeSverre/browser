@@ -24,17 +24,17 @@ struct Options {
         short: "n",
         valueName: "count",
         help: "Measured samples per workload (default 11)."
-    ) { Int($0).flatMap { (1...1_000).contains($0) ? $0 : nil } }
+    ) { Int($0).flatMap { $0 > 0 ? $0 : nil } }
     private static let warmups = Option<Int>(
         "warmups",
         valueName: "count",
         help: "Untimed warm-up samples (default 3)."
-    ) { Int($0).flatMap { (0...100).contains($0) ? $0 : nil } }
+    ) { Int($0).flatMap { $0 >= 0 ? $0 : nil } }
     private static let profile = Option<Int>(
         "profile",
         valueName: "seconds",
         help: "Loop a single filtered workload for an external CPU sampler."
-    ) { Int($0).flatMap { (1...300).contains($0) ? $0 : nil } }
+    ) { Int($0).flatMap { $0 > 0 ? $0 : nil } }
     private static let output = Option<String>(
         "output",
         short: "o",

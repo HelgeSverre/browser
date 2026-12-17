@@ -27,16 +27,11 @@ extension JSInterpreter {
         }
     }
 
-    /// Runs `body` for a proxy operation. A chain of proxies shares the native nesting limit.
+    /// Runs `body` for a proxy operation.
     private func withTrap<T>(_ proxy: JSProxy, _ name: String, _ body: (ProxyTrap) throws -> T) throws -> T {
         guard let target = proxy.target, let handler = proxy.handler else {
             throw JSError.type("cannot perform '\(name)' on a revoked proxy")
         }
-        guard nativeDepth < JSInterpreter.maximumNativeDepth else {
-            throw JSError.range("native call nesting is too deep")
-        }
-        nativeDepth += 1
-        defer { nativeDepth -= 1 }
         try step()
         let function = try get(handler, name)
         if JSInterpreter.isNullish(function) {
@@ -397,7 +392,7 @@ extension JSInterpreter {
     /// `IsArray`.
     func isArray(_ value: JSValue) throws -> Bool {
         guard case .object(var object) = value else { return false }
-        var remaining = limits.maximumTraversalDepth
+        var remaining = limits.maximumCallDepth
         while let proxy = object.proxy {
             guard let target = proxy.target else { throw JSError.type("the proxy has been revoked") }
             guard remaining > 0 else { throw JSError.range("proxy nesting is too deep") }

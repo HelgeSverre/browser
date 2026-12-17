@@ -21,10 +21,7 @@ extension Box {
     }
 
     var textControlHeight: Double {
-        min(
-            33_554_431,
-            textControlLineHeight * Double(node.tag == "textarea" ? fieldCount("rows", default: 2) : 1)
-        )
+        textControlLineHeight * Double(node.tag == "textarea" ? fieldCount("rows", default: 2) : 1)
     }
 
     var textControlBaseline: Double? {
@@ -51,7 +48,7 @@ extension Box {
                     1
                 )
             )
-        return min(33_554_431, (Double(count - 1) * average + widest).rounded())
+        return (Double(count - 1) * average + widest).rounded()
     }
 
     private func fieldCount(_ attribute: String, default fallback: Int) -> Int {

@@ -27,7 +27,7 @@ extension JSContext {
 
 /// Fixed-length storage retained by an ArrayBuffer and all of its views.
 final class JSArrayBuffer {
-    static let maximumByteLength = 64 * 1_024 * 1_024
+    static let maximumByteLength = Int(JSInterpreter.maximumSafeInteger)
 
     private var storage: [UInt8]?
     fileprivate let backing: (any JSArrayBufferBacking)?
@@ -41,6 +41,9 @@ final class JSArrayBuffer {
 
     init(byteLength: Int) throws {
         try Self.checkLength(byteLength)
+        guard byteLength <= JSInterpreter.maximumMaterializedBytes else {
+            throw JSError.range("ArrayBuffer storage exceeds physical memory")
+        }
         storage = Array(repeating: 0, count: byteLength)
         backing = nil
     }

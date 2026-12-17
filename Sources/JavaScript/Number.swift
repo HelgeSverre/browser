@@ -51,7 +51,7 @@ enum JSNumber {
         var fraction = value - whole
         var integerDigits: [Character] = []
         if whole == 0 { integerDigits.append("0") }
-        while whole > 0, integerDigits.count < 1100 {
+        while whole > 0 {
             let digit = Int(whole.truncatingRemainder(dividingBy: Double(radix)))
             integerDigits.append(symbols[digit])
             whole = (whole / Double(radix)).rounded(.down)
@@ -61,15 +61,13 @@ enum JSNumber {
         result.append(".")
         // Emit digits until the remaining fraction is below the precision of the value.
         var precision = max(value.ulp / 2, Double.leastNonzeroMagnitude)
-        var emitted = 0
         repeat {
             fraction *= Double(radix)
             precision *= Double(radix)
             let digit = Int(fraction.rounded(.down))
             result.append(symbols[min(digit, radix - 1)])
             fraction -= Double(digit)
-            emitted += 1
-        } while fraction >= precision && fraction > 0 && emitted < 1100
+        } while fraction >= precision && fraction > 0
         return result
     }
 

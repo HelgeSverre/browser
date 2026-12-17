@@ -115,13 +115,13 @@ struct WebAssemblyStorageTests {
         func interrupted(_ instruction: WebAssemblyInstruction, _ operands: [WebAssemblyValue]) throws {
             var stack = operands
             var polls = 0
-            let budget = WebAssemblyExecutionBudget(fuel: 1000) {
+            let budget = WebAssemblyExecutionBudget(fuel: nil) {
                 polls += 1
                 return polls > 2
             }
             try vm.execute(instruction, stack: &stack, budget: budget)
         }
-        #expect(throws: WebAssemblyTrap.cancelled) { try interrupted(.memoryGrow, [.i32(2)]) }
+        #expect(throws: WebAssemblyTrap.cancelled) { try interrupted(.memoryGrow, [.i32(4096)]) }
         #expect(try run(vm, .memorySize) == [.i32(1)])
         #expect(throws: WebAssemblyTrap.cancelled) {
             try interrupted(.tableGrow(0), [.function(nil), .i32(4096)])
@@ -136,6 +136,23 @@ struct WebAssemblyStorageTests {
             try vm.execute(.memoryFill, stack: &stack, budget: budget)
         }
         #expect(try exportedMemory(vm).read(at: 65535, count: 1) == [0])
+    }
+
+    @Test("large table growth initializes only new slots and subsequent writes stay independent")
+    func largeTable() throws {
+        let table = try WebAssemblyTableInstance(element: .external, minimum: 1)
+        let reference = WebAssemblyValue.external(.init())
+        let size = 1 << 20
+        #expect(try table.grow(size, value: reference) == 1)
+        #expect(try table.get(0) == .external(nil))
+        #expect(try table.get(1) == reference)
+        #expect(try table.get(size) == reference)
+        try table.set(size / 2, to: .external(nil))
+        #expect(try table.get(size / 2) == .external(nil))
+        #expect(try table.get(size / 4) == reference)
+        #expect(try table.grow(2, value: .external(nil)) == Int32(size + 1))
+        #expect(try table.get(size) == reference)
+        #expect(try table.get(size + 1) == .external(nil))
     }
 
     @Test("table copy preserves reference identity and segment drops check even empty transfers")

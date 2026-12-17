@@ -41,7 +41,7 @@ struct ScriptWebAssemblyTests {
     }
 
     @Test func streamingSourceConversionPreservesExecutionLimits() async {
-        let worker = DedicatedWorkerRuntime(limits: .init(execution: .init(maximumSteps: 128)))
+        let worker = DedicatedWorkerRuntime(limits: .init(maximumSteps: 128))
         defer { worker.terminate() }
         let result = await worker.run(
             "WebAssembly.compileStreaming({get then() {while (true) {}}}).catch(() => {})"

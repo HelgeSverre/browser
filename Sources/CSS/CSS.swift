@@ -1,5 +1,6 @@
 import DOM
 import Foundation
+import Platform
 
 /// A deliberately small, deterministic CSS cascade for the browser's first rendering milestone.
 /// Values are preserved as CSS text because parsing every CSS value belongs to the layout and paint layers.
@@ -756,10 +757,9 @@ private struct LayerRegistry {
     private var named: [Name: Int] = [:]
     private var nextID = 0
 
-    static func validName(_ name: String, in parent: Layer) -> Bool {
+    static func validName(_ name: String) -> Bool {
         let parts = name.split(separator: ".", omittingEmptySubsequences: false)
-        return parts.count + parent.path.count <= 64
-            && parts.allSatisfy { !$0.isEmpty && !$0.contains(where: { $0.isWhitespace || $0 == "," }) }
+        return parts.allSatisfy { !$0.isEmpty && !$0.contains(where: { $0.isWhitespace || $0 == "," }) }
     }
 
     mutating func resolve(_ name: String, in parent: Layer) -> Layer? {
@@ -768,7 +768,7 @@ private struct LayerRegistry {
             path.append(nextID)
             nextID += 1
         } else {
-            guard Self.validName(name, in: parent) else { return nil }
+            guard Self.validName(name) else { return nil }
             for part in name.split(separator: ".") {
                 let key = Name(parent: path.last, value: String(part))
                 if let id = named[key] {
@@ -897,7 +897,7 @@ private struct CSSParser {
     let purpose: Purpose
     let input: String
     let viewportWidth: Double
-    private static let maximumRuleNesting = 64
+    private let stack = NativeStackLimit()
 
     init(_ input: String, viewportWidth: Double, purpose: Purpose = .cascade) {
         self.purpose = purpose
@@ -923,7 +923,7 @@ private struct CSSParser {
         origin: Origin,
         depth: Int
     ) -> ParsedStyleSheet {
-        guard depth < Self.maximumRuleNesting else { return ParsedStyleSheet() }
+        guard stack.hasSpace else { return ParsedStyleSheet() }
         var parsed = ParsedStyleSheet()
         var index = source.startIndex
         while let boundary = CSSComponentScanner.ruleBoundary(in: source, from: index) {
@@ -946,7 +946,7 @@ private struct CSSParser {
                     let names = splitTopLevel(String(suffix), separator: ",")
                     guard !names.isEmpty, !suffix.hasSuffix(","),
                         names.allSatisfy({
-                            !$0.isEmpty && LayerRegistry.validName($0, in: layer)
+                            !$0.isEmpty && LayerRegistry.validName($0)
                         })
                     else { continue }
                     if purpose == .cssOM {
@@ -1036,7 +1036,7 @@ private struct CSSParser {
         origin: Origin,
         depth: Int
     ) {
-        guard depth < Self.maximumRuleNesting else { return }
+        guard stack.hasSpace else { return }
         for item in CSSComponentScanner.styleBlock(body) {
             switch item {
             case .declarations(let text):
@@ -1149,7 +1149,7 @@ private struct CSSParser {
     }
 
     static func declarationRule(prelude: String, body: String, depth: Int = 0) -> CSSRule? {
-        guard depth < maximumRuleNesting else { return nil }
+        guard NativeStackLimit().hasSpace else { return nil }
         let kind: CSSRule.Kind
         let selector: String
         if prelude.hasPrefix("@") {

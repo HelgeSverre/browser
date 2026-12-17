@@ -47,7 +47,7 @@ extension JSInterpreter {
             while index < count {
                 try interpreter.step()
                 result = result + (try interpreter.toJSString(try interpreter.get(raw, String(Int(index)))))
-                guard result.byteCount <= JSInterpreter.maximumStringLength else {
+                guard result.byteCount <= JSInterpreter.maximumMaterializedBytes else {
                     throw JSError.range("invalid string length")
                 }
                 index += 1
@@ -95,7 +95,8 @@ extension JSInterpreter {
                     filler = try interpreter.toJSString(arguments[1]).utf16
                 }
                 guard !filler.isEmpty else { return .string(text) }
-                guard target <= Double(JSInterpreter.maximumStringLength) else {
+                guard Int(target) <= JSInterpreter.maximumMaterializedBytes / MemoryLayout<UInt16>.stride
+                else {
                     throw JSError.range("invalid string length")
                 }
                 let missing = Int(target) - units.count

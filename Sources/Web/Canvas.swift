@@ -30,13 +30,11 @@ struct CanvasDimensions {
 /// assignments of the current value and changes made with setAttribute.
 private final class CanvasContext: DOMMutationObserver {
     weak var node: Node?
-    weak var owner: CanvasBindings?
     private weak var registration: DOMMutationRegistration?
     var bitmap: CanvasBitmap?
 
-    init(node: Node, owner: CanvasBindings) {
+    init(node: Node) {
         self.node = node
-        self.owner = owner
         registration =
             node.observeMutations(
                 self,
@@ -49,7 +47,6 @@ private final class CanvasContext: DOMMutationObserver {
     }
 
     func enqueueMutation(_ mutation: DOMMutation) {
-        owner?.availableBytes += bitmap?.byteCount ?? 0
         bitmap = nil
     }
 
@@ -93,12 +90,9 @@ final class CanvasBindings {
     private let contextPrototype: JSObject
     private let imagePrototype: JSObject
     private var contexts: [ObjectIdentifier: JSObject] = [:]
-    // All canvases in the document share one native bitmap budget.
-    fileprivate var availableBytes: Int
 
     init(_ bridge: ScriptBridge) {
         self.bridge = bridge
-        availableBytes = bridge.context.maximumBufferSourceByteLength
         imagePrototype = bridge.context.installHostInterface("ImageData") { image in
             image.getter("width") { .number(Double(try ImageData.from($0).width)) }
             image.getter("height") { .number(Double(try ImageData.from($0).height)) }
@@ -147,7 +141,7 @@ final class CanvasBindings {
                 let id = ObjectIdentifier(node)
                 if let existing = contexts[id] { return .object(existing) }
                 let object = bridge.context.makeHostObject(prototype: contextPrototype)
-                object.hostState = CanvasContext(node: node, owner: self)
+                object.hostState = CanvasContext(node: node)
                 contexts[id] = object
                 return .object(object)
             }
@@ -221,17 +215,10 @@ final class CanvasBindings {
         guard let node = target.node else { return }
         let size = CanvasDimensions(node)
         guard
-            let bitmap = target.bitmap
-                ?? CanvasBitmap(
-                    width: size.width,
-                    height: size.height,
-                    availableBytes: availableBytes
-                ), bitmap.replace(bytes, width: source.width, height: source.height, at: origin, dirty: dirty)
+            let bitmap = target.bitmap ?? CanvasBitmap(width: size.width, height: size.height),
+            bitmap.replace(bytes, width: source.width, height: source.height, at: origin, dirty: dirty)
         else { return }
-        if target.bitmap == nil {
-            target.bitmap = bitmap
-            availableBytes -= bitmap.byteCount
-        }
+        target.bitmap = bitmap
         bridge.needsLayout = true
     }
 }

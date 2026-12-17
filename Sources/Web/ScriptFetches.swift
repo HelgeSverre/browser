@@ -96,20 +96,6 @@ final class ScriptFetches {
         let delivery: Delivery
     }
 
-    /// Concurrent responses share a document budget, including chunks already read by script.
-    private final class ByteBudget: Sendable {
-        private let bytes = Mutex(32 * 1_024 * 1_024)
-
-        var remaining: Int { bytes.withLock { $0 } }
-
-        func charge(_ count: Int) throws {
-            try bytes.withLock {
-                guard count <= $0 else { throw URLError(.dataLengthExceedsMaximum) }
-                $0 -= count
-            }
-        }
-    }
-
     /// The realm schedules and delivers expirations. The producer also checks
     /// them so a late chunk cannot be folded into an earlier progress task.
     private final class Deadlines: Sendable {
@@ -140,7 +126,6 @@ final class ScriptFetches {
 
     private var deadlines = Deadlines()
     private var inbox = DocumentInbox<Reply>()
-    private var budget = ByteBudget()
     private var pending: [Request] = []
     private var active: [Int: Task<Void, Never>] = [:]
     private var consumers: [Int: Consumer] = [:]
@@ -234,9 +219,8 @@ final class ScriptFetches {
         credentials: ScriptCredentials,
         policy: ScriptPolicy,
         sameOriginOnly: Bool = false,
-        now: @Sendable () -> ContinuousClock.Instant = { .now },
         context: JSContext
-    ) throws -> Int {
+    ) -> Int {
         // Keep the same-origin restriction throughout a POST redirect chain,
         // even after a redirect changes the method to GET.
         let sameOriginOnly = sameOriginOnly || method.name == "POST"
@@ -248,16 +232,6 @@ final class ScriptFetches {
                 ? "Same-origin policy" : "Content Security Policy"
         )
         nextID &+= 1
-        guard pending.count + active.count < 32, budget.remaining > 0 else {
-            inspector?.begin(url, method: method.name).fail(URLError(.dataLengthExceedsMaximum))
-            guard case .stream = consumer else { throw JSError.type("Fetch capacity exceeded") }
-            // A rejected asynchronous request still reports failure on a later task.
-            // Bound those queued errors independently of the live network slots.
-            guard consumers.count < 64 else { throw JSError.budgetExceeded("Too many pending responses") }
-            consumers[nextID] = consumer
-            inbox.post(Reply(id: nextID, delivery: .finished(success: false)), at: now())
-            return nextID
-        }
         consumers[nextID] = consumer
         let notifyChunks = if case .stream = consumer { true } else { false }
         pending.append(
@@ -293,10 +267,10 @@ final class ScriptFetches {
 
     /// Start at a task boundary, after any document.cookie writes have committed.
     func startPending(session: BrowserSession, now: @escaping @Sendable () -> ContinuousClock.Instant) {
-        while !pending.isEmpty && active.count < 6 {
+        while !pending.isEmpty && active.count < session.requestConcurrency {
             let request = pending.removeFirst()
             if request.notifyChunks && deadlines.expired(request.id, at: now()) { continue }
-            active[request.id] = Task { [inbox, budget, deadlines] in
+            active[request.id] = Task { [inbox, deadlines] in
                 let body = Body(now: now)
                 do {
                     let stream = try await session.fetchScriptStream(
@@ -307,14 +281,12 @@ final class ScriptFetches {
                         requestPolicy: request.policy,
                         method: request.method,
                         headers: request.headers,
-                        inspector: request.inspector,
-                        maxBytes: budget.remaining
+                        inspector: request.inspector
                     )
                     try Task.checkCancellation()
                     let content: Body? = if case .head = request.method { nil } else { body }
                     inbox.post(Reply(id: request.id, delivery: .head(stream.head, content)), at: now())
                     while let chunk = try await stream.next() {
-                        try budget.charge(chunk.count)
                         if request.notifyChunks && deadlines.expired(request.id, at: now()) {
                             throw URLError(.timedOut)
                         }
@@ -410,7 +382,6 @@ final class ScriptFetches {
         pending.removeAll()
         consumers.removeAll()
         inbox = DocumentInbox()
-        budget = ByteBudget()
         deadlines = Deadlines()
     }
 }

@@ -144,10 +144,13 @@ public actor BrowserSession {
         return "Browser/\(version) (\(platform))"
     }()
 
+    // Fetch's HTTP-redirect fetch algorithm rejects the next hop after twenty redirects.
     private static let maximumRedirects = 20
-    private static let maximumResponseBytes = 20 * 1_024 * 1_024
     private let session: URLSession
     private var cookieStore = CookieStore()
+    /// Each loader paces its queue using the session's connection setting.
+    /// URLSession still manages connections and multiplexing for each host.
+    package nonisolated let requestConcurrency: Int
     package nonisolated let localStorage = LocalStorage()
     package nonisolated let downloadTransfers = DownloadTransfers()
 
@@ -161,8 +164,8 @@ public actor BrowserSession {
         copied.httpShouldSetCookies = false
         copied.httpCookieStorage = nil
         copied.urlCredentialStorage = nil
-        copied.timeoutIntervalForRequest = min(copied.timeoutIntervalForRequest, 30)
-        copied.timeoutIntervalForResource = min(copied.timeoutIntervalForResource, 120)
+        // A nonpositive value must not leave queued work unable to start.
+        requestConcurrency = max(1, copied.httpMaximumConnectionsPerHost)
         session = URLSession(configuration: copied)
     }
 
@@ -263,8 +266,7 @@ public actor BrowserSession {
             requestPolicy: requestPolicy,
             opaqueImport: opaqueImport,
             method: method,
-            inspector: inspector,
-            streamLimit: nil
+            inspector: inspector
         ).response
     }
 
@@ -291,7 +293,8 @@ public actor BrowserSession {
             method: method,
             headers: headers,
             inspector: inspector,
-            streamLimit: max(0, min(maxBytes, Self.maximumResponseBytes))
+            streaming: true,
+            maxBytes: maxBytes
         )
         return ResponseStream(
             head: transfer.response,
@@ -317,7 +320,8 @@ public actor BrowserSession {
         method: FetchMethod,
         headers: AuthorRequestHeaders = .init(),
         inspector: NetworkLog.Source?,
-        streamLimit: Int?
+        streaming: Bool = false,
+        maxBytes: Int = .max
     ) async throws -> Transfer {
         let script: ScriptRequest
         do {
@@ -341,7 +345,8 @@ public actor BrowserSession {
             script: script,
             referrer: referrer,
             opaqueImport: opaqueImport,
-            streamLimit: streamLimit,
+            streaming: streaming,
+            maxBytes: maxBytes,
             inspector: inspector
         )
     }
@@ -358,7 +363,7 @@ public actor BrowserSession {
         referrer: RequestReferrer? = nil,
         opaqueImport: Bool = false,
         downloadFolder: URL? = nil,
-        streamLimit: Int? = nil,
+        streaming: Bool = false,
         maxBytes: Int = .max,
         inspector: NetworkLog.Source?
     ) async throws -> Transfer {
@@ -401,22 +406,22 @@ public actor BrowserSession {
                 }
                 hop?.prepare(&request)
                 let collector = ResponseCollector(
-                    limit: streamLimit ?? min(max(0, maxBytes), Self.maximumResponseBytes),
+                    limit: max(0, maxBytes),
                     downloadFolder: downloadFolder,
                     transfers: downloadTransfers,
                     hop: hop,
-                    streaming: streamLimit != nil
+                    streaming: streaming
                 )
                 let task = session.dataTask(with: request)
                 let result = try await collector.load(task)
                 let http = result.response
-                let awaitingDecision = streamLimit != nil || result.pending != nil
+                let awaitingDecision = streaming || result.pending != nil
                 var handedOff = false
                 defer {
                     if awaitingDecision && !handedOff { collector.cancel(task) }
                 }
                 try Task.checkCancellation()
-                var fields = try responseHeaders(http, streaming: streamLimit != nil)
+                var fields = responseHeaders(http)
                 let cookies = fields.removeValue(forKey: "set-cookie") ?? []
                 fields.removeValue(forKey: "set-cookie2")
                 var response = Response(
@@ -556,14 +561,10 @@ private struct Cookie: Sendable {
 }
 
 private struct CookieStore: Sendable {
-    private static let maximumCookieBytes = 4_096
-    private static let maximumCookiesPerDomain = 180
-    private static let maximumCookies = 3_000
-    private static let maximumCachedLookups = 256
-    private static let maximumBytesPerLookup = 8_192
     private var entries: [Cookie] = []
     private var nextCreationOrder: UInt64 = 0
-    private var lookups: [CookieLookup: CachedCookieValue] = [:]
+    // Reuse repeated document reads without retaining the path of every visited resource.
+    private var lastLookup: CachedCookieValue?
 
     mutating func receive(_ fields: [String], for url: URL, context: CookieContext) {
         for field in fields {
@@ -572,9 +573,8 @@ private struct CookieStore: Sendable {
     }
 
     mutating func set(_ raw: String, for url: URL, from source: CookieSource) {
-        if removeExpired() { invalidateLookups() }
-        guard url.isHTTP, raw.utf8.count <= Self.maximumCookieBytes,
-            let parsed = ParsedCookie(raw), let host = url.host?.lowercased()
+        if removeExpired() { lastLookup = nil }
+        guard url.isHTTP, let parsed = ParsedCookie(raw), let host = url.host?.lowercased()
         else { return }
         let domain: String
         let hostOnly: Bool
@@ -626,7 +626,7 @@ private struct CookieStore: Sendable {
         let expiry =
             parsed.maxAge.map { $0 <= 0 ? Date.distantPast : Date.now.addingTimeInterval(TimeInterval($0)) }
             ?? parsed.expires
-        invalidateLookups()
+        lastLookup = nil
         if expiry.map({ $0 <= .now }) == true {
             if let existing { entries.remove(at: existing) }
             return
@@ -653,7 +653,6 @@ private struct CookieStore: Sendable {
                 creationOrder: creationOrder
             )
         )
-        enforceLimits(for: domain)
     }
 
     mutating func requestHeader(for url: URL, context: CookieContext) -> String? {
@@ -668,8 +667,8 @@ private struct CookieStore: Sendable {
     private mutating func lookup(for url: URL, source: CookieSource) -> String {
         guard !entries.isEmpty, let key = CookieLookup(url: url, source: source) else { return "" }
         let now = Date.now
-        if let cached = lookups[key], cached.isValid(at: now) { return cached.value }
-        if removeExpired(now) { invalidateLookups() }
+        if let lastLookup, lastLookup.key == key, lastLookup.isValid(at: now) { return lastLookup.value }
+        if removeExpired(now) { lastLookup = nil }
         let applicable = entries.filter { $0.matches(key) }.sorted {
             if source == .script || $0.path.count == $1.path.count {
                 return $0.creationOrder < $1.creationOrder
@@ -677,10 +676,11 @@ private struct CookieStore: Sendable {
             return $0.path.count > $1.path.count
         }
         let value = applicable.map { "\($0.name)=\($0.value)" }.joined(separator: "; ")
-        guard key.host.utf8.count + key.path.utf8.count + value.utf8.count <= Self.maximumBytesPerLookup
-        else { return value }
-        if lookups.count >= Self.maximumCachedLookups { invalidateLookups() }
-        lookups[key] = CachedCookieValue(value: value, expires: applicable.lazy.compactMap(\.expires).min())
+        lastLookup = CachedCookieValue(
+            key: key,
+            value: value,
+            expires: applicable.lazy.compactMap(\.expires).min()
+        )
         return value
     }
 
@@ -689,26 +689,9 @@ private struct CookieStore: Sendable {
         entries.removeAll { $0.expired(now: now) }
         return entries.count != oldCount
     }
-
-    private mutating func invalidateLookups() { lookups.removeAll(keepingCapacity: true) }
-
-    private mutating func enforceLimits(for domain: String) {
-        while entries.filter({ $0.domain == domain }).count > Self.maximumCookiesPerDomain,
-            let oldest = entries.indices.filter({ entries[$0].domain == domain }).min(by: {
-                entries[$0].creationOrder < entries[$1].creationOrder
-            })
-        {
-            entries.remove(at: oldest)
-        }
-        while entries.count > Self.maximumCookies,
-            let oldest = entries.indices.min(by: { entries[$0].creationOrder < entries[$1].creationOrder })
-        {
-            entries.remove(at: oldest)
-        }
-    }
 }
 
-private struct CookieLookup: Hashable {
+private struct CookieLookup: Equatable, Sendable {
     let secure: Bool
     let host: String
     let path: String
@@ -725,6 +708,7 @@ private struct CookieLookup: Hashable {
 }
 
 private struct CachedCookieValue: Sendable {
+    let key: CookieLookup
     let value: String
     let expires: Date?
 
@@ -759,6 +743,8 @@ private struct ParsedCookie {
         else { return nil }
         self.name = name
         value = String(first[first.index(after: equal)...]).trimmingCharacters(in: .whitespaces)
+        // RFC 6265bis §5.6 measures the name and value without the separator or attributes.
+        guard name.utf8.count + value.utf8.count <= 4096 else { return nil }
         for part in parts.dropFirst() {
             let text = part.trimmingCharacters(in: .whitespaces)
             guard !text.isEmpty else { continue }
@@ -873,15 +859,10 @@ private func parseHTTPDate(_ text: String) -> Date? {
     return nil
 }
 
-private func responseHeaders(_ response: HTTPURLResponse, streaming: Bool) throws -> [String: [String]] {
-    var remaining = streaming ? 128 * 1024 : Int.max
-    return try response.allHeaderFields.reduce(into: [:]) { headers, field in
+private func responseHeaders(_ response: HTTPURLResponse) -> [String: [String]] {
+    response.allHeaderFields.reduce(into: [:]) { headers, field in
         let name = String(describing: field.key).lowercased()
         let values = field.value as? [String] ?? [String(describing: field.value)]
-        for value in values {
-            remaining -= name.utf8.count + value.utf8.count + 4
-            guard remaining >= 0 else { throw BrowserSessionError.responseTooLarge }
-        }
         headers[name, default: []].append(contentsOf: values)
     }
 }

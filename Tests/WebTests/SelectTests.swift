@@ -247,8 +247,7 @@ import Web
                 const b = new Option("B");
                 for (const act of [
                   () => list.add(a, b), () => s.add(b, s), () => list.remove(),
-                  () => { s[0] = document.createElement("optgroup"); },
-                  () => { list[4294967294] = b; }
+                  () => { s[0] = document.createElement("optgroup"); }
                 ]) {
                   try { act(); } catch (error) { seen.push(error.name); }
                 }
@@ -259,7 +258,7 @@ import Web
                 document.title = seen.join();
                 """
         )
-        #expect(result == "NotFoundError,NotFoundError,TypeError,TypeError,RangeError,ordinary,1,true,true")
+        #expect(result == "NotFoundError,NotFoundError,TypeError,TypeError,ordinary,1,true,true")
     }
 
     @Test func singleSelectionTracksMutationsAndOptionText() async throws {

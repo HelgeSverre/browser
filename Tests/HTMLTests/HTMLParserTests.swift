@@ -57,18 +57,10 @@ struct HTMLParserTests {
         #expect(HTMLParser.parse("<!doctype html SYSTEM>").quirksMode)
     }
 
-    @Test func inertParsingChargesImplicitAndTemplateNodesAcrossCalls() {
-        var remaining = 10
-        #expect(HTMLParser.parseInert("<template><p></template>", remainingNodes: &remaining) != nil)
-        #expect(HTMLParser.parseInert("", remainingNodes: &remaining) == nil)
-        let context = Node(tag: "div")
-        #expect(
-            HTMLParser.parseInert("<i/>text", fragmentContext: context, remainingNodes: &remaining)?
-                .firstElementChild?.textContent == "text"
-        )
-        #expect(
-            HTMLParser.parseInert("<template>", fragmentContext: context, remainingNodes: &remaining) == nil
-        )
+    @Test func inertParsingKeepsMarkupAfterIgnoredEndTags() {
+        let markup = String(repeating: "</i>", count: 65_537) + "<b>end</b>"
+        let fragment = HTMLParser.parseInert(markup, fragmentContext: Node(tag: "div"))
+        #expect(fragment.firstElementChild?.textContent == "end")
     }
 
     @Test("template parsing cannot close surrounding elements or start a body")
@@ -163,20 +155,17 @@ struct HTMLParserTests {
         #expect(otherParent.children.first?.parent === otherParent)
     }
 
-    @Test("caps pathological nesting while retaining a finite tree")
-    func capsPathologicalNesting() {
+    @Test("keeps deeply nested elements and inert template contents separate")
+    func preservesNesting() {
         let source = String(repeating: "<div>", count: 3_000) + String(repeating: "</div>", count: 3_000)
         let document = HTMLParser.parse(source)
-        var greatestDepth = 0
-        var pending: [(Node, Int)] = [(document, 1)]
-
-        while let (node, depth) = pending.popLast() {
-            greatestDepth = max(greatestDepth, depth)
-            pending.append(contentsOf: node.children.map { ($0, depth + 1) })
+        var parent = document.descendants.first { $0.tag == "body" }
+        for _ in 0..<3_000 { parent = parent?.firstElementChild }
+        #expect(parent?.tag == "div")
+        let retained = HTMLParser.parse("<section><p>word</p></section>").descendants.first {
+            $0.tag == "section"
         }
-
-        #expect(greatestDepth <= 128)
-        #expect(document.descendants.count == 3_003)
+        #expect(retained?.firstElementChild?.textContent == "word")
         let deep = HTMLParser.parse(
             String(repeating: "<div>", count: 150)
                 + "<template><template></template><script>hidden</script></template>visible"

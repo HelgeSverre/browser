@@ -72,7 +72,7 @@ import Testing
     }
 
     @Test func liveIterationChargesTheWorkerBudgetForNativeCallbacks() async {
-        let worker = DedicatedWorkerRuntime(limits: .init(execution: .init(maximumSteps: 128)))
+        let worker = DedicatedWorkerRuntime(limits: .init(maximumSteps: 128))
         let result = await worker.run("new URLSearchParams('a=b&'.repeat(256)).forEach(String)")
         guard case .failure(.budgetExceeded) = result else {
             Issue.record("Iteration continued past the execution budget")

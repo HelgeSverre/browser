@@ -58,6 +58,7 @@ Target sites, screenshots and conformance pages are test inputs only. This binds
 
 ## Conventions
 
+- Do not impose arbitrary limits. Accept valid inputs without fixed item, size, nesting or execution cutoffs unless a specification or a concrete technical requirement demands one. Document the reason at the check. Preserve explicit caller controls and cancellation. Batching may delay work but must not silently drop it.
 - Swift 6 and system frameworks only; embed no third-party browser engine. The JavaScript engine stays independent of HTML, layout and rendering.
 - Plans, research, standards snapshots, fixtures and decisions go under `agent/`; transient output goes in `agent/output/`.
 - Preserve other contributors' edits. Coordinate shared files with the integrator, especially `Package.swift` and workflows.

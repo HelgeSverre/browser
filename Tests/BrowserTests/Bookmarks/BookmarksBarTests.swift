@@ -1259,9 +1259,10 @@ extension ViewportTests {
         defer { for tab in browser.tabs { tab.close() } }
         let tab = browser.openTab()
         let window = try #require(tab.host as? BrowserWindow)
+        let padding = String(repeating: " ", count: 20_000_000)
         let file = try temporaryFile(
             """
-            <DL><p>
+            <DL\(padding)><p>
                 <DT><H3 PERSONAL_TOOLBAR_FOLDER="true">Toolbar</H3>
                 <DL><p>
                     <DT><A HREF="https://example.org/one">One</A>
@@ -1298,20 +1299,11 @@ extension ViewportTests {
         await runImport(of: missing)
         #expect(alerts == [BookmarkController.importFailureText(.unreadable).title])
 
-        // A file over the limit is refused by its size, before it is read.
-        let large = try temporaryFile("")
-        defer { try? FileManager.default.removeItem(at: large) }
-        let handle = try FileHandle(forWritingTo: large)
-        try handle.truncate(atOffset: UInt64(BookmarkImport.maximumSize) + 1)
-        try handle.close()
-        await runImport(of: large)
-        #expect(alerts.last == BookmarkController.importFailureText(.tooLarge).title)
-
         let empty = try temporaryFile("<p>Nothing to keep</p>")
         defer { try? FileManager.default.removeItem(at: empty) }
         await runImport(of: empty)
         #expect(alerts.last == BookmarkController.importFailureText(.empty).title)
-        #expect(alerts.count == 3 && Set(alerts).count == 3)
+        #expect(alerts.count == 2 && Set(alerts).count == 2)
         #expect(browser.profile.bookmarks.value == BookmarkTree())
     }
 

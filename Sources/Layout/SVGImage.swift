@@ -3,22 +3,14 @@ import CoreGraphics
 import DOM
 import Foundation
 import Graphics
+import Platform
 
-/// A small, bounded SVG image rasterizer for document inline icons and diagrams.
+/// A small SVG image rasterizer for document inline icons and diagrams.
 /// It intentionally has no document side effects and never follows SVG links.
 package enum SVGImage {
-    private static let maximumDimension = 4_096
-    private static let maximumPixels = 16_777_216
-    private static let maximumDepth = 48
-
     /// A standalone image has no enclosing document styles or resource loader.
     package static func rasterizeStandalone(_ node: Node, size: CGSize) -> CGImage? {
-        func fits(_ element: Node, depth: Int) -> Bool {
-            depth < maximumDepth
-                && element.children.allSatisfy { !$0.isElement || fits($0, depth: depth + 1) }
-        }
-        guard fits(node, depth: 0) else { return nil }
-        return rasterize(
+        rasterize(
             node,
             size: size,
             currentColor: Color(0, 0, 0, 1),
@@ -56,10 +48,7 @@ package enum SVGImage {
         guard width.isFinite, height.isFinite, width > 0, height > 0 else {
             return CGSize(width: 300, height: 150)
         }
-        return CGSize(
-            width: min(width, Double(maximumDimension)),
-            height: min(height, Double(maximumDimension))
-        )
+        return CGSize(width: width, height: height)
     }
 
     static func rasterize(
@@ -70,13 +59,10 @@ package enum SVGImage {
         rootStyle: [String: String]? = nil,
         fallbackSize: CGSize? = nil
     ) -> CGImage? {
-        guard node.tag == "svg", size.width.isFinite, size.height.isFinite,
-            size.width > 0, size.height > 0, size.width <= Double(maximumDimension),
-            size.height <= Double(maximumDimension)
-        else { return nil }
-        let width = Int(size.width.rounded(.up))
-        let height = Int(size.height.rounded(.up))
-        guard width > 0, height > 0, width * height <= maximumPixels,
+        guard node.tag == "svg",
+            let width = Int(exactly: size.width.rounded(.up)), width > 0,
+            let height = Int(exactly: size.height.rounded(.up)), height > 0,
+            width <= Int.max / 4 / height,
             let space = CGColorSpace(name: CGColorSpace.sRGB),
             let context = CGContext(
                 data: nil,
@@ -108,7 +94,7 @@ package enum SVGImage {
         var root = PaintStyle(currentColor: currentColor).applying(rootStyle ?? sheet.style(for: node))
         // The enclosing layout box already composites its computed opacity.
         if rootStyle != nil { root.opacity = 1 }
-        render(node, in: context, style: root, sheet: sheet, depth: 0)
+        render(node, in: context, style: root, sheet: sheet, stack: NativeStackLimit())
         return context.makeImage()
     }
 
@@ -117,9 +103,9 @@ package enum SVGImage {
         in context: CGContext,
         style: PaintStyle,
         sheet: StyleSheet,
-        depth: Int
+        stack: NativeStackLimit
     ) {
-        guard depth < maximumDepth, style.visible else { return }
+        guard stack.hasSpace, style.visible else { return }
         context.saveGState()
         defer { context.restoreGState() }
         if let transform = Transform(node["transform"]) { context.concatenate(transform.affine) }
@@ -127,10 +113,10 @@ package enum SVGImage {
         if style.opacity < 1 {
             context.setAlpha(CGFloat(style.opacity))
             context.beginTransparencyLayer(auxiliaryInfo: nil)
-            drawContents(node, in: context, style: style, sheet: sheet, depth: depth)
+            drawContents(node, in: context, style: style, sheet: sheet, stack: stack)
             context.endTransparencyLayer()
         } else {
-            drawContents(node, in: context, style: style, sheet: sheet, depth: depth)
+            drawContents(node, in: context, style: style, sheet: sheet, stack: stack)
         }
     }
 
@@ -139,13 +125,13 @@ package enum SVGImage {
         in context: CGContext,
         style: PaintStyle,
         sheet: StyleSheet,
-        depth: Int
+        stack: NativeStackLimit
     ) {
         switch node.tag {
         case "svg", "g", "a", "switch":
             for child in node.children where child.tag != "#text" && child.tag != "#comment" {
                 let properties = sheet.style(for: child, inheriting: style.properties)
-                render(child, in: context, style: style.applying(properties), sheet: sheet, depth: depth + 1)
+                render(child, in: context, style: style.applying(properties), sheet: sheet, stack: stack)
             }
         case "defs", "title", "desc", "metadata", "style", "script", "symbol", "marker", "clippath":
             break
@@ -379,13 +365,12 @@ private func svgCGColor(_ color: Color) -> CGColor {
 private struct Transform {
     let affine: CGAffineTransform
     init?(_ source: String?) {
-        guard let source, source.utf8.count <= 8_192 else { return nil }
+        guard let source else { return nil }
         var remaining = source[...]
         var output = CGAffineTransform.identity
-        var count = 0
         while let open = remaining.firstIndex(of: "(") {
             let name = remaining[..<open].trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            guard let close = remaining[open...].firstIndex(of: ")"), count < 64 else { return nil }
+            guard let close = remaining[open...].firstIndex(of: ")") else { return nil }
             let values = SVGNumbers(String(remaining[remaining.index(after: open)..<close])).values
             let transform: CGAffineTransform?
             switch name {
@@ -413,7 +398,6 @@ private struct Transform {
             }
             output = output.concatenating(transform!)
             remaining = remaining[remaining.index(after: close)...]
-            count += 1
         }
         affine = output
     }
@@ -422,35 +406,29 @@ private struct Transform {
 private struct SVGNumbers {
     let values: [Double]
     init(_ text: String) {
-        guard text.utf8.count <= 65_536 else {
-            values = []
-            return
-        }
         var scanner = Scanner(text)
         var output: [Double] = []
-        while let value = scanner.number(), output.count < 16_384 { output.append(value) }
-        values = scanner.invalid || output.count >= 16_384 ? [] : output
+        while let value = scanner.number() { output.append(value) }
+        values = scanner.invalid ? [] : output
     }
 }
 
 private struct PathData {
     let path: CGPath
     init?(_ text: String) {
-        guard text.utf8.count <= 131_072 else { return nil }
         var scanner = Scanner(text)
         let path = CGMutablePath()
         var command: Character?
         var current = CGPoint.zero
         var start = CGPoint.zero
         var previousControl: CGPoint?
-        var steps = 0
         func point(_ relative: Bool) -> CGPoint? {
             guard let x = scanner.number(), let y = scanner.number() else { return nil }
             return relative ? CGPoint(x: current.x + x, y: current.y + y) : CGPoint(x: x, y: y)
         }
         while scanner.more() {
             if let letter = scanner.command() { command = letter }
-            guard let activeCommand = command, steps < 8_192 else { return nil }
+            guard let activeCommand = command else { return nil }
             let relative = activeCommand.isLowercase
             switch activeCommand.lowercased() {
             case "m":
@@ -526,9 +504,8 @@ private struct PathData {
                 command = nil
             default: return nil
             }
-            steps += 1
         }
-        guard steps > 0 else { return nil }
+        guard !path.isEmpty else { return nil }
         self.path = path
     }
 }

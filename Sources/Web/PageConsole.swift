@@ -14,9 +14,9 @@ package final class PageConsole: Sendable {
         package let column: Int
 
         package var resource: String {
-            guard let url = URL(string: address) else { return jsDisplayText(address, limit: 128) }
+            guard let url = URL(string: address) else { return address }
             let name = url.lastPathComponent
-            return jsDisplayText(name.isEmpty || name == "/" ? url.host ?? address : name, limit: 128)
+            return name.isEmpty || name == "/" ? url.host ?? address : name
         }
 
         package init(address: String, line: Int, column: Int) {
@@ -35,7 +35,7 @@ package final class PageConsole: Sendable {
         package let position: Position?
 
         fileprivate init(_ frame: JSSourceFrame) {
-            functionName = frame.functionName.map { jsDisplayText($0, limit: 128) }
+            functionName = frame.functionName
             position = frame.position.map(Position.init)
         }
     }
@@ -77,7 +77,7 @@ package final class PageConsole: Sendable {
         self.start = start
     }
 
-    /// Most recent 256 entries in chronological order.
+    /// Entries in chronological order.
     package var snapshot: [Entry] { state.withLock { $0.entries } }
 
     /// Read snapshot on the first signal and after each coalesced change.
@@ -132,19 +132,18 @@ package final class PageConsole: Sendable {
         network: NetworkFailure? = nil
     ) {
         update { state in
-            if state.entries.count == 256 { state.entries.removeFirst() }
             state.entries.append(
                 Entry(
                     id: state.nextID,
                     level: level,
                     origin: origin,
-                    text: jsDisplayText(text),
+                    text: text,
                     preview: preview,
                     category: category,
                     position: position ?? frames.first?.position,
                     frames: frames,
                     errorClass: errorClass,
-                    message: message.map { jsDisplayText($0) },
+                    message: message,
                     offset: start.duration(to: .now),
                     network: network
                 )
@@ -154,18 +153,16 @@ package final class PageConsole: Sendable {
     }
 
     private static func displayAddress(_ address: String) -> String {
-        // Truncating before parsing could expose the first part of a long password.
-        guard address.utf8.count <= 2048 else { return "" }
         guard address.contains("@") else { return address }
         guard var components = URLComponents(string: address) else { return "" }
         components.user = nil
         components.password = nil
-        return jsDisplayText(components.string ?? "")
+        return components.string ?? ""
     }
 
     func recordNetworkFailure(method: String, address: String, status: Int?, position: Position? = nil) {
         let failure = NetworkFailure(
-            method: jsDisplayText(method, limit: 32),
+            method: method,
             address: Self.displayAddress(address),
             status: status
         )
@@ -189,7 +186,7 @@ package final class PageConsole: Sendable {
             preview = Preview(kind: kind, text: text, handle: nil, properties: [])
             if case .error(let name, let message) = reason.inspection {
                 errorClass = name
-                self.message = message.map { jsDisplayText($0) }
+                self.message = message
             } else {
                 errorClass = nil
                 message = text
@@ -281,29 +278,18 @@ package final class PageConsole: Sendable {
         context.setGlobal("console", value: .object(namespace))
     }
 
-    /// Limit work as well as stored bytes. Never inspect properties or convert an object.
+    /// Do not inspect properties or run user conversions while logging.
     private static func message(_ values: ArraySlice<JSValue>, assertion: Bool = false) -> String {
-        let limit = 2048
-        var bytes: [UInt8] = []
-        if assertion {
-            bytes.append(contentsOf: "Assertion failed".utf8)
-            if case .string = values.first { bytes.append(0x3A) }
-        }
+        var output = assertion ? "Assertion failed" : ""
+        if assertion, case .string = values.first { output += ":" }
         for (index, value) in values.enumerated() {
-            guard bytes.count < limit else { break }
-            if assertion || index > 0 { bytes.append(0x20) }
-            let text: String
+            if assertion || index > 0 { output += " " }
             switch value {
-            case .object: text = "[Object]"
-            case .symbol: text = "Symbol"
-            default: text = value.description
+            case .object: output += "[Object]"
+            case .symbol: output += "Symbol"
+            default: output += value.description
             }
-            bytes.append(contentsOf: text.utf8.prefix(limit - bytes.count))
         }
-        // Truncation may have split the last UTF-8 scalar.
-        while true {
-            if let result = String(validating: bytes, as: UTF8.self) { return result }
-            bytes.removeLast()
-        }
+        return output
     }
 }

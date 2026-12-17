@@ -27,6 +27,16 @@ struct DownloadTests {
         }
     }
 
+    @Test func savesTheSuggestedFilenameWhenItFitsTheDestination() async throws {
+        try await withServer { url, folder in
+            let session = BrowserSession()
+            let response = try await session.navigate(to: url.appending(path: "long"), downloadFolder: folder)
+            let download = try #require(response.download)
+            let name = String(repeating: "x", count: 240) + ".txt"
+            #expect(await download.updates.lastState == .saved(folder.appending(path: name)))
+        }
+    }
+
     @Test func aPartialResponseCanBeCancelledAndLeavesNoFile() async throws {
         try await withServer { url, folder in
             let session = BrowserSession()
@@ -121,6 +131,10 @@ private func withServer(_ test: (URL, URL) async throws -> Void) async throws {
             } else if request.hasPrefix("GET /report ") && request.contains("key=v") {
                 reply =
                     "200 OK\r\nContent-Disposition: attachment; filename=report.txt\r\nSet-Cookie: received=yes\r\nContent-Length: 2\r\n\r\nok"
+            } else if request.hasPrefix("GET /long ") {
+                let name = String(repeating: "x", count: 240) + ".txt"
+                reply =
+                    "200 OK\r\nContent-Disposition: attachment; filename=\(name)\r\nContent-Length: 2\r\n\r\nok"
             } else if request.hasPrefix("GET /slow ") {
                 reply =
                     "200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: 30000000\r\n\r\nab"

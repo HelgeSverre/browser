@@ -213,10 +213,11 @@ struct SegmentDecoder: Sendable {
 
     private static func validateMemoryLimits(_ limits: [WebAssemblyLimits]) throws {
         try validateLimits(limits)
-        for limits in limits where limits.minimum > 65_536 {
+        let maximumPages = WebAssemblyMemoryInstance.maximumPages
+        for limits in limits where limits.minimum > maximumPages {
             throw WebAssemblyBinaryError.memoryLimitExceedsMaximum(limits.minimum)
         }
-        for limits in limits where limits.maximum.map({ $0 > 65_536 }) == true {
+        for limits in limits where limits.maximum.map({ $0 > maximumPages }) == true {
             throw WebAssemblyBinaryError.memoryLimitExceedsMaximum(limits.maximum!)
         }
     }

@@ -210,18 +210,18 @@ final class CustomElements {
         }
         let node = Node(tag: definition.name)
         let instance = context.makeHostObject(prototype: prototype)
-        _ = try bridge.wrapNewNode(node, using: instance)
+        _ = bridge.wrapNewNode(node, using: instance)
         let id = ObjectIdentifier(node)
         attempted.insert(id)
         upgraded[id] = definition
         return instance
     }
 
-    func create(_ node: Node) throws -> JSValue {
+    func create(_ node: Node) -> JSValue {
         guard node.namespace == .html, node.ownerDocument === bridge.document,
             let definition = definitions[node.tag]
         else {
-            return try bridge.wrapNewNode(node)
+            return bridge.wrapNewNode(node)
         }
         do {
             let value = try context.construct(definition.constructor)
@@ -238,7 +238,7 @@ final class CustomElements {
             bridge.reportException(error)
             // DOM §4.9 creates a fresh failed element, distinct from any
             // partially initialized object the constructor may have exposed.
-            let failed = try bridge.wrapNewNode(
+            let failed = bridge.wrapNewNode(
                 node,
                 using: context.makeHostObject(prototype: bridge.nodeInterfaces.unknownHTML)
             )

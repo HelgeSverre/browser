@@ -111,20 +111,21 @@ import Web
         #expect(page.diagnostics == [.scriptPolicyRejected])
     }
 
-    @Test func recursiveWritesStopAndAllowFollowingScriptsToRun() async throws {
+    @Test func nestedWritesAllowFollowingScriptsToRun() async throws {
         let page = Page(
             html: #"""
                 <script>
-                  function again() { document.write('<script>again()<\/script>'); }
+                  let count = 0;
+                  function again() { if (++count < 12) document.write('<script>again()<\/script>'); }
                   again();
-                </script><script>document.title = 'done'</script>
+                </script><script>document.title = 'done' + count</script>
                 """#,
             url: url
         )
         try await page.prepare(session: BrowserSession())
 
-        #expect(page.diagnostics == [.scriptResourceLimit])
-        #expect(page.title == "done")
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "done12")
     }
 
     @Test func writesWithoutAnInsertionPointDoNotReplaceTheDocument() async throws {

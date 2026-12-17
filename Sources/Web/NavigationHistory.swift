@@ -64,11 +64,6 @@ package struct NavigationHistory: Sendable {
     private mutating func append(_ entry: Entry) {
         entries.removeSubrange((index + 1)...)
         entries.append(entry)
-        // HTML permits FIFO eviction after the first entry for this document.
-        // With 256 KiB per clone, a tab retains at most 16 MiB of state.
-        if entries.count > 64 {
-            entries.remove(at: entries.first?.document == entry.document ? 1 : 0)
-        }
         index = entries.count - 1
     }
 }

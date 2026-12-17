@@ -4,15 +4,47 @@ public final class WebAssemblyTableInstance {
     private final class Slots {
         weak var owner: AnyObject?
         weak var exported: WebAssemblyTableInstance?
-        var values: [WebAssemblyValue] = []
+        static let pageSize = 256
+        var pages: [[WebAssemblyValue]] = []
+        var count = 0
+
+        subscript(index: Int) -> WebAssemblyValue {
+            get { pages[index / Self.pageSize][index % Self.pageSize] }
+            set { pages[index / Self.pageSize][index % Self.pageSize] = newValue }
+        }
+
+        func append(_ value: WebAssemblyValue, count delta: Int, budget: WebAssemblyExecutionBudget) throws {
+            let size = Self.pageSize
+            let oldPages = pages.count
+            let tail = min(oldPages * size - count, delta)
+            let remaining = delta - tail
+            // All full pages share the same initial values until the first write to each page.
+            let page = Array(repeating: value, count: min(size, remaining))
+            do {
+                try budget.transfer(delta, chunkSize: size) { range in
+                    let length = remaining - range.lowerBound
+                    if length >= size {
+                        pages.append(page)
+                    } else if length > 0 {
+                        pages.append(Array(page.prefix(length)))
+                    }
+                }
+            } catch {
+                pages.removeLast(pages.count - oldPages)
+                throw error
+            }
+            // Preserve the old partial page until cancellation can no longer roll back growth.
+            if tail > 0 { pages[oldPages - 1].append(contentsOf: repeatElement(value, count: tail)) }
+            count += delta
+        }
     }
 
     public let element: WebAssemblyHeapType
     public let maximum: Int?
-    public var count: Int { slots.values.count }
+    public var count: Int { slots.count }
     package var identity: ObjectIdentifier { ObjectIdentifier(slots) }
     private let capacity: Int
-    private let fuel: Int
+    private let fuel: Int?
     private let slots: Slots
     private let retainedOwner: AnyObject?
 
@@ -84,12 +116,12 @@ public final class WebAssemblyTableInstance {
 
     public func get(_ index: Int) throws -> WebAssemblyValue {
         try check(index, 1)
-        return slots.values[index].resolved
+        return slots[index].resolved
     }
 
     public func set(_ index: Int, to value: WebAssemblyValue) throws {
         try check(index, 1)
-        slots.values[index] = try stored(value)
+        slots[index] = try stored(value)
     }
 
     @discardableResult
@@ -105,15 +137,7 @@ public final class WebAssemblyTableInstance {
     ) throws -> Int32 {
         let oldSize = count
         guard delta >= 0, delta <= capacity - oldSize else { return -1 }
-        let value = try stored(value)
-        do {
-            try budget.transfer(delta, chunkSize: 256) { range in
-                slots.values.append(contentsOf: repeatElement(value, count: range.count))
-            }
-        } catch {
-            slots.values.removeLast(count - oldSize)
-            throw error
-        }
+        try slots.append(stored(value), count: delta, budget: budget)
         return Int32(truncatingIfNeeded: oldSize)
     }
 
@@ -126,7 +150,7 @@ public final class WebAssemblyTableInstance {
         try check(destination, count)
         let value = try stored(value)
         try budget.transfer(count, chunkSize: 256) { range in
-            for index in range { slots.values[destination + index] = value }
+            for index in range { slots[destination + index] = value }
         }
     }
 
@@ -145,7 +169,7 @@ public final class WebAssemblyTableInstance {
             for i in range {
                 let offset = backwards ? count - 1 - i : i
                 let value = read(source + offset)
-                slots.values[destination + offset] = value.resolved.forStorage(in: slots.owner)
+                slots[destination + offset] = value.resolved.forStorage(in: slots.owner)
             }
         }
     }
@@ -158,7 +182,7 @@ public final class WebAssemblyTableInstance {
         budget: WebAssemblyExecutionBudget
     ) throws {
         try copy(to: destination, from: source, size: table.count, count: count, budget: budget) {
-            table.slots.values[$0]
+            table.slots[$0]
         }
     }
 }

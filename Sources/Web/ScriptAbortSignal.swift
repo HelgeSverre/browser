@@ -47,7 +47,6 @@ final class ScriptAbortSignal: JSReferenceHolder {
     func add(_ algorithm: any AbortAlgorithm) throws {
         if aborted { return try algorithm.abort(reason: reason) }
         guard !algorithms.contains(where: { $0 === algorithm }) else { return }
-        guard algorithms.count < 4096 else { throw JSError.budgetExceeded("Too many abort algorithms") }
         algorithms.append(algorithm)
     }
 
@@ -80,11 +79,8 @@ final class ScriptAbortSignal: JSReferenceHolder {
                 signal.reason = parent.reason
             } else {
                 let source = parent.source ?? parent
-                if source.dependents.count >= 4096 {
+                if source.dependents.count == source.dependents.capacity {
                     source.dependents.removeAll { $0.object == nil }
-                    guard source.dependents.count < 4096 else {
-                        throw JSError.budgetExceeded("Too many dependent abort signals")
-                    }
                 }
                 source.dependents.append(Dependent(object: object))
                 signal.source = source

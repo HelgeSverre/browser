@@ -138,13 +138,6 @@ final class StreamPipe: AbortAlgorithm {
 
     private func pump() throws {
         guard case .running = phase else { return }
-        // A size algorithm can return zero, so writer.ready alone cannot bound the queue.
-        if sink.writes.count >= ScriptStream.capacity {
-            try observe(sink.writes[0].promise.value) { pipe, outcome in
-                if case .success = outcome { try pipe.pump() }
-            }
-            return
-        }
         try observe(writer.ready.value) { pipe, outcome in
             guard case .running = pipe.phase, case .success = outcome, pipe.sink.writeError == nil else {
                 return

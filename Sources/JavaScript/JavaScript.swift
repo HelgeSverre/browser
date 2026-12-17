@@ -49,7 +49,8 @@ public struct JSCallback: Hashable {
     }
 }
 
-/// Explicit resource limits for a single evaluation.
+/// Optional host quotas. By default counters range over the full Int domain,
+/// so only native stack and representation constraints apply.
 public struct JSExecutionLimits: Sendable, Equatable {
     public var maximumSourceLength: Int
     public var maximumTokens: Int
@@ -60,16 +61,13 @@ public struct JSExecutionLimits: Sendable, Equatable {
     /// The largest number of language jobs one host checkpoint may execute.
     public var maximumJobsPerCheckpoint: Int
 
-    /// Array and proxy walks keep an independent ceiling even on larger script stacks.
-    var maximumTraversalDepth: Int { min(maximumCallDepth, 256) }
-
     public init(
-        maximumSourceLength: Int = 1_000_000,
-        maximumTokens: Int = 100_000,
-        maximumSteps: Int = 1_000_000,
-        maximumCallDepth: Int = 256,
-        maximumQueuedJobs: Int = 1_024,
-        maximumJobsPerCheckpoint: Int = 256
+        maximumSourceLength: Int = .max,
+        maximumTokens: Int = .max,
+        maximumSteps: Int = .max,
+        maximumCallDepth: Int = .max,
+        maximumQueuedJobs: Int = .max,
+        maximumJobsPerCheckpoint: Int = .max
     ) {
         self.maximumSourceLength = maximumSourceLength
         self.maximumTokens = maximumTokens
