@@ -162,7 +162,7 @@ struct ViewportTests {
         </style>
         <a href="/before">Before</a>
         <section>
-          <iframe srcdoc='<style>body{margin:0}a{display:block;height:12px}</style><a href="/inside" tabindex="1">Inside</a><a href="/second">Second</a>'></iframe>
+          <iframe srcdoc='<style>body{margin:0}div{height:20px;overflow-y:auto}a{display:block;height:12px}p{height:32px;margin:0}</style><div><a href="/inside" tabindex="1">Inside</a><p></p><a href="/second">Second</a></div>'></iframe>
           <i></i>
         </section>
         <a href="/after">After</a>
@@ -198,6 +198,13 @@ struct ViewportTests {
                     && $0.rect.intersects(childViewport.rect)
             }.min { $0.rect.minY < $1.rect.minY }
         )
+        let wheelPoint = CGPoint(x: childOrigin.x + 28, y: childOrigin.y + 10)
+        #expect(first.hit(at: wheelPoint)?.hasWheelTarget == true)
+        viewport.scroll(at: wheelPoint, by: 36)
+        try await waitFor { viewport.frameData?.hit(at: wheelPoint)?.focusID == second.id }
+        #expect(viewport.frameData?.request.scroll == first.request.scroll)
+        viewport.scroll(at: wheelPoint, by: -36)
+        try await waitFor { viewport.frameData?.hit(at: wheelPoint)?.focusID == inside.id }
         try click(viewport, at: childLink.rect)
         await viewport.pageTasks?.value
         #expect(activated == ["/inside"])
@@ -205,15 +212,23 @@ struct ViewportTests {
         viewport.moveFocus(.backward)
         await viewport.pageTasks?.value
         #expect(viewport.focusedTargetID == before.id)
-        for target in [inside, second, after] {
-            viewport.moveFocus(.forward)
-            await viewport.pageTasks?.value
-            #expect(viewport.focusedTargetID == target.id)
-        }
-        for target in [second, inside, before] {
-            viewport.moveFocus(.backward)
-            await viewport.pageTasks?.value
-            #expect(viewport.focusedTargetID == target.id)
+        #expect(!childViewport.rect.intersects(second.bounds))
+        for (direction, targets) in [
+            (KeyboardNavigation.FocusDirection.forward, [inside, second, after]),
+            (.backward, [second, inside, before]),
+        ] {
+            for target in targets {
+                viewport.moveFocus(direction)
+                await viewport.pageTasks?.value
+                await viewport.drawing?.value
+                #expect(viewport.focusedTargetID == target.id)
+                if target.id == inside.id || target.id == second.id {
+                    let current = try #require(viewport.frameData)
+                    let link = try #require(current.focusTargets.first { $0.id == target.id })
+                    #expect(childViewport.rect.contains(link.bounds))
+                    #expect(current.inputRegions.contains { $0.focusID == target.id })
+                }
+            }
         }
 
         viewport.pausePageTasks()

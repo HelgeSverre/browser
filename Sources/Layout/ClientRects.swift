@@ -72,7 +72,7 @@ extension Box {
                     }
                 }
             }
-            let content = box.contentBox(in: local)
+            let content = box.scrolledContent(in: local)
             let origin = space.map(content).origin
             for (fragment, target) in box.interactionFragments {
                 let rect = fragment.offsetBy(dx: origin.x, dy: origin.y)

@@ -744,7 +744,7 @@ private struct InlineLineAccumulator {
         if box.display == "inline-flex" || box.display == "inline-grid", let first = box.firstBaseline {
             return box.margin.top + first
         }
-        if box.display == "inline-block", box["overflow"].isEmpty || box["overflow"] == "visible" {
+        if box.display == "inline-block", !box.overflow.clipsY {
             if let baseline = box.lines.textBaseline(last: true) {
                 return box.margin.top + box.padding.top + box.border.top + baseline
             }
