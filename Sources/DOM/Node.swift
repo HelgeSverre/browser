@@ -70,6 +70,7 @@ public final class Node: DOMEventTarget {
     }
     var checkedState = CheckedState()
     var clickInProgress = false
+    var resetInProgress = false
     var hasExplicitRadioOwners = false
     var selectionDirty = false
     var valueState: ControlValue?
@@ -122,6 +123,7 @@ public final class Node: DOMEventTarget {
     /// Document-wide because a change can affect ancestors and siblings as well as descendants.
     package private(set) var selectorRevision: UInt64 = 0
     package var controlStyleDidChange: ((_ committed: Bool) -> Void)?
+    package var focusLabeledControl: ((Node) -> Void)?
 
     // Tentative activation must already be visible to synchronous style and
     // geometry reads. Only committed changes invalidate the retained layout.
