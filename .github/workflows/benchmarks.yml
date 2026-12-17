@@ -37,10 +37,10 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p agent/output/current
-          args=()
+          args=(--output agent/output/current/report.json)
           previous=agent/output/previous/report.json
           if [[ -f "$previous" ]]; then args+=(--baseline "$previous"); fi
-          .build/release/Benchmarks --output agent/output/current/report.json "${args[@]}" \
+          .build/release/Benchmarks "${args[@]}" \
             | tee agent/output/current/summary.txt
           {
             echo '```text'
