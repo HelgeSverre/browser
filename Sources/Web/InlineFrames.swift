@@ -29,7 +29,7 @@ final class InlineFrameDocument {
     private var body: InlineFrameBudget.Reservation?
     private var layout: LayoutEngine?
     private var painted: LayoutResult?
-    private var viewport: CGSize = .zero
+    private var viewport: LayoutViewport?
     private var scroll = 0.0
     private var started = false
     private var inlineLoad: ContinuousClock.Instant?
@@ -83,7 +83,7 @@ final class InlineFrameDocument {
             context: page.inlineFrameContext,
             session: session,
             scripting: parent.permitsScripting,
-            viewportWidth: viewport.width,
+            viewport: viewport,
             now: parent.frameClock
         )
     }
@@ -116,13 +116,13 @@ final class InlineFrameDocument {
     }
 
     func paint(viewport: CGSize, scale: Double, scrollbarStyle: ScrollbarStyle) -> LayoutResult {
-        if page.viewportDidResize(to: viewport.width) { layout = nil }
+        if page.viewportDidResize(to: viewport, scale: scale, scrollbarStyle: scrollbarStyle) { layout = nil }
         if let layout {
             layout.resize(to: viewport, scale: scale, scrollbarStyle: scrollbarStyle)
         } else {
             layout = page.makeLayout(viewport: viewport, scale: scale, scrollbarStyle: scrollbarStyle)
         }
-        self.viewport = viewport
+        self.viewport = LayoutViewport(size: viewport, scale: scale, scrollbarStyle: scrollbarStyle)
         guard let layout else { preconditionFailure("inline frame layout was not created") }
         let contentHeight = layout.contentHeight
         scroll = min(max(0, scroll), max(0, contentHeight - viewport.height))
@@ -132,9 +132,9 @@ final class InlineFrameDocument {
     }
 
     func scroll(by delta: Double) -> Bool {
-        guard let painted else { return false }
+        guard let painted, let viewport else { return false }
         let previous = scroll
-        scroll = min(max(0, scroll + delta), max(0, painted.contentHeight - viewport.height))
+        scroll = min(max(0, scroll + delta), max(0, painted.contentHeight - viewport.size.height))
         return scroll != previous
     }
 

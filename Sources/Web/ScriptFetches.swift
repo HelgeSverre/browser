@@ -24,6 +24,7 @@ final class ScriptFetches {
         case bytes(Data)
         case complete
         case failure
+        case timeout
     }
 
     enum Consumer {
@@ -122,6 +123,35 @@ final class ScriptFetches {
         }
     }
 
+    /// The realm schedules and delivers expirations. The producer also checks
+    /// them so a late chunk cannot be folded into an earlier progress task.
+    private final class Deadlines: Sendable {
+        private let times = Mutex<[Int: ContinuousClock.Instant]>([:])
+
+        var next: (key: Int, value: ContinuousClock.Instant)? {
+            times.withLock { deadlines in
+                deadlines.min { ($0.value, $0.key) < ($1.value, $1.key) }
+            }
+        }
+
+        func set(_ id: Int, deadline: ContinuousClock.Instant?, now: ContinuousClock.Instant) {
+            times.withLock { deadlines in
+                // A timeout that has already elapsed cannot be extended by a late script task.
+                if let previous = deadlines[id], previous <= now { return }
+                deadlines[id] = deadline.map { max(now, $0) }
+            }
+        }
+
+        func expired(_ id: Int, at instant: ContinuousClock.Instant) -> Bool {
+            times.withLock { $0[id].map { $0 < instant } ?? false }
+        }
+
+        func remove(_ id: Int) {
+            times.withLock { $0[id] = nil }
+        }
+    }
+
+    private var deadlines = Deadlines()
     private let inbox = Inbox()
     private var pending: [Request] = []
     private var active: [Int: Task<Void, Never>] = [:]
@@ -133,7 +163,9 @@ final class ScriptFetches {
     var hasPending: Bool { !consumers.isEmpty || !active.isEmpty || !readers.isEmpty }
     var nextDeadline: ContinuousClock.Instant? {
         guard hasPending else { return nil }
-        return inbox.state.withLock { $0.replies.first?.ready }
+        let ready = inbox.state.withLock { $0.replies.first?.ready }
+        guard let expiry = deadlines.next?.value else { return ready }
+        return min(ready ?? expiry, expiry)
     }
 
     func observe(_ wake: AsyncStream<Void>.Continuation) {
@@ -197,7 +229,13 @@ final class ScriptFetches {
         return nextID
     }
 
+    func setDeadline(_ deadline: ContinuousClock.Instant?, for id: Int, now: ContinuousClock.Instant) {
+        guard case .stream = consumers[id] else { return }
+        deadlines.set(id, deadline: deadline, now: now)
+    }
+
     func cancel(_ id: Int) {
+        deadlines.remove(id)
         pending.removeAll { $0.id == id }
         active.removeValue(forKey: id)?.cancel()
         consumers.removeValue(forKey: id)
@@ -208,7 +246,8 @@ final class ScriptFetches {
     func startPending(session: BrowserSession, now: @escaping @Sendable () -> ContinuousClock.Instant) {
         while !pending.isEmpty && active.count < 6 {
             let request = pending.removeFirst()
-            active[request.id] = Task { [inbox] in
+            if request.notifyChunks && deadlines.expired(request.id, at: now()) { continue }
+            active[request.id] = Task { [inbox, deadlines] in
                 let body = Body(now: now)
                 do {
                     let stream = try await session.fetchScriptStream(
@@ -225,6 +264,9 @@ final class ScriptFetches {
                     inbox.post(Reply(id: request.id, delivery: .head(stream.head, body), ready: now()))
                     while let chunk = try await stream.next() {
                         try inbox.charge(chunk.count)
+                        if request.notifyChunks && deadlines.expired(request.id, at: now()) {
+                            throw URLError(.timedOut)
+                        }
                         // One outstanding notification per body, even for tiny wire fragments.
                         if body.append(chunk), request.notifyChunks {
                             inbox.post(Reply(id: request.id, delivery: .progress(body), ready: now()))
@@ -254,14 +296,29 @@ final class ScriptFetches {
         readers[id] = Reader(compilation: compilation, task: task, complete: complete)
     }
 
-    func deliver(before timer: ContinuousClock.Instant?, in context: JSContext) throws -> Bool {
+    func deliver(
+        before timer: ContinuousClock.Instant?,
+        now: ContinuousClock.Instant = .now,
+        in context: JSContext
+    ) throws -> Bool {
         guard hasPending else { return false }
+        let expiry = deadlines.next
+        let cutoff = min(now, timer ?? now)
+        // A completed response already in the inbox wins through the deadline,
+        // even when a long script delayed the document's next networking task.
+        let limit = min(cutoff, expiry?.value ?? cutoff)
         let reply = inbox.state.withLock { state -> Reply? in
-            guard let first = state.replies.first else { return nil }
-            if let timer, timer < first.ready { return nil }
+            guard let first = state.replies.first, first.ready <= limit else { return nil }
             return state.replies.removeFirst()
         }
-        guard let reply else { return false }
+        guard let reply else {
+            guard let expiry, expiry.value <= cutoff, case .stream(let update) = consumers[expiry.key] else {
+                return false
+            }
+            cancel(expiry.key)
+            try update(.timeout)
+            return true
+        }
         switch reply.delivery {
         case .head(let head, let body):
             if case .stream(let update) = consumers[reply.id] {
@@ -275,6 +332,7 @@ final class ScriptFetches {
         case .progress(let body):
             if case .stream(let update) = consumers[reply.id] { try update(.bytes(body.take())) }
         case .finished(let success):
+            deadlines.remove(reply.id)
             active.removeValue(forKey: reply.id)
             switch consumers.removeValue(forKey: reply.id) {
             case .stream(let update): try update(success ? .complete : .failure)
@@ -299,6 +357,7 @@ final class ScriptFetches {
         active.removeAll()
         pending.removeAll()
         consumers.removeAll()
+        deadlines = Deadlines()
         inbox.state.withLock { $0 = Inbox.State() }
     }
 }

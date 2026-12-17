@@ -1,4 +1,5 @@
 import Foundation
+import Layout
 import Networking
 import Synchronization
 
@@ -109,7 +110,7 @@ final class FrameNavigation {
         context: InlineFrameContext,
         session: BrowserSession,
         scripting: Bool,
-        viewportWidth: Double,
+        viewport: LayoutViewport?,
         now: @escaping @Sendable () -> ContinuousClock.Instant
     ) {
         let timeOrigin = now()
@@ -131,10 +132,10 @@ final class FrameNavigation {
                     navigationContext: response.navigationContext,
                     inlineFrameContext: context
                 )
-                child.viewportWidth = viewportWidth
                 try await child.prepare(
                     session: session,
                     scripting: allowScripts,
+                    viewport: viewport,
                     policyHeaders: response.headerValues(for: "Content-Security-Policy"),
                     referrerHeaders: response.headerValues(for: "Referrer-Policy"),
                     embedderPolicy: response.headerValues(for: "Cross-Origin-Embedder-Policy").first,

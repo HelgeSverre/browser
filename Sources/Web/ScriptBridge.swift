@@ -261,7 +261,7 @@ final class ScriptBridge {
             try messages.deliver(in: context, events: events, source: window, at: location.url)
         } else if try workers?.deliverNext() != true,
             try !modules.deliver(before: timers.nextDeadline, now: timers.now()),
-            try !fetches.deliver(before: timers.nextDeadline, in: context)
+            try !fetches.deliver(before: timers.nextDeadline, now: timers.now(), in: context)
         {
             try timers.runNext(in: context)
         }
