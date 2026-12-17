@@ -7,16 +7,12 @@ import Foundation
 /// chain like any other record. Continuations therefore refer to their frame `unowned`, and a
 /// script value that a continuation needs once it resumes waits in `held`, never in its captures.
 final class JSAsyncExecution: JSReferenceHolder {
-    private enum AssignmentReference {
-        case binding(String, JSScope?)
-        case property(JSValue, JSPropertyKey)
-    }
-
     /// A value that a pending continuation reads once it resumes.
     private enum Held {
         case value(JSValue?)
-        case reference(AssignmentReference)
-        case iterator(JSIteratorRecord)
+        case reference(JSReference)
+        case iterator(JSIterationSource)
+        case binding(JSDestructuring)
         case completion(JSCompletion)
         /// A thrown value, or the value of a generator's `return()`, held apart from its error.
         case thrown(JSValue, generatorReturn: Bool)
@@ -90,11 +86,12 @@ final class JSAsyncExecution: JSReferenceHolder {
             case .value(let value), .completion(.normal(let value)), .completion(.breakTo(_, let value)),
                 .completion(.continueTo(_, let value)):
                 graph.visit(value)
-            case .completion(.returned(let value)), .thrown(let value, _),
-                .reference(.property(let value, _)):
+            case .completion(.returned(let value)), .thrown(let value, _):
                 graph.visit(value)
-            case .reference(.binding(_, let scope)): graph.visit(scope)
-            case .iterator(let record): graph.visit(record: record)
+            case .reference(let reference): reference.visitReferences(&graph)
+            case .iterator(.values(let record)): graph.visit(record: record)
+            case .iterator(.keys(let keys)): graph.visit(record: keys)
+            case .binding(let binding): graph.visit(record: binding)
             case .failure: break
             }
         }
@@ -160,14 +157,14 @@ final class JSAsyncExecution: JSReferenceHolder {
 
     private func value(at depth: Int) -> JSValue { optionalValue(at: depth) ?? .undefined }
 
-    private func reference(at depth: Int) -> AssignmentReference {
+    private func reference(at depth: Int) -> JSReference {
         guard case .reference(let reference) = held[depth] else {
             preconditionFailure("the held entry is not a reference")
         }
         return reference
     }
 
-    private func iterator(at depth: Int) -> JSIteratorRecord {
+    private func iterator(at depth: Int) -> JSIterationSource {
         guard case .iterator(let record) = held[depth] else {
             preconditionFailure("the held entry is not an iterator")
         }
@@ -279,9 +276,10 @@ final class JSAsyncExecution: JSReferenceHolder {
                 labels: labels,
                 completion: completion
             )
-        case .forIn(let kind, let target, let subject, let body, true):
-            executeForOf(
+        case .forIn(let kind, let target, let subject, let body, let isOf):
+            executeIteration(
                 JSIterationBinding(kind, target),
+                isOf: isOf,
                 subject: subject,
                 body: body,
                 labels: labels,
@@ -296,7 +294,9 @@ final class JSAsyncExecution: JSReferenceHolder {
                 }
             }
         default:
-            completion(.failure(JSError.syntax("await in this statement is not yet supported")))
+            // A default inside an otherwise synchronous statement can be skipped.
+            // The direct evaluator rejects a suspension only if execution reaches it.
+            completion(Result { try interpreter.execute(statement, in: scope, labels: labels) })
         }
     }
 
@@ -393,19 +393,24 @@ final class JSAsyncExecution: JSReferenceHolder {
         }
 
         let handlerScope = interpreter.makeScope(parent: scope)
-        do {
-            if let parameter {
-                handlerScope.isCatchParameter = parameter.isIdentifier
-                for name in parameter.boundNames {
-                    handlerScope.bindings[name] = JSScope.Binding(value: .undefined, initialized: false)
-                }
-                try interpreter.bind(parameter, to: thrown, mode: .parameter, in: handlerScope)
+        unowned let frame = self
+        func finish(_ result: Result<JSCompletion, Error>) {
+            frame.executeFinally(finalizer, after: result, completion: completion)
+        }
+        guard let parameter else {
+            executeBlock(handler, in: handlerScope, completion: finish)
+            return
+        }
+        handlerScope.isCatchParameter = parameter.isIdentifier
+        for name in parameter.boundNames {
+            handlerScope.bindings[name] = JSScope.Binding(value: .undefined, initialized: false)
+        }
+        let binding = nestedExecution(in: handlerScope)
+        binding.bind(parameter, to: thrown, mode: .parameter) { [unowned binding] result in
+            switch result {
+            case .failure(let error): finish(.failure(error))
+            case .success: binding.executeBlock(handler, in: binding.scope, completion: finish)
             }
-            executeBlock(handler, in: handlerScope) { [unowned self] result in
-                self.executeFinally(finalizer, after: result, completion: completion)
-            }
-        } catch {
-            executeFinally(finalizer, after: .failure(error), completion: completion)
         }
     }
 
@@ -568,8 +573,9 @@ final class JSAsyncExecution: JSReferenceHolder {
         drive()
     }
 
-    private func executeForOf(
+    private func executeIteration(
         _ binding: JSIterationBinding,
+        isOf: Bool,
         subject: JSExpression,
         body: JSStatement,
         labels: [String],
@@ -577,11 +583,13 @@ final class JSAsyncExecution: JSReferenceHolder {
     ) {
         let head = nestedExecution(in: binding.makeScope(interpreter, in: scope))
         head.evaluate(subject) { [unowned self] result in
-            let iterator = self.strictResult { try self.interpreter.getIterator(result.get()) }
+            let iterator = self.strictResult {
+                try JSIterationSource(result.get(), isOf: isOf, using: self.interpreter)
+            }
             switch iterator {
             case .failure(let error): completion(.failure(error))
             case .success(let record):
-                self.executeForOfBody(
+                self.executeIterationBody(
                     record,
                     binding: binding,
                     body: body,
@@ -592,8 +600,8 @@ final class JSAsyncExecution: JSReferenceHolder {
         }
     }
 
-    private func executeForOfBody(
-        _ iterator: JSIteratorRecord,
+    private func executeIterationBody(
+        _ iterator: JSIterationSource,
         binding: JSIterationBinding,
         body: JSStatement,
         labels: [String],
@@ -621,22 +629,31 @@ final class JSAsyncExecution: JSReferenceHolder {
                 while true {
                     if let result {
                         var value = frame.value(at: depth + 1)
-                        let exit = try interpreter.forOfExit(result, record, labels, &value)
+                        let exit = try interpreter.iterationExit(result, record, labels, &value)
                         frame.place(.value(value), at: depth + 1)
                         if let exit {
                             finish(.success(exit))
                             return
                         }
                     }
-                    guard let item = try interpreter.iteratorStep(record) else {
+                    guard let item = try record.next(using: interpreter) else {
                         finish(.success(.normal(frame.value(at: depth + 1))))
                         return
                     }
-                    let bodyScope = try interpreter.closingOnThrow(record) {
-                        try binding.bind(item, using: interpreter, in: frame.scope)
-                    }
+                    let iteration = frame.nestedExecution(
+                        [body],
+                        in: binding.makeScope(interpreter, in: frame.scope)
+                    )
                     result = immediate(
-                        { frame.run([body], in: bodyScope, completion: $0) },
+                        { done in
+                            iteration.bind(binding.target, to: item, mode: binding.mode) {
+                                [unowned iteration] bound in
+                                switch bound {
+                                case .failure(let error): done(.failure(error))
+                                case .success: iteration.run(done)
+                                }
+                            }
+                        },
                         afterSuspension: { drive($0) }
                     )
                     if result == nil { return }
@@ -864,38 +881,85 @@ final class JSAsyncExecution: JSReferenceHolder {
         unowned let frame = self
         var index = 0
 
-        func initialize(_ result: Result<JSValue, Error>) -> Bool {
-            let initialized = frame.strictResult {
-                let value = try result.get()
-                try frame.interpreter.declare(kind, declarations[index], in: frame.scope) { value }
+        func initialize(
+            _ declaration: JSVariableDeclarator,
+            completion: @escaping (Result<Void, Error>) -> Void
+        ) {
+            func bind(_ result: Result<JSValue, Error>) {
+                if let pattern = declaration.pattern, case .success(let value) = result {
+                    frame.bind(pattern, to: value, mode: JSBindingMode(kind), completion: completion)
+                } else {
+                    completion(
+                        frame.strictResult {
+                            let value = try result.get()
+                            try frame.interpreter.declare(kind, declaration, in: frame.scope) { value }
+                        }
+                    )
+                }
             }
-            if case .failure(let error) = initialized {
-                completion(.failure(error))
-                return false
+            if let initializer = declaration.initializer {
+                frame.evaluate(initializer, completion: bind)
+            } else {
+                bind(.success(.undefined))
             }
-            index += 1
-            return true
         }
 
-        func drive() {
-            while index < declarations.count {
-                guard let initializer = declarations[index].initializer else {
-                    guard initialize(.success(.undefined)) else { return }
-                    continue
-                }
+        func drive(_ previous: Result<Void, Error>) {
+            var result = previous
+            while case .success = result, index < declarations.count {
+                let declaration = declarations[index]
+                index += 1
                 guard
-                    let result = immediate(
-                        { frame.evaluate(initializer, completion: $0) },
-                        afterSuspension: { if initialize($0) { drive() } }
-                    )
-                else {
-                    return
-                }
-                guard initialize(result) else { return }
+                    let next = immediate({ initialize(declaration, completion: $0) }, afterSuspension: drive)
+                else { return }
+                result = next
             }
-            completion(.success(.normal(nil)))
+            completion(result.map { .normal(nil) })
         }
-        drive()
+        drive(.success(()))
+    }
+
+    /// The pending source, iterators and references stay visible to cycle collection.
+    private func bind(
+        _ pattern: JSPattern,
+        to value: JSValue,
+        mode: JSBindingMode,
+        completion: @escaping (Result<Void, Error>) -> Void
+    ) {
+        guard Self.containsAwait(pattern) else {
+            completion(strictResult { try interpreter.bind(pattern, to: value, mode: mode, in: scope) })
+            return
+        }
+        let start = strictResult {
+            try JSDestructuring(pattern, value: value, mode: mode, using: interpreter)
+        }
+        switch start {
+        case .failure(let error): completion(.failure(error))
+        case .success(let binding):
+            let depth = keep(.binding(binding))
+            unowned let pending = binding
+            unowned let frame = self
+            func drive(_ resumed: Result<JSValue, Error>?) {
+                var input = resumed
+                do {
+                    while let expression = try frame.strictResult({
+                        try pending.advance(input, using: frame.interpreter, in: frame.scope)
+                    }).get() {
+                        input = immediate(
+                            { frame.evaluate(expression, completion: $0) },
+                            afterSuspension: drive
+                        )
+                        if input == nil { return }
+                    }
+                    frame.release(from: depth)
+                    completion(.success(()))
+                } catch {
+                    frame.release(from: depth)
+                    completion(.failure(error))
+                }
+            }
+            drive(nil)
+        }
     }
 
     // MARK: Expressions
@@ -996,6 +1060,15 @@ final class JSAsyncExecution: JSReferenceHolder {
                     }
                 }
             }
+        case .unary("delete", .member(let object, let key)):
+            evaluateMember(object, key) { [unowned self] result in
+                completion(
+                    self.strictResult {
+                        let (base, name) = try result.get()
+                        return .boolean(try self.interpreter.deleteMember(base, name))
+                    }
+                )
+            }
         case .unary(let operation, let operand):
             evaluate(operand) { [unowned self] result in
                 switch result {
@@ -1039,8 +1112,21 @@ final class JSAsyncExecution: JSReferenceHolder {
                     }
                 }
             }
+        case .destructure(let pattern, let source):
+            evaluate(source) { [unowned self] result in
+                switch result {
+                case .failure(let error): completion(.failure(error))
+                case .success(let value):
+                    let depth = self.keep(.value(value))
+                    self.bind(pattern, to: value, mode: .assign) { [unowned self] result in
+                        let source = self.value(at: depth)
+                        self.release(from: depth)
+                        completion(result.map { source })
+                    }
+                }
+            }
         case .assignment(let target, let operation, let value):
-            captureAssignmentReference(target, operation: operation) { [unowned self] reference in
+            captureAssignmentReference(target) { [unowned self] reference in
                 switch reference {
                 case .failure(let error): completion(.failure(error))
                 case .success(let reference):
@@ -1053,80 +1139,25 @@ final class JSAsyncExecution: JSReferenceHolder {
                 }
             }
         case .call(let callee, let arguments, let position):
-            evaluateCallee(callee) { [unowned self] target in
-                switch target {
-                case .failure(let error): completion(.failure(error))
-                case .success(let target):
-                    let depth = self.keep(.value(target.0), .value(target.1))
-                    self.evaluateArguments(arguments) { [unowned self] result in
-                        let function = self.value(at: depth)
-                        let this = self.value(at: depth + 1)
-                        self.release(from: depth)
-                        switch result {
-                        case .success(let values):
-                            completion(
-                                Result {
-                                    guard JSInterpreter.isCallable(function) else {
-                                        throw JSError.type("value is not a function")
-                                    }
-                                    return try self.interpreter.at(position) {
-                                        try self.interpreter.call(function, this: this, values)
-                                    }
-                                }
-                            )
-                        case .failure(let error): completion(.failure(error))
-                        }
-                    }
+            evaluateInvocation(callee, arguments, completion: completion) {
+                [unowned self] function, receiver, values in
+                try self.interpreter.at(position) {
+                    try self.interpreter.invoke(
+                        callee,
+                        function: function,
+                        this: receiver,
+                        arguments: values,
+                        in: self.scope
+                    )
                 }
             }
-        case .member(let object, let key):
-            evaluate(object) { [unowned self] objectResult in
-                switch objectResult {
-                case .failure(let error): completion(.failure(error))
-                case .success(let base):
-                    let depth = self.keep(.value(base))
-                    self.evaluate(key) { [unowned self] keyResult in
-                        let base = self.value(at: depth)
-                        self.release(from: depth)
-                        completion(
-                            keyResult.flatMap { key in
-                                Result {
-                                    try self.interpreter.getValue(
-                                        base,
-                                        self.interpreter.propertyKey(key, of: base)
-                                    )
-                                }
-                            }
-                        )
-                    }
-                }
+        case .new(let callee, let arguments):
+            evaluateInvocation(callee, arguments, completion: completion) {
+                [unowned self] constructor, _, values in
+                try self.interpreter.construct(callee, constructor: constructor, arguments: values)
             }
-        case .optionalMember(let object, let key):
-            evaluate(object) { [unowned self] objectResult in
-                switch objectResult {
-                case .failure(let error): completion(.failure(error))
-                case .success(let base):
-                    guard !JSInterpreter.isNullish(base) else {
-                        completion(.failure(JSOptionalChainExit()))
-                        return
-                    }
-                    let depth = self.keep(.value(base))
-                    self.evaluate(key) { [unowned self] keyResult in
-                        let base = self.value(at: depth)
-                        self.release(from: depth)
-                        completion(
-                            keyResult.flatMap { key in
-                                Result {
-                                    try self.interpreter.getValue(
-                                        base,
-                                        self.interpreter.propertyKey(key, of: base)
-                                    )
-                                }
-                            }
-                        )
-                    }
-                }
-            }
+        case .member, .optionalMember:
+            evaluateCallee(expression) { completion($0.map { $0.0 }) }
         case .optionalChain(let chain):
             evaluate(chain) { result in
                 if case .failure(let error) = result, error is JSOptionalChainExit {
@@ -1136,34 +1167,10 @@ final class JSAsyncExecution: JSReferenceHolder {
                 }
             }
         case .optionalCall(let callee, let arguments, let position):
-            evaluateCallee(callee) { [unowned self] target in
-                switch target {
-                case .failure(let error): completion(.failure(error))
-                case .success(let target):
-                    guard !JSInterpreter.isNullish(target.0) else {
-                        completion(.failure(JSOptionalChainExit()))
-                        return
-                    }
-                    let depth = self.keep(.value(target.0), .value(target.1))
-                    self.evaluateArguments(arguments) { [unowned self] result in
-                        let function = self.value(at: depth)
-                        let this = self.value(at: depth + 1)
-                        self.release(from: depth)
-                        switch result {
-                        case .failure(let error): completion(.failure(error))
-                        case .success(let values):
-                            completion(
-                                self.strictResult {
-                                    guard JSInterpreter.isCallable(function) else {
-                                        throw JSError.type("value is not a function")
-                                    }
-                                    return try self.interpreter.at(position) {
-                                        try self.interpreter.call(function, this: this, values)
-                                    }
-                                }
-                            )
-                        }
-                    }
+            evaluateInvocation(callee, arguments, optional: true, completion: completion) {
+                [unowned self] function, receiver, values in
+                try self.interpreter.at(position) {
+                    try self.interpreter.call(function, this: receiver, values)
                 }
             }
         case .array(let elements):
@@ -1171,21 +1178,21 @@ final class JSAsyncExecution: JSReferenceHolder {
         case .object(let properties):
             evaluateObject(properties, completion: completion)
         case .template(let strings, let expressions):
-            evaluateArguments(expressions) { [unowned self] result in
-                completion(
-                    result.flatMap { values in
-                        Result {
-                            var output = strings.first ?? ""
-                            for (index, value) in values.enumerated() {
-                                output += try self.interpreter.toString(value) + strings[index + 1]
-                            }
-                            return .string(output)
-                        }
-                    }
-                )
-            }
+            var output = strings.first ?? ""
+            evaluateOperands(
+                expressions,
+                append: { [unowned self] index, value in
+                    try self.interpreter.appendSubstitution(
+                        value ?? .undefined,
+                        suffix: strings[index + 1],
+                        to: &output
+                    )
+                },
+                completion: { completion($0.map { .string(output) }) }
+            )
         default:
-            completion(.failure(JSError.syntax("await in this expression is not yet supported")))
+            // As for statements, an untaken default does not require suspension.
+            completion(Result { try interpreter.evaluate(expression, in: scope) })
         }
     }
 
@@ -1244,59 +1251,82 @@ final class JSAsyncExecution: JSReferenceHolder {
         drive()
     }
 
+    /// Calls and constructions both evaluate the target before the arguments.
+    private func evaluateInvocation(
+        _ callee: JSExpression,
+        _ arguments: [JSExpression],
+        optional: Bool = false,
+        completion: @escaping (Result<JSValue, Error>) -> Void,
+        invoke: @escaping (JSValue, JSValue, [JSValue]) throws -> JSValue
+    ) {
+        evaluateCallee(callee) { [unowned self] target in
+            switch target {
+            case .failure(let error): completion(.failure(error))
+            case .success(let (function, receiver)):
+                if optional, JSInterpreter.isNullish(function) {
+                    completion(.failure(JSOptionalChainExit()))
+                    return
+                }
+                let depth = self.keep(.value(function), .value(receiver))
+                self.evaluateArguments(arguments) { [unowned self] result in
+                    let function = self.value(at: depth)
+                    let receiver = self.value(at: depth + 1)
+                    self.release(from: depth)
+                    completion(self.strictResult { try invoke(function, receiver, result.get()) })
+                }
+            }
+        }
+    }
+
+    /// Reads and calls use the value of a reference. Assignment and delete need
+    /// the reference itself and must not invoke a getter.
+    private func evaluateMember(
+        _ object: JSExpression,
+        _ key: JSExpression,
+        optional: Bool = false,
+        completion: @escaping (Result<(JSValue, JSValue), Error>) -> Void
+    ) {
+        evaluate(object) { [unowned self] result in
+            switch result {
+            case .failure(let error): completion(.failure(error))
+            case .success(let base):
+                if optional, JSInterpreter.isNullish(base) {
+                    completion(.failure(JSOptionalChainExit()))
+                    return
+                }
+                let depth = self.keep(.value(base))
+                self.evaluate(key) { [unowned self] result in
+                    let base = self.value(at: depth)
+                    self.release(from: depth)
+                    completion(result.map { (base, $0) })
+                }
+            }
+        }
+    }
+
     private func evaluateCallee(
         _ expression: JSExpression,
         completion: @escaping (Result<(JSValue, JSValue), Error>) -> Void
     ) {
+        guard Self.containsSuspension(expression) else {
+            completion(strictResult { try interpreter.evaluateCallee(expression, in: scope) })
+            return
+        }
+        unowned let frame = self
+        func read(_ result: Result<(JSValue, JSValue), Error>) {
+            completion(
+                frame.strictResult {
+                    let (receiver, key) = try result.get()
+                    let name = try frame.interpreter.propertyKey(key, of: receiver)
+                    return (try frame.interpreter.getValue(receiver, name), receiver)
+                }
+            )
+        }
         switch expression {
         case .member(let object, let key):
-            evaluate(object) { [unowned self] objectResult in
-                switch objectResult {
-                case .failure(let error): completion(.failure(error))
-                case .success(let receiver):
-                    let depth = self.keep(.value(receiver))
-                    self.evaluate(key) { [unowned self] keyResult in
-                        let receiver = self.value(at: depth)
-                        self.release(from: depth)
-                        switch keyResult {
-                        case .failure(let error): completion(.failure(error))
-                        case .success(let key):
-                            completion(
-                                Result {
-                                    let property = try self.interpreter.propertyKey(key, of: receiver)
-                                    return (try self.interpreter.getValue(receiver, property), receiver)
-                                }
-                            )
-                        }
-                    }
-                }
-            }
+            evaluateMember(object, key, completion: read)
         case .optionalMember(let object, let key):
-            evaluate(object) { [unowned self] objectResult in
-                switch objectResult {
-                case .failure(let error): completion(.failure(error))
-                case .success(let receiver):
-                    guard !JSInterpreter.isNullish(receiver) else {
-                        completion(.failure(JSOptionalChainExit()))
-                        return
-                    }
-                    let depth = self.keep(.value(receiver))
-                    self.evaluate(key) { [unowned self] keyResult in
-                        let receiver = self.value(at: depth)
-                        self.release(from: depth)
-                        switch keyResult {
-                        case .failure(let error): completion(.failure(error))
-                        case .success(let key):
-                            completion(
-                                self.strictResult {
-                                    let property = try self.interpreter.propertyKey(key, of: receiver)
-                                    return (try self.interpreter.getValue(receiver, property), receiver)
-                                }
-                            )
-                        }
-                    }
-                }
-            }
+            evaluateMember(object, key, optional: true, completion: read)
         case .optionalChain(let chain):
             evaluateCallee(chain) { result in
                 if case .failure(let error) = result, error is JSOptionalChainExit {
@@ -1305,6 +1335,8 @@ final class JSAsyncExecution: JSReferenceHolder {
                     completion(result)
                 }
             }
+        case .superMember, .privateMember, .optionalPrivateMember:
+            completion(strictResult { try interpreter.evaluateCallee(expression, in: scope) })
         default:
             evaluate(expression) { result in
                 completion(result.map { ($0, .undefined) })
@@ -1314,187 +1346,134 @@ final class JSAsyncExecution: JSReferenceHolder {
 
     private func captureAssignmentReference(
         _ target: JSExpression,
-        operation: String,
-        completion: @escaping (Result<AssignmentReference, Error>) -> Void
+        completion: @escaping (Result<JSReference, Error>) -> Void
     ) {
         switch target {
-        case .identifier(let name):
-            completion(Result { .binding(name, try interpreter.lookup(name, in: scope)) })
-        case .member(let object, let key):
-            evaluate(object) { [unowned self] objectResult in
-                switch objectResult {
-                case .failure(let error): completion(.failure(error))
-                case .success(let base):
-                    let depth = self.keep(.value(base))
-                    self.evaluate(key) { [unowned self] keyResult in
-                        let base = self.value(at: depth)
-                        self.release(from: depth)
-                        switch keyResult {
-                        case .failure(let error): completion(.failure(error))
-                        case .success(let key):
-                            completion(
-                                Result { .property(base, try self.interpreter.propertyKey(key, of: base)) }
-                            )
-                        }
-                    }
-                }
-            }
+        case .member(let object, let key) where Self.containsSuspension(target):
+            evaluateMember(object, key) { completion($0.map { .property($0.0, $0.1) }) }
         default:
-            completion(.failure(JSError.reference("invalid assignment target")))
+            completion(strictResult { try interpreter.assignmentReference(target, in: scope) })
         }
     }
 
     private func evaluateAssignment(
-        _ reference: AssignmentReference,
+        _ reference: JSReference,
         operation: String,
         value: JSExpression,
         completion: @escaping (Result<JSValue, Error>) -> Void
     ) {
-        let existing: Result<JSValue?, Error> = Result {
-            guard operation != "=" else { return nil }
-            switch reference {
-            case .binding(let name, let holder):
-                guard let holder else { throw JSError.reference("'\(name)' is not defined") }
-                return try interpreter.readBinding(name, in: holder)
-            case .property(let base, let key): return try interpreter.getValue(base, key)
-            }
-        }
-        switch existing {
+        var reference = reference
+        switch strictResult({ try interpreter.prepareAssignment(&reference, operation) }) {
         case .failure(let error): completion(.failure(error))
-        case .success(let existing):
-            if operation == "&&=", let existing, !JSInterpreter.toBoolean(existing) {
-                completion(.success(existing))
-                return
-            }
-            if operation == "||=", let existing, JSInterpreter.toBoolean(existing) {
-                completion(.success(existing))
-                return
-            }
-            if operation == "??=", let existing, !JSInterpreter.isNullish(existing) {
-                completion(.success(existing))
-                return
-            }
-            let depth = keep(.reference(reference), .value(existing))
+        case .success(.shortCircuit(let existing)): completion(.success(existing))
+        case .success(.evaluate(let previous)):
+            let depth = keep(.reference(reference), .value(previous))
             evaluate(value) { [unowned self] result in
                 let reference = self.reference(at: depth)
-                let existing = self.optionalValue(at: depth + 1)
+                let previous = self.optionalValue(at: depth + 1)
                 self.release(from: depth)
-                switch result {
-                case .failure(let error): completion(.failure(error))
-                case .success(let right):
-                    let assigned = self.strictResult {
-                        let result =
-                            try existing.map {
-                                try self.interpreter.applyBinary(String(operation.dropLast()), $0, right)
-                            } ?? right
-                        switch reference {
-                        case .binding(let name, let holder):
-                            try self.interpreter.writeBinding(name, result, in: holder)
-                        case .property(let base, let key): try self.interpreter.put(base, key, result)
-                        }
-                        return result
+                completion(
+                    self.strictResult {
+                        try self.interpreter.finishAssignment(
+                            reference,
+                            operation,
+                            previous: previous,
+                            right: result.get()
+                        )
                     }
-                    completion(assigned)
-                }
+                )
             }
         }
     }
 
-    /// Evaluated arguments wait in `held` while a later one is suspended.
     private func evaluateArguments(
         _ arguments: [JSExpression],
         completion: @escaping (Result<[JSValue], Error>) -> Void
     ) {
-        unowned let frame = self
-        let depth = held.count
-        var index = 0
-
-        func store(_ result: Result<JSValue, Error>) -> Bool {
-            switch result {
-            case .failure(let error):
-                frame.release(from: depth)
-                completion(.failure(error))
-                return false
-            case .success(let value):
-                frame.place(.value(value), at: depth + index)
-                index += 1
-                return true
-            }
-        }
-
-        func drive() {
-            while index < arguments.count {
-                guard
-                    let result = immediate(
-                        { frame.evaluate(arguments[index], completion: $0) },
-                        afterSuspension: { if store($0) { drive() } }
-                    )
-                else {
-                    return
-                }
-                guard store(result) else { return }
-            }
-            let values = (depth..<depth + arguments.count).map(frame.value(at:))
-            frame.release(from: depth)
-            completion(.success(values))
-        }
-        drive()
+        evaluateList(arguments) { completion($0.map { $0.compactMap { $0 } }) }
     }
 
-    /// Evaluated elements wait in `held` while a later one is suspended.
     private func evaluateArray(
         _ elements: [JSExpression?],
         completion: @escaping (Result<JSValue, Error>) -> Void
     ) {
-        unowned let frame = self
+        evaluateList(elements) { [unowned self] result in
+            completion(
+                result.map { values in
+                    let array = self.interpreter.makeArray()
+                    for (position, value) in values.enumerated() {
+                        if let value { array.defineOwn(String(position), JSProperty(slot: .data(value))) }
+                    }
+                    array.arrayLength = values.count
+                    return .object(array)
+                }
+            )
+        }
+    }
+
+    /// Only an array elision leaves a hole. List elements stay visible to cycle collection.
+    private func evaluateList(
+        _ elements: [JSExpression?],
+        completion: @escaping (Result<[JSValue?], Error>) -> Void
+    ) {
         let depth = held.count
+        evaluateOperands(
+            elements,
+            append: { [unowned self] _, value in
+                self.held.append(.value(value))
+            },
+            completion: { [unowned self] result in
+                let values = result.map { (depth..<self.held.count).map(self.optionalValue(at:)) }
+                self.release(from: depth)
+                completion(values)
+            }
+        )
+    }
+
+    /// Consume each substitution or spread before evaluating the next operand.
+    private func evaluateOperands(
+        _ elements: [JSExpression?],
+        append: @escaping (Int, JSValue?) throws -> Void,
+        completion: @escaping (Result<Void, Error>) -> Void
+    ) {
+        unowned let frame = self
         var index = 0
-
-        func store(_ result: Result<JSValue, Error>) -> Bool {
-            switch result {
-            case .failure(let error):
-                frame.release(from: depth)
-                completion(.failure(error))
-                return false
-            case .success(let value):
-                frame.place(.value(value), at: depth + index)
-                index += 1
-                return true
-            }
-        }
-
-        func complete() {
-            let array = frame.interpreter.makeArray()
-            for position in elements.indices {
-                if let value = frame.optionalValue(at: depth + position) {
-                    array.defineOwn(String(position), JSProperty(slot: .data(value)))
-                }
-            }
-            array.arrayLength = elements.count
-            frame.release(from: depth)
-            completion(.success(.object(array)))
-        }
-
-        func drive() {
-            while index < elements.count {
-                guard let element = elements[index] else {
-                    frame.place(.value(nil), at: depth + index)
+        func drive(_ resumed: Result<JSValue, Error>?) {
+            let interpreter = frame.interpreter
+            let savedStrict = interpreter.strict
+            interpreter.strict = frame.strict
+            defer { interpreter.strict = savedStrict }
+            var input = resumed
+            do {
+                while index < elements.count {
+                    guard let element = elements[index] else {
+                        try append(index, nil)
+                        index += 1
+                        continue
+                    }
+                    let (expression, spread) = element.listOperand
+                    guard
+                        let result = input
+                            ?? immediate(
+                                { frame.evaluate(expression, completion: $0) },
+                                afterSuspension: drive
+                            )
+                    else { return }
+                    input = nil
+                    let value = try result.get()
+                    if spread {
+                        for item in try interpreter.iterate(value) { try append(index, item) }
+                    } else {
+                        try append(index, value)
+                    }
                     index += 1
-                    continue
                 }
-                guard
-                    let result = immediate(
-                        { frame.evaluate(element, completion: $0) },
-                        afterSuspension: { if store($0) { drive() } }
-                    )
-                else {
-                    return
-                }
-                guard store(result) else { return }
+                completion(.success(()))
+            } catch {
+                completion(.failure(error))
             }
-            complete()
         }
-        drive()
+        drive(nil)
     }
 
     /// Install each property before evaluating the next one. The frame holds the partial object
@@ -1592,12 +1571,31 @@ final class JSAsyncExecution: JSReferenceHolder {
         if let failure = call.failure { throw failure }
     }
 
+    private static func containsAwait(_ pattern: JSPattern) -> Bool {
+        func suspends(_ element: JSPatternElement) -> Bool {
+            element.initializer.map(containsAwait) == true || containsAwait(element.pattern)
+        }
+        switch pattern {
+        case .target(let expression): return containsAwait(expression)
+        case .array(let elements, let rest):
+            return elements.contains { $0.map(suspends) == true } || rest.map(containsAwait) == true
+        case .object(let properties, let rest):
+            return properties.contains { property in
+                if suspends(property.element) { return true }
+                if case .computed(let key) = property.key { return containsAwait(key) }
+                return false
+            } || rest.map(containsAwait) == true
+        }
+    }
+
     private static func containsAwait(_ statement: JSStatement) -> Bool {
         switch statement {
         case .located(_, let body): return containsAwait(body)
         case .expression(let expression), .return(let expression?): return containsAwait(expression)
         case .variable(_, let declarations):
-            return declarations.contains { $0.initializer.map(containsAwait) == true }
+            return declarations.contains {
+                $0.initializer.map(containsAwait) == true || $0.pattern.map(containsAwait) == true
+            }
         case .throw(let expression): return containsAwait(expression)
         case .block(let block): return block.statements.contains(where: containsAwait)
         case .if(let test, let yes, let no):
@@ -1607,9 +1605,10 @@ final class JSAsyncExecution: JSReferenceHolder {
         case .for(let initializer, let test, let update, let body, _):
             return initializer.map(containsAwait) == true || test.map(containsAwait) == true
                 || update.map(containsAwait) == true || containsAwait(body)
-        case .forIn(_, _, let object, let body, _): return containsAwait(object) || containsAwait(body)
-        case .try(let block, _, let handler, let finalizer):
-            return block.statements.contains(where: containsAwait)
+        case .forIn(_, let target, let object, let body, _):
+            return containsAwait(object) || containsAwait(target) || containsAwait(body)
+        case .try(let block, let parameter, let handler, let finalizer):
+            return block.statements.contains(where: containsAwait) || parameter.map(containsAwait) == true
                 || handler?.statements.contains(where: containsAwait) == true
                 || finalizer?.statements.contains(where: containsAwait) == true
         case .switch(let expression, let cases, _):
@@ -1647,7 +1646,7 @@ final class JSAsyncExecution: JSReferenceHolder {
         case .binary(let a, _, let b), .assignment(let a, _, let b), .member(let a, let b),
             .optionalMember(let a, let b):
             return containsAwait(a) || containsAwait(b)
-        case .destructure(_, let value): return containsAwait(value)
+        case .destructure(let pattern, let value): return containsAwait(value) || containsAwait(pattern)
         case .dynamicImport(let specifier, let options):
             return containsAwait(specifier) || options.map(containsAwait) == true
         case .call(let callee, let values, _), .new(let callee, let values),

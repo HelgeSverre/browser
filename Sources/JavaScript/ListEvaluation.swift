@@ -1,6 +1,6 @@
 extension JSExpression {
     /// Spread is evaluated by the surrounding list, never as a standalone expression.
-    fileprivate var listOperand: (expression: JSExpression, spread: Bool) {
+    var listOperand: (expression: JSExpression, spread: Bool) {
         if case .spread(let iterable) = self { return (iterable, true) }
         return (self, false)
     }
