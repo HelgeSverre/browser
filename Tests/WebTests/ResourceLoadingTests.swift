@@ -54,7 +54,12 @@ struct ResourceLoadingTests {
                     node.setAttribute(name === "link" ? "href" : "src", "https://example.test/" + name);
                     other.body.append(node);
                   }
-                  if (other.body.querySelectorAll("script").length === 2) document.title += "!";
+                  const parsed = new DOMParser().parseFromString(
+                    '<link rel=stylesheet href=/style><img src=/image><iframe src=/frame></iframe>' +
+                    '<x-item></x-item><script>document.title += "ran"<'+ '/script><script src=/active.js><' + '/script>',
+                    "text/html");
+                  if (other.body.querySelectorAll("script").length === 2 && parsed.querySelector("x-item") &&
+                      parsed.body.querySelectorAll("script").length === 2) document.title += "!";
                 </script>
                 """,
             url: URL(string: "https://example.test/")!

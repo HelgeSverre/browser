@@ -47,7 +47,11 @@ struct NodeInterfaces {
                     guard let type = try bridge?.wrappedNode(from: receiver), type.tag == "#doctype" else {
                         throw JSError.type("Expected a DocumentType")
                     }
-                    return .string(key == "name" ? type.data : "")
+                    switch key {
+                    case "publicId": return .string(type.doctypeIdentifiers?.publicID ?? "")
+                    case "systemId": return .string(type.doctypeIdentifiers?.systemID ?? "")
+                    default: return .string(type.data)
+                    }
                 }
             }
         }
@@ -78,6 +82,7 @@ struct NodeInterfaces {
         var elements: [WebInterface: JSObject] = [:]
         for kind in [
             WebInterface.webHTMLHtmlElement, .webHTMLHeadElement, .webHTMLTitleElement, .webHTMLBodyElement,
+            .webHTMLParagraphElement,
         ] {
             elements[kind] = context.installHostInterface(kind.rawValue, inheriting: html)
         }

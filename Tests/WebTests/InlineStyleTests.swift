@@ -6,6 +6,28 @@ import Web
 @Suite struct InlineStyleTests {
     private let origin = URL(string: "https://example.test/")!
 
+    @Test func setPropertyDefaultsPriorityAndTreatsNullAsEmpty() async throws {
+        let page = Page(
+            html: """
+                <style>div { display: block }</style><div id=box></div><script>
+                  const box = document.getElementById('box');
+                  const style = box.style;
+                  const computed = getComputedStyle(box);
+                  style.setProperty('display', 'none', undefined);
+                  const hidden = computed.display;
+                  style.setProperty('display', 'inline', null);
+                  const visible = computed.display;
+                  style.setProperty('display', null);
+                  document.title = [hidden, visible, computed.display].join('/');
+                </script>
+                """,
+            url: origin
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "none/inline/block")
+    }
+
     @Test func fontWidthAndStretchShareSpecifiedAndComputedValues() async throws {
         let page = Page(
             html: """

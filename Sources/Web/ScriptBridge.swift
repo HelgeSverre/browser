@@ -100,6 +100,9 @@ final class ScriptBridge {
     var writes: [String] = []
     var parserInsertion: ParserInsertion?
     var parserWriteDepth = 0
+    // The wrapper table retains parsed trees until this realm closes.
+    private var remainingParsedHTMLBytes = 1_048_576
+    private var remainingParsedHTMLNodes = 16_384
     var remainingParserWrites = 4096
     var remainingParserBytes = 1_048_576
     var remainingWrittenScripts = 128
@@ -156,6 +159,7 @@ final class ScriptBridge {
         window["document"] = bind(document, to: host, origin: HTTPOrigin(location.url))
         _ = customElements
         DOMException.install(in: context)
+        installDOMParser()
         Navigator.window.install(in: context)
         URLBindings.install(in: context)
         _ = mutationObservers
@@ -358,6 +362,18 @@ final class ScriptBridge {
         return bind(Node.htmlDocument(title: title), origin: origin)
     }
 
+    func parseHTMLDocument(_ source: String) throws -> JSValue {
+        try checkNodeCapacity()
+        let bytes = source.utf8.count
+        guard bytes <= remainingParsedHTMLBytes else { throw JSError.range("HTML source limit reached") }
+        remainingParsedHTMLBytes -= bytes
+        guard let parsed = HTMLParser.parseInert(source, remainingNodes: &remainingParsedHTMLNodes) else {
+            throw JSError.range("HTML tree limit reached")
+        }
+        let url = location.url
+        return bind(parsed, origin: HTTPOrigin(url), address: url.absoluteString)
+    }
+
     func wrap(_ target: DOMEventTarget?) -> JSValue {
         guard let target else { return .null }
         let id = ObjectIdentifier(target)
@@ -366,7 +382,12 @@ final class ScriptBridge {
         return bind(node)
     }
 
-    private func bind(_ node: Node, to instance: JSObject? = nil, origin: HTTPOrigin? = nil) -> JSValue {
+    private func bind(
+        _ node: Node,
+        to instance: JSObject? = nil,
+        origin: HTTPOrigin? = nil,
+        address: String = "about:blank"
+    ) -> JSValue {
         let object = instance ?? context.makeHostObject(prototype: nodeInterfaces.prototype(for: node))
         objects[ObjectIdentifier(node)] = object
         nodes[ObjectIdentifier(object)] = node
@@ -374,7 +395,7 @@ final class ScriptBridge {
         if node.isElement { installElementCollections(on: object, scope: node) }
         installNodeOperations(on: object, node: node)
         if node.tag == "#document" {
-            installDocument(on: object, for: node, origin: origin)
+            installDocument(on: object, for: node, origin: origin, address: address)
             return .object(object)
         }
         if node.tag == "#doctype" { return .object(object) }

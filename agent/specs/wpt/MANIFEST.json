@@ -650,6 +650,15 @@
      ]
     }
    },
+   "domparsing": {
+    "DOMParser-parseFromString-html.html": [
+     "86e516d6180acb4bd614e91067df625765d28352",
+     [
+      null,
+      {}
+     ]
+    ]
+   },
    "encoding": {
     "api-surrogates-utf8.any.js": [
      "24e3a8a0c63db4d51c46020e72121fe8a14a279b",

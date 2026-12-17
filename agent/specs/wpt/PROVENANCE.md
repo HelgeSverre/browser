@@ -4,6 +4,8 @@ The [upstream checkout](https://github.com/web-platform-tests/wpt/tree/67800dc28
 
 The [document implementation](tests/dom/nodes/Document-implementation.html) and [HTML document creation](tests/dom/nodes/DOMImplementation-createHTMLDocument.html) pages use the [title cases](tests/dom/nodes/DOMImplementation-createHTMLDocument.js) from the same revision. They cover per-document identity, the initial document tree, title conversion, metadata, URL serialization and the absence of a browsing context.
 
+The [DOMParser HTML page](tests/domparsing/DOMParser-parseFromString-html.html) checks content type, quirks mode, malformed markup, invalid type arguments and parsing with scripting disabled. It runs unchanged from [the pinned revision](https://github.com/web-platform-tests/wpt/blob/67800dc28b488f37022d30fcc34dec51121f2398/domparsing/DOMParser-parseFromString-html.html).
+
 The [MutationObserver pages and helper](tests/dom/nodes) cover callback arguments, re-observation, disconnect, overlapping registrations, option validation and draining records. Their manifest entries use Git blob IDs from the [pinned upstream directory](https://github.com/web-platform-tests/wpt/tree/67800dc28b488f37022d30fcc34dec51121f2398/dom/nodes).
 
 The [DOM event tests](tests/dom/events) cover constructors, legacy initialization, the shared trust getter, nested dispatch, redispatch and cancellation. The manifest records Git blob IDs from the [same upstream revision](https://github.com/web-platform-tests/wpt/tree/67800dc28b488f37022d30fcc34dec51121f2398/dom/events).

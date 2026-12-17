@@ -85,11 +85,18 @@ extension ScriptBridge {
             guard let property = arguments.first else { throw JSError.type("Missing property name") }
             return .string(binding.read().priority(for: property.description))
         }
-        object.defineHostFunction("setProperty") { arguments in
-            guard let property = arguments.first else { throw JSError.type("Missing property name") }
-            let value = arguments.dropFirst().first?.description ?? ""
-            let priority = arguments.dropFirst(2).first?.description ?? ""
-            binding.set(property: property.description, value: value, priority: priority)
+        object.defineHostFunction("setProperty") { [weak self] arguments in
+            guard let self else { return .undefined }
+            guard arguments.count >= 2 else { throw JSError.type("Missing property name or value") }
+            let property = try context.string(arguments[0])
+            // CSSOM uses LegacyNullToEmptyString for both strings. Only priority is optional.
+            let value = if case .null = arguments[1] { "" } else { try context.string(arguments[1]) }
+            let priority: String
+            switch arguments.dropFirst(2).first ?? .undefined {
+            case .null, .undefined: priority = ""
+            case let argument: priority = try context.string(argument)
+            }
+            binding.set(property: property, value: value, priority: priority)
             return .undefined
         }
         object.defineHostFunction("removeProperty") { arguments in
