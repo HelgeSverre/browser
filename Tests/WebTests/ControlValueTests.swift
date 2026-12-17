@@ -111,6 +111,7 @@ import Web
                 const log = [list.length, other.forms.length];
                 document.querySelector("span").removeAttribute("id");
                 const select = list[1];
+                log.push(!Reflect.deleteProperty(form, 1) && !Reflect.defineProperty(list, 0, {value: null}));
                 form.name = "f";
                 select.name = "entry";
                 log.push(list.length, select.form === form && form[1] === list.entry && document.forms.f === form);
@@ -127,7 +128,7 @@ import Web
         )
         try await page.prepare(session: BrowserSession())
         #expect(page.diagnostics.isEmpty)
-        #expect(page.title == "0,0,2,true,1,true,0,1,1")
+        #expect(page.title == "0,0,true,2,true,1,true,0,1,1")
     }
 
     @Test func repeatedControlNamesProduceLiveRadioLists() async throws {

@@ -253,6 +253,7 @@ extension ScriptBridge {
         nodes: @escaping () -> [Node]
     ) {
         list.defineLiveProperties(
+            indexed: true,
             setIndex: select.map { owner in
                 { [weak self] index, value in
                     try self?.setOption(value, at: index, on: owner)
