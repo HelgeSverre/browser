@@ -12,6 +12,130 @@ private let scriptSHA512 =
 
 @Suite("Page navigation session")
 struct NavigationSessionTests {
+    @Test func historyStateIsClonedAndTraversalRunsInOrder() async throws {
+        let session = BrowserSession()
+        let page = Page(
+            html: """
+                <script>
+                  document.title = [history instanceof History, history.length, history.state === null].join('/');
+                  const initial = { n: 1 };
+                  initial.self = initial;
+                  history.replaceState(initial, '', 'folder/first');
+                  initial.n = 9;
+                  document.title += '/' + (history.state.self === history.state) + '/' + history.state.n;
+                  history.state.n = 8;
+                  onpopstate = e => {
+                    if (e instanceof PopStateEvent && e.target === window) {
+                      document.title += '/' + (e.state === history.state) + ':' + e.state.n + location.pathname;
+                    }
+                  };
+                  history.pushState({ n: 2 }, '', 'second');
+                  history.pushState({ n: 3 }, '');
+                  history.back();
+                  history.go(-1);
+                  history.forward();
+                  document.title += '/' + history.length + ':' + history.state.n + ':' + document.URL;
+                </script>
+                """,
+            url: URL(string: "https://origin.example.test/start")!
+        )
+        try await page.prepare(session: session)
+        #expect(page.diagnostics.isEmpty)
+        let first = "true/1/true/true/1/3:3:https://origin.example.test/folder/second"
+        #expect(page.title == first)
+        for _ in 0..<3 { _ = try await page.runDueTask(session: session) }
+        #expect(page.title == first + "/true:2/folder/second/true:1/folder/first/true:2/folder/second")
+        #expect(page.url.path == "/folder/second")
+    }
+
+    @Test func failedHistoryUpdatesLeaveTheActiveEntryAlone() async throws {
+        let url = URL(string: "https://origin.example.test/start#old")!
+        let page = Page(
+            html: """
+                <script>
+                  history.replaceState(4, '', '');
+                  let results = [];
+                  for (const bad of ['//other.test/', 'http://origin.example.test/', '//u@origin.example.test/',
+                                     '//origin.example.test:81/', 'https://[']) {
+                    try { history.pushState(5, '', bad); } catch (e) { results.push(e.name); }
+                  }
+                  try { history.replaceState(() => 1, '', '/other'); } catch (e) { results.push(e.name); }
+                  try { history.pushState(new ArrayBuffer(300000), ''); } catch (e) { results.push(e.name); }
+                  try { history.pushState(new Array(9000).fill(0), ''); } catch (e) { results.push(e.name); }
+                  try { history.pushState(6); } catch (e) { results.push(e.name); }
+                  const thrown = {};
+                  try { history.pushState({ get a() { throw thrown; } }, ''); }
+                  catch (e) { results.push(e === thrown); }
+                  document.title = results.concat(history.length, history.state, location.hash).join('/');
+                </script>
+                """,
+            url: url
+        )
+        try await page.prepare(session: BrowserSession())
+        let failures = String(repeating: "SecurityError/", count: 5)
+        #expect(
+            page.title == failures + String(repeating: "DataCloneError/", count: 3)
+                + "TypeError/true/1/4/#old"
+        )
+        #expect(page.url == url)
+    }
+
+    @Test func historyBranchesAfterTraversalAndEvictsTheOldestAddedState() async throws {
+        let session = BrowserSession()
+        let page = Page(
+            html: """
+                <script>
+                  history.replaceState('start', '');
+                  for (let i = 1; i <= 70; i++) history.pushState(i, '', '?' + i);
+                  document.title = '' + history.length;
+                  onpopstate = e => {
+                    document.title += '/' + e.state;
+                    if (e.state === 'start') {
+                      history.pushState('end', '', '/end');
+                      history.forward();
+                      history.go();
+                    }
+                  };
+                  history.go(5);
+                  history.go(2 - history.length);
+                  history.back();
+                </script>
+                """,
+            url: URL(string: "https://origin.example.test/start")!
+        )
+        try await page.prepare(session: session)
+        for _ in 0..<4 { _ = try await page.runDueTask(session: session) }
+        #expect(page.title == "64/8/start")
+        #expect(page.url.path == "/end")
+        #expect(page.history.next == nil)
+        #expect(page.history.previous?.url.path == "/start")
+        #expect(try await page.runDueTask(session: session)?.navigation == .reload)
+    }
+
+    @Test func sameDocumentURLsRebaseSubresourcesAndKeepFragmentTraversal() async throws {
+        let session = BrowserSession(configuration: configuration())
+        let page = Page(
+            html: """
+                <script>history.pushState(7, '', '/chapter#one')</script>
+                <script src="allowed.js"></script>
+                <script>
+                  onhashchange = e => { document.title += '/' + e.newURL.split('#')[1]; };
+                  onpopstate = e => { document.title += '/' + e.state; };
+                  location.hash = 'two';
+                  history.back();
+                </script>
+                """,
+            url: URL(string: "https://origin.example.test/old/start")!
+        )
+        try await page.prepare(session: session)
+        #expect(page.title == "external")
+        #expect(page.url.fragment == "two")
+        for _ in 0..<2 { _ = try await page.runDueTask(session: session) }
+        #expect(page.title == "external/two/7/one")
+        #expect(page.url.fragment == "one")
+        #expect(page.diagnostics.isEmpty)
+    }
+
     @Test(arguments: ["href", "assign", "replace", "window", "document"])
     func scriptsResolveRelativeAddresses(_ action: String) async throws {
         let session = BrowserSession(configuration: configuration())

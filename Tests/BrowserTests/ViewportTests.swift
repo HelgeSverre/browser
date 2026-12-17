@@ -333,7 +333,16 @@ struct ViewportTests {
         try await queueReply()
         let fragment = try #require(URL(string: "#section", relativeTo: owner)?.absoluteURL)
         _ = try await content.navigate(to: fragment)
-        try #require(try await content.nextTask()?.title == "batch 2")
+        // Fragment navigation can also deliver a hashchange before the reply.
+        var reply: String?
+        let deadline = ContinuousClock.now.advanced(by: .seconds(3))
+        while ContinuousClock.now < deadline, let update = try await content.nextTask() {
+            if let title = update.title {
+                reply = title
+                break
+            }
+        }
+        try #require(reply == "batch 2")
 
         try await queueReply()
         let replacement = try #require(URL(string: "/timer", relativeTo: owner)?.absoluteURL)
@@ -853,6 +862,48 @@ struct ViewportTests {
         #expect(window.title == "origin=key")
     }
 
+    @Test func tabAndDocumentTraverseTheSameHistory() async throws {
+        let browser = makeBrowser()
+        let tab = browser.openTab()
+        defer { tab.close() }
+        for path in ["/before", "/steps"] {
+            tab.address.stringValue = "https://example.test\(path)"
+            tab.go()
+            await tab.loading?.value
+        }
+        await tab.viewport.pageTasks?.value
+        #expect(tab.current?.path == "/two")
+        #expect(tab.address.stringValue == "https://example.test/two")
+        #expect(tab.window?.title == "2:4")
+        // A canceled provisional document must not claim the next slot.
+        defer { TabPages.finishRead() }
+        tab.address.stringValue = "https://example.test/slow"
+        tab.go()
+        let canceled = tab.loading
+        try await waitFor { TabPages.readPending }
+        tab.previous()
+        TabPages.finishRead()
+        await canceled?.value
+        await tab.loading?.value
+        await tab.viewport.pageTasks?.value
+        #expect(tab.current?.path == "/one")
+        #expect(tab.window?.title == "1:4")
+        tab.next()
+        await tab.loading?.value
+        await tab.viewport.pageTasks?.value
+        #expect(tab.window?.title == "2:4")
+        tab.reload()
+        await tab.loading?.value
+        #expect(tab.window?.title == "reload:2:4")
+        tab.address.stringValue = "https://other.test/return"
+        tab.go()
+        await tab.loading?.value
+        await tab.viewport.pageTasks?.value
+        await tab.loading?.value
+        #expect(tab.current?.absoluteString == "https://example.test/two")
+        #expect(tab.window?.title == "reload:2:5")
+    }
+
     @Test func delayedReplacementSendsCookiesAndReplacesTheHistoryEntry() async throws {
         let browser = makeBrowser()
         let tab = browser.openTab()
@@ -1078,6 +1129,21 @@ private final class TabPages: URLProtocol, @unchecked Sendable {
             switch url.path {
             case "/start":
                 "<title>First</title><a href='/next'>Next</a><div style='height:2400px'></div>"
+            case "/two":
+                "<script>document.title = 'reload:' + history.state + ':' + history.length</script>"
+            case "/return":
+                "<script>if (history.state === null) history.back()</script>"
+            case "/steps":
+                """
+                <script>
+                  onpopstate = e => { document.title = e.state + ':' + history.length; };
+                  history.pushState(1, '', '/one');
+                  setTimeout(() => {
+                    history.pushState(2, '', '/two');
+                    document.title = history.state + ':' + history.length;
+                  }, 0);
+                </script>
+                """
             case "/redirect":
                 """
                 <script>setTimeout(() => {

@@ -20,7 +20,7 @@ final class EventInterfaces {
     var afterCallback: () -> Void = {}
     var reportException: (Error) -> Void = { _ in }
 
-    private lazy var eventPrototype = installEvent("Event")
+    private(set) lazy var eventPrototype = installEvent("Event")
     private lazy var messagePrototype = context.installHostInterface(
         "MessageEvent",
         inheriting: eventPrototype
