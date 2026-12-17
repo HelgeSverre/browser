@@ -1,30 +1,12 @@
-import Commands
 import Foundation
 
-@main
-enum Runner {
-    static func main() async {
-        do {
-            try await run(Array(CommandLine.arguments.dropFirst()))
-        } catch let error as CommandError {
-            diagnose("\(error)\n\(error.command.usage)\nTry 'Benchmarks --help'.")
-            exit(2)
-        } catch {
-            diagnose("\(error)")
-            exit(1)
-        }
-    }
-
-    static func diagnose(_ text: String) {
-        FileHandle.standardError.write(Data((text + "\n").utf8))
-    }
-
+package enum Runner {
     static func workloads() -> [Benchmark] {
         DocumentBenchmarks.make() + FrameBenchmarks.make() + ScriptBenchmarks.make()
             + BrowserBenchmarks.make() + InteractionBenchmarks.make()
     }
 
-    static func run(_ arguments: [String]) async throws {
+    package static func run(_ arguments: [String]) async throws {
         guard let options = try Options.parse(arguments, workloads: workloads()) else {
             print(Options.command.help)
             return
@@ -51,7 +33,8 @@ enum Runner {
                 let trial = try await task.prepare()
                 for _ in 0..<options.warmups { _ = try await trial.sample() }
                 if let seconds = options.profile {
-                    diagnose("Profiling \(task.name) in PID \(ProcessInfo.processInfo.processIdentifier)")
+                    let pid = ProcessInfo.processInfo.processIdentifier
+                    FileHandle.standardError.write(Data("Profiling \(task.name) in PID \(pid)\n".utf8))
                     let end = ContinuousClock.now.advanced(by: .seconds(seconds))
                     repeat { _ = try await trial.sample() } while ContinuousClock.now < end
                     return
