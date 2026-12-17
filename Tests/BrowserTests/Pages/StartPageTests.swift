@@ -276,10 +276,7 @@ extension ViewportTests {
     }
 
     @Test func pinningThePageAddsATileThatEveryStartPageAndARelaunchShow() async throws {
-        let directory = FileManager.default.temporaryDirectory.appending(
-            path: "favorites-" + UUID().uuidString,
-            directoryHint: .isDirectory
-        )
+        let directory = profileDirectory("favorites")
         defer { try? FileManager.default.removeItem(at: directory) }
         do {
             let first = makeBrowser(profile: UserProfile(location: .directory(directory)))

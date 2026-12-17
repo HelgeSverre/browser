@@ -8,13 +8,6 @@ import Workspace
 /// The saved session, each case a launch that ends as the user ends it and a second launch on the
 /// same profile directory. They share the viewport suite, so every AppKit test runs in one series.
 extension ViewportTests {
-    private func profileDirectory() -> URL {
-        FileManager.default.temporaryDirectory.appending(
-            path: "session-" + UUID().uuidString,
-            directoryHint: .isDirectory
-        )
-    }
-
     /// A browser on the profile in `directory`, or in memory, that has not opened a window yet.
     private func browser(in directory: URL?, scheduler: ManualWriteScheduler? = nil) -> Browser {
         let profile =
@@ -103,7 +96,7 @@ extension ViewportTests {
     // MARK: - Which windows are saved
 
     @Test func aWindowClosedWhileAnotherStaysOpenIsNotRestored() throws {
-        let directory = profileDirectory()
+        let directory = profileDirectory("session")
         defer { try? FileManager.default.removeItem(at: directory) }
         var kept: [TabID] = []
         try autoreleasepool {
@@ -126,7 +119,7 @@ extension ViewportTests {
     }
 
     @Test func theLastWindowClosedByItsCloseButtonIsRestored() throws {
-        let directory = profileDirectory()
+        let directory = profileDirectory("session")
         defer { try? FileManager.default.removeItem(at: directory) }
         var kept: [TabID] = []
         let scheduler = ManualWriteScheduler()
@@ -151,7 +144,7 @@ extension ViewportTests {
     }
 
     @Test func quittingWithTwoWindowsOpenRestoresBoth() throws {
-        let directory = profileDirectory()
+        let directory = profileDirectory("session")
         defer { try? FileManager.default.removeItem(at: directory) }
         var kept: [[TabID]] = []
         autoreleasepool {
@@ -172,7 +165,7 @@ extension ViewportTests {
     }
 
     @Test func aTabMovedBetweenWindowsOrIntoOneOfItsOwnIsSavedWhereItNowIs() throws {
-        let directory = profileDirectory()
+        let directory = profileDirectory("session")
         defer { try? FileManager.default.removeItem(at: directory) }
         let first = launch(in: directory)
         defer { quit(first) }
@@ -208,7 +201,7 @@ extension ViewportTests {
     }
 
     @Test func closingTheLastTabLeavesASessionThatOpensOneStartTab() async throws {
-        let directory = profileDirectory()
+        let directory = profileDirectory("session")
         defer { try? FileManager.default.removeItem(at: directory) }
         do {
             let first = launch(in: directory)
@@ -236,7 +229,7 @@ extension ViewportTests {
     // MARK: - What a window keeps
 
     @Test func tabsPinsGroupsSelectionTitlesAndInternalPagesComeBackAsTheyWere() async throws {
-        let directory = profileDirectory()
+        let directory = profileDirectory("session")
         defer { try? FileManager.default.removeItem(at: directory) }
         var strip = TabStrip()
         var titles: [String] = []
@@ -309,7 +302,7 @@ extension ViewportTests {
     }
 
     @Test func onlyTheSelectedTabLoadsAtRestoreAndAnotherLoadsWhenSelected() async throws {
-        let directory = profileDirectory()
+        let directory = profileDirectory("session")
         defer { try? FileManager.default.removeItem(at: directory) }
         do {
             let first = launch(in: directory)
@@ -366,7 +359,7 @@ extension ViewportTests {
     }
 
     @Test func aTabThatIsLoadingIsSavedWithItsLastCommittedAddressAndTitle() async throws {
-        let directory = profileDirectory()
+        let directory = profileDirectory("session")
         defer { try? FileManager.default.removeItem(at: directory) }
         let browser = launch(in: directory)
         defer { quit(browser) }
@@ -389,7 +382,7 @@ extension ViewportTests {
     }
 
     @Test func anAddressGivenAtLaunchOpensInANewTabOfTheRestoredWindow() async throws {
-        let directory = profileDirectory()
+        let directory = profileDirectory("session")
         defer { try? FileManager.default.removeItem(at: directory) }
         do {
             // Without a saved session the address loads in the window's only tab.
@@ -428,7 +421,7 @@ extension ViewportTests {
     }
 
     @Test func aSecondInstanceOnTheSameProfileRestoresNothingAndSavesNothing() throws {
-        let directory = profileDirectory()
+        let directory = profileDirectory("session")
         defer { try? FileManager.default.removeItem(at: directory) }
         let first = launch(in: directory)
         defer { quit(first) }
@@ -453,7 +446,7 @@ extension ViewportTests {
     // MARK: - Files that were changed or damaged
 
     @Test func aHandEditedSessionWithABrokenStripRestoresRepaired() async throws {
-        let directory = profileDirectory()
+        let directory = profileDirectory("session")
         defer { try? FileManager.default.removeItem(at: directory) }
         var ids: [String] = []
         var group = ""
@@ -519,7 +512,7 @@ extension ViewportTests {
 
     @Test(arguments: ["{ not a session", #"{"version":1,"value":[{"strip":{"tabs":7}}]}"#])
     func aSessionFileThatCannotBeReadOpensOneFreshWindow(contents: String) throws {
-        let directory = profileDirectory()
+        let directory = profileDirectory("session")
         defer { try? FileManager.default.removeItem(at: directory) }
         autoreleasepool {
             let first = launch(in: directory)
@@ -545,7 +538,7 @@ extension ViewportTests {
     }
 
     @Test func aSessionSavedByANewerBuildIsLeftAloneAndOneFreshWindowOpens() throws {
-        let directory = profileDirectory()
+        let directory = profileDirectory("session")
         defer { try? FileManager.default.removeItem(at: directory) }
         autoreleasepool {
             let first = launch(in: directory)
@@ -568,7 +561,7 @@ extension ViewportTests {
     // MARK: - Frames
 
     @Test func aWindowComesBackWhereItWasAndASavedFrameOffEveryScreenIsMovedOntoOne() throws {
-        let directory = profileDirectory()
+        let directory = profileDirectory("session")
         defer { try? FileManager.default.removeItem(at: directory) }
         let screens = NSScreen.screens.map(\.visibleFrame)
         let area = screens.first ?? NSRect(x: 0, y: 0, width: 1440, height: 900)

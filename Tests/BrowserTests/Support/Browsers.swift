@@ -72,6 +72,14 @@ extension ViewportTests {
         )
     }
 
+    /// A path of its own under the temporary directory for a profile, named with `prefix`.
+    func profileDirectory(_ prefix: String = "profile") -> URL {
+        FileManager.default.temporaryDirectory.appending(
+            path: prefix + "-" + UUID().uuidString,
+            directoryHint: .isDirectory
+        )
+    }
+
     /// Waits until a tab has loaded, run its page's tasks and drawn. A page's script may start
     /// another load, so the load and the tasks are awaited twice.
     func settle(_ tab: BrowserTab) async {

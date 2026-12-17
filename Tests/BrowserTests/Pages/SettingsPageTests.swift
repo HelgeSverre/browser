@@ -314,10 +314,7 @@ extension ViewportTests {
     }
 
     @Test func aSettingChangedOnThePageSurvivesASecondBrowserOnTheSameProfile() throws {
-        let directory = FileManager.default.temporaryDirectory.appending(
-            path: "profile-" + UUID().uuidString,
-            directoryHint: .isDirectory
-        )
+        let directory = profileDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
         try autoreleasepool {
             let first = makeBrowser(profile: UserProfile(location: .directory(directory)))

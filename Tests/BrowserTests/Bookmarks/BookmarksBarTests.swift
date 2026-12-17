@@ -256,10 +256,7 @@ extension ViewportTests {
     }
 
     @Test func aBookmarkAddedWithTheCommandIsStillThereAfterARelaunch() async throws {
-        let directory = FileManager.default.temporaryDirectory.appending(
-            path: "bookmarks-" + UUID().uuidString,
-            directoryHint: .isDirectory
-        )
+        let directory = profileDirectory("bookmarks")
         defer { try? FileManager.default.removeItem(at: directory) }
         try await saveThePage(inAProfileAt: directory)
         // The first launch lets go of the profile once its window is released, which AppKit does a
