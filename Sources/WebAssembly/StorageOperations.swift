@@ -26,7 +26,7 @@ extension WebAssemblyLimits {
 extension WebAssemblyExecutionBudget {
     // Charge the whole operation before writing. Poll cancellation between
     // chunks, traversing from the end for a copy to a higher address.
-    mutating func transfer(
+    func transfer(
         _ count: Int,
         chunkSize: Int,
         backwards: Bool = false,

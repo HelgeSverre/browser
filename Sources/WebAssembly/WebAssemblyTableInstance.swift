@@ -22,14 +22,14 @@ public final class WebAssemblyTableInstance {
         maximum: Int? = nil,
         limits: WebAssemblyExecutionLimits = .init()
     ) throws {
-        var budget = WebAssemblyExecutionBudget(fuel: limits.fuel) { false }
+        let budget = WebAssemblyExecutionBudget(fuel: limits.fuel) { false }
         try self.init(
             element: element,
             minimum: minimum,
             maximum: maximum,
             limits: limits,
             owner: nil,
-            budget: &budget
+            budget: budget
         )
     }
 
@@ -39,7 +39,7 @@ public final class WebAssemblyTableInstance {
         maximum: Int?,
         limits: WebAssemblyExecutionLimits,
         owner: AnyObject?,
-        budget: inout WebAssemblyExecutionBudget
+        budget: WebAssemblyExecutionBudget
     ) throws {
         try WebAssemblyValueType.nullable(element).checkSupported()
         self.element = element
@@ -53,7 +53,7 @@ public final class WebAssemblyTableInstance {
         slots.owner = owner
         retainedOwner = nil
         let value: WebAssemblyValue = element == .function ? .function(nil) : .external(nil)
-        _ = try grow(minimum, value: value, budget: &budget)
+        _ = try grow(minimum, value: value, budget: budget)
     }
 
     private init(exporting table: WebAssemblyTableInstance) {
@@ -94,14 +94,14 @@ public final class WebAssemblyTableInstance {
 
     @discardableResult
     public func grow(_ delta: Int, value: WebAssemblyValue) throws -> Int32 {
-        var budget = WebAssemblyExecutionBudget(fuel: fuel) { Task.isCancelled }
-        return try grow(delta, value: value, budget: &budget)
+        let budget = WebAssemblyExecutionBudget(fuel: fuel) { Task.isCancelled }
+        return try grow(delta, value: value, budget: budget)
     }
 
     func grow(
         _ delta: Int,
         value: WebAssemblyValue,
-        budget: inout WebAssemblyExecutionBudget
+        budget: WebAssemblyExecutionBudget
     ) throws -> Int32 {
         let oldSize = count
         guard delta >= 0, delta <= capacity - oldSize else { return -1 }
@@ -121,7 +121,7 @@ public final class WebAssemblyTableInstance {
         at destination: Int,
         value: WebAssemblyValue,
         count: Int,
-        budget: inout WebAssemblyExecutionBudget
+        budget: WebAssemblyExecutionBudget
     ) throws {
         try check(destination, count)
         let value = try stored(value)
@@ -135,7 +135,7 @@ public final class WebAssemblyTableInstance {
         from source: Int,
         size: Int,
         count: Int,
-        budget: inout WebAssemblyExecutionBudget,
+        budget: WebAssemblyExecutionBudget,
         read: (Int) -> WebAssemblyValue
     ) throws {
         try check(destination, count)
@@ -155,9 +155,9 @@ public final class WebAssemblyTableInstance {
         from table: WebAssemblyTableInstance,
         at source: Int,
         count: Int,
-        budget: inout WebAssemblyExecutionBudget
+        budget: WebAssemblyExecutionBudget
     ) throws {
-        try copy(to: destination, from: source, size: table.count, count: count, budget: &budget) {
+        try copy(to: destination, from: source, size: table.count, count: count, budget: budget) {
             table.slots.values[$0]
         }
     }

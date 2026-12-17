@@ -34,15 +34,15 @@ public final class WebAssemblyMemoryInstance {
         maximum: Int? = nil,
         limits: WebAssemblyExecutionLimits = .init()
     ) throws {
-        var budget = WebAssemblyExecutionBudget(fuel: limits.fuel) { false }
-        try self.init(minimum: minimum, maximum: maximum, limits: limits, budget: &budget)
+        let budget = WebAssemblyExecutionBudget(fuel: limits.fuel) { false }
+        try self.init(minimum: minimum, maximum: maximum, limits: limits, budget: budget)
     }
 
     init(
         minimum: Int,
         maximum: Int?,
         limits: WebAssemblyExecutionLimits,
-        budget: inout WebAssemblyExecutionBudget
+        budget: WebAssemblyExecutionBudget
     ) throws {
         self.maximum = maximum
         fuel = limits.fuel
@@ -50,7 +50,7 @@ public final class WebAssemblyMemoryInstance {
         guard minimum >= 0, (maximum ?? 0) <= 65_536, minimum <= capacity else {
             throw WebAssemblyLinkError.resourceLimit
         }
-        _ = try grow(minimum, limit: capacity, budget: &budget)
+        _ = try grow(minimum, limit: capacity, budget: budget)
     }
 
     public func read(at offset: Int, count: Int) throws -> [UInt8] {
@@ -68,11 +68,11 @@ public final class WebAssemblyMemoryInstance {
     }
 
     public func grow(_ delta: Int) throws -> Int32 {
-        var budget = WebAssemblyExecutionBudget(fuel: fuel) { Task.isCancelled }
-        return try grow(delta, limit: capacity, budget: &budget)
+        let budget = WebAssemblyExecutionBudget(fuel: fuel) { Task.isCancelled }
+        return try grow(delta, limit: capacity, budget: budget)
     }
 
-    func grow(_ delta: Int, limit: Int, budget: inout WebAssemblyExecutionBudget) throws -> Int32 {
+    func grow(_ delta: Int, limit: Int, budget: WebAssemblyExecutionBudget) throws -> Int32 {
         let oldSize = pages
         guard delta >= 0, delta <= min(limit, capacity) - oldSize else { return -1 }
         do {
@@ -93,7 +93,7 @@ public final class WebAssemblyMemoryInstance {
         from data: ArraySlice<UInt8>,
         source: Int,
         count: Int,
-        budget: inout WebAssemblyExecutionBudget
+        budget: WebAssemblyExecutionBudget
     ) throws {
         try check(destination, count)
         try checkRange(source, count: count, size: data.count, trap: .memoryOutOfBounds)
@@ -110,7 +110,7 @@ public final class WebAssemblyMemoryInstance {
         to destination: Int,
         from source: Int,
         count: Int,
-        budget: inout WebAssemblyExecutionBudget
+        budget: WebAssemblyExecutionBudget
     ) throws {
         try check(destination, count)
         try check(source, count)
@@ -127,7 +127,7 @@ public final class WebAssemblyMemoryInstance {
         at destination: Int,
         byte: UInt8,
         count: Int,
-        budget: inout WebAssemblyExecutionBudget
+        budget: WebAssemblyExecutionBudget
     ) throws {
         try check(destination, count)
         try budget.transfer(count, chunkSize: 4096) { range in

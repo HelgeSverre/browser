@@ -115,11 +115,11 @@ struct WebAssemblyStorageTests {
         func interrupted(_ instruction: WebAssemblyInstruction, _ operands: [WebAssemblyValue]) throws {
             var stack = operands
             var polls = 0
-            var budget = WebAssemblyExecutionBudget(fuel: 1000) {
+            let budget = WebAssemblyExecutionBudget(fuel: 1000) {
                 polls += 1
                 return polls > 2
             }
-            try vm.execute(instruction, stack: &stack, budget: &budget)
+            try vm.execute(instruction, stack: &stack, budget: budget)
         }
         #expect(throws: WebAssemblyTrap.cancelled) { try interrupted(.memoryGrow, [.i32(2)]) }
         #expect(try run(vm, .memorySize) == [.i32(1)])
@@ -131,9 +131,9 @@ struct WebAssemblyStorageTests {
             try interrupted(.memoryFill, [.i32(0), .i32(5), .i32(65536)])
         }
         var stack: [WebAssemblyValue] = [.i32(0), .i32(8), .i32(65536)]
-        var budget = WebAssemblyExecutionBudget(fuel: 1) { false }
+        let budget = WebAssemblyExecutionBudget(fuel: 1) { false }
         #expect(throws: WebAssemblyTrap.fuelExhausted) {
-            try vm.execute(.memoryFill, stack: &stack, budget: &budget)
+            try vm.execute(.memoryFill, stack: &stack, budget: budget)
         }
         #expect(try exportedMemory(vm).read(at: 65535, count: 1) == [0])
     }
@@ -239,8 +239,8 @@ struct WebAssemblyStorageTests {
             let value = try #require(values[item.name])
             try vm.link(item, value: value, limits: limits)
         }
-        var budget = WebAssemblyExecutionBudget(fuel: limits.fuel) { false }
-        try vm.initialize(module: module, limits: limits, budget: &budget) {
+        let budget = WebAssemblyExecutionBudget(fuel: limits.fuel) { false }
+        try vm.initialize(module: module, limits: limits, budget: budget) {
             switch $0 {
             case .i32(let value): return .i32(value)
             case .refNull(.external): return .external(nil)
@@ -264,8 +264,8 @@ struct WebAssemblyStorageTests {
         _ operands: [WebAssemblyValue] = []
     ) throws -> [WebAssemblyValue] {
         var stack = operands
-        var budget = WebAssemblyExecutionBudget(fuel: 1000) { false }
-        try vm.execute(instruction, stack: &stack, budget: &budget)
+        let budget = WebAssemblyExecutionBudget(fuel: 1000) { false }
+        try vm.execute(instruction, stack: &stack, budget: budget)
         return stack
     }
 }

@@ -1,28 +1,45 @@
-/// A single-threaded instance. Each public invocation starts a fresh budget.
-/// Calls between guest functions, even across instances, share the caller's budget.
+/// A single-threaded instance. Guest calls share the outer invocation's budget.
 public final class WebAssemblyInstance {
     public let module: WebAssemblyValidatedModule
     let storage = WebAssemblyStorage()
     let limits: WebAssemblyExecutionLimits
-    private let isCancelled: () -> Bool
+    private let execution: WebAssemblyExecutionContext
     private var importedFunctions: [WebAssemblyFunction] = []
     private(set) var globals: [WebAssemblyGlobalInstance] = []
 
-    public init(
+    public convenience init(
         module: WebAssemblyValidatedModule,
         limits: WebAssemblyExecutionLimits = .init(),
         isCancelled: @escaping () -> Bool = { Task.isCancelled },
         imports: (WebAssemblyImport) throws -> WebAssemblyExternal? = { _ in nil }
     ) throws {
+        try self.init(
+            module: module,
+            execution: WebAssemblyExecutionContext(limits: limits, isCancelled: isCancelled),
+            imports: imports
+        )
+    }
+
+    package init(
+        module: WebAssemblyValidatedModule,
+        execution: WebAssemblyExecutionContext,
+        imports: (WebAssemblyImport) throws -> WebAssemblyExternal?
+    ) throws {
         self.module = module
-        self.limits = limits
-        self.isCancelled = isCancelled
+        self.execution = execution
+        limits = execution.limits
         storage.owner = self
         guard limits.maximumCallDepth >= 0, limits.maximumStackValues >= 0,
             limits.maximumMemoryPages >= 0, limits.maximumTableElements >= 0, limits.fuel >= 0
         else { throw WebAssemblyLinkError.resourceLimit }
 
-        var budget = makeBudget()
+        try execution.withBudget { try instantiate(imports: imports, budget: $0) }
+    }
+
+    private func instantiate(
+        imports: (WebAssemblyImport) throws -> WebAssemblyExternal?,
+        budget: WebAssemblyExecutionBudget
+    ) throws {
         try budget.consume(0)
         for item in module.declarations.imports {
             try budget.consume()
@@ -46,9 +63,9 @@ public final class WebAssemblyInstance {
             let value = evaluate(global.initializer)
             globals.append(.init(value, mutable: global.type.isMutable, owner: self))
         }
-        try storage.initialize(module: module, limits: limits, budget: &budget, evaluate: evaluate)
+        try storage.initialize(module: module, limits: limits, budget: budget, evaluate: evaluate)
         if let start = module.segments.startFunctionIndex {
-            _ = try invoke(function(start), arguments: [], budget: budget)
+            _ = try invoke(function(start), arguments: [])
         }
     }
 
@@ -83,23 +100,20 @@ public final class WebAssemblyInstance {
         guard case .function(let target) = export(name) else {
             throw WebAssemblyLinkError.missingFunction(name)
         }
-        return try invoke(target, arguments: arguments, budget: makeBudget())
-    }
-
-    private func makeBudget() -> WebAssemblyExecutionBudget {
-        WebAssemblyExecutionBudget(fuel: limits.fuel, isCancelled: isCancelled)
+        return try invoke(target, arguments: arguments)
     }
 
     func invoke(
         _ function: WebAssemblyFunction,
-        arguments: [WebAssemblyValue],
-        budget: WebAssemblyExecutionBudget? = nil
+        arguments: [WebAssemblyValue]
     ) throws -> [WebAssemblyValue] {
         guard arguments.lazy.map(\.type).elementsEqual(function.type.parameters) else {
             throw WebAssemblyTrap.typeMismatch
         }
-        var interpreter = WebAssemblyInterpreter(limits: limits, budget: budget ?? makeBudget())
-        return try interpreter.run(function, arguments: arguments)
+        return try execution.withBudget { budget in
+            var interpreter = WebAssemblyInterpreter(limits: limits, budget: budget)
+            return try interpreter.run(function, arguments: arguments)
+        }
     }
 
     func function(_ index: UInt32) -> WebAssemblyFunction {
