@@ -76,13 +76,15 @@ final class ScriptBridge {
     var scrollWake: AsyncStream<Void>.Continuation?
     private var pendingScrolls: [Node] = []
     let rectangles: RectangleInterfaces
+    let screen: ScriptScreen
     var titleChanged = false
     let windowTarget: DOMEventTarget
     var window: JSObject { context.globalObject }
     var readyState: ReadyState = .loading
     var pendingLoad: (framesReady: () -> Bool, dispatch: () throws -> Void)?
     private var readyLoad: (() throws -> Void)? {
-        guard let pendingLoad, !scriptLoader.delaysLoad, pendingLoad.framesReady() else { return nil }
+        guard let pendingLoad, !scriptLoader.delaysLoad, !imageRequests.hasEvents, pendingLoad.framesReady()
+        else { return nil }
         return pendingLoad.dispatch
     }
     private var currentScript: Node?
@@ -151,6 +153,7 @@ final class ScriptBridge {
         focus: DocumentFocus,
         audio: DocumentAudio = DocumentAudio(),
         clientGeometry: ClientGeometry? = nil,
+        screen: ScreenMetrics = ScreenMetrics(size: .zero),
         computedStyle: @escaping (Node) -> [String: String],
         workerScriptLoader: WorkerScriptLoader? = nil
     ) {
@@ -164,6 +167,7 @@ final class ScriptBridge {
         self.focus = focus
         self.audio = audio
         self.clientGeometry = clientGeometry
+        self.screen = ScriptScreen(screen)
         self.computedStyle = computedStyle
         let location = location ?? DocumentLocation(url: url)
         self.location = location
@@ -227,6 +231,7 @@ final class ScriptBridge {
             if pendingScrolls.count == 1 { scrollWake?.yield() }
         }
         installViewportMetrics()
+        self.screen.install(in: self)
         installMediaQueries()
         installComputedStyle()
         timers.install(in: context)
@@ -293,7 +298,7 @@ final class ScriptBridge {
 
     private var nextNonRenderingDeadline: ContinuousClock.Instant? {
         var deadline = timers.nextDeadline
-        if readyLoad != nil || !pendingScrolls.isEmpty { return timers.now() }
+        if readyLoad != nil || screen.hasChanges || !pendingScrolls.isEmpty { return timers.now() }
         if let ready = intersectionObservers.deadline { deadline = min(deadline ?? ready, ready) }
         if let ready = resizeObservers.deadline { deadline = min(deadline ?? ready, ready) }
         if let reply = fetches.nextDeadline { deadline = min(deadline ?? reply, reply) }
@@ -327,6 +332,10 @@ final class ScriptBridge {
         if let load = readyLoad {
             pendingLoad = nil
             try load()
+            return
+        }
+        if screen.hasChanges {
+            try screen.dispatchChanges()
             return
         }
         // CSSOM View coalesces scroll events per target before animation callbacks.
@@ -430,6 +439,7 @@ final class ScriptBridge {
         workers = nil
         pendingLoad = nil
         scriptLoader.cancelAll()
+        imageRequests.close()
         mutationObservers.close()
         intersectionObservers.close()
         resizeObservers.close()
@@ -445,6 +455,11 @@ final class ScriptBridge {
     func attributeDidChange(_ name: String, on node: Node) {
         let name = name.asciiLowercased
         updateContentHandler(name, on: node)
+        if node.tag == "img", node.namespace == .html,
+            name == "src" || name == "srcset" || (name == "sizes" && node["srcset"] != nil)
+        {
+            imageRequests.sourceDidChange(node)
+        }
         if name == "src", node["src"] != nil { prepareInsertedScript(node) }
         // Custom data attributes do not directly alter DOM structure, resource URLs, or named access.
         if node.namespace == .html, name.hasPrefix("data-"),
