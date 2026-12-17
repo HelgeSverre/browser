@@ -79,9 +79,16 @@ struct ChromeCDPCapture {
             sessionID: sessionID
         )
         _ = try await client.call("Network.enable", sessionID: sessionID)
+        // Match the request scheme, including nondefault ports. The older
+        // wildcard filter also matches URLs embedded in data: payloads.
         _ = try await client.call(
             "Network.setBlockedURLs",
-            parameters: ["urls": ["http://*", "https://*"]],
+            parameters: [
+                "urlPatterns": [
+                    ["urlPattern": "http://*:*/*", "block": true],
+                    ["urlPattern": "https://*:*/*", "block": true],
+                ]
+            ],
             sessionID: sessionID
         )
         let navigation = try await client.call(
@@ -166,9 +173,14 @@ struct ChromeCDPCapture {
         process.executableURL = chromeURL
         process.arguments = [
             "--headless=new", "--remote-debugging-port=0", "--disable-background-networking",
+            // Cross-origin frame navigations can bypass the page's CDP session.
+            // Fail resolution in the entire profile, without forwarding to a system proxy.
+            "--no-proxy-server", "--host-resolver-rules=MAP * ~NOTFOUND",
             "--user-data-dir=\(profileURL.path)", "--disable-gpu", "--hide-scrollbars",
             classicScrollbars ? "--disable-features=OverlayScrollbar" : "--enable-features=OverlayScrollbar",
-            "--num-raster-threads=1", "--run-all-compositor-stages-before-draw",
+            // Forcing every compositor stage can stall requestAnimationFrame
+            // while Chrome displays a blocked cross-origin frame.
+            "--num-raster-threads=1",
             "--force-color-profile=srgb", "--force-device-scale-factor=1",
             "--force-prefers-reduced-motion", "--window-size=1280,900", "about:blank",
         ]
