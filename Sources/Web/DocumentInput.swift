@@ -172,6 +172,10 @@ final class DocumentInteraction {
         switch action {
         case .edit(let command, let id):
             guard let field = focus.focused, ObjectIdentifier(field) == id else { break }
+            if case .selectAll = command, field.isListBox {
+                try listBox.selectAll(in: field, focus: focus)
+                break
+            }
             result.clipboardText = try focus.textEditing.perform(command, in: field) {
                 self.focus.focused === field && self.focus.accepts(field)
             }

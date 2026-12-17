@@ -64,6 +64,10 @@ import Web
         #expect(page.title == "LogA22E11A33E22")
         try await send(.key(KeyboardEventDetails(key: " ", code: "Space"), down: true))
         #expect(page.title == "LogA22E11A33E22A33")
+        try await click(0)
+        try await send(.edit(.selectAll, target: id))
+        try await send(.edit(.selectAll, target: id))
+        #expect(page.title.hasSuffix("A11A33"))
         #expect(page.diagnostics.isEmpty)
     }
 

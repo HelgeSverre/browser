@@ -211,12 +211,12 @@ final class Viewport: NSView, NSMenuItemValidation {
                     case .selection(let command, let documentID):
                         guard frameData?.documentID == documentID else { continue }
                         // Resolve the owner after any preceding pointer or Tab action.
-                        if let field = focusedTextControl {
+                        if let target = selectionTarget(for: command) {
                             let edit: DocumentInput.EditingCommand =
                                 command == .selectAll ? .selectAll : .clipboard(.copy)
                             input = DocumentInput(
                                 documentID: focusedDocumentID ?? documentID,
-                                action: .edit(edit, target: field.id)
+                                action: .edit(edit, target: target)
                             )
                             selection = nil
                         } else {
@@ -682,6 +682,12 @@ final class Viewport: NSView, NSMenuItemValidation {
         return field
     }
 
+    private func selectionTarget(for command: ViewportSelection.Command) -> ObjectIdentifier? {
+        if let field = focusedTextControl { return field.id }
+        guard command == .selectAll, let list = focusedListBox, list.multiple else { return nil }
+        return list.id
+    }
+
     private func handlesKeyboardActivation(_ event: NSEvent) -> Bool {
         switch event.keyDetails.code {
         case "Enter", "NumpadEnter", "Space": return true
@@ -738,7 +744,9 @@ final class Viewport: NSView, NSMenuItemValidation {
             return editor?.canCopy ?? (selectionDocumentID != nil && frameData?.hasTextSelection == true)
         case #selector(cut(_:)): return editor?.editable == true && editor?.canCopy == true
         case #selector(paste(_:)): return editor?.editable == true
-        case #selector(selectAll(_:)): return editor != nil || selectionDocumentID != nil
+        case #selector(selectAll(_:)):
+            return selectionDocumentID != nil
+                || (hasPage && !inputPaused && selectionTarget(for: .selectAll) != nil)
         default: return true
         }
     }

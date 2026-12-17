@@ -54,12 +54,26 @@ final class ListBoxInteraction {
         try choose(index, in: select, rows: rows, extend: drag || modifiers.shiftKey, toggle: toggle)
     }
 
+    @discardableResult
+    func selectAll(in select: Node, focus: DocumentFocus) throws -> Bool {
+        guard select.isListBox, select["multiple"] != nil, focus.focused === select, focus.accepts(select)
+        else { return false }
+        let rows = choices(in: select, focus: focus)
+        if let last = rows.indices.last {
+            try choose(last, in: select, rows: rows, extend: true, toggle: false, all: true)
+        }
+        return true
+    }
+
     func key(_ key: KeyboardEventDetails, in select: Node, focus: DocumentFocus) throws -> Bool {
         guard select.isListBox, focus.focused === select, focus.accepts(select), !key.modifiers.altKey else {
             return false
         }
         let multiple = select["multiple"] != nil
         let modified = key.modifiers.metaKey || key.modifiers.ctrlKey
+        if modified && (key.code == "KeyA" || key.key.lowercased() == "a") {
+            return try selectAll(in: select, focus: focus)
+        }
         let rows = choices(in: select, focus: focus)
         guard !rows.isEmpty else { return false }
         let current = rows.firstIndex { $0 === cursor } ?? rows.firstIndex(where: \.optionSelected)
@@ -81,9 +95,6 @@ final class ListBoxInteraction {
                 extend: key.modifiers.shiftKey,
                 toggle: modified || multiple
             )
-            return true
-        case _ where modified && multiple && (key.code == "KeyA" || key.key.lowercased() == "a"):
-            try choose(last, in: select, rows: rows, extend: true, toggle: false, all: true)
             return true
         default:
             guard !modified, key.key.count == 1 else { return false }
