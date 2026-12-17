@@ -234,15 +234,21 @@ public final class LayoutEngine {
     /// or previously hidden elements. Keep the parsed sheet and loaded assets.
     package func updateUserActions(_ changes: UserActionState) -> Bool {
         guard !engine.sheet.userActions.isDisjoint(with: changes) else { return false }
-        if userActionMatcher == nil {
+        var update = Engine.PaintStyleUpdate()
+        if let changed = userActionMatcher?.changedElements(for: changes) {
+            guard !changed.isEmpty else { return false }
+            // SVG descendants have no boxes of their own. Repaint the enclosing image.
+            for node in changed where node.namespace == .svg {
+                if let svg = node.elementAncestors.last(where: { $0.tag == "svg" }) {
+                    update.invalidatedSVG.insert(ObjectIdentifier(svg))
+                }
+            }
+        } else {
             // A retained attribute update can change the match baseline for this state.
             userActionMatcher = engine.sheet.userActionMatcher(in: root.node)
-        } else if userActionMatcher?.matchesChanged(for: changes) != true {
-            return false
         }
         textIndex = nil
         engine.clearMatches()
-        var update = Engine.PaintStyleUpdate()
         if engine.updatePaintStyles(root, update: &update) { return true }
         root = engine.build(root.node)
         engine.layoutDocument(root)
@@ -843,6 +849,7 @@ final class Engine {
 
     fileprivate struct PaintStyleUpdate {
         let attributesChanged: Bool
+        var invalidatedSVG = Set<ObjectIdentifier>()
         var previous: [(box: Box, style: [String: String], cascaded: [String: String], color: Color)] = []
 
         init(attributesChanged: Bool = false) {
@@ -868,6 +875,7 @@ final class Engine {
         {
             return false
         }
+        if update.invalidatedSVG.contains(ObjectIdentifier(box.node)) { box.image = nil }
         let cascaded = cascadedStyle(for: box.node, parent: parent, pseudoElement: box.pseudoElement)
         // Equal used font sizes can have different dependencies on the next viewport size.
         if update.attributesChanged, !box.hasViewportTypography, hasViewportTypography(cascaded) {
