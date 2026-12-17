@@ -156,6 +156,20 @@ extension JSContext {
         return JSHostInterface(prototype: prototype, interpreter: interpreter)
     }
 
+    /// A legacy factory shares an interface prototype without replacing its constructor.
+    package func installHostFactory(
+        _ name: String,
+        prototype: JSObject,
+        create: @escaping ([JSValue]) throws -> JSValue
+    ) {
+        let factory = interpreter.makeBuiltin(name, 0, constructs: true) { vm, _, arguments, target in
+            guard target != nil else { throw JSError.type("\(name) requires 'new'") }
+            return try vm.callHost(create, arguments: arguments)
+        }
+        factory.defineOwn("prototype", .constant(.object(prototype)))
+        globalObject.defineOwn(name, .hidden(.object(factory)))
+    }
+
     /// A namespaced API keeps its constructors off the global object.
     package func installHostNamespace(_ name: String) -> JSObject {
         let namespace = interpreter.makeObject()

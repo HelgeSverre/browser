@@ -20,7 +20,7 @@ public final class Page {
     // Native observers can subscribe before script and frame loads start dispatching events.
     private(set) lazy var windowTarget = DOMEventTarget()
     private(set) var scripts: ScriptBridge?
-    private var clientGeometry: ClientGeometry?
+    private(set) var clientGeometry: ClientGeometry?
     private var promptResources: Resources?
     private var navigation: DocumentNavigation?
     public private(set) var diagnostics: [PageDiagnostic] = []
@@ -41,6 +41,7 @@ public final class Page {
     package var workerScriptLoader: WorkerScriptLoader?
     private(set) var framePolicy: ScriptPolicy?
     private(set) var permitsScripting = false
+    private(set) var sandboxedOrigin = false
     private(set) var frameClock: @Sendable () -> ContinuousClock.Instant = { .now }
     private var timeOrigin: ContinuousClock.Instant?
     let inlineFrameContext: InlineFrameContext
@@ -210,8 +211,8 @@ public final class Page {
         scale: Double = 1,
         scrollbarStyle: ScrollbarStyle = .overlay
     ) -> LayoutEngine {
-        synchronizeInlineFrames()
         _ = viewportDidResize(to: viewport, scale: scale, scrollbarStyle: scrollbarStyle)
+        synchronizeInlineFrames()
         let didPaint: ((CGSize, LayoutResult) -> Void)?
         if let observers = scripts?.intersectionObservers, observers.hasTargets {
             didPaint = { [weak observers] viewport, result in
@@ -226,7 +227,16 @@ public final class Page {
             scrollbarStyle: scrollbarStyle,
             didPaint: didPaint
         )
-        if let clientGeometry { layout.didPresent = clientGeometry.didPresent }
+        if let clientGeometry {
+            layout.didPresent = clientGeometry.didPresent
+            if !inlineFrames.isEmpty {
+                layout.didLayoutEmbeddedViewports = { [weak self] viewports in
+                    for (id, viewport) in viewports {
+                        self?.inlineFrames[id]?.resize(to: viewport)
+                    }
+                }
+            }
+        }
         return layout
     }
 
@@ -389,12 +399,9 @@ public final class Page {
         provisional.commit(response.url, replacing: entry, restoring: restoring)
         page.location.history = provisional
         try await page.prepare(
+            response: response,
             session: session,
-            scripting: scripting,
             viewport: viewport,
-            policyHeaders: response.headerValues(for: "Content-Security-Policy"),
-            referrerHeaders: response.headerValues(for: "Referrer-Policy"),
-            embedderPolicy: response.headerValues(for: "Cross-Origin-Embedder-Policy").first,
             network: network,
             timeOrigin: timeOrigin,
             waitingForLoad: timeout
@@ -412,19 +419,46 @@ public final class Page {
         networkLog: NetworkLog? = nil,
         now: @escaping @Sendable () -> ContinuousClock.Instant = { .now }
     ) async throws {
-        try await prepare(
-            session: session,
-            scripting: scripting,
-            viewport: viewport,
-            policyHeaders: policyHeaders,
-            referrerHeaders: referrerHeaders,
-            embedderPolicy: embedderPolicy,
-            network: DocumentNetwork(navigation: networkLog?.navigate()),
-            now: now
-        )
+        try await withTaskExecutorPreference(DocumentExecutor.shared) {
+            try await prepare(
+                session: session,
+                scripting: scripting,
+                viewport: viewport,
+                policyHeaders: policyHeaders,
+                referrerHeaders: referrerHeaders,
+                embedderPolicy: embedderPolicy,
+                network: DocumentNetwork(navigation: networkLog?.navigate()),
+                now: now
+            )
+        }
     }
 
     func prepare(
+        response: Response,
+        session: BrowserSession,
+        viewport: LayoutViewport?,
+        network: DocumentNetwork,
+        timeOrigin: ContinuousClock.Instant,
+        waitingForLoad timeout: Duration? = nil,
+        now: @escaping @Sendable () -> ContinuousClock.Instant = { .now }
+    ) async throws {
+        try await withTaskExecutorPreference(DocumentExecutor.shared) {
+            try await prepare(
+                session: session,
+                scripting: scriptingEnabled,
+                viewport: viewport,
+                policyHeaders: response.headerValues(for: "Content-Security-Policy"),
+                referrerHeaders: response.headerValues(for: "Referrer-Policy"),
+                embedderPolicy: response.headerValues(for: "Cross-Origin-Embedder-Policy").first,
+                network: network,
+                timeOrigin: timeOrigin,
+                waitingForLoad: timeout,
+                now: now
+            )
+        }
+    }
+
+    private func prepare(
         session: BrowserSession,
         scripting: Bool,
         viewport: LayoutViewport?,
@@ -434,12 +468,18 @@ public final class Page {
         network: DocumentNetwork,
         timeOrigin: ContinuousClock.Instant? = nil,
         waitingForLoad timeout: Duration? = nil,
-        now: @escaping @Sendable () -> ContinuousClock.Instant = { .now }
+        now: @escaping @Sendable () -> ContinuousClock.Instant
     ) async throws {
         close()
         viewportWidth = Double(viewport?.size.width ?? 0)
         console = network.console
         permitsScripting = scriptingEnabled && scripting
+        sandboxedOrigin =
+            inlineFrameContext.sandboxedOrigin
+            || policyHeaders.flatMap(splitCSPPolicies).contains {
+                guard let tokens = cspDirectives(in: $0)["sandbox"] else { return false }
+                return !tokens.contains { $0.lowercased() == "allow-same-origin" }
+            }
         if permitsScripting {
             clientGeometry = ClientGeometry(viewport: viewport) { [weak self] viewport in
                 self?.buildLayout(
@@ -477,7 +517,7 @@ public final class Page {
         )
         policy.network = network
         if let referrer = ReferrerPolicy.last(in: referrerHeaders) { policy.referrerPolicy = referrer }
-        let bridge = needsScripts ? try installScripts(policy: policy) : nil
+        let bridge = needsScripts ? try installScripts(policy: policy, session: session) : nil
         var deferred: [(Node, DocumentScript, ScriptPolicy)] = []
         var original = elements.makeIterator()
         var inserted: [Node] = []
@@ -607,7 +647,7 @@ public final class Page {
         clientGeometry?.invalidate()
     }
 
-    private func installScripts(policy: ScriptPolicy) throws -> ScriptBridge {
+    private func installScripts(policy: ScriptPolicy, session: BrowserSession) throws -> ScriptBridge {
         let bridge = ScriptBridge(
             document: document,
             windowTarget: windowTarget,
@@ -618,11 +658,14 @@ public final class Page {
             now: frameClock,
             timeOrigin: timeOrigin,
             focus: interaction.focus,
-            viewportWidth: viewportWidth,
+            clientGeometry: clientGeometry,
             computedStyle: { [weak self] node in self?.computedStyle(for: node) ?? [:] },
             workerScriptLoader: workerScriptLoader
         )
-        bridge.clientGeometry = clientGeometry
+        bridge.installLocalStorage(
+            sandboxedOrigin
+                ? nil : session.localStorage.area(for: url, ancestors: inlineFrameContext.ancestorURLs)
+        )
         try console.install(in: bridge.context)
         bridge.reportException = { [weak self] in self?.recordRuntimeFailure($0) }
         scripts = bridge
@@ -636,7 +679,7 @@ public final class Page {
         guard self.console === console else { return nil }
         if let scripts { return scripts }
         guard let resources = promptResources, let framePolicy else { return nil }
-        let bridge = try installScripts(policy: framePolicy)
+        let bridge = try installScripts(policy: framePolicy, session: resources.session)
         bridge.readyState = .complete
         bridge.scriptLoader.resources = resources
         promptResources = nil
@@ -689,11 +732,13 @@ public final class Page {
         scale: Double = 1,
         scrollbarStyle: ScrollbarStyle = .overlay
     ) -> Bool {
+        let previous = clientGeometry?.viewport?.size
         clientGeometry?.resize(to: size, scale: scale, scrollbarStyle: scrollbarStyle)
-        let width = size.width
-        guard viewportWidth != width else { return false }
-        viewportWidth = width
-        return scripts?.viewportDidResize(to: width) ?? false
+        viewportWidth = size.width
+        guard previous != size, let scripts else { return false }
+        return withScriptDeadline(using: scripts) {
+            scripts.viewportDidResize(from: previous)
+        }
     }
 
     package func takeFocusChange() -> FocusChange? {
@@ -809,7 +854,9 @@ public final class Page {
         isolation: isolated (any Actor)? = #isolation
     ) async throws -> TaskUpdate? {
         try Task.checkCancellation()
-        return try await runDocumentTask(session: session, prompt: (source, console), isolation: isolation)
+        return try await withTaskExecutorPreference(DocumentExecutor.shared, isolation: isolation) {
+            try await runDocumentTask(session: session, prompt: (source, console), isolation: isolation)
+        }
     }
 
     /// User input and timers share the cookie view and microtask checkpoint.
@@ -818,6 +865,16 @@ public final class Page {
         session: BrowserSession,
         input: DocumentInput? = nil,
         isolation: isolated (any Actor)? = #isolation
+    ) async throws -> TaskUpdate? {
+        try await withTaskExecutorPreference(DocumentExecutor.shared, isolation: isolation) {
+            try await dispatchTask(session: session, input: input, isolation: isolation)
+        }
+    }
+
+    private func dispatchTask(
+        session: BrowserSession,
+        input: DocumentInput?,
+        isolation: isolated (any Actor)?
     ) async throws -> TaskUpdate? {
         var arrival: InlineFrameDocument?
         if let input {
@@ -1206,6 +1263,19 @@ public final class Page {
 
     private static let taskTimeLimit: Duration = .seconds(8)
 
+    // Reentrant callbacks and the microtasks they queue share the same deadline.
+    private func withScriptDeadline<T>(
+        using bridge: ScriptBridge,
+        timeLimit: Duration = Page.taskTimeLimit,
+        _ operation: () -> T
+    ) -> T {
+        let deadline = ContinuousClock.now.advanced(by: timeLimit)
+        return bridge.context.withInterruptionCheck(
+            { Task.isCancelled || .now >= deadline },
+            operation: operation
+        )
+    }
+
     private func performTask(
         using bridge: ScriptBridge,
         cookies: CookieView,
@@ -1218,10 +1288,7 @@ public final class Page {
             bridge.cookies = nil
             bridge.writes.removeAll()
         }
-        // Reentrant callbacks and the microtasks they queue share the same deadline.
-        let deadline = ContinuousClock.now.advanced(by: timeLimit)
-        let interrupted: @Sendable () -> Bool = { Task.isCancelled || .now >= deadline }
-        bridge.context.withInterruptionCheck(interrupted) {
+        withScriptDeadline(using: bridge, timeLimit: timeLimit) {
             bridge.runWithCheckpoint(at: currentScript) { performScriptOperation(operation) }
         }
         if bridge.dataAttributesChanged && !bridge.needsLayout { interaction.focus.reconcile() }

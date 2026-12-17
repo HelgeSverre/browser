@@ -10,11 +10,29 @@ struct NodeInterfaces {
     let documentFragment: JSObject
     private let shadowRoot: JSObject
     private let document: JSObject
-    private let html: JSObject
+    private let element: JSObject
+    let html: JSObject
+    let unknownHTML: JSObject
     private let svg: JSObject
     private let mathML: JSObject
     private let text: JSObject
     private let comment: JSObject
+
+    /// Resolve shared interfaces and their ancestors once. Each realm installs its own objects in this order.
+    private static let htmlHierarchy: [(WebInterface, WebInterface)] = {
+        var seen: Set<WebInterface> = [.webHTMLElement]
+        var ordered: [(WebInterface, WebInterface)] = []
+        func include(_ kind: WebInterface) {
+            guard seen.insert(kind).inserted else { return }
+            guard let parent = kind.metadata.inherits.flatMap(WebInterface.init(rawValue:)) else {
+                preconditionFailure("Missing HTML interface parent for \(kind.rawValue)")
+            }
+            include(parent)
+            ordered.append((kind, parent))
+        }
+        for tag in HTMLTag.allCases { include(tag.webInterface) }
+        return ordered
+    }()
 
     init(_ bridge: ScriptBridge) {
         let context = bridge.context
@@ -62,7 +80,7 @@ struct NodeInterfaces {
         let characterData = context.installHostInterface("CharacterData", inheriting: node)
         text = context.installHostInterface("Text", inheriting: characterData)
         comment = context.installHostInterface("Comment", inheriting: characterData)
-        let element = context.installHostInterface(
+        element = context.installHostInterface(
             "Element",
             inheriting: node,
             configure: { [attributes] interface in
@@ -79,47 +97,39 @@ struct NodeInterfaces {
             },
             configure: { bridge.installDataset(on: $0, namespace: .html) }
         )
-        var elements: [WebInterface: JSObject] = [:]
-        for kind in [
-            WebInterface.webHTMLHtmlElement, .webHTMLHeadElement, .webHTMLTitleElement, .webHTMLBodyElement,
-            .webHTMLParagraphElement,
-        ] {
-            elements[kind] = context.installHostInterface(kind.rawValue, inheriting: html)
-        }
-        elements[.webHTMLAnchorElement] = context.installHostInterface(
-            "HTMLAnchorElement",
-            inheriting: html,
-            configure: bridge.installAnchorPrototype
-        )
         svg = context.installHostInterface("SVGElement", inheriting: element) {
             bridge.installDataset(on: $0, namespace: .svg)
         }
         mathML = context.installHostInterface("MathMLElement", inheriting: element) {
             bridge.installDataset(on: $0, namespace: .mathML)
         }
-        elements[.webHTMLCanvasElement] = bridge.canvases.installElement(inheriting: html)
-        elements[.webHTMLMetaElement] = context.installHostInterface(
-            "HTMLMetaElement",
-            inheriting: html,
-            configure: bridge.installMetaPrototype
-        )
-        elements[.webHTMLScriptElement] = context.installHostInterface(
-            WebInterface.webHTMLScriptElement.rawValue,
-            inheriting: html,
-            configure: bridge.installScriptPrototype
-        )
-        elements[.webHTMLTemplateElement] = context.installHostInterface(
-            "HTMLTemplateElement",
-            inheriting: html
-        ) { interface in
-            interface.getter("content") { [weak bridge] receiver in
-                guard let bridge else { return .undefined }
-                guard let content = try bridge.wrappedElement(from: receiver).templateContents else {
-                    throw JSError.type("Expected an HTMLTemplateElement")
+        var elements = [WebInterface.webHTMLElement: html]
+        elements.reserveCapacity(Self.htmlHierarchy.count + 1)
+        func installedPrototype(_ kind: WebInterface) -> JSObject {
+            guard let prototype = elements[kind] else {
+                preconditionFailure("Missing HTML prototype for \(kind.rawValue)")
+            }
+            return prototype
+        }
+        for (kind, parent) in Self.htmlHierarchy {
+            let inherited = installedPrototype(parent)
+            if kind == .webHTMLCanvasElement {
+                elements[kind] = bridge.canvases.installElement(inheriting: inherited)
+                continue
+            }
+            elements[kind] = context.installHostInterface(kind.rawValue, inheriting: inherited) { interface in
+                switch kind {
+                case .webHTMLAnchorElement: bridge.installAnchorPrototype(interface)
+                case .webHTMLMetaElement: bridge.installMetaPrototype(interface)
+                case .webHTMLSelectElement, .webHTMLOptionElement, .webHTMLOptGroupElement:
+                    bridge.installSelectionMembers(on: interface, kind: kind)
+                case .webHTMLScriptElement: bridge.installScriptPrototype(interface)
+                case .webHTMLTemplateElement: bridge.installTemplatePrototype(interface)
+                default: break
                 }
-                return bridge.wrap(content)
             }
         }
+        unknownHTML = installedPrototype(.webHTMLUnknownElement)
         htmlElements = elements
     }
 
@@ -147,9 +157,12 @@ struct NodeInterfaces {
         case "#comment": comment
         default:
             switch node.namespace {
-            case .html: node.htmlInterface.flatMap { htmlElements[$0] } ?? html
+            case .html:
+                node.htmlInterface.flatMap { htmlElements[$0] }
+                    ?? (Node.isValidCustomElementName(node.tag) ? html : unknownHTML)
             case .svg: svg
             case .mathML: mathML
+            case .other: element
             }
         }
     }
@@ -162,6 +175,16 @@ extension Node {
 }
 
 extension ScriptBridge {
+    fileprivate func installTemplatePrototype(_ prototype: JSHostInterface) {
+        prototype.getter("content") { [weak self] receiver in
+            guard let self else { return .undefined }
+            guard let content = try wrappedElement(from: receiver).templateContents else {
+                throw JSError.type("Expected an HTMLTemplateElement")
+            }
+            return wrap(content)
+        }
+    }
+
     fileprivate func installMetaPrototype(_ prototype: JSHostInterface) {
         for property in ["name", "httpEquiv", "content", "media", "scheme"] {
             let attribute = property == "httpEquiv" ? "http-equiv" : property

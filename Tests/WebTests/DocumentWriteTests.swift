@@ -79,8 +79,12 @@ import Web
         let page = Page(
             html: #"""
                 <title>start</title><script>
-                  document.write('<script src="data:text/javascript,document.title%2B%3D%271%27"><\/script>');
-                  document.write('<script>document.title += "2"<\/script>');
+                  const external = document.createElement("script");
+                  external.src = "data:text/javascript,document.title%2B%3D%271%27";
+                  document.write(external.outerHTML);
+                  const inline = document.createElement("script");
+                  inline.text = 'if (1 < 2 && 3 > 2) document.title += "2"';
+                  document.write(inline.outerHTML);
                 </script><script>document.title += '3'</script>
                 """#,
             url: url

@@ -145,7 +145,7 @@ extension Node {
             if index > 0 { nodes.append(Node(tag: "br")) }
             if !line.isEmpty { nodes.append(Node(tag: "#text", data: String(line))) }
         }
-        try insertChildren(nodes, replacingAll: true)
+        try insertChildren(nodes, at: .replaceAll)
     }
 }
 

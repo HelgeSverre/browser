@@ -41,7 +41,13 @@ final class InlineFrameDocument {
     }
 
     init?(source: InlineFrameSource, element: Node, parent: Page) {
-        guard let context = parent.inlineFrameContext.descendant(embeddedBy: parent.url) else { return nil }
+        let sandbox = FrameSandbox.parse(element["sandbox"])
+        guard
+            let context = parent.inlineFrameContext.descendant(
+                embeddedBy: parent.url,
+                sandboxedOrigin: parent.sandboxedOrigin || sandbox?.preservesOrigin != true
+            )
+        else { return nil }
         let markup = if case .srcdoc(let value, _) = source { value } else { "" }
         guard let reservation = context.budget.reserve(documents: 1, bytes: markup.utf8.count)
         else { return nil }
@@ -58,7 +64,7 @@ final class InlineFrameDocument {
         page.prepareInlineFrameDocument()
     }
 
-    func start(parent: Page, session: BrowserSession) {
+    func start(parent: Page, session: BrowserSession, initialViewport: @autoclosure () -> LayoutViewport?) {
         guard !started, document != nil else { return }
         started = true
         guard page.inlineFrameContext.budget.beginNavigation() else { return }
@@ -85,7 +91,7 @@ final class InlineFrameDocument {
             context: page.inlineFrameContext,
             session: session,
             scripting: parent.permitsScripting,
-            viewport: viewport,
+            viewport: viewport ?? initialViewport(),
             now: parent.frameClock
         )
     }
@@ -119,12 +125,21 @@ final class InlineFrameDocument {
         return update.applyLayout(to: &layout)
     }
 
+    func resize(to viewport: LayoutViewport) {
+        if page.viewportDidResize(
+            to: viewport.size,
+            scale: viewport.scale,
+            scrollbarStyle: viewport.scrollbarStyle
+        ) {
+            layout = nil
+        }
+    }
+
     func displayList(viewport: CGSize, scale: Double, scrollbarStyle: ScrollbarStyle) -> DisplayList {
         paint(viewport: viewport, scale: scale, scrollbarStyle: scrollbarStyle).displayList
     }
 
     func paint(viewport: CGSize, scale: Double, scrollbarStyle: ScrollbarStyle) -> LayoutResult {
-        if page.viewportDidResize(to: viewport, scale: scale, scrollbarStyle: scrollbarStyle) { layout = nil }
         if let layout {
             layout.resize(to: viewport, scale: scale, scrollbarStyle: scrollbarStyle)
         } else {
@@ -160,12 +175,6 @@ final class InlineFrameDocument {
     deinit { close() }
 }
 
-private struct FocusTraversal {
-    var focus: [FocusTarget] = []
-    var programmatic: [FocusTarget] = []
-    var documentOwners: [ObjectIdentifier: ObjectIdentifier] = [:]
-}
-
 extension Page {
     package var inlineFrameCount: Int { inlineFrames.count }
 
@@ -185,7 +194,7 @@ extension Page {
     }
 
     func synchronizeInlineFrames() {
-        let frames = document.descendants.filter { $0.tag == "iframe" }
+        let frames = document.descendants.filter { $0.namespace == .html && $0.tag == "iframe" }
         let active = Set(frames.map(ObjectIdentifier.init))
         let stale = inlineFrames.keys.filter { !active.contains($0) }
         for id in stale {
@@ -204,7 +213,12 @@ extension Page {
 
     func startFrameNavigations(using session: BrowserSession) {
         synchronizeInlineFrames()
-        for child in inlineFrames.values { child.start(parent: self, session: session) }
+        // Only new external navigations need a measurement. Share one reflow
+        // across every frame starting in this turn.
+        lazy var viewports = clientGeometry?.frameViewports()
+        for (id, child) in inlineFrames {
+            child.start(parent: self, session: session, initialViewport: viewports?[id])
+        }
     }
 
     package func inputRegions(in result: LayoutResult) -> [DocumentHitRegion] {
@@ -219,15 +233,17 @@ extension Page {
         focus: [FocusTarget], programmatic: [FocusTarget],
         documentOwners: [ObjectIdentifier: ObjectIdentifier]
     ) {
-        var targets = FocusTraversal()
-        collectFocusTargets(in: result, origin: .zero, into: &targets)
-        targets.focus.sort { lhs, rhs in
-            let lhsIndex = lhs.tabIndex ?? 0
-            let rhsIndex = rhs.tabIndex ?? 0
-            if lhsIndex == 0 || rhsIndex == 0 { return lhsIndex > rhsIndex }
-            return lhsIndex < rhsIndex
+        var focus: [FocusTarget] = []
+        var programmatic: [FocusTarget] = []
+        var documentOwners: [ObjectIdentifier: ObjectIdentifier] = [:]
+        visitFocusTargets(in: result, order: \.focusTargets, origin: .zero) { target, _ in
+            focus.append(target)
         }
-        return (targets.focus, targets.programmatic, targets.documentOwners)
+        visitFocusTargets(in: result, order: \.programmaticFocusTargets, origin: .zero) { target, owner in
+            programmatic.append(target)
+            documentOwners[target.id] = owner
+        }
+        return (focus, programmatic, documentOwners)
     }
 
     package func scrollInlineDocument(_ documentID: ObjectIdentifier, by delta: Double) -> Bool {
@@ -302,31 +318,26 @@ extension Page {
         }
     }
 
-    private func collectFocusTargets(
+    // Layout supplies both tabindex order and tree order per document. In each
+    // walk an iframe is a placeholder for its child, never an extra Tab stop.
+    private func visitFocusTargets(
         in result: LayoutResult,
+        order: KeyPath<LayoutResult, [FocusTarget]>,
         origin: CGPoint,
-        into targets: inout FocusTraversal
+        _ visit: (FocusTarget, ObjectIdentifier) -> Void
     ) {
-        let programmatic = Dictionary(
-            uniqueKeysWithValues: result.programmaticFocusTargets.map { ($0.id, $0) }
-        )
-        let eligible = Set(result.focusTargets.map(\.id))
         let documentID = ObjectIdentifier(document)
-        for node in document.descendants {
-            let id = ObjectIdentifier(node)
-            if node.tag == "iframe", let frame = inlineFrames[id], let child = frame.paintedResult,
-                let viewport = result.embeddedViewports[id]
-            {
-                frame.page.collectFocusTargets(
+        for target in result[keyPath: order] {
+            if let viewport = result.embeddedViewports[target.id] {
+                guard let frame = inlineFrames[target.id], let child = frame.paintedResult else { continue }
+                frame.page.visitFocusTargets(
                     in: child,
+                    order: order,
                     origin: viewport.origin.translated(by: origin),
-                    into: &targets
+                    visit
                 )
-            } else if let target = programmatic[id] {
-                let positioned = translated(target, by: origin)
-                targets.programmatic.append(positioned)
-                if eligible.contains(id) { targets.focus.append(positioned) }
-                targets.documentOwners[id] = documentID
+            } else {
+                visit(origin == .zero ? target : translated(target, by: origin), documentID)
             }
         }
     }

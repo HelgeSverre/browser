@@ -63,7 +63,7 @@ final class ScriptBridge {
             if dataAttributesChanged { clientGeometry?.invalidate() }
         }
     }
-    var clientGeometry: ClientGeometry?
+    let clientGeometry: ClientGeometry?
     let rectangles: RectangleInterfaces
     var titleChanged = false
     let windowTarget: DOMEventTarget
@@ -100,7 +100,7 @@ final class ScriptBridge {
     let location: DocumentLocation
     let history: ScriptHistory
     let focus: DocumentFocus
-    var viewportWidth: Double
+    var viewportWidth: Double { Double(clientGeometry?.viewport?.size.width ?? 0) }
     let computedStyle: (Node) -> [String: String]
     var cookies: CookieView?
     var writes: [String] = []
@@ -134,7 +134,7 @@ final class ScriptBridge {
         now: @escaping @Sendable () -> ContinuousClock.Instant,
         timeOrigin: ContinuousClock.Instant? = nil,
         focus: DocumentFocus,
-        viewportWidth: Double,
+        clientGeometry: ClientGeometry? = nil,
         computedStyle: @escaping (Node) -> [String: String],
         workerScriptLoader: WorkerScriptLoader? = nil
     ) {
@@ -146,7 +146,7 @@ final class ScriptBridge {
         self.document = document
         self.authorSheets = authorSheets
         self.focus = focus
-        self.viewportWidth = viewportWidth
+        self.clientGeometry = clientGeometry
         self.computedStyle = computedStyle
         let location = location ?? DocumentLocation(url: url)
         self.location = location
@@ -194,6 +194,16 @@ final class ScriptBridge {
         installStyleSheets(on: host)
         window.hostState = windowTarget
         eventListeners.installHandler("load", on: window, target: windowTarget)
+        eventListeners.installHandler("resize", on: window, target: windowTarget)
+        for (name, axis) in [("innerWidth", \CGSize.width), ("innerHeight", \CGSize.height)] {
+            window.defineThrowingAccessor(
+                name,
+                getter: { [weak clientGeometry] in
+                    .number(Double(clientGeometry?.viewport?.size[keyPath: axis] ?? 0).rounded())
+                },
+                setter: { [weak context] value in context?.setGlobal(name, value: value) }
+            )
+        }
         installMediaQueries()
         installComputedStyle()
         timers.install(in: context)
@@ -356,12 +366,17 @@ final class ScriptBridge {
         }
     }
 
-    func viewportDidResize(to width: Double) -> Bool {
-        viewportWidth = width
-        let changed = mediaQueryLists.filter { $0.update(width: width) }
-        let wasDirty = needsLayout || dataAttributesChanged
-        needsLayout = false
-        dataAttributesChanged = false
+    func viewportDidResize(from previous: CGSize?) -> Bool {
+        let width = viewportWidth
+        let widthChanged = Double(previous?.width ?? 0) != width
+        let changed = widthChanged ? mediaQueryLists.filter { $0.update(width: width) } : []
+        if previous != nil {
+            do {
+                try windowTarget.dispatchEvent(DOMEvent(type: "resize"))
+            } catch {
+                reportException(error)
+            }
+        }
         for list in changed {
             let event = DOMEvent(type: "change")
             mediaEvents[ObjectIdentifier(event)] = (list.media, list.matches)
@@ -372,7 +387,7 @@ final class ScriptBridge {
                 reportException(error)
             }
         }
-        let requiresLayout = wasDirty || needsLayout || dataAttributesChanged
+        let requiresLayout = needsLayout || dataAttributesChanged
         needsLayout = false
         dataAttributesChanged = false
         return requiresLayout
@@ -403,14 +418,25 @@ final class ScriptBridge {
 
     func parseHTMLDocument(_ source: String) throws -> JSValue {
         try checkNodeCapacity()
+        let parsed = try parseInertHTML(source)
+        let url = location.url
+        return bind(parsed, origin: HTTPOrigin(url), address: url.absoluteString)
+    }
+
+    func parseInertHTML(_ source: String, fragmentContext: Node? = nil) throws -> Node {
         let bytes = source.utf8.count
         guard bytes <= remainingParsedHTMLBytes else { throw JSError.range("HTML source limit reached") }
         remainingParsedHTMLBytes -= bytes
-        guard let parsed = HTMLParser.parseInert(source, remainingNodes: &remainingParsedHTMLNodes) else {
+        guard
+            let parsed = HTMLParser.parseInert(
+                source,
+                fragmentContext: fragmentContext,
+                remainingNodes: &remainingParsedHTMLNodes
+            )
+        else {
             throw JSError.range("HTML tree limit reached")
         }
-        let url = location.url
-        return bind(parsed, origin: HTTPOrigin(url), address: url.absoluteString)
+        return parsed
     }
 
     func wrap(_ target: DOMEventTarget?) -> JSValue {
@@ -454,12 +480,18 @@ final class ScriptBridge {
             object.defineAccessor("textContent", getter: { .string(node.textContent) }, setter: setText)
         }
         guard node.isElement else { return .object(object) }
-        if node.tag == "style" || node.tag == "link" {
-            object.defineAccessor("innerText", getter: { .string(node.textContent) }, setter: setText)
+        if node.isStyleSheetOwner {
+            if node.namespace == .html {
+                object.defineAccessor("innerText", getter: { .string(node.textContent) }, setter: setText)
+            }
             installStyleSheet(on: object, node: node)
         }
-        installElementStyle(on: object, node: node)
-        installElementFocus(on: object, node: node)
+        switch node.namespace {
+        case .html, .svg, .mathML:
+            installElementStyle(on: object, node: node)
+            installElementFocus(on: object, node: node)
+        case .other: break
+        }
         for (key, attribute) in [("id", "id"), ("className", "class")] {
             object.defineAccessor(
                 key,
@@ -471,7 +503,7 @@ final class ScriptBridge {
                 }
             )
         }
-        if node.tag == "iframe" {
+        if node.htmlInterface == .webHTMLIFrameElement {
             for attribute in ["src", "srcdoc", "sandbox"] {
                 object.defineAccessor(
                     attribute,
