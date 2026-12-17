@@ -21,7 +21,7 @@ final class SelectControl {
             if let explicit = option["label"], !explicit.isEmpty {
                 label = explicit
             } else {
-                label = option.textContent.split { " \t\n\r\u{c}".contains($0) }.joined(separator: " ")
+                label = option.textContent.asciiWhitespaceCollapsed
             }
             if option["selected"] != nil || (selected == nil && !disabled) { selected = label }
             let indent = group == nil ? 0 : ceil(box.fontSize)

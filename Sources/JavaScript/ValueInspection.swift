@@ -13,9 +13,18 @@ extension JSContext {
         }
     }
 
+    package struct Completion: Equatable, Sendable {
+        package enum Kind: String, Sendable {
+            case binding, function, method, property, accessor
+        }
+
+        package let name: String
+        package let kind: Kind
+    }
+
     /// Resolve only dotted paths through stored data. Never parse or execute
     /// partial source, and stop at shadowing accessors and proxy boundaries.
-    package func completions(for expression: String) -> [String] {
+    package func completions(for expression: String) -> [Completion] {
         guard expression.utf8.count <= 512 else { return [] }
         var path = expression.split(separator: ".", omittingEmptySubsequences: false)
         guard let last = path.popLast(), path.count <= 8 else { return [] }
@@ -27,7 +36,7 @@ extension JSContext {
                 guard binding.initialized, case .object(let object) = binding.value else { return [] }
                 target = object
             } else {
-                guard case .object(let object) = target.storedValue(name) else { return [] }
+                guard case .data(.object(let object)) = target.storedSlot(name) else { return [] }
                 target = object
             }
         }
@@ -47,7 +56,23 @@ extension JSContext {
             if object.kind == .array, "length".hasPrefix(last) { matches.insert("length") }
             cursor = object.prototype
         }
-        return Array(matches.sorted().prefix(64))
+        // Inspect only the returned names. Look up each from the receiver so that
+        // even an own property outside the enumeration budget shadows a prototype.
+        func kind(of name: String) -> Completion.Kind {
+            if path.isEmpty, let binding = interpreter.globalScope.bindings[name] {
+                guard binding.initialized, case .object(let value) = binding.value,
+                    value.proxy == nil, value.kind == .function
+                else { return .binding }
+                return .function
+            }
+            switch target.storedSlot(name) {
+            case .accessor, .host: return .accessor
+            case .data(.object(let value)) where value.proxy == nil && value.kind == .function:
+                return path.isEmpty ? .function : .method
+            default: return .property
+            }
+        }
+        return matches.sorted().prefix(64).map { Completion(name: $0, kind: kind(of: $0)) }
     }
 }
 
@@ -93,14 +118,11 @@ extension JSValue {
 }
 
 extension JSObject {
-    fileprivate func storedValue(_ name: String) -> JSValue? {
+    fileprivate func storedSlot(_ name: String) -> JSProperty.Slot? {
         var cursor: JSObject? = self
         for _ in 0..<8 {
             guard let object = cursor, object.proxy == nil else { return nil }
-            if let property = object.storage[name] {
-                guard case .data(let value) = property.slot else { return nil }
-                return value
-            }
+            if let slot = object.storage[name]?.slot { return slot }
             cursor = object.prototype
         }
         return nil

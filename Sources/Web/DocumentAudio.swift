@@ -1,0 +1,249 @@
+import DOM
+import Foundation
+import JavaScript
+import Networking
+
+/// Element state lives with the JS wrapper, even after its player is released.
+final class AudioElement {
+    let node: Node
+    var muted: Bool
+    var ended = false
+    var paused = true
+
+    init(_ node: Node) {
+        self.node = node
+        muted = node["muted"] != nil
+    }
+
+    var source: String {
+        node["src"] ?? node.children.first { $0.tag == "source" && $0["src"] != nil }?["src"] ?? ""
+    }
+}
+
+/// Only the document executor touches nodes, promises and players. Loads and
+/// device callbacks post plain messages tagged with a unique playback ID.
+final class DocumentAudio {
+    typealias OutputFactory = (Data, @escaping @Sendable (Bool) -> Void) throws -> any AudioOutput
+
+    private final class Track {
+        let id: Int
+        let element: AudioElement
+        let source: String
+        var promises: [JSHostPromise] = []
+        var load: Task<Void, Never>?
+        var player: (any AudioOutput)?
+
+        init(id: Int, element: AudioElement) {
+            self.id = id
+            self.element = element
+            source = element.source
+        }
+
+        func stop() {
+            load?.cancel()
+            player?.stop()
+        }
+    }
+
+    private enum Event: Sendable {
+        case play, pause
+        case loaded(Data?)
+        case finished(Bool)
+    }
+
+    private var inbox = DocumentInbox<(id: Int, event: Event)>()
+    private var tracks: [Int: Track] = [:]
+    private var nextID = 0
+    private var observer: (@Sendable (Bool, Bool) -> Void)?
+    private(set) var playing = false
+    private(set) var muted = false
+    var activated = false
+    var makeOutput: OutputFactory = SystemAudioOutput.init
+    var nextDeadline: ContinuousClock.Instant? { inbox.nextDeadline }
+
+    func observe(_ changed: @escaping @Sendable (Bool, Bool) -> Void) {
+        observer = changed
+        changed(playing, muted)
+    }
+
+    func observeTasks(_ wake: AsyncStream<Void>.Continuation) -> Bool {
+        inbox.observe { wake.yield() }
+        return tracks.values.contains { $0.load != nil || !$0.element.paused }
+    }
+
+    func toggleMute() {
+        muted.toggle()
+        for track in tracks.values { track.player?.muted = muted || track.element.muted }
+        observer?(playing, muted)
+    }
+
+    func applyMute(to element: AudioElement) {
+        track(for: element)?.player?.muted = muted || element.muted
+        updatePlaying()
+    }
+
+    private func updatePlaying() {
+        let active = tracks.values.contains {
+            $0.player?.playing == true && !$0.element.muted
+        }
+        guard active != playing else { return }
+        playing = active
+        observer?(playing, muted)
+    }
+
+    private func track(for element: AudioElement) -> Track? {
+        tracks.values.first { $0.element === element }
+    }
+
+    private func reserve(_ element: AudioElement) -> Track? {
+        if let existing = track(for: element) { return existing }
+        // Prefer releasing a paused player to interrupting a playing sound.
+        if tracks.count >= 4 {
+            guard let paused = tracks.values.first(where: { $0.element.paused }) else { return nil }
+            tracks.removeValue(forKey: paused.id)?.stop()
+        }
+        nextID &+= 1
+        let track = Track(id: nextID, element: element)
+        tracks[track.id] = track
+        return track
+    }
+
+    func play(_ element: AudioElement, in bridge: ScriptBridge) throws -> JSValue {
+        let promise = try bridge.context.makePromise()
+        guard activated else {
+            try bridge.context.reject(
+                promise,
+                because: JSHostException("NotAllowedError", "User input required")
+            )
+            return promise.value
+        }
+        try reconcile(in: bridge.context)
+        guard inbox.count < 128, let track = reserve(element), track.promises.count < 32 else {
+            try bridge.context.reject(promise, typeError: "Audio playback capacity exceeded")
+            return promise.value
+        }
+        if !element.paused {
+            if track.promises.isEmpty {
+                try bridge.context.resolve(promise, with: .undefined)
+            } else {
+                track.promises.append(promise)
+            }
+            return promise.value
+        }
+        element.paused = false
+        element.ended = false
+        track.promises.append(promise)
+        inbox.post((track.id, .play), at: bridge.timers.now())
+        return promise.value
+    }
+
+    func pause(_ element: AudioElement, in bridge: ScriptBridge) throws {
+        guard !element.paused, let track = track(for: element) else { return }
+        element.paused = true
+        track.player?.pause()
+        updatePlaying()
+        try reject(track, in: bridge.context)
+        inbox.post((track.id, .pause), at: bridge.timers.now())
+    }
+
+    private func reject(_ track: Track, in context: JSContext) throws {
+        let pending = track.promises
+        track.promises.removeAll()
+        for promise in pending {
+            try context.reject(promise, because: JSHostException("AbortError", "Playback interrupted"))
+        }
+    }
+
+    func reconcile(in context: JSContext) throws {
+        for (id, track) in tracks where track.source != track.element.source {
+            tracks.removeValue(forKey: id)
+            track.stop()
+            track.element.paused = true
+            track.element.ended = false
+            try reject(track, in: context)
+        }
+        updatePlaying()
+    }
+
+    func deliver(in bridge: ScriptBridge, session: BrowserSession) throws {
+        guard let (id, event) = inbox.take(before: nil), let track = tracks[id] else { return }
+        let element = track.element
+        let now = bridge.timers.now
+        switch event {
+        case .pause:
+            try element.node.dispatchEvent(DOMEvent(type: "pause"))
+            return
+        case .play:
+            try element.node.dispatchEvent(DOMEvent(type: "play"))
+            guard !element.paused, !track.promises.isEmpty, track.load == nil else { return }
+            if track.player == nil {
+                let source = track.source
+                let resources = Resources(
+                    base: bridge.location.url,
+                    session: session,
+                    network: bridge.policy.network
+                )
+                let policy = bridge.policy.audioPolicy
+                track.load = Task { [inbox] in
+                    let data = try? await resources.audio(source, policy: policy)
+                    guard !Task.isCancelled else { return }
+                    inbox.post((id, .loaded(data)), at: now())
+                }
+                return
+            }
+        case .loaded(let data):
+            track.load = nil
+            guard !element.paused else { return }
+            if let data {
+                track.player = try? makeOutput(data) { [inbox] success in
+                    inbox.post((id, .finished(success)), at: now())
+                }
+            }
+        case .finished(let success):
+            try finish(track, success: success, in: bridge.context)
+            return
+        }
+        track.player?.muted = muted || element.muted
+        guard track.player?.play() == true else {
+            try finish(track, success: false, in: bridge.context)
+            return
+        }
+        let pending = track.promises
+        track.promises.removeAll()
+        updatePlaying()
+        try element.node.dispatchEvent(DOMEvent(type: "playing"))
+        for promise in pending { try bridge.context.resolve(promise, with: .undefined) }
+    }
+
+    private func finish(_ track: Track, success: Bool, in context: JSContext) throws {
+        tracks.removeValue(forKey: track.id)
+        track.stop()
+        let element = track.element
+        element.paused = true
+        element.ended = success
+        updatePlaying()
+        if success {
+            try element.node.dispatchEvent(DOMEvent(type: "pause"))
+            try element.node.dispatchEvent(DOMEvent(type: "ended"))
+        } else {
+            try element.node.dispatchEvent(DOMEvent(type: "error"))
+            for promise in track.promises {
+                try context.reject(
+                    promise,
+                    because: JSHostException("NotSupportedError", "Audio unavailable")
+                )
+            }
+        }
+    }
+
+    func close() {
+        for track in tracks.values { track.stop() }
+        tracks.removeAll()
+        inbox = DocumentInbox()
+        let changed = playing || muted
+        playing = false
+        muted = false
+        if changed { observer?(false, false) }
+        observer = nil
+    }
+}

@@ -68,7 +68,7 @@ package struct HitRegion: Sendable {
 
     package func contains(_ point: CGPoint) -> Bool { clip.contains(point) }
 
-    package let linkID: ObjectIdentifier?
+    package let linkHref: String?
     package let focusID: ObjectIdentifier?
     package let cursor: String
     package let containsEmbeddedContent: Bool
@@ -212,7 +212,7 @@ struct InteractionGeometry {
             let cursor =
                 if !fallback.isEmpty, fallback != "auto" {
                     fallback
-                } else if action.linkID != nil {
+                } else if action.linkHref != nil {
                     "pointer"
                 } else if hit.selectableText == true {
                     "text"
@@ -222,7 +222,7 @@ struct InteractionGeometry {
             return HitRegion(
                 nodeID: id,
                 clip: hit.clip,
-                linkID: action.linkID,
+                linkHref: action.linkHref,
                 focusID: action.focusID,
                 cursor: cursor,
                 containsEmbeddedContent: hit.containsEmbeddedContent,
@@ -253,21 +253,21 @@ struct InteractionGeometry {
         return [bounds]
     }
 
-    private func action(for node: Node) -> (linkID: ObjectIdentifier?, focusID: ObjectIdentifier?)? {
-        var linkID: ObjectIdentifier?
+    private func action(for node: Node) -> (linkHref: String?, focusID: ObjectIdentifier?)? {
+        var linkHref: String?
         var focusID: ObjectIdentifier?
         var current: Node? = node
         while let candidate = current {
             if candidate["inert"] != nil || candidate["hidden"] != nil { return nil }
-            if linkID == nil, candidate.tag == "a", candidate["href"] != nil {
-                linkID = ObjectIdentifier(candidate)
+            if linkHref == nil, candidate.tag == "a" {
+                linkHref = candidate["href"]
             }
             if focusID == nil, candidate.canReceiveInteraction, !candidate.excludedFromInteraction {
                 focusID = ObjectIdentifier(candidate)
             }
             current = candidate.parent
         }
-        return (linkID, focusID)
+        return (linkHref, focusID)
     }
 
     private func isHidden(_ node: Node) -> Bool {

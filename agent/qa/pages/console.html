@@ -1,0 +1,24 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Console page</title><style>body{font:16px sans-serif;margin:40px}</style></head>
+<body><h1>Console page</h1><p id="state">waiting</p>
+<script>
+console.log("plain message", 42, {a: 1, b: [1, 2, 3]});
+console.info("info message");
+console.warn("warning message");
+console.error("error message");
+console.debug("debug message");
+var sample = {
+  name: "sample",
+  count: 3,
+  nested: {deep: true},
+  get touched() { document.title = "GETTER RAN"; return "ran"; }
+};
+setTimeout(function () {
+  console.log("timer message");
+  document.getElementById("state").textContent = "timer fired";
+}, 4000);
+function inner() { throw new Error("uncaught failure"); }
+function outer() { inner(); }
+outer();
+</script>
+</body></html>

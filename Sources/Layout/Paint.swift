@@ -177,9 +177,14 @@ extension Engine {
             }
             if !rect.isEmpty {
                 let shadows = box.shadows(in: bounds, radii: radii)
-                for shadow in shadows where !shadow.inset {
+                for var shadow in shadows where !shadow.inset {
                     let margin = shadow.blur * 1.5
                     if shadow.silhouette.insetBy(dx: -margin, dy: -margin).intersects(canvas) {
+                        shadow.coveredByOpaqueBackground =
+                            shadow.blur == 0 && shadow.spread > 0 && box !== canvasSource
+                            && box.border.horizontal == 0 && box.border.vertical == 0
+                            && ["", "border-box"].contains(box["background-clip"].lowercased())
+                            && box.backgroundColor?.w == 1
                         result.displayList.commands.append(.shadow(shadow))
                     }
                 }
@@ -365,7 +370,7 @@ extension Engine {
                 if clipLabel { result.displayList.commands.append(.restore) }
             }
             func paintChild(_ child: Box, flow: FlowPaint? = nil) {
-                let fixed = child["position"] == "fixed"
+                let fixed = child.positioning == .fixed
                 visit(
                     child,
                     at: fixed ? .zero : scrolled.origin,
@@ -507,11 +512,10 @@ extension Box {
 }
 
 extension Box {
-    fileprivate var allowsStaticIndex: Bool { display.contains("flex") || display.contains("grid") }
+    fileprivate var allowsStaticIndex: Bool { isFlex || isGrid }
 
     fileprivate func stackLevel(allowStatic: Bool) -> Int? {
-        let position = self["position"]
-        if !position.isEmpty, position != "static" { return Int(self["z-index"]) ?? 0 }
+        if positioning != .static { return Int(self["z-index"]) ?? 0 }
         if allowStatic, let level = Int(self["z-index"]) { return level }
         return insetClipPath == nil ? nil : 0
     }

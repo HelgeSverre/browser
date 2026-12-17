@@ -40,7 +40,7 @@ final class InlineFrameDocument {
         page.isLoadPending ? nil : inlineLoad ?? navigation?.ready
     }
 
-    init?(source: InlineFrameSource, element: Node, parent: Page) {
+    init?(source: InlineFrameSource, element: Node, parent: Page, inheritedBaseURL: URL) {
         let sandbox = FrameSandbox.parse(element["sandbox"])
         guard
             let context = parent.inlineFrameContext.descendant(
@@ -59,7 +59,8 @@ final class InlineFrameDocument {
             url: parent.url,
             scripting: false,
             navigationContext: parent.navigationContext,
-            inlineFrameContext: context
+            inlineFrameContext: context,
+            inheritedBaseURL: inheritedBaseURL
         )
         page.prepareInlineFrameDocument()
     }
@@ -194,18 +195,28 @@ extension Page {
     }
 
     func synchronizeInlineFrames() {
-        let frames = document.descendants.filter { $0.namespace == .html && $0.tag == "iframe" }
+        // Refresh the link base during the existing document walk after DOM changes.
+        // Scrolling a retained layout must not search the document for a base on every paint.
+        let elements = document.descendants
+        baseHref = elements.firstBaseHref
+        let frames = elements.filter { $0.namespace == .html && $0.tag == "iframe" }
         let active = Set(frames.map(ObjectIdentifier.init))
         let stale = inlineFrames.keys.filter { !active.contains($0) }
         for id in stale {
             inlineFrames.removeValue(forKey: id)?.close()
         }
+        lazy var inheritedBaseURL = linkBaseURL
         for frame in frames {
             let id = ObjectIdentifier(frame)
             let source = InlineFrameSource(frame)
             guard inlineFrames[id]?.source != source else { continue }
             inlineFrames.removeValue(forKey: id)?.close()
-            if let child = InlineFrameDocument(source: source, element: frame, parent: self) {
+            if let child = InlineFrameDocument(
+                source: source,
+                element: frame,
+                parent: self,
+                inheritedBaseURL: inheritedBaseURL
+            ) {
                 inlineFrames[id] = child
             }
         }
@@ -306,6 +317,7 @@ extension Page {
         containingFrameBoundaries: [DocumentHitRegion.Boundary] = []
     ) -> [DocumentHitRegion] {
         var regions: [DocumentHitRegion] = []
+        lazy var base = linkBaseURL
         for region in result.hitRegions {
             let rect = region.rect.offsetBy(dx: origin.x, dy: origin.y).intersection(clip)
             guard !rect.isEmpty else { continue }
@@ -317,6 +329,7 @@ extension Page {
                     focusID: region.focusID,
                     rect: rect,
                     viewportOrigin: origin,
+                    linkBase: region.linkHref == nil ? nil : base,
                     boundary: boundary,
                     containingFrameBoundaries: containingFrameBoundaries
                 )
@@ -335,6 +348,7 @@ extension Page {
                     focusID: nil,
                     rect: rect,
                     viewportOrigin: childOrigin,
+                    linkBase: nil,
                     boundary: nil,
                     containingFrameBoundaries: childBoundaries
                 )

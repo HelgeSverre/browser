@@ -10,6 +10,7 @@ let package = Package(
         .executable(name: "js", targets: ["JavaScriptShell"]),
         .executable(name: "Snapshot", targets: ["Snapshot"]),
         .executable(name: "SpecGen", targets: ["SpecGen"]),
+        .executable(name: "Gallery", targets: ["Gallery"]),
     ],
     targets: [
         .target(name: "Commands"),
@@ -35,10 +36,18 @@ let package = Package(
                 "DOM", "HTML", "CSS", "JavaScript", "WebAssemblyBindings", "Networking", "Layout", "Graphics",
             ]
         ),
+        // The shell libraries depend on nothing in this package, and no engine target imports them.
+        .target(name: "Interface"),
+        .target(name: "Workspace"),
+        .target(name: "Profile"),
         .executableTarget(
             name: "Browser",
-            dependencies: ["Web", "Rendering", "Networking", "Layout", "DOM"]
+            dependencies: [
+                "Web", "Rendering", "Networking", "Layout", "DOM", "HTML",
+                "Interface", "Workspace", "Profile",
+            ]
         ),
+        .executableTarget(name: "Gallery", dependencies: ["Interface"]),
         .executableTarget(
             name: "JavaScriptShell",
             dependencies: ["Commands", "JavaScript", "JavaScriptTesting"],
@@ -83,7 +92,13 @@ let package = Package(
             dependencies: ["Web", "Layout", "Graphics", "HTML", "DOM", "Networking", "ConformanceSupport"]
         ),
         .testTarget(name: "PixelTestTests", dependencies: ["PixelTest"]),
-        .testTarget(name: "BrowserTests", dependencies: ["Browser", "DOM", "Layout", "Networking"]),
+        .testTarget(
+            name: "BrowserTests",
+            dependencies: ["Browser", "DOM", "Layout", "Networking", "Interface", "Workspace", "Profile"]
+        ),
+        .testTarget(name: "InterfaceTests", dependencies: ["Interface"]),
+        .testTarget(name: "WorkspaceTests", dependencies: ["Workspace"]),
+        .testTarget(name: "ProfileTests", dependencies: ["Profile"]),
         .testTarget(
             name: "WebPlatformTests",
             dependencies: [

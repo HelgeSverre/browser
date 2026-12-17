@@ -1,0 +1,8 @@
+#!/bin/sh
+set -e
+here="$(cd "$(dirname "$0")" && pwd)"
+out="$here/../output/qa"
+mkdir -p "$out"
+swiftc -swift-version 6 -package-name Browser "$here/serve.swift" \
+  "$here/../../Tests/ConformanceSupport/LoopbackServer.swift" -o "$out/serve"
+exec "$out/serve"
