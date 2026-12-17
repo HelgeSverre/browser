@@ -136,6 +136,7 @@ struct ConsoleMessage: Identifiable, Equatable, Sendable {
             let named = [errorClass, message].compactMap { $0 }.joined(separator: ": ")
             return origin == .exception ? "Uncaught \(named)" : named
         }
+        if origin == .exception { return "Uncaught \(message ?? text)" }
         return text
     }
 
