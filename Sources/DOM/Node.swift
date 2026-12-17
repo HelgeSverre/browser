@@ -72,6 +72,7 @@ public final class Node: DOMEventTarget {
     var clickInProgress = false
     var hasExplicitRadioOwners = false
     var selectionDirty = false
+    var valueState: ControlValue?
     public var children: [Node] {
         didSet { nodeDocument?.selectorRevision &+= 1 }
     }
@@ -571,6 +572,7 @@ public final class Node: DOMEventTarget {
         queueMutation(
             DOMMutation(type: .attributes, target: self, attributeName: key, oldValue: oldValue)
         )
+        valueAttributeChanged(key, oldValue: oldValue)
         return true
     }
 
@@ -584,6 +586,7 @@ public final class Node: DOMEventTarget {
         queueMutation(
             DOMMutation(type: .attributes, target: self, attributeName: key, oldValue: oldValue)
         )
+        valueAttributeChanged(key, oldValue: oldValue)
         return true
     }
 
@@ -620,6 +623,13 @@ public final class Node: DOMEventTarget {
             pending.append(contentsOf: node.children.reversed())
         }
         return result
+    }
+}
+
+func isHTMLSpace(_ byte: UInt8) -> Bool {
+    switch byte {
+    case 9, 10, 12, 13, 32: true
+    default: false
     }
 }
 

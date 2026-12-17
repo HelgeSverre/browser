@@ -1,3 +1,23 @@
+import Foundation
+
+enum HTMLNumber {
+    static func parse(_ raw: String?, strict: Bool = false) -> Double? {
+        guard let raw else { return nil }
+        let token: Substring?
+        if strict {
+            token = raw.wholeMatch(of: /-?(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?/)?.0
+        } else {
+            let digits = String(
+                decoding: raw.utf8.drop(while: isHTMLSpace),
+                as: UTF8.self
+            )
+            token = digits.prefixMatch(of: /[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?/)?.0
+        }
+        guard let token, let value = Double(token), value.isFinite else { return nil }
+        return value
+    }
+}
+
 /// The sanitized numeric value of an HTML range input. The content attribute
 /// also supplies the step base when the input has no usable minimum attribute.
 package struct RangeInputValue {
@@ -5,23 +25,23 @@ package struct RangeInputValue {
     package let maximum: Double
     package let value: Double
 
-    package init(minimum: String?, maximum: String?, value: String?, step: String?) {
-        let specifiedMinimum = Self.number(minimum)
+    package init(minimum: String?, maximum: String?, value: String?, step: String?, current: String? = nil) {
+        let specifiedMinimum = HTMLNumber.parse(minimum)
         let low = specifiedMinimum ?? 0
-        let high = Self.number(maximum) ?? 100
+        let high = HTMLNumber.parse(maximum) ?? 100
         self.minimum = low
         self.maximum = high
 
         let span = high - low
         let middle = span.isFinite ? low + span / 2 : low / 2 + high / 2
-        let initial = Self.number(value, strict: true) ?? (high >= low ? middle : low)
+        let initial = HTMLNumber.parse(current ?? value, strict: true) ?? (high >= low ? middle : low)
         let bounds = low...(high >= low ? high : .infinity)
         let clamped = min(max(initial, bounds.lowerBound), bounds.upperBound)
         if step?.asciiLowercased == "any" {
             self.value = clamped
         } else {
-            let base = specifiedMinimum ?? Self.number(value) ?? 0
-            let requestedStep = Self.number(step) ?? 1
+            let base = specifiedMinimum ?? HTMLNumber.parse(value) ?? 0
+            let requestedStep = HTMLNumber.parse(step) ?? 1
             self.value = Self.snapped(
                 clamped,
                 within: bounds,
@@ -38,20 +58,10 @@ package struct RangeInputValue {
         return (value / 2 - minimum / 2) / (maximum / 2 - minimum / 2)
     }
 
-    private static func number(_ raw: String?, strict: Bool = false) -> Double? {
-        guard let raw else { return nil }
-        let token: Substring?
-        if strict {
-            token = raw.wholeMatch(of: /-?(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?/)?.0
-        } else {
-            let digits = String(
-                decoding: raw.utf8.drop(while: { [9, 10, 12, 13, 32].contains($0) }),
-                as: UTF8.self
-            )
-            token = digits.prefixMatch(of: /[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?/)?.0
-        }
-        guard let token, let value = Double(token), value.isFinite else { return nil }
-        return value
+    var serialized: String {
+        if value == 0 { return "0" }
+        let text = String(value)
+        return text.hasSuffix(".0") ? String(text.dropLast(2)) : text
     }
 
     private static func snapped(
@@ -80,7 +90,15 @@ package struct RangeInputValue {
         let half = 0.5 - min(current.ulp * 2, 1e-7)
         let closest = current - lower >= half ? lower + 1 : lower
         let index = min(max(closest, first), last)
-        let snapped = base.addingProduct(index, step)
+        var snapped = base.addingProduct(index, step)
+        // Decimal steps should not expose binary multiplication artifacts through .value.
+        if snapped != value, snapped.isFinite, base.rounded() != base || step.rounded() != step,
+            let origin = Decimal(string: String(base)), let increment = Decimal(string: String(step)),
+            let count = Decimal(string: String(index)),
+            let exact = Double((origin + count * increment).description), exact.isFinite
+        {
+            snapped = exact
+        }
         return snapped.isFinite ? min(max(snapped, bounds.lowerBound), bounds.upperBound) : value
     }
 }

@@ -820,6 +820,72 @@
      ]
     ]
    },
+   "html": {
+    "semantics": {
+     "forms": {
+      "the-textarea-element": {
+       "value-defaultValue-textContent.html": [
+        "a1a405fdbe756ae45a25d633c7d50a128290f965",
+        [
+         null,
+         {}
+        ]
+       ]
+      },
+      "the-input-element": {
+       "range-2.html": [
+        "3277dfc07fdc4f77b84bb9262910d90e836b8ca1",
+        [
+         null,
+         {}
+        ]
+       ],
+       "input-type-change-value.html": [
+        "74aeef7cd514c4994e60495cc1247fe8c7c5333f",
+        [
+         null,
+         {}
+        ]
+       ],
+       "input-value-dirty-flag.html": [
+        "5a344c5628ab947dc01b8993fea31bace312ac36",
+        [
+         null,
+         {}
+        ]
+       ],
+       "input-value-invalidstateerr.html": [
+        "78e6624e7c47b95baad57160782b530230b2f9cd",
+        [
+         null,
+         {}
+        ]
+       ],
+       "type-change-text-to-file-to-text.html": [
+        "b51a12b5de230e84b1612e5520bf31470ec09d13",
+        [
+         null,
+         {}
+        ]
+       ],
+       "number.html": [
+        "f7b6f189ce3a1d45258497a046e7a2ab4209d0cd",
+        [
+         null,
+         {}
+        ]
+       ],
+       "url.html": [
+        "aafa0ced9dae329d7caae76992ea24b8126e15ac",
+        [
+         null,
+         {}
+        ]
+       ]
+      }
+     }
+    }
+   },
    "streams": {
     "piping": {
      "close-propagation-backward.any.js": [
