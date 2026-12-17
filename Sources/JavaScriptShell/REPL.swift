@@ -118,7 +118,7 @@ struct REPL {
         case .undefined:
             return ""
         case .string(let text):
-            return style.green(String(reflecting: text))
+            return style.green(String(reflecting: text.text))
         case .number, .bigInt, .boolean:
             return style.yellow(value.inspectedDescription)
         case .null:

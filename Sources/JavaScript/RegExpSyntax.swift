@@ -168,22 +168,22 @@ final class JSRegExpParser {
     /// Whether case is ignored at the current position, which modifier groups change.
     private var ignoresCase: Bool
 
-    private init(_ source: String, _ flags: JSRegExpFlags, maximumGroups: Int) {
+    private init(_ source: JSString, _ flags: JSRegExpFlags, maximumGroups: Int) {
         self.flags = flags
         isUnicode = flags.isUnicode
         isSets = flags.contains(.unicodeSets)
         ignoresCase = flags.contains(.ignoreCase)
         self.maximumGroups = maximumGroups
-        units = isUnicode ? source.unicodeScalars.map(\.value) : source.utf16.map(UInt32.init)
+        units = isUnicode ? source.codePoints : source.utf16.map(UInt32.init)
     }
 
     static func parse(
-        _ source: String,
+        _ source: JSString,
         flags: JSRegExpFlags,
         maximumSourceLength: Int,
         maximumGroups: Int
     ) throws -> JSRegExpPattern {
-        guard source.utf8.count <= maximumSourceLength else {
+        guard source.byteCount <= maximumSourceLength else {
             throw JSError.budgetExceeded("regular expression source is larger than maximumSourceLength")
         }
         let parser = JSRegExpParser(source, flags, maximumGroups: maximumGroups)

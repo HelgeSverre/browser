@@ -140,15 +140,16 @@ extension JSParser {
 
     private func moduleName() throws -> String {
         if case .string = current.kind {
-            guard !current.hasUnpairedSurrogate else {
+            let name = try moduleString()
+            guard name.isWellFormed else {
                 throw JSSyntaxFailure("unpaired surrogate in module export name")
             }
-            return try moduleString()
+            return name.text
         }
         return try propertyName()
     }
 
-    private func moduleString() throws -> String {
+    private func moduleString() throws -> JSString {
         guard case .string(let value) = current.kind else {
             throw JSSyntaxFailure("expected string literal")
         }
@@ -162,15 +163,15 @@ extension JSParser {
         var attributes: [JSModuleRequest.Attribute] = []
         if consumeKeyword("with") {
             try expect("{")
-            var keys: Set<[UInt16]> = []
+            var keys: Set<JSString> = []
             while !consume("}") {
-                let key: String
+                let key: JSString
                 if case .string = current.kind {
                     key = try moduleString()
                 } else {
-                    key = try propertyName()
+                    key = JSString(try propertyName())
                 }
-                guard keys.insert(Array(key.utf16)).inserted else {
+                guard keys.insert(key).inserted else {
                     throw JSSyntaxFailure("duplicate import attribute '\(key)'")
                 }
                 try expect(":")

@@ -194,7 +194,7 @@ extension JSInterpreter {
             {
                 length = 2
             }
-            let text = String(decoding: units[state.index..<state.index + length], as: UTF16.self)
+            let text = JSString(utf16: units[state.index..<state.index + length])
             state.index += length
             return interpreter.iteratorResult(.string(text), done: false)
         }
@@ -209,7 +209,7 @@ extension JSInterpreter {
                 let iterator = interpreter.makeObject(prototype: stringIteratorPrototype)
                 iterator.iteration = JSIterationState(
                     target: nil,
-                    units: Array(try interpreter.toString(this).utf16),
+                    units: try interpreter.toJSString(this).utf16,
                     kind: .values
                 )
                 return .object(iterator)
