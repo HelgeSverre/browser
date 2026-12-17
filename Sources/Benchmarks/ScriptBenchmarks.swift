@@ -42,6 +42,27 @@ enum ScriptBenchmarks {
                 """,
             expected: 32 * 127 * 128 / 2
         ),
+        // Each visit creates methods that capture the current node's bindings.
+        // Heap numbering assigns the nodes consecutive values from 1 through 4095.
+        ScriptWorkload(
+            name: "js.tree-visitor",
+            source: """
+                (function () {
+                    "use strict";
+                    function visit(index, depth = 0) {
+                        const node = {
+                            value() { return index; },
+                            left() { return visit(2 * index, depth + 1); },
+                            right() { return visit(2 * index + 1, depth + 1); }
+                        };
+                        if (depth === 11) return node.value();
+                        return node.value() + node.left() + node.right();
+                    }
+                    return visit(1);
+                })
+                """,
+            expected: 4_095 * 4_096 / 2
+        ),
     ]
 
     static func make() -> [Benchmark] {
