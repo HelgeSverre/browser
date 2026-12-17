@@ -292,3 +292,10 @@ extension JSPromiseCapability: JSReferenceHolder {
         graph.visit(reject)
     }
 }
+
+extension JSIteratorRecord: JSReferenceHolder {
+    func visitReferences(_ graph: inout JSReferenceGraph) {
+        graph.visit(iterator)
+        graph.visit(next)
+    }
+}

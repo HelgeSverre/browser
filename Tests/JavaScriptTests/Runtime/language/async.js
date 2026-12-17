@@ -60,20 +60,25 @@ describe("async functions", () => {
         });
     });
 
-    test("rejections, thenables, and captured assignment references resume correctly", () => {
+    test("rejections, thenables, captured assignment references and rejected member bases resume correctly", () => {
         const trace = [];
         const target = { value: 1 };
         function reference() { trace.push("reference"); return target; }
         async function rejected() { await Promise.reject("reason"); }
         async function adopted() { return await { then(resolve) { resolve("thenable"); } }; }
         async function add() { reference().value += await Promise.resolve(2); return target.value; }
+        async function member() {
+            try { return (await Promise.reject("base"))[reference()]; } catch (reason) { return reason; }
+        }
         return rejected().catch(reason => trace.push("reject:" + reason))
             .then(() => adopted())
             .then(value => trace.push("adopt:" + value))
             .then(() => add())
             .then(value => trace.push("sum:" + value))
+            .then(() => member())
+            .then(value => trace.push("member:" + value))
             .then(() => {
-            expect(trace).toEqual(["reject:reason", "adopt:thenable", "reference", "sum:3"]);
+            expect(trace).toEqual(["reject:reason", "adopt:thenable", "reference", "sum:3", "member:base"]);
             });
     });
 
