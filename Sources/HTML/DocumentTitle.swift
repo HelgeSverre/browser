@@ -6,12 +6,7 @@ extension Node {
     package var documentTitle: String? {
         guard let title = titleElement else { return nil }
         let text: String = title.children.lazy.filter { $0.tag == "#text" }.map(\.data).joined()
-        return text.unicodeScalars.split {
-            switch $0 {
-            case "\t", "\n", "\u{c}", "\r", " ": true
-            default: false
-            }
-        }.map(String.init).joined(separator: " ")
+        return text.asciiWhitespaceCollapsed
     }
 
     package func setDocumentTitle(_ text: String) {

@@ -291,4 +291,13 @@ extension String {
         guard utf8.contains(where: { (65...90).contains($0) }) else { return self }
         return String(decoding: utf8.map { (65...90).contains($0) ? $0 + 32 : $0 }, as: UTF8.self)
     }
+
+    /// Infra's "strip and collapse ASCII whitespace": each run of ASCII whitespace becomes one space and
+    /// none is left at either end. It splits scalars, because CR LF is a single `Character`.
+    /// https://infra.spec.whatwg.org/#strip-and-collapse-ascii-whitespace
+    package var asciiWhitespaceCollapsed: String {
+        unicodeScalars.split { " \t\n\r\u{c}".unicodeScalars.contains($0) }.map(String.init).joined(
+            separator: " "
+        )
+    }
 }
