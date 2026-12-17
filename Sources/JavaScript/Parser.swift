@@ -136,7 +136,7 @@ final class JSParser {
 
     let tokens: [JSToken]
     let maximumTokens: Int
-    var sourcePositions: [JSSourcePosition]?
+    var sourcePositions: JSParseLocations.Positions?
     var index = 0
     var state: FunctionState
     // Depth limits bound the grammar independently of the native stack.
