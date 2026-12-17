@@ -672,10 +672,14 @@ final class JSScope {
 
 /// UTF-16 views of string values. The engine stores Swift strings, so lone surrogates are not preserved.
 enum JSText {
-    static func unit(_ text: String, at index: Int) -> String? {
+    static func codeUnit(_ text: String, at index: Int) -> UInt16? {
         let units = text.utf16
         guard index >= 0, index < units.count else { return nil }
-        let unit = units[units.index(units.startIndex, offsetBy: index)]
+        return units[units.index(units.startIndex, offsetBy: index)]
+    }
+
+    static func unit(_ text: String, at index: Int) -> String? {
+        guard let unit = codeUnit(text, at: index) else { return nil }
         return String(decoding: [unit], as: UTF16.self)
     }
 
