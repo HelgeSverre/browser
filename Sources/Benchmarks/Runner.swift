@@ -21,7 +21,7 @@ enum Runner {
 
     static func workloads() -> [Benchmark] {
         DocumentBenchmarks.make() + FrameBenchmarks.make() + ScriptBenchmarks.make()
-            + BrowserBenchmarks.make()
+            + BrowserBenchmarks.make() + InteractionBenchmarks.make()
     }
 
     static func run(_ arguments: [String]) async throws {
