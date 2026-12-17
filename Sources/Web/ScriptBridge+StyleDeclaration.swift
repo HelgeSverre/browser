@@ -142,6 +142,7 @@ extension ScriptBridge {
 }
 
 let cssOMCommonProperties: Set<String> = [
+    "border", "padding", "box-sizing", "writing-mode", "inline-size", "block-size",
     "background-color", "border-bottom-color", "border-left-color", "border-right-color", "border-top-color",
     "color", "display", "float", "font-family", "font-size", "font-style", "font-weight", "height",
     "font-width", "font-stretch", "line-height",

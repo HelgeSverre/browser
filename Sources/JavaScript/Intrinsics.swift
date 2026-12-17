@@ -686,7 +686,12 @@ extension JSInterpreter {
 
     // MARK: Function
 
-    private func createDynamicFunction(_ arguments: [JSValue], newTarget: JSObject?, isAsync: Bool) throws
+    private func createDynamicFunction(
+        _ arguments: [JSValue],
+        newTarget: JSObject?,
+        isAsync: Bool,
+        isGenerator: Bool = false
+    ) throws
         -> JSValue
     {
         let parameters = try arguments.dropLast().map { try toString($0) }.joined(separator: ",")
@@ -696,12 +701,13 @@ extension JSInterpreter {
                 parameters: parameters,
                 body: body,
                 isAsync: isAsync,
+                isGenerator: isGenerator,
                 limits: limits
             )
             let function = makeFunction(node, scope: globalScope)
             function.prototype = try prototype(
                 forNew: newTarget,
-                default: isAsync ? asyncFunctionPrototype : functionPrototype
+                default: functionPrototype(for: node)
             )
             return .object(function)
         } catch let failure as JSSyntaxFailure {
@@ -723,6 +729,16 @@ extension JSInterpreter {
         asyncFunction.prototype = function
         asyncFunctionPrototype.storage["constructor"]?.writable = false
         defineTag(asyncFunctionPrototype, "AsyncFunction")
+
+        let asyncGenerator = makeConstructor(
+            "AsyncGeneratorFunction",
+            1,
+            prototype: asyncGeneratorFunctionPrototype
+        ) { js, _, args, target in
+            try js.createDynamicFunction(args, newTarget: target, isAsync: true, isGenerator: true)
+        }
+        asyncGenerator.prototype = function
+        asyncGeneratorFunctionPrototype.storage["constructor"]?.writable = false
 
         method(functionPrototype, "call", 1) { interpreter, this, arguments, _ in
             try interpreter.call(

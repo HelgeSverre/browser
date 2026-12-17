@@ -30,7 +30,14 @@ struct JSSyntaxFailure: Error, Equatable {
     }
 }
 
-struct JSToken {
+/// Raw segments stay uncooked until the parser knows whether a tag precedes
+/// the template. Substitutions are tokenized once, in the surrounding lexical goal.
+struct JSTemplateToken: Equatable {
+    var segments: [String] = []
+    var substitutions: [[JSToken]] = []
+}
+
+struct JSToken: Equatable {
     enum Kind: Equatable {
         case eof
         case identifier(String)
@@ -38,7 +45,7 @@ struct JSToken {
         case number(Double)
         case bigInt(JSBigInt)
         case string(String)
-        case template(String)
+        case template(JSTemplateToken)
         case punctuator(String)
         /// `#name`, without the `#`.
         case privateName(String)
@@ -86,11 +93,16 @@ final class JSLexer {
     }
 
     func lex(recording locations: JSParseLocations? = nil) throws -> [JSToken] {
-        var result: [JSToken] = []
         if matches("#!") {
             // A hashbang comment is only recognised at the start of the source.
             while index < scalars.count, !JSLexer.isLineTerminator(scalars[index]) { index += 1 }
         }
+        return try readTokens(recording: locations, interpolation: false)
+    }
+
+    private func readTokens(recording locations: JSParseLocations?, interpolation: Bool) throws -> [JSToken] {
+        var result: [JSToken] = []
+        var braceDepth = 0
         while true {
             // EOF counts too. Reject before scanning or growing either token table again.
             guard result.count < maximumTokens else {
@@ -99,6 +111,16 @@ final class JSLexer {
             try skipTrivia()
             locations?.tokenStarts.append(index)
             var token = try nextToken(after: result)
+            if interpolation {
+                switch token.kind {
+                case .punctuator("{"): braceDepth += 1
+                case .punctuator("}") where braceDepth == 0: token.kind = .eof
+                case .punctuator("}"): braceDepth -= 1
+                case .eof:
+                    throw JSSyntaxFailure("unterminated template interpolation", atEndOfInput: true)
+                default: break
+                }
+            }
             token.newlineBefore = sawNewline
             sawNewline = false
             result.append(token)
@@ -417,31 +439,35 @@ final class JSLexer {
     // MARK: Templates
 
     private func readTemplate() throws -> JSToken {
-        index += 1
-        let start = index
-        try skipTemplateBody()
-        var raw = String.UnicodeScalarView()
-        raw.append(contentsOf: scalars[start..<index])
-        index += 1
-        return JSToken(kind: .template(String(raw)))
-    }
-
-    /// Advances to the closing backtick of the template whose body starts at `index`.
-    private func skipTemplateBody() throws {
         guard templateNesting < JSLexer.maximumTemplateNesting else {
             throw JSError.range("template literal nesting is too deep")
         }
         templateNesting += 1
-        defer { templateNesting -= 1 }
+        let outerNewline = sawNewline
+        defer {
+            templateNesting -= 1
+            sawNewline = outerNewline
+        }
+
+        var template = JSTemplateToken()
+        index += 1
+        var start = index
         while index < scalars.count {
             let scalar = scalars[index]
             if scalar == "\\" {
                 index += 2
-            } else if scalar == "`" {
-                return
-            } else if scalar == "$", peek(1) == "{" {
+            } else if scalar == "`" || (scalar == "$" && peek(1) == "{") {
+                var raw = String.UnicodeScalarView()
+                raw.append(contentsOf: scalars[start..<index])
+                template.segments.append(String(raw))
+                if scalar == "`" {
+                    index += 1
+                    return JSToken(kind: .template(template))
+                }
                 index += 2
-                try skipInterpolation()
+                sawNewline = false
+                template.substitutions.append(try readTokens(recording: nil, interpolation: true))
+                start = index
             } else {
                 index += 1
             }
@@ -449,40 +475,10 @@ final class JSLexer {
         throw JSSyntaxFailure("unterminated template literal", atEndOfInput: true)
     }
 
-    /// Advances past the `}` that closes the interpolation whose expression starts at `index`.
-    private func skipInterpolation() throws {
-        var depth = 1
-        while index < scalars.count {
-            let scalar = scalars[index]
-            switch scalar {
-            case "{":
-                depth += 1
-                index += 1
-            case "}":
-                depth -= 1
-                index += 1
-                if depth == 0 { return }
-            case "'", "\"": _ = try readString()
-            case "`":
-                index += 1
-                try skipTemplateBody()
-                index += 1
-            default: index += 1
-            }
-        }
-        throw JSSyntaxFailure("unterminated template interpolation", atEndOfInput: true)
-    }
-
-    /// Splits the raw text of a template literal into cooked strings and interpolated expression sources.
-    /// Splits the source of a template into its cooked strings, raw strings and interpolated sources.
     /// A tagged template tolerates invalid escapes: the cooked string of such a segment is nil.
-    static func templateParts(of raw: String, tagged: Bool = false) throws -> (
-        strings: [String?], raw: [String], expressions: [String]
-    ) {
+    static func templateSegment(_ raw: String, tagged: Bool) throws -> (cooked: String?, raw: String) {
+        guard raw.utf8.contains(0x5C) || raw.utf8.contains(0x0D) else { return (raw, raw) }
         let lexer = JSLexer(source: raw, maximumTokens: 0)
-        var strings: [String?] = []
-        var rawStrings: [String] = []
-        var expressions: [String] = []
         var cooked: String.UnicodeScalarView? = String.UnicodeScalarView()
         var literal = String.UnicodeScalarView()
         while lexer.index < lexer.scalars.count {
@@ -507,17 +503,6 @@ final class JSLexer {
                         literal.append("\n")
                     }
                 }
-            } else if scalar == "$", lexer.peek(1) == "{" {
-                lexer.index += 2
-                let start = lexer.index
-                try lexer.skipInterpolation()
-                var source = String.UnicodeScalarView()
-                source.append(contentsOf: lexer.scalars[start..<(lexer.index - 1)])
-                strings.append(cooked.map { String($0) })
-                rawStrings.append(String(literal))
-                expressions.append(String(source))
-                cooked = String.UnicodeScalarView()
-                literal = String.UnicodeScalarView()
             } else if scalar == "\r" {
                 // Template values normalise CRLF and CR to LF.
                 lexer.index += 1
@@ -530,9 +515,7 @@ final class JSLexer {
                 lexer.index += 1
             }
         }
-        strings.append(cooked.map { String($0) })
-        rawStrings.append(String(literal))
-        return (strings, rawStrings, expressions)
+        return (cooked.map { String($0) }, String(literal))
     }
 
     private func readNumber() throws -> JSToken {

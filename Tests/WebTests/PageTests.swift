@@ -113,6 +113,38 @@ import Web
         #expect(page.title == "childList,characterData")
     }
 
+    @Test func base64UsesBinaryStringsAndForgivingDecoding() async throws {
+        let page = Page(
+            html: #"""
+                <script>
+                  const binary = "\x00\x80\xff";
+                  const invalid = [() => btoa("\u0100"), () => btoa("\ud800"),
+                    ...["a", "YQ=", "YQ===", "Y-Q_", "Y\vQ=="].map(s => () => atob(s))];
+                  function fails(fn, kind) {
+                    try { fn(); } catch (e) { return e instanceof kind; }
+                    return false;
+                  }
+                  if (btoa.length === 1 && atob.length === 1 &&
+                      btoa(binary) === "AID/" && atob("AID/") === binary &&
+                      atob(" Y\tQ\n=\r=\f") === "a" && atob("YQ") === "a" && atob("YWI") === "ab" &&
+                      btoa({toString: () => "a"}) === "YQ==" && atob(btoa(null)) === "null" &&
+                      fails(() => atob(), TypeError) && fails(() => btoa(), TypeError) &&
+                      fails(() => btoa(Symbol()), TypeError) &&
+                      invalid.every(fn => {
+                        try { fn(); } catch (e) {
+                          return e instanceof DOMException && e.name === "InvalidCharacterError" && e.code === 5;
+                        }
+                        return false;
+                      })) document.title = "ok";
+                </script>
+                """#,
+            url: origin
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "ok")
+    }
+
     @Test func textEncodingUsesUint8ViewsAndStreamingUTF8State() async throws {
         let page = Page(
             html: """

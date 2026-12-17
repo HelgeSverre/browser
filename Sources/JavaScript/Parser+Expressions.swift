@@ -14,7 +14,7 @@ extension JSParser {
             if case .identifier("yield") = current.kind, !current.escaped, state.allowsYield {
                 advance()
                 if current.newlineBefore { return .yield(nil) }
-                if consume("*") { throw JSSyntaxFailure.unsupported("yield delegation") }
+                if consume("*") { return .yieldStar(try assignment(allowIn: allowIn)) }
                 if case .punctuator(let token) = current.kind, [";", "}", ")", "]", ",", ":"].contains(token)
                 {
                     return .yield(nil)
@@ -174,13 +174,18 @@ extension JSParser {
         return try postfix(leftHandSide())
     }
 
-    private func prefixExpression() throws -> JSExpression? {
-        if case .identifier("await") = current.kind, !current.escaped,
+    func consumeAwait() -> Bool {
+        guard case .identifier("await") = current.kind, !current.escaped,
             state.allowsAwait || (goal == .module && !state.isFunction)
-        {
-            // Finish validating module syntax before reporting that execution is unsupported.
-            if !state.allowsAwait, topLevelAwaitTokenIndex == nil { topLevelAwaitTokenIndex = index }
-            advance()
+        else { return false }
+        // Finish validating module syntax before reporting that execution is unsupported.
+        if !state.allowsAwait, topLevelAwaitTokenIndex == nil { topLevelAwaitTokenIndex = index }
+        advance()
+        return true
+    }
+
+    private func prefixExpression() throws -> JSExpression? {
+        if consumeAwait() {
             return .await(try recursing { try unary() })
         }
         if isPunctuator("++") || isPunctuator("--") {
@@ -248,8 +253,8 @@ extension JSParser {
                     callee = .member(callee, key)
                 } else if isPunctuator("?.") {
                     throw JSSyntaxFailure("an optional chain cannot be the callee of 'new'")
-                } else if case .template(let raw) = current.kind {
-                    let (parts, expressions) = try consumeLiteral { try templateParts(raw, tagged: true) }
+                } else if case .template(let literal) = current.kind {
+                    let (parts, expressions) = try consumeLiteral { try templateParts(literal, tagged: true) }
                     callee = .taggedTemplate(
                         callee,
                         JSTemplateSite(cooked: parts.strings, raw: parts.raw),
@@ -309,8 +314,8 @@ extension JSParser {
                 guard !isOptionalChain else {
                     throw JSSyntaxFailure("a template cannot follow an optional chain")
                 }
-                guard case .template(let raw) = current.kind else { break }
-                let (parts, expressions) = try consumeLiteral { try templateParts(raw, tagged: true) }
+                guard case .template(let literal) = current.kind else { break }
+                let (parts, expressions) = try consumeLiteral { try templateParts(literal, tagged: true) }
                 value = .taggedTemplate(
                     value,
                     JSTemplateSite(cooked: parts.strings, raw: parts.raw),
@@ -326,7 +331,7 @@ extension JSParser {
     private func primary() throws -> JSExpression {
         switch current.kind {
         case .keyword("function"): return try functionExpression()
-        case .identifier("async") where peek() == .keyword("function") && !tokens[index + 1].newlineBefore:
+        case .identifier("async") where startsAsyncFunction:
             advance()
             return try functionExpression(isAsync: true)
         case .keyword("class"): return try classExpression()
@@ -367,13 +372,19 @@ extension JSParser {
         }
     }
 
+    var startsAsyncFunction: Bool {
+        !current.escaped && peek() == .keyword("function") && !tokens[index + 1].newlineBefore
+    }
+
     private func functionExpression(isAsync: Bool = false) throws -> JSExpression {
         advance()
         let isGenerator = consume("*")
-        if isAsync, isGenerator { throw JSSyntaxFailure.unsupported("an async generator function") }
         var name: String?
         if case .identifier(let value) = current.kind {
             try checkIdentifier(value, token: current)
+            if (isAsync && value == "await") || (isGenerator && value == "yield") {
+                throw JSSyntaxFailure("invalid function expression name")
+            }
             name = value
             advance()
         }
@@ -419,8 +430,8 @@ extension JSParser {
             if token.legacyOctal, state.strict { throw JSSyntaxFailure("octal escape in strict mode code") }
             advance()
             return .literal(.string(value))
-        case .template(let raw):
-            return try consumeLiteral { try template(raw) }
+        case .template(let literal):
+            return try consumeLiteral { try template(literal) }
         case .regularExpression(let pattern, let flags):
             return try consumeLiteral { .regExp(pattern, try JSInterpreter.compileRegExp(pattern, flags)) }
         case .identifier(let name):
@@ -479,12 +490,11 @@ extension JSParser {
                 if !isPunctuator("}") { try expect(",") }
                 continue
             }
+            let isAsync = consumeAsyncMethodPrefix()
             let isGenerator = consume("*")
             var kind = JSPropertyNode.Kind.value
-            let isAsync = try consumeAsyncMethodPrefix()
-            if isGenerator, isAsync { throw JSSyntaxFailure.unsupported("an async generator method") }
             let keyToken = current
-            if !isAsync, case .identifier(let word) = keyToken.kind, !keyToken.escaped,
+            if !isAsync, !isGenerator, case .identifier(let word) = keyToken.kind, !keyToken.escaped,
                 ["get", "set"].contains(word)
             {
                 switch peek() {
@@ -496,18 +506,10 @@ extension JSParser {
                 }
             }
             let (key, fixedName) = try propertyKey()
-            if isGenerator && !isPunctuator("(") {
-                throw JSSyntaxFailure("expected '(' after a generator method name")
+            if (isAsync || isGenerator) && !isPunctuator("(") {
+                throw JSSyntaxFailure("expected '(' after a method name")
             }
-            if isAsync {
-                guard isPunctuator("(") else {
-                    throw JSSyntaxFailure("expected '(' after an async method name")
-                }
-                let node = try function(name: nil, isMethod: true, isAsync: true)
-                node.inferredName = fixedName
-                properties.append(JSPropertyNode(key: key, kind: .value, value: .function(node)))
-            } else if kind != .value {
-                if isGenerator { throw JSSyntaxFailure("a generator cannot be an accessor") }
+            if kind != .value {
                 let node = try function(name: nil, isMethod: true)
                 node.inferredName = fixedName.map { (kind == .getter ? "get " : "set ") + $0 }
                 let count = node.formals?.count ?? node.parameters.count
@@ -517,7 +519,7 @@ extension JSParser {
                 }
                 properties.append(JSPropertyNode(key: key, kind: kind, value: .function(node)))
             } else if isPunctuator("(") {
-                let node = try function(name: nil, isMethod: true, isGenerator: isGenerator)
+                let node = try function(name: nil, isMethod: true, isAsync: isAsync, isGenerator: isGenerator)
                 node.inferredName = fixedName
                 properties.append(JSPropertyNode(key: key, kind: .value, value: .function(node)))
             } else if consume(":") {
@@ -553,7 +555,7 @@ extension JSParser {
     }
 
     /// Consumes the contextual `async` prefix of a method, leaving an ordinary property named `async` alone.
-    func consumeAsyncMethodPrefix() throws -> Bool {
+    func consumeAsyncMethodPrefix() -> Bool {
         guard case .identifier("async") = current.kind, !current.escaped, !tokens[index + 1].newlineBefore
         else {
             return false
@@ -562,8 +564,6 @@ extension JSParser {
         case .punctuator(":"), .punctuator("("), .punctuator(","), .punctuator("}"), .punctuator("="),
             .punctuator(";"):
             return false
-        case .punctuator("*"):
-            throw JSSyntaxFailure.unsupported("an async generator method")
         default:
             advance()
             return true
@@ -610,20 +610,18 @@ extension JSParser {
         }
     }
 
-    private func template(_ raw: String) throws -> JSExpression {
-        let (parts, expressions) = try templateParts(raw, tagged: false)
+    private func template(_ literal: JSTemplateToken) throws -> JSExpression {
+        let (parts, expressions) = try templateParts(literal, tagged: false)
         return .template(parts.strings.map { $0 ?? "" }, expressions)
     }
 
-    private func templateParts(_ raw: String, tagged: Bool) throws -> (
-        (strings: [String?], raw: [String], expressions: [String]), [JSExpression]
+    private func templateParts(_ literal: JSTemplateToken, tagged: Bool) throws -> (
+        (strings: [String?], raw: [String]), [JSExpression]
     ) {
-        let parts = try JSLexer.templateParts(of: raw, tagged: tagged)
+        let segments = try literal.segments.map { try JSLexer.templateSegment($0, tagged: tagged) }
         let templateIndex = index - 1
         var expressions: [JSExpression] = []
-        for source in parts.expressions {
-            let tokens = try JSLexer(source: source, maximumTokens: maximumTokens, isModule: goal == .module)
-                .lex()
+        for tokens in literal.substitutions {
             let parser = JSParser(tokens: tokens, parent: self)
             let value = try parser.expression()
             guard parser.current.kind == .eof else {
@@ -635,7 +633,7 @@ extension JSParser {
             }
             expressions.append(value)
         }
-        return (parts, expressions)
+        return ((segments.map(\.cooked), segments.map(\.raw)), expressions)
     }
 }
 
