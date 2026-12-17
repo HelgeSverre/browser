@@ -80,6 +80,20 @@ describe("synchronous generators", () => {
         expect(trace).toEqual(["reason", "finally"]);
     });
 
+    test("return during a default closes nested iterators from the inside out", () => {
+        const trace = [];
+        function* items(tag, value) {
+            try { yield value; } finally { trace.push(tag); }
+        }
+        function* read() {
+            const [[n = yield 1]] = items("outer", items("inner"));
+        }
+        const iterator = read();
+        expect(iterator.next().value).toBe(1);
+        expect(iterator.return(5)).toEqual({ value: 5, done: true });
+        expect(trace).toEqual(["inner", "outer"]);
+    });
+
     test("return continues through a yielding finally block", () => {
         function* protected() {
             try {

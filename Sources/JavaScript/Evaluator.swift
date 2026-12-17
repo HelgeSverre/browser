@@ -43,19 +43,14 @@ struct JSSwitchSearch {
 /// The right-hand side of a for-in/of loop sees uninitialized lexical names.
 /// Each iteration binds the same pattern in a fresh environment.
 struct JSIterationBinding {
-    private let target: JSPattern
-    private let mode: JSBindingMode
+    let target: JSPattern
+    let mode: JSBindingMode
     private let names: [String]
 
     init(_ kind: JSVariableKind?, _ target: JSPattern) {
         self.target = target
-        if kind == .let || kind == .const {
-            mode = .lexical(mutable: kind == .let)
-            names = target.boundNames
-        } else {
-            mode = kind == .var ? .variable : .assign
-            names = []
-        }
+        mode = JSBindingMode(kind)
+        names = kind == .let || kind == .const ? target.boundNames : []
     }
 
     func makeScope(_ interpreter: JSInterpreter, in parent: JSScope) -> JSScope {
@@ -283,7 +278,7 @@ extension JSInterpreter {
             try bind(
                 pattern,
                 to: value(),
-                mode: kind == .var ? .variable : .lexical(mutable: kind == .let),
+                mode: JSBindingMode(kind),
                 in: scope
             )
         } else if kind == .var {

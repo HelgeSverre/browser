@@ -17,6 +17,7 @@ final class JSAsyncExecution: JSReferenceHolder {
         case value(JSValue?)
         case reference(AssignmentReference)
         case iterator(JSIteratorRecord)
+        case binding(JSDestructuring)
         case completion(JSCompletion)
         /// A thrown value, or the value of a generator's `return()`, held apart from its error.
         case thrown(JSValue, generatorReturn: Bool)
@@ -95,6 +96,7 @@ final class JSAsyncExecution: JSReferenceHolder {
                 graph.visit(value)
             case .reference(.binding(_, let scope)): graph.visit(scope)
             case .iterator(let record): graph.visit(record: record)
+            case .binding(let binding): graph.visit(record: binding)
             case .failure: break
             }
         }
@@ -393,19 +395,24 @@ final class JSAsyncExecution: JSReferenceHolder {
         }
 
         let handlerScope = interpreter.makeScope(parent: scope)
-        do {
-            if let parameter {
-                handlerScope.isCatchParameter = parameter.isIdentifier
-                for name in parameter.boundNames {
-                    handlerScope.bindings[name] = JSScope.Binding(value: .undefined, initialized: false)
-                }
-                try interpreter.bind(parameter, to: thrown, mode: .parameter, in: handlerScope)
+        unowned let frame = self
+        func finish(_ result: Result<JSCompletion, Error>) {
+            frame.executeFinally(finalizer, after: result, completion: completion)
+        }
+        guard let parameter else {
+            executeBlock(handler, in: handlerScope, completion: finish)
+            return
+        }
+        handlerScope.isCatchParameter = parameter.isIdentifier
+        for name in parameter.boundNames {
+            handlerScope.bindings[name] = JSScope.Binding(value: .undefined, initialized: false)
+        }
+        let binding = nestedExecution(in: handlerScope)
+        binding.bind(parameter, to: thrown, mode: .parameter) { [unowned binding] result in
+            switch result {
+            case .failure(let error): finish(.failure(error))
+            case .success: binding.executeBlock(handler, in: binding.scope, completion: finish)
             }
-            executeBlock(handler, in: handlerScope) { [unowned self] result in
-                self.executeFinally(finalizer, after: result, completion: completion)
-            }
-        } catch {
-            executeFinally(finalizer, after: .failure(error), completion: completion)
         }
     }
 
@@ -632,11 +639,20 @@ final class JSAsyncExecution: JSReferenceHolder {
                         finish(.success(.normal(frame.value(at: depth + 1))))
                         return
                     }
-                    let bodyScope = try interpreter.closingOnThrow(record) {
-                        try binding.bind(item, using: interpreter, in: frame.scope)
-                    }
+                    let iteration = frame.nestedExecution(
+                        [body],
+                        in: binding.makeScope(interpreter, in: frame.scope)
+                    )
                     result = immediate(
-                        { frame.run([body], in: bodyScope, completion: $0) },
+                        { done in
+                            iteration.bind(binding.target, to: item, mode: binding.mode) {
+                                [unowned iteration] bound in
+                                switch bound {
+                                case .failure(let error): done(.failure(error))
+                                case .success: iteration.run(done)
+                                }
+                            }
+                        },
                         afterSuspension: { drive($0) }
                     )
                     if result == nil { return }
@@ -864,38 +880,85 @@ final class JSAsyncExecution: JSReferenceHolder {
         unowned let frame = self
         var index = 0
 
-        func initialize(_ result: Result<JSValue, Error>) -> Bool {
-            let initialized = frame.strictResult {
-                let value = try result.get()
-                try frame.interpreter.declare(kind, declarations[index], in: frame.scope) { value }
+        func initialize(
+            _ declaration: JSVariableDeclarator,
+            completion: @escaping (Result<Void, Error>) -> Void
+        ) {
+            func bind(_ result: Result<JSValue, Error>) {
+                if let pattern = declaration.pattern, case .success(let value) = result {
+                    frame.bind(pattern, to: value, mode: JSBindingMode(kind), completion: completion)
+                } else {
+                    completion(
+                        frame.strictResult {
+                            let value = try result.get()
+                            try frame.interpreter.declare(kind, declaration, in: frame.scope) { value }
+                        }
+                    )
+                }
             }
-            if case .failure(let error) = initialized {
-                completion(.failure(error))
-                return false
+            if let initializer = declaration.initializer {
+                frame.evaluate(initializer, completion: bind)
+            } else {
+                bind(.success(.undefined))
             }
-            index += 1
-            return true
         }
 
-        func drive() {
-            while index < declarations.count {
-                guard let initializer = declarations[index].initializer else {
-                    guard initialize(.success(.undefined)) else { return }
-                    continue
-                }
+        func drive(_ previous: Result<Void, Error>) {
+            var result = previous
+            while case .success = result, index < declarations.count {
+                let declaration = declarations[index]
+                index += 1
                 guard
-                    let result = immediate(
-                        { frame.evaluate(initializer, completion: $0) },
-                        afterSuspension: { if initialize($0) { drive() } }
-                    )
-                else {
-                    return
-                }
-                guard initialize(result) else { return }
+                    let next = immediate({ initialize(declaration, completion: $0) }, afterSuspension: drive)
+                else { return }
+                result = next
             }
-            completion(.success(.normal(nil)))
+            completion(result.map { .normal(nil) })
         }
-        drive()
+        drive(.success(()))
+    }
+
+    /// The pending source, iterators and references stay visible to cycle collection.
+    private func bind(
+        _ pattern: JSPattern,
+        to value: JSValue,
+        mode: JSBindingMode,
+        completion: @escaping (Result<Void, Error>) -> Void
+    ) {
+        guard Self.containsAwait(pattern) else {
+            completion(strictResult { try interpreter.bind(pattern, to: value, mode: mode, in: scope) })
+            return
+        }
+        let start = strictResult {
+            try JSDestructuring(pattern, value: value, mode: mode, using: interpreter)
+        }
+        switch start {
+        case .failure(let error): completion(.failure(error))
+        case .success(let binding):
+            let depth = keep(.binding(binding))
+            unowned let pending = binding
+            unowned let frame = self
+            func drive(_ resumed: Result<JSValue, Error>?) {
+                var input = resumed
+                do {
+                    while let expression = try frame.strictResult({
+                        try pending.advance(input, using: frame.interpreter, in: frame.scope)
+                    }).get() {
+                        input = immediate(
+                            { frame.evaluate(expression, completion: $0) },
+                            afterSuspension: drive
+                        )
+                        if input == nil { return }
+                    }
+                    frame.release(from: depth)
+                    completion(.success(()))
+                } catch {
+                    frame.release(from: depth)
+                    completion(.failure(error))
+                }
+            }
+            drive(nil)
+        }
     }
 
     // MARK: Expressions
@@ -1036,6 +1099,19 @@ final class JSAsyncExecution: JSReferenceHolder {
                                 }
                             }
                         )
+                    }
+                }
+            }
+        case .destructure(let pattern, let source):
+            evaluate(source) { [unowned self] result in
+                switch result {
+                case .failure(let error): completion(.failure(error))
+                case .success(let value):
+                    let depth = self.keep(.value(value))
+                    self.bind(pattern, to: value, mode: .assign) { [unowned self] result in
+                        let source = self.value(at: depth)
+                        self.release(from: depth)
+                        completion(result.map { source })
                     }
                 }
             }
@@ -1592,12 +1668,31 @@ final class JSAsyncExecution: JSReferenceHolder {
         if let failure = call.failure { throw failure }
     }
 
+    private static func containsAwait(_ pattern: JSPattern) -> Bool {
+        func suspends(_ element: JSPatternElement) -> Bool {
+            element.initializer.map(containsAwait) == true || containsAwait(element.pattern)
+        }
+        switch pattern {
+        case .target(let expression): return containsAwait(expression)
+        case .array(let elements, let rest):
+            return elements.contains { $0.map(suspends) == true } || rest.map(containsAwait) == true
+        case .object(let properties, let rest):
+            return properties.contains { property in
+                if suspends(property.element) { return true }
+                if case .computed(let key) = property.key { return containsAwait(key) }
+                return false
+            } || rest.map(containsAwait) == true
+        }
+    }
+
     private static func containsAwait(_ statement: JSStatement) -> Bool {
         switch statement {
         case .located(_, let body): return containsAwait(body)
         case .expression(let expression), .return(let expression?): return containsAwait(expression)
         case .variable(_, let declarations):
-            return declarations.contains { $0.initializer.map(containsAwait) == true }
+            return declarations.contains {
+                $0.initializer.map(containsAwait) == true || $0.pattern.map(containsAwait) == true
+            }
         case .throw(let expression): return containsAwait(expression)
         case .block(let block): return block.statements.contains(where: containsAwait)
         case .if(let test, let yes, let no):
@@ -1607,9 +1702,10 @@ final class JSAsyncExecution: JSReferenceHolder {
         case .for(let initializer, let test, let update, let body, _):
             return initializer.map(containsAwait) == true || test.map(containsAwait) == true
                 || update.map(containsAwait) == true || containsAwait(body)
-        case .forIn(_, _, let object, let body, _): return containsAwait(object) || containsAwait(body)
-        case .try(let block, _, let handler, let finalizer):
-            return block.statements.contains(where: containsAwait)
+        case .forIn(_, let target, let object, let body, let isOf):
+            return containsAwait(object) || (isOf && containsAwait(target)) || containsAwait(body)
+        case .try(let block, let parameter, let handler, let finalizer):
+            return block.statements.contains(where: containsAwait) || parameter.map(containsAwait) == true
                 || handler?.statements.contains(where: containsAwait) == true
                 || finalizer?.statements.contains(where: containsAwait) == true
         case .switch(let expression, let cases, _):
@@ -1647,7 +1743,7 @@ final class JSAsyncExecution: JSReferenceHolder {
         case .binary(let a, _, let b), .assignment(let a, _, let b), .member(let a, let b),
             .optionalMember(let a, let b):
             return containsAwait(a) || containsAwait(b)
-        case .destructure(_, let value): return containsAwait(value)
+        case .destructure(let pattern, let value): return containsAwait(value) || containsAwait(pattern)
         case .dynamicImport(let specifier, let options):
             return containsAwait(specifier) || options.map(containsAwait) == true
         case .call(let callee, let values, _), .new(let callee, let values),
