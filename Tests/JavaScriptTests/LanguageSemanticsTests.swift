@@ -33,6 +33,9 @@ struct LanguageSemanticsTests {
             "`${/[abc/}`", "`${/x/.test('x')`",
             "class A { m() { return this.#missing; } }", "class A { #x; #x; }",
             "class A { #x; m() { delete this.#x; } }", "class A { x = arguments; }",
+            "class A { x = {arguments}; }", "class A { static { void {arguments}; } }",
+            "class A extends B { constructor() { new super(); } }",
+            "08_1", "'use strict'; 09.2_3",
             "class A { static { return; } }", "class A { constructor; }", "var object = {}; object.#x;",
             "async function invalid(await) {}", "async await => await await", "async (await) => await 1",
             "if (true) async function value() {}", "if (false) ; else async function value() {}",
@@ -52,6 +55,16 @@ struct LanguageSemanticsTests {
             try JSContext().checkSyntax(source)
             Issue.record("Accepted invalid source: \(source)")
         } catch JSError.syntax {}
+    }
+
+    @Test("Contextual grammar preserves valid expressions around declarations and calls")
+    func contextualExpressions() throws {
+        let context = JSContext()
+        try context.checkSyntax(
+            "class C extends B { constructor() { new super.X(); new (super())(); } x = {arguments: 1} }"
+        )
+        let source = #"var let = []; l\u0065t[0] = 08.1_2; for (l\u0065t.x of [09e1_0]) {} let.x + let[0]"#
+        #expect(try context.evaluate(source).description == "90000000008.12")
     }
 
     @Test("standalone modules are strict, isolate bindings, and expose host metadata")
