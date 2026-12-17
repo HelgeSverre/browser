@@ -528,15 +528,26 @@ final class ScriptBridge {
         return parsed
     }
 
-    func cloneNode(_ receiver: JSValue, subtree: Bool) throws -> JSValue {
-        guard let node = try treeNode(from: receiver) else {
+    func cloneNode(_ source: JSValue, into destination: Node? = nil, options: JSValue) throws -> JSValue {
+        let node = try treeNode(from: source)
+        let subtree =
+            if let destination {
+                try importSubtree(options, into: destination)
+            } else {
+                options.isTruthy
+            }
+        guard let node else {
             try reserveTreeNodes(1)
-            return try attributeInterfaces.clone(receiver, in: self)
+            return try attributeInterfaces.clone(source, into: destination, in: self)
+        }
+        if destination != nil, node.tag == "#document" {
+            throw JSHostException("NotSupportedError", "Cannot import a document")
         }
         try checkNodeCapacity()
         let copy: Node
         do {
             copy = try node.clone(
+                in: destination ?? node.ownerDocument,
                 subtree: subtree,
                 remainingNodes: &remainingTreeNodes,
                 step: context.hostIterationStep

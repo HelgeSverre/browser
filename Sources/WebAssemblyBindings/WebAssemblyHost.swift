@@ -8,6 +8,11 @@ package final class WebAssemblyHost {
     let context: JSContext
     let namespace: JSObject
     let limits: WebAssemblyExecutionLimits
+    private let execution: WebAssemblyExecutionContext
+
+    // Compiled runtimes may initialize allocators and registries in a single
+    // export. Keep an independent ceiling even in workers without a deadline.
+    package static let webFuel = 64 * 1024 * 1024
 
     private var prototypes: [String: JSObject] = [:]
     private struct WeakWrapper {
@@ -47,9 +52,18 @@ package final class WebAssemblyHost {
     package typealias ConsumeResponse =
         (JSValue, Compilation, @escaping (Result<Data, any Error>) throws -> Void) throws -> Void
 
-    package init(context: JSContext, consumeResponse: @escaping ConsumeResponse) {
+    package init(
+        context: JSContext,
+        fuel: Int = WebAssemblyHost.webFuel,
+        consumeResponse: @escaping ConsumeResponse
+    ) {
         self.context = context
-        limits = MemoryBuffer.executionLimits(in: context)
+        var bounds = MemoryBuffer.executionLimits(in: context)
+        bounds.fuel = fuel
+        limits = bounds
+        execution = WebAssemblyExecutionContext(limits: bounds) { [weak context] in
+            Task.isCancelled || context?.interruptionRequested != false
+        }
         namespace = context.installHostNamespace("WebAssembly")
         for name in ["CompileError", "LinkError", "RuntimeError"] {
             context.installHostError(name, on: namespace)
@@ -284,10 +298,7 @@ package final class WebAssemblyHost {
         do {
             let instance = try WebAssemblyInstance(
                 module: module,
-                limits: limits,
-                isCancelled: { [weak context] in
-                    Task.isCancelled || context?.interruptionRequested != false
-                },
+                execution: execution,
                 imports: { item in
                     let source = try context.property(item.module, of: imports)
                     guard case .object = source else {

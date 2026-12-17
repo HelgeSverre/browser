@@ -15,7 +15,7 @@ extension Engine {
         // Whitespace-only text nodes do not generate anonymous grid items,
         // including when their inherited white-space mode preserves them.
         let items = box.flow.lazy
-            .filter { $0.display != "contents" && !$0.isWhitespaceOnlyText }
+            .filter { !$0.isWhitespaceOnlyText }
             .prefix(Self.gridTrackLimit)
             .sorted { $0.order < $1.order }
         let areas = gridAreas(box["grid-template-areas"])

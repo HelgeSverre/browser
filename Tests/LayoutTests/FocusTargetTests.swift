@@ -258,13 +258,15 @@ struct FocusTargetTests {
                 <button disabled tabindex="3">Disabled</button>
                 <input type=hidden tabindex=0>
                 <details><a href="/closed">Closed</a></details>
+                <dialog><a href="/prompt">Prompt</a></dialog>
+                <dialog open><a href="/answer">Answer</a></dialog>
                 <a style="opacity:0" href="/transparent">Transparent</a>
                 <a href="">Same page</a>
                 """
             )
         )
-        #expect(result.focusTargets.map(\.href) == ["/transparent", ""])
-        #expect(result.links.map(\.href) == ["/transparent", ""])
+        #expect(result.focusTargets.map(\.href) == ["/answer", "/transparent", ""])
+        #expect(result.links.map(\.href) == ["/answer", "/transparent", ""])
     }
 
     @Test func includesExplicitStopsAndEnabledControls() {

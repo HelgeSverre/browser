@@ -18,7 +18,7 @@ struct WebAssemblyInterpreter {
     }
 
     let limits: WebAssemblyExecutionLimits
-    var budget: WebAssemblyExecutionBudget
+    let budget: WebAssemblyExecutionBudget
     private var frames: [Frame] = []
     private var labels: [Label] = []
     private var stack: [WebAssemblyValue] = []
@@ -31,14 +31,21 @@ struct WebAssemblyInterpreter {
     mutating func run(_ function: WebAssemblyFunction, arguments: [WebAssemblyValue]) throws
         -> [WebAssemblyValue]
     {
+        try budget.consume(0)
         stack = arguments
         try enter(function)
-        while !frames.isEmpty {
-            try budget.consume()
-            let current = frames.count - 1
-            let frame = frames[current]
-            frames[current].pc += 1
+        while var frame = frames.popLast() {
+            try execute(&frame)
+        }
+        return stack
+    }
+
+    // Keep the current activation local until a call suspends it.
+    private mutating func execute(_ frame: inout Frame) throws {
+        while true {
+            try budget.step()
             let instruction = frame.instructions[frame.pc]
+            frame.pc += 1
             switch instruction {
             case .unreachable: throw WebAssemblyTrap.unreachable
             case .nop: break
@@ -57,34 +64,39 @@ struct WebAssemblyInterpreter {
             case .localGet(let index): stack.append(stack[frame.base + Int(index)])
             case .localSet(let index): stack[frame.base + Int(index)] = stack.removeLast()
             case .localTee(let index): stack[frame.base + Int(index)] = stack[stack.count - 1]
-            case .call(let index): try enter(frame.instance.function(index))
+            case .call(let index):
+                frames.append(frame)
+                return try enter(frame.instance.function(index))
             case .block(let parameters, let results, let end):
                 open(parameters, results, destination: Int(end) + 1)
             case .loop(let parameters, _, _):
-                open(parameters, parameters, destination: frame.pc + 1, repeats: true)
+                open(parameters, parameters, destination: frame.pc, repeats: true)
             case .ifThen(let parameters, let results, let alternate):
                 let condition = try stack.popI32()
                 let delimiter = Int(alternate)
                 if case .else(let end) = frame.instructions[delimiter] {
                     open(parameters, results, destination: Int(end) + 1)
-                    if condition == 0 { frames[current].pc = delimiter + 1 }
+                    if condition == 0 { frame.pc = delimiter + 1 }
                 } else if condition == 0 {
-                    frames[current].pc = delimiter + 1
+                    frame.pc = delimiter + 1
                 } else {
                     open(parameters, results, destination: delimiter + 1)
                 }
             case .else(let end):
                 labels.removeLast()
-                frames[current].pc = Int(end) + 1
+                frame.pc = Int(end) + 1
             case .end:
-                if labels.count == frame.labelBase { leave(frame) } else { labels.removeLast() }
-            case .return: leave(frame)
-            case .branch(let depth): branch(depth, frame: frame)
+                if labels.count == frame.labelBase { return leave(frame) }
+                labels.removeLast()
+            case .return: return leave(frame)
+            case .branch(let depth):
+                if !branch(depth, frame: &frame) { return leave(frame) }
             case .branchIf(let depth):
-                if try stack.popI32() != 0 { branch(depth, frame: frame) }
+                if try stack.popI32() != 0, !branch(depth, frame: &frame) { return leave(frame) }
             case .branchTable(let depths, let fallback):
                 let index = Int(UInt32(bitPattern: try stack.popI32()))
-                branch(index < depths.count ? depths[index] : fallback, frame: frame)
+                let depth = index < depths.count ? depths[index] : fallback
+                if !branch(depth, frame: &frame) { return leave(frame) }
             case .numeric(let opcode): try stack.numeric(opcode)
             case .saturatingConversion(let opcode): try stack.saturatingConversion(opcode)
             case .callIndirect(let type, let table):
@@ -93,15 +105,15 @@ struct WebAssemblyInterpreter {
                     index: stack.popI32(),
                     type: frame.instance.module.declarations.functionTypes[Int(type)]
                 )
-                try enter(target)
+                frames.append(frame)
+                return try enter(target)
             default:
-                try frame.instance.storage.execute(instruction, stack: &stack, budget: &budget)
+                try frame.instance.storage.execute(instruction, stack: &stack, budget: budget)
             }
             guard stack.count <= limits.maximumStackValues, labels.count <= limits.maximumStackValues else {
                 throw WebAssemblyTrap.stackOverflow
             }
         }
-        return stack
     }
 
     private mutating func enter(_ function: WebAssemblyFunction) throws {
@@ -161,19 +173,16 @@ struct WebAssemblyInterpreter {
     private mutating func leave(_ frame: Frame) {
         stack.removeSubrange(frame.base..<(stack.count - frame.resultCount))
         labels.removeLast(labels.count - frame.labelBase)
-        frames.removeLast()
     }
 
-    private mutating func branch(_ depth: UInt32, frame: Frame) {
+    private mutating func branch(_ depth: UInt32, frame: inout Frame) -> Bool {
         let index = labels.count - 1 - Int(depth)
-        if index < frame.labelBase {
-            leave(frame)
-            return
-        }
+        guard index >= frame.labelBase else { return false }
         let label = labels[index]
         stack.removeSubrange(label.height..<(stack.count - label.arity))
         labels.removeLast(Int(depth) + (label.repeats ? 0 : 1))
-        frames[frames.count - 1].pc = label.destination
+        frame.pc = label.destination
+        return true
     }
 }
 

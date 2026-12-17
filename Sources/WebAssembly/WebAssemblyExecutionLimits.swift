@@ -34,13 +34,47 @@ public struct WebAssemblyExecutionLimits: Sendable {
     }
 }
 
-struct WebAssemblyExecutionBudget {
-    var fuel: Int
-    let isCancelled: () -> Bool
+/// A synchronous realm can enter a second instance from an imported callback.
+/// Only the outermost entry supplies fuel, including during instantiation.
+package final class WebAssemblyExecutionContext {
+    let limits: WebAssemblyExecutionLimits
+    private let isCancelled: () -> Bool
+    private var active: WebAssemblyExecutionBudget?
 
-    mutating func consume(_ count: Int = 1) throws {
+    package init(limits: WebAssemblyExecutionLimits, isCancelled: @escaping () -> Bool) {
+        self.limits = limits
+        self.isCancelled = isCancelled
+    }
+
+    func withBudget<T>(_ body: (WebAssemblyExecutionBudget) throws -> T) rethrows -> T {
+        if let active { return try body(active) }
+        let budget = WebAssemblyExecutionBudget(fuel: limits.fuel, isCancelled: isCancelled)
+        active = budget
+        defer { active = nil }
+        return try body(budget)
+    }
+}
+
+final class WebAssemblyExecutionBudget {
+    private var fuel: Int
+    private let isCancelled: () -> Bool
+
+    init(fuel: Int, isCancelled: @escaping () -> Bool) {
+        self.fuel = fuel
+        self.isCancelled = isCancelled
+    }
+
+    func consume(_ count: Int = 1) throws {
         guard !isCancelled() else { throw WebAssemblyTrap.cancelled }
         guard fuel >= count else { throw WebAssemblyTrap.fuelExhausted }
         fuel -= count
+    }
+
+    // Non-instruction charges always poll, including host calls and bulk transfers.
+    // Straight-line guest code polls at least once every 256 instructions.
+    func step() throws {
+        guard fuel > 0 else { throw WebAssemblyTrap.fuelExhausted }
+        fuel -= 1
+        if fuel & 255 == 0, isCancelled() { throw WebAssemblyTrap.cancelled }
     }
 }

@@ -217,14 +217,14 @@ final class AttributeInterfaces {
         collections.removeAll()
     }
 
-    func clone(_ receiver: JSValue, in bridge: ScriptBridge) throws -> JSValue {
+    func clone(_ receiver: JSValue, into document: Node?, in bridge: ScriptBridge) throws -> JSValue {
         let source = try AttributeView.from(receiver)
         return .object(
             makeAttribute(
                 source.name,
                 owner: nil,
                 in: bridge,
-                detachedDocument: source.document,
+                detachedDocument: document ?? source.document,
                 detachedValue: source.value
             )
         )
