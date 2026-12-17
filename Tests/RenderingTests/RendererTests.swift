@@ -602,6 +602,53 @@ final class RendererTests: XCTestCase {
         }
     }
 
+    func testRoundedBackgroundColorShowsOnlyWhereTheGradientLeavesSpace() throws {
+        let document = HTMLParser.parse(
+            """
+            <div></div><div class=layers></div><div class=fade></div>
+            <div class=gap></div><div class=offset></div><div class=inner></div>
+            """
+        )
+        let css = """
+            body { margin: 0 }
+            div { width: 14px; height: 8px; padding: 2px; border-radius: 4px;
+                  background: linear-gradient(black, black), red }
+            .layers { opacity: .4; background: linear-gradient(white 50%, transparent 50%),
+                      repeating-radial-gradient(black, black 2px), red }
+            .fade { background-image: linear-gradient(to right, transparent 50%, black) }
+            .gap { background-size: 7px 100%; background-repeat: space no-repeat }
+            .offset { background-origin: content-box; background-repeat: no-repeat }
+            .inner { background-clip: content-box, border-box }
+            """
+        func check(_ image: CGImage, scale: Int) {
+            // Black over white has equal channels, even at an antialiased edge.
+            let bytes = rgbaBytes(image)
+            let end = 24 * scale * image.width * 4
+            XCTAssertTrue(stride(from: 0, to: end, by: 4).allSatisfy { bytes[$0] == bytes[$0 + 1] })
+            func sample(_ x: Int, _ y: Int) -> [UInt8] { pixel(image, x: x * scale, y: y * scale) }
+            XCTAssertEqual(sample(9, 6), [0, 0, 0, 255])
+            XCTAssertEqual(sample(9, 15), [255, 255, 255, 255])
+            XCTAssertEqual(sample(9, 21), [153, 153, 153, 255])
+            let red: [UInt8] = [255, 0, 0, 255]
+            XCTAssertEqual(sample(3, 30), red, "transparent stop")
+            XCTAssertEqual(sample(8, 42), red, "space between tiles")
+            XCTAssertEqual(sample(0, 54), red, "outside the positioned tile")
+            XCTAssertEqual(sample(0, 66), red, "outside the image clip")
+        }
+        for scale in [1.0, 2.0] {
+            let list = LayoutEngine.render(
+                document,
+                css: css,
+                viewport: CGSize(width: 18, height: 72),
+                scale: scale
+            ).displayList
+            check(try SoftwareRenderer.render(list, scale: scale), scale: Int(scale))
+            if MTLCreateSystemDefaultDevice() != nil {
+                check(try MetalRenderer().render(list, scale: scale), scale: Int(scale))
+            }
+        }
+    }
+
     func testTranslatedGradientCoversEachBoundaryOnce() throws {
         let list = LayoutEngine.render(
             HTMLParser.parse("<div></div>"),
