@@ -28,6 +28,8 @@ final class JSFunctionNode {
     /// The constructor of a class that declares none.
     var isDefaultConstructor = false
     var name: String?
+    /// Only a default export may declare an anonymous function.
+    var declarationName: String { name ?? "*default*" }
     /// A name taken from the binding or property that an anonymous function is assigned to.
     var inferredName: String?
     /// A class field initializer or static block, where a direct `eval` may not mention `arguments`.
@@ -110,7 +112,7 @@ final class JSProgramNode {
     var declarations = JSDeclarations()
     var moduleImports: [JSImportEntry] = []
     var moduleExports: [JSExportEntry] = []
-    var moduleRequests: [String] = []
+    var moduleRequests: [JSModuleRequest] = []
 }
 
 final class JSBlockNode {

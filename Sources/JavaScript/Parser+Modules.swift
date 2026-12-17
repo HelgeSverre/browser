@@ -44,80 +44,76 @@ extension JSParser {
             }
             try expectContextual("from")
         }
-        let specifier = try moduleSpecifier()
-        try consumeSemicolon()
+        let request = try moduleRequest()
         for (name, local) in bindings {
             try declareLexical(local, isConstant: true)
-            moduleImports.append(.init(specifier: specifier, importedName: name, localName: local))
+            moduleImports.append(.init(request: request, importedName: name, localName: local))
         }
-        moduleRequests.append(specifier)
         return .empty
     }
 
     private func exportDeclaration() throws -> JSStatement {
         if consume("*") {
-            if consumeContextual("as") {
-                let name = try moduleName()
-                try expectContextual("from")
-                let specifier = try moduleSpecifier()
-                try consumeSemicolon()
+            let name = consumeContextual("as") ? try moduleName() : nil
+            try expectContextual("from")
+            let request = try moduleRequest()
+            if let name {
                 moduleExports.append(
-                    .indirect(exportedName: name, specifier: specifier, importedName: .namespace)
+                    .indirect(exportedName: name, request: request, importedName: .namespace)
                 )
-                moduleRequests.append(specifier)
             } else {
-                try expectContextual("from")
-                let specifier = try moduleSpecifier()
-                try consumeSemicolon()
-                moduleExports.append(.all(specifier: specifier))
-                moduleRequests.append(specifier)
+                moduleExports.append(.all(request: request))
             }
             return .empty
         }
         if consume("{") {
-            var names: [(String, String)] = []
+            var names: [(local: String, exported: String, token: JSToken)] = []
             while !consume("}") {
+                let token = current
                 let local = try moduleName()
                 let exported = consumeContextual("as") ? try moduleName() : local
-                names.append((local, exported))
+                names.append((local, exported, token))
                 if !isPunctuator("}") { try expect(",") }
             }
             if consumeContextual("from") {
-                let specifier = try moduleSpecifier()
-                try consumeSemicolon()
-                for (local, exported) in names {
+                let request = try moduleRequest()
+                for (local, exported, _) in names {
                     moduleExports.append(
-                        .indirect(exportedName: exported, specifier: specifier, importedName: .named(local))
+                        .indirect(exportedName: exported, request: request, importedName: .named(local))
                     )
                 }
-                moduleRequests.append(specifier)
             } else {
                 try consumeSemicolon()
-                for (local, exported) in names {
+                for (local, exported, token) in names {
+                    guard case .identifier = token.kind else {
+                        throw JSSyntaxFailure("a local export must reference an identifier")
+                    }
+                    try checkIdentifier(local, token: token)
                     moduleExports.append(.local(exportedName: exported, localName: local))
                 }
             }
             return .empty
         }
         let isDefault = consumeKeyword("default")
-        if isDefault, !hasNamedDefaultDeclaration {
-            try declareLexical("*default*", isConstant: true)
-            let value = try assignment()
-            value.inferName("default")
-            try consumeSemicolon()
-            moduleExports.append(.local(exportedName: "default", localName: "*default*"))
-            return .moduleDefault(value)
-        }
         let statement: JSStatement
         switch current.kind {
+        case .keyword("function"): statement = try functionDeclaration(.list, isDefault: isDefault)
+        case .identifier("async") where startsAsyncFunction:
+            advance()
+            statement = try functionDeclaration(.list, isAsync: true, isDefault: isDefault)
+        case .keyword("class"):
+            if isDefault, peek() == .punctuator("{") || peek() == .keyword("extends") {
+                advance()
+                return try defaultExport(.class(classDefinition(name: nil)))
+            }
+            statement = try classDeclaration()
+        case _ where isDefault:
+            let value = try assignment()
+            try consumeSemicolon()
+            return try defaultExport(value)
         case .keyword("var"): statement = try variableStatement(.var)
         case .keyword("const"): statement = try variableStatement(.const)
         case .identifier("let") where isLetDeclaration(): statement = try variableStatement(.let)
-        case .keyword("function"): statement = try functionDeclaration(.list)
-        case .identifier("async") where startsAsyncFunction:
-            advance()
-            statement = try functionDeclaration(.list, isAsync: true)
-        case .keyword("class"): statement = try classDeclaration()
         default: throw JSSyntaxFailure("expected export declaration")
         }
         for name in exportedNames(of: statement) {
@@ -126,43 +122,67 @@ extension JSParser {
         return statement
     }
 
-    private var hasNamedDefaultDeclaration: Bool {
-        let first: JSToken.Kind
-        switch current.kind {
-        case .keyword("class"), .keyword("function"):
-            first = peek() == .punctuator("*") ? peek(2) : peek()
-        case .identifier("async") where startsAsyncFunction:
-            first = peek(2) == .punctuator("*") ? peek(3) : peek(2)
-        default: return false
-        }
-        if case .identifier = first { return true }
-        return false
+    private func defaultExport(_ value: JSExpression) throws -> JSStatement {
+        try declareLexical("*default*", isConstant: true)
+        value.inferName("default")
+        moduleExports.append(.local(exportedName: "default", localName: "*default*"))
+        return .moduleDefault(value)
     }
 
     private func exportedNames(of statement: JSStatement) -> [String] {
         switch statement {
         case .variable(_, let declarations): declarations.flatMap { $0.pattern?.boundNames ?? [$0.name] }
-        case .function(let node): node.name.map { [$0] } ?? []
+        case .function(let node): [node.declarationName]
         case .classDeclaration(let node): node.name.map { [$0] } ?? []
         default: []
         }
     }
 
     private func moduleName() throws -> String {
-        switch current.kind {
-        case .identifier(let name), .keyword(let name), .string(let name):
-            advance()
-            return name
-        default: throw JSSyntaxFailure("expected module export name")
+        if case .string = current.kind {
+            guard !current.hasUnpairedSurrogate else {
+                throw JSSyntaxFailure("unpaired surrogate in module export name")
+            }
+            return try moduleString()
         }
+        return try propertyName()
     }
 
-    private func moduleSpecifier() throws -> String {
+    private func moduleString() throws -> String {
         guard case .string(let value) = current.kind else {
-            throw JSSyntaxFailure("expected module specifier")
+            throw JSSyntaxFailure("expected string literal")
         }
+        guard !current.legacyOctal else { throw JSSyntaxFailure("octal escape in strict mode code") }
         advance()
         return value
+    }
+
+    private func moduleRequest() throws -> JSModuleRequest {
+        let specifier = try moduleString()
+        var attributes: [JSModuleRequest.Attribute] = []
+        if consumeKeyword("with") {
+            try expect("{")
+            var keys: Set<[UInt16]> = []
+            while !consume("}") {
+                let key: String
+                if case .string = current.kind {
+                    key = try moduleString()
+                } else {
+                    key = try propertyName()
+                }
+                guard keys.insert(Array(key.utf16)).inserted else {
+                    throw JSSyntaxFailure("duplicate import attribute '\(key)'")
+                }
+                try expect(":")
+                attributes.append(.init(key: key, value: try moduleString()))
+                if !isPunctuator("}") { try expect(",") }
+            }
+            attributes.sort { $0.key.utf16.lexicographicallyPrecedes($1.key.utf16) }
+        }
+        try consumeSemicolon()
+        let request = JSModuleRequest(specifier: specifier, attributes: attributes)
+        moduleRequests.append(request)
+        return request
     }
 
     private func consumeContextual(_ value: String) -> Bool {

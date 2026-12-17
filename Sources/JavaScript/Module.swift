@@ -14,26 +14,54 @@ package struct JSDynamicImportRequest {
 
 package typealias JSDynamicImportHandler = (JSDynamicImportRequest) throws -> JSValue
 
+/// A module request includes its attributes even when the host only loads JavaScript.
+package struct JSModuleRequest: Hashable {
+    package struct Attribute: Hashable {
+        package let key: String
+        package let value: String
+
+        package static func == (lhs: Self, rhs: Self) -> Bool {
+            lhs.key.utf16.elementsEqual(rhs.key.utf16) && lhs.value.utf16.elementsEqual(rhs.value.utf16)
+        }
+    }
+
+    package let specifier: String
+    /// WithClauseToAttributes sorts by key, independent of declaration order.
+    package let attributes: [Attribute]
+
+    package static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.specifier.utf16.elementsEqual(rhs.specifier.utf16) && lhs.attributes == rhs.attributes
+    }
+
+    package func javaScriptSpecifier() throws -> String {
+        if let attribute = attributes.first {
+            throw JSError.type("unsupported import attribute '\(attribute.key)'")
+        }
+        return specifier
+    }
+}
+
 enum JSImportName: Equatable {
     case named(String)
     case namespace
 }
 
 struct JSImportEntry: Equatable {
-    let specifier: String
+    let request: JSModuleRequest
     let importedName: JSImportName
     let localName: String
 }
 
 enum JSExportEntry: Equatable {
     case local(exportedName: String, localName: String)
-    case indirect(exportedName: String, specifier: String, importedName: JSImportName)
-    case all(specifier: String)
+    case indirect(exportedName: String, request: JSModuleRequest, importedName: JSImportName)
+    case all(request: JSModuleRequest)
 }
 
 /// Parsed ECMAScript module source. The embedding host owns the identity and resolves its requests.
 package final class JSModuleRecord {
-    package let requestedSpecifiers: [String]
+    package var requestedModules: [JSModuleRequest] { program.moduleRequests }
+    package var requestedSpecifiers: [String] { requestedModules.map(\.specifier) }
     fileprivate let program: JSProgramNode
     fileprivate let imports: [JSImportEntry]
     fileprivate let exports: [JSExportEntry]
@@ -49,14 +77,12 @@ package final class JSModuleRecord {
 
     init(
         program: JSProgramNode,
-        requestedSpecifiers: [String],
         imports: [JSImportEntry],
         exports: [JSExportEntry],
         importMeta: JSObject,
         context: JSContext
     ) {
         self.program = program
-        self.requestedSpecifiers = requestedSpecifiers
         self.imports = imports
         self.exports = exports
         self.importMeta = importMeta
@@ -118,7 +144,7 @@ package final class JSModuleGraph {
         if record.state == .evaluated || record.state == .evaluating { return .undefined }
         record.state = .evaluating
         do {
-            for request in record.program.moduleRequests {
+            for request in record.requestedSpecifiers {
                 _ = try run(resolve(identity, request), depth: depth + 1)
             }
             guard let scope = record.scope else {
@@ -133,6 +159,11 @@ package final class JSModuleGraph {
             record.state = .failed
             throw error
         }
+    }
+
+    private func link(_ request: JSModuleRequest, from identity: String, depth: Int) throws -> JSModuleRecord
+    {
+        try link(resolve(identity, request.javaScriptSpecifier()), depth: depth)
     }
 
     private func link(_ identity: String, depth: Int) throws -> JSModuleRecord {
@@ -164,12 +195,12 @@ package final class JSModuleGraph {
         scope.dynamicImportReferrer = .module(record.program.sourceName)
         context.interpreter.instantiateModuleDeclarations(of: record.program, in: scope)
         record.scope = scope
-        for request in record.program.moduleRequests {
-            _ = try link(resolve(identity, request), depth: depth + 1)
+        for request in record.requestedModules {
+            _ = try link(request, from: identity, depth: depth + 1)
         }
         for entry in record.exports {
             guard case .indirect(let exportedName, let request, let importedName) = entry else { continue }
-            let target = try link(resolve(identity, request), depth: depth + 1)
+            let target = try link(request, from: identity, depth: depth + 1)
             switch importedName {
             case .named(let importedName):
                 guard try resolved(importedName, from: target, depth: depth + 1) != nil else {
@@ -183,7 +214,7 @@ package final class JSModuleGraph {
             }
         }
         for entry in record.imports {
-            let target = try link(resolve(identity, entry.specifier), depth: depth + 1)
+            let target = try link(entry.request, from: identity, depth: depth + 1)
             switch entry.importedName {
             case .named(let importedName):
                 guard let target = try resolved(importedName, from: target, depth: depth + 1) else {
@@ -225,17 +256,22 @@ package final class JSModuleGraph {
             return nil
         }
         for entry in record.exports {
-            if case .local(let exportedName, let localName) = entry, exportedName == name {
+            if case .local(let exportedName, let localName) = entry,
+                exportedName.utf16.elementsEqual(name.utf16)
+            {
                 return (scope, localName)
             }
-            if case .indirect(let exportedName, let request, let importedName) = entry, exportedName == name,
+            if case .indirect(let exportedName, let request, let importedName) = entry,
+                exportedName.utf16.elementsEqual(name.utf16),
                 case .named(let name) = importedName
             {
-                let target = try link(resolve(identity, request), depth: depth + 1)
+                let target = try link(request, from: identity, depth: depth + 1)
                 return try resolved(name, from: target, depth: depth + 1, seen: &seen)
             }
-            if case .indirect(let exportedName, let request, .namespace) = entry, exportedName == name {
-                let target = try link(resolve(identity, request), depth: depth + 1)
+            if case .indirect(let exportedName, let request, .namespace) = entry,
+                exportedName.utf16.elementsEqual(name.utf16)
+            {
+                let target = try link(request, from: identity, depth: depth + 1)
                 let binding = namespaceBindingName(exportedName)
                 if scope.bindings[binding] == nil {
                     scope.bindings[binding] = JSScope.Binding(
@@ -249,7 +285,7 @@ package final class JSModuleGraph {
         guard name != "default", record.state != .linking else { return nil }
         var candidate: (scope: JSScope, name: String)?
         for case .all(let request) in record.exports {
-            let target = try link(resolve(identity, request), depth: depth + 1)
+            let target = try link(request, from: identity, depth: depth + 1)
             guard let found = try resolved(name, from: target, depth: depth + 1, seen: &seen) else {
                 continue
             }
@@ -278,7 +314,7 @@ package final class JSModuleGraph {
             switch entry {
             case .local(let exportedName, _), .indirect(let exportedName, _, _): names.insert(exportedName)
             case .all(let request):
-                let target = try link(resolve(identity, request), depth: depth + 1)
+                let target = try link(request, from: identity, depth: depth + 1)
                 var inherited = try exportedNames(from: target, depth: depth + 1, visited: &visited)
                 inherited.remove("default")
                 names.formUnion(inherited)

@@ -229,7 +229,7 @@ public final class JSContext {
         }
     }
 
-    /// Parses module source without linking or evaluation. The host resolves `requestedSpecifiers`.
+    /// Parses module source without linking or evaluation. The host resolves `requestedModules`.
     package func parseModule(
         _ source: String,
         sourceName: String,
@@ -251,7 +251,6 @@ public final class JSContext {
             )
             return JSModuleRecord(
                 program: program,
-                requestedSpecifiers: program.moduleRequests,
                 imports: program.moduleImports,
                 exports: program.moduleExports,
                 importMeta: importMeta,
