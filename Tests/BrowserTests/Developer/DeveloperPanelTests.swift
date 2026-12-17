@@ -115,12 +115,6 @@ final class FakeConsole: Sendable {
     }
 }
 
-/// Lets the main actor run what is waiting for it until `condition` holds. It never sleeps.
-@MainActor
-func eventually(_ condition: () -> Bool) async {
-    for _ in 0..<5000 where !condition() { await Task.yield() }
-}
-
 @Suite("Developer panel layout")
 struct DeveloperPanelLayoutTests {
     typealias Layout = DeveloperPanelLayout

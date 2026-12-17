@@ -1,0 +1,64 @@
+import AppKit
+import Interface
+import Networking
+import Synchronization
+import Testing
+
+@testable import Browser
+
+/// The focus ring is drawn only in the key window, and a test process never owns one.
+final class KeyWindow: NSWindow {
+    override var isKeyWindow: Bool { true }
+}
+
+/// Notes every request a browser makes and answers none, so the page protocol after it still does.
+final class RequestLog: URLProtocol, @unchecked Sendable {
+    private static let paths = Mutex<Set<String>>([])
+    static var requested: Set<String> { paths.withLock { $0 } }
+    static func clear() { paths.withLock { $0 = [] } }
+
+    override class func canInit(with request: URLRequest) -> Bool {
+        if let path = request.url?.path { paths.withLock { _ = $0.insert(path) } }
+        return false
+    }
+}
+
+/// Delays that end when a test says so.
+@MainActor
+final class ManualDelays: DelayScheduler {
+    private var waiting: [(id: Int, delay: TimeInterval, work: @MainActor () -> Void)] = []
+    private var made = 0
+
+    var delays: [TimeInterval] { waiting.map(\.delay) }
+
+    func schedule(after delay: TimeInterval, _ work: @escaping @MainActor () -> Void) -> DelayedWork {
+        made += 1
+        let id = made
+        waiting.append((id, delay, work))
+        return DelayedWork { [weak self] in self?.waiting.removeAll { $0.id == id } }
+    }
+
+    func end() {
+        let ended = waiting
+        waiting = []
+        for item in ended { item.work() }
+    }
+}
+
+/// Lets the main actor run what is waiting for it until `condition` holds. It never sleeps.
+@MainActor
+func eventually(_ condition: () -> Bool) async {
+    for _ in 0..<5000 where !condition() { await Task.yield() }
+}
+
+/// The AppKit tests share the viewport suite, so that they run in one series, and so do the helpers
+/// they share.
+extension ViewportTests {
+    /// A browser whose pages come from `TabPages`, on a profile in memory.
+    func makeBrowser() -> Browser {
+        _ = NSApplication.shared
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [TabPages.self]
+        return Browser(session: BrowserSession(configuration: configuration))
+    }
+}

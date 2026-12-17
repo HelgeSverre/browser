@@ -178,28 +178,6 @@ struct BookmarkTreeDropTests {
     }
 }
 
-/// Delays that end when a test says so.
-@MainActor
-final class ManualDelays: DelayScheduler {
-    private var waiting: [(id: Int, delay: TimeInterval, work: @MainActor () -> Void)] = []
-    private var made = 0
-
-    var delays: [TimeInterval] { waiting.map(\.delay) }
-
-    func schedule(after delay: TimeInterval, _ work: @escaping @MainActor () -> Void) -> DelayedWork {
-        made += 1
-        let id = made
-        waiting.append((id, delay, work))
-        return DelayedWork { [weak self] in self?.waiting.removeAll { $0.id == id } }
-    }
-
-    func end() {
-        let ended = waiting
-        waiting = []
-        for item in ended { item.work() }
-    }
-}
-
 /// The bookmarks a test made, by title.
 private struct Made {
     var ids: [String: BookmarkID] = [:]

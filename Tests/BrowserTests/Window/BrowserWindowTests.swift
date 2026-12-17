@@ -321,38 +321,7 @@ extension ViewportTests {
     }
 }
 
-/// What automation sees of one element.
-struct Seen: Equatable, CustomStringConvertible {
-    var identifier: String
-    var role: NSAccessibility.Role?
-    var label: String
-
-    var description: String { "\(identifier) \(role?.rawValue ?? "-") \"\(label)\"" }
-}
-
 extension ViewportTests {
-    /// The elements assistive technology meets directly below `element`, in its order. The system
-    /// serves the children an element lists as they are: a view listed there is met even when it is
-    /// not an accessibility element, as a part without a role or a name.
-    func children(of element: NSObject) -> [NSObject] {
-        let all = (element as? NSAccessibilityProtocol)?.accessibilityChildren() ?? []
-        return all.compactMap { $0 as? NSObject }
-    }
-
-    /// Every element below `element`, depth first, as automation walks the tree.
-    func descendants(of element: NSObject) -> [NSObject] {
-        children(of: element).flatMap { [$0] + descendants(of: $0) }
-    }
-
-    func seen(_ element: NSObject) -> Seen {
-        let item = element as? NSAccessibilityProtocol
-        return Seen(
-            identifier: item?.accessibilityIdentifier() ?? "",
-            role: item?.accessibilityRole(),
-            label: item?.accessibilityLabel() ?? ""
-        )
-    }
-
     @Test func theAccessibilityTreeNamesEveryShellControlInReadingOrder() async throws {
         let browser = makeBrowser()
         defer { for tab in browser.tabs { tab.close() } }
@@ -443,27 +412,6 @@ extension ViewportTests {
 }
 
 extension ViewportTests {
-    func press(
-        _ type: NSEvent.EventType,
-        in view: NSView,
-        at point: CGPoint,
-        modifiers: NSEvent.ModifierFlags = []
-    ) throws -> NSEvent {
-        try #require(
-            NSEvent.mouseEvent(
-                with: type,
-                location: view.convert(point, to: nil),
-                modifierFlags: modifiers,
-                timestamp: 0,
-                windowNumber: view.window?.windowNumber ?? 0,
-                context: nil,
-                eventNumber: 1,
-                clickCount: 1,
-                pressure: 1
-            )
-        )
-    }
-
     @Test func aPressSelectsATabAndAPressOnItsCloseMarkClosesItOnRelease() throws {
         let browser = makeBrowser()
         defer { for tab in browser.tabs { tab.close() } }

@@ -1,23 +1,10 @@
 import AppKit
 import Networking
 import Profile
-import Synchronization
 import Testing
 import Workspace
 
 @testable import Browser
-
-/// Notes every request a browser makes and answers none, so the page protocol after it still does.
-final class RequestLog: URLProtocol, @unchecked Sendable {
-    private static let paths = Mutex<Set<String>>([])
-    static var requested: Set<String> { paths.withLock { $0 } }
-    static func clear() { paths.withLock { $0 = [] } }
-
-    override class func canInit(with request: URLRequest) -> Bool {
-        if let path = request.url?.path { paths.withLock { _ = $0.insert(path) } }
-        return false
-    }
-}
 
 /// The saved session, each case a launch that ends as the user ends it and a second launch on the
 /// same profile directory. They share the viewport suite, so every AppKit test runs in one series.
