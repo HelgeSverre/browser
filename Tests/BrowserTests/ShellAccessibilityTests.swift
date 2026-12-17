@@ -51,6 +51,8 @@ enum WindowState: Hashable, Sendable, CaseIterable, CustomTestStringConvertible 
     case dragPreview
     /// The address of a hovered link over a web page.
     case linkStatus
+    /// The developer panel on the Console, over a web page.
+    case console
     /// The developer panel on the Network tool, over a web page with requests.
     case network
     /// The same with nothing recorded.
@@ -63,7 +65,7 @@ enum WindowState: Hashable, Sendable, CaseIterable, CustomTestStringConvertible 
         [
             .tabs, .folderLists, .overflow, .emptyProfile, .panel, .emptyPanel, .suggestions, .tabSearch,
             .tabMenu, .groupMenu, .bookmarkMenu, .windowMenu, .groupEditor, .bookmarkEditor, .tooltip,
-            .dragPreview, .linkStatus, .network, .networkEmpty,
+            .dragPreview, .linkStatus, .console, .network, .networkEmpty,
         ] + NetworkDetail.Tab.allCases.map(WindowState.networkDetail)
             + InternalPage.SettingsSection.allCases.map(WindowState.settings)
     }
@@ -231,6 +233,14 @@ extension ViewportTests {
             let link = try #require(web.viewport.frameData?.links.first)
             web.viewport.mouseMoved(with: try mouse(.mouseMoved, in: web.viewport, at: link.rect))
             #expect(window.linkStatus.phase == .shown)
+        case .console:
+            let web = window.openTab()
+            web.addressText = "https://example.test/links"
+            web.go()
+            await web.loading?.value
+            window.toggleConsole(nil)
+            let panel = window.developer.view
+            #expect(panel.tool == .console && panel.superview != nil)
         case .network, .networkEmpty, .networkDetail:
             let web = window.openTab()
             web.addressText = "https://example.test/links"

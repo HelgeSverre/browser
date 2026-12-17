@@ -266,6 +266,7 @@ struct PanelTests {
         #expect(popover.window.firstResponder === list)
         #expect(list.highlightedID == AnyHashable(1))
         #expect(list.rows.map(\.check) == [.off, .on, .off])
+        #expect(popover.surface.accessibilityIdentifier() == "settings.position.panel")
         #expect(list.accessibilityIdentifier() == "settings.position.list")
         #expect(list.rows.map(\.identifier) == (0..<3).map { "settings.position.option.\($0)" })
 
