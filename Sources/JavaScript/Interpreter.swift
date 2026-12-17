@@ -67,6 +67,7 @@ final class JSInterpreter {
     var interruptionRequested: (@Sendable () -> Bool)?
     var redactThrownValues = false
     var sourceStack: JSSourceStack?
+    var captureException: ((JSValue?) -> Void)?
     var activations = 0
     private var stackLimit = JSStackLimit()
     var callDepth = 0
@@ -297,6 +298,7 @@ final class JSInterpreter {
     /// Converts an internal failure into the public error type.
     func hostError(for error: Error) -> Error {
         sourceStack?.report(error)
+        captureException?(catchValue(for: error))
         if let failure = error as? JSSyntaxFailure { return JSError.syntax(failure.message) }
         guard let thrown = error as? JSThrow else { return error }
         if redactThrownValues { return thrown.value.redactedError }

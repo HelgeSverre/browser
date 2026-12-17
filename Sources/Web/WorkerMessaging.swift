@@ -60,8 +60,8 @@ final class WorkerMailbox: Sendable {
         let bytes: Int =
             switch event {
             case .message(let clone): clone.storageBytes
-            case .scriptError(let error): error.description.utf8.count
-            case .messageError: 0
+            case .scriptError(let error): error.message.utf8.count + error.filename.utf8.count
+            case .startupError: 0
             }
         guard capacity > 0, bytes <= byteCapacity else {
             throw JSHostException("QuotaExceededError", "Worker message exceeds queue capacity")
@@ -105,14 +105,14 @@ final class WorkerMailbox: Sendable {
     var isBackpressured: Bool { state.withLock { $0.sender != nil } }
     var finished: Bool { state.withLock { $0.closed && $0.events.isEmpty } }
 
-    func close(discardEvents: Bool = false, failure: JSError? = nil) {
+    func close(discardEvents: Bool = false, startupFailed: Bool = false) {
         let wake = state.withLock { state in
             if discardEvents {
                 state.events.removeAll()
                 state.queuedBytes = 0
-            } else if !state.closed, let failure {
+            } else if !state.closed, startupFailed {
                 // Reserve a final startup error without blocking the asynchronous loader.
-                state.events.append((.scriptError(failure), 0))
+                state.events.append((.startupError, 0))
             }
             state.pending = nil
             state.closed = true
@@ -139,21 +139,35 @@ final class WorkerEvents {
         }
     }
 
-    func dispatch(_ type: String, data: JSValue) throws {
-        var exception: Error?
-        let report = events.reportException
-        events.reportException = { if exception == nil { exception = $0 } }
-        defer { events.reportException = report }
-        try events.dispatchMessage(DOMEvent(type: type), on: object) { value in
-            if type == "error" {
-                value["message"] = data
-            } else {
-                value["data"] = data
-                value["origin"] = .string("")
-                value["source"] = .null
-            }
+    func deliver(_ clone: JSStructuredClone, in context: JSContext) throws {
+        let data: JSValue
+        do {
+            data = try context.reconstructStructuredClone(clone)
+        } catch is JSStructuredCloneError {
+            try events.dispatchMessage("messageerror", on: object, data: .null)
+            return
         }
-        if let exception { throw exception }
+        try events.dispatchMessage("message", on: object, data: data)
+    }
+
+    func startupFailed() throws {
+        try events.dispatch(DOMEvent(type: "error"), on: object)
+    }
+
+    func dispatchError(_ info: ScriptErrorInfo, error: JSValue = .null) throws -> Bool {
+        try events.dispatchError(info, on: object, error: error)
+    }
+
+    func reportToOwner(_ info: ScriptErrorInfo, in context: JSContext, console: PageConsole?) throws {
+        if try dispatchError(info), try events.dispatchError(info, on: context.globalObject) {
+            console?.append(
+                .error,
+                .exception,
+                info.message,
+                position: info.filename.isEmpty
+                    ? nil : .init(address: info.filename, line: Int(info.line), column: Int(info.column))
+            )
+        }
     }
 }
 
@@ -161,6 +175,7 @@ private final class WorkerEndpoint {
     let mailbox: WorkerMailbox
     private let runtime: DedicatedWorkerRuntime
     private let events: WorkerEvents
+    private let console: PageConsole?
     private var pending: WorkerRequest?
     private var loading: Task<Void, Never>?
     private let imports = WorkerScriptFetch()
@@ -180,6 +195,7 @@ private final class WorkerEndpoint {
             emit: { try mailbox.send($0) }
         )
         self.runtime = runtime
+        console = request.policy.network?.console
         events = WorkerEvents(object: object, events: interfaces)
         pending = request
         object.defineHostFunction("postMessage") { [weak self, weak context] arguments in
@@ -209,7 +225,7 @@ private final class WorkerEndpoint {
                 }
             } catch {
                 if !Task.isCancelled {
-                    mailbox.close(failure: error as? JSError ?? .host("Worker script could not be loaded"))
+                    mailbox.close(startupFailed: true)
                 }
                 runtime.terminate()
             }
@@ -228,15 +244,11 @@ private final class WorkerEndpoint {
         guard let event = mailbox.take() else { return }
         switch event {
         case .message(let clone):
-            do {
-                try events.dispatch("message", data: context.reconstructStructuredClone(clone))
-            } catch is JSStructuredCloneError {
-                try events.dispatch("messageerror", data: .undefined)
-            }
-        case .messageError:
-            try events.dispatch("messageerror", data: .undefined)
+            try events.deliver(clone, in: context)
+        case .startupError:
+            try events.startupFailed()
         case .scriptError(let error):
-            try events.dispatch("error", data: .string(error.description))
+            try events.reportToOwner(error, in: context, console: console)
         }
     }
 }

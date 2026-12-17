@@ -132,6 +132,14 @@
     "interfaces": {
      "DedicatedWorkerGlobalScope": {
       "postMessage": {
+       "message-event-in-worker.js": [
+        "23f6572e9ab93fca963c8f51609d5ee5f4506097",
+        []
+       ],
+       "message-event.js": [
+        "54a250005e8de85931f4f051b9d424d1e1dd3cd6",
+        []
+       ],
        "second-argument-dictionary.js": [
         "0cb80f8faeb1b4a496ed6cfd29a9ecf531f662d3",
         []
@@ -210,6 +218,14 @@
      ],
      "check-error-arguments.js": [
       "64441f9225ec6cb662ace4b3f137fcc20121d125",
+      []
+     ],
+     "eval-syntax-error.js": [
+      "0c1610aa403715fe0746023b4cb09bc7bfa921a9",
+      []
+     ],
+     "json-parse-error.js": [
+      "ac0c175e21b3de7806baa705377c02a039a32b5d",
       []
      ]
     }
@@ -1755,9 +1771,30 @@
       {}
      ]
     ],
+    "dedicated-worker-runtime-error-is-not-parse-error.html": [
+     "94e470c5dc0dc07bd9a35b0b79a8d04bb5505363",
+     [
+      null,
+      {}
+     ]
+    ],
     "interfaces": {
      "DedicatedWorkerGlobalScope": {
       "postMessage": {
+       "message-event-in-worker.html": [
+        "7c21f446d923ccf63f2ca2e1f1b1f57e80d61a65",
+        [
+         null,
+         {}
+        ]
+       ],
+       "message-event.html": [
+        "91ec632685f304d379f2bb584b47ad7ea5af2211",
+        [
+         null,
+         {}
+        ]
+       ],
        "second-argument-dictionary.html": [
         "1749644908f20bb4704c80325f28604e9b2a32b7",
         [
