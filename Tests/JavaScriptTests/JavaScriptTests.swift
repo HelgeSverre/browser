@@ -318,7 +318,19 @@ struct JavaScriptTests {
         #expect(try context.evaluate(grouped(32)).description == "1")
         let calls = String(repeating: "id((", count: 22) + "7" + String(repeating: "))", count: 22)
         #expect(try context.evaluate("function id(value) { return value } " + calls).description == "7")
-        #expect(throws: JSError.self) { try context.evaluate(grouped(513)) }
+        let layers = 12
+        let cells =
+            String(repeating: "[{next: () => ", count: layers) + "7" + String(repeating: "}]", count: layers)
+        let source = """
+            let cell = \(cells);
+            for (let i = 0; i < \(layers); i++) cell = cell[0].next();
+            cell
+            """
+        #expect(try context.evaluate(source).description == "7")
+        let arrays = String(repeating: "[", count: 513) + "1" + String(repeating: "]", count: 513)
+        for source in [grouped(513), arrays] {
+            #expect(throws: JSError.range("parser nesting is too deep")) { try context.checkSyntax(source) }
+        }
         let operators = String(repeating: "!", count: 256)
         #expect(throws: JSError.self) { try context.evaluate("false && " + operators + "1") }
     }
