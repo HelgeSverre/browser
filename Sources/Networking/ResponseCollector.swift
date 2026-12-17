@@ -144,7 +144,8 @@ final class ResponseCollector: NSObject, URLSessionDataDelegate {
         didReceive response: URLResponse,
         completionHandler: @escaping @Sendable (URLSession.ResponseDisposition) -> Void
     ) {
-        if response.expectedContentLength > Int64(limit) {
+        // A HEAD Content-Length describes the corresponding GET representation.
+        if dataTask.originalRequest?.httpMethod != "HEAD", response.expectedContentLength > Int64(limit) {
             finish(dataTask, error: BrowserSessionError.responseTooLarge)
             completionHandler(.cancel)
         } else if !streaming {
