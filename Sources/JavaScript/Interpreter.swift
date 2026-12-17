@@ -1047,6 +1047,10 @@ final class JSInterpreter {
 
     func call(_ function: JSValue, this: JSValue, _ arguments: [JSValue]) throws -> JSValue {
         guard stackLimit.hasSpace else { throw JSError.range("native stack nesting is too deep") }
+        // The callee evaluates its own expressions. Its caller may still have operands to evaluate.
+        let callerDepth = expressionDepth
+        expressionDepth = 0
+        defer { expressionDepth = callerDepth }
         guard case .object(let object) = function, let callable = object.callable else {
             throw JSError.type("value is not a function")
         }
@@ -1059,6 +1063,10 @@ final class JSInterpreter {
             }
             return try callUser(node, closure: closure, function: object, this: this, arguments)
         }
+        return try callNative(callable, this: this, arguments)
+    }
+
+    private func callNative(_ callable: JSCallable, this: JSValue, _ arguments: [JSValue]) throws -> JSValue {
         guard nativeDepth < JSInterpreter.maximumNativeDepth else {
             throw JSError.range("native call nesting is too deep")
         }
@@ -1096,6 +1104,9 @@ final class JSInterpreter {
     func construct(_ constructor: JSObject, _ arguments: [JSValue], newTarget: JSObject? = nil) throws
         -> JSValue
     {
+        let callerDepth = expressionDepth
+        expressionDepth = 0
+        defer { expressionDepth = callerDepth }
         let target = newTarget ?? constructor
         if case .proxy(true) = constructor.callable, let proxy = constructor.proxy {
             return try construct(proxy: proxy, arguments, newTarget: target)

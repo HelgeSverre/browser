@@ -113,7 +113,7 @@ struct JavaScriptTests {
         #expect(try limited.performMicrotaskCheckpoint().uncaughtErrors == [limit])
         #expect(try limited.evaluate("caught").description == "false")
         #expect(throws: JSError.self) { try limited.evaluate("while (true) { }") }
-        #expect(throws: JSError.self) {
+        #expect(throws: JSError.range("maximumCallDepth reached")) {
             try limited.evaluate("function recurse() { return recurse(); } recurse()")
         }
 
@@ -325,23 +325,37 @@ struct JavaScriptTests {
 
     @Test("nested calls and expressions fit on a small worker stack")
     func nestedEvaluationOnSmallStack() throws {
-        let functions =
-            (0..<12).map { index in
-                let next = index + 1
-                return "function f\(index)(value) { return f\(next)(value); }"
-            }.joined(separator: " ") + " function f12(value) { return value; }"
         let nested = String(repeating: "id(", count: 18) + "1" + String(repeating: ")", count: 18)
-        let source = functions + " function id(value) { return value; } f0(\(nested));"
+        let source = """
+            function id(value) { return value; }
+            function add(n, value) { return n ? value + add(n - 1, value) : 0; }
+            function total(values) {
+                if (values.length) {
+                    return values.reduce((sum, value) => {
+                        if (Array.isArray(value)) { return sum + total(value); }
+                        return sum + value;
+                    }, 0);
+                }
+                return 0;
+            }
+            let values = [1];
+            for (let i = 0; i < 9; ++i) values = [values, 1];
+            let error;
+            try { add(1000, 1); } catch (e) { error = e.name; }
+            [error, add(16, \(nested)), total(values)].join();
+            """
         let result = ThreadEvaluation()
         let done = DispatchSemaphore(value: 0)
         let thread = Thread {
             defer { done.signal() }
-            result.set(Result { try JSContext().evaluate(source).description })
+            let context = JSContext()
+            context.enableSourceTracking()
+            result.set(Result { try context.evaluate(source, sourceName: "sum.js").description })
         }
         thread.stackSize = 512 * 1024
         thread.start()
         #expect(done.wait(timeout: .now() + 5) == .success)
-        #expect(try result.value() == "1")
+        #expect(try result.value() == "RangeError,16,10")
     }
 
     @Test("hostile source is bounded before it can exhaust the process")
@@ -353,7 +367,7 @@ struct JavaScriptTests {
 
         let context = JSContext()
         let deepChain = Array(repeating: "1", count: 256).joined(separator: "+")
-        #expect(throws: JSError.self) { try context.evaluate(deepChain) }
+        #expect(throws: JSError.range("expression nesting is too deep")) { try context.evaluate(deepChain) }
         #expect(throws: JSError.self) { try context.evaluate("while (true) { }") }
     }
 

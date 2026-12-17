@@ -311,7 +311,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `built-ins/RegExp/dotall` | 4 | 8 | 0 | 0 |
 | `built-ins/RegExp/escape` | 20 | 0 | 40 | 0 |
 | `built-ins/RegExp/lookBehind` | 17 | 34 | 0 | 0 |
-| `built-ins/RegExp/match-indices` | 14 | 24 | 0 | 4 |
+| `built-ins/RegExp/match-indices` | 14 | 28 | 0 | 0 |
 | `built-ins/RegExp/named-groups` | 36 | 72 | 0 | 0 |
 | `built-ins/RegExp/property-escapes` | 144 | 0 | 288 | 0 |
 | `built-ins/RegExp/property-escapes/generated` | 441 | 0 | 882 | 0 |
@@ -741,7 +741,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `language/types/string` | 24 | 48 | 0 | 0 |
 | `language/types/undefined` | 8 | 15 | 0 | 0 |
 | `language/white-space` | 67 | 134 | 0 | 0 |
-| **Total** | 32537 | 48080 | 14321 | 529 |
+| **Total** | 32537 | 48084 | 14321 | 525 |
 
 ## Skipped
 
@@ -787,7 +787,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | Category | Scenarios |
 | --- | ---: |
 | unsupported-syntax | 292 |
-| limit | 110 |
+| limit | 106 |
 | assertion | 45 |
 | exception: SyntaxError | 40 |
 | syntax-error | 20 |

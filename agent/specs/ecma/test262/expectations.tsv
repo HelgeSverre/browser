@@ -64,10 +64,6 @@ built-ins/RegExp/S15.10.2.8_A3_T16.js	sloppy	exception: SyntaxError
 built-ins/RegExp/S15.10.2.8_A3_T16.js	strict	exception: SyntaxError
 built-ins/RegExp/character-class-escape-non-whitespace.js	sloppy	limit
 built-ins/RegExp/character-class-escape-non-whitespace.js	strict	limit
-built-ins/RegExp/match-indices/indices-array-non-unicode-match.js	sloppy	limit
-built-ins/RegExp/match-indices/indices-array-non-unicode-match.js	strict	limit
-built-ins/RegExp/match-indices/indices-array-unicode-match.js	sloppy	limit
-built-ins/RegExp/match-indices/indices-array-unicode-match.js	strict	limit
 built-ins/RegExp/prototype/dotAll/this-val-non-obj.js	sloppy	unsupported-syntax
 built-ins/RegExp/prototype/dotAll/this-val-non-obj.js	strict	unsupported-syntax
 built-ins/RegExp/prototype/exec/S15.10.6.2_A3_T2.js	sloppy	limit

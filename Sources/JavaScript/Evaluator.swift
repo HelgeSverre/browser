@@ -90,22 +90,46 @@ extension JSInterpreter {
         switch statement {
         case .located: preconditionFailure("location already handled")
         case .empty, .debugger, .function: break
-        case .moduleDefault(let expression):
-            scope.bindings["*default*"] = JSScope.Binding(value: try evaluate(expression, in: scope))
-        case .classDeclaration(let node):
-            guard let name = node.name else { break }
-            scope.bindings[name] = JSScope.Binding(value: try evaluateClass(node, in: scope), lexical: true)
+        case .moduleDefault, .classDeclaration, .variable: try executeDeclaration(statement, in: scope)
         case .expression(let expression): return .normal(try evaluate(expression, in: scope))
         case .block(let block): return try executeBlock(block, in: scope)
-        case .variable(let kind, let declarators):
-            try declare(kind, declarators, in: scope)
         case .return(let expression):
-            return .returned(try expression.map { try evaluate($0, in: scope) } ?? .undefined)
+            guard let expression else { return .returned(.undefined) }
+            return .returned(try evaluate(expression, in: scope))
         case .throw(let expression): throw JSThrow(value: try evaluate(expression, in: scope))
-        case .if, .while, .doWhile, .for, .forIn, .break, .continue, .try, .switch, .labeled, .with:
+        case .if: return try executeIf(statement, in: scope)
+        case .while, .doWhile, .for, .forIn, .break, .continue, .try, .switch, .labeled, .with:
             return try executeControlFlow(statement, in: scope, labels: labels)
         }
         return .normal(nil)
+    }
+
+    private func executeDeclaration(_ statement: JSStatement, in scope: JSScope) throws {
+        switch statement {
+        case .moduleDefault(let expression):
+            scope.bindings["*default*"] = JSScope.Binding(value: try evaluate(expression, in: scope))
+        case .classDeclaration(let node):
+            guard let name = node.name else { return }
+            scope.bindings[name] = JSScope.Binding(value: try evaluateClass(node, in: scope), lexical: true)
+        case .variable(let kind, let declarators):
+            try declare(kind, declarators, in: scope)
+        default: preconditionFailure("statement classification changed")
+        }
+    }
+
+    /// Keep the larger loop and switch dispatch frame off the stack while executing a branch.
+    private func executeIf(_ statement: JSStatement, in scope: JSScope) throws -> JSCompletion {
+        // An `else if` chain runs as a loop so that its length does not consume statement depth.
+        var current = statement
+        while case .if(let condition, let consequent, let alternative) = current {
+            if JSInterpreter.toBoolean(try evaluate(condition, in: scope)) {
+                return completionValue(try execute(consequent, in: scope))
+            }
+            guard let alternative else { return .normal(.undefined) }
+            current = alternative
+            if case .if = current { try step() }
+        }
+        return completionValue(try execute(current, in: scope))
     }
 
     private func executeControlFlow(
@@ -114,18 +138,6 @@ extension JSInterpreter {
         labels: [String]
     ) throws -> JSCompletion {
         switch statement {
-        case .if:
-            // An `else if` chain runs as a loop so that its length does not consume statement depth.
-            var current = statement
-            while case .if(let condition, let consequent, let alternative) = current {
-                if JSInterpreter.toBoolean(try evaluate(condition, in: scope)) {
-                    return completionValue(try execute(consequent, in: scope))
-                }
-                guard let alternative else { return .normal(.undefined) }
-                current = alternative
-                if case .if = current { try step() }
-            }
-            return completionValue(try execute(current, in: scope))
         case .while(let condition, let body):
             var value: JSValue = .undefined
             while JSInterpreter.toBoolean(try evaluate(condition, in: scope)) {
@@ -198,7 +210,11 @@ extension JSInterpreter {
     }
 
     private func executeBlock(_ block: JSBlockNode, in scope: JSScope) throws -> JSCompletion {
-        guard !block.declarations.isEmpty else { return try executeList(block.statements, in: scope) }
+        try executeList(block.statements, in: blockScope(block, parent: scope))
+    }
+
+    private func blockScope(_ block: JSBlockNode, parent scope: JSScope) throws -> JSScope {
+        guard !block.declarations.isEmpty else { return scope }
         let inner = makeScope(parent: scope)
         instantiate(block.declarations, in: inner)
         for node in block.declarations.functions where node.hoistsToVarScope {
@@ -211,7 +227,7 @@ extension JSInterpreter {
                 variables.declare(name, value)
             }
         }
-        return try executeList(block.statements, in: inner)
+        return inner
     }
 
     private func declare(_ kind: JSVariableKind, _ declarators: [JSVariableDeclarator], in scope: JSScope)

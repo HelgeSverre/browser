@@ -37,6 +37,7 @@ final class ScriptBridge {
     }()
     let authorSheets: DocumentStyleSheets
     let timers: ScriptTimers
+    private let animationFrames: ScriptAnimationFrames
     let messages: ScriptMessageQueue
     let fetches = ScriptFetches()
     var workers: WorkerHost?
@@ -107,6 +108,7 @@ final class ScriptBridge {
         self.policy = policy
         self.windowTarget = windowTarget
         timers = ScriptTimers(now: now)
+        animationFrames = ScriptAnimationFrames(now: now)
         self.document = document
         self.authorSheets = authorSheets
         self.focus = focus
@@ -158,6 +160,7 @@ final class ScriptBridge {
         installMediaQueries()
         installComputedStyle()
         timers.install(in: context)
+        animationFrames.install(in: context)
         installMessaging()
         fetches.install(in: context) { [weak self] in
             (self?.location.url ?? url, self?.policy ?? policy)
@@ -196,6 +199,12 @@ final class ScriptBridge {
     }
 
     var nextTaskDeadline: ContinuousClock.Instant? {
+        let task = nextNonRenderingDeadline
+        guard let frame = animationFrames.nextDeadline else { return task }
+        return min(task ?? frame, frame)
+    }
+
+    private var nextNonRenderingDeadline: ContinuousClock.Instant? {
         var deadline = timers.nextDeadline
         if let reply = fetches.nextDeadline { deadline = min(deadline ?? reply, reply) }
         if messages.hasPending || workers?.hasEvents == true {
@@ -218,7 +227,12 @@ final class ScriptBridge {
         // The host performs a checkpoint after each task. An immediate continuation
         // takes that turn before a timer, while a sustained chain lets timers run.
         if case .ready = continuation { return }
-        if messages.hasPending {
+        // A stream of messages must not starve an earlier rendering opportunity.
+        if let frame = animationFrames.nextDeadline, frame <= timers.now(),
+            nextNonRenderingDeadline.map({ frame < $0 }) ?? true
+        {
+            animationFrames.run(in: self)
+        } else if messages.hasPending {
             try messages.deliver(in: context, events: events, source: window, at: location.url)
         } else if try workers?.deliverNext() != true,
             try !modules.deliver(before: timers.nextDeadline, now: timers.now()),
@@ -257,6 +271,7 @@ final class ScriptBridge {
         context.promiseRejectionTracker = nil
         _ = rejections.drain()
         timers.cancelAll()
+        animationFrames.cancelAll()
         messages.cancelAll()
         fetches.cancelAll()
         workers?.close()
