@@ -35,20 +35,7 @@ struct ViewportTests {
         await viewport.pageTasks?.value
         await viewport.drawing?.value
         func space(_ type: NSEvent.EventType, repeated: Bool = false) throws -> NSEvent {
-            try #require(
-                NSEvent.keyEvent(
-                    with: type,
-                    location: .zero,
-                    modifierFlags: [],
-                    timestamp: 0,
-                    windowNumber: window.windowNumber,
-                    context: nil,
-                    characters: " ",
-                    charactersIgnoringModifiers: " ",
-                    isARepeat: repeated,
-                    keyCode: UInt16(kVK_Space)
-                )
-            )
+            try keyEvent(" ", code: kVK_Space, type: type, repeated: repeated, in: window)
         }
         for repeated in [false, true] {
             viewport.keyDown(with: try space(.keyDown, repeated: repeated))
@@ -91,21 +78,9 @@ struct ViewportTests {
         await viewport.drawing?.value
         try #require(window.makeFirstResponder(viewport))
         func press(_ key: Int, modifiers: NSEvent.ModifierFlags = [], repeated: Bool = false) throws {
-            let event = try #require(
-                NSEvent.keyEvent(
-                    with: .keyDown,
-                    location: .zero,
-                    modifierFlags: modifiers,
-                    timestamp: 0,
-                    windowNumber: window.windowNumber,
-                    context: nil,
-                    characters: "",
-                    charactersIgnoringModifiers: "",
-                    isARepeat: repeated,
-                    keyCode: UInt16(key)
-                )
+            window.sendEvent(
+                try keyEvent("", code: key, modifiers: modifiers, repeated: repeated, in: window)
             )
-            window.sendEvent(event)
         }
         let initial = try #require(viewport.frameData)
         let first = try #require(initial.focusTargets.first)
@@ -189,20 +164,7 @@ struct ViewportTests {
         try #require(window.makeFirstResponder(viewport))
         #expect(!viewport.focusOverlay.isHidden)
         for type in [NSEvent.EventType.keyDown, .keyUp] {
-            let event = try #require(
-                NSEvent.keyEvent(
-                    with: type,
-                    location: .zero,
-                    modifierFlags: [],
-                    timestamp: 0,
-                    windowNumber: window.windowNumber,
-                    context: nil,
-                    characters: " ",
-                    charactersIgnoringModifiers: " ",
-                    isARepeat: false,
-                    keyCode: UInt16(kVK_Space)
-                )
-            )
+            let event = try keyEvent(" ", code: kVK_Space, type: type, in: window)
             if type == .keyDown { viewport.keyDown(with: event) } else { viewport.keyUp(with: event) }
             await settle()
         }
@@ -440,15 +402,15 @@ struct ViewportTests {
             viewport.writeSelectionToPasteboard = { copied.append($0) }
 
             @MainActor func dragAndCopy(returningToAnchor: Bool) async throws {
-                viewport.mouseDown(with: try mouse(.leftMouseDown, in: viewport, at: start))
-                viewport.mouseDragged(with: try mouse(.leftMouseDragged, in: viewport, at: end))
+                viewport.mouseDown(with: try mouseEvent(.leftMouseDown, in: viewport, at: start))
+                viewport.mouseDragged(with: try mouseEvent(.leftMouseDragged, in: viewport, at: end))
                 if returningToAnchor {
-                    viewport.mouseDragged(with: try mouse(.leftMouseDragged, in: viewport, at: start))
+                    viewport.mouseDragged(with: try mouseEvent(.leftMouseDragged, in: viewport, at: start))
                 }
                 viewport.mouseUp(
-                    with: try mouse(.leftMouseUp, in: viewport, at: returningToAnchor ? start : end)
+                    with: try mouseEvent(.leftMouseUp, in: viewport, at: returningToAnchor ? start : end)
                 )
-                viewport.keyDown(with: try commandKey("c", code: kVK_ANSI_C, in: window))
+                viewport.keyDown(with: try keyEvent("c", code: kVK_ANSI_C, modifiers: .command, in: window))
                 await viewport.pageTasks?.value
             }
             try await dragAndCopy(returningToAnchor: true)
@@ -479,7 +441,7 @@ struct ViewportTests {
             await viewport.pageTasks?.value
             #expect(followed == ["/more"])
 
-            viewport.keyDown(with: try commandKey("a", code: kVK_ANSI_A, in: window))
+            viewport.keyDown(with: try keyEvent("a", code: kVK_ANSI_A, modifiers: .command, in: window))
             viewport.copy(nil)
             await viewport.pageTasks?.value
             #expect(copied.last == "amber violet")
@@ -631,9 +593,9 @@ struct ViewportTests {
             viewport.onLink = { href, _ in followed.append(href) }
             viewport.writeSelectionToPasteboard = { copied.append($0) }
 
-            viewport.mouseDown(with: try mouse(.leftMouseDown, in: viewport, at: start))
-            viewport.mouseDragged(with: try mouse(.leftMouseDragged, in: viewport, at: end))
-            viewport.mouseUp(with: try mouse(.leftMouseUp, in: viewport, at: end))
+            viewport.mouseDown(with: try mouseEvent(.leftMouseDown, in: viewport, at: start))
+            viewport.mouseDragged(with: try mouseEvent(.leftMouseDragged, in: viewport, at: end))
+            viewport.mouseUp(with: try mouseEvent(.leftMouseUp, in: viewport, at: end))
             viewport.copy(nil)
             await viewport.pageTasks?.value
             #expect(updates.contains(event))
@@ -674,23 +636,6 @@ struct ViewportTests {
         try await run(viewport, window, file)
     }
 
-    private func commandKey(_ letter: String, code: Int, in window: NSWindow) throws -> NSEvent {
-        try #require(
-            NSEvent.keyEvent(
-                with: .keyDown,
-                location: .zero,
-                modifierFlags: .command,
-                timestamp: 0,
-                windowNumber: window.windowNumber,
-                context: nil,
-                characters: letter,
-                charactersIgnoringModifiers: letter,
-                isARepeat: false,
-                keyCode: UInt16(code)
-            )
-        )
-    }
-
     @Test func staticStylesFollowAStationaryPointerWhenScrolling() async throws {
         let browser = makeBrowser()
         let tab = browser.openTab()
@@ -701,7 +646,7 @@ struct ViewportTests {
         let viewport = tab.viewport
         await viewport.drawing?.value
         let point = CGRect(x: 5, y: 5, width: 1, height: 1)
-        viewport.mouseMoved(with: try mouse(.mouseMoved, in: viewport, at: point))
+        viewport.mouseMoved(with: try mouseEvent(.mouseMoved, in: viewport, at: point))
         await viewport.pageTasks?.value
         await viewport.drawing?.value
         #expect(viewport.frameData?.links.map(\.rect.width) == [90, 120])
@@ -715,7 +660,7 @@ struct ViewportTests {
         await viewport.pageTasks?.value
         await viewport.drawing?.value
         #expect(viewport.frameData?.links.first?.rect.width == 150)
-        viewport.mouseDown(with: try mouse(.leftMouseDown, in: viewport, at: point))
+        viewport.mouseDown(with: try mouseEvent(.leftMouseDown, in: viewport, at: point))
         await viewport.pageTasks?.value
         await viewport.drawing?.value
         #expect(viewport.frameData?.links.first?.rect.width == 110)
@@ -747,21 +692,7 @@ struct ViewportTests {
         await viewport.pageTasks?.value
         #expect(viewport.focusedTargetID == middle.id)
         func tabKey(_ modifiers: NSEvent.ModifierFlags = []) throws {
-            let event = try #require(
-                NSEvent.keyEvent(
-                    with: .keyDown,
-                    location: .zero,
-                    modifierFlags: modifiers,
-                    timestamp: 0,
-                    windowNumber: window.windowNumber,
-                    context: nil,
-                    characters: "\t",
-                    charactersIgnoringModifiers: "\t",
-                    isARepeat: false,
-                    keyCode: UInt16(kVK_Tab)
-                )
-            )
-            window.sendEvent(event)
+            window.sendEvent(try keyEvent("\t", code: kVK_Tab, modifiers: modifiers, in: window))
         }
         try tabKey(.shift)
         await viewport.pageTasks?.value
@@ -794,16 +725,16 @@ struct ViewportTests {
         await settle()
         let first = try #require(viewport.frameData?.links.first)
         let point = CGRect(x: first.rect.minX + 2, y: first.rect.midY, width: 1, height: 1)
-        viewport.mouseMoved(with: try mouse(.mouseMoved, in: viewport, at: point))
+        viewport.mouseMoved(with: try mouseEvent(.mouseMoved, in: viewport, at: point))
         await settle()
         #expect(tab.title == "enter")
         #expect(viewport.frameData?.links.last?.rect.minY == 32)
-        viewport.mouseDown(with: try mouse(.leftMouseDown, in: viewport, at: point))
+        viewport.mouseDown(with: try mouseEvent(.leftMouseDown, in: viewport, at: point))
         await settle()
         #expect(tab.title == "pointer")
         #expect(viewport.focusedTargetID == first.nodeID)
         #expect(viewport.frameData?.links.last?.rect.minY == 44)
-        viewport.mouseUp(with: try mouse(.leftMouseUp, in: viewport, at: point))
+        viewport.mouseUp(with: try mouseEvent(.leftMouseUp, in: viewport, at: point))
         await settle()
         #expect(tab.title == "click")
         #expect(viewport.frameData?.links.last?.rect.minY == 32)
@@ -812,7 +743,7 @@ struct ViewportTests {
         #expect(tab.title == "keyboard")
         #expect(viewport.focusedTargetID == viewport.frameData?.links.last?.nodeID)
         viewport.mouseMoved(
-            with: try mouse(.mouseMoved, in: viewport, at: CGRect(x: 2, y: 74, width: 1, height: 1))
+            with: try mouseEvent(.mouseMoved, in: viewport, at: CGRect(x: 2, y: 74, width: 1, height: 1))
         )
         await settle()
         #expect(tab.title == "leave")
@@ -848,21 +779,7 @@ struct ViewportTests {
         #expect(viewport.focusedTargetID == link.nodeID)
         viewport.moveFocus(.backward)
         #expect(viewport.focusedTargetID == first.nodeID)
-        let enter = try #require(
-            NSEvent.keyEvent(
-                with: .keyDown,
-                location: .zero,
-                modifierFlags: [],
-                timestamp: 0,
-                windowNumber: window.windowNumber,
-                context: nil,
-                characters: "\\r",
-                charactersIgnoringModifiers: "\\r",
-                isARepeat: false,
-                keyCode: UInt16(kVK_Return)
-            )
-        )
-        viewport.keyDown(with: enter)
+        viewport.keyDown(with: try keyEvent("\\r", code: kVK_Return, in: window))
         await viewport.pageTasks?.value
         await tab.loading?.value
         #expect(tab.current?.path == "/next")

@@ -190,8 +190,8 @@ extension ViewportTests {
         for title in ["Beta", "Reading"] {
             let item = try #require(bar.item(for: ids[title]))
             let center = NSPoint(x: item.bounds.midX, y: item.bounds.midY)
-            host.sendEvent(try press(.leftMouseDown, in: item, at: center, modifiers: .control))
-            host.sendEvent(try press(.rightMouseDown, in: item, at: center))
+            host.sendEvent(try mouseEvent(.leftMouseDown, in: item, at: center, modifiers: .control))
+            host.sendEvent(try mouseEvent(.rightMouseDown, in: item, at: center))
             #expect(!item.button.interaction.contains(.pressed))
         }
         #expect(asked == [ids["Beta"], ids["Beta"], ids["Reading"], ids["Reading"]])
@@ -199,13 +199,15 @@ extension ViewportTests {
         // On the bar's empty space both ask for the bar's own menu.
         asked = []
         let empty = NSPoint(x: bar.bounds.maxX - 200, y: bar.bounds.midY)
-        host.sendEvent(try press(.leftMouseDown, in: bar, at: empty, modifiers: .control))
-        host.sendEvent(try press(.rightMouseDown, in: bar, at: empty))
+        host.sendEvent(try mouseEvent(.leftMouseDown, in: bar, at: empty, modifiers: .control))
+        host.sendEvent(try mouseEvent(.rightMouseDown, in: bar, at: empty))
         #expect(asked == [nil, nil])
         // A control-click over the page is left to the page.
         asked = []
         let page = try #require(window.selectedTab?.viewport)
-        host.sendEvent(try press(.leftMouseDown, in: page, at: NSPoint(x: 40, y: 40), modifiers: .control))
+        host.sendEvent(
+            try mouseEvent(.leftMouseDown, in: page, at: NSPoint(x: 40, y: 40), modifiers: .control)
+        )
         #expect(asked.isEmpty)
 
         // The side panel: the row under the pointer, which it selects, on a row of the tree.
@@ -219,7 +221,7 @@ extension ViewportTests {
             let frame = try #require(panel.rowFrame(for: ids[title]))
             let center = NSPoint(x: frame.midX, y: frame.midY)
             host.sendEvent(
-                try press(
+                try mouseEvent(
                     event,
                     in: panel.tree,
                     at: center,
@@ -257,16 +259,16 @@ extension ViewportTests {
         // A tab that is not selected stays unselected: the click is no press.
         let frame = try #require(strip.frame(of: second.id))
         let tab = CGPoint(x: frame.midX, y: frame.midY)
-        host.sendEvent(try press(.leftMouseDown, in: strip, at: tab, modifiers: .control))
-        host.sendEvent(try press(.rightMouseDown, in: strip, at: tab))
+        host.sendEvent(try mouseEvent(.leftMouseDown, in: strip, at: tab, modifiers: .control))
+        host.sendEvent(try mouseEvent(.rightMouseDown, in: strip, at: tab))
         #expect(tabs == [second.id, second.id])
         #expect(window.strip.selected == first.id)
 
         // A chip asks for its group's menu and stays open.
         let chip = try #require(strip.arrangement.groups.first?.chip)
         let center = CGPoint(x: chip.midX, y: chip.midY)
-        host.sendEvent(try press(.leftMouseDown, in: strip, at: center, modifiers: .control))
-        host.sendEvent(try press(.rightMouseDown, in: strip, at: center))
+        host.sendEvent(try mouseEvent(.leftMouseDown, in: strip, at: center, modifiers: .control))
+        host.sendEvent(try mouseEvent(.rightMouseDown, in: strip, at: center))
         #expect(groups == [group, group])
         #expect(window.strip.groups.first?.isCollapsed == false)
 
@@ -276,8 +278,8 @@ extension ViewportTests {
             NSPoint(x: strip.newTab.bounds.midX, y: strip.newTab.bounds.midY),
             to: strip
         )
-        host.sendEvent(try press(.leftMouseDown, in: strip, at: button, modifiers: .control))
-        host.sendEvent(try press(.rightMouseDown, in: strip, at: button))
+        host.sendEvent(try mouseEvent(.leftMouseDown, in: strip, at: button, modifiers: .control))
+        host.sendEvent(try mouseEvent(.rightMouseDown, in: strip, at: button))
         #expect(tabs == [nil, nil])
         #expect(browser.tabs.count == 3)
     }
@@ -303,10 +305,12 @@ extension ViewportTests {
                 if case .item(let item) = element { item.title } else { "" }
             }
         }
-        level.list.mouseDown(with: try press(.leftMouseDown, in: level.list, at: center, modifiers: .control))
+        level.list.mouseDown(
+            with: try mouseEvent(.leftMouseDown, in: level.list, at: center, modifiers: .control)
+        )
         let first = try #require(KitMenu.shown)
         #expect(try shownTitles() == expected)
-        level.list.rightMouseDown(with: try press(.rightMouseDown, in: level.list, at: center))
+        level.list.rightMouseDown(with: try mouseEvent(.rightMouseDown, in: level.list, at: center))
         #expect(!first.isShown && KitMenu.shown !== first)
         #expect(try shownTitles() == expected)
         // Neither click was a press on the row, and the list is still open under the menu.

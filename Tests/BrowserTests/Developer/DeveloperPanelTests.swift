@@ -780,20 +780,7 @@ extension ViewportTests {
         #expect(window.developer.errors == 1)
 
         // ⌘K clears while the keyboard is in the panel, and only then.
-        let key = try #require(
-            NSEvent.keyEvent(
-                with: .keyDown,
-                location: .zero,
-                modifierFlags: .command,
-                timestamp: 0,
-                windowNumber: window.window?.windowNumber ?? 0,
-                context: nil,
-                characters: "k",
-                charactersIgnoringModifiers: "k",
-                isARepeat: false,
-                keyCode: UInt16(kVK_ANSI_K)
-            )
-        )
+        let key = try keyEvent("k", code: kVK_ANSI_K, modifiers: .command, in: window.window)
         #expect(window.window?.makeFirstResponder(nil) == true)
         #expect(!panel.performKeyEquivalent(with: key))
         #expect(console.cleared == 0)

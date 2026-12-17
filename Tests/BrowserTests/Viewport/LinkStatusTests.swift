@@ -76,7 +76,7 @@ extension ViewportTests {
     /// Moves the pointer to a point in the viewport.
     private func move(_ viewport: Viewport, to point: CGPoint) throws {
         viewport.mouseMoved(
-            with: try mouse(.mouseMoved, in: viewport, at: CGRect(origin: point, size: .zero))
+            with: try mouseEvent(.mouseMoved, in: viewport, at: CGRect(origin: point, size: .zero))
         )
     }
 
@@ -232,8 +232,8 @@ extension ViewportTests {
 
         let point = page.viewport.convert(inWindow, from: nil)
         let spot = CGRect(origin: point, size: .zero)
-        try #require(target).mouseDown(with: try mouse(.leftMouseDown, in: page.viewport, at: spot))
-        try #require(target).mouseUp(with: try mouse(.leftMouseUp, in: page.viewport, at: spot))
+        try #require(target).mouseDown(with: try mouseEvent(.leftMouseDown, in: page.viewport, at: spot))
+        try #require(target).mouseUp(with: try mouseEvent(.leftMouseUp, in: page.viewport, at: spot))
         await page.viewport.pageTasks?.value
         #expect(page.tab.title == "down \(Int(point.x.rounded())) \(Int(point.y.rounded()))")
     }

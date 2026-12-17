@@ -636,20 +636,7 @@ extension ViewportTests {
         var asked: [BookmarkID?] = []
         bookmarks.bar.onContextMenu = { id, _ in asked.append(id) }
         func rightClick(at point: NSPoint) throws {
-            let event = try #require(
-                NSEvent.mouseEvent(
-                    with: .rightMouseDown,
-                    location: bookmarks.bar.convert(point, to: nil),
-                    modifierFlags: [],
-                    timestamp: 0,
-                    windowNumber: bookmarks.bar.window?.windowNumber ?? 0,
-                    context: nil,
-                    eventNumber: 1,
-                    clickCount: 1,
-                    pressure: 1
-                )
-            )
-            bookmarks.bar.rightMouseDown(with: event)
+            bookmarks.bar.rightMouseDown(with: try mouseEvent(.rightMouseDown, in: bookmarks.bar, at: point))
         }
         let second = try #require(bookmarks.bar.item(for: ids["Beta"]))
         try rightClick(at: NSPoint(x: second.frame.midX, y: second.frame.midY))
@@ -973,11 +960,11 @@ extension ViewportTests {
         var pressed: [Int: Bool] = [:]
         var dimmed: [Int: CGFloat] = [:]
         bar.nextPointerEvent = handing([
-            try press(.leftMouseDragged, in: bar, at: CGPoint(x: start.x + 3, y: start.y)),
-            try press(.leftMouseDragged, in: bar, at: afterBeta),
-            try press(.leftMouseDragged, in: bar, at: onReading),
-            try press(.leftMouseDragged, in: bar, at: afterBeta),
-            try press(.leftMouseUp, in: bar, at: afterBeta),
+            try mouseEvent(.leftMouseDragged, in: bar, at: CGPoint(x: start.x + 3, y: start.y)),
+            try mouseEvent(.leftMouseDragged, in: bar, at: afterBeta),
+            try mouseEvent(.leftMouseDragged, in: bar, at: onReading),
+            try mouseEvent(.leftMouseDragged, in: bar, at: afterBeta),
+            try mouseEvent(.leftMouseUp, in: bar, at: afterBeta),
         ]) { handed in
             dragged[handed] = bar.dragged
             marks[handed] = bar.dropIndicator.isHidden ? nil : bar.dropIndicator.frame
@@ -987,7 +974,7 @@ extension ViewportTests {
             // The mark is not one of the bar's elements.
             #expect(self.children(of: bar).map { self.seen($0).identifier } == listed)
         }
-        bar.mouseDown(with: try press(.leftMouseDown, in: bar, at: start))
+        bar.mouseDown(with: try mouseEvent(.leftMouseDown, in: bar, at: start))
 
         // Three points is a press, which the item shows; past that the item is dragged.
         #expect(dragged == [0: nil, 1: nil, 2: ids["Alpha"], 3: ids["Alpha"], 4: ids["Alpha"]])
@@ -1016,11 +1003,11 @@ extension ViewportTests {
         let folder = try #require(bar.item(for: ids["Reading"])).frame
         let onFolder = CGPoint(x: folder.midX, y: folder.midY)
         bar.nextPointerEvent = handing([
-            try press(.leftMouseDragged, in: bar, at: onFolder),
-            try press(.leftMouseUp, in: bar, at: onFolder),
+            try mouseEvent(.leftMouseDragged, in: bar, at: onFolder),
+            try mouseEvent(.leftMouseUp, in: bar, at: onFolder),
         ])
         bar.mouseDown(
-            with: try press(.leftMouseDown, in: bar, at: CGPoint(x: item.frame.midX, y: item.frame.midY))
+            with: try mouseEvent(.leftMouseDown, in: bar, at: CGPoint(x: item.frame.midX, y: item.frame.midY))
         )
         #expect(barTitles(of: browser) == ["Alpha", "Reading"])
         #expect(titles(in: ids["Reading"], of: browser) == ["Gamma", "Delta", "Work", "Beta"])
@@ -1043,24 +1030,30 @@ extension ViewportTests {
         }
         func follow(_ title: String, _ later: [NSEvent], observe: @escaping (Int) -> Void = { _ in }) throws {
             bar.nextPointerEvent = handing(later, observe: observe)
-            bar.mouseDown(with: try press(.leftMouseDown, in: bar, at: try center(title)))
+            bar.mouseDown(with: try mouseEvent(.leftMouseDown, in: bar, at: try center(title)))
         }
 
         let alpha = try center("Alpha")
         let near = CGPoint(x: alpha.x + 3, y: alpha.y + 2)
         try follow(
             "Alpha",
-            [try press(.leftMouseDragged, in: bar, at: near), try press(.leftMouseUp, in: bar, at: near)]
+            [
+                try mouseEvent(.leftMouseDragged, in: bar, at: near),
+                try mouseEvent(.leftMouseUp, in: bar, at: near),
+            ]
         )
         #expect(opened == ["/start"])
         // The release decides between this tab and a new one.
-        try follow("Beta", [try press(.leftMouseUp, in: bar, at: try center("Beta"), modifiers: .command)])
+        try follow(
+            "Beta",
+            [try mouseEvent(.leftMouseUp, in: bar, at: try center("Beta"), modifiers: .command)]
+        )
         #expect(opened == ["/start", "/control in a new tab"])
         // A folder opens its list, and a second press closes it.
         let reading = try center("Reading")
-        try follow("Reading", [try press(.leftMouseUp, in: bar, at: reading)])
+        try follow("Reading", [try mouseEvent(.leftMouseUp, in: bar, at: reading)])
         #expect(bar.folders.source == .folder(ids["Reading"]))
-        try follow("Reading", [try press(.leftMouseUp, in: bar, at: reading)])
+        try follow("Reading", [try mouseEvent(.leftMouseUp, in: bar, at: reading)])
         #expect(!bar.folders.isOpen)
         #expect(opened.count == 2 && drops == 0 && store.value == before)
 
@@ -1069,17 +1062,17 @@ extension ViewportTests {
         try follow(
             "Alpha",
             [
-                try press(.leftMouseDragged, in: bar, at: reading),
+                try mouseEvent(.leftMouseDragged, in: bar, at: reading),
                 try escapeKeyDown(in: bar.window),
-                try press(.leftMouseDragged, in: bar, at: reading),
-                try press(.leftMouseUp, in: bar, at: reading),
+                try mouseEvent(.leftMouseDragged, in: bar, at: reading),
+                try mouseEvent(.leftMouseUp, in: bar, at: reading),
             ]
         ) { marked[$0] = !bar.dropIndicator.isHidden && bar.dragged != nil }
         #expect(marked == [0: false, 1: true, 2: false, 3: false])
         #expect(opened.count == 2 && drops == 0 && store.value == before)
         #expect(bar.item(for: ids["Alpha"])?.alphaValue == 1)
         // The events running out before a release drops nothing either.
-        try follow("Alpha", [try press(.leftMouseDragged, in: bar, at: reading)])
+        try follow("Alpha", [try mouseEvent(.leftMouseDragged, in: bar, at: reading)])
         #expect(drops == 0 && store.value == before && bar.dropIndicator.isHidden && bar.dragged == nil)
     }
 
@@ -1110,10 +1103,10 @@ extension ViewportTests {
             let start = CGPoint(x: frame.midX, y: frame.midY)
             var marks: [Int: NSRect?] = [:]
             strip.nextPointerEvent = handing(
-                [try press(.leftMouseDragged, in: strip, at: CGPoint(x: start.x + 8, y: start.y))]
+                [try mouseEvent(.leftMouseDragged, in: strip, at: CGPoint(x: start.x + 8, y: start.y))]
                     + (try later(start))
             ) { marks[$0] = bar.dropIndicator.isHidden ? nil : bar.dropIndicator.frame }
-            strip.mouseDown(with: try press(.leftMouseDown, in: strip, at: start))
+            strip.mouseDown(with: try mouseEvent(.leftMouseDown, in: strip, at: start))
             #expect(!strip.isDragging)
             return marks
         }
@@ -1122,9 +1115,9 @@ extension ViewportTests {
         // The tab had been dragged past the other tab first, and still ends where it began.
         var marks = try drag(tab.id) { start in
             [
-                try press(.leftMouseDragged, in: strip, at: CGPoint(x: start.x + 4000, y: start.y)),
-                try press(.leftMouseDragged, in: bar, at: held),
-                try press(.leftMouseUp, in: bar, at: held),
+                try mouseEvent(.leftMouseDragged, in: strip, at: CGPoint(x: start.x + 4000, y: start.y)),
+                try mouseEvent(.leftMouseDragged, in: bar, at: held),
+                try mouseEvent(.leftMouseUp, in: bar, at: held),
             ]
         }
         let line = NSRect(x: beta.minX - 2, y: beta.minY, width: 2, height: beta.height)
@@ -1141,18 +1134,18 @@ extension ViewportTests {
         // Brought back into the strip, the tab is the strip's again and no link is made.
         marks = try drag(tab.id) { start in
             [
-                try press(.leftMouseDragged, in: bar, at: held),
-                try press(.leftMouseDragged, in: strip, at: CGPoint(x: start.x + 8, y: start.y)),
-                try press(.leftMouseUp, in: strip, at: CGPoint(x: start.x + 8, y: start.y)),
+                try mouseEvent(.leftMouseDragged, in: bar, at: held),
+                try mouseEvent(.leftMouseDragged, in: strip, at: CGPoint(x: start.x + 8, y: start.y)),
+                try mouseEvent(.leftMouseUp, in: strip, at: CGPoint(x: start.x + 8, y: start.y)),
             ]
         }
         #expect(marks == [0: nil, 1: nil, 2: line, 3: nil])
         // Escape over the bar gives the drag up.
         marks = try drag(tab.id) { _ in
             [
-                try press(.leftMouseDragged, in: bar, at: held),
+                try mouseEvent(.leftMouseDragged, in: bar, at: held),
                 try escapeKeyDown(in: bar.window),
-                try press(.leftMouseUp, in: bar, at: held),
+                try mouseEvent(.leftMouseUp, in: bar, at: held),
             ]
         }
         #expect(marks == [0: nil, 1: nil, 2: line, 3: nil])
@@ -1161,7 +1154,8 @@ extension ViewportTests {
         marks = try drag(drawn.id) { start in
             let below = CGPoint(x: bar.convert(start, from: strip).x, y: held.y)
             return [
-                try press(.leftMouseDragged, in: bar, at: below), try press(.leftMouseUp, in: bar, at: below),
+                try mouseEvent(.leftMouseDragged, in: bar, at: below),
+                try mouseEvent(.leftMouseUp, in: bar, at: below),
             ]
         }
         #expect(marks == [0: nil, 1: nil, 2: nil])

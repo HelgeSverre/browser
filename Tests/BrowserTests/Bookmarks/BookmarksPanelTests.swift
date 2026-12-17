@@ -239,44 +239,10 @@ extension ViewportTests {
         _ modifiers: NSEvent.ModifierFlags = [],
         in panel: BookmarksPanel
     ) throws {
-        let event = try #require(
-            NSEvent.keyEvent(
-                with: .keyDown,
-                location: .zero,
-                modifierFlags: modifiers,
-                timestamp: 0,
-                windowNumber: panel.window?.windowNumber ?? 0,
-                context: nil,
-                characters: "",
-                charactersIgnoringModifiers: "",
-                isARepeat: false,
-                keyCode: key
-            )
-        )
+        let event = try keyEvent("", code: Int(key), modifiers: modifiers, in: panel.window)
         panel.currentEvent = { event }
         defer { panel.currentEvent = { nil } }
         panel.tree.keyDown(with: event)
-    }
-
-    private func pointerEvent(
-        _ type: NSEvent.EventType,
-        at point: NSPoint,
-        in view: NSView,
-        modifiers: NSEvent.ModifierFlags = []
-    ) throws -> NSEvent {
-        try #require(
-            NSEvent.mouseEvent(
-                with: type,
-                location: view.convert(point, to: nil),
-                modifierFlags: modifiers,
-                timestamp: 0,
-                windowNumber: view.window?.windowNumber ?? 0,
-                context: nil,
-                eventNumber: 1,
-                clickCount: 1,
-                pressure: 1
-            )
-        )
     }
 
     /// Whether a bookmark's menu has a command and would run it. Nil when the menu lacks it.
@@ -541,8 +507,8 @@ extension ViewportTests {
             let id = try #require(tree.rows.first { $0.node.title == title }?.node.id.base as? BookmarkID)
             let frame = try #require(panel.rowFrame(for: id))
             let point = NSPoint(x: frame.midX, y: frame.midY)
-            let press = try pointerEvent(.leftMouseDown, at: point, in: tree, modifiers: modifiers)
-            let release = try pointerEvent(.leftMouseUp, at: point, in: tree, modifiers: modifiers)
+            let press = try mouseEvent(.leftMouseDown, in: tree, at: point, modifiers: modifiers)
+            let release = try mouseEvent(.leftMouseUp, in: tree, at: point, modifiers: modifiers)
             panel.currentEvent = { release }
             defer { panel.currentEvent = { nil } }
             tree.mouseDown(with: press)
@@ -671,12 +637,12 @@ extension ViewportTests {
         var shown: [Int: [String]] = [:]
         var expected: BookmarkDrop.Target?
         panel.nextPointerEvent = handing([
-            try press(.leftMouseDragged, in: tree, at: NSPoint(x: start.x + 3, y: start.y)),
-            try press(.leftMouseDragged, in: tree, at: underBeta),
-            try press(.leftMouseDragged, in: tree, at: onReading),
-            try press(.leftMouseDragged, in: tree, at: underBeta),
-            try press(.leftMouseDragged, in: tree, at: onReading),
-            try press(.leftMouseUp, in: tree, at: onReading),
+            try mouseEvent(.leftMouseDragged, in: tree, at: NSPoint(x: start.x + 3, y: start.y)),
+            try mouseEvent(.leftMouseDragged, in: tree, at: underBeta),
+            try mouseEvent(.leftMouseDragged, in: tree, at: onReading),
+            try mouseEvent(.leftMouseDragged, in: tree, at: underBeta),
+            try mouseEvent(.leftMouseDragged, in: tree, at: onReading),
+            try mouseEvent(.leftMouseUp, in: tree, at: onReading),
         ]) { handed in
             targets[handed] = panel.dropTarget
             marks[handed] = panel.dropIndicator.isHidden ? nil : panel.dropIndicator.frame
@@ -690,7 +656,7 @@ extension ViewportTests {
             // The mark is not one of the panel's elements.
             #expect(!self.descendants(of: panel).contains { self.seen($0).identifier == "bookmark-drop" })
         }
-        panel.mouseDown(with: try press(.leftMouseDown, in: tree, at: start))
+        panel.mouseDown(with: try mouseEvent(.leftMouseDown, in: tree, at: start))
 
         let into = BookmarkDrop.Target(folder: ids["Reading"], index: 3, mark: .folder(ids["Reading"]))
         #expect(targets == [0: nil, 1: nil, 2: between, 3: into, 4: between, 5: into])
@@ -736,7 +702,7 @@ extension ViewportTests {
         func follow(_ title: String, _ later: [NSEvent], observe: @escaping (Int) -> Void = { _ in }) throws {
             panel.nextPointerEvent = handing(later, observe: observe)
             panel.mouseDown(
-                with: try press(.leftMouseDown, in: tree, at: try point(on: ids[title], 0.5, in: panel))
+                with: try mouseEvent(.leftMouseDown, in: tree, at: try point(on: ids[title], 0.5, in: panel))
             )
         }
 
@@ -746,12 +712,15 @@ extension ViewportTests {
         let near = NSPoint(x: beta.x + 3, y: beta.y - 2)
         try follow(
             "Beta",
-            [try press(.leftMouseDragged, in: tree, at: near), try press(.leftMouseUp, in: tree, at: near)]
+            [
+                try mouseEvent(.leftMouseDragged, in: tree, at: near),
+                try mouseEvent(.leftMouseUp, in: tree, at: near),
+            ]
         )
         #expect(opened == ["/control"] && panel.selected == ids["Beta"])
         try follow(
             "Reading",
-            [try press(.leftMouseUp, in: tree, at: try point(on: ids["Reading"], 0.5, in: panel))]
+            [try mouseEvent(.leftMouseUp, in: tree, at: try point(on: ids["Reading"], 0.5, in: panel))]
         )
         #expect(panel.expanded == [ids["Reading"]] && panel.selected == ids["Reading"])
         #expect(opened.count == 1 && drops == 0 && store.value == before)
@@ -762,8 +731,8 @@ extension ViewportTests {
         try follow(
             "Reading",
             [
-                try press(.leftMouseDragged, in: tree, at: onWork),
-                try press(.leftMouseUp, in: tree, at: onWork),
+                try mouseEvent(.leftMouseDragged, in: tree, at: onWork),
+                try mouseEvent(.leftMouseUp, in: tree, at: onWork),
             ]
         ) { marked[$0] = panel.dropTarget != nil || !panel.dropIndicator.isHidden || !delays.delays.isEmpty }
         #expect(marked == [0: false, 1: false])
@@ -774,10 +743,10 @@ extension ViewportTests {
         try follow(
             "Alpha",
             [
-                try press(.leftMouseDragged, in: tree, at: underGamma),
+                try mouseEvent(.leftMouseDragged, in: tree, at: underGamma),
                 try escapeKeyDown(in: panel.window),
-                try press(.leftMouseDragged, in: tree, at: underGamma),
-                try press(.leftMouseUp, in: tree, at: underGamma),
+                try mouseEvent(.leftMouseDragged, in: tree, at: underGamma),
+                try mouseEvent(.leftMouseUp, in: tree, at: underGamma),
             ]
         ) { marked[$0] = panel.dropTarget != nil && !panel.dropIndicator.isHidden && panel.dragged != nil }
         #expect(marked == [0: false, 1: true, 2: false, 3: false])
@@ -801,11 +770,11 @@ extension ViewportTests {
         #expect(target.folder == ids["Reading"] && target.index == 1)
         marked = [:]
         strip.nextPointerEvent = handing([
-            try press(.leftMouseDragged, in: strip, at: CGPoint(x: start.x + 8, y: start.y)),
-            try press(.leftMouseDragged, in: tree, at: underGamma),
-            try press(.leftMouseUp, in: tree, at: underGamma),
+            try mouseEvent(.leftMouseDragged, in: strip, at: CGPoint(x: start.x + 8, y: start.y)),
+            try mouseEvent(.leftMouseDragged, in: tree, at: underGamma),
+            try mouseEvent(.leftMouseUp, in: tree, at: underGamma),
         ]) { marked[$0] = panel.dropTarget == target && !panel.dropIndicator.isHidden }
-        strip.mouseDown(with: try press(.leftMouseDown, in: strip, at: start))
+        strip.mouseDown(with: try mouseEvent(.leftMouseDown, in: strip, at: start))
         #expect(marked == [0: false, 1: false, 2: true])
         let link = try #require(store.value.children(of: ids["Reading"]).first { before.node($0.id) == nil })
         var added = before
@@ -882,7 +851,7 @@ extension ViewportTests {
         let popUp = panel.onContextMenu
         panel.onContextMenu = { id, _ in asked.append(id) }
         func rightClick(_ point: NSPoint) throws {
-            panel.rightMouseDown(with: try pointerEvent(.rightMouseDown, at: point, in: panel))
+            panel.rightMouseDown(with: try mouseEvent(.rightMouseDown, in: panel, at: point))
         }
         let delta = try #require(panel.rowFrame(for: ids["Delta"]))
         try rightClick(panel.tree.convert(NSPoint(x: delta.midX, y: delta.midY), to: panel))

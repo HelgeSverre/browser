@@ -42,7 +42,7 @@ extension ViewportTests {
         let there = try #require(browser.tabTransfer.frame(target))
         let held = target.tabStrip.convert(point, to: nil)
         let inSource = CGPoint(x: held.x + there.minX - here.minX, y: held.y + there.minY - here.minY)
-        return try press(type, in: source.tabStrip, at: source.tabStrip.convert(inSource, from: nil))
+        return try mouseEvent(type, in: source.tabStrip, at: source.tabStrip.convert(inSource, from: nil))
     }
 
     /// Presses the middle of a tab, starts a drag with a short move along the strip and then hands
@@ -58,10 +58,10 @@ extension ViewportTests {
         let frame = try #require(strip.frame(of: tab.id))
         let start = CGPoint(x: frame.midX, y: frame.midY)
         strip.nextPointerEvent = handing(
-            [try press(.leftMouseDragged, in: strip, at: CGPoint(x: start.x + 8, y: start.y))] + later,
+            [try mouseEvent(.leftMouseDragged, in: strip, at: CGPoint(x: start.x + 8, y: start.y))] + later,
             observe: observe
         )
-        strip.mouseDown(with: try press(.leftMouseDown, in: strip, at: start))
+        strip.mouseDown(with: try mouseEvent(.leftMouseDown, in: strip, at: start))
         #expect(!strip.isDragging)
     }
 
@@ -142,8 +142,8 @@ extension ViewportTests {
             tab,
             in: source,
             then: [
-                try press(.leftMouseDragged, in: strip, at: below),
-                try press(.leftMouseUp, in: strip, at: below),
+                try mouseEvent(.leftMouseDragged, in: strip, at: below),
+                try mouseEvent(.leftMouseUp, in: strip, at: below),
             ]
         ) { handed in
             guard handed == 2 else { return }
@@ -284,8 +284,8 @@ extension ViewportTests {
             tab,
             in: source,
             then: [
-                try press(.leftMouseDragged, in: strip, at: below),
-                try press(.leftMouseUp, in: strip, at: below),
+                try mouseEvent(.leftMouseDragged, in: strip, at: below),
+                try mouseEvent(.leftMouseUp, in: strip, at: below),
             ]
         ) { handed in
             guard handed == 2 else { return }

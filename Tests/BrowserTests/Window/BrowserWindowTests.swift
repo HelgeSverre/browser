@@ -98,20 +98,7 @@ extension ViewportTests {
         #expect(first.viewport.focusedTargetID == control)
         #expect(first.title == "Control")
         for type in [NSEvent.EventType.keyDown, .keyUp] {
-            let event = try #require(
-                NSEvent.keyEvent(
-                    with: type,
-                    location: .zero,
-                    modifierFlags: [],
-                    timestamp: 0,
-                    windowNumber: window.window?.windowNumber ?? 0,
-                    context: nil,
-                    characters: " ",
-                    charactersIgnoringModifiers: " ",
-                    isARepeat: false,
-                    keyCode: UInt16(kVK_Space)
-                )
-            )
+            let event = try keyEvent(" ", code: kVK_Space, type: type, in: window.window)
             if type == .keyDown {
                 first.viewport.keyDown(with: event)
             } else {
@@ -414,16 +401,18 @@ extension ViewportTests {
         // handed to it here.
         var pending: [NSEvent] = []
         strip.nextPointerEvent = { pending.isEmpty ? nil : pending.removeFirst() }
-        strip.mouseDown(with: try press(.leftMouseDown, in: strip, at: CGPoint(x: frame.midX, y: frame.midY)))
+        strip.mouseDown(
+            with: try mouseEvent(.leftMouseDown, in: strip, at: CGPoint(x: frame.midX, y: frame.midY))
+        )
         #expect(window.strip.selected == first.id)
 
         // The close mark sits at the trailing end of the selected tab.
         let mark = CGPoint(x: frame.maxX - 15, y: frame.midY)
         pending = [
-            try press(.leftMouseDragged, in: strip, at: mark),
-            try press(.leftMouseUp, in: strip, at: mark),
+            try mouseEvent(.leftMouseDragged, in: strip, at: mark),
+            try mouseEvent(.leftMouseUp, in: strip, at: mark),
         ]
-        strip.mouseDown(with: try press(.leftMouseDown, in: strip, at: mark))
+        strip.mouseDown(with: try mouseEvent(.leftMouseDown, in: strip, at: mark))
         #expect(pending.isEmpty)
         #expect(browser.tabs == [second])
         #expect(strip.tabIDs == [second.id])
@@ -432,8 +421,8 @@ extension ViewportTests {
         let other = try #require(strip.frame(of: second.id))
         let away = CGPoint(x: other.midX, y: other.midY)
         let remaining = CGPoint(x: other.maxX - 15, y: other.midY)
-        pending = [try press(.leftMouseUp, in: strip, at: away)]
-        strip.mouseDown(with: try press(.leftMouseDown, in: strip, at: remaining))
+        pending = [try mouseEvent(.leftMouseUp, in: strip, at: away)]
+        strip.mouseDown(with: try mouseEvent(.leftMouseDown, in: strip, at: remaining))
         #expect(browser.tabs == [second])
     }
 

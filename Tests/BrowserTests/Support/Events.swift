@@ -1,11 +1,13 @@
 import AppKit
+import Carbon.HIToolbox
 import Testing
 
 @testable import Browser
 
 /// Events made as AppKit would deliver them, for the tests that drive views with them.
 extension ViewportTests {
-    func press(
+    /// A mouse event at `point` of `view`, for the window the view is in.
+    func mouseEvent(
         _ type: NSEvent.EventType,
         in view: NSView,
         at point: CGPoint,
@@ -26,37 +28,33 @@ extension ViewportTests {
         )
     }
 
-    func mouse(
+    /// A mouse event at the centre of `rect` of a viewport, which must be in a window.
+    func mouseEvent(
         _ type: NSEvent.EventType,
         in viewport: Viewport,
         at rect: CGRect,
         modifiers: NSEvent.ModifierFlags = []
     ) throws -> NSEvent {
-        let window = try #require(viewport.window)
-        let point = viewport.convert(CGPoint(x: rect.midX, y: rect.midY), to: nil)
-        return try #require(
-            NSEvent.mouseEvent(
-                with: type,
-                location: point,
-                modifierFlags: modifiers,
-                timestamp: 0,
-                windowNumber: window.windowNumber,
-                context: nil,
-                eventNumber: 1,
-                clickCount: 1,
-                pressure: 1
-            )
+        _ = try #require(viewport.window)
+        return try mouseEvent(
+            type,
+            in: viewport,
+            at: CGPoint(x: rect.midX, y: rect.midY),
+            modifiers: modifiers
         )
     }
 
+    /// A left click on a viewport, pressed at the centre of `down` and released at the centre of `up`.
     func click(
         _ viewport: Viewport,
         at down: CGRect,
         releasingAt up: CGRect? = nil,
         modifiers: NSEvent.ModifierFlags = []
     ) throws {
-        viewport.mouseDown(with: try mouse(.leftMouseDown, in: viewport, at: down, modifiers: modifiers))
-        viewport.mouseUp(with: try mouse(.leftMouseUp, in: viewport, at: up ?? down, modifiers: modifiers))
+        viewport.mouseDown(with: try mouseEvent(.leftMouseDown, in: viewport, at: down, modifiers: modifiers))
+        viewport.mouseUp(
+            with: try mouseEvent(.leftMouseUp, in: viewport, at: up ?? down, modifiers: modifiers)
+        )
     }
 
     /// An event source that hands over `events` one at a time and then runs out, as a followed
@@ -70,20 +68,38 @@ extension ViewportTests {
         }
     }
 
-    func escapeKeyDown(in window: NSWindow?) throws -> NSEvent {
+    /// A key event for `window` with the virtual key `code`, which types `characters` with or
+    /// without its modifiers.
+    func keyEvent(
+        _ characters: String,
+        code: Int,
+        type: NSEvent.EventType = .keyDown,
+        modifiers: NSEvent.ModifierFlags = [],
+        repeated: Bool = false,
+        in window: NSWindow?
+    ) throws -> NSEvent {
         try #require(
             NSEvent.keyEvent(
-                with: .keyDown,
+                with: type,
                 location: .zero,
-                modifierFlags: [],
+                modifierFlags: modifiers,
                 timestamp: 0,
                 windowNumber: window?.windowNumber ?? 0,
                 context: nil,
-                characters: "\u{1B}",
-                charactersIgnoringModifiers: "\u{1B}",
-                isARepeat: false,
-                keyCode: 53
+                characters: characters,
+                charactersIgnoringModifiers: characters,
+                isARepeat: repeated,
+                keyCode: UInt16(code)
             )
         )
+    }
+
+    func escapeKeyDown(in window: NSWindow?) throws -> NSEvent {
+        try keyEvent("\u{1B}", code: kVK_Escape, in: window)
+    }
+
+    /// The field a window is editing, when its first responder is a field editor.
+    func editedField(in window: NSWindow?) -> NSView? {
+        (window?.firstResponder as? NSText)?.delegate as? NSView
     }
 }

@@ -231,7 +231,7 @@ extension ViewportTests {
             await web.loading?.value
             await web.viewport.drawing?.value
             let link = try #require(web.viewport.frameData?.links.first)
-            web.viewport.mouseMoved(with: try mouse(.mouseMoved, in: web.viewport, at: link.rect))
+            web.viewport.mouseMoved(with: try mouseEvent(.mouseMoved, in: web.viewport, at: link.rect))
             #expect(window.linkStatus.phase == .shown)
         case .console:
             let web = window.openTab()

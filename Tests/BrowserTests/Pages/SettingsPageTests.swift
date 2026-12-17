@@ -101,20 +101,7 @@ extension ViewportTests {
             default: NSRightArrowFunctionKey
             }
         let text = String(try #require(UnicodeScalar(character)))
-        return try #require(
-            NSEvent.keyEvent(
-                with: .keyDown,
-                location: .zero,
-                modifierFlags: .function,
-                timestamp: 0,
-                windowNumber: 0,
-                context: nil,
-                characters: text,
-                charactersIgnoringModifiers: text,
-                isARepeat: false,
-                keyCode: UInt16(key)
-            )
-        )
+        return try keyEvent(text, code: key, modifiers: .function, in: nil)
     }
 
     // MARK: Tests
