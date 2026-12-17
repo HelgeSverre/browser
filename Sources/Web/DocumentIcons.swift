@@ -49,7 +49,7 @@ final class DocumentIcons {
         last = urls
         loading?.cancel()
         let result = channel.continuation
-        loading = Task(priority: .utility) { [resources, policy, pixels] in
+        loading = Task(priority: .utility) { @Sendable [resources, policy, pixels] in
             let image = await Self.load(urls, resources: resources, policy: policy, pixels: pixels)
             guard !Task.isCancelled else { return }
             result.yield(image)
