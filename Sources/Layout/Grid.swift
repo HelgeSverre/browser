@@ -81,34 +81,31 @@ extension Engine {
             gridStretchAutomatic(&columnSizes, tracks: columns, available: width, gutters: columnGutters)
         }
 
-        // Lay out at the final column widths before resolving auto rows. This is
-        // vital for text where the height depends on line breaking.
-        for (index, item) in items.enumerated() {
-            let placement = placements[index]
-            let cellWidth = trackSpan(columnSizes, range: placement.columns, gap: columnGap)
-            let stretch = gridSelf(item, axis: .column, container: box) == "stretch"
-            let forced = stretch ? max(0, cellWidth - item.margin.horizontal) : nil
-            layout(item, width: max(0, cellWidth - item.margin.horizontal), forcedWidth: forced)
-            if placement.rows.count == 1, placement.rows.lowerBound < rowSizes.count,
-                rows[placement.rows.lowerBound].isIntrinsic
-            {
-                let row = placement.rows.lowerBound
-                rowSizes[row] = max(rowSizes[row], Double(item.frame.height) + item.margin.vertical)
-            }
-        }
-        gridExpandFlexible(&rowSizes, tracks: rows, available: height ?? 0, gutters: rowGutters)
-        if let height, gridUsesStretchContent(box["align-content"]) {
-            gridStretchAutomatic(&rowSizes, tracks: rows, available: height, gutters: rowGutters)
-        }
-
         let contentWidth = columnSizes.reduce(columnGutters, +)
-        let contentHeight = rowSizes.reduce(rowGutters, +)
         let columnOrigin = Self.distributeContent(
             box["justify-content"],
             free: max(0, width - contentWidth),
             count: columnCount,
             baseGap: columnGap
         )
+
+        // Measure intrinsic rows at the final grid area width, including any
+        // distributed space between columns spanned by the item (Grid §12.1).
+        for (index, item) in items.enumerated() {
+            let placement = placements[index]
+            let row = placement.rows.lowerBound
+            guard placement.rows.count == 1, row < rows.count, rows[row].isIntrinsic else { continue }
+            let cellWidth = trackSpan(columnSizes, range: placement.columns, gap: columnOrigin.gap)
+            let horizontal = gridSelf(item, axis: .column, container: box)
+            layout(item, width: cellWidth, stretch: (horizontal == "stretch", false))
+            rowSizes[row] = max(rowSizes[row], Double(item.frame.height) + item.margin.vertical)
+        }
+        gridExpandFlexible(&rowSizes, tracks: rows, available: height ?? 0, gutters: rowGutters)
+        if let height, gridUsesStretchContent(box["align-content"]) {
+            gridStretchAutomatic(&rowSizes, tracks: rows, available: height, gutters: rowGutters)
+        }
+
+        let contentHeight = rowSizes.reduce(rowGutters, +)
         let rowOrigin = Self.distributeContent(
             box["align-content"],
             free: max(0, (height ?? contentHeight) - contentHeight),
@@ -126,20 +123,12 @@ extension Engine {
             let cellHeight = trackSpan(rowSizes, range: placement.rows, gap: rowOrigin.gap)
             let horizontal = gridSelf(item, axis: .column, container: box)
             let vertical = gridSelf(item, axis: .row, container: box)
-            let stretchWidth = horizontal == "stretch" ? max(0, cellWidth - item.margin.horizontal) : nil
-            let stretchHeight = vertical == "stretch" ? max(0, cellHeight - item.margin.vertical) : nil
-            if stretchHeight != nil
-                || (stretchWidth != nil
-                    && abs(Double(item.frame.width) - (stretchWidth ?? 0)) > Self.gridRelayoutTolerance)
-            {
-                layout(
-                    item,
-                    width: max(0, cellWidth - item.margin.horizontal),
-                    height: max(0, cellHeight - item.margin.vertical),
-                    forcedWidth: stretchWidth,
-                    forcedHeight: stretchHeight
-                )
-            }
+            layout(
+                item,
+                width: cellWidth,
+                height: cellHeight,
+                stretch: (horizontal == "stretch", vertical == "stretch")
+            )
             item.frame.origin.x = CGFloat(
                 x
                     + gridAlignOffset(
@@ -164,7 +153,6 @@ extension Engine {
 extension Engine {
     fileprivate static let gridTrackLimit = 4_096
     fileprivate static let gridNestingLimit = 16
-    fileprivate static let gridRelayoutTolerance = 0.01
     fileprivate static let gridGrowthTolerance = 0.0001
 
     fileprivate enum GridAxis { case row, column }

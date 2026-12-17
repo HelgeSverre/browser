@@ -1050,6 +1050,7 @@ final class Engine {
         _ box: Box,
         width: Double,
         height: Double? = nil,
+        stretch: (width: Bool, height: Bool) = (false, false),
         forcedWidth: Double? = nil,
         forcedHeight: Double? = nil,
         forcedHeightIsDefinite: Bool = true,
@@ -1067,10 +1068,15 @@ final class Engine {
             box.isTable || box.display.hasPrefix("inline-") || box.isReplaced
             || box.select != nil || box.node.tag == "img" || box.usesNativeRange
         let ratio = box.preferredRatio
+        // Stretch fills the margin box when no preferred size resolves. Keep
+        // the full containing block for percentages and apply min/max below.
+        let stretchHeight = stretch.height ? height.map { max(0, $0 - box.margin.vertical) } : nil
         let specifiedHeight =
             forcedHeight ?? box.dimension("height", height ?? 0, percentagesAreAuto: height == nil)
+            ?? stretchHeight
         let transferredWidth = specifiedHeight.flatMap { ratio?.width(forHeight: $0) }
-        let specifiedWidth = forcedWidth ?? preferred ?? box.dimension("width", width)
+        let specifiedWidth =
+            forcedWidth ?? preferred ?? box.dimension("width", width) ?? (stretch.width ? available : nil)
         let useIntrinsicWidth = box.canvasSize != nil || box.usesNativeRange
         var outer =
             specifiedWidth ?? transferredWidth
