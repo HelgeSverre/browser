@@ -78,6 +78,23 @@ describe("regular expressions", () => {
         expect(/(?:a|ab)(?:c|bcd)(?:d*)/.exec("abcd")[0]).toBe("abcd");
         expect(/(a*)*/.exec("b")[1]).toBe(undefined);
         expect(/\p{Lu}+/u.exec("abCDe")[0]).toBe("CD");
+        expect(/^\p{Changes_When_Casefolded}\p{Changes_When_Casemapped}$/u.test("Az")).toBe(true);
+        expect(/^\p{EComp}\p{ExtPict}$/v.test("5🌸")).toBe(true);
+        expect(() => new RegExp("\\p{Changes_When_Case_Folded}", "u")).toThrow(SyntaxError);
+    });
+
+    test("Unicode string properties use longest matches and backtrack across set operations", () => {
+        expect(/\p{RGI_Emoji}/v.exec("x👩‍🚀y")[0]).toBe("👩‍🚀");
+        expect(/^(\p{RGI_Emoji})\u200D🚀$/v.exec("👩‍🚀")[1]).toBe("👩");
+        expect(/(?<=\p{RGI_Emoji_Flag_Sequence})!$/v.test("🇳🇴!")).toBe(true);
+        expect(/^[\p{RGI_Emoji}&&\q{👩‍🚀|ab}]$/v.test("👩‍🚀")).toBe(true);
+        expect(/^[\p{Basic_Emoji}&&\q{\u24dc\ufe0f}]$/iv.test("\u24c2\ufe0f")).toBe(true);
+        expect(/^([\q{ab|abc|}])c$/v.exec("abc")[1]).toBe("ab");
+        expect(/^[\p{RGI_Emoji}--\p{Basic_Emoji}]$/v.test("👩")).toBe(false);
+        expect(/^[^\p{RGI_Emoji}&&\p{ASCII}]$/v.test("x")).toBe(true);
+        expect(() => new RegExp("\\p{Basic_Emoji}", "u")).toThrow(SyntaxError);
+        expect(() => new RegExp("\\P{Basic_Emoji}", "v")).toThrow(SyntaxError);
+        expect(() => new RegExp("[^\\p{Basic_Emoji}--\\p{Basic_Emoji}]", "v")).toThrow(SyntaxError);
     });
 
     test("Unicode script extensions replace the default script set for shared characters", () => {
