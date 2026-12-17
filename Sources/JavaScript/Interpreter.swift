@@ -1565,14 +1565,24 @@ final class JSInterpreter {
 
     /// Finds the scope that binds `name`, or nil when the reference is unresolvable.
     func lookup(_ name: String, in scope: JSScope) throws -> JSScope? {
+        try resolve(name, in: scope) { holder, _ in holder }
+    }
+
+    /// Immediate reads can consume a declarative binding here. References that survive
+    /// script execution retain only the scope and read its current binding later.
+    private func resolve<Result>(
+        _ name: String,
+        in scope: JSScope,
+        found: (JSScope, JSScope.Binding?) throws -> Result
+    ) throws -> Result? {
         var current: JSScope? = scope
         while let candidate = current {
             if let object = candidate.object {
                 if try hasProperty(object, name), try !isUnscopable(name, in: candidate, object) {
-                    return candidate
+                    return try found(candidate, nil)
                 }
-            } else if candidate.bindings[name] != nil {
-                return candidate
+            } else if let binding = candidate.bindings[name] {
+                return try found(candidate, binding)
             }
             current = candidate.parent
         }
@@ -1598,6 +1608,10 @@ final class JSInterpreter {
             return try get(object, name)
         }
         guard let binding = holder.bindings[name] else { return .undefined }
+        return try readDeclarativeBinding(name, binding)
+    }
+
+    private func readDeclarativeBinding(_ name: String, _ binding: JSScope.Binding) throws -> JSValue {
         if let imported = binding.imported { return try readBinding(imported.name, in: imported.scope) }
         guard binding.initialized else {
             throw JSError.reference("cannot access '\(name)' before initialization")
@@ -1606,10 +1620,12 @@ final class JSInterpreter {
     }
 
     func readIdentifier(_ name: String, in scope: JSScope) throws -> JSValue {
-        guard let holder = try lookup(name, in: scope) else {
-            throw JSError.reference("'\(name)' is not defined")
+        let value = try resolve(name, in: scope) { holder, binding in
+            if let binding { return try readDeclarativeBinding(name, binding) }
+            return try readBinding(name, in: holder)
         }
-        return try readBinding(name, in: holder)
+        guard let value else { throw JSError.reference("'\(name)' is not defined") }
+        return value
     }
 
     /// `PutValue` for an identifier reference that was resolved to `holder` before its value was computed.
