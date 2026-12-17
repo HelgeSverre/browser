@@ -107,12 +107,11 @@ extension Engine {
             flow: FlowPaint? = nil
         ) {
             let space = parent.translated(by: box)
-            var local = box.frame.offsetBy(dx: point.x, dy: point.y)
-            if box["position"] == "relative" {
-                let size = box.node.parent.flatMap { result.frames[ObjectIdentifier($0)]?.size } ?? viewport
-                local.origin.x += box.value("left", size.width) ?? -(box.value("right", size.width) ?? 0)
-                local.origin.y += box.value("top", size.height) ?? -(box.value("bottom", size.height) ?? 0)
-            }
+            let local = box.positionedFrame(
+                at: point,
+                parentSize:
+                    box.node.parent.flatMap { result.frames[ObjectIdentifier($0)]?.size } ?? viewport
+            )
             let rect = space.map(local)
             let bounds = space.snapped(local)
             if !box.isGenerated {
@@ -231,11 +230,8 @@ extension Engine {
                     let rect = fragment.offsetBy(dx: origin.x, dy: origin.y)
                     interactions.record(target, fragment: rect)
                     if observesGeometry, !rect.isEmpty {
-                        var element: Node? = target
-                        while let inline = element, inline !== box.node {
-                            let id = ObjectIdentifier(inline)
+                        box.forEachInlineAncestor(of: target) { id in
                             inlineBounds[id] = inlineBounds[id]?.union(rect) ?? rect
-                            element = inline.parent
                         }
                     }
                     interactions.recordHit(

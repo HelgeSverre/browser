@@ -103,7 +103,6 @@ private final class IntersectionObserver {
 final class IntersectionObservers {
     private weak var bridge: ScriptBridge?
     private let entryPrototype: JSObject
-    private let rectPrototype: JSObject
     private var nextOrder = 0
     private var active: [ObjectIdentifier: JSObject] = [:]
     private var targetCount = 0
@@ -117,7 +116,6 @@ final class IntersectionObservers {
         self.bridge = bridge
         let context = bridge.context
         entryPrototype = context.installHostInterface("IntersectionObserverEntry")
-        rectPrototype = context.installHostInterface("DOMRectReadOnly")
         let freeze = Result {
             let object = context.globalObject["Object"] ?? .undefined
             return try context.callback(from: context.property("freeze", of: object))
@@ -256,15 +254,7 @@ final class IntersectionObservers {
 
     private func entry(_ sample: IntersectionSample, in bridge: ScriptBridge) -> JSValue {
         func rectangle(_ frame: CGRect) -> JSValue {
-            let rect = bridge.context.makeHostObject(prototype: rectPrototype)
-            for (key, value) in [
-                ("x", frame.origin.x), ("y", frame.origin.y), ("width", frame.width),
-                ("height", frame.height),
-                ("top", frame.minY), ("right", frame.maxX), ("bottom", frame.maxY), ("left", frame.minX),
-            ] {
-                rect.defineConstant(key, value: .number(value))
-            }
-            return .object(rect)
+            bridge.rectangles.rectangle(frame, readOnly: true)
         }
         let record = bridge.context.makeHostObject(prototype: entryPrototype)
         record.defineConstant("time", value: .number(sample.time))

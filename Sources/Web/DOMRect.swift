@@ -1,0 +1,168 @@
+import Foundation
+import JavaScript
+
+/// Geometry Interfaces stores signed dimensions. The derived edges follow edits
+/// to mutable DOMRects without changing layout or another caller's snapshot.
+private final class Rectangle {
+    var x: Double
+    var y: Double
+    var width: Double
+    var height: Double
+    let readOnly: Bool
+
+    var left: Double { (x + width).isNaN ? .nan : min(x, x + width) }
+    var top: Double { (y + height).isNaN ? .nan : min(y, y + height) }
+    var right: Double { (x + width).isNaN ? .nan : max(x, x + width) }
+    var bottom: Double { (y + height).isNaN ? .nan : max(y, y + height) }
+
+    init(_ frame: CGRect, readOnly: Bool) {
+        x = frame.origin.x
+        y = frame.origin.y
+        width = frame.size.width
+        height = frame.size.height
+        self.readOnly = readOnly
+    }
+
+    static func from(_ receiver: JSValue, mutable: Bool = false) throws -> Rectangle {
+        guard case .object(let object) = receiver, let rect = object.hostState as? Rectangle,
+            !mutable || !rect.readOnly
+        else { throw JSError.type("Expected a rectangle") }
+        return rect
+    }
+}
+
+private final class RectangleList {
+    let count: Int
+    init(_ count: Int) { self.count = count }
+
+    static func from(_ receiver: JSValue) throws -> RectangleList {
+        guard case .object(let object) = receiver, let list = object.hostState as? RectangleList else {
+            throw JSError.type("Expected a DOMRectList")
+        }
+        return list
+    }
+}
+
+struct RectangleInterfaces {
+    private let context: JSContext
+    private let immutable: JSObject
+    private let mutable: JSObject
+    private let list: JSObject
+
+    init(_ context: JSContext) {
+        self.context = context
+        let fields: [(String, ReferenceWritableKeyPath<Rectangle, Double>)] = [
+            ("x", \.x), ("y", \.y), ("width", \.width), ("height", \.height),
+        ]
+        let properties: [(String, KeyPath<Rectangle, Double>)] =
+            fields.map { ($0.0, $0.1) } + [
+                ("top", \.top), ("right", \.right), ("bottom", \.bottom), ("left", \.left),
+            ]
+        func install(_ name: String, parent: JSObject? = nil) -> JSHostInterface {
+            let readOnly = parent == nil
+            let interface = context.installHostInterface(name, length: 0, inheriting: parent) {
+                [weak context] object, arguments in
+                guard let context else { return }
+                let rect = Rectangle(.zero, readOnly: readOnly)
+                for ((_, field), argument) in zip(fields, arguments) {
+                    if case .undefined = argument { continue }
+                    rect[keyPath: field] = try context.number(argument)
+                }
+                object.hostState = rect
+            }
+            let prototype = interface.prototype
+            if case .object(let constructor) = prototype["constructor"] {
+                // Web IDL converts dictionary members in lexicographic order.
+                let members = fields.sorted { $0.0 < $1.0 }
+                constructor["fromRect"] = .object(
+                    context.makeHostFunction("fromRect", length: 0) {
+                        [weak context, weak prototype] arguments in
+                        guard let context, let prototype else { return .undefined }
+                        let rect = Rectangle(.zero, readOnly: readOnly)
+                        let input = arguments.first ?? .undefined
+                        switch input {
+                        case .undefined, .null: break
+                        case .object:
+                            for (name, field) in members {
+                                let value = try context.property(name, of: input)
+                                if case .undefined = value { continue }
+                                rect[keyPath: field] = try context.number(value)
+                            }
+                        default: throw JSError.type("Expected a rectangle dictionary")
+                        }
+                        let object = context.makeHostObject(prototype: prototype)
+                        object.hostState = rect
+                        return .object(object)
+                    }
+                )
+            }
+            return interface
+        }
+        let base = install("DOMRectReadOnly")
+        immutable = base.prototype
+        for (name, property) in properties {
+            base.getter(name) { .number(try Rectangle.from($0)[keyPath: property]) }
+        }
+        base.method("toJSON", length: 0) { [weak context] receiver, _ in
+            let rect = try Rectangle.from(receiver)
+            guard let object = try context?.makeObject() else { return .undefined }
+            for (name, property) in properties { object[name] = .number(rect[keyPath: property]) }
+            return .object(object)
+        }
+        let derived = install("DOMRect", parent: immutable)
+        mutable = derived.prototype
+        for (name, field) in fields {
+            derived.accessor(
+                name,
+                get: { .number(try Rectangle.from($0, mutable: true)[keyPath: field]) },
+                set: { [weak context] receiver, value in
+                    let rect = try Rectangle.from(receiver, mutable: true)
+                    guard let context else { return }
+                    rect[keyPath: field] = try context.number(value)
+                }
+            )
+        }
+        list = context.installHostInterface("DOMRectList") { interface in
+            interface.getter("length") { .number(Double(try RectangleList.from($0).count)) }
+            interface.method("item", length: 1) { [weak context] receiver, arguments in
+                let list = try RectangleList.from(receiver)
+                guard let context, let argument = arguments.first else { throw JSError.type("Missing index") }
+                let index = Int(UInt32(bitPattern: try context.int32(argument)))
+                guard index < list.count, case .object(let object) = receiver else { return .null }
+                return object[String(index)] ?? .null
+            }
+            context.installArrayLikeIterator(on: interface.prototype)
+        }
+    }
+
+    func rectangle(_ frame: CGRect, readOnly: Bool = false) -> JSValue {
+        let object = context.makeHostObject(prototype: readOnly ? immutable : mutable)
+        object.hostState = Rectangle(frame, readOnly: readOnly)
+        return .object(object)
+    }
+
+    func snapshot(_ frames: [CGRect]) -> JSValue {
+        let object = context.makeHostObject(prototype: list)
+        object.hostState = RectangleList(frames.count)
+        for (index, frame) in frames.enumerated() {
+            object.defineConstant(String(index), value: rectangle(frame))
+        }
+        return .object(object)
+    }
+}
+
+extension ScriptBridge {
+    func installClientRects(on prototype: JSHostInterface) {
+        for method in ["getClientRects", "getBoundingClientRect"] {
+            prototype.method(method, length: 0) { [weak self] receiver, _ in
+                guard let self else { return .undefined }
+                let node = try wrappedElement(from: receiver)
+                let frames =
+                    node.root(composed: false) === document ? clientGeometry?.rects(for: node) ?? [] : []
+                if method == "getClientRects" { return rectangles.snapshot(frames) }
+                let bounds = frames.reduce(CGRect.null) { $1.isEmpty ? $0 : $0.union($1) }
+                return rectangles.rectangle(bounds.isNull ? frames.first ?? .zero : bounds)
+            }
+        }
+    }
+}
