@@ -84,6 +84,9 @@ final class JSInterpreter {
     let objectPrototype: JSObject
     let functionPrototype: JSObject
     let asyncFunctionPrototype: JSObject
+    let asyncGeneratorFunctionPrototype: JSObject
+    let asyncIteratorPrototype: JSObject
+    let asyncGeneratorPrototypeObject: JSObject
     let arrayPrototype: JSObject
     let stringPrototype: JSObject
     let numberPrototype: JSObject
@@ -132,6 +135,9 @@ final class JSInterpreter {
         objectPrototype = JSObject(prototype: nil)
         functionPrototype = JSObject(prototype: objectPrototype, kind: .function)
         asyncFunctionPrototype = JSObject(prototype: functionPrototype)
+        asyncGeneratorFunctionPrototype = JSObject(prototype: functionPrototype)
+        asyncIteratorPrototype = JSObject(prototype: objectPrototype)
+        asyncGeneratorPrototypeObject = JSObject(prototype: asyncIteratorPrototype)
         arrayPrototype = JSObject(prototype: objectPrototype, kind: .array)
         stringPrototype = JSObject(prototype: objectPrototype, kind: .string)
         numberPrototype = JSObject(prototype: objectPrototype, kind: .number)
@@ -157,6 +163,7 @@ final class JSInterpreter {
         globalObjectScope.thisValue = .object(globalObject)
         for object in [
             objectPrototype, functionPrototype, asyncFunctionPrototype, arrayPrototype, stringPrototype,
+            asyncGeneratorFunctionPrototype, asyncIteratorPrototype, asyncGeneratorPrototypeObject,
             numberPrototype, bigIntPrototype, booleanPrototype, symbolPrototype, datePrototype,
             regExpPrototype,
             errorPrototype,
@@ -1243,16 +1250,15 @@ final class JSInterpreter {
         }
     }
 
-    func makeFunction(_ node: JSFunctionNode, scope: JSScope) -> JSObject {
-        let prototype: JSObject
-        if node.isAsync {
-            prototype = asyncFunctionPrototype
-        } else if node.isGenerator {
-            prototype = generatorFunctionPrototype
-        } else {
-            prototype = functionPrototype
+    func functionPrototype(for node: JSFunctionNode) -> JSObject {
+        if node.isGenerator {
+            return node.isAsync ? asyncGeneratorFunctionPrototype : generatorFunctionPrototype
         }
-        let function = makeObject(prototype: prototype, kind: .function)
+        return node.isAsync ? asyncFunctionPrototype : functionPrototype
+    }
+
+    func makeFunction(_ node: JSFunctionNode, scope: JSScope) -> JSObject {
+        let function = makeObject(prototype: functionPrototype(for: node), kind: .function)
         var closure = scope
         if let referrer = node.dynamicImportReferrer {
             closure = makeScope(parent: closure)
@@ -1285,7 +1291,7 @@ final class JSInterpreter {
         )
         if node.isOrdinaryConstructor || node.isGenerator {
             let prototype = makeObject(
-                prototype: node.isGenerator ? generatorPrototypeObject : objectPrototype
+                prototype: node.isGenerator ? generatorPrototype(isAsync: node.isAsync) : objectPrototype
             )
             // Generator iterators inherit their constructor from %GeneratorPrototype%.
             // An own constructor here would keep the function and its closure alive.
@@ -1305,7 +1311,7 @@ final class JSInterpreter {
         this: JSValue,
         _ arguments: [JSValue]
     ) throws -> JSValue {
-        if node.isAsync {
+        if node.isAsync && !node.isGenerator {
             return .object(
                 try startAsyncUser(node, closure: closure, function: function, this: this, arguments)
             )
