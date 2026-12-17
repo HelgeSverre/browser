@@ -572,12 +572,73 @@ struct JavaScriptTests {
         #expect(try context.evaluate("trace").description == "first:adopted")
     }
 
+    @Test("host promise reactions preserve FIFO order even if script replaces the Promise intrinsics")
+    func hostPromiseReactions() throws {
+        let context = JSContext()
+        var trace: [String] = []
+        func record(_ result: Result<JSValue, any Error>) throws {
+            trace.append(try result.get().description)
+        }
+        let pending = try context.makePromise()
+        context.setGlobal("pending", value: pending.value)
+        context.setHostFunction("record") { args in
+            trace.append(args[0].description)
+            return .undefined
+        }
+        try context.evaluate("pending.then(() => record('before'))")
+        try context.observePromise(pending.value, record)
+        let ready = try context.evaluate(
+            """
+            pending.then(() => record("after"));
+            const ready = Promise.resolve("ready");
+            Promise.resolve = Promise.prototype.then = () => { throw 1; };
+            globalThis.Promise = null;
+            ready
+            """
+        )
+        try context.observePromise(.string("plain"), record)
+        try context.observePromise(ready, record)
+        let thenable = try context.evaluate(
+            "({ then(resolve, reject) { resolve('once'); reject('late'); resolve('again'); throw 2; } })"
+        )
+        try context.observePromise(thenable, record)
+        try context.resolve(pending, with: .string("pending"))
+        #expect(trace.isEmpty)
+        #expect(try context.performMicrotaskCheckpoint().uncaughtErrors == [])
+        #expect(trace == ["plain", "ready", "before", "pending", "after", "once"])
+    }
+
+    @Test("host promise observers forward the original rejection, including throwing thenables")
+    func hostPromiseRejection() throws {
+        let context = JSContext()
+        var unhandled = JSPendingRejections<String>(limit: 8)
+        context.promiseRejectionTracker = { event in unhandled.track(event) { $0.description } }
+        try context.evaluate("const reason = {}, seen = []")
+        for source in [
+            "Promise.reject(reason)", "({ get then() { throw reason; } })", "({ then() { throw reason; } })",
+        ] {
+            let target = try context.makePromise()
+            context.setGlobal("target", value: target.value)
+            try context.evaluate("target.catch(error => seen.push(error === reason))")
+            try context.observePromise(context.evaluate(source)) { result in
+                guard case .failure(let error) = result else { return }
+                try context.reject(target, because: error)
+            }
+        }
+        #expect(try context.performMicrotaskCheckpoint().uncaughtErrors == [])
+        #expect(try context.evaluate("seen.join()").description == "true,true,true")
+        #expect(unhandled.drain().isEmpty)
+    }
+
     @Test("host promise failure and JSON parsing use JavaScript values")
     func hostPromiseFailureAndJSON() throws {
         let context = JSContext()
         let failure = try context.makePromise()
         let parsed = try context.makePromise()
         let invalid = try context.makePromise()
+        // A host can deliver JSON before the realm has evaluated any script.
+        try context.resolve(parsed, json: "{\"item\": 7}")
+        try context.reject(failure, typeError: "unavailable")
         context.setGlobal("failure", value: failure.value)
         context.setGlobal("parsed", value: parsed.value)
         context.setGlobal("invalid", value: invalid.value)
@@ -585,8 +646,6 @@ struct JavaScriptTests {
             "var trace = ''; failure.catch(error => trace += error.name); parsed.then(value => trace += ':' + value.item); invalid.catch(error => trace += ':' + error.name)"
         )
 
-        try context.reject(failure, typeError: "unavailable")
-        try context.resolve(parsed, json: "{\"item\": 7}")
         try context.resolve(invalid, json: "{")
         _ = try context.performMicrotaskCheckpoint()
         #expect(try context.evaluate("trace").description == "TypeError:7:SyntaxError")
@@ -595,9 +654,15 @@ struct JavaScriptTests {
         #expect(throws: JSError.type("host promise belongs to a different context")) {
             try other.resolve(parsed, with: .undefined)
         }
+        #expect(throws: JSError.type("promise input belongs to a different context")) {
+            try other.observePromise(parsed.value) { _ in }
+        }
         context.invalidate()
         #expect(throws: JSError.host("context is invalidated")) {
             try context.resolve(parsed, with: .undefined)
+        }
+        #expect(throws: JSError.host("context is invalidated")) {
+            try context.observePromise(.undefined) { _ in }
         }
     }
 
@@ -613,12 +678,13 @@ struct JavaScriptTests {
         )
 
         try context.enqueueMicrotask(failing)
+        try context.observePromise(.undefined) { _ in throw JSError.type("observer") }
         try context.enqueueMicrotask(succeeding)
         let checkpoint = try context.performMicrotaskCheckpoint()
 
-        #expect(checkpoint.jobsRun == 2)
+        #expect(checkpoint.jobsRun == 3)
         #expect(checkpoint.pendingJobs == 0)
-        #expect(checkpoint.uncaughtErrors == [.type("job")])
+        #expect(checkpoint.uncaughtErrors == [.type("job"), .type("observer")])
         #expect(try context.evaluate("trace.join(',')").description == "after")
     }
 
@@ -687,6 +753,9 @@ struct JavaScriptTests {
         )
         #expect(throws: JSError.budgetExceeded("maximumQueuedJobs reached")) {
             try pending.evaluate("pending.then(() => {})")
+        }
+        #expect(throws: JSError.budgetExceeded("maximumQueuedJobs reached")) {
+            try pending.observePromise(pending.evaluate("pending")) { _ in }
         }
 
         let resolvedThenExhausted = JSContext(

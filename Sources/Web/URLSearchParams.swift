@@ -12,20 +12,7 @@ extension URLQuery {
         switch input {
         case .undefined: return
         case .object(let object):
-            let sequence = try context.forEachIterable(input) { entry in
-                var fields: [String] = []
-                let iterable = try context.forEachIterable(entry) { value in
-                    fields.append(try context.string(value))
-                }
-                guard iterable, fields.count == 2 else { throw JSError.type("Expected a name/value pair") }
-                pairs.append((fields[0], fields[1]))
-            }
-            if !sequence {
-                try context.forEachRecordEntry(object) { name, value in
-                    let text = try context.string(value)
-                    pairs.append((name, text))
-                }
-            }
+            pairs = try context.stringPairs(object)
         default:
             let text = try context.string(input)
             replace(with: text.hasPrefix("?") ? String(text.dropFirst()) : text)
