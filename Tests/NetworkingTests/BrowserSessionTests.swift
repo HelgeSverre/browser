@@ -1,4 +1,6 @@
 import Foundation
+import Network
+import Synchronization
 import XCTest
 
 @testable import Networking
@@ -268,6 +270,106 @@ final class BrowserSessionTests: XCTestCase {
             source: .userReload(redirected.navigationContext)
         )
         XCTAssertEqual(String(decoding: reloaded.data, as: UTF8.self), "lax=1")
+    }
+
+    func testReloadRevalidatesAFreshDocumentAndUpdatesTheCachedCopy() async throws {
+        let parameters = NWParameters.tcp
+        parameters.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: .any)
+        let listener = try NWListener(using: parameters)
+        defer { listener.cancel() }
+        let queue = DispatchQueue(label: "reload")
+        let server = Mutex((edited: false, validators: [String?]()))
+        let modified = "Wed, 01 Jan 2020 00:00:00 GMT"
+        listener.newConnectionHandler = { connection in
+            connection.start(queue: queue)
+            Self.receiveRequest(on: connection) { request in
+                if request.hasPrefix("GET /redirect ") {
+                    return
+                        "HTTP/1.1 302 Found\r\nLocation: /document\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                }
+                let key = "if-modified-since:"
+                let validator = request.components(separatedBy: "\r\n")
+                    .first { $0.lowercased().hasPrefix(key) }?
+                    .dropFirst(key.count).trimmingCharacters(in: .whitespaces)
+                let edited = server.withLock {
+                    $0.validators.append(validator)
+                    return $0.edited
+                }
+                let date = edited ? "Fri, 01 Jan 2021 00:00:00 GMT" : modified
+                if validator == date {
+                    return "HTTP/1.1 304 Not Modified\r\nLast-Modified: \(date)\r\nConnection: close\r\n\r\n"
+                }
+                let body = edited ? "edited" : "original"
+                return "HTTP/1.1 200 OK\r\nLast-Modified: \(date)\r\nContent-Type: text/html\r\n"
+                    + "Connection: close\r\nContent-Length: \(body.utf8.count)\r\n\r\n\(body)"
+            }
+        }
+        let ports = AsyncThrowingStream<NWEndpoint.Port, Error> { continuation in
+            listener.stateUpdateHandler = { [weak listener] state in
+                switch state {
+                case .ready:
+                    if let port = listener?.port { continuation.yield(port) }
+                    continuation.finish()
+                case .failed(let error): continuation.finish(throwing: error)
+                default: break
+                }
+            }
+            listener.start(queue: queue)
+        }
+        var iterator = ports.makeAsyncIterator()
+        let ready = try await iterator.next()
+        let port = try XCTUnwrap(ready)
+        let url = try XCTUnwrap(URL(string: "http://127.0.0.1:\(port.rawValue)/document"))
+        let session = BrowserSession()
+        let original = try await session.navigate(to: url)
+        let cached = try await session.navigate(to: url)
+        XCTAssertEqual(original.data, Data("original".utf8))
+        XCTAssertEqual(cached.data, original.data)
+        XCTAssertEqual(server.withLock { $0.validators }, [nil])
+
+        let redirect = try XCTUnwrap(URL(string: "/redirect", relativeTo: url)?.absoluteURL)
+        let validated = try await session.navigate(to: redirect, source: .scriptReload)
+        XCTAssertEqual(validated.url, url)
+        XCTAssertEqual(validated.data, original.data)
+        server.withLock { $0.edited = true }
+        let changed = try await session.navigate(to: url, source: .userReload(.sameSite))
+        XCTAssertEqual(changed.data, Data("edited".utf8))
+        let revisited = try await session.navigate(to: url)
+        XCTAssertEqual(revisited.data, changed.data)
+        XCTAssertEqual(server.withLock { $0.validators }, [nil, modified, modified])
+
+        let log = NetworkLog()
+        log.isRecording = true
+        log.disableCache = true
+        _ = try await session.navigate(
+            to: url,
+            source: .userReload(.sameSite),
+            inspector: NetworkLog.Source(log.navigate(), kind: .document)
+        )
+        XCTAssertEqual(server.withLock { $0.validators }, [nil, modified, modified, nil])
+    }
+
+    private static func receiveRequest(
+        on connection: NWConnection,
+        prefix: Data = Data(),
+        reply: @escaping @Sendable (String) -> String
+    ) {
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 8192) { part, _, done, error in
+            guard let part, !done, error == nil, prefix.count < 8192 else {
+                connection.cancel()
+                return
+            }
+            let bytes = prefix + part
+            let text = String(decoding: bytes, as: UTF8.self)
+            guard text.contains("\r\n\r\n") else {
+                receiveRequest(on: connection, prefix: bytes, reply: reply)
+                return
+            }
+            connection.send(
+                content: Data(reply(text).utf8),
+                completion: .contentProcessed { _ in connection.cancel() }
+            )
+        }
     }
 
     func testNavigationRedirectsRemainCrossSiteAfterASchemeChange() async throws {

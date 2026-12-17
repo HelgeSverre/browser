@@ -14,6 +14,13 @@ public enum NavigationSource: Sendable, Equatable {
     case initiatedBy(URL)
     case userReload(NavigationContext)
     case scriptReload
+
+    fileprivate var cachePolicy: URLRequest.CachePolicy {
+        switch self {
+        case .direct, .initiatedBy: .useProtocolCachePolicy
+        case .userReload, .scriptReload: .reloadRevalidatingCacheData
+        }
+    }
 }
 
 public struct Response: Sendable {
@@ -202,6 +209,7 @@ public actor BrowserSession {
             secureContext: nil,
             initialContext: provenance.context,
             kind: .navigation,
+            cachePolicy: source.cachePolicy,
             requestPolicy: requestPolicy,
             inspector: inspector
         )
@@ -269,6 +277,7 @@ public actor BrowserSession {
         secureContext: URL?,
         initialContext: CookieContext,
         kind: RequestKind,
+        cachePolicy: URLRequest.CachePolicy = .useProtocolCachePolicy,
         requestPolicy: ResourceRequestPolicy?,
         script: ScriptRequest? = nil,
         referrer: RequestReferrer? = nil,
@@ -300,7 +309,7 @@ public actor BrowserSession {
                 }
                 guard requestPolicy?.allows(current) ?? true else { throw BrowserSessionError.policyRejected }
                 let sendsCredentials = script?.sendsCredentials ?? true
-                var request = URLRequest(url: current)
+                var request = URLRequest(url: current, cachePolicy: cachePolicy)
                 request.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
                 request.httpShouldHandleCookies = false
                 if !opaqueImport { script?.apply(to: &request) }
