@@ -130,8 +130,8 @@ package struct AuthorRequestHeaders: Sendable {
         guard value.hasPrefix("bytes="), let dash = value.firstIndex(of: "-") else { return false }
         let start = value[..<dash].dropFirst(6)
         let end = value[value.index(after: dash)...]
-        guard !start.isEmpty, start.utf8.allSatisfy((48...57).contains),
-            end.utf8.allSatisfy((48...57).contains)
+        let digits: ClosedRange<UInt8> = 48...57
+        guard !start.isEmpty, start.utf8.allSatisfy(digits.contains), end.utf8.allSatisfy(digits.contains)
         else { return false }
         if end.isEmpty { return true }
         // The range grammar does not limit decimal positions to machine integers.
