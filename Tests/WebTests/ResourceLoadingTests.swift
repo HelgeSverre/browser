@@ -178,11 +178,16 @@ struct ResourceLoadingTests {
 
     @Test func scriptsInsertedAfterLoadShareTheDocumentRequestLimit() async throws {
         let session = moduleSession()
+        let limit = 256
+        let imports = (0..<160).map { "import './shared.js?part=\($0)';" }
+        // The parser script, static graph and dynamic import share one budget.
+        let remaining = limit - 1 - imports.count - 1
         let page = Page(
             html: """
-                <title></title><script src="/active.js"></script><script>
+                <title></title><script src="/active.js"></script>
+                <script type=module>\(imports.joined())</script><script>
                 window.onload = () => import('./shared.js').then(() => {
-                  for (let i = 0; i < 95; ++i) {
+                  for (let i = 0; i <= \(remaining); ++i) {
                     const script = document.createElement('script');
                     script.src = '/active.js';
                     script.onerror = () => document.title += 'E';
@@ -195,9 +200,8 @@ struct ResourceLoadingTests {
         )
         try await page.prepare(session: session)
         try await drainImports(on: page, session: session)
-        // The parser entry and module consume two of the 96 requests.
-        #expect(ModuleLoadingProtocol.paths.count == 96)
-        #expect(page.title.filter { $0 == "!" }.count == 95)
+        #expect(ModuleLoadingProtocol.paths.count == limit)
+        #expect(page.title.filter { $0 == "!" }.count == remaining + 1)
         #expect(page.title.filter { $0 == "E" }.count == 1)
         #expect(page.diagnostics == [.resourceLoadFailure])
     }

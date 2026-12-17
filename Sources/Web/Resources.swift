@@ -11,7 +11,9 @@ struct Resources: Sendable {
 
     /// Copies sent to parallel script tasks must debit the same document.
     private final class Budget: Sendable {
-        let remaining = Mutex((requests: 96, bytes: 64 * 1024 * 1024))
+        // Module dependencies share the document's allowance with styles,
+        // fonts and images. Keep the transfer and concurrency limits separate.
+        let remaining = Mutex((requests: 256, bytes: 64 * 1024 * 1024))
 
         func reserve() -> Bool {
             remaining.withLock {
