@@ -181,6 +181,9 @@ struct ViewportTests {
         let second = try #require(first.focusTargets.dropFirst(2).first)
         let after = try #require(first.focusTargets.last)
         let childDocument = try #require(first.documentID(forFocusTarget: inside.id))
+        #expect(first.documentID(forFocusTarget: before.id) == first.documentID)
+        #expect(first.documentID(forFocusTarget: after.id) == first.documentID)
+        #expect(first.documentID(forFocusTarget: second.id) == childDocument)
         let childViewport = try #require(first.documentViewports.first { $0.documentID == childDocument })
         let childOrigin = childViewport.rect.origin
         #expect(first.hit(at: CGPoint(x: childOrigin.x + 90, y: childOrigin.y + 5))?.cursor == "crosshair")
@@ -218,6 +221,11 @@ struct ViewportTests {
         viewport.pausePageTasks()
         try "<a href='/replacement'>Replacement</a>".write(to: file, atomically: true, encoding: .utf8)
         _ = try await viewport.content.navigate(to: file)
+        let replacement = try #require(try await viewport.content.frame(for: first.request, target: nil))
+        let replacementLink = try #require(replacement.focusTargets.first)
+        #expect(replacementLink.href == "/replacement")
+        #expect(replacement.focusDocuments == [replacementLink.id: replacement.documentID])
+        #expect(replacement.documentID(forFocusTarget: inside.id) == nil)
         #expect(
             try await viewport.content.nextTask(
                 input: DocumentInput(documentID: childLink.documentID, action: .focus(childLink.focusID))

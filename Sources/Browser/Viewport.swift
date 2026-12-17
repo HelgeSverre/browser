@@ -178,11 +178,6 @@ actor Content {
             palette: request.selectionPalette
         )
         let focusTargets = page.compositedFocusTargets(in: result)
-        let focusDocuments = Dictionary(
-            uniqueKeysWithValues: focusTargets.programmatic.compactMap { target in
-                page.documentID(forFocusTarget: target.id).map { (target.id, $0) }
-            }
-        )
         let image: CGImage?
         if let target {
             let gpu = try renderer ?? MetalRenderer(displaying: target)
@@ -200,7 +195,7 @@ actor Content {
             links: result.links,
             focusTargets: focusTargets.focus,
             programmaticFocusTargets: focusTargets.programmatic,
-            focusDocuments: focusDocuments,
+            focusDocuments: focusTargets.documentOwners,
             overridesNativeFocus: result.overridesNativeFocus,
             hitRegions: result.hitRegions,
             inputRegions: page.inputRegions(in: result),

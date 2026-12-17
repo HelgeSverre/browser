@@ -726,19 +726,30 @@ final class RendererTests: XCTestCase {
     }
 
     func testFilteredAlphaRoundsAfterBlendingWithTheBackdrop() throws {
-        let list = LayoutEngine.render(
-            HTMLParser.parse("<div></div>"),
-            css: """
-                body { margin:0; background:white }
-                div { margin-left:1px; width:2px; height:1px; background:#204080; filter:opacity(50%) }
-                """,
-            viewport: CGSize(width: 4, height: 2)
-        ).displayList
-        let image = try SoftwareRenderer.render(list)
-        XCTAssertEqual(pixel(image, x: 1, y: 0), [144, 160, 192, 255])
-        if MTLCreateSystemDefaultDevice() != nil {
-            let metal = try MetalRenderer().render(list)
-            XCTAssertEqual(pixel(metal, x: 1, y: 0), [144, 160, 192, 255])
+        let document = HTMLParser.parse("<div></div>")
+        let filtered: [UInt8] = [144, 160, 192, 255]
+        let declarations: [(String, [UInt8])] = [
+            ("", filtered),
+            ("opacity: 1", filtered),
+            ("opacity: invalid", filtered),
+            ("opacity: -50%", [255, 255, 255, 255]),
+        ]
+        for (declaration, expected) in declarations {
+            let list = LayoutEngine.render(
+                document,
+                css: """
+                    body { margin:0; background:white }
+                    div { margin-left:1px; width:2px; height:1px; background:#204080;
+                          filter:opacity(50%); \(declaration) }
+                    """,
+                viewport: CGSize(width: 4, height: 2)
+            ).displayList
+            let software = try SoftwareRenderer.render(list)
+            XCTAssertEqual(pixel(software, x: 1, y: 0), expected, declaration)
+            if MTLCreateSystemDefaultDevice() != nil {
+                let metal = try MetalRenderer().render(list)
+                XCTAssertEqual(pixel(metal, x: 1, y: 0), expected, declaration)
+            }
         }
     }
 
@@ -1155,7 +1166,13 @@ final class RendererTests: XCTestCase {
         )
         let software = try SoftwareRenderer.render(list)
         XCTAssertEqual(pixel(software, x: 0, y: 0), [58, 170, 117, 255])
-        XCTAssertEqual(rgbaBytes(try MetalRenderer().render(list)), rgbaBytes(software))
+        let device = try XCTUnwrap(MTLCreateSystemDefaultDevice())
+        let preferred = MetalRenderer.Backdrop.preferred(on: device)
+        // Also exercise compositing without attachment reads on hosts that support them.
+        for mode in preferred == .copy ? [.copy] : [preferred, .copy] {
+            let renderer = try MetalRenderer(device: device, format: .rgba8Unorm, backdrop: mode)
+            XCTAssertEqual(rgbaBytes(try renderer.render(list)), rgbaBytes(software))
+        }
     }
 
     private func requireMetal() throws {

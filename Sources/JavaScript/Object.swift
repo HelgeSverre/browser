@@ -389,6 +389,7 @@ public final class JSObject: CustomStringConvertible {
     /// `CanonicalNumericIndexString` for integer-indexed exotic objects. A canonical numeric
     /// spelling that is not a non-negative integral index must not fall through to the prototype.
     static func integerIndexedKey(_ key: String) -> JSIntegerIndexedKey? {
+        if let index = arrayIndex(key) { return .index(index) }
         if key == "-0" { return .invalid }
         let number = JSNumber.parse(key)
         guard JSNumber.string(from: number) == key else { return nil }
