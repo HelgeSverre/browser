@@ -302,7 +302,9 @@ final class JSAsyncExecution: JSReferenceHolder {
                 }
             }
         default:
-            completion(.failure(JSError.syntax("await in this statement is not yet supported")))
+            // A default inside an otherwise synchronous statement can be skipped.
+            // The direct evaluator rejects a suspension only if execution reaches it.
+            completion(Result { try interpreter.execute(statement, in: scope, labels: labels) })
         }
     }
 
@@ -1197,7 +1199,8 @@ final class JSAsyncExecution: JSReferenceHolder {
                 completion: { completion($0.map { .string(output) }) }
             )
         default:
-            completion(.failure(JSError.syntax("await in this expression is not yet supported")))
+            // As for statements, an untaken default does not require suspension.
+            completion(Result { try interpreter.evaluate(expression, in: scope) })
         }
     }
 
