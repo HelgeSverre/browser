@@ -842,7 +842,8 @@ import Web
         #expect(page.diagnostics.isEmpty)
     }
 
-    @Test func laterTreeMutationInvalidatesThePageForLayout() async throws {
+    @Test(arguments: ["document.body.replaceChildren('now')", "document.body.innerHTML = '<span>now</span>'"])
+    func laterTreeMutationInvalidatesThePageForLayout(_ replace: String) async throws {
         let session = BrowserSession()
         let page = Page(
             html: """
@@ -853,7 +854,7 @@ import Web
                     node.setAttribute('class', 'later');
                     node.appendChild(document.createTextNode('later'));
                     document.body.appendChild(node);
-                    setTimeout(() => document.body.replaceChildren('now'), 0);
+                    setTimeout(() => \(replace), 0);
                   }, 0);
                 </script>
                 """,

@@ -177,22 +177,23 @@ extension ScriptBridge {
         installShadowHost(on: prototype)
         installElementSelectors(on: prototype)
         installClientRects(on: prototype)
-        for (name, includingElement) in [("innerHTML", false), ("outerHTML", true)] {
-            prototype.getter(name) { [weak self] receiver in
-                guard let self else { return .undefined }
+        prototype.accessor(
+            "innerHTML",
+            get: { [weak self] receiver in
+                try self?.markup(of: receiver, includingElement: false) ?? .undefined
+            },
+            set: { [weak self] receiver, value in
+                guard let self else { return }
                 let element = try wrappedElement(from: receiver)
-                do {
-                    let markup = try HTMLSerializer.serialize(
-                        element,
-                        includingElement: includingElement,
-                        maximumBytes: JSExecutionLimits.document.maximumSourceLength,
-                        step: context.hostIterationStep
-                    )
-                    return .string(markup)
-                } catch is HTMLSerializer.LimitExceeded {
-                    throw JSError.range("HTML serialization limit reached")
-                }
+                let source: String
+                if case .null = value { source = "" } else { source = try context.string(value) }
+                let target = element.templateContents ?? element
+                let fragment = try parseInertHTML(source, fragmentContext: element)
+                try insertChildren([fragment], into: target, replacingAll: true)
             }
+        )
+        prototype.getter("outerHTML") { [weak self] receiver in
+            try self?.markup(of: receiver, includingElement: true) ?? .undefined
         }
         prototype.getter("tagName") { [weak self] receiver in
             guard let self else { return .undefined }
@@ -238,6 +239,21 @@ extension ScriptBridge {
             let name = try attributeName(from: arguments)
             if node.removeAttribute(name) { attributeDidChange(name, on: node) }
             return .undefined
+        }
+    }
+
+    private func markup(of receiver: JSValue, includingElement: Bool) throws -> JSValue {
+        let element = try wrappedElement(from: receiver)
+        do {
+            let markup = try HTMLSerializer.serialize(
+                element,
+                includingElement: includingElement,
+                maximumBytes: JSExecutionLimits.document.maximumSourceLength,
+                step: context.hostIterationStep
+            )
+            return .string(markup)
+        } catch is HTMLSerializer.LimitExceeded {
+            throw JSError.range("HTML serialization limit reached")
         }
     }
 

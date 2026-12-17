@@ -61,6 +61,14 @@ struct HTMLParserTests {
         var remaining = 10
         #expect(HTMLParser.parseInert("<template><p></template>", remainingNodes: &remaining) != nil)
         #expect(HTMLParser.parseInert("", remainingNodes: &remaining) == nil)
+        let context = Node(tag: "div")
+        #expect(
+            HTMLParser.parseInert("<i/>text", fragmentContext: context, remainingNodes: &remaining)?
+                .firstElementChild?.textContent == "text"
+        )
+        #expect(
+            HTMLParser.parseInert("<template>", fragmentContext: context, remainingNodes: &remaining) == nil
+        )
     }
 
     @Test("template parsing cannot close surrounding elements or start a body")

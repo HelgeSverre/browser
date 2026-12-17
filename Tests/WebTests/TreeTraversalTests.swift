@@ -256,6 +256,47 @@ import Testing
         )
     }
 
+    @Test func innerHTMLReplacesChildrenAfterConversionAndReportsOneMutation() async throws {
+        try await check(
+            "<i>old</i>",
+            """
+            const old = root.firstChild, live = root.children;
+            const observer = new MutationObserver(() => {});
+            observer.observe(root, {childList: true, subtree: true});
+            function replace(value) { "use strict"; root.innerHTML = value; }
+            replace({toString() { return "  &amp;<b>new</b>"; }});
+            const records = observer.takeRecords();
+            check(records.length === 1 && records[0].removedNodes[0] === old &&
+              records[0].addedNodes[1] === live[0] && live[0].tagName === "B" &&
+              root.firstChild.data === "  &" && old.parentNode === null, "replacement");
+            const item = live[0];
+            check(rejects("TypeError", () => replace(Symbol())) &&
+              rejects("RangeError", () => replace("<hr>".repeat(17000))) &&
+              rejects("RangeError", () => replace("x".repeat(1048577))) &&
+              item === live[0] && !observer.takeRecords().length, "atomic failure");
+            replace(null);
+            check(!root.firstChild && !live.length, "null clears the element");
+            """
+        )
+    }
+
+    @Test func innerHTMLParsesInTheElementsContext() async throws {
+        try await check(
+            "<table></table><svg></svg><textarea></textarea><style></style>",
+            """
+            const [table, svg, area, style] = root.children;
+            table.innerHTML = "<td>x";
+            check(table.innerHTML === "<tbody><tr><td>x</td></tr></tbody>", "table");
+            svg.innerHTML = "<g><path/></g><title><b>x</b></title>";
+            check(svg.firstChild.firstChild.namespaceURI === svg.namespaceURI &&
+              svg.lastChild.firstChild.namespaceURI === root.namespaceURI, "SVG and integration point");
+            area.innerHTML = "&lt;</textarea><b>";
+            style.innerHTML = "&lt;</style><b>";
+            check(area.textContent === "<</textarea><b>" && style.textContent === "&lt;</style><b>", "text");
+            """
+        )
+    }
+
     @Test func markupGettersReadTheCurrentLightTreeAndTemplateContents() async throws {
         try await check(
             "<template><!--<&--><input disabled></template>",
@@ -272,6 +313,9 @@ import Testing
             check(root.outerHTML === '<section>"&lt;\u0301&amp;&gt;&nbsp;</section>', "text escaping");
             const get = Object.getOwnPropertyDescriptor(Element.prototype, "outerHTML").get;
             check(rejects("TypeError", () => get.call(root.firstChild)), "receiver");
+            template.innerHTML = "<b>item</b>";
+            check(template.content.firstChild.ownerDocument === template.content.ownerDocument &&
+              template.firstChild.data === "ignored" && template.innerHTML === "<b>item</b>", "inert target");
             """#
         )
     }
