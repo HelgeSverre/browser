@@ -6,6 +6,19 @@ import Testing
 @testable import Web
 
 @Suite struct IconDecoderTests {
+    @Test func anEarlierIconCannotReplaceANewerSelection() async throws {
+        let output = DocumentIcons.Updates()
+        let earlier = output.beginSelection()
+        let latest = output.beginSelection()
+        let image = try #require(IconDecoder.decode(try png(1, red: 1), mediaType: nil, targetPixels: 16))
+        latest(image)
+        earlier(nil)
+        output.finish()
+        var received = output.stream.makeAsyncIterator()
+        let current = await received.next()
+        #expect(current.flatMap { $0 } === image)
+    }
+
     @Test(arguments: [1, 2, 256])
     func rasterPreservesSmallImagesAndCapsLargerOnes(_ side: Int) throws {
         let data = try png(side, red: 1)

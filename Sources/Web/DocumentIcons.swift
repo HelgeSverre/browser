@@ -1,6 +1,7 @@
 import CoreGraphics
 import DOM
 import Foundation
+import Synchronization
 
 /// One document owns the selection and the outstanding request. Only immutable
 /// URLs, policy and transport state cross into the asynchronous decoder.
@@ -11,8 +12,30 @@ final class DocumentIcons {
     private var candidates: IconCandidates?
     private var last: [URL]?
     private var loading: Task<Void, Never>?
-    private let channel = AsyncStream<CGImage?>.makeStream(bufferingPolicy: .bufferingNewest(1))
-    var updates: AsyncStream<CGImage?> { channel.stream }
+    final class Updates: Sendable {
+        private let channel = AsyncStream<CGImage?>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        private let generation = Mutex<UInt64>(0)
+        var stream: AsyncStream<CGImage?> { channel.stream }
+
+        /// A decoder may have finished by the time cancellation reaches it.
+        /// Serialize accepting a new selection with publishing its result.
+        func beginSelection() -> @Sendable (CGImage?) -> Void {
+            let id = generation.withLock {
+                $0 &+= 1
+                return $0
+            }
+            return { [self] image in
+                generation.withLock { current in
+                    if current == id { channel.continuation.yield(image) }
+                }
+            }
+        }
+
+        func finish() { channel.continuation.finish() }
+    }
+
+    private let output = Updates()
+    var updates: AsyncStream<CGImage?> { output.stream }
 
     init(resources: Resources, policy: ScriptPolicy, scale: Double) {
         self.resources = resources
@@ -23,7 +46,7 @@ final class DocumentIcons {
     func close() {
         loading?.cancel()
         loading = nil
-        channel.continuation.finish()
+        output.finish()
     }
 
     func update(in elements: [Node], url: URL, base: URL, width: Double) {
@@ -47,12 +70,11 @@ final class DocumentIcons {
         )
         guard urls != last else { return }
         last = urls
+        let publish = output.beginSelection()
         loading?.cancel()
-        let result = channel.continuation
         loading = Task(priority: .utility) { @Sendable [resources, policy, pixels] in
             let image = await Self.load(urls, resources: resources, policy: policy, pixels: pixels)
-            guard !Task.isCancelled else { return }
-            result.yield(image)
+            publish(image)
         }
     }
 
