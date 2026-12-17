@@ -209,24 +209,65 @@ struct WorkerLoadingTests {
         #expect(bytes.value(forHTTPHeaderField: "Referer") == nil)
     }
 
-    @Test(arguments: [false, true])
-    func responseMethodsConsumeOnlyTheirReceiver(inWorker: Bool) async throws {
-        let page = try await load(
-            inWorker
-                ? "const w = new Worker('bodies.js'); w.onmessage = e => document.title = e.data;"
-                : WorkerTransport.bodyChecks
-        )
+    private func runChecks(_ checks: String, worker: String?) async throws {
+        let script =
+            worker.map {
+                "const w = new Worker('\($0)'); w.onmessage = e => document.title = e.data;"
+            } ?? checks
+        let page = try await load(script)
         try await drain(page, until: "passed")
     }
 
     @Test(arguments: [false, true])
-    func webAssemblyConsumesFetchResponsesInTheCallingRealm(inWorker: Bool) async throws {
+    func responseMethodsConsumeOnlyTheirReceiver(inWorker: Bool) async throws {
+        try await runChecks(WorkerTransport.bodyChecks, worker: inWorker ? "bodies.js" : nil)
+    }
+
+    @Test(arguments: [false, true])
+    func constructedResponsesSnapshotTheirBodyAndOwnTheirHeaders(inWorker: Bool) async throws {
+        try await runChecks(WorkerTransport.constructorChecks, worker: inWorker ? "response.js" : nil)
+    }
+
+    @Test func responseInitializationConvertsArgumentsAndRejectsInvalidFields() async throws {
         let page = try await load(
-            inWorker
-                ? "const w = new Worker('wasm.js'); w.onmessage = e => document.title = e.data;"
-                : WorkerTransport.wasmChecks
+            #"""
+            function rejects(error, operation) {
+              try { operation(); } catch (e) { return e instanceof error; }
+              return false;
+            }
+            const bytes = new Uint8Array([65]);
+            const response = new Response(bytes, {
+              get headers() { bytes[0] = 66; return {x: " y "}; },
+              status: 65536 + 404, statusText: "Missing"
+            });
+            bytes[0] = 67;
+            const invalid = [{statusText: "\n"}, {statusText: "\u0100"}, {headers: [["x"]]}, {headers: [null]},
+              {headers: {"bad name": "a"}}, {headers: {x: "a\r\nb"}}, {headers: {x: "\0"}},
+              {headers: {x: "\u0100"}}, {headers: {"set-cookie": "a\nb"}}, {headers: 1}];
+            const token = {};
+            let same = false;
+            try { new Response(null, {headers: {get [Symbol.iterator]() { throw token; }}}); }
+            catch (e) { same = e === token; }
+            const checks = [
+              same,
+              rejects(TypeError, () => Response()),
+              [199, 600].every(status => rejects(RangeError, () => new Response(null, {status}))),
+              [204, 205, 304].every(status => rejects(TypeError, () => new Response("", {status}))),
+              invalid.every(init => rejects(TypeError, () => new Response(null, init))),
+              rejects(TypeError, () => response.headers.get("bad name")),
+              rejects(TypeError, () => response.headers.set("x", "bad\nvalue")),
+              rejects(TypeError, () => response.headers.has.call({}, "x")),
+              response.status === 404 && !response.ok && response.headers.get("x") === "y"
+            ];
+            response.text().then(text => document.title = checks.every(Boolean) ? text : checks.join());
+            """#
         )
-        try await drain(page, until: "passed")
+        try await drain(page, until: "B")
+    }
+
+    @Test(arguments: [false, true])
+    func webAssemblyConsumesFetchResponsesInTheCallingRealm(inWorker: Bool) async throws {
+        try await runChecks(WorkerTransport.wasmChecks, worker: inWorker ? "wasm.js" : nil)
     }
 
     @Test func nativeBodyReadsUseOriginalMetadataAndConsumeTheScriptBody() async throws {
@@ -295,8 +336,59 @@ struct WorkerLoadingTests {
 }
 
 private final class WorkerTransport: URLProtocol, @unchecked Sendable {
-    static let wasmChecks = """
-        async function checkModules() {
+    private static func reporting(_ checks: String) -> String {
+        """
+        async function check() {
+          \(checks)
+        }
+        const report = result => typeof document === "undefined" ? postMessage(result) : document.title = result;
+        check().then(report, e => report(String(e)));
+        """
+    }
+
+    static let constructorChecks = reporting(
+        """
+          const r = new Response("hé", {status: 201, statusText: "Created", headers: [
+            ["X-Test", " one "], ["x-test", "two"], ["Set-Cookie", "a=b"]
+          ]});
+          if (r.status !== 201 || r.statusText !== "Created" || !r.ok || r.type !== "default" ||
+              r.url !== "" || r.redirected || r.bodyUsed) return "metadata";
+          if (r.headers !== r.headers || r.headers.has("set-cookie") || r.headers.get("X-TEST") !== "one, two" ||
+              r.headers.get("content-type") !== "text/plain;charset=UTF-8") return "headers";
+          if (await r.text() !== "hé" || !r.bodyUsed || await r.text().catch(e => e.name) !== "TypeError") return "text";
+          const bytes = new Uint8Array([88,65,66,89]);
+          const view = new Response(new DataView(bytes.buffer, 1, 2));
+          const copy = new Response(bytes.buffer, {headers: {"Content-Type":"text/plain"}});
+          bytes[1] = 0;
+          if (view.headers.has("content-type") || await view.text() !== "AB" || await copy.text() !== "XABY") return "copy";
+          for (const empty of [new Response(), new Response(null, {status: 204})]) {
+            if (await empty.text() !== "" || (await empty.arrayBuffer()).byteLength || empty.bodyUsed) return "null";
+          }
+          const emptyBytes = new Response(new Uint8Array([]));
+          await emptyBytes.text();
+          if (!emptyBytes.bodyUsed) return "empty";
+          const detached = new Response(bytes, {
+            get status() { structuredClone(bytes.buffer, {transfer: [bytes.buffer]}); return 200; }
+          });
+          if ((await detached.bytes()).length !== 0 || !detached.bodyUsed) return "detached";
+          const network = await fetch("detail");
+          try { network.headers.delete("content-type"); return "immutable"; }
+          catch (e) { if (!(e instanceof TypeError)) return "guard"; }
+          const h = new Response(null, {headers: network.headers}).headers;
+          if (!h.has("content-type")) return "copy headers";
+          h.delete("content-type");
+          h.set("x", "a");
+          h.append("x", "b");
+          h.set("set-cookie2", "a=b");
+          if (h.get("x") !== "a, b" || h.has("set-cookie2") || !network.headers.has("content-type")) return "edit";
+          const query = new Response(new URLSearchParams({q: "a b"}));
+          if (query.headers.get("Content-Type") !== "application/x-www-form-urlencoded;charset=UTF-8") return "form type";
+          return await query.text() === "q=a+b" ? "passed" : "query";
+        """
+    )
+
+    static let wasmChecks = reporting(
+        """
           const W = WebAssembly, type = e => e instanceof TypeError;
           const response = await fetch("callback.wasm");
           response.arrayBuffer = () => { throw 1; };
@@ -305,6 +397,9 @@ private final class WorkerTransport: URLProtocol, @unchecked Sendable {
           const pending = W.compileStreaming(response);
           if (response.bodyUsed || !(await pending instanceof W.Module) || !response.bodyUsed) return "compile";
           if (await response.text().catch(type) !== true) return "second read";
+          const local = new Response(new Uint8Array([0,97,115,109,1,0,0,0]));
+          local.headers.set("Content-Type", "application/wasm");
+          if (!(await W.compileStreaming(local) instanceof W.Module) || !local.bodyUsed) return "local";
           const imports = {e: {f: n => n * 2}};
           const pair = await W.instantiateStreaming(fetch("https://other.example.test/dir/callback.wasm"), imports);
           if (!(pair.module instanceof W.Module) || !(pair.instance instanceof W.Instance) ||
@@ -328,13 +423,11 @@ private final class WorkerTransport: URLProtocol, @unchecked Sendable {
           if (!(link instanceof W.LinkError)) return "link";
           const trap = await W.instantiateStreaming(fetch("trap.wasm")).catch(e => e);
           return trap instanceof W.RuntimeError ? "passed" : "start";
-        }
-        const report = result => typeof document === "undefined" ? postMessage(result) : document.title = result;
-        checkModules().then(report, e => report(String(e)));
         """
+    )
 
-    static let bodyChecks = """
-        async function checkBodies() {
+    static let bodyChecks = reporting(
+        """
           const empty = await fetch("empty"), data = await fetch("/api/data"), none = await fetch("none");
           if (await empty.text() !== "" || !empty.bodyUsed) return "empty";
           const rejected = error => error instanceof TypeError;
@@ -348,10 +441,8 @@ private final class WorkerTransport: URLProtocol, @unchecked Sendable {
           if (get.call(none) !== 204) return "status";
           try { get.call(fake); } catch (e) { if (e instanceof TypeError) return "passed"; }
           return "forged status";
-        }
-        const report = result => typeof document === "undefined" ? postMessage(result) : document.title = result;
-        checkBodies().then(report, e => report(String(e)));
         """
+    )
 
     static let requests = Mutex<[URLRequest]>([])
     static let cancelled = Mutex(false)
@@ -376,6 +467,7 @@ private final class WorkerTransport: URLProtocol, @unchecked Sendable {
         var body = ""
         var binary: Data?
         switch url.path {
+        case "/dir/response.js": body = Self.constructorChecks
         case "/dir/wasm.js": body = Self.wasmChecks
         case "/dir/callback.wasm", "/dir/unavailable":
             headers["Content-Type"] = " \tApplication/WASM\t "
