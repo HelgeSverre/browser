@@ -141,7 +141,7 @@ final class ScriptBridge {
         installWindowNames()
         location.install(document: host, window: window)
         host.hostState = document
-        installSelectors(on: host, scope: document)
+        installElementCollections(on: host, scope: document)
         installNodeFactory(on: host)
         installNodeOperations(on: host, node: document)
         installDocumentWrites(on: host)
@@ -196,12 +196,6 @@ final class ScriptBridge {
                     return self?.wrap(root?.children.first { $0.tag == name }) ?? .null
                 }
             )
-        }
-        host.defineHostFunction("getElementById") { [weak self] args in
-            guard let id = args.first?.description,
-                let node = document.descendants.first(where: { $0["id"] == id })
-            else { return .null }
-            return self?.wrap(node) ?? .null
         }
     }
 
@@ -315,16 +309,25 @@ final class ScriptBridge {
         objects[ObjectIdentifier(target)] = object
     }
 
+    func wrapNewNode(_ node: Node, using object: JSObject? = nil) throws -> JSValue {
+        guard nodes.count < 16_384 else { throw JSError.range("Document node limit reached") }
+        return bind(node, to: object)
+    }
+
     func wrap(_ target: DOMEventTarget?) -> JSValue {
         guard let target else { return .null }
         let id = ObjectIdentifier(target)
         if let cached = objects[id] { return .object(cached) }
         guard let node = target as? Node else { return .null }
-        let object = context.makeHostObject(prototype: nodeInterfaces.prototype(for: node))
-        objects[id] = object
+        return bind(node)
+    }
+
+    private func bind(_ node: Node, to instance: JSObject? = nil) -> JSValue {
+        let object = instance ?? context.makeHostObject(prototype: nodeInterfaces.prototype(for: node))
+        objects[ObjectIdentifier(node)] = object
         nodes[ObjectIdentifier(object)] = node
         object.hostState = node
-        if !node.tag.hasPrefix("#") { installSelectors(on: object, scope: node) }
+        if node.isElement { installElementCollections(on: object, scope: node) }
         installNodeOperations(on: object, node: node)
         let setText: (JSValue) -> Void = { [weak self] value in
             let text = value.description
@@ -336,7 +339,7 @@ final class ScriptBridge {
             self?.needsLayout = true
         }
         object.defineAccessor("textContent", getter: { .string(node.textContent) }, setter: setText)
-        guard !node.tag.hasPrefix("#") else { return .object(object) }
+        guard node.isElement else { return .object(object) }
         if node.tag == "style" || node.tag == "link" {
             object.defineAccessor("innerText", getter: { .string(node.textContent) }, setter: setText)
             installStyleSheet(on: object, node: node)

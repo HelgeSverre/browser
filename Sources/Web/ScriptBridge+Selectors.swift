@@ -39,18 +39,31 @@ struct CollectionInterfaces {
 }
 
 extension ScriptBridge {
-    func installSelectors(on object: JSObject, scope: Node) {
-        object.defineHostFunction("querySelector") { [weak self, weak scope] arguments in
-            guard let self, let scope else { return .null }
+    func installParentSelectors(on prototype: JSHostInterface, for kind: ParentNodeKind) {
+        prototype.method("querySelector", length: 1) { [weak self] receiver, arguments in
+            guard let self else { return .undefined }
+            let scope = try wrappedParent(receiver, as: kind)
             let selector = try selector(from: arguments)
-            return scope.descendants.first { selector.matches($0, scope: scope) }.map(wrap) ?? .null
+            return wrap(scope.descendants.first { selector.matches($0, scope: scope) })
         }
-        object.defineHostFunction("querySelectorAll") { [weak self, weak scope] arguments in
-            guard let self, let scope else { return .object(JSObject()) }
+        prototype.method("querySelectorAll", length: 1) { [weak self] receiver, arguments in
+            guard let self else { return .undefined }
+            let scope = try wrappedParent(receiver, as: kind)
             let selector = try selector(from: arguments)
-            let nodes = scope.descendants.filter { selector.matches($0, scope: scope) }
-            return makeCollection(named: false) { nodes }
+            return makeStaticNodeList(scope.descendants.filter { selector.matches($0, scope: scope) })
         }
+        guard kind != .element else { return }
+        prototype.method("getElementById", length: 1) { [weak self] receiver, arguments in
+            guard let self else { return .undefined }
+            let scope = try wrappedParent(receiver, as: kind)
+            guard let value = arguments.first else { throw JSError.type("Missing element ID") }
+            let id = try context.string(value)
+            guard !id.isEmpty else { return .null }
+            return wrap(scope.descendants.first { $0.isElement && $0["id"] == id })
+        }
+    }
+
+    func installElementCollections(on object: JSObject, scope: Node) {
         object.defineHostFunction("getElementsByTagName") { [weak self, weak scope] arguments in
             guard let self, let scope else { return .null }
             guard let name = arguments.first?.description else { throw JSError.type("Missing tag name") }
@@ -97,7 +110,8 @@ extension ScriptBridge {
     }
 
     private func selector(from arguments: [JSValue]) throws -> ElementSelector {
-        guard let source = arguments.first?.description else { throw JSError.type("Missing selector") }
+        guard let value = arguments.first else { throw JSError.type("Missing selector") }
+        let source = try context.string(value)
         guard let selector = ElementSelector(validating: source) else {
             throw JSHostException("SyntaxError", "Invalid selector")
         }
@@ -189,7 +203,7 @@ extension ScriptBridge {
         return .object(list)
     }
 
-    /// Mutation records expose static NodeLists, unlike the query collections
+    /// Mutation records and selector results expose static NodeLists, unlike the live collections
     /// above that recompute their contents for each access.
     func makeStaticNodeList(_ nodes: [Node]) -> JSValue {
         makeCollection(named: false) { nodes }
