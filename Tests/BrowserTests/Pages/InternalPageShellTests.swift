@@ -155,9 +155,7 @@ extension ViewportTests {
         var rejections = 0
         window.onRejectedInput = { rejections += 1 }
         func type(_ text: String) throws {
-            window.openLocation(nil)
-            let editor = try #require(window.window?.firstResponder as? NSTextView)
-            editor.insertText(text, replacementRange: editor.selectedRange())
+            try typeAddress(text, in: window)
             window.address.onCommit()
         }
 

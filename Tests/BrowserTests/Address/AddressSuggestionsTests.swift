@@ -42,15 +42,6 @@ extension ViewportTests {
         return Stage(window: window, tab: tab, behind: behind, otherWindow: otherWindow, elsewhere: elsewhere)
     }
 
-    /// Put the keyboard in the address field and type, as the field editor does for a key press.
-    @discardableResult
-    private func type(_ text: String, in window: BrowserWindow) throws -> NSTextView {
-        window.openLocation(nil)
-        let editor = try #require(window.window?.firstResponder as? NSTextView)
-        editor.insertText(text, replacementRange: editor.selectedRange())
-        return editor
-    }
-
     private func press(_ command: Selector, in editor: NSTextView) {
         editor.doCommand(by: command)
     }
@@ -71,7 +62,7 @@ extension ViewportTests {
         let suggestions = stage.window.address.suggestions
         #expect(!suggestions.isOpen)
 
-        let editor = try type("example.test", in: stage.window)
+        let editor = try typeAddress("example.test", in: stage.window)
         #expect(suggestions.isOpen)
         // The typed address, this window's tab before the other window's, then the bookmark. The tab
         // typed in is on the start page and is not offered; the bookmark on another host does not match.
@@ -115,7 +106,7 @@ extension ViewportTests {
         let address = stage.window.address
         let suggestions = address.suggestions
         let host = try #require(stage.window.window)
-        let editor = try type("read", in: stage.window)
+        let editor = try typeAddress("read", in: stage.window)
         #expect(suggestions.rows.map(\.kind) == [.typedAddress, .bookmark])
         #expect(suggestions.highlighted == nil)
 
@@ -170,7 +161,7 @@ extension ViewportTests {
             try #require(before.firstIndex { $0 === stage.window.window })
                 < (try #require(before.firstIndex { $0 === stage.otherWindow.window }))
         )
-        let editor = try type("contr", in: stage.window)
+        let editor = try typeAddress("contr", in: stage.window)
         #expect(suggestions.rows.map(\.kind) == [.typedAddress, .openTab])
         press(down, in: editor)
         press(down, in: editor)
@@ -192,7 +183,7 @@ extension ViewportTests {
         #expect(stage.elsewhere.current?.path == "/control")
 
         // A tab of the same window is selected in place, by a press on its row.
-        try type("first", in: stage.window)
+        try typeAddress("first", in: stage.window)
         let row = try #require(children(of: suggestions.list).last as? NSAccessibilityProtocol)
         #expect(row.accessibilityIdentifier() == "suggestion-2")
         #expect(row.accessibilityPerformPress())
@@ -212,10 +203,10 @@ extension ViewportTests {
         let host = try #require(stage.window.window)
 
         // The tab typed in is not offered as an open tab, though its title matches.
-        try type("first", in: stage.window)
+        try typeAddress("first", in: stage.window)
         #expect(suggestions.rows.map(\.kind) == [.typedAddress])
 
-        let editor = try type("read", in: stage.window)
+        let editor = try typeAddress("read", in: stage.window)
         press(down, in: editor)
         press(down, in: editor)
         #expect(address.displayedText == "https://example.test/links")
@@ -250,7 +241,7 @@ extension ViewportTests {
 
         // Return with no highlight commits the typed text, as it did before there were suggestions.
         // The start page keeps the keyboard in the field while the address loads.
-        var editor = try type("https://example.test/next", in: stage.window)
+        var editor = try typeAddress("https://example.test/next", in: stage.window)
         #expect(suggestions.isOpen)
         press(enter, in: editor)
         #expect(!suggestions.isOpen)
@@ -260,13 +251,13 @@ extension ViewportTests {
 
         // A tab on the start page is not offered as an open tab.
         let spare = stage.window.openTab(beside: stage.tab, selected: false)
-        try type("new", in: stage.window)
+        try typeAddress("new", in: stage.window)
         #expect(suggestions.rows.map(\.kind) == [.typedAddress])
 
         // A tab switch closes them, also when the next tab holds the same draft and keeps the
         // keyboard in the field, and the draft stays with the tab it was typed in.
         spare.addressText = "fir"
-        editor = try type("fir", in: stage.window)
+        editor = try typeAddress("fir", in: stage.window)
         #expect(suggestions.isOpen)
         press(down, in: editor)
         #expect(suggestions.highlighted?.kind == .typedAddress)
@@ -280,7 +271,7 @@ extension ViewportTests {
         #expect(!suggestions.isOpen)
 
         // The keyboard leaving the field closes them and leaves the typed text in it.
-        editor = try type("fir", in: stage.window)
+        editor = try typeAddress("fir", in: stage.window)
         press(down, in: editor)
         press(down, in: editor)
         #expect(address.displayedText == "https://example.test/start")
@@ -295,11 +286,11 @@ extension ViewportTests {
         #expect(!suggestions.isOpen)
         address.text = "first"
         #expect(!suggestions.isOpen)
-        editor = try type("first", in: stage.window)
+        editor = try typeAddress("first", in: stage.window)
         #expect(suggestions.isOpen)
         address.text = "example.org"
         #expect(!suggestions.isOpen)
-        editor = try type("f", in: stage.window)
+        editor = try typeAddress("f", in: stage.window)
         #expect(suggestions.isOpen)
         editor.deleteBackward(nil)
         #expect(address.text == "")
@@ -314,21 +305,21 @@ extension ViewportTests {
         let suggestions = address.suggestions
 
         // Without a template, words that are no address offer nothing, and one word opens over https.
-        try type("first page", in: stage.window)
+        try typeAddress("first page", in: stage.window)
         #expect(!suggestions.isOpen)
-        try type("first", in: stage.window)
+        try typeAddress("first", in: stage.window)
         #expect(suggestions.rows.map(\.kind) == [.typedAddress, .openTab])
 
         browser.profile.settings.update { $0.searchTemplate = "https://search.example/find?q=%s" }
-        var editor = try type("first", in: stage.window)
+        var editor = try typeAddress("first", in: stage.window)
         #expect(suggestions.rows.map(\.kind) == [.openTab, .search])
         #expect(suggestions.rows.last?.title == "first")
         // An address gets no search row.
-        try type("example.test", in: stage.window)
+        try typeAddress("example.test", in: stage.window)
         #expect(!suggestions.rows.contains { $0.kind == .search })
 
         // The search row keeps the typed text in the field and opens the search address.
-        editor = try type("first page", in: stage.window)
+        editor = try typeAddress("first page", in: stage.window)
         #expect(suggestions.rows.map(\.kind) == [.search])
         press(up, in: editor)
         #expect(suggestions.highlighted?.kind == .search)
@@ -345,7 +336,7 @@ extension ViewportTests {
         let stage = try await stage(in: browser)
         let address = stage.window.address
         let suggestions = address.suggestions
-        let editor = try type("example.test", in: stage.window)
+        let editor = try typeAddress("example.test", in: stage.window)
 
         // The panel is a window of its own; its content is one group holding the list.
         let root = try #require(suggestions.panel.window.contentView)

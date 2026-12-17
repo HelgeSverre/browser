@@ -4,7 +4,7 @@ import Testing
 
 @testable import Browser
 
-/// Events made as AppKit would deliver them, for the tests that drive views with them.
+/// Input as the user gives it: events made as AppKit would deliver them, and typing in fields.
 extension ViewportTests {
     /// A mouse event at `point` of `view`, for the window the view is in.
     func mouseEvent(
@@ -102,5 +102,15 @@ extension ViewportTests {
     /// The field a window is editing, when its first responder is a field editor.
     func editedField(in window: NSWindow?) -> NSView? {
         (window?.firstResponder as? NSText)?.delegate as? NSView
+    }
+
+    /// Puts the keyboard in a window's address field and types `text` there, as the field editor
+    /// does for key presses. Returns the field editor.
+    @discardableResult
+    func typeAddress(_ text: String, in window: BrowserWindow) throws -> NSTextView {
+        window.openLocation(nil)
+        let editor = try #require(window.window?.firstResponder as? NSTextView)
+        editor.insertText(text, replacementRange: editor.selectedRange())
+        return editor
     }
 }

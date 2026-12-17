@@ -171,9 +171,7 @@ extension ViewportTests {
             )
             #expect(row.accessibilityPerformPress())
         case .suggestions:
-            window.openLocation(nil)
-            let editor = try #require(window.window?.firstResponder as? NSTextView)
-            editor.insertText("example", replacementRange: editor.selectedRange())
+            try typeAddress("example", in: window)
             #expect(window.address.suggestions.isOpen)
         case .tabSearch:
             window.searchTabs(nil)

@@ -637,20 +637,15 @@ extension ViewportTests {
         tab.show(.settings(.search))
         let page = try installedPage(for: tab, settings: browser.profile.settings)
         let suggestions = window.address.suggestions
-        func typeAddress(_ text: String) throws {
-            window.openLocation(nil)
-            let editor = try #require(host.firstResponder as? NSTextView)
-            editor.insertText(text, replacementRange: editor.selectedRange())
-        }
 
         // No address is shipped, so words that are no address offer nothing.
-        try typeAddress("garden notes")
+        try typeAddress("garden notes", in: window)
         #expect(!suggestions.isOpen)
 
         let editor = try type("search.example/find?q=%s", into: try searchField(in: page), in: host)
         editor.doCommand(by: returnKey)
         #expect(browser.profile.settings.value.searchTemplate == "https://search.example/find?q=%s")
-        try typeAddress("garden notes")
+        try typeAddress("garden notes", in: window)
         #expect(suggestions.rows.map(\.kind) == [.search])
         #expect(suggestions.rows.first?.title == "garden notes")
         suggestions.close()
