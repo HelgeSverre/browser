@@ -9,6 +9,76 @@ import Web
     let url = URL(string: "https://example.org/")!
     let viewport = CGSize(width: 100, height: 100)
 
+    @Test func tableCellOffsetParentDependsOnPositioning() async throws {
+        let page = Page(
+            html: """
+                <!doctype html><table><tr><td><div></div></td></tr></table>
+                <script>
+                  const cell = document.querySelector("td"), box = document.querySelector("div");
+                  const parents = [cell.offsetParent, box.offsetParent];
+                  box.setAttribute("style", "position: relative");
+                  parents.push(box.offsetParent);
+                  cell.setAttribute("style", "position: relative");
+                  parents.push(box.offsetParent);
+                  document.title = parents.map(node => node.tagName).join();
+                </script>
+                """,
+            url: url
+        )
+        try await page.prepare(session: session, viewport: .init(size: viewport))
+        #expect(page.title == "TABLE,TD,BODY,TD")
+    }
+
+    @Test func offsetParentWalkUsesUnscrolledPaddingEdges() async throws {
+        let page = Page(
+            html: """
+                <!doctype html><style>
+                  body { margin: 9px }
+                  section { position: relative; padding: 7px 4px; border: 3px solid; left: 2px }
+                  div { padding: 1px 6px; height: 15px; overflow: auto }
+                  article { position: relative; left: 2.75px; top: 3.25px; height: 64px; translate: 15px 8px }
+                  p { position: absolute; margin: 0; left: 2px; top: 4px }
+                  aside { position: fixed; left: 6px; top: 7px }
+                </style><section><div><article><p></p></article></div><aside></aside></section>
+                """,
+            url: url
+        )
+        try await page.prepare(session: session)
+        let layout = page.makeLayout(viewport: viewport, scale: 2)
+        _ = layout.paint(scroll: 0)
+        let container = try #require(page.document.descendants.first { $0.tag == "div" })
+        #expect(layout.scroll(at: ObjectIdentifier(container), by: CGVector(dx: 0, dy: 12)) == .zero)
+        _ = layout.paint(scroll: 5)
+        _ = try await page.evaluateConsole(
+            """
+            const item = document.querySelector("p"), section = document.querySelector("section");
+            function path(el) {
+                const parts = [];
+                while (el !== null) {
+                    parts.push([el.tagName, el.offsetLeft, el.offsetTop].join("/"));
+                    el = el.offsetParent;
+                }
+                return parts.join(" ");
+            }
+            const results = [path(item), path(document.querySelector("aside")), path(document.documentElement)];
+            const otherBody = document.createElement("body");
+            section.appendChild(otherBody);
+            results.push(path(otherBody));
+            section.setAttribute("style", "display: none");
+            results.push(path(item));
+            section.removeAttribute("style");
+            item.remove();
+            results.push(path(item));
+            document.title = results.join(",");
+            """,
+            in: page.console,
+            session: session
+        )
+        #expect(
+            page.title == "P/2/4 ARTICLE/13/11 SECTION/11/9 BODY/0/0,ASIDE/6/7,HTML/0/0,BODY/0/0,P/0/0,P/0/0"
+        )
+    }
+
     @Test func clientRectsSnapshotBorderBoxesWithoutDeliveringObservers() async throws {
         let page = Page(
             html: """
@@ -89,18 +159,21 @@ import Web
             const span = document.querySelector('span'), lines = span.getClientRects();
             const box = span.getBoundingClientRect();
             const spansLines = span.offsetHeight === Math.round(lines[1].bottom - lines[0].top);
+            const startsAtFirst = span.offsetParent === document.body &&
+                span.offsetLeft === Math.round(lines[0].left) && span.offsetTop === Math.round(lines[0].top);
             let rejected = false;
             try { Element.prototype.getClientRects.call(document) } catch (e) { rejected = e instanceof TypeError }
             span.remove();
             lines[0].width = -2;
             document.title = [lines.length, lines[0].top < lines[1].top, lines[0].left === lines[0].x - 2,
-                box.top === lines[0].top, box.bottom === lines[1].bottom, spansLines, span.getClientRects().length,
+                box.top === lines[0].top, box.bottom === lines[1].bottom, spansLines, startsAtFirst,
+                span.getClientRects().length,
                 span.getBoundingClientRect().width, rejected, lines.item(2) === null, lines[2] === undefined].join();
             """,
             in: page.console,
             session: session
         )
-        #expect(page.title == "2,true,true,true,true,true,0,0,true,true,true")
+        #expect(page.title == "2,true,true,true,true,true,true,0,0,true,true,true")
         #expect(page.diagnostics.isEmpty)
     }
 
