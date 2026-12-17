@@ -4,13 +4,7 @@ import JavaScript
 
 extension ScriptBridge {
     func installNodeOperations(on object: JSObject, node: Node) {
-        installNodeTraversal(on: object, node: node)
-        object.defineAccessor(
-            "parentNode",
-            getter: { [weak self, weak node] in
-                self?.wrap(node?.parent) ?? .null
-            }
-        )
+        installNodeValues(on: object, node: node)
         object.defineHostFunction("removeChild") { [weak self, weak node] arguments in
             guard let self, let node else { return .undefined }
             let child = try wrappedNode(from: arguments.first)
@@ -35,16 +29,12 @@ extension ScriptBridge {
     }
 
     func installNodePrototype(on prototype: JSHostInterface) {
+        installNodeTraversal(on: prototype)
         prototype.getter("baseURI") { [weak self] receiver in
             guard let self else { return .undefined }
             let owner =
                 try treeNode(from: receiver)?.nodeDocument ?? AttributeInterfaces.ownerDocument(of: receiver)
             return .string(baseURL(for: owner)?.href ?? "")
-        }
-        prototype.getter("parentElement") { [weak self] receiver in
-            guard let self else { return .undefined }
-            guard let parent = try treeNode(from: receiver)?.parent, parent.isElement else { return .null }
-            return wrap(parent)
         }
         for (name, length) in [("appendChild", 1), ("insertBefore", 2)] {
             prototype.method(name, length: length) { [weak self] receiver, arguments in
@@ -131,6 +121,7 @@ extension ScriptBridge {
     }
 
     func installParentNodeMethods(on prototype: JSHostInterface, for kind: ParentNodeKind) {
+        installParentTraversal(on: prototype, for: kind)
         installParentSelectors(on: prototype, for: kind)
         for (name, position) in [
             ("prepend", Node.ChildInsertion.prepend), ("append", .before(nil)),
@@ -181,6 +172,7 @@ extension ScriptBridge {
 
     func installElementPrototype(on prototype: JSHostInterface) {
         installParentNodeMethods(on: prototype, for: .element)
+        installElementSiblings(on: prototype, accepting: \.isElement)
         installShadowHost(on: prototype)
         installElementSelectors(on: prototype)
         installClientRects(on: prototype)

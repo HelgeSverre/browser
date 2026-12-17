@@ -78,7 +78,9 @@ struct NodeInterfaces {
             bridge.installFormEventHandlers(on: interface, document: true)
             attributes.install(onDocument: interface, in: bridge)
         }
-        let characterData = context.installHostInterface("CharacterData", inheriting: node)
+        let characterData = context.installHostInterface("CharacterData", inheriting: node) { interface in
+            bridge.installElementSiblings(on: interface, accepting: \.isCharacterData)
+        }
         text = context.installHostInterface("Text", inheriting: characterData)
         comment = context.installHostInterface("Comment", inheriting: characterData)
         element = context.installHostInterface(
