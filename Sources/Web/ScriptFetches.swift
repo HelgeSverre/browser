@@ -237,6 +237,9 @@ final class ScriptFetches {
         now: @Sendable () -> ContinuousClock.Instant = { .now },
         context: JSContext
     ) throws -> Int {
+        // Keep the same-origin restriction throughout a POST redirect chain,
+        // even after a redirect changes the method to GET.
+        let sameOriginOnly = sameOriginOnly || method.name == "POST"
         let inspector = policy.network?.source(
             .fetch,
             from: client,

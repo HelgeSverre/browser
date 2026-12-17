@@ -511,20 +511,33 @@ struct ResourceLoadingTests {
         #expect(ModuleLoadingProtocol.paths == ["/move-away"])
     }
 
-    @Test(arguments: [301, 302, 303])
-    func fetchMethodFollowsTheRequestAcrossRedirects(rewrite: Int) async throws {
+    @Test(arguments: [301, 302, 303], [false, true])
+    func fetchMethodFollowsTheRequestAcrossRedirects(rewrite: Int, xhr: Bool) async throws {
+        let script =
+            xhr
+            ? """
+            const x = new XMLHttpRequest();
+            x.open('pOsT', '/a', true);
+            x.setRequestHeader('Content-Type', 'text/csv;charset=us-ascii');
+            x.setRequestHeader('Content-Language', 'en');
+            x.onload = () => document.title = x.status;
+            x.send({ toString() { return 'café'; } });
+            """
+            : "fetch('/a',{method:'POST',body:'hello'}).then(r=>document.title=r.status)"
         try await withLoopbackServer { line, headers, body in
             if line.hasPrefix("GET / ") {
-                return (
-                    "200 OK\r\nContent-Type: text/html",
-                    "<script>fetch('/a',{method:'POST',body:'hello'}).then(r=>document.title=r.status)</script>"
-                )
+                return ("200 OK\r\nContent-Type: text/html", "<script>\(script)</script>")
             }
-            if line.hasPrefix("GET /result "), body.isEmpty, headers["content-type"] == nil {
+            if line.hasPrefix("GET /result "), body.isEmpty, headers["content-type"] == nil,
+                headers["content-language"] == nil
+            {
                 return ("200 OK\r\nContent-Type: text/plain; charset=iso-8859-1", "ok")
             }
             // Accept each redirect only if the preceding request carried its original body and headers.
-            if body == "hello", headers["content-type"]?.lowercased() == "text/plain;charset=utf-8",
+            if body == (xhr ? "café" : "hello"),
+                headers["content-type"]?.lowercased()
+                    == (xhr ? "text/csv;charset=utf-8" : "text/plain;charset=utf-8"),
+                !xhr || headers["content-language"] == "en",
                 headers["origin"]?.hasPrefix("http://127.0.0.1:") == true
             {
                 if line.hasPrefix("POST /a ") { return ("307 Temporary Redirect\r\nLocation: /b", "") }

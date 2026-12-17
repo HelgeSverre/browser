@@ -5,6 +5,8 @@ import Networking
 
 /// One document-realm request. Only the filtered head and charged body chunks
 /// reach this object. ScriptFetches owns scheduling and the underlying transfer.
+/// POST accepts null or UTF-8 text up to the Fetch request limit. Cross-origin
+/// POST, upload events, binary, form, stream and document uploads are unsupported.
 final class ScriptXMLHttpRequest {
     private enum State: Int { case unsent, opened, headersReceived, loading, done }
 
@@ -147,9 +149,8 @@ final class ScriptXMLHttpRequest {
             }
             return .undefined
         }
-        interface.method("send", length: 0) { receiver, _ in
-            // GET and HEAD always discard the supplied body.
-            try request(receiver).send()
+        interface.method("send", length: 0) { receiver, arguments in
+            try request(receiver).send(arguments.first ?? .null)
             return .undefined
         }
         interface.method("abort", length: 0) { receiver, _ in
@@ -177,15 +178,13 @@ final class ScriptXMLHttpRequest {
         try ScriptHeaders.validateByteString(name)
         let address = try bridge.context.string(arguments[1])
         guard FetchHeader.isToken(name) else { throw JSHostException("SyntaxError", "Invalid method") }
-        let method: FetchMethod
-        switch name.uppercased() {
-        case "GET": method = .get
-        case "HEAD": method = .head
-        case "CONNECT", "TRACE", "TRACK": throw JSHostException("SecurityError", "Forbidden method")
-        default: throw JSHostException("NotSupportedError", "Unsupported request method")
+        guard let normalized = FetchMethod.normalized(name) else {
+            throw JSHostException("SecurityError", "Forbidden method")
         }
-        guard address.utf8.count <= 65_536,
-            let parsed = URLRecord.parse(address, base: URLRecord.parse(bridge.location.url.absoluteString)),
+        guard let method = FetchMethod(normalized) else {
+            throw JSHostException("NotSupportedError", "Unsupported request method")
+        }
+        guard let parsed = try? ScriptRequest.parse(address, base: bridge.documentBaseURL),
             let url = URL(string: parsed.href)
         else { throw JSHostException("SyntaxError", "Invalid request URL") }
         guard arguments.count < 3 || arguments[2].isTruthy else {
@@ -208,9 +207,34 @@ final class ScriptXMLHttpRequest {
         if state != .opened { try change(to: .opened) }
     }
 
-    private func send() throws {
-        guard state == .opened, !sending, let url, let object, let bridge else {
+    private func textBody(_ input: JSValue, in bridge: ScriptBridge) throws -> String? {
+        guard case .post = method else { return nil }
+        let unsupported = JSHostException("NotSupportedError", "Only text request bodies are supported")
+        if case .object(let object) = input, (object.hostState as? Node)?.tag == "#document" {
+            throw unsupported
+        }
+        guard bridge.fetches.streams?.contains(input) != true else { throw unsupported }
+        guard let body = try ScriptBodyInit(input, in: bridge.context) else { return nil }
+        guard case .text(let text) = body else { throw unsupported }
+        return text
+    }
+
+    private func send(_ input: JSValue) throws {
+        guard let bridge else { throw JSError.host("Document closed") }
+        // Conversion can run script, including another open() or send().
+        let body = try textBody(input, in: bridge)
+        guard state == .opened, !sending, let url, let object else {
             throw JSHostException("InvalidStateError", "Request is not open or has already been sent")
+        }
+        var outgoing = method
+        var fields = headers
+        if case .post = method, let body {
+            outgoing = .post(
+                try ScriptBodyInit.encode(body, byteLimit: bridge.context.maximumBufferSourceByteLength)
+            )
+            guard fields.prepareTextBody() else {
+                throw JSHostException("QuotaExceededError", "Request header capacity exceeded")
+            }
         }
         let current = generation
         sending = true
@@ -226,8 +250,8 @@ final class ScriptXMLHttpRequest {
                 url: url,
                 client: client,
                 referrer: RequestReferrer(client, policy: bridge.policy.referrerPolicy),
-                method: method,
-                headers: headers,
+                method: outgoing,
+                headers: fields,
                 credentials: withCredentials ? .include : .sameOrigin,
                 policy: bridge.policy,
                 now: bridge.timers.now,
