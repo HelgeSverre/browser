@@ -27,27 +27,38 @@ final class ResourceCache<Key: Hashable, Value> {
         self.byteLimit = byteLimit
     }
 
-    func value(for key: Key, make: () throws -> (value: Value, cost: Int)) rethrows -> Value {
+    func value(
+        for key: Key,
+        isValid: (Value) -> Bool = { _ in true },
+        make: () throws -> (value: Value, cost: Int)
+    ) rethrows -> Value {
         if let hit = entries[key] {
-            if hit !== last {
-                detach(hit)
-                append(hit)
+            if isValid(hit.value) {
+                if hit !== last {
+                    detach(hit)
+                    append(hit)
+                }
+                return hit.value
             }
-            return hit.value
+            remove(hit)
         }
         let (value, bytes) = try make()
         guard countLimit > 0, bytes > 0, bytes <= byteLimit else { return value }
         while entries.count >= countLimit || cost > byteLimit - bytes {
             guard let oldest = first else { break }
-            detach(oldest)
-            entries.removeValue(forKey: oldest.key)
-            cost -= oldest.cost
+            remove(oldest)
         }
         let entry = Entry(key: key, value: value, cost: bytes)
         entries[key] = entry
         append(entry)
         cost += bytes
         return value
+    }
+
+    private func remove(_ entry: Entry) {
+        detach(entry)
+        entries.removeValue(forKey: entry.key)
+        cost -= entry.cost
     }
 
     private func detach(_ entry: Entry) {

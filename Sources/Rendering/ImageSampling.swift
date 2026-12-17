@@ -93,8 +93,7 @@ enum ImageSampling {
         let subset = region.integral.intersection(bounds)
         guard width > 0, height > 0, width <= maximumPixels / height,
             source.width > 0, source.height > 0, source.width <= maximumPixels / source.height,
-            region.width >= 1, region.height >= 1, !subset.isEmpty,
-            var bitmap = Bitmap(source, subset: subset)
+            region.width >= 1, region.height >= 1, !subset.isEmpty
         else { return nil }
         // A prepared image covers whole source blocks, including the partial
         // block on an odd edge. Intermediate box mips themselves round down.
@@ -104,8 +103,24 @@ enum ImageSampling {
         {
             divisor *= 2
         }
-        let levelWidth = (bitmap.width + divisor - 1) / divisor
-        let levelHeight = (bitmap.height + divisor - 1) / divisor
+        let sourceWidth = Int(subset.width)
+        let sourceHeight = Int(subset.height)
+        let levelWidth = (sourceWidth + divisor - 1) / divisor
+        let levelHeight = (sourceHeight + divisor - 1) / divisor
+        var bitmap: Bitmap
+        if crop != nil, sourceWidth / 2 >= levelWidth, sourceHeight / 2 >= levelHeight {
+            // Seed the first mip in bands instead of allocating a full crop per size.
+            let mip = BitmapMip(width: sourceWidth, height: sourceHeight)
+            bitmap = Bitmap(width: mip.width, height: mip.height)
+            guard
+                bitmap.pixels.withUnsafeMutableBufferPointer({
+                    mip.seed(from: source, origin: subset.origin, into: $0)
+                })
+            else { return nil }
+        } else {
+            guard let original = Bitmap(source, subset: subset) else { return nil }
+            bitmap = original
+        }
         while bitmap.width / 2 >= levelWidth, bitmap.height / 2 >= levelHeight {
             bitmap = bitmap.halfSize()
         }
@@ -250,15 +265,20 @@ enum ImageSampling {
     }
 }
 
-/// Per-renderer cache. Retaining the immutable source prevents identity collisions
-/// if the host releases it while old resources are still in use.
+/// Prepared pixels do not need to retain the original. Validate the weak
+/// reference on lookup in case the host has reused an image's address.
 final class ImageResourceCache<Resource> {
     private struct Key: Hashable {
         let identity: ObjectIdentifier
         let preparation: ImageSampling.Preparation
     }
 
-    private let cache: ResourceCache<Key, (source: CGImage, resource: Resource)>
+    private struct Entry {
+        weak var source: CGImage?
+        let resource: Resource
+    }
+
+    private let cache: ResourceCache<Key, Entry>
 
     init(byteLimit: Int = 32 * 1024 * 1024) {
         cache = ResourceCache(countLimit: 32, byteLimit: byteLimit)
@@ -277,18 +297,24 @@ final class ImageResourceCache<Resource> {
         make: (Raster?) throws -> Resource
     ) rethrows -> Resource {
         let key = Key(identity: ObjectIdentifier(source), preparation: preparation)
-        return try cache.value(for: key) {
-            let prepared = preparation.raster(from: source)
-            let resource = try make(prepared)
-            let (sourceBytes, overflow) = source.bytesPerRow.multipliedReportingOverflow(by: source.height)
-            guard !overflow,
-                let resourceBytes = try? checkedByteCount(
-                    width: prepared?.width ?? source.width,
-                    height: prepared?.height ?? source.height
-                ),
-                resourceBytes <= Int.max - sourceBytes
-            else { return ((source, resource), 0) }
-            return ((source, resource), sourceBytes + resourceBytes)
-        }.resource
+        return try cache.value(
+            for: key,
+            isValid: { $0.source === source },
+            make: {
+                let prepared = preparation.raster(from: source)
+                let resource = try make(prepared)
+                let entry = Entry(source: source, resource: resource)
+                if let prepared { return (entry, prepared.pixels.count) }
+                // An unprepared draw can hold the native bitmap or an RGBA upload.
+                guard
+                    let native = try? checkedByteCount(
+                        bytesPerRow: source.bytesPerRow,
+                        height: source.height
+                    ),
+                    let rgba = try? checkedByteCount(width: source.width, height: source.height)
+                else { return (entry, 0) }
+                return (entry, max(native, rgba))
+            }
+        ).resource
     }
 }
