@@ -7,6 +7,90 @@ import Testing
 
 /// Window cases share the viewport suite, so every AppKit test in the target runs in one series.
 extension ViewportTests {
+    @Test(arguments: [false, true])
+    func muteButtonTracksTheOwningDocumentWithoutSelectingItsTab(pinned: Bool) async throws {
+        let browser = makeBrowser()
+        defer { for tab in browser.tabs { tab.close() } }
+        let tab = browser.openTab()
+        let window = try #require(tab.host as? BrowserWindow)
+        await load("/control", in: tab)
+        let document = try #require(tab.viewport.frameData?.documentID)
+        let front = window.openTab(beside: tab)
+        let strip = window.tabStrip
+        let item = try #require(strip.item(for: tab.id))
+        if pinned {
+            let pin = try #require(item.accessibilityCustomActions()?.first { $0.name == "Pin" })
+            try #require(pin.handler?() == true)
+        }
+        #expect(item.isPinned == pinned)
+        #expect(item.accessibilityChildren()?.isEmpty == true)
+
+        func wait(for state: TabAudio) async throws {
+            let end = ContinuousClock.now.advanced(by: .seconds(2))
+            while tab.audio != state && ContinuousClock.now < end { await Task.yield() }
+            try #require(tab.audio == state)
+        }
+        // Exercise a real document's mute setting without starting a system audio device.
+        await tab.viewport.content.toggleAudioMute(for: document)
+        try await wait(for: .muted)
+        let button = try #require(item.accessibilityChildren()?.first as? NSView)
+        #expect(button.accessibilityLabel() == "Unmute Tab")
+        strip.layoutSubtreeIfNeeded()
+        let center = CGPoint(x: button.bounds.midX, y: button.bounds.midY)
+        #expect(strip.hitTest(button.convert(center, to: strip.superview)) === button)
+        button.mouseDown(with: try mouseEvent(.leftMouseDown, in: button, at: center))
+        button.mouseUp(with: try mouseEvent(.leftMouseUp, in: button, at: center))
+        try await wait(for: .silent)
+        #expect(window.selectedTab === front)
+        #expect(item.accessibilityChildren()?.isEmpty == true)
+
+        await tab.viewport.content.toggleAudioMute(for: document)
+        try await wait(for: .muted)
+        await load("/start", in: tab)
+        #expect(tab.audio == .silent)
+    }
+
+    @Test func loadingTabRevealsItsPageIconOrRestoresItsLetter() async throws {
+        let browser = makeBrowser()
+        defer { for tab in browser.tabs { tab.close() } }
+        let tab = browser.openTab()
+        let window = try #require(tab.host as? BrowserWindow)
+        let item = try #require(window.tabStrip.item(for: tab.id))
+        tab.open(try #require(URL(string: "https://example.test/marked")))
+        #expect(item.isLoading)
+        let progress = item.accessibilityChildren()?.first as? NSView
+        #expect(progress?.accessibilityValue() as? Double == 0)
+        #expect(progress?.accessibilityRole() == .progressIndicator)
+        #expect(progress?.accessibilityLabel() == "Loading")
+        #expect(progress?.accessibilityIdentifier() == "tab-1.progress")
+        await settle(tab)
+        #expect(!item.isLoading)
+        guard case .image(let image) = item.leading else {
+            Issue.record("Expected the declared image after navigation")
+            return
+        }
+        #expect(image.size.width == 2)
+        window.bookmarkThisPage(nil)
+        window.pinToFavorites(nil)
+        await load("/control", in: tab)
+        #expect(item.leading == .letter("Control", TabStripView.hue(for: "Control")))
+        #expect(window.bookmarks.bar.items.first?.view.button.leading == .image(image))
+        #expect(window.bookmarks.panel.tree.nodes.first?.leading == .image(image))
+        let start = window.openTab(beside: tab)
+        let page = try #require(window.content(of: start) as? StartPage)
+        #expect(page.tiles.first?.icon === image)
+        let suggestions = window.address.suggestions
+        suggestions.update(for: "Marked", under: window.address)
+        guard let index = suggestions.rows.firstIndex(where: { $0.kind == .bookmark }),
+            case .row(let row) = suggestions.list.items[index]
+        else {
+            Issue.record("Expected a bookmark suggestion")
+            return
+        }
+        #expect(row.leading == .image(image))
+        suggestions.close()
+    }
+
     /// A window whose selected tab has a focused button on its page.
     private func windowWithAFocusedControl(
         in browser: Browser
@@ -161,6 +245,68 @@ extension ViewportTests {
         #expect(window.window?.firstResponder === second.viewport)
     }
 
+    enum AddressFocusDuringLoad: CaseIterable {
+        case unchanged, editing, editingBeforeSwitch
+    }
+
+    @Test(arguments: AddressFocusDuringLoad.allCases)
+    func aFinishedLoadRespectsAddressEditingThatStartedAfterCommit(
+        _ focus: AddressFocusDuringLoad
+    ) async throws {
+        let browser = makeBrowser()
+        defer {
+            for tab in browser.tabs { tab.close() }
+            TabPages.finishRead()
+        }
+        let tab = browser.openTab()
+        let window = try #require(tab.host as? BrowserWindow)
+        let field = try #require(window.address.keyView as? NSTextField)
+        let destination = "https://example.test/slow"
+        let draft = "https://elsewhere.test/dr"
+        #expect(tab.page == .start)
+
+        window.openLocation(nil)
+        window.address.text = destination
+        window.address.onCommit()
+        let timeout = ContinuousClock.now.advanced(by: .seconds(3))
+        while !TabPages.readPending, ContinuousClock.now < timeout {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        try #require(TabPages.readPending)
+        #expect(tab.page == .start)
+        #expect(tab.load == .loading)
+
+        if focus != .unchanged {
+            window.openLocation(nil)
+            let editor = try #require(field.currentEditor() as? NSTextView)
+            editor.insertText(draft, replacementRange: editor.selectedRange())
+            #expect(tab.addressText == draft)
+        }
+        let otherTab = focus == .editingBeforeSwitch ? window.openTab(beside: tab) : nil
+        let otherResponder = window.window?.firstResponder
+        TabPages.finishRead()
+        await settle(tab)
+        #expect(tab.current?.absoluteString == destination)
+        #expect(tab.page == nil)
+        if let otherTab {
+            #expect(window.selectedTab === otherTab)
+            #expect(window.window?.firstResponder === otherResponder)
+            window.select(tab)
+        }
+
+        if focus == .unchanged {
+            #expect(window.window?.firstResponder === tab.viewport)
+            #expect(window.address.text == destination)
+        } else {
+            #expect(window.address.text == draft)
+            #expect(window.address.displayedText == draft)
+            let editor = try #require(field.currentEditor() as? NSTextView)
+            #expect(window.window?.firstResponder === editor)
+            editor.insertText("aft", replacementRange: NSRange(location: draft.utf16.count, length: 0))
+            #expect(tab.addressText == draft + "aft")
+        }
+    }
+
     @Test func closingATabKeepsTheWindowUntilItsLastTabCloses() async throws {
         let browser = makeBrowser()
         defer { for tab in browser.tabs { tab.close() } }
@@ -269,7 +415,7 @@ extension ViewportTests {
 
     @Test func windowCommandsUseActionsThatOnlyTheShellAnswers() {
         _ = NSApplication.shared
-        for command in BrowserWindow.commands + BrowserWindow.tabGroupCommands {
+        for command in BrowserWindow.commands + BrowserWindow.tabGroupCommands + BrowserWindow.zoomCommands {
             guard let action = command.action else { continue }
             #expect(BrowserWindow.instancesRespond(to: action), "\(action)")
             #expect(!NSWindow.instancesRespond(to: action), "\(action)")
@@ -284,7 +430,7 @@ extension ViewportTests {
         let menus = MenuCommands.mainMenu()
         #expect(
             menus.main.items.map(\.title) == [
-                "Browser", "File", "Edit", "View", "Go", "Bookmarks", "Tab", "Window",
+                "Browser", "File", "Edit", "View", "Go", "History", "Bookmarks", "Tab", "Window",
             ]
         )
         let keys = menus.main.items.flatMap { $0.submenu?.items ?? [] }
@@ -346,7 +492,7 @@ extension ViewportTests {
             ]
         )
         let enabled = children(of: toolbar).map { ($0 as? NSAccessibilityProtocol)?.isAccessibilityEnabled() }
-        #expect(enabled == [false, false, true, true, false, true, true])
+        #expect(enabled == [false, false, true, true, true, true, true])
         let bar = children(of: toolbar)[3]
         #expect(
             children(of: bar).map(seen) == [

@@ -115,6 +115,10 @@ extension BookmarkController {
         guard bookmark.isFolder else {
             let link = item(title, #selector(openFromMenu(_:)), bookmark.id)
             link.toolTip = bookmark.url?.absoluteString
+            if let url = bookmark.url, let image = window?.icons[url]?.copy() as? NSImage {
+                image.size = NSSize(width: 16, height: 16)
+                link.image = image
+            }
             return link
         }
         let folder = NSMenuItem(title: title, action: nil, keyEquivalent: "")

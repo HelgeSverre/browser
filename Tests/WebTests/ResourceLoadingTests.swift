@@ -1,5 +1,7 @@
+import ConformanceSupport
+import DOM
 import Foundation
-import Network
+import Layout
 import Networking
 import Synchronization
 import Testing
@@ -7,6 +9,341 @@ import Web
 
 @Suite("Subresource loading", .serialized)
 struct ResourceLoadingTests {
+    @Test("Only icon relations load, and an unusable icon leaves the page usable")
+    func iconRequests() async throws {
+        ResourceSelectionProtocol.reset()
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [ResourceSelectionProtocol.self]
+        let page = Page(
+            html: """
+                <link rel="shortcut ICON" href="mark.png">
+                <link rel="iconic" href="other.png">
+                <link rel="icon" href=" ">
+                """,
+            url: URL(string: "https://resources.example.test/")!
+        )
+        try await page.prepare(session: BrowserSession(configuration: configuration))
+        #expect(ResourceSelectionProtocol.requested.withLock { $0 } == ["mark.png"])
+    }
+
+    @Test(arguments: [true, false])
+    func insertedExternalScriptLoads(setBeforeConnecting: Bool) async throws {
+        let session = moduleSession()
+        let page = Page(
+            html: """
+                <base href="/"><title>start</title><script>
+                const script = document.createElement('script');
+                script.referrerPolicy = 'origin';
+                if (\(setBeforeConnecting)) script.src = 'active.js';
+                script.onload = function(event) {
+                  if (this === script && event.target === script && !event.bubbles)
+                    Promise.resolve().then(() => document.title += 'loaded');
+                };
+                const fragment = document.createDocumentFragment();
+                const group = document.createElement('div');
+                group.append(script);
+                fragment.append(group);
+                document.head.appendChild(fragment);
+                if (!\(setBeforeConnecting)) script.setAttribute('SRC', 'active.js');
+                script.src = '/ignored.js';
+                script.integrity = 'sha256-bad';
+                document.body.append(script, script);
+                script.remove();
+                document.addEventListener('DOMContentLoaded', () => document.title += 'D');
+                window.onload = () => document.title += document.readyState;
+                </script><body>
+                """,
+            url: URL(string: "https://example.test/dir/page")!
+        )
+        try await page.prepare(session: session)
+        #expect(page.title == "startD")
+        try await drainImports(on: page, session: session)
+        #expect(ModuleLoadingProtocol.paths == ["/active.js"])
+        #expect(ModuleLoadingProtocol.referrer(of: "/active.js") == "https://example.test/")
+        #expect(page.title == "startD!loadedcomplete")
+        #expect(page.diagnostics.isEmpty)
+    }
+
+    @Test func scriptPreparationRespectsParserAndOwnerDocument() async throws {
+        let session = moduleSession()
+        let page = Page(
+            html: """
+                <title>start</title><script id=ran src=/active.js></script><script id=empty></script>
+                <script>
+                const other = document.implementation.createHTMLDocument();
+                const parsed = new DOMParser().parseFromString('<script src=/parsed.js><'+'/script>', 'text/html');
+                document.head.append(parsed.querySelector('script'));
+                const container = document.createElement('div');
+                container.innerHTML = '<script src=/fragment.js><'+'/script>';
+                document.head.append(container.cloneNode(true));
+                document.head.appendChild(container.firstChild);
+                document.head.lastChild.outerHTML = '<script src=/replacement.js><'+'/script>';
+                for (const type of ['module', 'text/plain', ' ']) {
+                  const block = document.createElement('script');
+                  block.type = type;
+                  block.src = '/ignored.js';
+                  document.head.append(block);
+                }
+                const inert = other.createElement('script');
+                inert.src = '/inert.js';
+                other.head.append(inert);
+                document.head.append(inert);
+                const ran = document.getElementById('ran');
+                ran.src = '/again.js';
+                document.head.append(ran, ran.cloneNode(true));
+                const moved = document.createElement('script');
+                moved.src = '/active.js';
+                moved.onload = moved.onerror = () => document.title += 'wrong';
+                document.head.append(moved);
+                document.head.append(moved.cloneNode());
+                other.head.append(moved);
+                const empty = document.getElementById('empty');
+                const copy = empty.cloneNode();
+                copy.src = '/active.js';
+                document.head.append(copy);
+                empty.src = '/active.js';
+                </script>
+                """,
+            url: URL(string: "https://example.test/")!
+        )
+        try await page.prepare(session: session)
+        try await drainImports(on: page, session: session)
+        #expect(ModuleLoadingProtocol.paths == Array(repeating: "/active.js", count: 4))
+        #expect(page.title == "start!!!")
+        #expect(page.diagnostics.isEmpty)
+    }
+
+    @Test func rejectedInsertedScriptsFireErrorsAndUnblockTheQueue() async throws {
+        let session = moduleSession()
+        let page = Page(
+            html: """
+                <title>start</title><script>
+                function add(id, src) {
+                  const script = document.createElement('script');
+                  script.async = false;
+                  script.src = src;
+                  if (id === 'integrity') script.integrity = 'sha256-bad';
+                  if (id === 'cors') script.crossOrigin = 'anonymous';
+                  script.onerror = event => {
+                    if (event.target === script) document.title += '/' + id;
+                  };
+                  script.addEventListener('load', () => document.title += '/' + id + '-load');
+                  document.head.append(script);
+                }
+                add('csp','https://blocked.test/active.js');
+                add('cors','https://other.test/active.js');
+                add('integrity','/active.js');
+                add('empty','');
+                add('missing','/missing.js');
+                add('ok','/active.js');
+                </script>
+                """,
+            url: URL(string: "https://example.test/")!
+        )
+        try await page.prepare(
+            session: session,
+            policyHeaders: ["script-src 'self' 'unsafe-inline' https://other.test"]
+        )
+        try await drainImports(on: page, session: session)
+        #expect(
+            ModuleLoadingProtocol.paths.sorted() == ["/active.js", "/active.js", "/active.js", "/missing.js"]
+        )
+        #expect(page.title == "start/csp/cors/integrity/empty/missing!/ok-load")
+        #expect(page.diagnostics == [.scriptPolicyRejected, .resourceLoadFailure])
+    }
+
+    @Test func scriptPreparationLimitStillAllowsDocumentLoad() async throws {
+        let session = moduleSession()
+        let page = Page(
+            html: """
+                <script>
+                let errors = 0;
+                for (let i = 0; i < 129; ++i) {
+                  const script = document.createElement('script');
+                  script.src = i === 128 ? '/active.js' : '';
+                  script.onerror = () => ++errors;
+                  document.head.append(script);
+                }
+                window.onload = () => document.title = 'loaded ' + errors;
+                </script>
+                """,
+            url: URL(string: "https://example.test/")!
+        )
+        try await page.prepare(session: session)
+        try await drainImports(on: page, session: session)
+        #expect(ModuleLoadingProtocol.paths.isEmpty)
+        #expect(page.title == "loaded 128")
+        #expect(page.diagnostics.contains(.scriptResourceLimit))
+    }
+
+    @Test func scriptsInsertedAfterLoadShareTheDocumentRequestLimit() async throws {
+        let session = moduleSession()
+        let page = Page(
+            html: """
+                <title></title><script src="/active.js"></script><script>
+                window.onload = () => import('./shared.js').then(() => {
+                  for (let i = 0; i < 95; ++i) {
+                    const script = document.createElement('script');
+                    script.src = '/active.js';
+                    script.onerror = () => document.title += 'E';
+                    document.head.append(script);
+                  }
+                });
+                </script>
+                """,
+            url: URL(string: "https://example.test/")!
+        )
+        try await page.prepare(session: session)
+        try await drainImports(on: page, session: session)
+        // The parser entry and module consume two of the 96 requests.
+        #expect(ModuleLoadingProtocol.paths.count == 96)
+        #expect(page.title.filter { $0 == "!" }.count == 95)
+        #expect(page.title.filter { $0 == "E" }.count == 1)
+        #expect(page.diagnostics == [.resourceLoadFailure])
+    }
+
+    @Test(arguments: [false, true])
+    func frameLoadWaitsForChildScriptsWithoutBlockingTimers(cancel: Bool) async throws {
+        ResourceWindowProtocol.reset()
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [ResourceWindowProtocol.self]
+        let session = BrowserSession(configuration: configuration)
+        let url = URL(string: "https://example.test/")!
+        let task = Task {
+            let page = Page(
+                html: """
+                    <iframe src=/child></iframe><script>
+                    document.querySelector('iframe').addEventListener('load', () => document.title = document.cookie);
+                    window.onload = () => document.title += '/parent';
+                    </script>
+                    """,
+                url: url
+            )
+            defer { page.close() }
+            try await page.prepare(session: session)
+            try await drainImports(on: page, session: session)
+            return page.title
+        }
+        defer { task.cancel() }
+        try await ResourceWindowProtocol.waitForRequests(1)
+        let deadline = ContinuousClock.now + .seconds(3)
+        while await session.documentCookie(for: url) != "phase=timer", ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(2))
+        }
+        try #require(await session.documentCookie(for: url) == "phase=timer")
+        if cancel {
+            task.cancel()
+            await #expect(throws: CancellationError.self) { try await task.value }
+            try await ResourceWindowProtocol.waitForRequests(0)
+        } else {
+            try #require(ResourceWindowProtocol.pending.withLock { $0.first }).finish()
+            let title = try await task.value
+            #expect(title == "phase=loaded/parent")
+        }
+    }
+
+    @Test func orderedScriptsWaitForPredecessorsWhileAsyncScriptsRun() async throws {
+        ResourceWindowProtocol.reset()
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [ResourceWindowProtocol.self]
+        let session = BrowserSession(configuration: configuration)
+        let page = Page(
+            html: """
+                <title>start</title><script type=text/plain id=c>data</script><script>
+                for (const id of ['a','b','c']) {
+                  const s = id === 'c' ? document.getElementById(id) : document.createElement('script');
+                  s.type = 'text/javascript';
+                  s.id = id;
+                  if (id !== 'c') s.async = false;
+                  s.src = '/' + id + '.js';
+                  if (id !== 'c') document.head.append(s);
+                  s.onload = () => { if (document.currentScript === null) document.title += '.'; };
+                }
+                </script>
+                """,
+            url: URL(string: "https://example.test/")!
+        )
+        defer { page.close() }
+        try await page.prepare(session: session)
+        try await ResourceWindowProtocol.waitForRequests(3)
+        let requests = ResourceWindowProtocol.pending.withLock { $0 }
+        for path in ["/b.js", "/c.js"] {
+            let request = try #require(requests.first { $0.path == path })
+            request.finish()
+            let limit = ContinuousClock.now + .seconds(3)
+            while page.nextTaskDeadline == nil, ContinuousClock.now < limit {
+                try await Task.sleep(for: .milliseconds(2))
+            }
+            _ = try #require(try await page.runDueTask(session: session))
+        }
+        #expect(page.title == "startc.")
+        try #require(requests.first { $0.path == "/a.js" }).finish()
+        try await drainImports(on: page, session: session)
+        #expect(page.title == "startc.a.b.")
+        #expect(page.diagnostics.isEmpty)
+    }
+
+    @Test func templateResourcesStayInertAndFollowingSiblingsRun() async throws {
+        let session = moduleSession()
+        let page = Page(
+            html: #"""
+                <head><title>start</title><template><link rel="stylesheet" href="/style">
+                <script src="/hidden.js"></script><script>document.title += "bad"</script></template></head>
+                <body><template><img src="/image"><iframe src="/frame"></iframe></template>
+                <script>
+                  document.write('<template><script>document.title += "bad"<\/script></template>');
+                </script>
+                <script src="/active.js"></script>
+                """#,
+            url: URL(string: "https://example.test/")!
+        )
+        try await page.prepare(session: session)
+        #expect(ModuleLoadingProtocol.paths == ["/active.js"])
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "start!")
+        #expect(!page.document.descendants.contains { ["img", "iframe", "link"].contains($0.tag) })
+        let contents = page.document.descendants.compactMap(\.templateContents)
+        let inertNodes = contents.flatMap(\.descendants)
+        #expect(inertNodes.contains { $0["src"] == "/hidden.js" })
+        let image = try #require(inertNodes.first { $0.tag == "img" })
+        let layout = page.layout(viewport: CGSize(width: 200, height: 100))
+        #expect(layout.frames[ObjectIdentifier(image)] == nil)
+    }
+
+    @Test func detachedHTMLDocumentsNeverLoadResourcesOrRunScripts() async throws {
+        let session = moduleSession()
+        let page = Page(
+            html: """
+                <title>start</title><script>
+                  customElements.define("x-item", class extends HTMLElement {
+                    constructor() { super(); document.title += "constructed"; }
+                  });
+                  const other = document.implementation.createHTMLDocument("other");
+                  const inline = other.createElement("script");
+                  inline.text = 'document.title += "ran"';
+                  other.body.append(inline, other.createElement("x-item"));
+                  for (const name of ["script", "img", "iframe", "link"]) {
+                    const node = other.createElement(name);
+                    node.setAttribute("rel", "stylesheet");
+                    node.setAttribute(name === "link" ? "href" : "src", "https://example.test/" + name);
+                    other.body.append(node);
+                  }
+                  const parsed = new DOMParser().parseFromString(
+                    '<link rel=stylesheet href=/style><img src=/image><iframe src=/frame></iframe>' +
+                    '<x-item></x-item><script>document.title += "ran"<'+ '/script><script src=/active.js><' + '/script>',
+                    "text/html");
+                  if (other.body.querySelectorAll("script").length === 2 && parsed.querySelector("x-item") &&
+                      parsed.body.querySelectorAll("script").length === 2) document.title += "!";
+                </script>
+                """,
+            url: URL(string: "https://example.test/")!
+        )
+        try await page.prepare(session: session)
+        #expect(page.diagnostics.isEmpty)
+        #expect(ModuleLoadingProtocol.paths.isEmpty)
+        #expect(page.title == "start!")
+    }
+
     @Test func networkErrorsReachConsoleWithoutRecording() async throws {
         let session = moduleSession()
         let url = URL(string: "https://example.test/document")!
@@ -71,6 +408,92 @@ struct ResourceLoadingTests {
         #expect(log.snapshot.isEmpty)
     }
 
+    @Test(arguments: [false, true])
+    func abortedLoadsKeepTheOriginalDocumentsNetworkPolicy(preserve: Bool) async throws {
+        let session = moduleSession()
+        let log = NetworkLog()
+        log.preserveLog = preserve
+        log.disableCache = true
+        let origin = URL(string: "https://example.test/")!
+        let page = Page(html: "<script></script>", url: origin)
+        try await page.prepare(session: session, policyHeaders: ["connect-src 'self'"], networkLog: log)
+        func fetch() async throws {
+            _ = try await page.evaluateConsole("fetch('/probe')", in: page.console, session: session)
+            try await drainImports(on: page, session: session)
+        }
+        try await fetch()
+        #expect(log.snapshot.isEmpty)
+        #expect(ModuleLoadingProtocol.cachePolicy != .reloadIgnoringLocalCacheData)
+        log.isRecording = true
+        try await fetch()
+        let original = try #require(log.snapshot.first)
+        await #expect(throws: URLError.self) {
+            _ = try await Page.load(origin.appending(path: "timeout"), session: session, networkLog: log)
+        }
+        let failed = try #require(log.snapshot.last)
+        #expect(failed.state == .failed("Timeout"))
+        #expect(failed.navigationID != original.navigationID)
+        #expect(log.snapshot.contains(original) == preserve)
+        try await fetch()
+        #expect(ModuleLoadingProtocol.cachePolicy == .reloadIgnoringLocalCacheData)
+        #expect(log.snapshot.last?.navigationID == original.navigationID)
+        _ = try await page.evaluateConsole(
+            "fetch('https://other.test/blocked')",
+            in: page.console,
+            session: session
+        )
+        try await drainImports(on: page, session: session)
+        #expect(log.snapshot.last?.state == .blocked("Content Security Policy"))
+        #expect(!ModuleLoadingProtocol.paths.contains("/blocked"))
+
+        _ = try await Page.load(origin.appending(path: "text"), session: session, networkLog: log)
+        let replaced = log.snapshot
+        #expect(replaced.last?.navigationID != failed.navigationID)
+        try await fetch()
+        #expect(log.snapshot == replaced)
+        #expect(ModuleLoadingProtocol.cachePolicy != .reloadIgnoringLocalCacheData)
+    }
+
+    @Test(arguments: [false, true])
+    func aPendingLoadCannotCommitAfterCancellationOrReplacement(replaced: Bool) async throws {
+        let session = moduleSession()
+        let log = NetworkLog()
+        log.isRecording = true
+        log.preserveLog = true
+        let url = URL(string: "https://example.test/text")!
+        var active = try await Page.load(url, session: session, networkLog: log)
+        var activeLoad = try #require(log.milestones.load)
+        let (ready, arrived) = AsyncStream<Void>.makeStream()
+        let (release, resume) = AsyncStream<Void>.makeStream()
+        let pending = Task {
+            defer { arrived.finish() }
+            _ = try await Page.load(url, session: session, networkLog: log) { stage in
+                guard stage == .complete else { return }
+                arrived.yield()
+                for await _ in release {}
+            }
+        }
+        defer { resume.finish() }
+        var iterator = ready.makeAsyncIterator()
+        _ = try #require(await iterator.next())
+        if replaced {
+            active = try await Page.load(url, session: session, networkLog: log)
+            activeLoad = try #require(log.milestones.load)
+        } else {
+            pending.cancel()
+        }
+        resume.finish()
+        await #expect(throws: CancellationError.self) { try await pending.value }
+        #expect(log.milestones.load == activeLoad)
+        let records = log.snapshot.filter { $0.kind == .document }
+        #expect(Set(records.map(\.navigationID)).count == records.count)
+        let current = try #require(replaced ? records.last : records.first)
+        _ = try await active.evaluateConsole("fetch('/probe')", in: active.console, session: session)
+        try await drainImports(on: active, session: session)
+        #expect(log.snapshot.last?.kind == .fetch)
+        #expect(log.snapshot.last?.navigationID == current.navigationID)
+    }
+
     @Test func postBodiesCannotFollowRedirectsToAnotherOrigin() async throws {
         let session = moduleSession()
         let page = Page(
@@ -90,85 +513,37 @@ struct ResourceLoadingTests {
 
     @Test(arguments: [301, 302, 303])
     func fetchMethodFollowsTheRequestAcrossRedirects(rewrite: Int) async throws {
-        let parameters = NWParameters.tcp
-        parameters.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: .any)
-        let listener = try NWListener(using: parameters)
-        defer { listener.cancel() }
-        let queue = DispatchQueue(label: "loopback")
-        listener.newConnectionHandler = { connection in
-            connection.start(queue: queue)
-            Self.respond(to: connection, rewrite: rewrite)
-        }
-        let ready = AsyncThrowingStream<NWEndpoint.Port, Error> { continuation in
-            listener.stateUpdateHandler = { [weak listener] state in
-                switch state {
-                case .ready:
-                    if let port = listener?.port { continuation.yield(port) }
-                    continuation.finish()
-                case .failed(let error): continuation.finish(throwing: error)
-                default: break
-                }
-            }
-            listener.start(queue: queue)
-        }
-        var iterator = ready.makeAsyncIterator()
-        let port = try #require(try await iterator.next())
-        let url = try #require(URL(string: "http://127.0.0.1:\(port.rawValue)/"))
-        let session = BrowserSession()
-        let log = NetworkLog()
-        log.isRecording = true
-        let page = try await Page.load(url, session: session, networkLog: log)
-        try await drainImports(on: page, session: session)
-        let hops = log.snapshot.filter { $0.kind == .fetch }
-        #expect(hops.map(\.method) == ["POST", "POST", "POST", "GET"])
-        #expect(hops.map(\.status) == [307, 308, rewrite, 200])
-        #expect(page.title == "200")
-        let last = try #require(hops.last)
-        #expect(log.body(for: last.id)?.charset == "iso-8859-1")
-    }
-
-    /// Accept the redirect only when the previous request arrived with its expected method and body.
-    private static func respond(to connection: NWConnection, rewrite: Int, prefix: Data = Data()) {
-        connection.receive(minimumIncompleteLength: 1, maximumLength: 8192) { part, _, done, error in
-            guard let part, error == nil, !done, prefix.count < 8192 else {
-                connection.cancel()
-                return
-            }
-            let bytes = prefix + part
-            let text = String(decoding: bytes, as: UTF8.self)
-            guard text.contains("\r\n\r\n"), !text.hasPrefix("POST ") || text.hasSuffix("hello") else {
-                respond(to: connection, rewrite: rewrite, prefix: bytes)
-                return
-            }
-            var headers = "200 OK"
-            var body = ""
-            if text.hasPrefix("GET / ") {
-                headers += "\r\nContent-Type: text/html"
-                body =
+        try await withLoopbackServer { line, headers, body in
+            if line.hasPrefix("GET / ") {
+                return (
+                    "200 OK\r\nContent-Type: text/html",
                     "<script>fetch('/a',{method:'POST',body:'hello'}).then(r=>document.title=r.status)</script>"
-            } else if text.hasPrefix("POST "),
-                text.lowercased().contains("content-type: text/plain;charset=utf-8"),
-                text.lowercased().contains("origin: http://127.0.0.1:")
-            {
-                if text.hasPrefix("POST /a ") {
-                    headers = "307 Temporary Redirect\r\nLocation: /b"
-                } else if text.hasPrefix("POST /b ") {
-                    headers = "308 Permanent Redirect\r\nLocation: /c"
-                } else {
-                    headers = "\(rewrite) Redirect\r\nLocation: /result"
-                }
-            } else if text.hasPrefix("GET /result "), !text.lowercased().contains("content-type:") {
-                headers += "\r\nContent-Type: text/plain; charset=iso-8859-1"
-                body = "ok"
-            } else {
-                headers = "400 Bad Request"
+                )
             }
-            let response =
-                "HTTP/1.1 \(headers)\r\nConnection: close\r\nContent-Length: \(body.utf8.count)\r\n\r\n\(body)"
-            connection.send(
-                content: Data(response.utf8),
-                completion: .contentProcessed { _ in connection.cancel() }
-            )
+            if line.hasPrefix("GET /result "), body.isEmpty, headers["content-type"] == nil {
+                return ("200 OK\r\nContent-Type: text/plain; charset=iso-8859-1", "ok")
+            }
+            // Accept each redirect only if the preceding request carried its original body and headers.
+            if body == "hello", headers["content-type"]?.lowercased() == "text/plain;charset=utf-8",
+                headers["origin"]?.hasPrefix("http://127.0.0.1:") == true
+            {
+                if line.hasPrefix("POST /a ") { return ("307 Temporary Redirect\r\nLocation: /b", "") }
+                if line.hasPrefix("POST /b ") { return ("308 Permanent Redirect\r\nLocation: /c", "") }
+                if line.hasPrefix("POST /c ") { return ("\(rewrite) Redirect\r\nLocation: /result", "") }
+            }
+            return ("400 Bad Request", "")
+        } run: { url in
+            let session = BrowserSession()
+            let log = NetworkLog()
+            log.isRecording = true
+            let page = try await Page.load(url, session: session, networkLog: log)
+            try await drainImports(on: page, session: session)
+            let hops = log.snapshot.filter { $0.kind == .fetch }
+            #expect(hops.map(\.method) == ["POST", "POST", "POST", "GET"])
+            #expect(hops.map(\.status) == [307, 308, rewrite, 200])
+            #expect(page.title == "200")
+            let last = try #require(hops.last)
+            #expect(log.body(for: last.id)?.charset == "iso-8859-1")
         }
     }
 
@@ -367,8 +742,24 @@ struct ResourceLoadingTests {
         #expect(ModuleLoadingProtocol.paths == expectedRequests)
     }
 
-    @Test("Closing the document cancels a dynamic import without blocking a timer")
-    func closingCancelsDynamicImport() async throws {
+    @Test(arguments: ["/child", "/with-frame"])
+    func loadDeadlineCancelsHeldScript(path: String) async throws {
+        ResourceWindowProtocol.reset()
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [ResourceWindowProtocol.self]
+        let session = BrowserSession(configuration: configuration)
+        let url = try #require(URL(string: "https://resources.example.test" + path))
+        do {
+            _ = try await Page.load(url, session: session, waitingForLoad: .milliseconds(50))
+            Issue.record("Returned a page with a script still holding its load event")
+        } catch let error as URLError {
+            #expect(error.code == .timedOut)
+        }
+        try await ResourceWindowProtocol.waitForRequests(0)
+    }
+
+    @Test("Closing the document cancels dynamic scripts without blocking a timer")
+    func closingCancelsDynamicScripts() async throws {
         ResourceWindowProtocol.reset()
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [ResourceWindowProtocol.self]
@@ -377,6 +768,10 @@ struct ResourceLoadingTests {
             html: """
                 <script>
                 import('./pending.js').then(() => document.title = 'late');
+                const script = document.createElement('script');
+                script.src = '/pending-classic.js';
+                script.onload = script.onerror = () => document.title = 'late';
+                document.head.append(script);
                 setTimeout(() => location.href = '/next', 0);
                 </script>
                 """,
@@ -384,12 +779,13 @@ struct ResourceLoadingTests {
         )
 
         try await page.prepare(session: session)
-        try await ResourceWindowProtocol.waitForRequests(1)
+        try await ResourceWindowProtocol.waitForRequests(2)
         let update = try await page.runDueTask(session: session)
         #expect(update?.navigation == .navigate(URL(string: "https://resources.example.test/next")!))
         page.close()
         try await ResourceWindowProtocol.waitForRequests(0)
         #expect(page.nextTaskDeadline == nil)
+        #expect(page.title != "late")
     }
 
     @Test("A module dependency failure prevents its importer from running")
@@ -554,6 +950,7 @@ private final class ResourceSelectionProtocol: URLProtocol, @unchecked Sendable 
 
 private final class ModuleLoadingProtocol: URLProtocol, @unchecked Sendable {
     private static let requests = Mutex<[URLRequest]>([])
+    static var cachePolicy: URLRequest.CachePolicy? { requests.withLock { $0.last?.cachePolicy } }
     static var paths: [String] { requests.withLock { $0.compactMap { $0.url?.path } } }
     static var userAgents: [String?] {
         requests.withLock { $0.map { $0.value(forHTTPHeaderField: "User-Agent") } }
@@ -575,8 +972,13 @@ private final class ModuleLoadingProtocol: URLProtocol, @unchecked Sendable {
             return
         }
         Self.requests.withLock { $0.append(request) }
+        if url.path == "/timeout" {
+            client?.urlProtocol(self, didFailWithError: URLError(.timedOut))
+            return
+        }
         let result: (status: Int, headers: [String: String], source: String) =
             switch url.path {
+            case "/probe": (200, ["Content-Type": "text/plain"], "")
             case "/document":
                 (
                     200, ["Content-Type": "text/html", "Content-Security-Policy": "connect-src 'self'"],
@@ -586,6 +988,7 @@ private final class ModuleLoadingProtocol: URLProtocol, @unchecked Sendable {
                 )
             case "/style": (200, ["Content-Type": "text/css"], "body{color:blue}")
             case "/image": (200, ["Content-Type": "image/png"], "image")
+            case "/active.js": (200, ["Content-Type": "text/javascript"], "document.title += '!'")
             case "/script":
                 (
                     200, ["Content-Type": "text/javascript"],
@@ -653,6 +1056,7 @@ private final class ModuleLoadingProtocol: URLProtocol, @unchecked Sendable {
 private final class ResourceWindowProtocol: URLProtocol, @unchecked Sendable {
     struct Request: Sendable {
         let id: ObjectIdentifier
+        let path: String
         let finish: @Sendable () -> Void
     }
     static let pending = Mutex<[Request]>([])
@@ -671,7 +1075,36 @@ private final class ResourceWindowProtocol: URLProtocol, @unchecked Sendable {
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
 
     override func startLoading() {
-        let request = Request(id: ObjectIdentifier(self)) { [weak self] in self?.finish() }
+        if request.url?.path == "/with-frame" {
+            respond("text/html", source: "<iframe src='/child'></iframe>")
+            return
+        }
+        if request.url?.path == "/child" {
+            respond(
+                "text/html",
+                source: """
+                    <script>
+                    const script = document.createElement('script');
+                    script.src = '/held.js';
+                    script.onload = () => {
+                      const frame = document.createElement('iframe');
+                      frame.srcdoc = '<p>nested</p>';
+                      frame.addEventListener('load', () => document.cookie = 'phase=nested');
+                      document.body.append(frame);
+                    };
+                    document.head.append(script);
+                    setTimeout(() => document.cookie = 'phase=timer', 0);
+                    window.onload = () => {
+                      if (document.cookie === 'phase=nested') document.cookie = 'phase=loaded';
+                    };
+                    </script>
+                    """
+            )
+            return
+        }
+        let request = Request(id: ObjectIdentifier(self), path: request.url?.path ?? "") { [weak self] in
+            self?.finish()
+        }
         Self.pending.withLock { $0.append(request) }
     }
 
@@ -682,14 +1115,22 @@ private final class ResourceWindowProtocol: URLProtocol, @unchecked Sendable {
 
     func finish() {
         stopLoading()
+        let script = request.url?.pathExtension == "js"
+        respond(
+            script ? "text/javascript" : "text/css",
+            source: script ? "document.title += document.currentScript.id" : "body {}"
+        )
+    }
+
+    private func respond(_ mime: String, source: String) {
         let response = HTTPURLResponse(
             url: request.url!,
             statusCode: 200,
             httpVersion: nil,
-            headerFields: ["Content-Type": "text/css"]
+            headerFields: ["Content-Type": mime]
         )!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-        client?.urlProtocol(self, didLoad: Data("body {}".utf8))
+        client?.urlProtocol(self, didLoad: Data(source.utf8))
         client?.urlProtocolDidFinishLoading(self)
     }
 }

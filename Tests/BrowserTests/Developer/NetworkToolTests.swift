@@ -758,12 +758,13 @@ extension ViewportTests {
         #expect(view.selectedID == nil && view.table.rows.map(\.label).first == "one, 200, Document, 0 B")
         #expect(view.table.rows.count == 2 && view.skipCache.isChecked)
 
-        // A tab given another log shows that one, and the one before is no longer listened to.
+        // Replacing a feed ends both recording and listening on the old one.
         let fresh = FakeNetwork()
         fresh.add("fresh", .document)
         first.networkFeed = fresh.feed()
         await eventually { one.subscriptions == 0 && two.subscriptions == 0 }
         #expect(one.subscriptions == 0 && two.subscriptions == 0)
+        #expect(!one.isRecording && two.isRecording)
         #expect(view.table.rows.map(\.label) == ["fresh, 200, Document, 0 B"] && fresh.isRecording)
 
         // A page the shell draws makes no requests: the tab is dimmed and the Console stands in.
@@ -1021,6 +1022,123 @@ extension ViewportTests {
         }
     }
 
+    private func waitForShop(in tab: BrowserTab) async throws {
+        while tab.title != "Shop ready" {
+            try Task.checkCancellation()
+            await tab.viewport.pageTasks?.value
+            await Task.yield()
+        }
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func anOpenNetworkToolRecordsTheFirstNavigationFromANativePage() async throws {
+        let browser = makeBrowser(serving: [NetworkPages.self])
+        defer { for tab in browser.tabs { tab.close() } }
+        let (window, first) = try await webWindow(browser)
+        let view = showNetwork(in: window)
+        let panel = window.developer.view
+        first.viewport.networkLog.preserveLog = true
+        await loadWithoutSettling("/plain", in: first)
+        let earlier = first.viewport.networkLog.snapshot
+        try #require(earlier.count == 1)
+
+        let second = window.openTab()
+        let log = second.viewport.networkLog
+        #expect(!log.isRecording && !log.preserveLog && log.snapshot.isEmpty)
+        #expect(panel.tool == .console && !panel.networkIsAvailable && view.isEmpty)
+        second.addressText = "https://example.test/shop"
+        second.go()
+        #expect(panel.tool == .console && !panel.networkIsAvailable && view.isEmpty)
+        await second.loading?.value
+        try #require(second.load == .idle)
+        try await waitForShop(in: second)
+        #expect(panel.tool == .network && log.isRecording)
+        #expect(view.table.rows.first?.cells[0].text == "shop")
+        #expect(log.snapshot.first?.kind == .document)
+        #expect(
+            log.snapshot.filter { $0.kind == .fetch }.map(\.address) == [
+                "https://example.test/items.json", "https://example.test/missing.json",
+            ]
+        )
+        window.select(first)
+        #expect(first.viewport.networkLog.snapshot == earlier)
+        #expect(view.table.rows.map { $0.cells[0].text } == ["plain"])
+        window.select(second)
+        #expect(
+            view.table.rows.filter { $0.cells[2].text == "Fetch" }.map { $0.cells[0].text } == [
+                "items.json", "missing.json",
+            ]
+        )
+        #expect(!view.preserve.isChecked)
+    }
+
+    @Test(arguments: [true, false])
+    func abortingTheFirstWebNavigationLeavesTheNativePageUninspected(panelOpen: Bool) async throws {
+        let browser = makeBrowser(serving: [NetworkPages.self])
+        defer { for tab in browser.tabs { tab.close() } }
+        let (window, first) = try await webWindow(browser)
+        let view = showNetwork(in: window)
+        let tab = window.openTab()
+        let log = tab.viewport.networkLog
+        tab.addressText = "https://example.test/plain"
+        tab.go()
+        let pending = tab.loading
+        #expect(log.isRecording)
+        window.select(first)
+        tab.show(.start)
+        await pending?.value
+        #expect(!log.isRecording && tab.network == nil)
+
+        if panelOpen {
+            window.developer.view.tools.select(DeveloperPanelView.Tool.console.rawValue)
+        } else {
+            window.toggleConsole(nil)
+        }
+        window.select(tab)
+        #expect(view.isEmpty)
+        await loadWithoutSettling("/plain", in: tab)
+        #expect(!log.isRecording && log.snapshot.isEmpty)
+    }
+
+    @Test(arguments: [false, true], [false, true])
+    func networkRecordingFollowsTheReceivingWindow(inspecting: Bool, lastTab: Bool) async throws {
+        let browser = makeBrowser(serving: [NetworkPages.self])
+        defer { for tab in browser.tabs { tab.close() } }
+        let source = browser.openWindow()
+        let tab = try #require(source.selectedTab)
+        await loadWithoutSettling("/plain", in: tab)
+        _ = showNetwork(in: source)
+        let log = tab.viewport.networkLog
+        log.preserveLog = true
+        await loadWithoutSettling("/plain", in: tab)
+        let recorded = log.snapshot
+        try #require(log.isRecording && recorded.count == 1)
+        if !lastTab { source.openTab() }
+
+        let destination = browser.openWindow()
+        if inspecting {
+            let other = try #require(destination.selectedTab)
+            await loadWithoutSettling("/plain", in: other)
+            _ = showNetwork(in: destination)
+        }
+        browser.move(tab, to: destination, at: 0)
+        #expect(destination.selectedTab === tab)
+        #expect(log.isRecording == inspecting)
+        #expect(log.snapshot == recorded)
+        #expect(source.developer.network.model.feed == nil)
+
+        if !lastTab { source.window?.close() }
+        #expect(!browser.windows.contains { $0 === source })
+        #expect(log.isRecording == inspecting)
+        await loadWithoutSettling("/plain", in: tab)
+        #expect(log.snapshot.count == (inspecting ? 2 : 1))
+        #expect(log.snapshot.first == recorded.first)
+
+        destination.window?.close()
+        #expect(!log.isRecording)
+        #expect(destination.developer.network.model.subscription == nil)
+    }
+
     @Test(.timeLimit(.minutes(1)))
     func theNetworkToolShowsWhatAPageReallyLoadsOnceItIsReloadedWithTheToolOpen() async throws {
         let browser = makeBrowser(serving: [NetworkPages.self])
@@ -1036,10 +1154,7 @@ extension ViewportTests {
         tab.addressText = "https://example.test/shop"
         tab.go()
         await tab.loading?.value
-        while tab.title != "Shop ready" {
-            await tab.viewport.pageTasks?.value
-            await Task.yield()
-        }
+        try await waitForShop(in: tab)
         #expect(!log.isRecording && log.snapshot.isEmpty)
         #expect(tab.network != nil && panel.networkIsAvailable)
 

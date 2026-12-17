@@ -33,10 +33,10 @@ final class BookmarkBarItem: NSView {
         addSubview(button)
     }
 
-    convenience init(_ bookmark: Bookmark) {
+    convenience init(_ bookmark: Bookmark, image: NSImage? = nil) {
         self.init(
             title: BookmarkLook.title(of: bookmark),
-            leading: BookmarkLook.leading(of: bookmark),
+            leading: BookmarkLook.leading(of: bookmark, image: image),
             kind: bookmark.url.map(Kind.link) ?? .folder
         )
     }

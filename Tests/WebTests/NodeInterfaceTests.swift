@@ -1,10 +1,151 @@
 import Foundation
+import Layout
 import Networking
 import Testing
 import Web
 
 @Suite struct NodeInterfaceTests {
     private let url = URL(string: "https://example.org/")!
+
+    @Test func customElementConstructorFailuresAreReportedWithoutRetryingUpgrade() async throws {
+        let page = Page(
+            html: """
+                <x-fail></x-fail><script>
+                  let calls = 0;
+                  class Failed extends HTMLElement {
+                    constructor() { super(); ++calls; throw new Error("failed"); }
+                  }
+                  customElements.define("x-fail", Failed);
+                  const fallback = document.createElement("x-fail");
+                  document.body.append(fallback);
+                  customElements.upgrade(document);
+                  if (calls === 2 && fallback instanceof HTMLUnknownElement &&
+                      document.createElement("blink") instanceof HTMLUnknownElement &&
+                      document.createElement("unlisted") instanceof HTMLUnknownElement &&
+                      Object.getPrototypeOf(document.createElement("x-pending")) === HTMLElement.prototype &&
+                      fallback.localName === "x-fail") document.title = "failed once";
+                </script>
+                """,
+            url: url
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics == [.scriptRuntimeFailure])
+        #expect(page.title == "failed once")
+    }
+
+    @Test func customRegistrySharesPendingPromisesAndRejectsInvalidNames() async throws {
+        let page = Page(
+            html: """
+                <script>
+                  class Field extends HTMLElement {}
+                  const pending = customElements.whenDefined("x-field");
+                  const same = pending === customElements.whenDefined("x-field");
+                  const rejected = customElements.whenDefined("invalid").catch(e =>
+                    e instanceof DOMException && e.name === "SyntaxError");
+                  customElements.define("x-field", Field);
+                  const resolved = customElements.whenDefined("x-field");
+                  Promise.all([pending, resolved, rejected]).then(([a, b, valid]) => {
+                    if (same && pending !== resolved && a === Field && b === Field && valid)
+                      document.title = "resolved";
+                  });
+                </script>
+                """,
+            url: url
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "resolved")
+    }
+
+    @Test func attributesExposeOrderedLiveNodesWithoutShadowingMapMembers() async throws {
+        let page = Page(
+            html: """
+                <section title=one item=two length=three></section>
+                <script>
+                  const element = document.querySelector("section"), map = element.attributes;
+                  const title = map.title;
+                  const initial = map === element.attributes && map instanceof NamedNodeMap &&
+                    title instanceof Attr && title instanceof Node && !(title instanceof Element) &&
+                    title.ownerElement === element && title.nodeType === 2 &&
+                    title === map[0] && map.item(0) === map.getNamedItem("TITLE") &&
+                    title === element.getAttributeNode("title") && map.length === 3 &&
+                    map.item(1).name === "item" && map.getNamedItem("length").value === "three" &&
+                    map[3] === undefined && map.item(3) === null && map.getNamedItem("missing") === null;
+                  const iter = map[Symbol.iterator]();
+                  const first = iter.next().value;
+                  element.removeAttribute("item");
+                  element.setAttribute("id", "end");
+                  if (initial && first === title && iter.next().value.name === "length" &&
+                      iter.next().value === map.id && iter.next().done)
+                    document.title = Array.from(map, attr => attr.name + "=" + attr.value).join();
+                </script>
+                """,
+            url: url
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "title=one,length=three,id=end")
+    }
+
+    @Test func removedAttributeRetainsItsValueAndLosesItsOwner() async throws {
+        let page = Page(
+            html: """
+                <script>
+                  const element = document.createElement("i");
+                  element.dataset.count = 1;
+                  const attr = element.attributes[0];
+                  const observer = new MutationObserver(() => {});
+                  observer.observe(element, { attributes: true, attributeOldValue: true });
+                  attr.value = 2;
+                  const record = observer.takeRecords()[0];
+                  const changed = record.attributeName === attr.name && record.oldValue === "1" &&
+                    element.dataset.count === "2" && attr.nodeValue === "2";
+                  element.setAttribute("data-count", "three");
+                  delete element.dataset.count;
+                  element.setAttribute("data-count", "four");
+                  const detached = attr.ownerElement === null && attr.value === "three" &&
+                    attr !== element.attributes[0];
+                  attr.textContent = "five";
+                  if (changed && detached) document.title = element.getAttribute("data-count") + attr.value;
+                </script>
+                """,
+            url: url
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "fourfive")
+    }
+
+    @Test func attributeReplacementPreservesPositionAndRejectsSharedOwnership() async throws {
+        let page = Page(
+            html: """
+                <div a=one b=two></div>
+                <script>
+                  const element = document.querySelector("div"), map = element.attributes;
+                  const replacement = document.createAttribute("A");
+                  replacement.value = "new";
+                  const old = map.setNamedItem(replacement);
+                  const errors = [];
+                  try { map.item.call(element, 0); } catch (e) { errors.push(e.name); }
+                  try { document.createAttribute("bad name"); } catch (e) { errors.push(e.name); }
+                  try { document.body.attributes.setNamedItem(replacement); } catch (e) { errors.push(e.name); }
+                  const ok = old.ownerElement === null && old.value === "one" &&
+                    map[0] === replacement && map.a.value === "new" && replacement.ownerElement === element;
+                  const removed = map.removeNamedItem("A");
+                  try { map.removeNamedItem("a"); } catch (e) { errors.push(e.name); }
+                  const detached = removed === replacement && !removed.ownerElement && map[0].name === "b";
+                  const reattached = element.setAttributeNode(removed) === null &&
+                    element.getAttributeNames().join() === "b,a" && element.removeAttributeNode(removed) === removed;
+                  if (ok && detached && reattached)
+                    document.title = errors.join();
+                </script>
+                """,
+            url: url
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "TypeError,InvalidCharacterError,InUseAttributeError,NotFoundError")
+    }
 
     @Test func datasetReflectsAttributeChangesInOrder() async throws {
         let page = Page(
@@ -58,13 +199,41 @@ import Web
         try await page.prepare(session: session)
         let item = try #require(page.document.descendants.first { $0.tag == "p" })
         let viewport = CGSize(width: 120, height: 80)
-        #expect(page.layout(viewport: viewport).frames[ObjectIdentifier(item)]?.height == 8)
-        #expect(try await page.runDueTask(session: session)?.needsLayout == true)
-        #expect(page.layout(viewport: viewport).frames[ObjectIdentifier(item)]?.height == 24)
-        #expect(try await page.runDueTask(session: session)?.needsLayout == true)
-        #expect(page.layout(viewport: viewport).frames[ObjectIdentifier(item)]?.height == 8)
+        var layout: LayoutEngine? = page.makeLayout(viewport: viewport)
+        #expect(layout?.paint(scroll: 0).frames[ObjectIdentifier(item)]?.height == 8)
+        for height: CGFloat in [24, 8] {
+            let update = try #require(try await page.runDueTask(session: session))
+            #expect(update.applyLayout(to: &layout))
+            #expect(layout == nil)
+            layout = page.makeLayout(viewport: viewport)
+            #expect(layout?.paint(scroll: 0).frames[ObjectIdentifier(item)]?.height == height)
+        }
         #expect(page.title == "data-size2")
         #expect(page.diagnostics.isEmpty)
+    }
+
+    @Test func unusedDataAttributesKeepLayoutAndStayVisibleToScript() async throws {
+        let page = Page(
+            html: """
+                <main><p>sample</p></main>
+                <script>
+                  const item = document.querySelector('p');
+                  setTimeout(() => {
+                    item.setAttribute('data-note', 'ready');
+                    document.title = document.querySelector('[data-note=ready]') === item ? 'found' : 'missing';
+                  }, 0);
+                </script>
+                """,
+            url: url
+        )
+        let session = BrowserSession()
+        try await page.prepare(session: session)
+        let original = page.makeLayout(viewport: CGSize(width: 120, height: 80))
+        var layout: LayoutEngine? = original
+        let update = try #require(try await page.runDueTask(session: session))
+        #expect(!update.applyLayout(to: &layout))
+        #expect(layout === original)
+        #expect(page.title == "found")
     }
 
     @Test func datasetValidatesNamesAndReflectsOnlyStringProperties() async throws {
@@ -104,6 +273,9 @@ import Web
                   if (document instanceof Document && document instanceof Node &&
                       document instanceof EventTarget && !(document instanceof Element) &&
                       parent instanceof HTMLElement && parent instanceof Element && parent instanceof Node &&
+                      parent.localName === "section" && parent.tagName === "SECTION" &&
+                      parent.tagName === parent.nodeName && text.tagName === undefined &&
+                      graphic.tagName === "svg" && graphic.tagName === graphic.nodeName &&
                       text instanceof Text && comment instanceof Comment &&
                       text instanceof CharacterData && comment instanceof CharacterData &&
                       text instanceof Node && !(text instanceof Element) && !(comment instanceof Element) &&
@@ -112,6 +284,32 @@ import Web
                       Object.getPrototypeOf(Element.prototype) === Node.prototype &&
                       Object.prototype.toString.call(comment) === "[object Comment]") {
                     try { new Element(); } catch (error) { document.title = error.name; }
+                  }
+                </script>
+                """,
+            url: url
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "TypeError")
+    }
+
+    @Test func htmlElementsShareTheirDeclaredInterfaceAndInheritItsParents() async throws {
+        let page = Page(
+            html: """
+                <h2></h2><video></video><svg><title></title></svg>
+                <script>
+                  const Frame = HTMLIFrameElement;
+                  window.HTMLIFrameElement = null;
+                  const video = document.querySelector("video");
+                  if (document.createElement("iframe") instanceof Frame &&
+                      document.querySelector("h2") instanceof HTMLHeadingElement &&
+                      document.createElement("h6") instanceof HTMLHeadingElement &&
+                      video instanceof HTMLVideoElement && video instanceof HTMLMediaElement &&
+                      video instanceof HTMLElement && document.createElement("audio") instanceof HTMLMediaElement &&
+                      Object.getPrototypeOf(HTMLAudioElement) === HTMLMediaElement &&
+                      document.querySelector("svg title") instanceof SVGElement) {
+                    try { new Frame(); } catch (error) { document.title = error.name; }
                   }
                 </script>
                 """,
@@ -194,7 +392,8 @@ import Web
                     () => proto.hasAttribute.call(document, "id"),
                     () => proto.setAttribute.call(document.createTextNode(""), "id", "x"),
                     () => proto.removeAttribute.call(null, "title"),
-                    () => getter.call(fake)
+                    () => getter.call(fake),
+                    () => Object.getOwnPropertyDescriptor(proto, "tagName").get.call(fake)
                   ];
                   document.title = checks.every(check => {
                     try { check(); } catch (error) { return error instanceof TypeError; }
@@ -206,5 +405,57 @@ import Web
         try await page.prepare(session: BrowserSession())
         #expect(page.diagnostics.isEmpty)
         #expect(page.title == "ok")
+    }
+
+    @Test func metaStringsReflectLiveAttributesAndQueueMutations() async throws {
+        let page = Page(
+            html: """
+                <meta name="sample" content="first"><script>
+                  const item = document.querySelector("meta");
+                  const other = document.createElement("META");
+                  const initial = item.name === "sample" && item.content === "first" && other.content === "";
+                  item.setAttribute("content", "next");
+                  const changed = item.content === "next";
+                  item.removeAttribute("content");
+                  const observer = new MutationObserver(() => {});
+                  observer.observe(other, {attributes: true});
+                  other.httpEquiv = "sample";
+                  other.content = {toString() { return "converted" }};
+                  other.media = null;
+                  if (initial && changed && item.content === "" && other.getAttribute("http-equiv") === "sample" &&
+                      other.getAttribute("content") === "converted" && other.getAttribute("media") === "null")
+                    document.title = observer.takeRecords().map(r => r.attributeName).join();
+                </script>
+                """,
+            url: url
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "http-equiv,content,media")
+    }
+
+    @Test func metaAccessorsRequireGenuineMetaElements() async throws {
+        let page = Page(
+            html: """
+                <script>
+                  const proto = HTMLMetaElement.prototype;
+                  const descriptor = Object.getOwnPropertyDescriptor(proto, "content");
+                  const meta = document.createElement("meta"), other = document.createElement("p");
+                  const checks = [
+                    () => descriptor.get.call(Object.create(proto)),
+                    () => descriptor.set.call(other, "value"),
+                    () => { meta.content = Symbol(); }
+                  ];
+                  if (meta instanceof HTMLMetaElement && Object.getPrototypeOf(proto) === HTMLElement.prototype &&
+                      !("content" in other) && checks.every(check => {
+                        try { check() } catch (error) { return error instanceof TypeError; }
+                      }) && !meta.hasAttribute("content")) document.title = Object.prototype.toString.call(meta);
+                </script>
+                """,
+            url: url
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "[object HTMLMetaElement]")
     }
 }

@@ -345,8 +345,14 @@ extension JSInterpreter {
         )
     }
 
+    func makeDate(time: Double, prototype: JSObject? = nil) -> JSObject {
+        let object = makeObject(prototype: prototype ?? datePrototype, kind: .date)
+        object.dateValue = time
+        return object
+    }
+
     func installDate() {
-        let prototype = makeObject()
+        let prototype = datePrototype
         let constructor = constructor("Date", 7, prototype: prototype) {
             interpreter,
             _,
@@ -370,12 +376,8 @@ extension JSInterpreter {
             } else {
                 time = JSTime.timeClip(JSTime.utc(fromLocal: try interpreter.dateFields(arguments)))
             }
-            let object = interpreter.makeObject(
-                prototype: try interpreter.prototype(forNew: newTarget, default: prototype),
-                kind: .date
-            )
-            object.dateValue = time
-            return .object(object)
+            let instancePrototype = try interpreter.prototype(forNew: newTarget, default: prototype)
+            return .object(interpreter.makeDate(time: time, prototype: instancePrototype))
         }
         method(constructor, "now", 0) { _, _, _, _ in .number(JSTime.now()) }
         method(constructor, "parse", 1) { interpreter, _, arguments, _ in

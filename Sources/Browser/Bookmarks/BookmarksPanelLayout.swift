@@ -40,14 +40,14 @@ enum BookmarksPanelLayout {
 
     /// The tree's nodes for a bookmark tree: what the bar root holds, then the other root as a
     /// folder when it holds anything. A row is named by its place, as `BookmarkLook` names it.
-    static func nodes(of tree: BookmarkTree) -> [TreeNode] {
+    static func nodes(of tree: BookmarkTree, icon: (URL) -> NSImage? = { _ in nil }) -> [TreeNode] {
         func nodes(in folder: BookmarkID, path: String) -> [TreeNode] {
             tree.children(of: folder).enumerated().map { index, bookmark in
                 let place = BookmarkLook.place(index, in: path)
                 return TreeNode(
                     id: bookmark.id,
                     title: BookmarkLook.title(of: bookmark),
-                    leading: BookmarkLook.leading(of: bookmark),
+                    leading: BookmarkLook.leading(of: bookmark, image: bookmark.url.flatMap(icon)),
                     children: bookmark.isFolder ? nodes(in: bookmark.id, path: place) : nil,
                     identifier: place
                 )

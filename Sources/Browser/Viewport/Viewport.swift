@@ -14,6 +14,12 @@ final class Viewport: NSView, NSMenuItemValidation {
     override var isFlipped: Bool { true }
     override var acceptsFirstResponder: Bool { true }
     let content: Content
+    var zoom = PageZoom() {
+        didSet {
+            if zoom != oldValue { requestFrame() }
+        }
+    }
+    var cssSize: CGSize { zoom.cssSize(for: bounds.size) }
     /// The requests of the documents this viewport loads. It stays off until the Network tool asks.
     let networkLog = NetworkLog()
     let surface = CALayer()
@@ -54,6 +60,7 @@ final class Viewport: NSView, NSMenuItemValidation {
     private var inputPaused = false
     /// Counts the times the document's tasks were held, so that work begun before one can tell.
     private var pauses = 0
+    private var recheckTasks = false
     private var inputs: [ViewportInput] = []
     private var applyingKeyDefault = false
     private var revision: UInt64 = 0
@@ -75,6 +82,10 @@ final class Viewport: NSView, NSMenuItemValidation {
     private var pressedViewportOrigin = CGPoint.zero
     private var retargetedPointer = false
     private var hasPage = false
+    var search = PageSearch(query: "") {
+        didSet { if search != oldValue { requestFrame() } }
+    }
+    var onSearchResults: ((PageSearch.Results) -> Void)?
 
     init(frame: NSRect = .zero, session: BrowserSession = BrowserSession()) {
         content = Content(session: session, networkLog: networkLog)
@@ -93,6 +104,7 @@ final class Viewport: NSView, NSMenuItemValidation {
         focusOverlay.lineJoin = .round
         focusOverlay.isHidden = true
         layer?.addSublayer(focusOverlay)
+        scroller.onStep = { [weak self] command in self?.scroll(command) ?? false }
         scroller.target = self
         scroller.action = #selector(scrollFromControl)
         addSubview(scroller)
@@ -243,9 +255,12 @@ final class Viewport: NSView, NSMenuItemValidation {
         wake: AsyncStream<Void>.Continuation
     ) async -> Bool {
         while !Task.isCancelled, inputs.isEmpty {
+            recheckTasks = false
             let (deadline, fetching) = await content.observeTasks(wake)
             if Task.isCancelled || !inputs.isEmpty { break }
             if let deadline, deadline <= .now { return true }
+            // A frame can be presented while the actor returns an idle snapshot.
+            if recheckTasks { continue }
             guard deadline != nil || fetching else { return false }
             let alarm = deadline.map { time in
                 Task {
@@ -287,7 +302,7 @@ final class Viewport: NSView, NSMenuItemValidation {
     }
 
     private var scrollRange: ScrollRange {
-        ScrollRange(viewportHeight: bounds.height, contentHeight: frameData?.height ?? 0)
+        ScrollRange(viewportHeight: cssSize.height, contentHeight: frameData?.height ?? 0)
     }
 
     func scroll(by delta: Double) {
@@ -316,18 +331,29 @@ final class Viewport: NSView, NSMenuItemValidation {
     }
 
     override func scrollWheel(with event: NSEvent) {
-        let delta = -event.scrollingDeltaY * (event.hasPreciseScrollingDeltas ? 1 : 28)
+        let delta =
+            -event.scrollingDeltaY * (event.hasPreciseScrollingDeltas ? 1 : 28)
+            / (frameData?.request.zoom ?? zoom).factor
         let point = convert(event.locationInWindow, from: nil)
-        guard let viewport = frameData?.viewport(at: point) else {
+        scroll(at: point, by: delta)
+    }
+
+    func scroll(at point: CGPoint, by delta: Double) {
+        guard let frame = frameData, let hit = frame.hit(at: point),
+            hit.documentID != frame.documentID || hit.hasWheelTarget
+        else {
             scroll(by: delta)
             return
         }
+        let documentID = frame.documentID
         Task { [weak self, content] in
-            guard let self else { return }
-            if await content.scrollInlineDocument(viewport.documentID, by: delta) {
-                self.requestFrame()
+            let changed = await content.scroll(at: hit, by: delta)
+            guard let self, frameData?.documentID == documentID else { return }
+            if changed {
+                revision &+= 1
+                requestFrame()
             } else {
-                self.scroll(by: delta)
+                scroll(by: delta)
             }
         }
     }
@@ -444,13 +470,15 @@ final class Viewport: NSView, NSMenuItemValidation {
 
     private func track(_ event: NSEvent, phase: DocumentInput.PointerPhase) {
         let point = convert(event.locationInWindow, from: nil)
-        let mouse = event.mouseDetails(at: point)
-        pointer = bounds.contains(point) ? mouse : nil
+        let rawMouse = event.mouseDetails(at: point)
+        pointer = bounds.contains(point) ? rawMouse : nil
         retargetedPointer = false
         let hit = pointerHit(at: point, in: frameData)
         NSCursor.forCSS(hit?.cursor).set()
         guard let frame = frameData else { return }
         linkHover = frame.linkHover(over: hit, at: point)
+        let mouse = frame.cssMouse(rawMouse)
+        let cssPoint = CGPoint(x: mouse.clientX, y: mouse.clientY)
         let hitDocumentID = hit?.documentID ?? frame.documentID
         if phase == .down {
             pressedDocumentID = hitDocumentID
@@ -471,9 +499,9 @@ final class Viewport: NSView, NSMenuItemValidation {
         let selection: ViewportSelection.Pointer? =
             switch event.type {
             case .leftMouseDown where hitDocumentID != frame.documentID: .cancel
-            case .leftMouseDown: .down(point: point, scroll: scroll)
-            case .leftMouseDragged: .drag(point: point, scroll: scroll)
-            case .leftMouseUp: .up(point: point, scroll: scroll)
+            case .leftMouseDown: .down(point: cssPoint, scroll: scroll)
+            case .leftMouseDragged: .drag(point: cssPoint, scroll: scroll)
+            case .leftMouseUp: .up(point: cssPoint, scroll: scroll)
             default: nil
             }
         if phase == .move, selection == nil, !frame.hasScripts, hoveredTargetID == hit?.nodeID { return }
@@ -510,7 +538,9 @@ final class Viewport: NSView, NSMenuItemValidation {
         let hit = pointerHit(at: point, in: frame)
         linkHover = frame.linkHover(over: hit, at: point)
         if window?.isKeyWindow == true { NSCursor.forCSS(hit?.cursor).set() }
-        if previous?.scroll != frame.request.scroll || previous?.size != frame.request.size {
+        if previous?.scroll != frame.request.scroll || previous?.size != frame.request.size
+            || previous?.zoom != frame.request.zoom
+        {
             retargetedPointer = false
         }
         // A hover rule can hide its own target. Do not feed the resulting
@@ -518,12 +548,13 @@ final class Viewport: NSView, NSMenuItemValidation {
         guard !retargetedPointer, hit?.nodeID != hoveredTargetID else { return }
         hoveredTargetID = hit?.nodeID
         retargetedPointer = true
+        let mouse = frame.cssMouse(pointer)
         enqueue(
             .pointer(
                 .boundary,
                 target: hit?.nodeID,
                 focus: nil,
-                mouse: hit.map { $0.mouse(pointer) } ?? pointer
+                mouse: hit.map { $0.mouse(mouse) } ?? mouse
             ),
             documentID: hit?.documentID
         )
@@ -571,7 +602,7 @@ final class Viewport: NSView, NSMenuItemValidation {
         }
         switch command {
         case .scroll(let request):
-            scroll(to: scrollRange.offset(for: request, from: scroll))
+            scroll(request)
         case .focus(let direction):
             moveFocus(direction)
         case .back: onBack()
@@ -626,18 +657,33 @@ final class Viewport: NSView, NSMenuItemValidation {
         }
     }
 
-    private func requestFrame() {
+    /// A tab can start navigating before its window has laid out the page area.
+    var initialLayoutViewport: LayoutViewport? {
+        window?.contentView?.layoutSubtreeIfNeeded()
+        guard let request = frameRequest else { return nil }
+        return LayoutViewport(size: request.cssSize, scale: request.rasterScale)
+    }
+
+    private var frameRequest: FrameRequest? {
         let size = bounds.size
-        guard hasPage, size.width > 0, size.height > 0 else { return }
-        let palette = selectionPalette ?? ViewportSelection.palette(in: effectiveAppearance)
-        selectionPalette = palette
-        let request = FrameRequest(
+        guard size.width > 0, size.height > 0 else { return nil }
+        return FrameRequest(
             size: size,
             scale: Double(window?.backingScaleFactor ?? 1),
             scroll: scroll,
+            zoom: zoom,
             revision: revision,
-            selectionPalette: palette
+            search: search
         )
+    }
+
+    private func requestFrame(revealing target: ObjectIdentifier? = nil) {
+        guard hasPage, var request = frameRequest else { return }
+        let palette = selectionPalette ?? ViewportSelection.palette(in: effectiveAppearance)
+        selectionPalette = palette
+        request.selectionPalette = palette
+        request.revealSearch = request.shouldRevealSearch(after: frameData)
+        request.revealTarget = target ?? pending?.revealTarget.flatMap { $0 == focusedTargetID ? $0 : nil }
         if let active {
             pending = active == request ? nil : request
             return
@@ -656,7 +702,9 @@ final class Viewport: NSView, NSMenuItemValidation {
                 active = request
                 do {
                     let drawable = drawable(for: request)
-                    let frame = try await content.frame(for: request, target: drawable.map(WindowTarget.init))
+                    let frame = try await withTaskExecutorPreference(DocumentExecutor.shared) {
+                        try await content.frame(for: request, target: drawable.map(WindowTarget.init))
+                    }
                     guard !Task.isCancelled else { return }
                     if let frame { present(frame, on: drawable) }
                 } catch {
@@ -700,15 +748,28 @@ final class Viewport: NSView, NSMenuItemValidation {
         CATransaction.commit()
         scroller.synchronize(in: bounds, range: scrollRange, offset: scroll)
         updatePointer(in: frame, previous: previous)
+        if frame.request.search == search { onSearchResults?(frame.searchResults) }
+        // Resize listeners in any document can schedule work during layout.
+        if frame.taskDeadlineChanged && !inputPaused {
+            recheckTasks = true
+            wake?.yield()
+            resumePageTasks()
+        }
     }
 
     @objc private func scrollFromControl() {
-        let range = scrollRange
         switch scroller.hitPart {
-        case .decrementPage: scroll(to: range.offset(for: .pageUp, from: scroll))
-        case .incrementPage: scroll(to: range.offset(for: .pageDown, from: scroll))
-        default: scroll(to: range.end * scroller.doubleValue)
+        case .decrementPage: scroll(.pageUp)
+        case .incrementPage: scroll(.pageDown)
+        default: scroll(to: scrollRange.end * scroller.doubleValue)
         }
+    }
+
+    @discardableResult
+    private func scroll(_ command: KeyboardNavigation.ScrollCommand) -> Bool {
+        let previous = scroll
+        scroll(to: scrollRange.offset(for: command, from: scroll))
+        return scroll != previous
     }
 
     private func scroll(to offset: Double) {
@@ -768,7 +829,14 @@ final class Viewport: NSView, NSMenuItemValidation {
         }
         if revealFocus {
             revealFocus = false
-            let delta = KeyboardNavigation.revealOffset(for: target, in: bounds)
+            if let clip = target.scrollClip, clip.isNull || target.bounds.verticalRevealOffset(in: clip) != 0
+            {
+                focusOverlay.isHidden = true
+                requestFrame(revealing: id)
+                return
+            }
+            let visible = CGRect(origin: .zero, size: frame.request.cssSize)
+            let delta = KeyboardNavigation.revealOffset(for: target, in: visible)
             // Use the scroll position that produced the target's rectangles.
             scroll(to: frame.request.scroll + delta)
         }
@@ -779,7 +847,10 @@ final class Viewport: NSView, NSMenuItemValidation {
             return
         }
         let path = CGMutablePath()
-        for rect in target.rects {
+        for cssRect in target.rects {
+            let clipped = target.scrollClip?.intersection(cssRect) ?? cssRect
+            guard !clipped.isNull else { continue }
+            let rect = frame.request.zoom.viewRect(for: clipped)
             guard rect.intersects(bounds) else { continue }
             path.addRoundedRect(in: rect, cornerWidth: 3, cornerHeight: 3)
         }

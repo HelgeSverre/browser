@@ -32,6 +32,7 @@ final class LeadingSlot: NSView {
 
     /// Whether the slot takes up room in its item.
     var isOccupied: Bool { isLoading || leading != .none }
+    var spinner: Spinner? { content as? Spinner }
 
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 

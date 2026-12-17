@@ -4,7 +4,7 @@ import Workspace
 /// One row under the address field.
 struct Suggestion: Equatable, Sendable {
     enum Kind: Equatable, Sendable {
-        case openTab, bookmark, typedAddress, search
+        case openTab, bookmark, history, typedAddress, search
     }
 
     /// What choosing the row does: select an open tab, or open an address in the current tab.

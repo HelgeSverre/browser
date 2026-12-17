@@ -1,18 +1,18 @@
 import Foundation
 import Networking
 
-/// Enforced CSP decisions for script elements and script-initiated connections.
+/// CSP checks for scripts, inline handlers, images, media and script-initiated connections.
 ///
-/// This focused policy supports `script-src-elem`, `script-src-attr`,
-/// `script-src` and `default-src`. Every serialized policy must allow a script.
-/// It deliberately declines nonce, hash and `strict-dynamic` policies because
-/// this engine does not yet validate element nonces or script digests.
+/// All policies must allow each request. Nonce, hash and strict-dynamic sources
+/// require verification before they can authorize a script.
 struct ScriptPolicy: Sendable {
     var network: DocumentNetwork?
     private let documentURL: URL
     private var sourceLists: [CSPSourceList] = []
     private var attributeLists: [CSPSourceList] = []
+    private var mediaLists: [CSPSourceList] = []
     private var connectionLists: [CSPSourceList] = []
+    private var imageLists: [CSPSourceList] = []
     private var workerLists: [CSPSourceList] = []
     private(set) var frameSources: [CSPSourceList] = []
     var referrerPolicy: ReferrerPolicy = .strictOriginWhenCrossOrigin
@@ -45,9 +45,50 @@ struct ScriptPolicy: Sendable {
         {
             attributeLists.append(CSPSourceList(tokens: attributes))
         }
+        if let media = directives["media-src"] ?? directives["default-src"] {
+            mediaLists.append(CSPSourceList(tokens: media))
+        }
         if let connections = directives["connect-src"] ?? directives["default-src"] {
             connectionLists.append(CSPSourceList(tokens: connections))
         }
+        if let images = directives["img-src"] ?? directives["default-src"] {
+            imageLists.append(CSPSourceList(tokens: images))
+        }
+    }
+
+    var iconRequestPolicy: ResourceRequestPolicy {
+        ResourceRequestPolicy(
+            checkRequest: { url in
+                guard url.user == nil, url.password == nil,
+                    url.scheme?.lowercased() == "data" || (url.isFileURL && documentURL.isFileURL)
+                        || (url.isWebAddress
+                            && (embedderPolicy != "credentialless" || matchesCSPOrigin(url, documentURL)))
+                else { return false }
+                return imageLists.allSatisfy { $0.allowsExternal(url, documentURL: documentURL) }
+            },
+            checkResponse: { matchesCSPOrigin($0.url, documentURL) || allowsEmbedding($0) }
+        )
+    }
+
+    var audioPolicy: ResourceRequestPolicy {
+        ResourceRequestPolicy(
+            checkRequest: { url in
+                guard url.user == nil, url.password == nil,
+                    url.scheme?.lowercased() == "data" || matchesCSPOrigin(url, documentURL)
+                        || (url.isWebAddress && documentURL.isWebAddress
+                            && embedderPolicy != "credentialless")
+                else { return false }
+                return mediaLists.allSatisfy { $0.allowsExternal(url, documentURL: documentURL) }
+            },
+            checkResponse: { response in
+                guard response.url.isWebAddress else { return true }
+                guard matchesCSPOrigin(response.url, documentURL) || allowsEmbedding(response) else {
+                    return false
+                }
+                return !(200..<300).contains(response.status)
+                    || response.mimeType?.hasPrefix("audio/") == true
+            }
+        )
     }
 
     var workerEntryPolicy: ResourceRequestPolicy {
@@ -85,8 +126,8 @@ struct ScriptPolicy: Sendable {
         attributeLists.allSatisfy(\.allowsInline)
     }
 
-    /// Module scripts use CORS, so their responses never depend on the
-    /// embedding exceptions for opaque classic scripts.
+    /// CORS requests are checked at every hop by the session. Opaque classic
+    /// scripts additionally depend on the embedding and MIME restrictions.
     func externalScriptRequestPolicy(for kind: ScriptKind) -> ResourceRequestPolicy {
         ResourceRequestPolicy(
             checkRequest: { url in
@@ -95,8 +136,9 @@ struct ScriptPolicy: Sendable {
                 }
                 let permitsRemote: Bool =
                     switch kind {
-                    case .classic(let sameOriginOnly): !sameOriginOnly && embedderPolicy != "credentialless"
-                    case .module: true
+                    case .classic(.noCORS): embedderPolicy != "credentialless"
+                    case .classic(.sameOriginOnly): false
+                    case .classic(.cors), .module: true
                     }
                 guard
                     matchesCSPOrigin(url, documentURL)
@@ -111,10 +153,12 @@ struct ScriptPolicy: Sendable {
                     return !(200..<300).contains(response.status)
                         || Self.javaScriptTypes.contains(response.mimeType ?? "")
                 }
-                let local = matchesCSPOrigin(response.url, documentURL)
-                guard local || allowsEmbedding(response) else { return false }
+                let opaque =
+                    kind.corsCredentials(for: response.url) == nil
+                    && !matchesCSPOrigin(response.url, documentURL)
+                guard !opaque || allowsEmbedding(response) else { return false }
                 guard (200..<300).contains(response.status) else { return true }
-                return Self.allowsScriptType(response, opaque: !local)
+                return Self.allowsScriptType(response, opaque: opaque)
             }
         )
     }

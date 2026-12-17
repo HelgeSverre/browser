@@ -7,6 +7,78 @@ import Testing
 
 @Suite("Dedicated worker messages")
 struct WorkerMessagingTests {
+    @Test(arguments: [180, 321])
+    func aSlowOwnerReceivesTheWholeBurstBeforeClose(_ count: Int) async throws {
+        let context = JSContext()
+        let host = WorkerHost(
+            context: context,
+            base: URL(string: "https://example.invalid/document")!,
+            loader: { _ in "for (let i = 0; i < \(count); ++i) postMessage(i); close();" }
+        )
+        defer { host.close() }
+        try context.evaluate(
+            """
+            const received = [];
+            const worker = new Worker('numbers.js');
+            worker.onmessage = event => received.push(event.data);
+            """
+        )
+
+        host.startPending(session: BrowserSession())
+        let deadline = ContinuousClock.now + .seconds(5)
+        while !host.hasBlockedWorker, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(1))
+        }
+        try #require(host.hasBlockedWorker)
+        while host.hasPending, ContinuousClock.now < deadline {
+            if try !host.deliverNext() { try await Task.sleep(for: .milliseconds(1)) }
+        }
+        #expect(!host.hasPending)
+        let received = try context.evaluate("received.join(',')").description
+        #expect(received == (0..<count).map(String.init).joined(separator: ","))
+    }
+
+    @Test func bytePressureResumesOnDeliveryAndOversizeTransfersStayAttached() async throws {
+        let mailbox = WorkerMailbox(capacity: 2, byteCapacity: 8)
+        let worker = DedicatedWorkerRuntime(emit: { try mailbox.send($0) })
+        defer {
+            mailbox.close()
+            worker.terminate()
+        }
+        let posting = Task {
+            await worker.run(
+                """
+                postMessage("first");
+                postMessage("second");
+                const buffer = new ArrayBuffer(16);
+                try { postMessage(buffer, [buffer]); }
+                catch (error) { error.name + '/' + buffer.byteLength; }
+                """
+            )
+        }
+        let deadline = ContinuousClock.now + .seconds(2)
+        while !mailbox.isBackpressured, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(1))
+        }
+        try #require(mailbox.isBackpressured)
+        guard case .message(let first) = mailbox.take() else {
+            Issue.record("Missing first message")
+            return
+        }
+        #expect(first.root == .string("first"))
+        while worker.isExecuting, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(1))
+        }
+        try #require(!worker.isExecuting)
+        #expect(await posting.value == .value("QuotaExceededError/16"))
+        guard case .message(let next) = mailbox.take() else {
+            Issue.record("Missing second message")
+            return
+        }
+        #expect(next.root == .string("second"))
+        #expect(!mailbox.hasEvents)
+    }
+
     @Test func transferIsAtomicAcrossInvalidEntriesAndReentrantGetters() throws {
         let context = JSContext()
         DOMException.install(in: context)
@@ -175,7 +247,8 @@ struct WorkerMessagingTests {
             let observed = [];
             const worker = new Worker('missing.js');
             worker.onmessageerror = event => observed.push('messageerror');
-            worker.onerror = event => observed.push('error');
+            worker.onerror = event => observed.push(event.constructor === Event &&
+                !event.cancelable && !('message' in event) ? event.type : 'unexpected');
             """
         )
 
@@ -227,7 +300,14 @@ struct WorkerMessagingTests {
             """
             let observed = [];
             const worker = new Worker('script.js');
-            worker.onerror = event => observed.push(event.message);
+            worker.onerror = event => {
+                event.preventDefault();
+                observed.push(event instanceof ErrorEvent && event instanceof Event &&
+                    event.target === worker && event.cancelable && event.defaultPrevented &&
+                    event.error === null && event.message.includes('failed') &&
+                    event.filename === 'https://example.invalid/script.js' &&
+                    event.lineno === 1 && event.colno > 0);
+            };
             worker.postMessage({ value: 'request' });
             """
         )
@@ -241,6 +321,6 @@ struct WorkerMessagingTests {
             try await Task.sleep(for: .milliseconds(1))
         }
 
-        #expect(try context.evaluate("observed.length").description == "1")
+        #expect(try context.evaluate("observed.join()").description == "true")
     }
 }

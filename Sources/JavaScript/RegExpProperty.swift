@@ -1,6 +1,6 @@
 import Foundation
 
-/// A Unicode property that `\p{...}` can test with the data of the standard library.
+/// A Unicode property resolved once when the regular expression is compiled.
 struct JSRegExpProperty: Sendable {
     private let test: @Sendable (Unicode.Scalar) -> Bool
 
@@ -116,7 +116,7 @@ struct JSRegExpProperty: Sendable {
 
     /// Properties the pattern grammar allows that need data the standard library does not expose.
     private static let unavailable: Set<String> = [
-        "Script", "sc", "Script_Extensions", "scx", "Emoji_Component", "EComp", "Extended_Pictographic",
+        "Emoji_Component", "EComp", "Extended_Pictographic",
         "ExtPict", "Basic_Emoji", "Emoji_Keycap_Sequence", "RGI_Emoji_Modifier_Sequence",
         "RGI_Emoji_Flag_Sequence", "RGI_Emoji_Tag_Sequence", "RGI_Emoji_ZWJ_Sequence", "RGI_Emoji",
     ]
@@ -127,6 +127,18 @@ struct JSRegExpProperty: Sendable {
             String.init
         )
         if parts.count == 2 {
+            let extensions = parts[0] == "Script_Extensions" || parts[0] == "scx"
+            if extensions || parts[0] == "Script" || parts[0] == "sc" {
+                // Unicode property values require exact ASCII spelling. Swift String equality
+                // alone also accepts canonically equivalent characters such as the Kelvin sign.
+                guard parts[1].utf8.allSatisfy({ $0 < 128 }), let script = UnicodeScriptData.aliases[parts[1]]
+                else {
+                    throw JSSyntaxFailure("invalid regular expression: unknown Unicode property '\(text)'")
+                }
+                return JSRegExpProperty {
+                    UnicodeScriptData.matches($0.value, script, extensions: extensions)
+                }
+            }
             if unavailable.contains(parts[0]) {
                 throw JSSyntaxFailure.unsupported("the Unicode property \(parts[0])")
             }
@@ -142,5 +154,33 @@ struct JSRegExpProperty: Sendable {
         if let test = binary[text] { return JSRegExpProperty(test: test) }
         if unavailable.contains(text) { throw JSSyntaxFailure.unsupported("the Unicode property \(text)") }
         throw JSSyntaxFailure("invalid regular expression: unknown Unicode property '\(text)'")
+    }
+}
+
+extension UnicodeScriptData {
+    fileprivate static func matches(_ scalar: UInt32, _ script: UInt32, extensions: Bool) -> Bool {
+        // An explicit Script_Extensions set replaces the default singleton, even for Common
+        // and Inherited. Unlisted code points have Script=Unknown.
+        if extensions, let group = lookup(scalar, in: self.extensions) {
+            return sets[Int(group)].contains(script)
+        }
+        return (lookup(scalar, in: scripts) ?? unknown) == script
+    }
+
+    private static func lookup(_ scalar: UInt32, in table: [UInt32]) -> UInt32? {
+        var lower = 0
+        var upper = table.count / 3
+        while lower < upper {
+            let middle = (lower + upper) / 2
+            let offset = middle * 3
+            if scalar < table[offset] {
+                upper = middle
+            } else if scalar > table[offset + 1] {
+                lower = middle + 1
+            } else {
+                return table[offset + 2]
+            }
+        }
+        return nil
     }
 }

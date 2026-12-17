@@ -53,8 +53,11 @@ final class BookmarksPanel: NSView {
     /// The closed folder the piece is held on, and the wait before it opens.
     private var opening: (folder: BookmarkID, work: DelayedWork)?
 
-    init(bookmarks store: Store<BookmarkTree>) {
+    private let icons: PageIcons
+
+    init(bookmarks store: Store<BookmarkTree>, icons: PageIcons = PageIcons()) {
         self.store = store
+        self.icons = icons
         super.init(frame: .zero)
         scroller.drawsBackground = false
         scroller.borderType = .noBorder
@@ -123,10 +126,20 @@ final class BookmarksPanel: NSView {
     /// The bookmarks of the rows shown, from the top.
     private var shown: [BookmarkID] { tree.rows.compactMap { $0.node.id.base as? BookmarkID } }
 
+    func refreshIcons(for url: URL) {
+        if iconKeys.contains(PageIcons.key(url)) { reload() }
+    }
+
+    private var iconKeys = Set<String>()
+
     private func reload() {
         let bookmarks = store.value
         let before = shown
-        tree.nodes = BookmarksPanelLayout.nodes(of: bookmarks)
+        iconKeys.removeAll(keepingCapacity: true)
+        tree.nodes = BookmarksPanelLayout.nodes(of: bookmarks) {
+            iconKeys.insert(PageIcons.key($0))
+            return icons[$0]
+        }
         // A folder that is gone is forgotten, so a new one never opens by itself.
         tree.expanded = tree.expanded.filter {
             ($0.base as? BookmarkID).flatMap(bookmarks.node)?.isFolder == true

@@ -157,7 +157,11 @@ struct WorkerScript: Sendable {
     let policy: ScriptPolicy
     let imports: WorkerScriptFetch
 
-    func execute(in map: ModuleMap) throws -> JSValue {
+    func execute(
+        in map: ModuleMap,
+        mute: @escaping (String) -> Void,
+        report: @escaping (JSValue) -> Void
+    ) throws -> JSValue {
         let context = map.context
         installLocation(in: context)
         context.globalObject.defineAccessor("name") { [name = options.name] in .string(name) }
@@ -180,7 +184,7 @@ struct WorkerScript: Sendable {
                     response = try imports.load {
                         try await fetch(
                             url,
-                            kind: .classic(sameOriginOnly: false),
+                            kind: .classic(.noCORS),
                             from: base,
                             referrerPolicy: policy.referrerPolicy
                         )
@@ -188,18 +192,24 @@ struct WorkerScript: Sendable {
                 } catch {
                     throw JSHostException("NetworkError", "Cannot load imported script")
                 }
+                let opaque = response.crossedOrigin || !matchesCSPOrigin(response.url, base)
+                if opaque { mute(response.url.absoluteString) }
                 do {
                     try context.evaluateNestedScript(
                         String(decoding: response.data, as: UTF8.self),
                         sourceName: response.url.absoluteString
                     )
-                } catch  where response.crossedOrigin || !matchesCSPOrigin(response.url, base) {
+                } catch  where opaque {
                     throw JSHostException("NetworkError", "Cannot execute imported script")
                 }
             }
             return .undefined
         }
-        guard options.module else { return try context.evaluate(source, sourceName: base.absoluteString) }
+        guard options.module else {
+            return try context.reportingExceptions(to: report) {
+                try context.evaluate(source, sourceName: base.absoluteString)
+            }
+        }
         try map.register(
             source,
             identity: identity,
@@ -210,7 +220,9 @@ struct WorkerScript: Sendable {
         try map.loadDependencies(of: identity) { url, parent in
             try imports.load { try await fetchModule(url, from: parent) }
         }
-        return try map.moduleGraph().evaluate(identity)
+        let graph = try map.moduleGraph()
+        try graph.link(identity)
+        return try context.reportingExceptions(to: report) { try graph.evaluate(identity) }
     }
 
     private func installLocation(in context: JSContext) {

@@ -62,7 +62,12 @@ extension ViewportTests {
         appearance: Settings.ColorMode? = nil,
         serving protocols: [AnyClass] = [TabPages.self]
     ) -> Browser {
-        _ = NSApplication.shared
+        // The test host has no app icon. Native tabs otherwise ask IconServices for the runner's
+        // file icon, which can block the main thread in CI.
+        NSApplication.shared.applicationIconImage = NSImage(
+            systemSymbolName: "globe",
+            accessibilityDescription: nil
+        )
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = protocols
         return Browser(

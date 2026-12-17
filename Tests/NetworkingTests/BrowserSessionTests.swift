@@ -1,11 +1,219 @@
+import ConformanceSupport
 import Foundation
+import Synchronization
 import XCTest
 
 @testable import Networking
 
 final class BrowserSessionTests: XCTestCase {
+
+    func testCrossOriginAncestorSeparatesStorageEvenWhenTheTopOriginMatches() throws {
+        let store = BrowserSession().localStorage
+        let top = URL(string: "https://a.example.test/")!
+        let other = URL(string: "https://b.example.test/")!
+        let first = try XCTUnwrap(store.area(for: top, ancestors: []))
+        XCTAssertTrue(first.set("key", to: "private"))
+        XCTAssertEqual(store.area(for: top, ancestors: [top, top])?.get("key"), "private")
+        let nested = try XCTUnwrap(store.area(for: top, ancestors: [other, top]))
+        XCTAssertNil(nested.get("key"))
+    }
+
+    func testLocalStorageLimitsAllowReplacementAndReclaimEmptyBuckets() throws {
+        let store = BrowserSession().localStorage
+        func area(_ index: Int) throws -> LocalStorage.Area {
+            let url = try XCTUnwrap(URL(string: "https://h\(index).example.test/"))
+            return try XCTUnwrap(store.area(for: url, ancestors: []))
+        }
+
+        let first = try area(0)
+        for index in 0..<LocalStorage.maximumEntries {
+            XCTAssertTrue(first.set(String(index), to: ""))
+        }
+        XCTAssertFalse(first.set("extra", to: ""))
+        XCTAssertTrue(first.set("0", to: "updated"))
+        first.remove("1")
+        XCTAssertTrue(first.set("extra", to: ""))
+        for index in 1..<LocalStorage.maximumBuckets {
+            XCTAssertTrue(try area(index).set("", to: ""))
+        }
+        let next = try area(LocalStorage.maximumBuckets)
+        XCTAssertFalse(next.set("", to: ""))
+        XCTAssertEqual(first.get("0"), "updated")
+        first.clear()
+        XCTAssertTrue(next.set("", to: ""))
+        next.remove("")
+        XCTAssertTrue(first.set("0", to: "again"))
+    }
+
+    func testBodyFailureAfterHeadersDoesNotBecomeEOF() async throws {
+        let url = URL(string: "https://example.test/")!
+        let session = BrowserSession(configuration: configuration())
+        for oversized in [false, true] {
+            let log = NetworkLog()
+            log.isRecording = true
+            let (events, sender) = AsyncStream<Delivery>.makeStream()
+            StubURLProtocol.stream = { transport in
+                transport.send(200)
+                transport.chunk(Data([1, 2]))
+                sender.yield(Delivery(transport: transport))
+            }
+            let stream = try await session.fetchScriptStream(
+                url,
+                from: url,
+                inspector: NetworkLog.Source(log.navigate(), kind: .fetch),
+                maxBytes: 3
+            )
+            var iterator = events.makeAsyncIterator()
+            let transport = await iterator.next()?.transport
+            let bytes = try await stream.next()
+            XCTAssertEqual(bytes, Data([1, 2]))
+            if oversized {
+                transport?.chunk(Data([3, 4]))
+            } else if let transport {
+                transport.client?.urlProtocol(transport, didFailWithError: URLError(.networkConnectionLost))
+            }
+            do {
+                _ = try await stream.next()
+                XCTFail("Expected an interrupted response")
+            } catch {
+                if oversized {
+                    XCTAssertEqual(error as? BrowserSessionError, .responseTooLarge)
+                } else {
+                    XCTAssertEqual((error as? URLError)?.code, .networkConnectionLost)
+                }
+            }
+            let record = try XCTUnwrap(log.snapshot.first)
+            XCTAssertEqual(record.status, 200)
+            XCTAssertEqual(record.decodedSize, 2)
+            XCTAssertNil(log.body(for: record.id))
+        }
+    }
+
+    func testCancellingAReadOrDroppingAnUnreadBodyStopsTheTransport() async throws {
+        let session = BrowserSession(configuration: configuration())
+        let url = URL(string: "https://example.test/")!
+        StubURLProtocol.stream = { transport in transport.send(200) }
+        for read in [true, false] {
+            let stopped = XCTestExpectation(description: "transport canceled")
+            StubURLProtocol.stopped = { stopped.fulfill() }
+            if read {
+                let stream = try await session.fetchScriptStream(url, from: url)
+                let reading = XCTestExpectation(description: "waiting for first bytes")
+                let task = Task {
+                    reading.fulfill()
+                    return try await stream.next()
+                }
+                await fulfillment(of: [reading], timeout: 2)
+                task.cancel()
+                switch await task.result {
+                case .failure(let error): XCTAssertTrue(error is CancellationError)
+                case .success: XCTFail("A canceled read must fail")
+                }
+            } else {
+                _ = try await session.fetchScriptStream(url, from: url)
+            }
+            await fulfillment(of: [stopped], timeout: 2)
+        }
+    }
+
+    func testSlowReaderDrainsBoundedChunksWithoutLosingData() async throws {
+        let session = BrowserSession(configuration: configuration())
+        let url = URL(string: "https://example.test/")!
+        let body = Data(repeating: 3, count: 300_000) + Data([4])
+        StubURLProtocol.stream = { transport in
+            transport.send(200)
+            transport.chunk(body)
+            transport.end()
+        }
+        let log = NetworkLog()
+        log.isRecording = true
+        let stream = try await session.fetchScriptStream(
+            url,
+            from: url,
+            inspector: NetworkLog.Source(log.navigate(), kind: .fetch)
+        )
+        var received = Data()
+        while let part = try await stream.next() {
+            XCTAssertLessThanOrEqual(part.count, 65_536)
+            XCTAssertFalse(part.isEmpty)
+            received.append(part)
+        }
+        XCTAssertEqual(received, body)
+        let row = try XCTUnwrap(log.snapshot.first)
+        let preview = try XCTUnwrap(log.body(for: row.id))
+        XCTAssertEqual(row.decodedSize, body.count)
+        XCTAssertTrue(preview.truncated)
+        XCTAssertEqual(preview.data, body.prefix(65_536))
+    }
+
+    func testStreamExposesOnlyTheAllowedFinalResponseBeforeEOF() async throws {
+        let client = URL(string: "https://example.test/")!
+        let target = URL(string: "https://other.test/bytes")!
+        let session = BrowserSession(configuration: configuration())
+        let log = NetworkLog()
+        log.isRecording = true
+        let (events, sender) = AsyncStream<Delivery>.makeStream()
+        StubURLProtocol.stream = { transport in
+            if transport.request.url == client {
+                transport.send(302, ["Location": target.absoluteString])
+            } else {
+                transport.send(200, ["Access-Control-Allow-Origin": "*", "X-Hidden": "ignored"])
+                transport.chunk(Data("first".utf8))
+                sender.yield(Delivery(transport: transport))
+            }
+        }
+        var iterator = events.makeAsyncIterator()
+        let stream = try await session.fetchScriptStream(
+            client,
+            from: client,
+            inspector: NetworkLog.Source(log.navigate(), kind: .fetch)
+        )
+        let transport = await iterator.next()?.transport
+        XCTAssertEqual(stream.head.url, target)
+        XCTAssertTrue(stream.head.redirected && stream.head.isCORS)
+        XCTAssertTrue(stream.head.data.isEmpty)
+        XCTAssertEqual(stream.head.headerValues(for: "x-hidden"), [])
+        let first = try await stream.next()
+        XCTAssertEqual(first, Data("first".utf8))
+        XCTAssertEqual(log.snapshot.map(\.state), [.finished, .pending])
+        transport?.chunk(Data("second".utf8))
+        transport?.end()
+        let second = try await stream.next()
+        XCTAssertEqual(second, Data("second".utf8))
+        let end = try await stream.next()
+        XCTAssertNil(end)
+        let last = try XCTUnwrap(log.snapshot.last)
+        XCTAssertEqual(last.state, .finished)
+        XCTAssertEqual(last.decodedSize, 11)
+        XCTAssertEqual(log.body(for: last.id)?.data, Data("firstsecond".utf8))
+    }
+
+    func testStreamingRejectsPolicyAndCORSErrorsBeforeHandingOutTheHead() async throws {
+        let session = BrowserSession(configuration: configuration())
+        let client = URL(string: "https://example.test/")!
+        let target = URL(string: "https://other.test/")!
+        StubURLProtocol.stream = { transport in transport.send(200) }
+        for blocked in [false, true] {
+            do {
+                _ = try await session.fetchScriptStream(
+                    target,
+                    from: client,
+                    requestPolicy: ResourceRequestPolicy(
+                        checkRequest: { _ in true },
+                        checkResponse: { _ in !blocked }
+                    )
+                )
+                XCTFail("Received an unapproved head")
+            } catch let error as BrowserSessionError {
+                XCTAssertEqual(error, blocked ? .policyRejected : .corsRejected)
+            }
+        }
+    }
+
     override func tearDown() {
         StubURLProtocol.handler = nil
+        StubURLProtocol.stream = nil
+        StubURLProtocol.stopped = nil
         super.tearDown()
     }
 
@@ -268,6 +476,58 @@ final class BrowserSessionTests: XCTestCase {
             source: .userReload(redirected.navigationContext)
         )
         XCTAssertEqual(String(decoding: reloaded.data, as: UTF8.self), "lax=1")
+    }
+
+    func testReloadRevalidatesAFreshDocumentAndUpdatesTheCachedCopy() async throws {
+        let server = Mutex((edited: false, validators: [String?]()))
+        let modified = "Wed, 01 Jan 2020 00:00:00 GMT"
+        try await withLoopbackServer { line, headers, _ in
+            if line.hasPrefix("GET /redirect ") {
+                return ("302 Found\r\nLocation: /document", "")
+            }
+            guard line.hasPrefix("GET /document ") else { return ("400 Bad Request", "") }
+            let validator = headers["if-modified-since"]
+            let edited = server.withLock {
+                $0.validators.append(validator)
+                return $0.edited
+            }
+            let date = edited ? "Fri, 01 Jan 2021 00:00:00 GMT" : modified
+            if validator == date {
+                return ("304 Not Modified\r\nLast-Modified: \(date)", nil)
+            }
+            return (
+                "200 OK\r\nLast-Modified: \(date)\r\nContent-Type: text/html", edited ? "edited" : "original"
+            )
+        } run: { base in
+            let url = base.appendingPathComponent("document")
+            let session = BrowserSession()
+            let original = try await session.navigate(to: url)
+            let cached = try await session.navigate(to: url)
+            XCTAssertEqual(original.data, Data("original".utf8))
+            XCTAssertEqual(cached.data, original.data)
+            XCTAssertEqual(server.withLock { $0.validators }, [nil])
+
+            let redirect = base.appendingPathComponent("redirect")
+            let validated = try await session.navigate(to: redirect, source: .scriptReload)
+            XCTAssertEqual(validated.url, url)
+            XCTAssertEqual(validated.data, original.data)
+            server.withLock { $0.edited = true }
+            let changed = try await session.navigate(to: url, source: .userReload(.sameSite))
+            XCTAssertEqual(changed.data, Data("edited".utf8))
+            let revisited = try await session.navigate(to: url)
+            XCTAssertEqual(revisited.data, changed.data)
+            XCTAssertEqual(server.withLock { $0.validators }, [nil, modified, modified])
+
+            let log = NetworkLog()
+            log.isRecording = true
+            log.disableCache = true
+            _ = try await session.navigate(
+                to: url,
+                source: .userReload(.sameSite),
+                inspector: NetworkLog.Source(log.navigate(), kind: .document)
+            )
+            XCTAssertEqual(server.withLock { $0.validators }, [nil, modified, modified, nil])
+        }
     }
 
     func testNavigationRedirectsRemainCrossSiteAfterASchemeChange() async throws {
@@ -552,6 +812,54 @@ final class BrowserSessionTests: XCTestCase {
         }
     }
 
+    func testStreamRejectsOversizedHeadAndDeclaredBody() async throws {
+        let url = URL(string: "https://example.test/")!
+        let session = BrowserSession(configuration: configuration())
+        for headers in [["Content-Length": "9"], ["X-Long": String(repeating: "x", count: 131_073)]] {
+            StubURLProtocol.stream = { $0.send(200, headers) }
+            do {
+                _ = try await session.fetchScriptStream(url, from: url, maxBytes: 8)
+                XCTFail("Oversized response was accepted")
+            } catch let error as BrowserSessionError {
+                XCTAssertEqual(error, .responseTooLarge)
+            }
+        }
+    }
+
+    func testCORSChecksTheCombinedRequestHeaderValue() throws {
+        let owner = URL(string: "https://app.example.test/")!
+        let remote = URL(string: "https://api.example.test/")!
+        let part = String(repeating: "a", count: 63)
+        for (name, values, safe) in [
+            ("Accept", [part, part], true),
+            ("Accept", [part, part + "b"], false),
+            ("Accept", ["text/plain", "x:y"], false),
+            ("Accept-Language", ["en-US, fr;q=0.2"], true),
+            ("Content-Language", ["en_US"], false),
+            ("Content-Type", ["Text/Plain; charset=UTF-8"], true),
+            ("Content-Type", ["application/json", "text/plain"], false),
+            ("Content-Type", ["text/plain; charset=\"utf-8\""], false),
+            ("Range", ["bytes=01-"], true),
+            ("Range", ["bytes=2-1"], false),
+            ("Range", ["bytes=-5"], false),
+            ("Range", ["bytes=1-2,3-4"], false),
+            ("Authorization", ["test"], false),
+        ] {
+            var headers = AuthorRequestHeaders()
+            for value in values {
+                XCTAssertTrue(headers.combine(try XCTUnwrap(FetchHeader(name: name, value: value))))
+            }
+            var request = try ScriptRequest(documentURL: owner, credentials: .include, headers: headers)
+            if safe {
+                XCTAssertNoThrow(try request.prepare(for: remote), "\(name) \(values)")
+            } else {
+                XCTAssertThrowsError(try request.prepare(for: remote), "\(name) \(values)") {
+                    XCTAssertEqual($0 as? BrowserSessionError, .corsRejected)
+                }
+            }
+        }
+    }
+
     func testScriptFetchUsesOriginCorsAndCredentialModesAcrossRedirects() async throws {
         let document = URL(string: "https://APP.example.test:443/page")!
         let remote = URL(string: "https://api.other.test/start")!
@@ -783,13 +1091,45 @@ final class BrowserSessionTests: XCTestCase {
     }
 }
 
+/// Once yielded, only the test drives further calls to the protocol client.
+private struct Delivery: @unchecked Sendable { let transport: StubURLProtocol }
+
 private final class StubURLProtocol: URLProtocol, @unchecked Sendable {
-    nonisolated(unsafe) static var handler: (@Sendable (URLRequest) -> (HTTPURLResponse, Data)?)?
+    typealias Handler = @Sendable (URLRequest) -> (HTTPURLResponse, Data)?
+    typealias Start = @Sendable (StubURLProtocol) -> Void
+    typealias Stop = @Sendable () -> Void
+    private static let handlers = Mutex<(Handler?, Start?, Stop?)>((nil, nil, nil))
+    static var handler: Handler? {
+        get { handlers.withLock { $0.0 } }
+        set { handlers.withLock { $0.0 = newValue } }
+    }
+    static var stream: Start? {
+        get { handlers.withLock { $0.1 } }
+        set { handlers.withLock { $0.1 = newValue } }
+    }
+    static var stopped: Stop? {
+        get { handlers.withLock { $0.2 } }
+        set { handlers.withLock { $0.2 = newValue } }
+    }
+    private let onStop = StubURLProtocol.stopped
+
+    func send(_ status: Int, _ headers: [String: String] = [:]) {
+        let (head, _) = response(
+            request.url!,
+            status,
+            headers.merging(["Content-Type": "application/octet-stream"]) { value, _ in value }
+        )
+        client?.urlProtocol(self, didReceive: head, cacheStoragePolicy: .notAllowed)
+    }
+
+    func chunk(_ bytes: Data) { client?.urlProtocol(self, didLoad: bytes) }
+    func end() { client?.urlProtocolDidFinishLoading(self) }
 
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
 
     override func startLoading() {
+        if let stream = Self.stream { return stream(self) }
         guard let handler = Self.handler else {
             client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
             return
@@ -800,7 +1140,7 @@ private final class StubURLProtocol: URLProtocol, @unchecked Sendable {
         client?.urlProtocolDidFinishLoading(self)
     }
 
-    override func stopLoading() {}
+    override func stopLoading() { onStop?() }
 }
 
 private func response(_ url: URL, _ status: Int, _ headers: [String: String], _ data: Data = Data()) -> (

@@ -107,10 +107,28 @@ public final class TabItem: InteractiveView {
     public var isLoading = false {
         didSet { update() }
     }
+    public var progress: Double? {
+        didSet { slot.spinner?.progress = progress }
+    }
 
     /// Shows the audio mark after the title.
     public var isAudible = false {
-        didSet { update() }
+        didSet { if oldValue != isAudible { update() } }
+    }
+
+    public var isMuted = false {
+        didSet {
+            guard oldValue != isMuted else { return }
+            audio.isOn = isMuted
+            audio.icon = isMuted ? .muted : .audio
+            audio.label = isMuted ? "Unmute Tab" : "Mute Tab"
+            update()
+        }
+    }
+
+    private var showsAudio: Bool { isAudible || isMuted }
+    public var onToggleMute: (() -> Void)? {
+        didSet { audio.onPress = onToggleMute }
     }
 
     public var onSelect: (() -> Void)?
@@ -120,7 +138,7 @@ public final class TabItem: InteractiveView {
 
     private let label = Label(style: TabItemStyle.text)
     private let slot = LeadingSlot(side: TabItemStyle.leading, tile: .regular)
-    private let audio = IconView(.audio, side: TabItemStyle.audio)
+    private let audio = IconButton(.audio, label: "Mute Tab", size: .small)
     private let closeBacking = NSView()
     private let closeGlyph = IconView(.close, side: TabItemStyle.closeIcon)
     private var closeHovered = false {
@@ -153,6 +171,8 @@ public final class TabItem: InteractiveView {
         label.text = title
         slot.leading = leading
         slot.isLoading = isLoading
+        slot.spinner?.progress = progress
+        audio.isHidden = !showsAudio
         invalidateIntrinsicContentSize()
         needsLayout = true
         needsDisplay = true
@@ -173,7 +193,7 @@ public final class TabItem: InteractiveView {
         if isPinned { return NSSize(width: TabItemStyle.pinnedWidth, height: TabItemStyle.height) }
         var width = TabItemStyle.leadingPadding + label.textWidth
         if slot.isOccupied { width += TabItemStyle.leading + TabItemStyle.gap }
-        if isAudible { width += TabItemStyle.gap + TabItemStyle.audio }
+        if showsAudio { width += TabItemStyle.gap + TabItemStyle.audio }
         width += TabItemStyle.closeGap + TabItemStyle.close + TabItemStyle.trailingPadding
         return NSSize(width: min(width, TabItemStyle.maxWidth), height: TabItemStyle.height)
     }
@@ -181,9 +201,8 @@ public final class TabItem: InteractiveView {
     public override func layout() {
         super.layout()
         let slotY = ((bounds.height - slot.side) / 2).rounded()
-        slot.isHidden = !slot.isOccupied
+        slot.isHidden = !slot.isOccupied || (isPinned && showsAudio)
         label.isHidden = isPinned
-        audio.isHidden = isPinned || !isAudible
         if isPinned {
             slot.frame = NSRect(
                 x: ((bounds.width - slot.side) / 2).rounded(),
@@ -192,6 +211,7 @@ public final class TabItem: InteractiveView {
                 height: slot.side
             )
             closeBacking.frame = .zero
+            audio.frame = slot.frame
             return
         }
         slot.frame = NSRect(x: TabItemStyle.leadingPadding, y: slotY, width: slot.side, height: slot.side)
@@ -200,7 +220,7 @@ public final class TabItem: InteractiveView {
         var textX = TabItemStyle.leadingPadding
         if slot.isOccupied { textX += TabItemStyle.leading + TabItemStyle.gap }
         var textEnd = closeRect.minX - TabItemStyle.closeGap
-        if isAudible {
+        if showsAudio {
             let audioX = max(
                 textX,
                 min(textX + label.textWidth + TabItemStyle.gap, textEnd - TabItemStyle.audio)
@@ -225,7 +245,6 @@ public final class TabItem: InteractiveView {
         layer?.borderColor = appearance.outline?.cgColor
         label.ink = appearance.ink
         slot.ink = appearance.ink
-        audio.ink = appearance.ink
         closeGlyph.ink = appearance.ink
         closeBacking.isHidden = isPinned || !appearance.showsClose
         closeBacking.layer?.backgroundColor = appearance.closeFill.cgColor
@@ -260,6 +279,19 @@ public final class TabItem: InteractiveView {
     public override func accessibilitySubrole() -> NSAccessibility.Subrole? { .tabButtonSubrole }
     public override func accessibilityLabel() -> String? { title }
     public override func accessibilityValue() -> Any? { isSelected ? 1 : 0 }
+
+    public override func accessibilityChildren() -> [Any]? {
+        var children: [NSView] = []
+        if let spinner = slot.spinner, !(isPinned && showsAudio) {
+            spinner.automationIdentifier = automationIdentifier(suffix: "progress")
+            children.append(spinner)
+        }
+        if showsAudio {
+            audio.automationIdentifier = automationIdentifier(suffix: "audio")
+            children.append(audio)
+        }
+        return children
+    }
 
     public override func accessibilityPerformPress() -> Bool {
         onSelect?()

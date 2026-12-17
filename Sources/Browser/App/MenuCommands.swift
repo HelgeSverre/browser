@@ -4,12 +4,18 @@ import AppKit
 /// its own file; this file names the lists and holds the items that only AppKit answers.
 @MainActor
 enum MenuCommands {
-    static let all =
+    private static let shared =
         about + Browser.commands + BrowserWindow.commands + BrowserWindow.developerCommands
         + BrowserWindow.bookmarkCommands
         + BrowserWindow.favoriteCommands
         + BrowserWindow.tabCommands
-        + BrowserWindow.tabGroupCommands + BrowserWindow.tabSearchCommands + standard
+        + BrowserWindow.historyCommands
+        + BrowserWindow.findCommands
+        + BrowserWindow.tabGroupCommands + BrowserWindow.tabSearchCommands
+        + BrowserWindow.downloadCommands + standard
+
+    // Zoom belongs to View in the menu bar. The toolbar groups it with the slider instead.
+    static let all = shared + BrowserWindow.zoomCommands
 
     private static let about = [
         MenuCommand(
@@ -40,7 +46,7 @@ enum MenuCommands {
 
     /// The window's own commands as one menu, for the toolbar's menu button. A rule stands only
     /// between two commands: one that would open or close the menu, or follow another, is left out.
-    static func actionsMenu() -> NSMenu {
+    static func actionsMenu(in window: BrowserWindow) -> NSMenu {
         let menu = NSMenu()
         func addSeparator() {
             if let last = menu.items.last, !last.isSeparatorItem { menu.addItem(.separator()) }
@@ -48,9 +54,9 @@ enum MenuCommands {
         defer {
             if let last = menu.items.last, last.isSeparatorItem { menu.removeItem(last) }
         }
-        for group in [MenuCommand.Menu.file, .view, .go, .tab, .window] {
+        for group in [MenuCommand.Menu.file, .view, .go, .history, .tab, .window] {
             addSeparator()
-            for command in all where command.menu == group && !command.isHiddenAlternate {
+            for command in shared where command.menu == group && !command.isHiddenAlternate {
                 guard let action = command.action else {
                     addSeparator()
                     continue
@@ -61,6 +67,8 @@ enum MenuCommands {
                 item.tag = command.tag
             }
         }
+        addSeparator()
+        window.addZoomMenu(to: menu)
         return menu
     }
 
@@ -73,6 +81,8 @@ enum MenuCommands {
             main.addItem(withTitle: menu.rawValue, action: nil, keyEquivalent: "").submenu = submenu
             if menu == .window { windowMenu = submenu }
             if menu == .bookmarks { submenu.delegate = BookmarksMenu.shared }
+            if menu == .history { submenu.delegate = HistoryMenu.shared }
+            if menu == .tab { submenu.delegate = TabGroupsMenu.shared }
             for command in all where command.menu == menu {
                 guard let action = command.action else {
                     submenu.addItem(.separator())

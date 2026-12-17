@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import Web
 
 @testable import Browser
 
@@ -31,8 +32,12 @@ struct NavigationHistoryTests {
         let origin = URL(string: "https://example.org/")!
         history.commit(origin)
         history.commit(origin.appending(path: "other"))
+        let stale = try #require(history.current)
+        history.commit(origin, replacing: history.previous)
+        history.commit(stale.url)
         history.commit(origin, replacing: history.previous)
         history.commit(origin.appending(path: "new"))
+        history.commit(stale.url, replacing: stale)
         #expect(history.next == nil)
         #expect(history.previous?.url == origin)
         #expect(history.current?.url.lastPathComponent == "new")

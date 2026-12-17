@@ -4,7 +4,7 @@ import CoreGraphics
 public enum Icon: CaseIterable, Sendable {
     case back, forward, reload, download, sidebar, more
     case search, star, close, plus, check, chevronRight, chevronDown
-    case folder, audio, appearance, tabs, bookmark, shield, history, sliders
+    case folder, audio, muted, appearance, tabs, bookmark, shield, history, sliders
     case terminal, errorMark, warningMark, infoMark, chevronLeft, clear, filter, dockSide, dockBottom
 
     /// The side of the box the paths are drawn in.
@@ -39,6 +39,7 @@ public enum Icon: CaseIterable, Sendable {
         case .folder:
             PathData.path("M3 7a1 1 0 0 1 1-1h5l2 2h9a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z")
         case .audio: PathData.path("M4 10v4h3l5 4V6L7 10zM16 9a4 4 0 0 1 0 6")
+        case .muted: PathData.path("M4 10v4h3l5 4V6L7 10zM16 10l4 4M20 10l-4 4")
         case .appearance:
             PathData.path(
                 "M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8zM12 2v2M12 20v2M2 12h2M20 12h2"

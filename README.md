@@ -167,6 +167,21 @@ Follow the [project board](https://github.com/users/HelgeSverre/projects/3) and 
 
 Read [AGENTS.md](AGENTS.md) first. It covers the project board, keeping the engine independent of test sites and how regression tests are written. The [board commands](agent/board.md), [engineering notes](agent/README.md) and [research](agent/research) have the detail.
 
+## Performance
+
+Run the [benchmarks](https://github.com/HelgeSverre/browser/issues/405) from a clean checkout on an idle Mac. Use the same Swift toolchain on your path for building and running.
+
+```sh
+mkdir -p agent/output
+swift run -c release Benchmarks --output agent/output/before.json
+# Rebuild after the change, then compare on the same Mac.
+swift run -c release Benchmarks --baseline agent/output/before.json --output agent/output/after.json
+```
+
+Use `--list`, `--filter scroll.` or `--compare old.json new.json`. Each workload checks its output and reports the median, 90th percentile and median absolute deviation over 11 samples after three warm-ups. JSON retains raw nanoseconds. A negative change means less time. Keep workload versions, host, build and warm-ups matched. Use `--filter scroll.paint.long --profile 20` to sample a sustained run by PID. Profiling includes the untimed output checks.
+
+Networking uses a local in-memory response. Offscreen Metal includes readback. Add `--chrome` to compare two checked JavaScript functions against an installed Chrome in an isolated temporary profile. Chrome batches calls to resolve short durations. Neither startup nor parsing is part of that comparison. The manual [Benchmarks workflow](https://github.com/HelgeSverre/browser/actions/workflows/benchmarks.yml) saves reports for 90 days and accepts a prior run ID.
+
 ## License
 
 [MIT](LICENSE). Vendored specifications, test suites and fonts under [agent/specs](agent/specs) and [agent/fixtures/acid](agent/fixtures/acid) keep their own licenses, recorded next to them.

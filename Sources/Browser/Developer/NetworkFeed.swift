@@ -47,7 +47,12 @@ extension NetworkFeed {
             clear: { log.clear() },
             body: { id in
                 log.body(for: id).map {
-                    NetworkRequest.Body(data: $0.data, mediaType: $0.mediaType, truncated: $0.truncated)
+                    NetworkRequest.Body(
+                        data: $0.data,
+                        mediaType: $0.mediaType,
+                        truncated: $0.truncated,
+                        charset: $0.charset
+                    )
                 }
             },
             recording: Option(get: { log.isRecording }, set: { log.isRecording = $0 }),

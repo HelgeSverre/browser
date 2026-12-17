@@ -10,8 +10,15 @@ struct FrameRequest: Sendable, Equatable {
     let size: CGSize
     let scale: Double
     var scroll: Double
+    var zoom = PageZoom()
     var revision: UInt64 = 0
+    var search = PageSearch(query: "")
+    var revealSearch = false
     var selectionPalette: SelectionPalette = .fallback
+    var revealTarget: ObjectIdentifier?
+
+    var cssSize: CGSize { zoom.cssSize(for: size) }
+    var rasterScale: Double { scale * zoom.factor }
 }
 
 struct Frame: Sendable {
@@ -26,10 +33,12 @@ struct Frame: Sendable {
     let documentViewports: [DocumentViewport]
     let documentID: ObjectIdentifier
     let hasScripts: Bool
+    let taskDeadlineChanged: Bool
     let hasTextSelection: Bool
     let focus: FocusChange?
     let height: Double
     let request: FrameRequest
+    let searchResults: PageSearch.Results
 }
 
 enum NavigationAction: Sendable, Equatable {
@@ -41,6 +50,9 @@ enum NavigationAction: Sendable, Equatable {
 
 /// Keep the mutable DOM, layout tree and device queue off the window's event loop.
 actor Content {
+    private let executor = DocumentExecutor.Serial()
+    nonisolated var unownedExecutor: UnownedSerialExecutor { executor.asUnownedSerialExecutor() }
+
     private let session: BrowserSession
     /// The tab's request log, handed to every document it loads. It records nothing until asked.
     private let networkLog: NetworkLog
@@ -59,17 +71,59 @@ actor Content {
         self.networkLog = networkLog
     }
 
-    func navigate(to url: URL, action: NavigationAction = .direct, viewportWidth: Double = 0) async throws
-        -> (url: URL, title: String)
-    {
-        if action != .userReload, action != .scriptReload, let page,
+    struct Navigation: Sendable {
+        let url: URL
+        let title: String
+        let history: NavigationHistory
+        let icon: CGImage?
+        let audio: AudioUpdates
+        let console: PageConsole
+
+        init(_ page: Page) {
+            url = page.url
+            title = page.title
+            history = page.history
+            icon = page.icon
+            audio = AudioUpdates(page: page)
+            console = page.console
+        }
+    }
+
+    func toggleAudioMute(for document: ObjectIdentifier) {
+        guard let page, ObjectIdentifier(page.document) == document else { return }
+        page.toggleAudioMute()
+    }
+
+    func navigate(
+        to url: URL,
+        action: NavigationAction = .direct,
+        viewport: LayoutViewport? = nil,
+        history committed: NavigationHistory? = nil,
+        replacing entry: NavigationHistory.Entry? = nil,
+        downloadFolder: URL? = nil,
+        progress: @escaping Page.ProgressHandler = { _ in }
+    ) async throws -> Navigation {
+        try Task.checkCancellation()
+        let history = committed ?? page?.history ?? NavigationHistory()
+        let reload = action == .userReload || action == .scriptReload
+        let target = entry ?? (reload ? history.current : nil)
+        let traversing = target != nil && target != history.current
+        if let target, !history.contains(target) { throw CancellationError() }
+        if traversing, let target, let page, history.current == page.history.current,
+            page.traverse(to: target)
+        {
+            textSelection.endDrag()
+            pendingFragment = target.url.fragment
+            return Navigation(page)
+        }
+        if !traversing, !reload, let page, history.current == page.history.current,
             page.url.fragment != nil || url.fragment != nil,
             page.url.hasSameDocumentURL(as: url)
         {
             textSelection.endDrag()
             pendingFragment = url.fragment
-            page.updateFragment(to: url)
-            return (url, page.title)
+            page.updateFragment(to: url, replace: target != nil)
+            return Navigation(page)
         }
         let source: NavigationSource =
             switch action {
@@ -82,17 +136,22 @@ actor Content {
             url,
             source: source,
             session: session,
-            viewportWidth: viewportWidth,
-            networkLog: networkLog
+            viewport: viewport,
+            downloadFolder: downloadFolder,
+            networkLog: networkLog,
+            history: history,
+            replacing: target,
+            restoring: traversing || reload,
+            isolation: self,
+            progress: progress
         )
-        try Task.checkCancellation()
         page?.close()
         page = loaded
         layout = nil
         paintedLayout = nil
         textSelection = ViewportSelection()
         pendingFragment = loaded.url.fragment
-        return (loaded.url, loaded.title)
+        return Navigation(loaded)
     }
 
     func close() {
@@ -107,7 +166,7 @@ actor Content {
     func observeTasks(_ wake: AsyncStream<Void>.Continuation)
         -> (deadline: ContinuousClock.Instant?, fetching: Bool)
     {
-        page?.observeTasks(wake) ?? (nil, false)
+        page?.observeTasks(wake, waitForPaint: true) ?? (nil, false)
     }
 
     /// The console of the document shown. Another document has another one.
@@ -127,15 +186,6 @@ actor Content {
         if taskWaiters.isEmpty { runsTask = false } else { taskWaiters.removeFirst().resume() }
     }
 
-    /// Drop the layout a task made stale, and note a change that only the layout can see.
-    private func invalidateLayout(for update: inout Page.TaskUpdate) {
-        if update.needsLayout {
-            layout = nil
-        } else if let layout, layout.updateUserActions(update.userActions) {
-            update.needsLayout = true
-        }
-    }
-
     /// Run code from the console in the document `console` belongs to. Nil when that document
     /// is no longer the one shown.
     func evaluateConsole(_ source: String, in console: PageConsole) async throws -> Page.TaskUpdate? {
@@ -146,8 +196,16 @@ actor Content {
             var update = try await current.evaluateConsole(source, in: console, session: session),
             page === current
         else { return nil }
-        invalidateLayout(for: &update)
+        applyDocumentChanges(to: &update)
         return update
+    }
+
+    private func applyDocumentChanges(to update: inout Page.TaskUpdate) {
+        update.needsLayout = update.applyLayout(to: &layout)
+        if let fragment = update.scrollToFragment {
+            pendingFragment = fragment
+            update.needsLayout = true
+        }
     }
 
     /// One level of the properties of a value the console showed. Nil for a value of a document
@@ -187,7 +245,7 @@ actor Content {
             page === current
         else { return nil }
         try Task.checkCancellation()
-        invalidateLayout(for: &update)
+        applyDocumentChanges(to: &update)
         if let selectionChange {
             textSelection.apply(selectionChange, canceled: update.canceled)
             // The viewport invalidates the rendered frame for style and selection changes.
@@ -211,66 +269,84 @@ actor Content {
         return (layout ?? paintedLayout)?.selectedText(in: range)
     }
 
-    func scrollInlineDocument(_ documentID: ObjectIdentifier, by delta: Double) -> Bool {
-        page?.scrollInlineDocument(documentID, by: delta) ?? false
+    func scroll(at hit: DocumentHitRegion, by delta: Double) -> Bool {
+        page?.scroll(
+            in: hit.documentID,
+            at: hit.nodeID,
+            by: delta,
+            layout: paintedLayout
+        ) == true
     }
 
     func frame(for request: FrameRequest, target: WindowTarget?) throws -> Frame? {
         try Task.checkCancellation()
         guard let page else { return nil }
-        if page.viewportDidResize(to: request.size.width) {
+        let previousDeadline = page.nextTaskDeadline
+        let size = request.cssSize
+        let scale = request.rasterScale
+        if page.viewportDidResize(to: size, scale: scale) {
             layout = nil
         }
         if let layout {
-            layout.resize(to: request.size, scale: request.scale)
+            layout.resize(to: size, scale: scale)
         } else {
-            layout = page.makeLayout(viewport: request.size, scale: request.scale)
+            layout = page.makeLayout(viewport: size, scale: scale)
         }
         guard let layout else { return nil }
         try Task.checkCancellation()
-        let range = ScrollRange(viewportHeight: request.size.height, contentHeight: layout.contentHeight)
+        let range = ScrollRange(viewportHeight: size.height, contentHeight: layout.contentHeight)
         let desired = pendingFragment.map { layout.scrollOffset(forFragment: $0) } ?? request.scroll
-        let offset = range.clamped(desired)
+        let matches = request.search.results(in: layout)
+        var offset =
+            request.revealSearch
+            ? range.revealing(matches.current, from: desired) : range.clamped(desired)
         pendingFragment = nil
-        let result = layout.paint(
-            scroll: offset,
-            selection: textSelection.range,
-            palette: request.selectionPalette
-        )
+        func paint() -> LayoutResult {
+            layout.paint(scroll: offset, selection: textSelection.range, palette: request.selectionPalette)
+        }
+        var result = paint()
+        if let id = request.revealTarget,
+            let rect = page.reveal(id, in: result, layout: layout)
+        {
+            offset = range.clamped(
+                offset + rect.verticalRevealOffset(in: CGRect(origin: .zero, size: size))
+            )
+            result = paint()
+        }
+        result.highlight(matches, scroll: offset)
         let focusTargets = page.compositedFocusTargets(in: result)
-        let focusDocuments = Dictionary(
-            uniqueKeysWithValues: focusTargets.programmatic.compactMap { target in
-                page.documentID(forFocusTarget: target.id).map { (target.id, $0) }
-            }
-        )
         let image: CGImage?
         if let target {
             let gpu = try renderer ?? MetalRenderer(displaying: target)
             renderer = gpu
-            try gpu.render(result.displayList, scale: request.scale, into: target)
+            try gpu.render(result.displayList, scale: scale, into: target)
             image = nil
         } else {
-            image = try SoftwareRenderer.render(result.displayList, scale: request.scale)
+            image = try SoftwareRenderer.render(result.displayList, scale: scale)
         }
         paintedLayout = layout
         var completed = request
         completed.scroll = offset
+        completed.revealSearch = false
+        completed.revealTarget = nil
         return Frame(
             image: image,
             links: result.links,
             focusTargets: focusTargets.focus,
             programmaticFocusTargets: focusTargets.programmatic,
-            focusDocuments: focusDocuments,
+            focusDocuments: focusTargets.documentOwners,
             overridesNativeFocus: result.overridesNativeFocus,
             hitRegions: result.hitRegions,
             inputRegions: page.inputRegions(in: result),
             documentViewports: page.documentViewports(in: result),
             documentID: ObjectIdentifier(page.document),
             hasScripts: page.hasScripts,
+            taskDeadlineChanged: page.nextTaskDeadline != previousDeadline,
             hasTextSelection: textSelection.range != nil,
             focus: page.takeFocusChange(),
             height: result.contentHeight,
-            request: completed
+            request: completed,
+            searchResults: matches
         )
     }
 }

@@ -158,6 +158,55 @@ struct FramePolicyTests {
         #expect(FramePolicyProtocol.requests.withLock { $0 } == ["child.example.test/document"])
     }
 
+    @Test func embeddedStorageIsPartitionedByTheOutermostOriginAndInheritsSandboxing() async throws {
+        FramePolicyProtocol.reset()
+        let session = BrowserSession(configuration: FramePolicyProtocol.configuration())
+        let child = URL(string: "https://child.example.test/start")!
+        let first = Page(html: "<script>localStorage.value = 'private'</script>", url: child)
+        try await first.prepare(session: session)
+
+        func embedded(_ url: URL, headers: [String] = []) async throws -> String {
+            let page = Page(
+                html: "<iframe src='https://child.example.test/storage'></iframe>",
+                url: url
+            )
+            try await page.prepare(session: session, policyHeaders: headers)
+            return try #require(page.inlineFrames.values.first).page.title
+        }
+
+        #expect(try await embedded(embedder) == "empty")
+        #expect(try await embedded(embedder) == "seen")
+        #expect(try await embedded(URL(string: "https://other.test/")!) == "empty")
+        #expect(try await embedded(child, headers: ["sandbox allow-scripts"]) == "SecurityError")
+        #expect(try await embedded(child, headers: ["sandbox allow-scripts allow-same-origin"]) == "private")
+    }
+
+    @Test(arguments: [0, 120])
+    func childWindowUsesItsOwnContentBoxBeforeFirstPaintAndOnResize(offset: Int) async throws {
+        FramePolicyProtocol.reset()
+        let session = BrowserSession(configuration: FramePolicyProtocol.configuration())
+        let page = Page(
+            html: """
+                <style>body{margin:0}iframe{display:block;width:50%;height:40px;border:2px solid;padding:3px;margin-top:\(offset)px}</style>
+                <iframe src="https://child.example.test/size"></iframe>
+                <script>document.title = String(innerWidth); onresize = () => document.title += '!';</script>
+                """,
+            url: embedder
+        )
+        let size = CGSize(width: 320, height: 100)
+        try await page.prepare(session: session, viewport: .init(size: size, scale: 2))
+        let frame = try #require(page.inlineFrames.values.first)
+        #expect(frame.page.title == "160x40")
+        _ = page.layout(viewport: size)
+        frame.element.attributes["style"] = "width:25%"
+        _ = page.layout(viewport: size)
+        _ = page.layout(viewport: size)
+        #expect(frame.page.title == "160x40/80x40")
+        #expect(page.title == "320")
+        #expect(frame.page.diagnostics.isEmpty)
+        #expect(page.diagnostics.isEmpty)
+    }
+
     @Test("Frames inserted by a timer load independently and removal cancels an outstanding request")
     func navigatesAfterParentLoadAndCancelsRemovedFrames() async throws {
         FramePolicyProtocol.reset()
@@ -165,6 +214,7 @@ struct FramePolicyTests {
         let page = Page(
             html: """
                 <body><script>
+                history.replaceState('parent', '');
                 const pending = document.createElement('iframe');
                 const child = document.createElement('iframe');
                 window.onload = () => setTimeout(() => {
@@ -212,8 +262,13 @@ struct FramePolicyTests {
         let child = try #require(page.inlineFrames.values.first)
         #expect(child.page.url.absoluteString == "https://other.example.test/final")
         #expect(child.page.title == "child")
-        #expect(try await page.runDueTask(session: session)?.title == nil)
+        let childUpdate = try await page.runDueTask(session: session)
+        #expect(childUpdate?.title == nil)
+        #expect(childUpdate?.history == nil)
         #expect(child.page.title == "timer")
+        #expect(child.page.url.path == "/child-state")
+        #expect(page.url == embedder)
+        #expect(page.history.previous == nil)
         #expect(page.title == "loaded")
         while !FramePolicyProtocol.cancelled.withLock({ $0 }), ContinuousClock.now < end {
             try await Task.sleep(for: .milliseconds(5))
@@ -379,7 +434,36 @@ private final class FramePolicyProtocol: URLProtocol, @unchecked Sendable {
         }
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         if url.path == "/final" {
-            let html = "<script>document.title='child';setTimeout(() => document.title='timer',0)</script>"
+            let html = """
+                <script>
+                  document.title = history.state === null ? 'child' : 'unexpected';
+                  setTimeout(() => {
+                    history.pushState(1, '', '/child-state');
+                    document.title = 'timer';
+                  }, 0);
+                </script>
+                """
+            client?.urlProtocol(self, didLoad: Data(html.utf8))
+        }
+        if url.path == "/storage" {
+            let html = """
+                <script>
+                  try {
+                    document.title = localStorage.value || "empty";
+                    localStorage.value = "seen";
+                  } catch (e) { document.title = e.name; }
+                </script>
+                """
+            client?.urlProtocol(self, didLoad: Data(html.utf8))
+        }
+        if url.path == "/size" {
+            let html = """
+                <script>
+                  function size() { return innerWidth + 'x' + innerHeight; }
+                  document.title = size();
+                  window.addEventListener('resize', () => document.title += '/' + size());
+                </script>
+                """
             client?.urlProtocol(self, didLoad: Data(html.utf8))
         }
         if url.path == "/document" {

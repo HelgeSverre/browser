@@ -80,47 +80,99 @@ extension WebAssemblyModule {
     ) throws -> WebAssemblyFunctionBodies {
         var functions: [WebAssemblyFunctionBody] = []
         for section in sections where section.id == .code {
-            var reader = BinaryReader(bytes: bytes, range: section.payloadRange)
-            let count = Int(try reader.readUnsignedLEB32(or: .truncatedSectionContents))
+            var reader = CodeSectionReader(range: section.payloadRange)
+            while let body = try reader.nextBody(in: bytes, declarations: declarations, limits: limits) {
+                functions.append(body)
+            }
+        }
+        try declarations.checkFunctionCount(functions.count)
+        return WebAssemblyFunctionBodies(functions: functions)
+    }
+}
+
+extension WebAssemblyDeclarations {
+    func checkFunctionCount(_ count: Int) throws {
+        guard count == definedFunctionTypeIndices.count else {
+            throw WebAssemblyFunctionBodyError.functionAndCodeCountMismatch(
+                functionCount: definedFunctionTypeIndices.count,
+                codeCount: count
+            )
+        }
+    }
+}
+
+/// Keep only absolute cursors between chunks. In particular, retaining a
+/// BinaryReader here would force a copy of the growing byte array on append.
+struct CodeSectionReader: Sendable {
+    private var offset: Int
+    private let end: Int
+    private var readCount = false
+    private var index = 0
+    private var pending: Range<Int>?
+
+    init(range: Range<Int>) {
+        offset = range.lowerBound
+        end = range.upperBound
+    }
+
+    private mutating func readLength(in bytes: [UInt8]) throws -> Int? {
+        var reader = BinaryReader(bytes: bytes, range: offset..<min(bytes.count, end))
+        do {
+            let size = try reader.readUnsignedLEB32()
+            offset = reader.offset
+            return Int(size)
+        } catch WebAssemblyBinaryError.truncatedSectionContents where bytes.count < end {
+            return nil
+        }
+    }
+
+    mutating func nextBody(
+        in bytes: [UInt8],
+        declarations: WebAssemblyDeclarations,
+        limits: WebAssemblyDecodingLimits,
+        isCancelled: @escaping @Sendable () -> Bool = { false }
+    ) throws -> WebAssemblyFunctionBody? {
+        if !readCount {
+            guard let count = try readLength(in: bytes) else { return nil }
             guard count <= limits.maximumVectorLength else {
                 throw WebAssemblyBinaryError.vectorLengthExceedsLimit(
                     actual: count,
                     limit: limits.maximumVectorLength
                 )
             }
-            guard count <= reader.remaining else { throw WebAssemblyBinaryError.truncatedSectionContents }
-            guard count == declarations.definedFunctionTypeIndices.count else {
-                throw WebAssemblyFunctionBodyError.functionAndCodeCountMismatch(
-                    functionCount: declarations.definedFunctionTypeIndices.count,
-                    codeCount: count
+            guard count <= end - offset else { throw WebAssemblyBinaryError.truncatedSectionContents }
+            try declarations.checkFunctionCount(count)
+            readCount = true
+        }
+        guard index < declarations.definedFunctionTypeIndices.count else {
+            if offset != end { throw WebAssemblyBinaryError.sectionPayloadHasTrailingBytes(.code) }
+            return nil
+        }
+        if pending == nil {
+            guard let size = try readLength(in: bytes) else { return nil }
+            guard size <= end - offset else {
+                throw WebAssemblyFunctionBodyError.bodySizeExceedsRemaining(
+                    expected: size,
+                    remaining: end - offset
                 )
             }
-            functions.reserveCapacity(count)
-            for typeIndex in declarations.definedFunctionTypeIndices {
-                guard let typeIndex = Int(exactly: typeIndex),
-                    declarations.functionTypes.indices.contains(typeIndex)
-                else {
-                    throw WebAssemblyBinaryError.invalidTypeIndex(typeIndex)
-                }
-                functions.append(
-                    try reader.readFunctionBody(
-                        parameters: declarations.functionTypes[typeIndex].parameters,
-                        typeCount: declarations.functionTypes.count,
-                        limits: limits
-                    )
-                )
-            }
-            guard reader.isAtEnd else {
-                throw WebAssemblyBinaryError.sectionPayloadHasTrailingBytes(section.id)
-            }
+            pending = offset..<(offset + size)
         }
-        guard functions.count == declarations.definedFunctionTypeIndices.count else {
-            throw WebAssemblyFunctionBodyError.functionAndCodeCountMismatch(
-                functionCount: declarations.definedFunctionTypeIndices.count,
-                codeCount: functions.count
-            )
+        guard let range = pending, range.upperBound <= bytes.count else { return nil }
+        let typeIndex = Int(declarations.definedFunctionTypeIndices[index])
+        guard declarations.functionTypes.indices.contains(typeIndex) else {
+            throw WebAssemblyBinaryError.invalidTypeIndex(UInt32(typeIndex))
         }
-        return WebAssemblyFunctionBodies(functions: functions)
+        var reader = BinaryReader(bytes: bytes, range: range, isCancelled: isCancelled)
+        let body = try reader.readFunctionBody(
+            parameters: declarations.functionTypes[typeIndex].parameters,
+            typeCount: declarations.functionTypes.count,
+            limits: limits
+        )
+        offset = range.upperBound
+        pending = nil
+        index += 1
+        return body
     }
 }
 
@@ -130,17 +182,7 @@ extension BinaryReader {
         typeCount: Int,
         limits: WebAssemblyDecodingLimits
     ) throws -> WebAssemblyFunctionBody {
-        let size = Int(try readUnsignedLEB32(or: .truncatedSectionContents))
-        guard size <= remaining else {
-            throw WebAssemblyFunctionBodyError.bodySizeExceedsRemaining(
-                expected: size,
-                remaining: remaining
-            )
-        }
-        let bodyRange = offset..<(offset + size)
-        offset = bodyRange.upperBound
-        var body = BinaryReader(bytes: bytes, range: bodyRange)
-        let locals = try body.readVector(limits: limits) { reader in
+        let locals = try readVector(limits: limits) { reader in
             let count = try reader.readUnsignedLEB32(or: .truncatedSectionContents)
             let type = try reader.readValueType()
             try type.checkTypeIndex(count: typeCount)
@@ -167,7 +209,7 @@ extension BinaryReader {
         return WebAssemblyFunctionBody(
             parameters: parameters,
             locals: locals,
-            expressionRange: body.offset..<body.end,
+            expressionRange: offset..<end,
             localCount: localCount
         )
     }

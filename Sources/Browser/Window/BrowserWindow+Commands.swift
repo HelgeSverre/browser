@@ -141,14 +141,19 @@ extension BrowserWindow: NSMenuItemValidation {
         if let id = strip.selected { moveTab(id, by: offset) }
     }
 
-    @objc func newTab(_ sender: Any?) { openTab(beside: shown) }
+    @objc func newTab(_ sender: Any?) {
+        let source = (sender as? NSMenuItem)?.representedObject as? BrowserTab ?? shown
+        if let source, tabs[source.id] !== source { return }
+        openTab(beside: source)
+    }
 
     /// Select this window's settings tab, opening one when it has none.
-    func showSettings() {
+    func showSettings(section: InternalPage.SettingsSection? = nil) {
         if let open = strip.tabs.lazy.compactMap({ self.tabs[$0.id] }).first(where: \.showsSettings) {
             select(open)
+            if let section, open.page != .settings(section) { open.show(.settings(section)) }
         } else {
-            openTab(beside: shown, showing: .settings(.appearance))
+            openTab(beside: shown, showing: .settings(section ?? .appearance))
         }
         window?.makeKeyAndOrderFront(nil)
     }
@@ -165,7 +170,7 @@ extension BrowserWindow: NSMenuItemValidation {
         if tabs.count > 1, let shown { browser?.moveToNewWindow(shown) }
     }
     @objc func openLocation(_ sender: Any?) {
-        shown?.focus = .address
+        shown?.recordAddressInteraction()
         address.selectAll()
     }
     @objc private func closeTabFromMenu(_ item: NSMenuItem) {

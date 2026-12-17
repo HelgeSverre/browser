@@ -25,6 +25,59 @@ extension ViewportTests {
         try #require(window.strip.groups.first { $0.id == id })
     }
 
+    @Test func tabThroughTheToolbarToReachNewTabGroupAndEscapeBackToTheButton() throws {
+        let browser = makeBrowser()
+        defer { for tab in browser.tabs { tab.close() } }
+        defer { KitMenu.dismiss() }
+        let first = browser.openTab()
+        let window = try #require(first.host as? BrowserWindow)
+        let host = try #require(window.window)
+        let bar = window.toolbar
+        let page = try #require(window.content(of: first) as? StartPage)
+        page.search.keyboardFocus = .always
+        try #require(window.address.onLeave(.forward))
+        if NSApp.isFullKeyboardAccessEnabled {
+            #expect(host.firstResponder === bar.downloads)
+        } else {
+            #expect(host.firstResponder === page.search)
+        }
+        window.openLocation(nil)
+        // Make the same controls eligible without changing the system setting.
+        for button in [
+            bar.back, bar.forward, bar.reload, bar.address.star, bar.downloads, bar.bookmarksPanel, bar.more,
+        ] {
+            button.keyboardFocus = .always
+        }
+        let field = try #require(host.firstResponder as? NSTextView)
+        field.doCommand(by: #selector(NSResponder.insertBacktab(_:)))
+        try #require(host.firstResponder === bar.reload)
+        host.sendEvent(try keyEvent("\t", code: kVK_Tab, in: host))
+        #expect(editedField(in: host) === bar.address.keyView)
+        let editor = try #require(host.firstResponder as? NSTextView)
+        editor.doCommand(by: #selector(NSResponder.insertTab(_:)))
+        #expect(host.firstResponder === bar.downloads)
+        host.sendEvent(try keyEvent("\t", code: kVK_Tab, in: host))
+        #expect(host.firstResponder === bar.bookmarksPanel)
+        host.sendEvent(try keyEvent("\t", code: kVK_Tab, in: host))
+        try #require(host.firstResponder === bar.more)
+        host.sendEvent(try keyEvent(" ", code: kVK_Space, in: host))
+        let popup = try #require(KitMenu.shown)
+        let list = try #require(popup.levels.first?.view)
+        let down = try keyEvent("\u{F701}", code: kVK_DownArrow, in: host)
+        for _ in list.elements {
+            if list.highlightedItem?.title == "New Tab Group" { break }
+            #expect(popup.keyDown(with: down))
+        }
+        #expect(list.highlightedItem?.title == "New Tab Group")
+        #expect(popup.keyDown(with: try keyEvent("\u{1B}", code: kVK_Escape, in: host)))
+        #expect(!popup.isShown && host.firstResponder === bar.more)
+        host.sendEvent(try keyEvent("\t", code: kVK_Tab, modifiers: .shift, in: host))
+        #expect(host.firstResponder === bar.bookmarksPanel)
+        host.sendEvent(try keyEvent("\t", code: kVK_Tab, in: host))
+        host.sendEvent(try keyEvent("\t", code: kVK_Tab, in: host))
+        #expect(host.firstResponder === page.search)
+    }
+
     /// The group items of a tab's menu, which come before Move Tab to New Window.
     private func groupTitles(in menu: NSMenu) -> [String] {
         let titles = menu.items.map(\.title).drop { $0 != "Add to New Group" }
@@ -47,7 +100,8 @@ extension ViewportTests {
         #expect(command.action == #selector(BrowserWindow.newTabGroup(_:)))
         #expect(window.validateMenuItem(command))
 
-        window.newTabGroup(nil)
+        let action = try #require(command.action)
+        #expect(NSApp.sendAction(action, to: window, from: command))
         let made = try #require(window.strip.groups.first)
         #expect(made.name == "New Group" && made.color == .blue && !made.isCollapsed)
         #expect(window.strip.runs == [.group(made, [first.id]), .loose([second.id])])
@@ -65,6 +119,67 @@ extension ViewportTests {
         window.groupEditor?.panel.dismiss()
         #expect(window.strip.groups.map(\.color) == [.blue, .orange])
         #expect(window.strip.runs.count == 2)
+    }
+
+    @Test(arguments: ["Rename…", "Colour", "Collapse Group", "Ungroup", "Close Group"])
+    func theMenuBarActsOnTheSelectedTabsGroup(_ title: String) throws {
+        let browser = makeBrowser()
+        defer { for tab in browser.tabs { tab.close() } }
+        let (window, tabs, reading) = try windowWithAGroup(in: browser)
+        let menu = try #require(MenuCommands.mainMenu().main.item(withTitle: "Tab")?.submenu)
+        let delegate = try #require(menu.delegate as? TabGroupsMenu)
+        delegate.fill(menu, from: window)
+        let groupMenu = try #require(menu.item(withTitle: "Tab Group")?.submenu)
+        let action = try #require(groupMenu.item(withTitle: title))
+        if let colors = action.submenu {
+            #expect(colors.items.first { $0.state == .on }?.title == "Blue")
+            colors.performActionForItem(at: try #require(colors.items.firstIndex { $0.title == "Green" }))
+        } else {
+            groupMenu.performActionForItem(at: groupMenu.indexOfItem(withTitle: title))
+        }
+        switch title {
+        case "Rename…":
+            let editor = try #require(window.groupEditor)
+            editor.field.text = "Notes"
+            editor.panel.window.sendEvent(try keyEvent("\r", code: kVK_Return, in: editor.panel.window))
+            #expect(try group(reading, in: window).name == "Notes")
+        case "Colour": #expect(try group(reading, in: window).color == .green)
+        case "Collapse Group":
+            #expect(try group(reading, in: window).isCollapsed)
+            #expect(window.selectedTab === tabs[2])
+        case "Ungroup":
+            #expect(window.strip.groups.isEmpty)
+            #expect(window.strip.tabs.map(\.id) == tabs.map(\.id))
+        case "Close Group": #expect(browser.tabs == [tabs[2]])
+        default: Issue.record("Missing check for \(title)")
+        }
+    }
+
+    @Test func theTabMenuFollowsChangesOfSelectionAndGroupMembership() throws {
+        let browser = makeBrowser()
+        defer { for tab in browser.tabs { tab.close() } }
+        let (window, tabs, reading) = try windowWithAGroup(in: browser)
+        let menu = try #require(MenuCommands.mainMenu().main.item(withTitle: "Tab")?.submenu)
+        let delegate = try #require(menu.delegate as? TabGroupsMenu)
+        delegate.fill(menu, from: window)
+        #expect(menu.item(withTitle: "Tab Group") != nil)
+        window.select(tabs[2])
+        delegate.fill(menu, from: window)
+        #expect(menu.item(withTitle: "Tab Group") == nil)
+        let join = try #require(menu.item(withTitle: "Add to Group")?.submenu)
+        join.performActionForItem(at: try #require(join.items.firstIndex { $0.title == "Reading" }))
+        #expect(window.strip.tabs.last?.group == reading)
+        delegate.fill(menu, from: window)
+        let groupMenu = try #require(menu.item(withTitle: "Tab Group")?.submenu)
+        groupMenu.update()
+        #expect(groupMenu.item(withTitle: "Collapse Group")?.isEnabled == false)
+        menu.performActionForItem(at: try #require(menu.items.firstIndex { $0.title == "Remove from Group" }))
+        #expect(window.strip.tabs.last?.group == nil)
+        window.togglePinnedTab(nil)
+        delegate.fill(menu, from: window)
+        #expect(menu.item(withTitle: "Add to Group")?.submenu == nil)
+        delegate.fill(menu, from: nil)
+        #expect(menu.item(withTitle: "Add to Group") == nil)
     }
 
     @Test func aTabJoinsAndLeavesAGroupFromItsMenu() throws {

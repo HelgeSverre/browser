@@ -17,11 +17,15 @@ public struct PromptHistory: Equatable, Sendable {
     /// Whether the user has stepped back from what they were typing.
     public var isBrowsing: Bool { cursor != nil }
 
+    mutating func discardDraft() {
+        cursor = nil
+        draft = ""
+    }
+
     /// Adds an entry as the newest and ends any stepping. Blank text, and text equal to the newest
     /// entry, adds nothing.
     public mutating func record(_ text: String) {
-        cursor = nil
-        draft = ""
+        discardDraft()
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, text != entries.last else {
             return
         }

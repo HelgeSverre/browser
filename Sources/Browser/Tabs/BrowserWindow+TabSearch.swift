@@ -31,7 +31,8 @@ extension BrowserWindow {
                 title: tab.title,
                 address: url?.absoluteString ?? "",
                 host: url?.host,
-                group: group.flatMap { $0.isEmpty ? nil : $0 }
+                group: group.flatMap { $0.isEmpty ? nil : $0 },
+                icon: tab.icon
             )
         }
     }

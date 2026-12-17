@@ -29,6 +29,7 @@ extension ViewportTests {
             if let submenu = item.submenu {
                 return Entry(title: item.title, isEnabled: true, submenu: entries(of: submenu, in: window))
             }
+            guard item.action != nil else { return Entry(title: item.title, isEnabled: false) }
             let target = item.target ?? window
             let isEnabled = (target as? NSMenuItemValidation)?.validateMenuItem(item) ?? true
             return Entry(title: item.title, isEnabled: isEnabled, isChecked: item.state == .on)
@@ -475,7 +476,7 @@ extension ViewportTests {
         #expect(!menu.levels[0].panel.closesOnAnchorPress)
         // The same commands as the description, each enabled as the window enables it. A command
         // that only the application answers to has nobody to go to here.
-        let description = MenuCommands.actionsMenu()
+        let description = MenuCommands.actionsMenu(in: window)
         let described = entries(of: description, in: window).map { entry in
             var entry = entry
             let item = description.items.first { $0.title == entry.title && !$0.isSeparatorItem }
@@ -505,8 +506,9 @@ extension ViewportTests {
         #expect(
             shown.first { seen($0).label == "New Tab" }.map { seen($0).identifier } == "window-menu.new-tab"
         )
-        // With one tab there is nowhere to move it.
+        // The only tab cannot move left and its start page cannot be zoomed.
         #expect(try !press("Move Tab Left", in: menu))
+        #expect(try !press("Zoom", in: menu))
         #expect(menu.isShown)
 
         // A second press on the button closes the menu; the next opens it again.

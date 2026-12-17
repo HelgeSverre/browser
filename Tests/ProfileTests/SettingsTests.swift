@@ -43,6 +43,7 @@ import Testing
         settings.showsGroupLabels = false
         settings.newTabOpensInSameGroup = false
         settings.sidePanelWidth = 310.5
+        settings.downloadFolder = FileManager.default.temporaryDirectory.path
         settings.developerPanelIsOpen = true
         settings.developerPanelDock = .side
         settings.developerPanelHeight = 222.5

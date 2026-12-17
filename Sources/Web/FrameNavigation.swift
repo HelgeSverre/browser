@@ -1,4 +1,5 @@
 import Foundation
+import Layout
 import Networking
 import Synchronization
 
@@ -61,12 +62,13 @@ final class InlineFrameBudget: Sendable {
 struct InlineFrameContext: Sendable {
     let budget: InlineFrameBudget
     let ancestorURLs: [URL]
+    let sandboxedOrigin: Bool
 
-    static var root: Self { Self(budget: InlineFrameBudget(), ancestorURLs: []) }
+    static var root: Self { Self(budget: InlineFrameBudget(), ancestorURLs: [], sandboxedOrigin: false) }
 
-    func descendant(embeddedBy url: URL) -> Self? {
+    func descendant(embeddedBy url: URL, sandboxedOrigin: Bool) -> Self? {
         guard ancestorURLs.count < InlineFrameBudget.maximumDepth else { return nil }
-        return Self(budget: budget, ancestorURLs: [url] + ancestorURLs)
+        return Self(budget: budget, ancestorURLs: [url] + ancestorURLs, sandboxedOrigin: sandboxedOrigin)
     }
 }
 
@@ -109,9 +111,10 @@ final class FrameNavigation {
         context: InlineFrameContext,
         session: BrowserSession,
         scripting: Bool,
-        viewportWidth: Double,
+        viewport: LayoutViewport?,
         now: @escaping @Sendable () -> ContinuousClock.Instant
     ) {
+        let timeOrigin = now()
         task = Task { [delivery] in
             let prepared: Prepared?
             do {
@@ -130,14 +133,12 @@ final class FrameNavigation {
                     navigationContext: response.navigationContext,
                     inlineFrameContext: context
                 )
-                child.viewportWidth = viewportWidth
                 try await child.prepare(
+                    response: response,
                     session: session,
-                    scripting: allowScripts,
-                    policyHeaders: response.headerValues(for: "Content-Security-Policy"),
-                    referrerHeaders: response.headerValues(for: "Referrer-Policy"),
-                    embedderPolicy: response.headerValues(for: "Cross-Origin-Embedder-Policy").first,
+                    viewport: viewport,
                     network: DocumentNetwork(navigation: policy.network?.navigation),
+                    timeOrigin: timeOrigin,
                     now: now
                 )
                 prepared = Prepared(child, reservation: reservation)

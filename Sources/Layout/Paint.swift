@@ -52,6 +52,22 @@ private final class FlowPaint {
     }
 }
 
+/// Observation clips follow the same draw geometry as HitClip, with the
+/// viewport left for IntersectionObserver's root margin calculation.
+private struct ObservationClips {
+    var bounds: CGRect = .infinite
+    var fixedBounds: CGRect = .infinite
+
+    mutating func apply(_ rect: CGRect, includesFixed: Bool) {
+        bounds = bounds.intersection(rect)
+        if includesFixed { fixedBounds = fixedBounds.intersection(rect) }
+    }
+
+    func forChild(fixed: Bool) -> Self {
+        fixed ? Self(bounds: fixedBounds, fixedBounds: fixedBounds) : self
+    }
+}
+
 extension Engine {
     func paint(
         _ root: Box,
@@ -60,7 +76,8 @@ extension Engine {
         scale: Double,
         candidates: [Node],
         embeddedContentProvider: LayoutEngine.EmbeddedContentProvider?,
-        selection: SelectionPaint? = nil
+        selection: SelectionPaint? = nil,
+        observesGeometry: Bool = false
     ) -> LayoutResult {
         let canvas = CGRect(x: 0, y: 0, width: viewport.width, height: canvasHeight ?? viewport.height)
         var result = LayoutResult(
@@ -71,6 +88,8 @@ extension Engine {
             links: []
         )
         var interactions = InteractionGeometry(inlineOutlines: inlineOutlines)
+        var observedInline = Set<ObjectIdentifier>()
+        var inlineBounds: [ObjectIdentifier: CGRect] = [:]
         let html = root.children.first { $0.node.tag == "html" }
         let canvasSource =
             html?.hasBackground != true
@@ -82,20 +101,35 @@ extension Engine {
             in parent: PaintSpace,
             clippingTo inheritedClip: HitClip = HitClip(bounds: canvas),
             fixedClip inheritedFixedClip: HitClip = HitClip(bounds: canvas),
+            observationClips: ObservationClips?,
+            enclosingPort: ScrollPort? = nil,
             inheritedVisibility: String = "",
             ancestorTextVisible: Bool = true,
             flow: FlowPaint? = nil
         ) {
             let space = parent.translated(by: box)
-            var local = box.frame.offsetBy(dx: point.x, dy: point.y)
-            if box["position"] == "relative" {
-                let size = box.node.parent.flatMap { result.frames[ObjectIdentifier($0)]?.size } ?? viewport
-                local.origin.x += box.value("left", size.width) ?? -(box.value("right", size.width) ?? 0)
-                local.origin.y += box.value("top", size.height) ?? -(box.value("bottom", size.height) ?? 0)
-            }
+            let local = box.positionedFrame(
+                at: point,
+                parentSize:
+                    box.node.parent.flatMap { result.frames[ObjectIdentifier($0)]?.size } ?? viewport
+            )
             let rect = space.map(local)
             let bounds = space.snapped(local)
-            if !box.isGenerated { result.frames[ObjectIdentifier(box.node)] = rect }
+            let port =
+                box.overflow.scrollable && box.overflowBelow > 0 && !box.isGenerated && !box.isReplaced
+                ? ScrollPort(box: box, bounds: rect.inset(by: box.border), parent: enclosingPort)
+                : enclosingPort
+            if !box.isGenerated {
+                let id = ObjectIdentifier(box.node)
+                if let port { result.scrollPorts[id] = port }
+                result.frames[id] = rect
+                if let observationClips {
+                    if !observationClips.bounds.isInfinite {
+                        result.ancestorClips[id] = observationClips.bounds
+                    }
+                    if box.isInlineContainer { observedInline.insert(id) }
+                }
+            }
             let cursor = box["cursor"]
             let pointerEvents = box["pointer-events"]
             let visibility = box["visibility"].isEmpty ? inheritedVisibility : box["visibility"]
@@ -180,15 +214,23 @@ extension Engine {
                 result.embeddedViewports[id] = space.map(content)
                 result.embeddedViewportOrder.append(id)
             }
-            let origin = space.map(content).origin
+            let scrolled = content.offsetBy(dx: 0, dy: -box.scrollOffset)
+            let origin = space.map(scrolled).origin
             let clip = box.clipsContents || box.isReplaced && radii != .zero
             var contentClip = hitClip
+            var descendantClips = observationClips
+            if let pathBounds { descendantClips?.apply(pathBounds, includesFixed: true) }
             if clip {
-                let area = box.isReplaced ? content : local.inset(by: box.border)
-                let innerRadii = radii.inset(from: local, to: area)
+                let area = box.isReplaced ? content : box.overflow.clip(local.inset(by: box.border))
+                let innerRadii =
+                    box.overflow.clipsX == box.overflow.clipsY
+                    ? radii.inset(from: local, to: area) : .zero
                 result.displayList.commands.append(.clip(space.snapped(area), radii: innerRadii))
-                contentClip = hitClip.intersecting(space.map(area), radii: innerRadii)
+                let rect = space.map(area)
+                contentClip = hitClip.intersecting(rect, radii: innerRadii)
+                descendantClips?.apply(rect, includesFixed: false)
             }
+            let childObservationClips = descendantClips
             func paintContents() {
                 if box.usesNativeRange, bounds.intersects(canvas) {
                     box.paintRange(in: space.snapped(content), commands: &result.displayList.commands)
@@ -196,6 +238,14 @@ extension Engine {
                 for (fragment, target) in box.interactionFragments {
                     let rect = fragment.offsetBy(dx: origin.x, dy: origin.y)
                     interactions.record(target, fragment: rect)
+                    if let port {
+                        box.forEachInlineAncestor(of: target) { result.scrollPorts[$0] = port }
+                    }
+                    if observesGeometry, !rect.isEmpty {
+                        box.forEachInlineAncestor(of: target) { id in
+                            inlineBounds[id] = inlineBounds[id]?.union(rect) ?? rect
+                        }
+                    }
                     interactions.recordHit(
                         target,
                         bounds: rect,
@@ -219,34 +269,32 @@ extension Engine {
                     }
                 }
                 if let image = box.image, rect.intersects(canvas) {
-                    let size = content.size
-                    var area = content
-                    if ["cover", "contain"].contains(box["object-fit"]) {
-                        let natural = image.naturalSize
-                        let sx = size.width / natural.width
-                        let sy = size.height / natural.height
-                        let scale = box["object-fit"] == "cover" ? max(sx, sy) : min(sx, sy)
-                        area.size = CGSize(width: natural.width * scale, height: natural.height * scale)
-                        let position = box["object-position"]
-                        area.origin.x +=
-                            (size.width - area.width)
-                            * (position.contains("left") ? 0 : position.contains("right") ? 1 : 0.5)
-                        area.origin.y +=
-                            (size.height - area.height)
-                            * (position.contains("top") ? 0 : position.contains("bottom") ? 1 : 0.5)
-                    }
-                    let destination = space.snapped(area)
+                    let fitted = box.objectRect(image.naturalSize, in: content)
+                    let destination = space.snapped(fitted)
+                    let clip = space.snapped(content)
                     let sampling: BitmapSampling =
                         switch box["image-rendering"] {
                         case "pixelated": .pixelated
                         case "crisp-edges", "optimizespeed": .crispEdges
                         default: .auto
                         }
-                    result.displayList.commands.append(
-                        .image(image.bitmap, destination, sampling: sampling),
-                        bounds: destination,
-                        clippedTo: space.snapped(content)
-                    )
+                    // Resolve the crop from the fitted image's CSS pixel edges.
+                    // Keep the visible area on the same backing grid as its box.
+                    if case .auto = sampling, !clip.contains(destination),
+                        let command = image.cropped(
+                            in: space.map(fitted.snapped(to: 1)),
+                            visible: destination.intersection(clip),
+                            scale: scale
+                        )
+                    {
+                        result.displayList.commands.append(command)
+                    } else {
+                        result.displayList.commands.append(
+                            .image(image.bitmap, destination, sampling: sampling),
+                            bounds: destination,
+                            clippedTo: clip
+                        )
+                    }
                 }
                 if let control = box.select, rect.intersects(canvas),
                     let indicator = control.indicatorCommand(
@@ -281,6 +329,7 @@ extension Engine {
                 if textVisible, !clipLabel {
                     for source in box.textSources where source.isVisible {
                         guard let owner = source.owner else { continue }
+                        if let port { result.scrollPorts[ObjectIdentifier(owner)] = port }
                         interactions.recordHit(
                             owner,
                             bounds: source.bounds.offsetBy(dx: origin.x, dy: origin.y),
@@ -319,10 +368,12 @@ extension Engine {
                 let fixed = child["position"] == "fixed"
                 visit(
                     child,
-                    at: fixed ? .zero : content.origin,
+                    at: fixed ? .zero : scrolled.origin,
                     in: fixed ? viewportSpace : space,
                     clippingTo: fixed ? fixedClip : contentClip,
                     fixedClip: fixedClip,
+                    observationClips: childObservationClips?.forChild(fixed: fixed),
+                    enclosingPort: fixed ? nil : port,
                     inheritedVisibility: visibility,
                     ancestorTextVisible: textVisible,
                     flow: flow
@@ -392,23 +443,70 @@ extension Engine {
                 commands: &result.displayList.commands
             )
         }
-        visit(root, at: CGPoint(x: 0, y: -scroll), in: viewportSpace)
+        visit(
+            root,
+            at: CGPoint(x: 0, y: -scroll),
+            in: viewportSpace,
+            observationClips: observesGeometry ? ObservationClips() : nil
+        )
+        // Non-atomic inline boxes are flattened by line layout. Their client
+        // bounds are the union of fragments owned by them and their children.
+        for (id, bounds) in inlineBounds where observedInline.contains(id) {
+            result.frames[id] = bounds
+        }
         interactions.apply(to: &result, candidates: candidates)
         return result
     }
 }
 
+extension DecodedImage {
+    /// Map only the object's content clip to source pixels. Ancestor and viewport
+    /// clips must not change which source samples contribute to the visible pixels.
+    fileprivate func cropped(in destination: CGRect, visible: CGRect, scale: Double) -> DrawCommand? {
+        guard !visible.isEmpty, destination.intersects(visible),
+            destination.width * scale * 2 <= CGFloat(bitmap.width),
+            destination.height * scale * 2 <= CGFloat(bitmap.height)
+        else { return nil }
+        func region(in image: CGImage) -> CGRect {
+            CGRect(
+                x: (visible.minX - destination.minX) * CGFloat(image.width) / destination.width,
+                y: (visible.minY - destination.minY) * CGFloat(image.height) / destination.height,
+                width: visible.width * CGFloat(image.width) / destination.width,
+                height: visible.height * CGFloat(image.height) / destination.height
+            )
+        }
+        let source = region(in: bitmap)
+        // An aligned crop already contains complete mip blocks. Otherwise
+        // start the filter at the finer level's own enclosing pixel edges.
+        if let cropSource {
+            let detail = region(in: cropSource)
+            let blocks = source.integral.applying(CGAffineTransform(scaleX: 2, y: 2))
+            if detail.integral != blocks {
+                return .image(cropSource, visible, sampling: .cropped(detail))
+            }
+        }
+        return .image(bitmap, visible, sampling: .cropped(source))
+    }
+}
+
 extension Box {
+    /// CSS Images §4. Position the concrete object in the content box before
+    /// snapping either edge. A cover crop can leave negative space on one axis.
+    fileprivate func objectRect(_ natural: CGSize, in content: CGRect) -> CGRect {
+        let size = natural.fittedImageSize(in: content.size, fit: self["object-fit"])
+        let value = self["object-position"]
+        if value.isEmpty, size == content.size { return content }
+        let remaining = CGSize(width: content.width - size.width, height: content.height - size.height)
+        let offset = position(splitWhitespace(value), in: remaining)
+        return CGRect(origin: content.origin, size: size).offsetBy(dx: offset.x, dy: offset.y)
+    }
+
     func contentBox(in rect: CGRect) -> CGRect {
         rect.inset(by: border).inset(by: padding)
     }
 }
 
 extension Box {
-    var clipsContents: Bool {
-        ["hidden", "clip", "scroll", "auto"].contains(self["overflow"])
-    }
-
     fileprivate var allowsStaticIndex: Bool { display.contains("flex") || display.contains("grid") }
 
     fileprivate func stackLevel(allowStatic: Bool) -> Int? {
@@ -455,9 +553,10 @@ extension Box {
 
 extension Box {
     var groupEffects: GroupEffects? {
-        let opacity = normalizedComponent(self["opacity"]) ?? 1
+        let value = self["opacity"]
+        let opacity = value.isEmpty || value == "1" ? 1 : normalizedComponent(value) ?? 1
         let filter = self["filter"]
-        let transforms = filter.isEmpty ? [] : colorFilters(filter) ?? []
+        let transforms = filter.isEmpty || filter == "none" ? [] : colorFilters(filter) ?? []
         guard opacity < 1 || !transforms.isEmpty else { return nil }
         return GroupEffects(opacity: opacity, filters: transforms)
     }

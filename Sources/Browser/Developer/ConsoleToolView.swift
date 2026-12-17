@@ -40,6 +40,7 @@ final class ConsoleToolView: NSView {
     private let barRule = PaletteFill { $0.rule }
     private let promptRule = PaletteFill { $0.border }
 
+    private var generation = 0
     private(set) var level = ConsoleModel.LevelFilter.all
     /// The rows shown, after the level and the text filter.
     private(set) var shownRows: [ConsoleModel.Row] = []
@@ -63,6 +64,10 @@ final class ConsoleToolView: NSView {
         }
         prompt.onHeightChange = { [weak self] in self?.needsLayout = true }
         prompt.onCompletionQuery = { [weak self] text in self?.complete(text) }
+        prompt.onCancelCompletion = { [weak self] in
+            self?.completing?.cancel()
+            self?.completing = nil
+        }
         log.onToggle = { [weak self] row, line in self?.toggle(row: row, line: line) }
         for view in [filter, levels, barRule, log, promptRule, prompt] as [NSView] { addSubview(view) }
         reload()
@@ -77,10 +82,17 @@ final class ConsoleToolView: NSView {
 
     /// Show the model's rows through the filters, with the counts beside each level.
     func reload() {
+        if generation != model.generation {
+            generation = model.generation
+            prompt.discardDraft()
+            // Row ids and their disclosure state are local to a document.
+            log.entries = []
+            log.scrollToTail()
+        }
         let matching = ConsoleModel.matching(model.rows, text: filter.text)
         let counts = ConsoleModel.counts(of: matching)
         shownRows = matching.filter(level.includes)
-        let hasRows = !model.rows.isEmpty
+        let hasRows = !model.messages.isEmpty
         levels.options = ConsoleModel.LevelFilter.allCases.map { choice in
             PillOption(
                 choice.title,
@@ -91,17 +103,24 @@ final class ConsoleToolView: NSView {
         }
         let expanded = model.canExpand ? model.expanded : nil
         log.entries = shownRows.map { Self.entry(for: $0, expanded: expanded) }
-        if model.feed == nil {
+        needsLayout = true
+    }
+
+    func refreshPrompt(isLoading: Bool) {
+        guard model.feed != nil else {
+            prompt.disabledReason = Self.noConsolePrompt
             (log.emptyTitle, log.emptyMessage) = (Self.noConsoleTitle, Self.noConsoleMessage)
-        } else if hasRows {
+            return
+        }
+        let reason =
+            isLoading ? "Waiting for navigation to finish" : model.canEvaluate ? nil : Self.cannotEvaluate
+        if prompt.disabledReason != reason { prompt.disabledReason = reason }
+        if !model.messages.isEmpty {
             (log.emptyTitle, log.emptyMessage) = (Self.noMatchTitle, "")
         } else {
             log.emptyTitle = Self.emptyTitle
-            log.emptyMessage = Self.emptyMessage + (model.canEvaluate ? Self.emptyPromptHint : "")
+            log.emptyMessage = Self.emptyMessage + (prompt.isEnabled ? Self.emptyPromptHint : "")
         }
-        prompt.disabledReason =
-            model.feed == nil ? Self.noConsolePrompt : model.canEvaluate ? nil : Self.cannotEvaluate
-        needsLayout = true
     }
 
     /// Give the keyboard to the prompt, or to the filter while the prompt cannot run anything.
@@ -138,21 +157,42 @@ final class ConsoleToolView: NSView {
             guard text.hasPrefix("ƒ ") else { return [LogRun(text)] }
             return [LogRun("ƒ ", .keyword), LogRun(String(text.dropFirst(2)))]
         case .array, .object:
-            let isArray = preview.kind == .array
-            // An array's length is in its text already, so only what it holds is listed.
-            let listed = isArray ? preview.properties.filter { $0.name != "length" } : preview.properties
-            guard properties, !listed.isEmpty else { return [LogRun(text)] }
-            var runs = [LogRun(text + (isArray ? " [" : " {"))]
-            for (index, property) in listed.enumerated() {
-                if index > 0 { runs.append(LogRun(", ")) }
-                // A place in an array is shown by its value alone; any other property keeps its name.
-                if !isArray || UInt32(property.name) == nil {
-                    runs += [LogRun(shown(property.name), .secondary), LogRun(": ")]
-                }
-                runs += Self.runs(property.value, properties: false)
-            }
-            return runs + [LogRun(isArray ? "]" : "}")]
+            guard properties else { return [LogRun(text)] }
+            let array = preview.kind == .array
+            let items = propertyRuns(preview.properties, array: array)
+            guard !items.isEmpty else { return [LogRun(text)] }
+            return [LogRun(text + (array ? " [" : " {"))] + items + [LogRun(array ? "]" : "}")]
         }
+    }
+
+    /// Array indices precede length and named fields. Represent even a large gap with one run.
+    private static func propertyRuns(_ properties: [ConsoleMessage.Property], array: Bool) -> [LogRun] {
+        var runs: [LogRun] = []
+        var next: UInt32 = 0
+        func append(_ item: [LogRun]) {
+            if !runs.isEmpty { runs.append(LogRun(", ")) }
+            runs += item
+        }
+        func gap(to index: UInt32) {
+            guard index > next else { return }
+            let missing = index - next
+            append([LogRun(missing == 1 ? "empty" : "empty × \(missing)", .tertiary)])
+        }
+        for property in properties {
+            if array, property.name == "length" {
+                if let length = UInt32(property.value.text) { gap(to: length) }
+                continue
+            }
+            let value = Self.runs(property.value, properties: false)
+            if array, let index = UInt32(property.name), index < .max, String(index) == property.name {
+                gap(to: index)
+                append(value)
+                next = index + 1
+            } else {
+                append([LogRun(shown(property.name), .secondary), LogRun(": ")] + value)
+            }
+        }
+        return runs
     }
 
     /// A call of a stack as a line: `at name (place)`.
@@ -232,8 +272,6 @@ final class ConsoleToolView: NSView {
 
     // MARK: Completion
 
-    /// Counts the questions asked, so that an answer to an earlier one is dropped.
-    private var completionQuery = 0
     /// The question that has not been answered yet.
     private(set) var completing: Task<Void, Never>?
 
@@ -244,15 +282,12 @@ final class ConsoleToolView: NSView {
     }
 
     private func complete(_ text: String) {
-        completionQuery += 1
-        completing?.cancel()
-        completing = nil
         guard model.feed?.complete != nil, Self.wantsCompletion(text) else { return }
-        let query = completionQuery
         completing = Task { [weak self, model] in
+            guard !Task.isCancelled else { return }
             let names = await model.completions(for: text)
-            guard let self, !Task.isCancelled, query == completionQuery else { return }
-            prompt.showCompletions(names)
+            guard let self, !Task.isCancelled else { return }
+            prompt.showCompletions(names, for: text)
         }
     }
 

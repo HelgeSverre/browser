@@ -65,8 +65,11 @@ final class BookmarkFolderMenu {
     private(set) var levels: [Level] = []
     private var alignsToBottom = false
 
-    init(bookmarks store: Store<BookmarkTree>) {
+    private let icons: PageIcons
+
+    init(bookmarks store: Store<BookmarkTree>, icons: PageIcons = PageIcons()) {
         self.store = store
+        self.icons = icons
     }
 
     var isOpen: Bool { !levels.isEmpty }
@@ -88,7 +91,7 @@ final class BookmarkFolderMenu {
             guard let folder = tree.node(id), folder.isFolder else { return }
             level = makeLevel(folder: folder, tree: tree, name: name)
         case .items(let ids):
-            let rows = Self.rows(for: ids.compactMap(tree.node), in: tree)
+            let rows = rows(for: ids.compactMap(tree.node), in: tree)
             let list = ListPanel(rows, label: "More bookmarks", highlight: .hover, semantics: .menu)
             level = makeLevel(folder: nil, list: list, name: name)
         }
@@ -115,13 +118,13 @@ final class BookmarkFolderMenu {
 
     // MARK: Lists
 
-    private static func rows(for bookmarks: [Bookmark], in tree: BookmarkTree) -> [ListItem] {
+    private func rows(for bookmarks: [Bookmark], in tree: BookmarkTree) -> [ListItem] {
         bookmarks.map { bookmark in
             .row(
                 ListRow(
                     id: bookmark.id,
                     title: BookmarkLook.title(of: bookmark),
-                    leading: BookmarkLook.leading(of: bookmark),
+                    leading: BookmarkLook.leading(of: bookmark, image: bookmark.url.flatMap { icons[$0] }),
                     showsDisclosure: bookmark.isFolder,
                     identifier: BookmarkLook.place(of: bookmark.id, in: tree)
                 )
@@ -132,7 +135,7 @@ final class BookmarkFolderMenu {
     /// The list of a folder, opened from the button or row named `name`.
     private func makeLevel(folder: Bookmark, tree: BookmarkTree, name: String) -> Level {
         let children = tree.children(of: folder.id)
-        var rows = Self.rows(for: children, in: tree)
+        var rows = rows(for: children, in: tree)
         if rows.isEmpty {
             rows.append(
                 .row(

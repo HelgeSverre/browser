@@ -259,9 +259,11 @@ extension JSInterpreter {
     {
         try step()
         var value = try get(holder, key)
-        if case .object = value {
+        switch value {
+        case .object, .bigInt:
             let toJSON = try getValue(value, "toJSON")
             if JSInterpreter.isCallable(toJSON) { value = try call(toJSON, this: value, [.string(key)]) }
+        default: break
         }
         if let replacer = state.replacer {
             value = try call(replacer, this: .object(holder), [.string(key), value])
@@ -270,7 +272,7 @@ extension JSInterpreter {
             switch wrapper.kind {
             case .number: value = .number(try toNumber(value))
             case .string: value = .string(try toString(value))
-            case .boolean: value = wrapper.primitive ?? value
+            case .boolean, .bigInt: value = wrapper.primitive ?? value
             default: break
             }
         }
@@ -279,6 +281,7 @@ extension JSInterpreter {
         case .boolean(let flag): return flag ? "true" : "false"
         case .string(let text): return JSInterpreter.quoteJSON(text)
         case .number(let number): return number.isFinite ? JSNumber.string(from: number) : "null"
+        case .bigInt: throw JSError.type("cannot serialize a BigInt as JSON")
         case .undefined, .symbol: return nil
         case .object(let object):
             if object.callable != nil { return nil }

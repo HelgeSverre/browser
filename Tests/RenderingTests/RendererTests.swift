@@ -10,6 +10,26 @@ import XCTest
 @testable import Rendering
 
 final class RendererTests: XCTestCase {
+    func testAutomaticReductionSamplesPixelCentersBeforeTheFirstMipLevel() throws {
+        let row: [UInt8] = (0..<6).flatMap { [0, UInt8($0 % 2) * 224, 0, 255] }
+        let source = try rgbaImage(width: 6, height: 3, pixels: row + row + row)
+        let list = DisplayList(
+            size: CGSize(width: 5, height: 4),
+            commands: [
+                .image(source, CGRect(x: 0, y: 0, width: 5, height: 2)),
+                .image(source, CGRect(x: 0, y: 2, width: 4, height: 2)),
+            ]
+        )
+        func check(_ image: CGImage) {
+            // Map destination centers to the source and truncate the bilinear weights to sixteenths.
+            XCTAssertEqual((0..<5).map { pixel(image, x: $0, y: 0)[1] }, [14, 168, 112, 70, 196])
+            XCTAssertEqual((0..<4).map { pixel(image, x: $0, y: 2)[1] }, [56, 56, 168, 168])
+        }
+        check(try SoftwareRenderer.render(list))
+        try requireMetal()
+        check(try MetalRenderer().render(list))
+    }
+
     func testImageRenderingInheritsAndKeepsIntegralEnlargementsSharp() throws {
         let colors: [UInt8] = [255, 0, 0, 255, 0, 0, 255, 255]
         let source = try rgbaImage(width: 2, height: 1, pixels: colors)
@@ -49,6 +69,73 @@ final class RendererTests: XCTestCase {
         try requireMetal()
         let gpu = try MetalRenderer()
         compare(try gpu.render(result.displayList), defaultImage: try gpu.render(reference))
+    }
+
+    func testObjectPositionUsesTheSpaceLeftByTheFittedImage() throws {
+        let red: [UInt8] = [255, 0, 0, 255]
+        let blue: [UInt8] = [0, 0, 255, 255]
+        let white: [UInt8] = [255, 255, 255, 255]
+        let source = try rgbaImage(width: 2, height: 1, pixels: red + blue)
+        let result = LayoutEngine.render(
+            HTMLParser.parse(
+                "<img src=a><img src=a class=small><img src=a class=edge><img src=a class=corner>"
+            ),
+            css: """
+                body { margin: 0 }
+                img { display: block; width: 8px; height: 8px; image-rendering: pixelated;
+                      object-fit: cover; object-position: 25% }
+                .small { object-fit: contain; object-position: center 75% }
+                .edge { object-fit: scale-down; object-position: bottom 1px right 2px }
+                .corner { object-position: top right; object-position: left top 2px }
+                """,
+            viewport: CGSize(width: 10, height: 32),
+            images: ["a": source]
+        )
+        func check(_ image: CGImage) {
+            XCTAssertEqual(pixel(image, x: 5, y: 4), red)
+            XCTAssertEqual(pixel(image, x: 6, y: 4), blue)
+            XCTAssertEqual(pixel(image, x: 8, y: 4), white)
+            XCTAssertEqual(pixel(image, x: 1, y: 10), white)
+            XCTAssertEqual(pixel(image, x: 1, y: 11), red)
+            XCTAssertEqual(pixel(image, x: 5, y: 22), blue)
+            XCTAssertEqual(pixel(image, x: 6, y: 22), white)
+            XCTAssertEqual(pixel(image, x: 0, y: 28), blue)
+        }
+        check(try SoftwareRenderer.render(result.displayList))
+        try requireMetal()
+        check(try MetalRenderer().render(result.displayList))
+    }
+
+    func testCoverReducesTheSourceCropIndependentlyOfAncestorClips() throws {
+        let stripe: [UInt8] = (0..<32).flatMap { [0, UInt8($0 / 2 % 2) * 224, 0, 255] }
+        let source = try rgbaImage(
+            width: 32,
+            height: 12,
+            pixels: Array(repeating: stripe, count: 12).flatMap { $0 }
+        )
+        let layout = LayoutEngine.render(
+            HTMLParser.parse("<img src=a><div><img src=a></div><img src=a class=left>"),
+            css: """
+                body { margin: 0 }
+                img { display: block; width: 7px; height: 4px; object-fit: cover }
+                div { width: 2px; overflow: hidden }
+                .left { object-position: left }
+                """,
+            viewport: CGSize(width: 8, height: 12),
+            images: ["a": source]
+        )
+        func check(_ image: CGImage) {
+            // The centered crop encloses columns 5…26. Each adjacent pair
+            // contains one green and one black sample, regardless of outer clipping.
+            for x in 0..<7 {
+                XCTAssertEqual(pixel(image, x: x, y: 0), [0, 112, 0, 255])
+                XCTAssertEqual(pixel(image, x: x, y: 4), x < 2 ? [0, 112, 0, 255] : [255, 255, 255, 255])
+            }
+            XCTAssertEqual(pixel(image, x: 0, y: 8), [0, 56, 0, 255])
+        }
+        check(try SoftwareRenderer.render(layout.displayList))
+        try requireMetal()
+        check(try MetalRenderer().render(layout.displayList))
     }
 
     func testImageRenderingScalesCanvasBeforeClippingItsPixels() throws {
@@ -726,19 +813,30 @@ final class RendererTests: XCTestCase {
     }
 
     func testFilteredAlphaRoundsAfterBlendingWithTheBackdrop() throws {
-        let list = LayoutEngine.render(
-            HTMLParser.parse("<div></div>"),
-            css: """
-                body { margin:0; background:white }
-                div { margin-left:1px; width:2px; height:1px; background:#204080; filter:opacity(50%) }
-                """,
-            viewport: CGSize(width: 4, height: 2)
-        ).displayList
-        let image = try SoftwareRenderer.render(list)
-        XCTAssertEqual(pixel(image, x: 1, y: 0), [144, 160, 192, 255])
-        if MTLCreateSystemDefaultDevice() != nil {
-            let metal = try MetalRenderer().render(list)
-            XCTAssertEqual(pixel(metal, x: 1, y: 0), [144, 160, 192, 255])
+        let document = HTMLParser.parse("<div></div>")
+        let filtered: [UInt8] = [144, 160, 192, 255]
+        let declarations: [(String, [UInt8])] = [
+            ("", filtered),
+            ("opacity: 1", filtered),
+            ("opacity: invalid", filtered),
+            ("opacity: -50%", [255, 255, 255, 255]),
+        ]
+        for (declaration, expected) in declarations {
+            let list = LayoutEngine.render(
+                document,
+                css: """
+                    body { margin:0; background:white }
+                    div { margin-left:1px; width:2px; height:1px; background:#204080;
+                          filter:opacity(50%); \(declaration) }
+                    """,
+                viewport: CGSize(width: 4, height: 2)
+            ).displayList
+            let software = try SoftwareRenderer.render(list)
+            XCTAssertEqual(pixel(software, x: 1, y: 0), expected, declaration)
+            if MTLCreateSystemDefaultDevice() != nil {
+                let metal = try MetalRenderer().render(list)
+                XCTAssertEqual(pixel(metal, x: 1, y: 0), expected, declaration)
+            }
         }
     }
 
@@ -878,6 +976,79 @@ final class RendererTests: XCTestCase {
                     "Text coverage changed in frame \(index) at scale \(scale)"
                 )
             }
+        }
+    }
+
+    func testOpaqueTextColorsUseTheGlyphMaskOverColoredBackgrounds() throws {
+        let font = CTFontCreateWithName("Verdana" as CFString, 17, nil)
+        let size = CGSize(width: 48, height: 24)
+        let renderer = MTLCreateSystemDefaultDevice() == nil ? nil : try MetalRenderer()
+        func text(_ ink: Color) -> DrawCommand {
+            .text("Fig", font, ink, origin: CGPoint(x: 3.25, y: 17.5), spacing: .init())
+        }
+        let clip = DrawCommand.clip(CGRect(x: 5, y: 3, width: 19, height: 16), radius: 0)
+        for scale in [1.0, 2.0] {
+            let mask = DisplayList(size: size, commands: [clip, text(Color(repeating: 1)), .restore])
+            let coverage = rgbaBytes(try SoftwareRenderer.render(mask, scale: scale))
+            XCTAssertTrue(coverage.contains { $0 > 0 && $0 < 255 })
+            let pairs: [(SIMD4<UInt8>, SIMD4<UInt8>)] = [
+                ([175, 211, 73, 255], [21, 38, 55, 255]),
+                ([27, 55, 98, 255], [254, 223, 82, 255]),
+            ]
+            for (ink, background) in pairs {
+                let fill = DrawCommand.fill(
+                    CGRect(origin: .zero, size: size),
+                    Color(background) / 255,
+                    radius: 0
+                )
+                let glyphs = text(Color(ink) / 255)
+                // Independently truncate the two contributions of an 8-bit coverage mask.
+                let expected = coverage.indices.map { i -> UInt8 in
+                    let channel = i % 4
+                    let alpha = Int(coverage[i - channel + 3])
+                    let source = Int(ink[channel]) * (alpha + 1) / 256
+                    let backdrop = Int(background[channel]) * (256 - alpha) / 256
+                    return UInt8(source + backdrop)
+                }
+                let outer = CGRect(x: -26, y: -10.25, width: 98, height: 48)
+                for commands: [DrawCommand] in [
+                    [fill, clip, glyphs, .restore],
+                    [fill, .clip(outer, radius: 24), clip, glyphs, .restore, .restore],
+                ] {
+                    let list = DisplayList(size: size, commands: commands)
+                    XCTAssertTrue(try rgbaBytes(SoftwareRenderer.render(list, scale: scale)) == expected)
+                    if let renderer {
+                        XCTAssertTrue(try rgbaBytes(renderer.render(list, scale: scale)) == expected)
+                    }
+                }
+            }
+        }
+    }
+
+    func testGlyphsRespectRoundedCornersFractionalEdgesAndExclusions() throws {
+        let font = CTFontCreateWithName("Helvetica-Bold" as CFString, 36, nil)
+        let rect = CGRect(x: 0, y: 0, width: 100, height: 100)
+        let fill = DrawCommand.fill(rect, color(0, 0, 0), radius: 0)
+        let text = DrawCommand.text("H", font, color(1, 1, 1), origin: CGPoint(x: 3, y: 34), spacing: .init())
+        let renderer = MTLCreateSystemDefaultDevice() == nil ? nil : try MetalRenderer()
+        // Both samples lie inside the left stem. Only the upper one is outside the circle.
+        let cases: [(DrawCommand, UInt8, UInt8)] = [
+            (.clip(rect, radius: 0), 255, 255),
+            (.clip(rect, radius: 50), 0, 255),
+            (.clip(rect.offsetBy(dx: 8.5, dy: 0), radius: 0), 128, 128),
+            (.clipOut(CGRect(x: 0, y: 0, width: 16, height: 40), radii: .zero), 0, 0),
+        ]
+        for (clip, top, bottom) in cases {
+            let list = DisplayList(
+                size: rect.size,
+                commands: [fill, clip, .clip(rect, radius: 0), text, .restore, .restore]
+            )
+            func check(_ image: CGImage) {
+                XCTAssertEqual(pixel(image, x: 8, y: 12)[0], top, accuracy: 1)
+                XCTAssertEqual(pixel(image, x: 8, y: 30)[0], bottom, accuracy: 1)
+            }
+            try check(SoftwareRenderer.render(list))
+            if let renderer { try check(renderer.render(list)) }
         }
     }
 
@@ -1093,6 +1264,14 @@ final class RendererTests: XCTestCase {
                 ),
                 .shadow(BoxShadow(rect, color: color(1, 0, 0), spread: 2)),
                 .shadow(BoxShadow(rect, color: color(0, 1, 0), spread: 1, inset: true)),
+                .shadow(
+                    BoxShadow(
+                        CGRect(x: 2, y: 4, width: 16, height: 18),
+                        color: color(0.2, 0.4, 0.8, 0.4),
+                        blur: 2,
+                        offset: CGSize(width: 20, height: 0)
+                    )
+                ),
             ]
         )
         for scale in [1, 2] {
@@ -1103,6 +1282,11 @@ final class RendererTests: XCTestCase {
             XCTAssertEqual(pixel(software, x: 14 * scale, y: 14 * scale), [0, 0, 0, 0])
             XCTAssertGreaterThan(pixel(software, x: 14 * scale, y: 21 * scale)[3], 180)
             XCTAssertEqual(pixel(software, x: 11 * scale, y: 21 * scale), [13, 26, 39, 255])
+            // At the blurred left edge, the mask scales both the premultiplied ink and its alpha.
+            XCTAssertEqual(
+                pixel(software, x: 22 * scale, y: 14 * scale),
+                scale == 1 ? [13, 28, 56, 69] : [11, 24, 49, 60]
+            )
             if MTLCreateSystemDefaultDevice()?.supportsFamily(.apple2) == true {
                 let metal = try MetalRenderer().render(list, scale: Double(scale))
                 XCTAssertTrue(rgbaBytes(metal) == rgbaBytes(software))
@@ -1155,7 +1339,13 @@ final class RendererTests: XCTestCase {
         )
         let software = try SoftwareRenderer.render(list)
         XCTAssertEqual(pixel(software, x: 0, y: 0), [58, 170, 117, 255])
-        XCTAssertEqual(rgbaBytes(try MetalRenderer().render(list)), rgbaBytes(software))
+        let device = try XCTUnwrap(MTLCreateSystemDefaultDevice())
+        let preferred = MetalRenderer.Backdrop.preferred(on: device)
+        // Also exercise compositing without attachment reads on hosts that support them.
+        for mode in preferred == .copy ? [.copy] : [preferred, .copy] {
+            let renderer = try MetalRenderer(device: device, format: .rgba8Unorm, backdrop: mode)
+            XCTAssertEqual(rgbaBytes(try renderer.render(list)), rgbaBytes(software))
+        }
     }
 
     private func requireMetal() throws {

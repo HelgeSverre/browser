@@ -566,6 +566,41 @@ extension ViewportTests {
         #expect(barTitles(of: browser) == ["Second", "Work in progress"])
     }
 
+    @Test func folderRemovalRequiresConfirmationOfTheCurrentContents() throws {
+        let browser = makeBrowser()
+        defer { for tab in browser.tabs { tab.close() } }
+        let (window, _, ids) = try windowWithBookmarks(in: browser)
+        let other = browser.openWindow().bookmarks.store
+        let folder = ids["Reading"]
+        func confirmAfter(_ edit: (inout BookmarkTree) throws -> Void) throws {
+            var answer: BookmarkController.Answer?
+            window.bookmarks.confirmRemoval = { _, _, _, done in answer = done }
+            window.bookmarks.delete(folder)
+            let confirm = try #require(answer)
+            try other.update(edit)
+            confirm(true)
+        }
+
+        let extra = try link("Extra", "/extra")
+        try confirmAfter { try $0.add(extra, to: ids["Work"], at: nil) }
+        try #require(other.value.node(extra.id) == extra)
+
+        // A nested replacement keeps the count, and an edit can even keep every ID.
+        let replacement = try link("Replacement", "/replacement")
+        try confirmAfter {
+            $0.remove(extra.id)
+            try $0.add(replacement, to: ids["Work"], at: nil)
+        }
+        try #require(other.value.node(replacement.id) == replacement)
+        try confirmAfter { $0.rename(replacement.id, "Revised") }
+        try #require(other.value.node(replacement.id)?.title == "Revised")
+
+        // An unrelated edit survives and leaves the fresh confirmation valid.
+        try confirmAfter { $0.rename(ids["Alpha"], "First") }
+        #expect(barTitles(of: browser) == ["First", "Beta"])
+        #expect(other.value.node(replacement.id) == nil)
+    }
+
     @Test func aRightClickOffersTheSameCommandsForTheBookmarkUnderIt() throws {
         let browser = makeBrowser()
         defer { for tab in browser.tabs { tab.close() } }

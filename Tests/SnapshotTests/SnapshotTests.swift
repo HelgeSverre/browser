@@ -134,6 +134,43 @@ struct SnapshotTests {
         #expect(result.output.isEmpty)
     }
 
+    @Test(arguments: [false, true])
+    func captureStopsAtWindowLoad(missing: Bool) async throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        func file(_ name: String) -> String { folder.appending(path: name).path }
+        let box = "<body style='margin:0'><div style='height:8px;background:red'></div>"
+        let html =
+            box + """
+                <script>
+                  const script = document.createElement("script");
+                  script.src = "change.js";
+                  script.onerror = () => { document.title = "missing"; };
+                  window.addEventListener("load", () => {
+                    document.title += " loaded";
+                    document.querySelector("div").style.backgroundColor = "green";
+                    setTimeout(() => { document.title = "late"; }, 0);
+                  });
+                  document.head.appendChild(script);
+                </script>
+                """
+        if !missing {
+            try Data("document.title = 'ran';".utf8).write(to: folder.appending(path: "change.js"))
+        }
+        try Data(html.utf8).write(to: folder.appending(path: "page.html"))
+        let reference = box.replacingOccurrences(of: "red", with: "green")
+        try Data(reference.utf8).write(to: folder.appending(path: "reference.html"))
+        let expected = await run([file("reference.html"), file("reference.png"), "8", "8"])
+        try #require(expected.status == 0)
+        let result = await run([
+            file("page.html"), file("shot.png"), "8", "8", "--scripts",
+            "--compare", file("reference.png"), file("diff.png"),
+        ])
+        #expect(result.output.hasPrefix(missing ? "missing loaded · " : "ran loaded · "))
+        #expect(result.status == 0, "\(result.output) \(result.errors)")
+    }
+
     @Test("Help succeeds, a failed load returns status 1 and differing pixels return status 3")
     func exitStatus() async throws {
         let help = await run(["--help"])
@@ -168,6 +205,18 @@ struct SnapshotTests {
         #expect(changed.status == 3)
         #expect(changed.output.hasSuffix("16 of 64 pixels differ\n"))
         #expect(try PNG.read(URL(fileURLWithPath: file("blue-diff.png"))).width == 8)
+
+        let measure = """
+            <style>body { margin:0; height:100vh }</style><body><script>
+              const box = document.body.getBoundingClientRect();
+              document.title = [box.width, box.height].join();
+            </script>
+            """
+        try Data(measure.utf8).write(to: folder.appending(path: "measure.html"))
+        let measured = await run([
+            file("measure.html"), file("measure.png"), "24", "18", "--scripts", "--scale", "2",
+        ])
+        #expect(measured.output.hasPrefix("24,18 · "))
 
         let missing = await run([file("missing.html"), file("missing.png"), "8", "8"])
         #expect(missing.status == 1)

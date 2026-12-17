@@ -85,6 +85,22 @@ final class SettingsNavigation: NSView {
 
     private var headingHeight: CGFloat { heading.fittingSize.height }
 
+    /// On narrow pages keep the sections in reading order across as many lines as needed.
+    func stackedFrames(width: CGFloat) -> [NSRect] {
+        let style = NavigationItemStyle.self
+        var x: CGFloat = 0
+        var y: CGFloat = 0
+        return items.map { item in
+            let itemWidth = min(item.fittingWidth, width)
+            if x > 0 && x + itemWidth > width {
+                x = 0
+                y += style.height + style.gap
+            }
+            defer { x += itemWidth + style.gap }
+            return NSRect(x: x, y: y, width: itemWidth, height: style.height)
+        }
+    }
+
     override var intrinsicContentSize: NSSize {
         let style = NavigationItemStyle.self
         let count = CGFloat(items.count)
@@ -105,10 +121,8 @@ final class SettingsNavigation: NSView {
         super.layout()
         let style = NavigationItemStyle.self
         if isStacked {
-            var x: CGFloat = 0
-            for item in items {
-                item.frame = NSRect(x: x, y: 0, width: item.fittingWidth, height: style.height)
-                x += item.fittingWidth + style.gap
+            for (item, frame) in zip(items, stackedFrames(width: bounds.width)) {
+                item.frame = frame
             }
             return
         }

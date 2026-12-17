@@ -124,6 +124,10 @@ final class StartPage: NSView {
         needsLayout = true
     }
 
+    func refreshIcons() {
+        for tile in tiles { tile.icon = host?.icons[tile.favorite.url] }
+    }
+
     private func show(_ favorites: [Favorite]) {
         guard favorites != self.favorites else { return }
         self.favorites = favorites
@@ -135,6 +139,7 @@ final class StartPage: NSView {
             return tile
         }
         favoritesRow.items = tiles
+        refreshIcons()
         linkKeyLoop()
         needsLayout = true
     }

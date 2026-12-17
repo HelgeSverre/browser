@@ -74,7 +74,7 @@ struct WebPlatformTests {
             url: OfflineTransport.origin
         )
         defer { finish(page) }
-        try await page.prepare(session: session)
+        try await page.prepare(session: session, viewport: .init(size: viewport))
         let report = try await completion(of: page, session: session)
         #expect(report.status == 0, Comment(rawValue: report.message ?? "Harness error"))
         #expect(report.tests.map(\.name) == names)
@@ -98,24 +98,44 @@ struct WebPlatformTests {
             url: OfflineTransport.origin
         )
         defer { finish(page) }
-        try await page.prepare(session: session)
+        try await page.prepare(session: session, viewport: .init(size: viewport))
         let report = try await completion(of: page, session: session)
         #expect(report.status == 0)
         #expect(report.tests.map(\.status) == [1, 0])
     }
 
+    @Test("A missing fixture cannot satisfy a rejection assertion")
+    func missingFixture() async throws {
+        let session = OfflineTransport.session()
+        let page = Page(
+            html: """
+                <script src="/resources/testharness.js"></script>
+                <script src="/resources/testharnessreport.js"></script>
+                <script>
+                  promise_test(t => promise_rejects_js(t, TypeError, fetch('/absent.bin')));
+                </script>
+                """,
+            url: OfflineTransport.origin
+        )
+        defer { finish(page) }
+        try await page.prepare(session: session, viewport: .init(size: viewport))
+        await #expect(throws: OfflineTransport.MissingResources(paths: ["/absent.bin"])) {
+            try await completion(of: page, session: session)
+        }
+    }
+
     private func load(_ path: String, session: BrowserSession) async throws -> sending Page {
         let url = OfflineTransport.origin.appending(path: path)
-        let page = try await Page.load(url, session: session, viewportWidth: viewport.width)
+        let page = try await Page.load(url, session: session, viewport: .init(size: viewport))
         try #require(page.url == url)
         return page
     }
 
-    /// Check diagnostics even when an assertion report could not be decoded.
-    /// A missing asset fails the page without hiding its individual results.
+    /// Check diagnostics and outstanding resource failures even when no report arrived.
     private func finish(_ page: Page) {
         #expect(page.diagnostics.isEmpty, "\(page.url) \(page.diagnostics)")
         page.close()
+        #expect(throws: Never.self) { try OfflineTransport.checkResources() }
     }
 
     private func render(_ page: Page) throws -> CGImage {
@@ -134,6 +154,7 @@ struct WebPlatformTests {
         var signals = stream.makeAsyncIterator()
         repeat {
             if let report = try? JSONDecoder().decode(Report.self, from: Data(page.title.utf8)) {
+                try OfflineTransport.checkResources()
                 return report
             }
             let (next, fetching) = page.observeTasks(wake)

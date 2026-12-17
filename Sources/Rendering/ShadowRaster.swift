@@ -35,10 +35,13 @@ struct ShadowRaster {
             coverage = try Self.blurredMask(shape, radii: radii, blur: blur, in: bounds)
         }
 
-        let colors = (0...255).map { intensity -> SIMD4<UInt8> in
-            let alpha = color.w * Float(intensity)
-            let components = SIMD4(color.x, color.y, color.z, 1) * alpha
-            return SIMD4<UInt8>(clamping: SIMD4<Int32>(components.rounded(.toNearestOrAwayFromZero)))
+        // Premultiply the ink once, then apply the same 8-bit fixed-point mask as glyphs.
+        // A full mask has weight 256 and preserves every channel, including alpha.
+        let alpha = (color.w * 255).rounded()
+        let components = SIMD4(color.x, color.y, color.z, 1) * alpha
+        let ink = SIMD4<UInt16>(components.rounded(.toNearestOrAwayFromZero))
+        let colors = (0...255).map { intensity in
+            SIMD4<UInt8>(truncatingIfNeeded: (ink &* UInt16(intensity + 1)) &>> 8)
         }
         var data = Data(count: try checkedByteCount(width: width, height: height))
         data.withUnsafeMutableBytes { (buffer: UnsafeMutableRawBufferPointer) in

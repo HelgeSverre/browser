@@ -17,7 +17,6 @@ import Testing
             policy: ScriptPolicy(documentURL: url, headerValues: []),
             now: { .now },
             focus: DocumentFocus(document: document),
-            viewportWidth: 320,
             computedStyle: { _ in [:] }
         )
         weak var delivered: AnyObject?
@@ -51,6 +50,7 @@ import Testing
         try bridge.evaluate(
             """
             new MutationObserver(() => {}).observe(document.body, { childList: true });
+            document.body.attributes;
             document.body.append("pending");
             """
         )

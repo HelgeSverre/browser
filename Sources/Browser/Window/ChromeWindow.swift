@@ -11,7 +11,18 @@ final class ChromeWindow: NSWindow {
     weak var titleBarPointerTarget: NSView?
     private var windowedStripHeight: CGFloat = 0
 
+    /// Field editor commands collapse Return and Shift-Return into the same selector.
+    /// Keep the modifiers of the event being dispatched, including direct window dispatch.
+    private(set) var keyModifiers: NSEvent.ModifierFlags = []
+
     override func sendEvent(_ event: NSEvent) {
+        if event.type == .keyDown {
+            let saved = keyModifiers
+            keyModifiers = event.modifierFlags
+            defer { keyModifiers = saved }
+            super.sendEvent(event)
+            return
+        }
         if [.rightMouseDown, .otherMouseDown, .scrollWheel].contains(event.type) || event.isControlClick,
             let target = titleBarPointerTarget,
             !target.isHiddenOrHasHiddenAncestor,

@@ -126,6 +126,39 @@ struct InlineTests {
         #expect(abs(tracked.origin.x - next.origin.x - 4) < 0.01)
     }
 
+    @Test(arguments: ["aa,", "aa.", "aa"], [0.0, -1.0])
+    func collapsedSpaceKeepsPairKerning(first: String, tracking: Double) throws {
+        let style = "font:700 40px/50px system-ui; letter-spacing:\(tracking)px"
+        let font = try #require(render(first, style: style).runs.first?.font)
+        func advance(_ text: String) -> Double {
+            let string = attributedText(text, font: font, spacing: TextSpacing(letter: tracking))
+            return CTLineGetTypographicBounds(CTLineCreateWithAttributedString(string), nil, nil, nil)
+        }
+        let width = advance("\(first) bb")
+        let input = "\(first)  \n bb"
+        let fitting = Int(ceil(width))
+        let line = render(input, style: style, width: fitting)
+        let start = try #require(line.runs.first?.origin)
+        let end = try #require(line.runs.last?.origin)
+        #expect(start.y == end.y)
+        #expect(abs(end.x - advance("\(first) ")) <= 2.0 / 64)
+        let narrow = render(input, style: style, width: fitting - 1)
+        #expect(narrow.runs.last?.origin.y == start.y + 50)
+
+        let document = HTMLParser.parse("<a href='#next'>\(input)</a>")
+        let layout = LayoutEngine(
+            document,
+            css: "body { margin:0; \(style) } a { display:inline-block }",
+            viewport: CGSize(width: 300, height: 100),
+            images: [:],
+            fonts: [:]
+        )
+        let link = try #require(layout.paint(scroll: 0).links.first)
+        #expect(abs(link.rect.width - width) <= 1.0 / 64)
+        let match = try #require(layout.matches(for: "bb").first?.rects.first)
+        #expect(abs(match.minX - end.x) < 0.01)
+    }
+
     @Test(arguments: [1.0, 2.0])
     func trackedInlineFragmentsRoundPaintAdvanceWithoutChangingLinks(scale: Double) throws {
         let document = HTMLParser.parse("<a href='#next'><span>AZ</span> <span>CDEMXYZ</span></a>")
@@ -376,6 +409,16 @@ struct InlineTests {
             let second = try #require(line.runs.first { $0.text == "BB" }?.origin.y)
             #expect(second - first == (width == 36 ? 40 : 20))
         }
+    }
+
+    @Test func prettyWrappingReshapesTheSpaceBetweenMovedWords() throws {
+        let line = render(
+            "aaa, bbbb xx<br>bbbb xx",
+            style: "font:700 40px/50px system-ui; text-wrap:pretty"
+        )
+        let ends = line.runs.filter { $0.text == "xx" }
+        try #require(ends.count == 2)
+        #expect(ends[0].origin.x == ends[1].origin.x)
     }
 
     @Test(arguments: [125, 130])

@@ -140,6 +140,7 @@ public final class JSObject: CustomStringConvertible {
         case error
         case boolean
         case number
+        case bigInt
         case string
         case arguments
         case symbol
@@ -298,6 +299,18 @@ public final class JSObject: CustomStringConvertible {
         hostProperties = HostProperties(keys: keys, value: value, writable: writable)
     }
 
+    /// Test for an inherited ordinary property without invoking getters,
+    /// host callbacks or proxy traps. Stored prototype links are acyclic up
+    /// to the first proxy.
+    package func inheritsStoredProperty(_ name: String) -> Bool {
+        var current = prototype
+        while let holder = current, holder.proxy == nil {
+            if holder.storage[name] != nil { return true }
+            current = holder.prototype
+        }
+        return false
+    }
+
     /// String keys are managed by the host, including assignments to new names.
     /// Symbols retain ordinary property semantics.
     package func defineNamedProperties(
@@ -389,6 +402,7 @@ public final class JSObject: CustomStringConvertible {
     /// `CanonicalNumericIndexString` for integer-indexed exotic objects. A canonical numeric
     /// spelling that is not a non-negative integral index must not fall through to the prototype.
     static func integerIndexedKey(_ key: String) -> JSIntegerIndexedKey? {
+        if let index = arrayIndex(key) { return .index(index) }
         if key == "-0" { return .invalid }
         let number = JSNumber.parse(key)
         guard JSNumber.string(from: number) == key else { return nil }
@@ -579,7 +593,7 @@ public final class JSObject: CustomStringConvertible {
     }
 
     /// Drops every reference this object holds so that reference cycles in its graph can be freed.
-    func releaseReferences() {
+    package func releaseReferences() {
         hostProperties = nil
         hostState = nil
         storage = [:]
@@ -670,10 +684,14 @@ final class JSScope {
 
 /// UTF-16 views of string values. The engine stores Swift strings, so lone surrogates are not preserved.
 enum JSText {
-    static func unit(_ text: String, at index: Int) -> String? {
+    static func codeUnit(_ text: String, at index: Int) -> UInt16? {
         let units = text.utf16
         guard index >= 0, index < units.count else { return nil }
-        let unit = units[units.index(units.startIndex, offsetBy: index)]
+        return units[units.index(units.startIndex, offsetBy: index)]
+    }
+
+    static func unit(_ text: String, at index: Int) -> String? {
+        guard let unit = codeUnit(text, at: index) else { return nil }
         return String(decoding: [unit], as: UTF16.self)
     }
 

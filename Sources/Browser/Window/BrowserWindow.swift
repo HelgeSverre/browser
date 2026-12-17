@@ -12,6 +12,9 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, TabHost {
     private(set) weak var browser: Browser?
     private let session: BrowserSession
     let profile: UserProfile
+    private(set) lazy var history = HistoryController(store: profile.history)
+    private var historyObservation: Profile.Observation?
+    let icons: PageIcons
     private var settingsObservation: Profile.Observation?
     /// Where the profile wants the bookmarks, limited to the places the window can show them.
     private(set) var bookmarksPosition: ChromeLayout.Position {
@@ -32,7 +35,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, TabHost {
     }
     /// The bookmarks bar, the star and the bookmark commands.
     private(set) lazy var bookmarks = BookmarkController(window: self, bookmarks: profile.bookmarks)
-    private var chrome: ChromeView?
+    private(set) var chrome: ChromeView?
     /// The view of each tab that shows an internal page.
     private var internalViews: [TabID: NSView] = [:]
     private(set) var strip = TabStrip()
@@ -61,11 +64,16 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, TabHost {
     var groupEditor: TabGroupEditor?
     /// The panel that lists this window's tabs.
     let tabSearch = TabSearch()
+    let downloadsPanel: DownloadsPanel
+    private let downloads: DownloadList
 
     init(browser: Browser, session: BrowserSession, profile: UserProfile) {
         self.browser = browser
+        downloads = browser.downloads
+        downloadsPanel = DownloadsPanel(downloads: downloads, button: toolbar.downloads)
         self.session = session
         self.profile = profile
+        icons = browser.icons
         bookmarksPosition = ChromeLayout.supported(profile.settings.value.bookmarksPosition)
         if bookmarksPosition != .side { positionWithoutPanel = bookmarksPosition }
         if bookmarksPosition != .hidden { positionWhenShown = bookmarksPosition }
@@ -90,20 +98,30 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, TabHost {
 
     private func configureControls(in window: ChromeWindow) {
         for button in [
-            toolbar.back, toolbar.forward, toolbar.reload, toolbar.bookmarksPanel, tabStrip.newTab,
+            toolbar.back, toolbar.forward, toolbar.reload, toolbar.downloads, toolbar.bookmarksPanel,
+            tabStrip.newTab,
         ] {
             button.target = self
         }
-        address.onChange = { [weak self] text in self?.shown?.addressText = text }
+        address.onFocus = { [weak self] in self?.shown?.recordAddressInteraction() }
+        address.onChange = { [weak self] text in
+            guard let tab = self?.shown else { return }
+            tab.recordAddressInteraction()
+            tab.addressText = text
+        }
         address.onCommit = { [weak self] in
             guard let self, let shown else { return }
             // A value set without typing, as assistive technology does, reports no change.
             shown.addressText = address.text
             shown.go()
         }
-        address.onLeave = { [weak self] direction in self?.moveFocusIntoPage(direction) ?? false }
+        toolbar.onLeave = { [weak self] direction in self?.moveFocusIntoPage(direction) ?? false }
         connectSuggestions(among: { [weak self] in self?.browser?.windows ?? [] }, profile: profile)
+        historyObservation = profile.history.observe { [weak self] _, history in
+            if history.visits.isEmpty { self?.address.suggestions.close() }
+        }
         tabStrip.onSelect = { [weak self] id in self?.update { $0.select(id) } }
+        tabStrip.onToggleMute = { [weak self] id in self?.tabs[id]?.toggleAudioMute() }
         tabStrip.onClose = { [weak self] id in
             if let tab = self?.tabs[id] { self?.close(tab) }
         }
@@ -177,13 +195,19 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, TabHost {
     func openTab(
         beside source: BrowserTab? = nil,
         selected: Bool = true,
-        showing page: InternalPage? = .start
+        showing page: InternalPage? = .start,
+        placement: NewTabPlacement? = nil
     ) -> BrowserTab {
-        let tab = BrowserTab(session: session, settings: profile.settings)
+        let tab = BrowserTab(session: session, profile: profile, downloads: downloads)
         if let page { tab.show(page) }
         install(tab)
         update {
-            $0.insert(tab.id, after: source?.id, select: selected, placement: tabStripPreferences.placement)
+            $0.insert(
+                tab.id,
+                after: source?.id,
+                select: selected,
+                placement: placement ?? tabStripPreferences.placement
+            )
         }
         return tab
     }
@@ -203,6 +227,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, TabHost {
     @discardableResult
     func detach(_ tab: BrowserTab) -> BrowserTab {
         guard tabs[tab.id] === tab else { return tab }
+        developer.network.detach(tab)
         if shown === tab {
             conceal(tab)
             shown = nil
@@ -239,7 +264,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, TabHost {
             return
         }
         for entry in snapshot.strip.tabs {
-            let tab = BrowserTab(id: entry.id, session: session, settings: profile.settings)
+            let tab = BrowserTab(id: entry.id, session: session, profile: profile, downloads: downloads)
             let saved = snapshot.pages.first { $0.id == entry.id }
             if let url = saved?.url, url.isWebAddress {
                 tab.restore(url, title: saved?.title ?? "")
@@ -266,7 +291,9 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, TabHost {
     private func showContent(of tab: BrowserTab) {
         internalViews.removeValue(forKey: tab.id)?.removeFromSuperview()
         if let page = tab.page {
-            let view = InternalPageView.make(page, settings: profile.settings) { [weak tab] in tab?.show($0) }
+            let view = InternalPageView.make(page, settings: profile.settings, history: history) {
+                [weak tab] in tab?.show($0)
+            }
             internalViews[tab.id] = view
             pages.add(view)
         }
@@ -313,6 +340,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, TabHost {
 
     /// Hide a tab's viewport without telling its page: the document keeps its focused element.
     private func conceal(_ tab: BrowserTab) {
+        dismissFindBar()
         if let responder = window?.firstResponder as? NSView, responder.isDescendant(of: content(of: tab)) {
             tab.focus = .page
         } else if address.isEditing {
@@ -350,7 +378,15 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, TabHost {
     private func refreshStrip() {
         tabStrip.show(
             strip,
-            content: tabs.mapValues { TabStripView.Content(title: $0.title, isLoading: $0.load == .loading) }
+            content: tabs.mapValues { tab in
+                TabStripView.Content(
+                    title: tab.title,
+                    isLoading: tab.load == .loading,
+                    progress: tab.load == .loading ? tab.progress.fraction : nil,
+                    icon: tab.icon,
+                    audio: tab.audio
+                )
+            }
         )
         for case let page as StartPage in internalViews.values { page.stripDidChange() }
     }
@@ -359,15 +395,26 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, TabHost {
         toolbar.back.isEnabled = shown?.canGoBack == true
         toolbar.forward.isEnabled = shown?.canGoForward == true
         bookmarks.refreshStar()
+        developer.refreshPrompt()
     }
 
     // MARK: - TabHost
 
     func tab(_ tab: BrowserTab, changed change: BrowserTab.Change) {
         guard tabs[tab.id] === tab else { return }
-        if change == .title || change == .load { refreshStrip() }
+        if change == .history, let url = tab.current, tab.page == nil, icons[url] !== tab.icon {
+            icons[url] = tab.icon
+            for window in browser?.windows ?? [self] {
+                window.bookmarks.bar.refreshIcons()
+                window.bookmarks.panel.refreshIcons(for: url)
+                for case let page as StartPage in window.internalViews.values { page.refreshIcons() }
+            }
+        }
+        if change == .title || change == .load || change == .audio { refreshStrip() }
+        if change == .load { developer.network.updateRecording(for: tab) }
         if change == .page { showContent(of: tab) }
         if change == .title || change == .history { browser?.windowSession.record(self) }
+        if tab === shown, change == .history { dismissFindBar() }
         guard tab === shown else { return }
         // A navigation or an internal page takes away the page under a hovered link's address.
         if change == .load || change == .history || change == .page { linkStatus.hide() }
@@ -379,6 +426,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, TabHost {
         case .history, .load: refreshControls()
         case .console: developer.follow(tab)
         case .page, .network: developer.followNetwork(of: tab)
+        case .audio: break
         }
     }
 
@@ -402,6 +450,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, TabHost {
         settingsObservation?.cancel()
         developer.close()
         bookmarks.close()
+        downloadsPanel.panel.dismiss()
         for tab in closing {
             tab.host = nil
             tab.close()
@@ -431,7 +480,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, TabHost {
         WindowChrome.fullScreenOptions
     }
 
-    /// Tab from the address field goes to the first or last control of the selected page.
+    /// Tab past the toolbar enters the selected page at its first or last control.
     private func moveFocusIntoPage(_ direction: KeyboardNavigation.FocusDirection) -> Bool {
         if let shown, let view = internalViews[shown.id], let first = view.nextValidKeyView,
             first.isDescendant(of: view)

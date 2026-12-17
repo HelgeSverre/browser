@@ -9,9 +9,13 @@ final class TabStripView: NSView {
     struct Content: Equatable {
         var title: String
         var isLoading = false
+        var progress: Double?
+        var icon: NSImage?
+        var audio: TabAudio = .silent
     }
 
     var onSelect: (TabID) -> Void = { _ in }
+    var onToggleMute: (TabID) -> Void = { _ in }
     var onClose: (TabID) -> Void = { _ in }
     /// A right click or a control-click, on a tab or on empty space. The event is nil when
     /// assistive technology asks for a tab's menu.
@@ -228,20 +232,24 @@ final class TabStripView: NSView {
             if items[id] == nil {
                 items[id] = item
                 tabArea.addSubview(item)
-                // The pointer goes through the strip; these serve assistive technology and automation.
+                // Selection and close gestures go through the strip. The audio button
+                // handles its own presses so a background tab can be muted in place.
                 item.onSelect = { [weak self] in self?.onSelect(id) }
+                item.onToggleMute = { [weak self] in self?.onToggleMute(id) }
                 item.onClose = { [weak self] in self?.onClose(id) }
                 item.onShowMenu = { [weak self] in self?.onContextMenu(id, nil) }
                 // The tab speaks for its tile and title; they are not elements of their own.
                 item.setAccessibilityChildren([])
             }
-            // A pinned tab shows no title, but assistive technology still hears it, and that the
-            // tab is pinned.
+            // Keep the title and pinned status available to assistive technology.
             item.setAccessibilityHelp(strip.isPinned(id) ? "Pinned" : nil)
             item.moreActions = moreActions(for: id, closes: item.isPinned)
             item.title = title
-            item.leading = .letter(title, Self.hue(for: title))
+            item.leading = content[id]?.icon.map(Leading.image) ?? .letter(title, Self.hue(for: title))
             item.isLoading = content[id]?.isLoading ?? false
+            item.progress = content[id]?.progress
+            item.isAudible = content[id]?.audio == .playing
+            item.isMuted = content[id]?.audio == .muted
             item.isSelected = id == selected
             item.isWindowActive = isWindowActive
             item.setAccessibilityParent(self)
@@ -459,6 +467,7 @@ final class TabStripView: NSView {
         guard let hit = super.hitTest(point) else { return nil }
         var view: NSView? = hit
         while let current = view, current !== self {
+            if current is IconButton { return hit }
             if current is TabItem || current is Pill { return self }
             view = current.superview
         }
@@ -630,19 +639,20 @@ final class TabStripView: NSView {
         let grab = start.x - origin
         var isGivenUp = false
         var wasDragged = false
-        var destination = TabDrop.Destination.strip
-        defer { _ = self.destination(of: piece, heldAt: nil) }
+        defer { _ = destination(of: piece, heldAt: nil) }
         while let event = nextPointerEvent() {
             let point = convert(event.locationInWindow, from: nil)
             switch event.type {
             case .leftMouseUp:
                 guard drag != nil else { return isGivenUp || wasDragged ? nil : point }
-                endDrag(commit: destination == .strip)
+                let target = destination(of: piece, heldAt: event.locationInWindow)
+                if target == .strip { moveDrag(to: point.x) }
+                endDrag(commit: target == .strip)
                 guard case .tab(let id) = piece else { return nil }
-                switch destination {
+                switch target {
                 case .strip: break
                 case .outside: outsideDrop.drop(id, event.locationInWindow)
-                case .window, .newWindow: transfer.drop(id, destination)
+                case .window, .newWindow: transfer.drop(id, target)
                 }
                 return nil
             case .leftMouseDragged where !isGivenUp:
@@ -655,8 +665,7 @@ final class TabStripView: NSView {
                     }
                     wasDragged = true
                 }
-                destination = self.destination(of: piece, heldAt: event.locationInWindow)
-                switch destination {
+                switch destination(of: piece, heldAt: event.locationInWindow) {
                 case .strip: moveDrag(to: point.x)
                 // A tab held over a place that takes it waits in the strip where it was held last.
                 case .outside: if drag?.isAway == true { moveDrag(to: point.x) }
@@ -665,7 +674,7 @@ final class TabStripView: NSView {
             case .keyDown where event.keyCode == Self.escapeKey:
                 endDrag(commit: false)
                 isGivenUp = true
-                destination = self.destination(of: piece, heldAt: nil)
+                _ = destination(of: piece, heldAt: nil)
             default: continue
             }
         }

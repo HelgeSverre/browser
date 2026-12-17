@@ -488,15 +488,20 @@ struct ControlTests {
         #expect(activated == [0])
 
         // The wheel moves the rows by the points a trackpad reports, or by rows for each line.
-        for units in [CGScrollEventUnit.pixel, .line] {
-            let event = try scrollWheel(units, by: -3)
-            #expect(event.hasPreciseScrollingDeltas == (units == .pixel))
-            let before = list.scrollOffset
-            list.scrollWheel(with: event)
-            let step = event.hasPreciseScrollingDeltas ? event.scrollingDeltaY : event.scrollingDeltaY * 28
-            #expect(step != 0)
-            #expect(list.scrollOffset == min(1392, max(0, before - step)))
+        final class ScrollEvent: NSEvent {
+            var precise = false
+            override var hasPreciseScrollingDeltas: Bool { precise }
+            override var scrollingDeltaY: CGFloat { -3 }
+            override var locationInWindow: NSPoint { NSPoint(x: 20, y: 3) }
         }
+        let wheel = ScrollEvent()
+        wheel.precise = true
+        list.scrollWheel(with: wheel)
+        #expect(list.scrollOffset == 23)
+        wheel.precise = false
+        list.scrollWheel(with: wheel)
+        let lineHeight: CGFloat = 28
+        #expect(list.scrollOffset == 23 + 3 * lineHeight)
         list.scrollOffset = 5000
         #expect(list.scrollOffset == 1392)
         list.scrollOffset = -5

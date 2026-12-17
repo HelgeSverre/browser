@@ -136,7 +136,7 @@ final class JSParser {
 
     let tokens: [JSToken]
     let maximumTokens: Int
-    var sourcePositions: [JSSourcePosition]?
+    var sourcePositions: JSParseLocations.Positions?
     var index = 0
     var state: FunctionState
     // Depth limits bound the grammar independently of the native stack.
@@ -270,11 +270,34 @@ final class JSParser {
         }
     }
 
-    /// Parses the parameters and body given to the `Function` constructor.
-    func parseFunctionConstructorBody(name: String) throws -> JSFunctionNode {
-        let node = try function(name: name, isMethod: false)
-        guard current.kind == .eof else { throw JSSyntaxFailure("unexpected token after function body") }
-        try checkDeferredErrors()
+    /// Parse the two parts independently while applying early errors across the entire function.
+    static func parseDynamicFunction(
+        parameters: String,
+        body: String,
+        isAsync: Bool,
+        limits: JSExecutionLimits
+    ) throws -> JSFunctionNode {
+        let head = "(\(parameters)\n)"
+        let block = " {\n\(body)\n}"
+        guard head.utf8.count + block.utf8.count <= limits.maximumSourceLength else {
+            throw JSError.budgetExceeded("source is larger than maximumSourceLength")
+        }
+        // A comment or literal in the parameters must not consume any part of the body.
+        var tokens = try JSLexer(source: head, maximumTokens: limits.maximumTokens).lex()
+        tokens.removeLast()  // Replace the head's EOF with the body.
+        let bodyStart = tokens.count
+        tokens += try JSLexer(source: block, maximumTokens: limits.maximumTokens - bodyStart).lex()
+        let parser = JSParser(tokens: tokens, maximumTokens: limits.maximumTokens)
+        let node = try parser.function(
+            name: "anonymous",
+            isMethod: false,
+            isAsync: isAsync,
+            bodyStart: bodyStart
+        )
+        guard parser.current.kind == .eof else {
+            throw JSSyntaxFailure("unexpected token after function body")
+        }
+        try parser.checkDeferredErrors()
         return node
     }
 

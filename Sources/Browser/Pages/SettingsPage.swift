@@ -10,6 +10,8 @@ extension InternalPage.SettingsSection {
         case .tabs: .tabs
         case .bookmarks: .bookmark
         case .search: .search
+        case .history: .history
+        case .downloads: .download
         }
     }
 }
@@ -31,11 +33,13 @@ final class SettingsPage: NSView {
     /// Shows a stored value in each control.
     private var updates: [(Settings) -> Void] = []
     private var observation: Profile.Observation?
+    private var historyObservation: Profile.Observation?
 
     /// - Parameter show: Shows another internal page in the tab, as choosing a section does.
     init(
         section: InternalPage.SettingsSection,
         settings: Store<Settings>,
+        history: HistoryController,
         show: @escaping @MainActor (InternalPage) -> Void
     ) {
         self.section = section
@@ -61,7 +65,7 @@ final class SettingsPage: NSView {
         addSubview(scroll)
 
         title.automationIdentifier = "settings-title"
-        groups = groups(of: section).map { name, rows in
+        groups = groups(of: section, history: history).map { name, rows in
             let card = Card(rows: rows)
             card.label = name
             let header = SectionHeader(name)
@@ -98,7 +102,9 @@ final class SettingsPage: NSView {
     }
 
     /// The groups of a section, each a header over a card, in the order the page shows them.
-    private func groups(of section: InternalPage.SettingsSection) -> [(String, [SettingsRow])] {
+    private func groups(of section: InternalPage.SettingsSection, history: HistoryController) -> [(
+        String, [SettingsRow]
+    )] {
         switch section {
         case .appearance:
             [
@@ -150,6 +156,8 @@ final class SettingsPage: NSView {
                     ]
                 ),
             ]
+        case .downloads:
+            [("Location", [downloadFolder()])]
         case .bookmarks:
             [
                 (
@@ -178,7 +186,34 @@ final class SettingsPage: NSView {
             ]
         case .search:
             [("Search engine", [searchAddress()])]
+        case .history:
+            [("Saved visits", [historyRow(history)])]
         }
+    }
+
+    private func historyRow(_ history: HistoryController) -> SettingsRow {
+        let button = Button("Clear History…", kind: .destructive)
+        button.keyboardFocus = .always
+        button.onPress = { [weak button] in
+            if let window = button?.window { history.askToClear(in: window) }
+        }
+        let row = row("Browsing history", help: "", identifier: "setting-clear-history", control: button)
+        let update = { [weak row, weak button, weak history] in
+            guard let row, let button, let history else { return }
+            button.isEnabled = history.canClear
+            let count = history.store.value.visits.count
+            let visits = count == 1 ? "1 visit" : "\(count) visits"
+            row.help =
+                history.store.isReadOnly
+                ? "\(visits) in this read-only profile."
+                : "\(visits) saved. Only the latest \(BrowsingHistory.limit.formatted()) visits are kept."
+        }
+        update()
+        historyObservation = history.store.observe { [weak self] _, _ in
+            update()
+            self?.needsLayout = true
+        }
+        return row
     }
 
     /// A row whose control Tab reaches, and that shows the stored value through `update`.
@@ -189,14 +224,65 @@ final class SettingsPage: NSView {
         identifier: String,
         control: NSView,
         keyView: NSView? = nil,
-        update: @escaping (Settings) -> Void
+        update: ((Settings) -> Void)? = nil
     ) -> SettingsRow {
         control.automationIdentifier = identifier
         controls.append(keyView ?? control)
-        updates.append(update)
+        if let update { updates.append(update) }
         let row = SettingsRow(title, help: help, accessory: control)
         row.automationIdentifier = identifier + "-row"
         return row
+    }
+
+    private func downloadFolder() -> SettingsRow {
+        let title = "Download folder"
+        let field = TextField(store.value.downloadDirectory.path, label: title)
+        let commit: () -> Void = { [weak self, weak field] in
+            guard let self, let field else { return }
+            if field.text == store.value.downloadDirectory.path {
+                field.invalidMessage = nil
+                needsLayout = true
+                return
+            }
+            let path = (field.text as NSString).expandingTildeInPath
+            var directory: ObjCBool = false
+            let valid =
+                path.hasPrefix("/") && !path.contains("\0")
+                && FileManager.default.fileExists(atPath: path, isDirectory: &directory)
+                && directory.boolValue && FileManager.default.isWritableFile(atPath: path)
+            if !path.isEmpty && !valid {
+                field.invalidMessage = "Choose an existing, writable folder."
+            } else {
+                field.invalidMessage = nil
+                store.update { $0.downloadFolder = path.isEmpty ? nil : path }
+                field.text = store.value.downloadDirectory.path
+            }
+            needsLayout = true
+        }
+        field.onCommand = { [weak self, weak field] command in
+            switch command {
+            case .commit: commit()
+            case .cancel:
+                field?.invalidMessage = nil
+                field?.text = self?.store.value.downloadDirectory.path ?? ""
+                self?.needsLayout = true
+            default: return false
+            }
+            return true
+        }
+        field.onFocusChange = { focused in if !focused { commit() } }
+        return row(
+            title,
+            help: "Enter a folder path, or clear it to use Downloads.",
+            identifier: "setting-download-folder",
+            control: FieldColumn(field),
+            keyView: field.editor
+        ) { settings in
+            if !field.isFocused {
+                field.text = settings.downloadDirectory.path
+                field.invalidMessage = nil
+            }
+        }
     }
 
     private func toggle(
@@ -354,12 +440,14 @@ final class SettingsPage: NSView {
         let style = SettingsPageStyle.self
         let stacked = bounds.width < style.sideBySideWidth
         navigation.isStacked = stacked
+        let available = max(0, bounds.width - 2 * style.padding)
         let navigationSize = navigation.fittingSize
         navigation.frame = NSRect(
             x: style.padding,
             y: style.padding,
-            width: stacked ? max(0, bounds.width - 2 * style.padding) : style.navigationWidth,
-            height: navigationSize.height
+            width: stacked ? available : style.navigationWidth,
+            height: stacked
+                ? navigation.stackedFrames(width: available).last?.maxY ?? 0 : navigationSize.height
         )
         let left: CGFloat
         let top: CGFloat

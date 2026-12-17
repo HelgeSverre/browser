@@ -45,7 +45,7 @@ private final class ScriptTraversalFilter {
 }
 
 extension ScriptBridge {
-    func installTreeTraversal(on documentObject: JSObject) {
+    func installTreeTraversal(on prototype: JSHostInterface) {
         let nodeFilter = JSObject()
         for (name, value) in nodeFilterConstants {
             nodeFilter.defineConstant(name, value: .number(Double(value)))
@@ -53,8 +53,9 @@ extension ScriptBridge {
         window["NodeFilter"] = .object(nodeFilter)
 
         let iteratorPrototype = context.installHostInterface("NodeIterator")
-        documentObject.defineHostFunction("createNodeIterator") { [weak self] arguments in
+        prototype.method("createNodeIterator", length: 1) { [weak self] receiver, arguments in
             guard let self else { return .undefined }
+            _ = try wrappedParent(receiver, as: .document)
             let root = try wrappedNode(from: arguments.first)
             let filter = try ScriptTraversalFilter(bridge: self, arguments: arguments)
             let iterator = DOMNodeIterator(root: root, filter: filter.filter)
@@ -78,8 +79,9 @@ extension ScriptBridge {
         }
 
         let walkerPrototype = context.installHostInterface("TreeWalker")
-        documentObject.defineHostFunction("createTreeWalker") { [weak self] arguments in
+        prototype.method("createTreeWalker", length: 1) { [weak self] receiver, arguments in
             guard let self else { return .undefined }
+            _ = try wrappedParent(receiver, as: .document)
             let root = try wrappedNode(from: arguments.first)
             let filter = try ScriptTraversalFilter(bridge: self, arguments: arguments)
             let walker = DOMTreeWalker(root: root, filter: filter.filter)

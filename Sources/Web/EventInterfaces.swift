@@ -6,10 +6,13 @@ import JavaScript
 /// script values it references. In particular, detail can point back to the event.
 final class EventInterfaces {
     private let context: JSContext
-    private let origin = ContinuousClock.now
+    private let clock: PerformanceClock
     private let installTrusted: (JSObject) -> Void
     private let detail = JSHostSlot("detail")
+    private let timeStamp = JSHostSlot("timeStamp")
     private let target = JSHostSlot("target")
+    private let messageFields: MessageEventFields
+    private let errorFields = ErrorEventFields()
     private let wrappers = NSMapTable<DOMEvent, JSObject>(
         keyOptions: [.weakMemory, .objectPointerPersonality],
         valueOptions: .weakMemory
@@ -18,32 +21,50 @@ final class EventInterfaces {
     var installNativeProperties: (JSObject, DOMEvent) -> Void = { _, _ in }
     var afterCallback: () -> Void = {}
     var reportException: (Error) -> Void = { _ in }
+    var reportThrownValue: ((JSValue) -> Void)?
 
-    private lazy var eventPrototype = installEvent(custom: false)
-    private lazy var messagePrototype = context.installHostInterface(
-        "MessageEvent",
-        inheriting: eventPrototype
-    )
-    private lazy var customPrototype = installEvent(custom: true)
+    private(set) lazy var eventPrototype = installEvent("Event")
+    private lazy var messagePrototype = installEvent("MessageEvent")
+    private lazy var errorPrototype = installEvent("ErrorEvent")
+    private lazy var customPrototype = installEvent("CustomEvent")
+    private lazy var progressPrototype = installEvent("ProgressEvent")
     private(set) lazy var targetPrototype = installTarget()
-    private(set) lazy var listeners = ScriptEventListeners(context: context) { [weak self] callback, event in
+    private lazy var signalPrototype = ScriptAbortSignal.install(in: context, events: self)
+    private(set) lazy var listeners = ScriptEventListeners(context: context) {
+        [weak self] callback, event, handler in
         guard let self else { return }
         defer { afterCallback() }
         let object = wrap(event)
         do {
-            try context.invoke(callback, this: currentTarget(event, object), arguments: [.object(object)])
+            let receiver = currentTarget(event, object)
+            var legacy: [JSValue]?
+            if handler, event.type == "error", case .object(let target) = receiver,
+                target === context.globalObject
+            {
+                legacy = errorFields.handlerArguments(for: object)
+            }
+            let result = try context.reportingExceptions(to: reportThrownValue) {
+                try context.invoke(callback, this: receiver, arguments: legacy ?? [.object(object)])
+            }
+            if handler, case .boolean(let flag) = result, flag == (legacy != nil) {
+                event.preventDefault()
+            }
         } catch {
             reportException(error)
         }
     }
 
-    init(context: JSContext) {
+    init(context: JSContext, clock: PerformanceClock = PerformanceClock(), isWindow: Bool = true) {
         self.context = context
+        self.clock = clock
+        messageFields = MessageEventFields(context: context, isWindow: isWindow)
         installTrusted = context.unforgeableGetter("isTrusted") { .boolean(try Self.event($0).isTrusted) }
-        _ = targetPrototype
+        _ = signalPrototype
         _ = eventPrototype
         _ = customPrototype
+        _ = progressPrototype
         _ = messagePrototype
+        _ = errorPrototype
     }
 
     private func currentTarget(_ event: DOMEvent, _ object: JSObject) -> JSValue {
@@ -52,26 +73,65 @@ final class EventInterfaces {
         return wrapNode(current)
     }
 
-    private func bind(_ object: JSObject, to event: DOMEvent) {
+    private func bind(_ object: JSObject, to event: DOMEvent, created: ContinuousClock.Instant? = nil) {
         wrappers.setObject(object, forKey: event)
         object.hostState = event
+        timeStamp[object] = .number(clock.timestamp(at: created ?? clock.now()))
         installTrusted(object)
     }
 
     func wrap(_ event: DOMEvent, prototype: JSObject? = nil) -> JSObject {
         if let cached = wrappers.object(forKey: event) { return cached }
         let object = context.makeHostObject(prototype: prototype ?? eventPrototype)
-        bind(object, to: event)
+        bind(object, to: event, created: event.created)
         event.retainDuringDispatch(object)
         installNativeProperties(object, event)
         return object
     }
 
-    func dispatchMessage(_ event: DOMEvent, on receiver: JSObject, configure: (JSObject) -> Void) throws {
-        let object = wrap(event, prototype: event.type == "error" ? eventPrototype : messagePrototype)
+    func dispatchMessage(
+        _ type: String,
+        on receiver: JSObject,
+        data: JSValue,
+        origin: String = "",
+        source: JSValue = .null
+    ) throws {
+        try dispatch(DOMEvent(type: type), on: receiver, prototype: messagePrototype) { object in
+            try messageFields.initialize(object, in: context, data: data, origin: origin, source: source)
+        }
+    }
+
+    func dispatchError(_ info: ScriptErrorInfo, on receiver: JSObject, error: JSValue = .null) throws -> Bool
+    {
+        let event = DOMEvent(type: "error", cancelable: true)
+        try dispatch(event, on: receiver, prototype: errorPrototype) { object in
+            errorFields.initialize(object, info: info, error: error)
+        }
+        return !event.defaultPrevented
+    }
+
+    func dispatchProgress(_ type: String, on receiver: JSObject, loaded: Int, total: Int) throws {
+        try dispatch(DOMEvent(type: type), on: receiver, prototype: progressPrototype) { object in
+            Self.progress(object, computable: total > 0, loaded: Double(loaded), total: Double(total))
+        }
+    }
+
+    private static func progress(_ object: JSObject, computable: Bool, loaded: Double, total: Double) {
+        object.defineAccessor("lengthComputable") { .boolean(computable) }
+        object.defineAccessor("loaded") { .number(loaded) }
+        object.defineAccessor("total") { .number(total) }
+    }
+
+    func dispatch(
+        _ event: DOMEvent,
+        on receiver: JSObject,
+        prototype: JSObject? = nil,
+        configure: (JSObject) throws -> Void = { _ in }
+    ) throws {
+        let object = wrap(event, prototype: prototype)
         target[object] = .object(receiver)
-        configure(object)
-        guard let endpoint = receiver.hostState as? DOMEventTarget else { return }
+        try configure(object)
+        guard let endpoint = receiver.eventTarget else { return }
         try withExtendedLifetime(object) { _ = try endpoint.dispatchEvent(event) }
     }
 
@@ -96,17 +156,18 @@ final class EventInterfaces {
         }
         for (name, adding) in [("addEventListener", true), ("removeEventListener", false)] {
             interface.method(name, length: 2) { [weak self] value, arguments in
-                guard let self, let target = try receiver(value).hostState as? DOMEventTarget else {
-                    throw JSError.type("Expected an EventTarget")
-                }
-                try listeners.update(arguments, on: target, adding: adding)
+                guard let self else { return .undefined }
+                let object = try receiver(value)
+                guard let target = object.eventTarget else { throw JSError.type("Expected an EventTarget") }
+                let registrations = (object.hostState as? ScriptAbortSignal)?.listeners ?? listeners
+                try registrations.update(arguments, on: target, adding: adding)
                 return .undefined
             }
         }
         interface.method("dispatchEvent", length: 1) { [weak self] value, arguments in
             guard let self else { return .undefined }
             let source = try receiver(value)
-            guard let endpoint = source.hostState as? DOMEventTarget,
+            guard let endpoint = source.eventTarget,
                 case .object(let object) = arguments.first
             else {
                 throw JSError.type("Expected an EventTarget and an Event")
@@ -138,12 +199,13 @@ final class EventInterfaces {
         return .object(object)
     }
 
-    private func installEvent(custom: Bool) -> JSObject {
-        let name = custom ? "CustomEvent" : "Event"
+    private func installEvent(_ name: String) -> JSObject {
+        let custom = name == "CustomEvent"
+        let message = name == "MessageEvent"
         let interface = context.installHostInterface(
             name,
             length: 1,
-            inheriting: custom ? eventPrototype : nil
+            inheriting: name == "Event" ? nil : eventPrototype
         ) {
             [weak self] object, arguments in
             guard let self, let first = arguments.first else { throw JSError.type("Missing event type") }
@@ -164,18 +226,82 @@ final class EventInterfaces {
             event.composed = try member("composed").isTruthy
             event.isTrusted = false
             if custom { detail[object] = try Self.detailValue(member("detail")) }
+            if message {
+                let data = try Self.detailValue(member("data"))
+                let lastEventID = try eventString(member("lastEventId"))
+                let origin = try eventString(member("origin"))
+                try messageFields.validatePorts(member("ports"), in: context)
+                let source = try messageFields.validateSource(member("source"), in: context)
+                try messageFields.initialize(
+                    object,
+                    in: context,
+                    data: data,
+                    origin: origin,
+                    lastEventID: lastEventID,
+                    source: source
+                )
+            }
+            if name == "ErrorEvent" {
+                let column = try UInt32(bitPattern: context.int32(member("colno")))
+                let error = try Self.detailValue(member("error"))
+                let filename = try eventString(member("filename"))
+                let line = try UInt32(bitPattern: context.int32(member("lineno")))
+                let info = try ScriptErrorInfo(
+                    message: eventString(member("message")),
+                    filename: filename,
+                    line: line,
+                    column: column
+                )
+                errorFields.initialize(object, info: info, error: error)
+            }
+            if name == "ProgressEvent" {
+                func number(_ key: String) throws -> Double {
+                    let value = try member(key)
+                    if case .undefined = value { return 0 }
+                    let result = try context.number(value)
+                    guard result.isFinite else { throw JSError.type("Invalid progress value") }
+                    return result
+                }
+                try Self.progress(
+                    object,
+                    computable: member("lengthComputable").isTruthy,
+                    loaded: number("loaded"),
+                    total: number("total")
+                )
+            }
             bind(object, to: event)
         }
-        interface.method(custom ? "initCustomEvent" : "initEvent", length: 1) {
+        if name == "ProgressEvent" { return interface.prototype }
+        if name == "ErrorEvent" {
+            errorFields.install(on: interface)
+            return interface.prototype
+        }
+        interface.method("init" + name, length: 1) {
             [weak self] receiver, arguments in
             let event = try Self.event(receiver)
             guard let self, case .object(let object) = receiver, !custom || detail[object] != nil,
+                !message || messageFields.isMessage(object),
                 let first = arguments.first
             else {
                 throw JSError.type("Invalid event initialization")
             }
             let type = try context.string(first)
             guard !event.dispatching else { return .undefined }
+            if message {
+                func argument(_ index: Int) -> JSValue { arguments.dropFirst(index).first ?? .undefined }
+                let origin = try eventString(argument(4))
+                let lastEventID = try eventString(argument(5))
+                let source = try messageFields.validateSource(argument(6), in: context)
+                try messageFields.validatePorts(argument(7), in: context)
+                try messageFields.initialize(
+                    object,
+                    in: context,
+                    data: Self.detailValue(argument(3)),
+                    origin: origin,
+                    lastEventID: lastEventID,
+                    source: source
+                )
+            }
             event.initialize(
                 type: type,
                 bubbles: arguments.dropFirst().first?.isTruthy ?? false,
@@ -185,7 +311,9 @@ final class EventInterfaces {
             if custom { detail[object] = Self.detailValue(arguments.dropFirst(3).first ?? .undefined) }
             return .undefined
         }
-        if custom {
+        if message {
+            messageFields.install(on: interface)
+        } else if custom {
             interface.getter("detail") { [detail] value in
                 guard case .object(let object) = value, let result = detail[object] else {
                     throw JSError.type("Expected a CustomEvent")
@@ -196,6 +324,11 @@ final class EventInterfaces {
             installEventMembers(interface)
         }
         return interface.prototype
+    }
+
+    private func eventString(_ value: JSValue) throws -> String {
+        if case .undefined = value { return "" }
+        return try context.string(value)
     }
 
     private static func detailValue(_ value: JSValue) -> JSValue {
@@ -212,9 +345,11 @@ final class EventInterfaces {
             }
         }
         interface.getter("type") { .string(try Self.event($0).type) }
-        interface.getter("timeStamp") { [origin] value in
-            let elapsed = try (Self.event(value).created - origin).components
-            return .number(Double(elapsed.seconds) * 1000 + Double(elapsed.attoseconds) / 1e15)
+        interface.getter("timeStamp") { [timeStamp] value in
+            guard case .object(let object) = value, let stamp = timeStamp[object] else {
+                throw JSError.type("Expected an Event")
+            }
+            return stamp
         }
         interface.getter("bubbles") { .boolean(try Self.event($0).bubbles) }
         interface.getter("cancelable") { .boolean(try Self.event($0).cancelable) }
@@ -271,5 +406,11 @@ final class EventInterfaces {
             try Self.event(receiver).stopImmediatePropagation()
             return .undefined
         }
+    }
+}
+
+extension JSObject {
+    fileprivate var eventTarget: DOMEventTarget? {
+        hostState as? DOMEventTarget ?? (hostState as? ScriptAbortSignal)?.target
     }
 }

@@ -83,6 +83,19 @@ import Testing
         #expect(!ElementSelector(":not(span, p)").matches(target))
     }
 
+    @Test func classIndexAndTokenSelectorsSplitOnlyAtASCIIWhitespace() {
+        let node = Node(tag: "p", attributes: ["class": "first\u{a0}last\tother"])
+        let selector = #".first\a0 last.other"#
+        let sheet = StyleSheet("\(selector) {color: red} .first {color: blue}", viewportWidth: 800)
+        #expect(ElementSelector(selector).matches(node))
+        #expect(ElementSelector("[class~='first\u{a0}last']").matches(node))
+        #expect(sheet.style(for: node)["color"] == "red")
+
+        node.setAttribute("class", value: "first\u{c}last other")
+        #expect(!ElementSelector(selector).matches(node))
+        #expect(sheet.style(for: node)["color"] == "blue")
+    }
+
     @Test func hostSelectorsAreValidButNeverMatchInDocumentScope() throws {
         let document = Node(tag: "#document")
         let root = Node(tag: "html", attributes: ["class": "active"])
@@ -256,6 +269,30 @@ import Testing
         #expect(ElementSelector(":nth-child(2n + 1)").matches(first))
         #expect(!ElementSelector(":nth-child(2n + 1)").matches(second))
         #expect(ElementSelector(":nth-child(2n + 1)").matches(third))
+    }
+
+    @Test func structuralSelectorsCountLiveElementSiblingsByNamespaceAndType() {
+        let parent = Node(tag: "div")
+        let first = Node(tag: "a")
+        let graphic = Node(tag: "a", namespace: .svg)
+        let last = Node(tag: "a")
+        let comment = Node(tag: "#comment")
+        for child in [first, comment, graphic, Node(tag: "#text"), last] { parent.append(child) }
+
+        let second = ElementSelector(":nth-child(2):nth-last-child(2)")
+        let lastLink = ElementSelector(":nth-of-type(2):nth-last-of-type(1)")
+        #expect(second.matches(graphic))
+        #expect(ElementSelector(":only-of-type").matches(graphic))
+        #expect(!ElementSelector(":first-child").matches(comment))
+        #expect(lastLink.matches(last))
+
+        parent.append(first)
+        #expect(!second.matches(graphic))
+        #expect(second.matches(last))
+        #expect(lastLink.matches(first))
+        parent.remove(last)
+        #expect(ElementSelector(":only-child:only-of-type:first-child:last-of-type").matches(last))
+        #expect(!lastLink.matches(last))
     }
 
     @Test func nthGrammarSeparatesSignsDimensionsAndOffsets() {

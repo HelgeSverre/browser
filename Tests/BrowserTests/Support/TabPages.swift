@@ -1,10 +1,17 @@
 import Foundation
+import Networking
 import Synchronization
 import Testing
 
 /// Serves the test pages from memory: each path is a page, a few answer slowly, fail or set cookies,
 /// and a page without a title of its own is titled with the cookies it was sent.
 final class TabPages: URLProtocol, @unchecked Sendable {
+    static func session() -> BrowserSession {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [TabPages.self]
+        return BrowserSession(configuration: configuration)
+    }
+
     private static let held = Mutex<(@Sendable () -> Void)?>(nil)
     static var readPending: Bool { held.withLock { $0 != nil } }
     static func finishRead() {
@@ -51,6 +58,11 @@ final class TabPages: URLProtocol, @unchecked Sendable {
                 <title>Escape</title><a href="about:settings">Settings</a>
                 <script>setTimeout(() => { location.href = "about:settings"; }, 0)</script>
                 """
+            case "/marked":
+                """
+                <title>Marked</title>
+                <link rel=icon href="data:image/gif;base64,R0lGODlhAgABAIAAAAAAAP///ywAAAAAAgABAAACAkwKADs=">
+                """
             case "/start":
                 "<title>First</title><a href='/next'>Next</a><div style='height:2400px'></div>"
             case "/hover":
@@ -63,6 +75,21 @@ final class TabPages: URLProtocol, @unchecked Sendable {
                   document.addEventListener("mousedown", event => {
                     document.title = "down " + Math.round(event.clientX) + " " + Math.round(event.clientY);
                   });
+                </script>
+                """
+            case "/two":
+                "<script>document.title = 'reload:' + history.state + ':' + history.length</script>"
+            case "/return":
+                "<script>if (history.state === null) history.back()</script>"
+            case "/steps":
+                """
+                <script>
+                  onpopstate = e => { document.title = e.state + ':' + history.length; };
+                  history.pushState(1, '', '/one');
+                  setTimeout(() => {
+                    history.pushState(2, '', '/two');
+                    document.title = history.state + ':' + history.length;
+                  }, 0);
                 </script>
                 """
             case "/redirect":
@@ -151,6 +178,34 @@ final class TabPages: URLProtocol, @unchecked Sendable {
                   });
                 </script>
                 """
+            case "/owner":
+                """
+                <script>
+                  const worker = new Worker('/work.js', {type: location.search.slice(1)});
+                  let last = 0, batch = 0;
+                  worker.onmessage = event => {
+                    if (!(event.data > last)) return;
+                    last = event.data;
+                    document.title = 'batch ' + (++batch);
+                    document.cookie = 'batch=' + batch;
+                    setTimeout(() => {
+                      document.title = 'timer';
+                      worker.postMessage(null);
+                    }, 0);
+                  };
+                </script>
+                """
+            case "/work.js":
+                """
+                fetch('/slow');
+                let total = 0, report = true;
+                self.onmessage = () => { report = true; };
+                setInterval(() => {
+                  for (let i = 1; i <= 500; i++) total += i;
+                  if (report) postMessage(total);
+                  report = false;
+                }, 0);
+                """
             case "/pending":
                 """
                 <a href="/next">Next</a>
@@ -236,6 +291,46 @@ final class TabPages: URLProtocol, @unchecked Sendable {
                   });
                 </script>
                 """
+            case "/viewport":
+                """
+                <style>body { margin:0 }</style><body>
+                <script>
+                  const initial = document.body.getBoundingClientRect();
+                  window.onload = () => {
+                    const loaded = document.body.getClientRects()[0];
+                    document.title = [Math.floor(initial.width), Math.floor(loaded.height)].join();
+                  };
+                </script>
+                <style>body { height:100vh }</style>
+                """
+            case "/embed":
+                """
+                <style>body{margin:0} iframe{display:block;width:100%;height:60px;border:0}</style>
+                <iframe src="/responsive"></iframe>
+                <script>if (location.search) setTimeout(() => {}, 60000)</script>
+                """
+            case "/responsive":
+                """
+                <style>body{margin:0} a{display:block;height:20px}</style><a href="/next">Link</a>
+                <script>
+                  function update() { document.querySelector('a').style.width = innerWidth / 2 + 'px'; }
+                  update();
+                  onresize = () => requestAnimationFrame(update);
+                </script>
+                """
+            case "/tree":
+                """
+                <script>
+                  function size(node) {
+                    let total = 1;
+                    for (const child of node.children) total += size(child);
+                    return total;
+                  }
+                  let root = { children: [] };
+                  for (let i = 1; i < 240; ++i) root = { children: [root] };
+                  for (let i = 0; i < 4; ++i) setTimeout(() => document.title = i + ':' + size(root), 0);
+                </script>
+                """
             case "/timer":
                 """
                 <title>Initial</title>
@@ -270,7 +365,7 @@ final class TabPages: URLProtocol, @unchecked Sendable {
         respond(
             data: Data(body.utf8),
             status: request.url?.path == "/answer" ? 404 : 200,
-            contentType: "text/html"
+            contentType: request.url?.pathExtension == "js" ? "text/javascript" : "text/html"
         )
     }
 

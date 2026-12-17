@@ -1,6 +1,9 @@
 import AppKit
 import Carbon.HIToolbox
 import DOM
+import Layout
+import Networking
+import Synchronization
 import Testing
 
 @testable import Browser
@@ -200,7 +203,7 @@ struct ViewportTests {
         </style>
         <a href="/before">Before</a>
         <section>
-          <iframe srcdoc='<style>body{margin:0}a{display:block;height:12px}</style><a href="/inside">Inside</a><a href="/second">Second</a>'></iframe>
+          <iframe srcdoc='<style>body{margin:0}div{height:20px;overflow-y:auto}a{display:block;height:12px}p{height:32px;margin:0}</style><div><a href="/inside" tabindex="1">Inside</a><p></p><a href="/second">Second</a></div>'></iframe>
           <i></i>
         </section>
         <a href="/after">After</a>
@@ -219,6 +222,9 @@ struct ViewportTests {
         let second = try #require(first.focusTargets.dropFirst(2).first)
         let after = try #require(first.focusTargets.last)
         let childDocument = try #require(first.documentID(forFocusTarget: inside.id))
+        #expect(first.documentID(forFocusTarget: before.id) == first.documentID)
+        #expect(first.documentID(forFocusTarget: after.id) == first.documentID)
+        #expect(first.documentID(forFocusTarget: second.id) == childDocument)
         let childViewport = try #require(first.documentViewports.first { $0.documentID == childDocument })
         let childOrigin = childViewport.rect.origin
         #expect(first.hit(at: CGPoint(x: childOrigin.x + 90, y: childOrigin.y + 5))?.cursor == "crosshair")
@@ -233,6 +239,13 @@ struct ViewportTests {
                     && $0.rect.intersects(childViewport.rect)
             }.min { $0.rect.minY < $1.rect.minY }
         )
+        let wheelPoint = CGPoint(x: childOrigin.x + 28, y: childOrigin.y + 10)
+        #expect(first.hit(at: wheelPoint)?.hasWheelTarget == true)
+        viewport.scroll(at: wheelPoint, by: 36)
+        try await waitFor { viewport.frameData?.hit(at: wheelPoint)?.focusID == second.id }
+        #expect(viewport.frameData?.request.scroll == first.request.scroll)
+        viewport.scroll(at: wheelPoint, by: -36)
+        try await waitFor { viewport.frameData?.hit(at: wheelPoint)?.focusID == inside.id }
         try click(viewport, at: childLink.rect)
         await viewport.pageTasks?.value
         #expect(activated == ["/inside"])
@@ -240,27 +253,97 @@ struct ViewportTests {
         viewport.moveFocus(.backward)
         await viewport.pageTasks?.value
         #expect(viewport.focusedTargetID == before.id)
-        viewport.moveFocus(.forward)
-        await viewport.pageTasks?.value
-        #expect(viewport.focusedTargetID == inside.id)
-        viewport.moveFocus(.forward)
-        await viewport.pageTasks?.value
-        #expect(viewport.focusedTargetID == second.id)
-        viewport.moveFocus(.forward)
-        await viewport.pageTasks?.value
-        #expect(viewport.focusedTargetID == after.id)
-        viewport.moveFocus(.backward)
-        await viewport.pageTasks?.value
-        #expect(viewport.focusedTargetID == second.id)
+        #expect(!childViewport.rect.intersects(second.bounds))
+        for (direction, targets) in [
+            (KeyboardNavigation.FocusDirection.forward, [inside, second, after]),
+            (.backward, [second, inside, before]),
+        ] {
+            for target in targets {
+                viewport.moveFocus(direction)
+                await viewport.pageTasks?.value
+                await viewport.drawing?.value
+                #expect(viewport.focusedTargetID == target.id)
+                if target.id == inside.id || target.id == second.id {
+                    let current = try #require(viewport.frameData)
+                    let link = try #require(current.focusTargets.first { $0.id == target.id })
+                    #expect(childViewport.rect.contains(link.bounds))
+                    #expect(current.inputRegions.contains { $0.focusID == target.id })
+                }
+            }
+        }
 
         viewport.pausePageTasks()
         try "<a href='/replacement'>Replacement</a>".write(to: file, atomically: true, encoding: .utf8)
         _ = try await viewport.content.navigate(to: file)
+        let replacement = try #require(try await viewport.content.frame(for: first.request, target: nil))
+        let replacementLink = try #require(replacement.focusTargets.first)
+        #expect(replacementLink.href == "/replacement")
+        #expect(replacement.focusDocuments == [replacementLink.id: replacement.documentID])
+        #expect(replacement.documentID(forFocusTarget: inside.id) == nil)
         #expect(
             try await viewport.content.nextTask(
                 input: DocumentInput(documentID: childLink.documentID, action: .focus(childLink.focusID))
             ) == nil
         )
+    }
+
+    @Test func navigationScriptsMeasureTheFirstLogicalViewport() async throws {
+        let browser = makeBrowser()
+        let tab = browser.openTab()
+        defer { tab.close() }
+        tab.viewport.zoom = PageZoom(percent: 200)
+        tab.addressText = "https://example.test/viewport"
+        tab.go()
+        await tab.loading?.value
+        await tab.viewport.drawing?.value
+        let size = try #require(tab.viewport.frameData?.request.cssSize)
+        #expect(tab.title == "\(Int(size.width)),\(Int(size.height))")
+    }
+
+    @Test(arguments: [false, true])
+    func childResizeRunsScheduledWorkWithoutFurtherInput(waiting: Bool) async throws {
+        _ = NSApplication.shared
+        let view = Viewport(frame: CGRect(x: 0, y: 0, width: 180, height: 100), session: TabPages.session())
+        defer { view.pausePageTasks() }
+        let url = try #require(URL(string: "https://example.test/embed\(waiting ? "?waiting" : "")"))
+        _ = try await view.content.navigate(to: url, viewport: view.initialLayoutViewport)
+        view.startPage()
+        try await waitFor { view.frameData?.focusTargets.first?.rects.first?.width == 90 }
+        if !waiting { await view.pageTasks?.value }
+        let initial = try #require(view.frameData?.documentViewports.first?.documentID)
+        for width: CGFloat in [240, 180] {
+            view.setFrameSize(CGSize(width: width, height: 100))
+            await view.drawing?.value
+            try await waitFor { view.frameData?.focusTargets.first?.rects.first?.width == width / 2 }
+            let frame = try #require(view.frameData)
+            #expect(frame.documentViewports.first?.documentID == initial)
+            #expect(frame.documentViewports.first?.rect.width == width)
+            #expect(
+                frame.hit(at: CGPoint(x: 105, y: 10))?.focusID
+                    == (width == 240 ? frame.focusTargets.first?.id : nil)
+            )
+        }
+    }
+
+    @Test func timerTreeWalksFinishWhileAnotherTaskObservesThePage() async throws {
+        let content = Content(session: TabPages.session())
+        let url = try #require(URL(string: "https://example.test/tree"))
+        _ = try await content.navigate(to: url)
+        let (_, wake) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        // A competing caller can otherwise drain the actor on a small system stack.
+        let observer = Task.detached {
+            defer { wake.finish() }
+            for _ in 0..<128 {
+                if Task.isCancelled { return }
+                _ = await content.observeTasks(wake)
+            }
+        }
+        defer { observer.cancel() }
+        for index in 0..<4 {
+            #expect(try await content.nextTask()?.title == "\(index):240")
+        }
+        await observer.value
+        await content.close()
     }
 
     @Test func timerMutationUpdatesAnExistingFrameAndTheOwningTab() async throws {
@@ -350,6 +433,60 @@ struct ViewportTests {
         #expect(tab.title == "TypeError")
     }
 
+    private func waitFor(_ condition: @MainActor () async -> Bool) async throws {
+        let timeout = ContinuousClock.now.advanced(by: .seconds(3))
+        while !(await condition()), ContinuousClock.now < timeout {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        try #require(await condition())
+    }
+
+    @Test(arguments: ["classic", "module"])
+    func busyWorkerRepliesSurviveOnlySameDocumentNavigation(_ type: String) async throws {
+        let session = TabPages.session()
+        let content = Content(session: session)
+        let owner = try #require(URL(string: "https://example.test/owner?\(type)"))
+        let (_, wake) = AsyncStream.makeStream(of: Void.self, bufferingPolicy: .bufferingNewest(1))
+        defer {
+            wake.finish()
+            TabPages.finishRead()
+        }
+        _ = try await content.navigate(to: owner)
+        try await waitFor { TabPages.readPending }
+        try await waitFor { await content.observeTasks(wake).deadline != nil }
+        try #require(try await content.nextTask()?.title == "batch 1")
+
+        // The owner timer requests another result. Leave the reply queued across navigation.
+        @MainActor func queueReply() async throws {
+            try #require(try await content.nextTask()?.title == "timer")
+            try await waitFor { await content.observeTasks(wake).deadline != nil }
+            try #require(TabPages.readPending)
+        }
+
+        try await queueReply()
+        let fragment = try #require(URL(string: "#section", relativeTo: owner)?.absoluteURL)
+        _ = try await content.navigate(to: fragment)
+        // Fragment navigation can also deliver a hashchange before the reply.
+        var reply: String?
+        let deadline = ContinuousClock.now.advanced(by: .seconds(3))
+        while ContinuousClock.now < deadline, let update = try await content.nextTask() {
+            if let title = update.title {
+                reply = title
+                break
+            }
+        }
+        try #require(reply == "batch 2")
+
+        try await queueReply()
+        let replacement = try #require(URL(string: "/timer", relativeTo: owner)?.absoluteURL)
+        _ = try await content.navigate(to: replacement)
+        try await waitFor { !TabPages.readPending }
+        #expect(try await content.nextTask()?.title == "Updated")
+        #expect(try await content.nextTask() == nil)
+        let delivered = await session.documentCookie(for: owner)
+        #expect(delivered == "batch=2")
+    }
+
     @Test(arguments: [false, true])
     func aPendingReadAllowsTimersAndInputAndEndsOnReplacement(replace: Bool) async throws {
         let browser = makeBrowser()
@@ -358,12 +495,6 @@ struct ViewportTests {
             tab.close()
             TabPages.finishRead()
         }
-        func waitFor(_ condition: () -> Bool) async throws {
-            let timeout = ContinuousClock.now.advanced(by: .seconds(3))
-            while !condition(), ContinuousClock.now < timeout { try await Task.sleep(for: .milliseconds(5)) }
-            try #require(condition())
-        }
-
         tab.addressText = "https://example.test/pending"
         tab.go()
         await tab.loading?.value
@@ -784,6 +915,50 @@ struct ViewportTests {
         await tab.loading?.value
         #expect(tab.current?.path == "/next")
         #expect(tab.title == "origin=key")
+    }
+
+    @Test func tabAndDocumentTraverseTheSameHistory() async throws {
+        let browser = makeBrowser()
+        let tab = browser.openTab()
+        defer { tab.close() }
+        // The new tab's start page precedes both documents and the two pushed states.
+        #expect(tab.page == .start)
+        for path in ["/before", "/steps"] {
+            tab.addressText = "https://example.test\(path)"
+            tab.go()
+            await tab.loading?.value
+        }
+        await tab.viewport.pageTasks?.value
+        #expect(tab.current?.path == "/two")
+        #expect(tab.addressText == "https://example.test/two")
+        #expect(tab.title == "2:5")
+        // A canceled provisional document must not claim the next slot.
+        defer { TabPages.finishRead() }
+        tab.addressText = "https://example.test/slow"
+        tab.go()
+        let canceled = tab.loading
+        try await waitFor { TabPages.readPending }
+        tab.previous()
+        TabPages.finishRead()
+        await canceled?.value
+        await tab.loading?.value
+        await tab.viewport.pageTasks?.value
+        #expect(tab.current?.path == "/one")
+        #expect(tab.title == "1:5")
+        tab.next()
+        await tab.loading?.value
+        await tab.viewport.pageTasks?.value
+        #expect(tab.title == "2:5")
+        tab.reload()
+        await tab.loading?.value
+        #expect(tab.title == "reload:2:5")
+        tab.addressText = "https://other.test/return"
+        tab.go()
+        await tab.loading?.value
+        await tab.viewport.pageTasks?.value
+        await tab.loading?.value
+        #expect(tab.current?.absoluteString == "https://example.test/two")
+        #expect(tab.title == "reload:2:6")
     }
 
     @Test func delayedReplacementSendsCookiesAndReplacesTheHistoryEntry() async throws {

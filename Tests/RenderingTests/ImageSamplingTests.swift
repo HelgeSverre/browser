@@ -1,4 +1,5 @@
 import CoreGraphics
+import Graphics
 import Testing
 
 @testable import Rendering
@@ -14,15 +15,16 @@ struct ImageSamplingTests {
         #expect(Array(half.pixels) == [63, 63, 0, 127])
 
         // A 1:2:1 filter in each direction gives the center four times the corner's weight.
-        let odd = try rgbaImage(
-            width: 3,
-            height: 3,
-            pixels: [
-                clear, clear, clear, clear, red, clear, clear, clear, green,
-            ].flatMap { $0 }
-        )
-        let reduced = try #require(ImageSampling.resize(odd, width: 1, height: 1))
-        #expect(Array(reduced.pixels) == [63, 15, 0, 79])
+        let odd = [clear, clear, clear, clear, red, clear, clear, clear, green]
+        var reduced = [BitmapMip.Pixel.zero]
+        BitmapMip(width: 3, height: 3).reduced(odd.map { BitmapMip.Pixel($0) }, into: &reduced)
+        #expect(reduced[0] == [63, 15, 0, 79])
+
+        // A 3×3 image prepares to 2×2. Each sample sees 1/16 of the center red,
+        // and the bottom right also sees 9/16 of the green corner.
+        let source = try rgbaImage(width: 3, height: 3, pixels: odd.flatMap { $0 })
+        let result = try #require(ImageSampling.resize(source, width: 1, height: 1))
+        #expect(Array(result.pixels) == [16, 35, 0, 51])
     }
 
     @Test func interpolationBetweenMipSamplesUsesDestinationPixelCenters() throws {
@@ -31,11 +33,18 @@ struct ImageSamplingTests {
         let source = try rgbaImage(width: 8, height: 2, pixels: row + row)
         let result = try #require(ImageSampling.resize(source, width: 3, height: 1))
         #expect(Array(result.pixels) == [8, 0, 0, 255, 96, 0, 0, 255, 180, 0, 0, 255])
+
+        // Nine alternating samples reduce to five centers (90, 45, 0, 45, 90)
+        // before the final interpolation to four. A floor-sized mip loses their phase.
+        let stripe: [UInt8] = (0..<9).flatMap { [0, UInt8($0 % 2) * 224, 0, 255] }
+        let horizontal = try rgbaImage(width: 9, height: 2, pixels: stripe + stripe)
+        let filtered = try #require(ImageSampling.resize(horizontal, width: 4, height: 1))
+        #expect(Array(filtered.pixels) == [0, 84, 0, 255, 0, 28, 0, 255, 0, 28, 0, 255, 0, 84, 0, 255])
     }
 
     @Test func reuseRequiresMatchingSizeAndRespectsMemoryBudget() throws {
         let source = try rgbaImage(width: 4, height: 4, pixels: Array(repeating: 255, count: 64))
-        let cache = ImageResourceCache<Int>(byteLimit: 80)
+        let cache = ImageResourceCache<Int>(byteLimit: 16)
         var creations = 0
         func sample(_ side: Int) -> Int {
             cache.resource(for: source, size: CGSize(width: side, height: side)) { sampled in
@@ -45,6 +54,56 @@ struct ImageSamplingTests {
         }
         #expect([2, 2, 1, 2].map(sample) == [2, 2, 1, 2])
         #expect(creations == 3)
+    }
+
+    @Test func cachedCropsShareTheirBudgetWithoutKeepingTheSourceAlive() throws {
+        let cache = ImageResourceCache<Int>(byteLimit: 8)
+        weak var released: CGImage?
+        do {
+            let source = try rgbaImage(width: 4, height: 2, pixels: Array(repeating: 255, count: 32))
+            released = source
+            var creations = 0
+            func sample(_ x: Int) -> Int {
+                let region = CGRect(x: x, y: 0, width: 2, height: 2)
+                return cache.resource(for: source, preparation: .reduce(width: 1, height: 1, crop: region)) {
+                    _ in
+                    creations += 1
+                    return creations
+                }
+            }
+            #expect([0, 2, 0, 2].map(sample) == [1, 2, 1, 2])
+        }
+        #expect(released == nil)
+    }
+
+    @Test func mipDecodeBudgetIncludesScratchAndIntermediates() {
+        let sourceByteCount = 512 * 512 * 4
+        #expect(!BitmapMip.fitsDecodeBudget(width: 512, height: 512, bytes: sourceByteCount))
+        #expect(BitmapMip.fitsDecodeBudget(width: 512, height: 512, bytes: sourceByteCount * 2))
+        #expect(!BitmapMip.fitsDecodeBudget(width: 512, height: .max, bytes: .max))
+    }
+
+    @Test func exhaustingTheCropBudgetPreservesTheOrdinaryMip() throws {
+        let source = try rgbaImage(width: 12, height: 8, pixels: Array(repeating: 255, count: 384))
+        var remaining = 6 * 4 * 4
+        func decode() throws -> DecodedImage {
+            try #require(
+                BitmapMip.image(
+                    from: source,
+                    maximumSide: 3,
+                    byteBudget: 1024,
+                    encodedBytes: 0,
+                    cropBytes: &remaining
+                )
+            )
+        }
+        let first = try decode()
+        let second = try decode()
+        #expect(first.cropSource?.width == 6)
+        #expect(second.cropSource == nil)
+        #expect(first.naturalSize == second.naturalSize)
+        #expect(first.bitmap.width == 3 && second.bitmap.width == 3)
+        #expect(rgbaBytes(first.bitmap) == rgbaBytes(second.bitmap))
     }
 
     @Test func rejectsUnboundedDestination() throws {

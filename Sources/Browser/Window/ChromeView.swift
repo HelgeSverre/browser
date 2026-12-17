@@ -29,6 +29,14 @@ final class ChromeView: NSView {
     /// How the page's place is shared between the page and the developer panel.
     private(set) var developerArrangement: DeveloperPanelLayout?
     private let separator = Separator()
+    var findBar: FindBar? {
+        didSet {
+            oldValue?.removeFromSuperview()
+            if let findBar { addSubview(findBar, positioned: .above, relativeTo: toolbar) }
+            needsLayout = true
+            layoutSubtreeIfNeeded()
+        }
+    }
     var panelWidth = ChromeLayout.panelWidth {
         didSet { if panelWidth != oldValue { needsLayout = true } }
     }
@@ -120,11 +128,13 @@ final class ChromeView: NSView {
             leadingInset: window.leadingInset,
             position: ChromeLayout.supported(position),
             panelWidth: panelWidth,
-            fullScreen: window.isFullScreen
+            fullScreen: window.isFullScreen,
+            showsFindBar: findBar != nil
         )
         arrangement = frames
         strip.frame = frames.strip
         toolbar.frame = frames.toolbar
+        if let frame = frames.findBar { findBar?.frame = frame }
         separator.frame = frames.separator
         // The developer panel takes its room from the page alone.
         let shared = DeveloperPanelLayout.frames(
