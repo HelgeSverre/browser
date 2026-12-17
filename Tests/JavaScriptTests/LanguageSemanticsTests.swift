@@ -140,19 +140,20 @@ struct LanguageSemanticsTests {
             "root": "import 'child'; log += 'r'; await Promise.reject(reason);",
             "child": "import 'root'; await 0; log += 'c';",
             "parent": "import 'child'; log += 'p';",
+            "other": "import 'root'; log += 'o';",
         ]
         let records = try sources.mapValues {
             try context.parseModule($0, sourceName: "module.js", importMeta: JSObject())
         }
         let graph = try context.makeModuleGraph(records: records) { _, name in name }
-        for entry in ["root", "parent", "child"] {
+        for entry in ["root", "parent", "child", "other"] {
             let pending = try context.makePromise()
             try graph.evaluate(entry, resolving: pending)
             context.setGlobal("result", value: pending.value)
-            try context.evaluate("result.catch(e => { if (e === reason) log += '!' })")
+            try context.evaluate("result.catch(e => { if (e === reason) log += '/\(entry)' })")
         }
         #expect(try context.performMicrotaskCheckpoint().uncaughtErrors.isEmpty)
-        #expect(try context.evaluate("log").description == "cr!!!")
+        #expect(try context.evaluate("log").description == "cr/root/child/parent/other")
         #expect(throws: JSError.self) { try graph.evaluate("child") }
     }
 

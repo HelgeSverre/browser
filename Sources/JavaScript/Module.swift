@@ -147,7 +147,8 @@ package final class JSModuleRecord: JSReferenceHolder {
             guard module.state == .pending else { continue }
             module.failure = .thrown(reason)
             module.state = .failed
-            work.append(contentsOf: module.parents)
+            // A stack visits parents in registration order when pushed in reverse.
+            work.append(contentsOf: module.parents.reversed())
             module.parents.removeAll()
             if let promise = module.promise { try interpreter.rejectPromise(promise, reason: reason) }
         }
