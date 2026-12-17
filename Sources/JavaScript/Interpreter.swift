@@ -54,6 +54,11 @@ struct JSWellKnownSymbols {
 
 /// The realm and execution state behind a `JSContext`.
 final class JSInterpreter {
+    struct EvaluationDepth {
+        var statements = 0
+        var expressions = 0
+    }
+
     static let maximumStatementDepth = 128
     static let maximumExpressionDepth = 32
     /// Nested calls made by intrinsics. Each consumes native stack without evaluating an expression.
@@ -72,8 +77,7 @@ final class JSInterpreter {
     private var stackLimit = JSStackLimit()
     var callDepth = 0
     var nativeDepth = 0
-    var statementDepth = 0
-    var expressionDepth = 0
+    var depth = EvaluationDepth()
     /// Whether the running code is strict mode code.
     var strict = false
 
@@ -1090,12 +1094,18 @@ final class JSInterpreter {
 
     // MARK: Calls
 
-    func call(_ function: JSValue, this: JSValue, _ arguments: [JSValue]) throws -> JSValue {
+    /// Count nested statements and expressions within each invocation.
+    /// Call depth and native stack checks still span the entire chain.
+    private func enterInvocation() throws -> EvaluationDepth {
         guard stackLimit.hasSpace else { throw JSError.range("native stack nesting is too deep") }
-        // The callee evaluates its own expressions. Its caller may still have operands to evaluate.
-        let callerDepth = expressionDepth
-        expressionDepth = 0
-        defer { expressionDepth = callerDepth }
+        let caller = depth
+        depth = EvaluationDepth()
+        return caller
+    }
+
+    func call(_ function: JSValue, this: JSValue, _ arguments: [JSValue]) throws -> JSValue {
+        let caller = try enterInvocation()
+        defer { depth = caller }
         guard case .object(let object) = function, let callable = object.callable else {
             throw JSError.type("value is not a function")
         }
@@ -1149,9 +1159,8 @@ final class JSInterpreter {
     func construct(_ constructor: JSObject, _ arguments: [JSValue], newTarget: JSObject? = nil) throws
         -> JSValue
     {
-        let callerDepth = expressionDepth
-        expressionDepth = 0
-        defer { expressionDepth = callerDepth }
+        let caller = try enterInvocation()
+        defer { depth = caller }
         let target = newTarget ?? constructor
         if case .proxy(true) = constructor.callable, let proxy = constructor.proxy {
             return try construct(proxy: proxy, arguments, newTarget: target)

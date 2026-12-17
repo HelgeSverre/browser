@@ -81,11 +81,11 @@ extension JSInterpreter {
         labels: [String]
     ) throws -> JSCompletion {
         try step()
-        guard statementDepth < JSInterpreter.maximumStatementDepth else {
+        guard depth.statements < JSInterpreter.maximumStatementDepth else {
             throw JSError.range("statement nesting is too deep")
         }
-        statementDepth += 1
-        defer { statementDepth -= 1 }
+        depth.statements += 1
+        defer { depth.statements -= 1 }
 
         switch statement {
         case .located: preconditionFailure("location already handled")
@@ -440,11 +440,11 @@ extension JSInterpreter {
 
     func evaluate(_ expression: JSExpression, in scope: JSScope) throws -> JSValue {
         try step()
-        guard expressionDepth < JSInterpreter.maximumExpressionDepth else {
+        guard depth.expressions < JSInterpreter.maximumExpressionDepth else {
             throw JSError.range("expression nesting is too deep")
         }
-        expressionDepth += 1
-        defer { expressionDepth -= 1 }
+        depth.expressions += 1
+        defer { depth.expressions -= 1 }
 
         switch expression {
         case .literal, .identifier, .this, .class, .superMember, .superCall, .newTarget, .importMeta, .regExp:
