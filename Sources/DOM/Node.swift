@@ -111,7 +111,7 @@ public final class Node: DOMEventTarget {
     package weak var documentWindow: DOMEventTarget?
     /// HTML §4.12.1. Parser-created scripts start with this flag cleared.
     package enum ScriptState {
-        case unprepared, parserInserted, started
+        case unprepared, parserInserted, parserStarted, started
     }
     package var scriptState: ScriptState = .unprepared
     package var forceAsync = false

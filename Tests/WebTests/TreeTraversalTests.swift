@@ -113,6 +113,74 @@ import Testing
         )
     }
 
+    @Test func clonedNodesHaveIndependentDataAndNoListenersOrExpandos() async throws {
+        try await check(
+            "<x-item title=a id=b>one<!--two--></x-item>",
+            """
+            class Item extends HTMLElement {}
+            customElements.define("x-item", Item);
+            const item = root.firstChild, clone = Node.prototype.cloneNode;
+            check(clone.length === 0 && rejects("TypeError", () => clone.call(Object.create(Node.prototype))),
+              "receiver");
+            const shallow = item.cloneNode();
+            check(shallow instanceof Item && !shallow.firstChild && !shallow.parentNode &&
+              shallow.ownerDocument === document &&
+              shallow.getAttributeNames().join() === "title,id", "shallow copy");
+            let calls = 0;
+            item.note = 1;
+            item.addEventListener("ping", () => calls++);
+            const deep = clone.call(item, {});
+            check(deep.isEqualNode(item) && deep.firstChild !== item.firstChild &&
+              deep.firstChild.parentNode === deep && !deep.isConnected, "independent subtree");
+            const attr = deep.attributes[0].cloneNode();
+            deep.attributes[0].value = "new";
+            deep.firstChild.data = "changed";
+            deep.dispatchEvent(new Event("ping"));
+            item.dispatchEvent(new Event("ping"));
+            check(!attr.ownerElement && attr.ownerDocument === document && attr.value === "a" &&
+              item.getAttribute("title") === "a" && item.textContent === "one" &&
+              calls === 1 && deep.note === undefined, "isolation");
+            """
+        )
+    }
+
+    @Test func cloningUsesTheDestinationDocumentForHostedTrees() async throws {
+        try await check(
+            "<template><i>text</i></template>",
+            """
+            const template = root.firstChild;
+            const shadow = root.attachShadow({mode: "open", clonable: true});
+            shadow.append(template.content.cloneNode(true));
+            const shallow = root.cloneNode();
+            check(!shallow.firstChild && shallow.shadowRoot.host === shallow &&
+              shallow.shadowRoot.firstChild.textContent === "text", "clonable shadow tree");
+            check(rejects("NotSupportedError", () => shadow.cloneNode(true)), "shadow root");
+            check(!template.cloneNode().content.firstChild, "shallow template");
+            history.pushState(null, "", "/new");
+            const doc = document.cloneNode(true), host = doc.querySelector("section");
+            const content = host.firstChild.content;
+            check(doc.URL === document.URL && doc.defaultView === null && host.ownerDocument === doc &&
+              host.shadowRoot.firstChild.ownerDocument === doc, "cloned document");
+            check(content.ownerDocument !== doc && content.ownerDocument !== template.content.ownerDocument &&
+              content.firstChild.ownerDocument === content.ownerDocument &&
+              content.firstChild.textContent === "text", "inert owner");
+            """
+        )
+    }
+
+    @Test func deepCloningLimitsRetainedDescendants() async throws {
+        try await check(
+            "<template><i></i></template>",
+            """
+            const template = root.firstChild;
+            check(rejects("RangeError", () => {
+              for (let i = 0; i < 16; ++i) template.content.append(template.cloneNode(true).content);
+            }), "unwrapped template descendants count toward the document limit");
+            check(template.content.firstChild.localName === "i", "source remains intact");
+            """
+        )
+    }
+
     @Test func elementNavigationTracksDirectChildrenAcrossMovesAndRemovals() async throws {
         try await check(
             "start<i id=one><b></b></i>text<!--note--><svg></svg>end",
