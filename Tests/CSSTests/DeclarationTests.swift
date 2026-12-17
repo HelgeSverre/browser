@@ -38,6 +38,21 @@ struct DeclarationTests {
         #expect(style["background-color"] == "yellow")
     }
 
+    @Test func colorMixRespectsFallbacksAndCustomProperties() {
+        let sheet = StyleSheet(
+            """
+            p { --ink: #00f; color: color-mix(in srgb, red, lime);
+                color: color-mix(in srgb, red 110%, blue);
+                background: color-mix(in srgb, var(--ink), transparent);
+                background: color-mix(in oklab, red, blue) }
+            """,
+            viewportWidth: 320
+        )
+        let style = sheet.style(for: Node(tag: "p"))
+        #expect(style["color"].flatMap(parseColor) == SIMD4<Float>(0.5, 0.5, 0, 1))
+        #expect(style["background-color"].flatMap(parseColor) == SIMD4<Float>(0, 0, 1, 0.5))
+    }
+
     @Test("CSS numbers distinguish exponents from units and reject incomplete decimals")
     func numericDeclarations() {
         let style = StyleSheet.inlineStyle(

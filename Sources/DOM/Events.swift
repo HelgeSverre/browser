@@ -179,18 +179,29 @@ public class DOMEventTarget {
         -> Bool
     {
         guard !event.dispatching else { throw .alreadyDispatching }
-        let activation: Node.InputActivation?
-        if event.type == "click", event.mouse != nil, let input = self as? Node {
-            activation = Node.InputActivation(input)
-        } else {
-            activation = nil
-        }
-        dispatchListeners(event, targetOverride: targetOverride)
+        // Listeners may change the tree during either traversal.
+        var path: [DOMEventTarget] = [self]
+        while let ancestor = path.last?.eventParent(for: event) { path.append(ancestor) }
+        let control =
+            event.type == "click" && event.mouse != nil
+            ? Node.activationControl(on: path, bubbles: event.bubbles) : nil
+        let activation = control.flatMap(Node.InputActivation.init)
+        dispatchListeners(event, path: path, targetOverride: targetOverride)
         try activation?.finish(canceled: event.defaultPrevented)
+        if !event.defaultPrevented, let control {
+            if control.tag == "label" {
+                if let associated = control.labeledControl, !path.contains(where: { $0 === associated }) {
+                    try associated.click(forwardedFrom: event)
+                }
+            } else {
+                try control.activateResetButton()
+            }
+        }
         return !event.defaultPrevented
     }
 
-    private func dispatchListeners(_ event: DOMEvent, targetOverride: DOMEventTarget?) {
+    private func dispatchListeners(_ event: DOMEvent, path: [DOMEventTarget], targetOverride: DOMEventTarget?)
+    {
         event.dispatching = true
         event.target = targetOverride ?? self
         defer {
@@ -203,9 +214,6 @@ public class DOMEventTarget {
             event.dispatching = false
         }
 
-        // Listeners may change the tree during either traversal.
-        var path: [DOMEventTarget] = [self]
-        while let ancestor = path.last?.eventParent(for: event) { path.append(ancestor) }
         event.path = path
 
         for node in path.reversed() {

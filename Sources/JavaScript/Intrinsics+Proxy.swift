@@ -101,7 +101,7 @@ extension JSInterpreter {
     /// `[[PreventExtensions]]`.
     func preventExtensions(_ object: JSObject) throws -> Bool {
         guard let proxy = object.proxy else {
-            guard object.namedOperations == nil else { return false }
+            guard object.hostOperations == nil else { return false }
             object.extensible = false
             return true
         }

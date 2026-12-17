@@ -49,7 +49,31 @@ import Testing
         #expect(parseColor("currentColor") == nil)
     }
 
+    @Test func mixesSRGBWithPremultipliedAlpha() {
+        for pair in ["red, blue", "red 80%, 80% blue", "red, blue 50%", "red calc(25% * 2), blue"] {
+            #expect(parseColor("color-mix(in srgb, \(pair))") == Color(0.5, 0, 0.5, 1))
+        }
+        #expect(parseColor("color-mix(IN sRGB, #f00 25%, transparent)") == Color(1, 0, 0, 0.25))
+        #expect(parseColor("color-mix(in srgb, #fff 25%)") == Color(1, 1, 1, 0.25))
+        #expect(parseColor("color-mix(in srgb, red 0%, blue 0%)") == Color(0.5, 0, 0.5, 0))
+        #expect(parseColor("color-mix(in srgb, #fff0, transparent)") == .zero)
+        #expect(parseColor("color-mix(in srgb, red, lime 50%, blue)") == Color(0.25, 0.5, 0.25, 1))
+        let nested = "color-mix(in srgb, rgb(255,0,0), transparent)"
+        // 20% of half-opaque red and 40% of blue contribute 10% and 40% alpha.
+        let mixed = parseColor("color-mix(in srgb, \(nested) 20%, blue 40%)")
+        #expect(color(mixed, is: Color(0.2, 0, 0.8, 0.5)))
+    }
+
     @Test func rejectsInvalidAndExcessiveExpressions() {
+        for value in [
+            "in srgb, red -1%, blue", "in srgb, red, blue 101%", "in srgb, red 2, blue",
+            "in srgb, red 50% 30%, blue", "in srgb, red, blue,", "in srgb, red, unknown 0%",
+            "in srgb-linear, red, blue", "red, blue",
+        ] {
+            #expect(parseColor("color-mix(\(value))") == nil)
+        }
+        let deep = String(repeating: "color-mix(in srgb, red,", count: 128)
+        #expect(parseColor(deep + "blue" + String(repeating: ")", count: 128)) == nil)
         for value in [
             "1e999px", "1e308in", "2empx", "min(2px,", "max(3px,)", "calc(1px / 0)",
             String(repeating: "-", count: 4000) + "1px", String(repeating: "0", count: 65_535) + "px",

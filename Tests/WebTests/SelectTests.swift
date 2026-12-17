@@ -16,6 +16,28 @@ import Web
         return page.title
     }
 
+    @Test func formResetRestoresEveryOptionBeforeChoosingTheSingleWinner() async throws {
+        let result = try await run(
+            """
+            <form><select><option selected>A<option selected>B</select>
+            <select multiple><option selected>A<option selected>B</select>
+            <select><option disabled>A<option>B</select></form>
+            """,
+            script: """
+                const [single, many, fallback] = document.querySelectorAll("select");
+                single.selectedIndex = 0;
+                many.selectedIndex = 1;
+                fallback.selectedIndex = -1;
+                document.querySelector("form").reset();
+                const log = [single.value, many.selectedOptions.length, fallback.value];
+                many.options[1].defaultSelected = false;
+                log.push(many.selectedOptions.length);
+                document.title = log.join();
+                """
+        )
+        #expect(result == "B,2,B,1")
+    }
+
     @Test func pickerCommitsLiveSelectionBeforeBubblingEvents() async throws {
         let page = Page(
             html: """
@@ -95,6 +117,59 @@ import Web
                 """
         )
         #expect(result == "true,true,A")
+    }
+
+    @Test func indexedOptionsMutateTheOwningParentWithoutInputEvents() async throws {
+        let result = try await run(
+            "<select><option>A</option><optgroup><option>B</option></optgroup></select>",
+            script: """
+                const s = document.querySelector("select"), list = s.options, group = s.lastChild;
+                const seen = [], old = s[1], choice = new Option("C", "c", false, true);
+                s.oninput = s.onchange = () => seen.push("event");
+                const observer = new MutationObserver(() => {});
+                observer.observe(s, {childList: true, subtree: true});
+                list.add(old, old);
+                seen.push(observer.takeRecords().length);
+                s.add(old, 1);
+                seen.push(observer.takeRecords().some(r => r.addedNodes[0] === old));
+                s[1] = choice;
+                const record = observer.takeRecords()[0];
+                seen.push(record.target === group, record.removedNodes[0] === old,
+                    record.addedNodes[0] === choice, list[1] === choice, s.value);
+                list[4] = new Option("D");
+                const [fill, append] = observer.takeRecords();
+                seen.push(fill.target === s, fill.addedNodes.length, append.addedNodes[0] === s[4]);
+                list.length = 1;
+                seen.push(group.parentNode === s, group.children.length, s.value);
+                s[0] = null;
+                seen.push(list.length, s.selectedIndex);
+                document.title = seen.join();
+                """
+        )
+        #expect(result == "0,true,true,true,true,true,c,true,2,true,true,0,A,0,-1")
+    }
+
+    @Test func optionMutationValidatesBeforeChangingTheTree() async throws {
+        let result = try await run(
+            "<select><option name=add>A</option></select>",
+            script: """
+                const s = document.querySelector("select"), list = s.options, a = s[0], seen = [];
+                const b = new Option("B");
+                for (const act of [
+                  () => list.add(a, b), () => s.add(b, s), () => list.remove(),
+                  () => { s[0] = document.createElement("optgroup"); },
+                  () => { list[4294967294] = b; }
+                ]) {
+                  try { act(); } catch (error) { seen.push(error.name); }
+                }
+                list["01"] = "ordinary";
+                s.length = -1;
+                list.length = 100001;
+                seen.push(list["01"], s.length, s[0] === a, b.parentNode === null);
+                document.title = seen.join();
+                """
+        )
+        #expect(result == "NotFoundError,NotFoundError,TypeError,TypeError,RangeError,ordinary,1,true,true")
     }
 
     @Test func singleSelectionTracksMutationsAndOptionText() async throws {

@@ -113,7 +113,7 @@ final class ScriptBridge {
     var writes: [String] = []
     var parserInsertion: ParserInsertion?
     var parserWriteDepth = 0
-    // The wrapper table retains parsed and cloned trees until this realm closes.
+    // The wrapper table retains generated trees until this realm closes.
     private var remainingParsedHTMLBytes = 1_048_576
     private var remainingTreeNodes = 16_384
     var remainingParserWrites = 4096
@@ -460,6 +460,13 @@ final class ScriptBridge {
         guard nodes.count < 16_384 else { throw JSError.range("Document node limit reached") }
     }
 
+    func reserveTreeNodes(_ count: Int) throws {
+        guard (0...remainingTreeNodes).contains(count) else {
+            throw JSError.range("Document node limit reached")
+        }
+        remainingTreeNodes -= count
+    }
+
     func wrapNewNode(_ node: Node, using object: JSObject? = nil) throws -> JSValue {
         try checkNodeCapacity()
         if node.nodeDocument == nil { node.ownerDocument = document }
@@ -496,8 +503,7 @@ final class ScriptBridge {
 
     func cloneNode(_ receiver: JSValue, subtree: Bool) throws -> JSValue {
         guard let node = try treeNode(from: receiver) else {
-            guard remainingTreeNodes > 0 else { throw JSError.range("Document node limit reached") }
-            remainingTreeNodes -= 1
+            try reserveTreeNodes(1)
             return try attributeInterfaces.clone(receiver, in: self)
         }
         try checkNodeCapacity()

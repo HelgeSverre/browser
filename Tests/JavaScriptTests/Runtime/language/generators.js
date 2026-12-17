@@ -80,6 +80,92 @@ describe("synchronous generators", () => {
         expect(trace).toEqual(["reason", "finally"]);
     });
 
+    test("return during a default closes nested iterators from the inside out", () => {
+        const trace = [];
+        function* items(tag, value) {
+            try { yield value; } finally { trace.push(tag); }
+        }
+        function* read() {
+            const [[n = yield 1]] = items("outer", items("inner"));
+        }
+        const iterator = read();
+        expect(iterator.next().value).toBe(1);
+        expect(iterator.return(5)).toEqual({ value: 5, done: true });
+        expect(trace).toEqual(["inner", "outer"]);
+    });
+
+    test("constructor arguments and direct eval preserve skipped and taken defaults", () => {
+        function* construct(input) {
+            let x;
+            return new Array(([x = yield 1] = input), ...[x]);
+        }
+        function* read(input) {
+            let x, local = 7;
+            return eval(([x = yield 1] = input, "local + x"));
+        }
+        expect(construct([7]).next().value).toEqual([[7], 7]);
+        expect(read([2]).next().value).toBe(9);
+        const make = construct([]), lookup = read([]);
+        expect(make.next().value).toBe(1);
+        expect(make.next(3).value).toEqual([[], 3]);
+        expect(lookup.next().value).toBe(1);
+        expect(lookup.next(4).value).toBe(11);
+    });
+
+    test("coercion surrounds a destructuring assignment in expression order", () => {
+        function* run(input) {
+            const trace = [], target = {};
+            const key = { toString() { trace.push("key"); return "k"; } };
+            let x;
+            const first = { toString() { trace.push("template"); return "v"; } };
+            target[key] = `${first}${([x = yield 2] = input, trace.push("value"), x)}`;
+            return [trace, target.k];
+        }
+        expect(run([7]).next().value).toEqual([["template", "value", "key"], "v7"]);
+        const pending = run([]);
+        expect(pending.next().value).toBe(2);
+        expect(pending.next(9).value).toEqual([["template", "value", "key"], "v9"]);
+    });
+
+    test("logical assignments store the right side only when selected", () => {
+        function* run(input) {
+            let x, a, b = 0, c = true;
+            a ??= ([x = yield 1] = input);
+            b ||= ([x = yield 2] = input);
+            c &&= ([x = yield 3] = input);
+            a ??= ([x = yield 4] = []);
+            b ||= ([x = yield 5] = []);
+            return [a === input, b === input, c === input, x];
+        }
+        expect(run([7]).next().value).toEqual([true, true, true, 7]);
+        const pending = run([]);
+        expect(pending.next().value).toBe(1);
+        expect(pending.next().value).toBe(2);
+        expect(pending.next().value).toBe(3);
+        expect(pending.next(8).value).toEqual([true, true, true, 8]);
+    });
+
+    test("super and private references keep their receiver across pattern defaults", () => {
+        class Base { read() { return this.value; } }
+        class Derived extends Base {
+            #items;
+            *run(input) {
+                let x;
+                this.value = 7;
+                const n = super.read(([x = yield 1] = input));
+                super.items = ([x = yield 2] = input);
+                this.#items = ([x = yield 3] = input);
+                return [n, this.items === input, this.#items === input, x];
+            }
+        }
+        expect(new Derived().run([9]).next().value).toEqual([7, true, true, 9]);
+        const pending = new Derived().run([]);
+        expect(pending.next().value).toBe(1);
+        expect(pending.next().value).toBe(2);
+        expect(pending.next().value).toBe(3);
+        expect(pending.next(5).value).toEqual([7, true, true, 5]);
+    });
+
     test("return continues through a yielding finally block", () => {
         function* protected() {
             try {

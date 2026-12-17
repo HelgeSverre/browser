@@ -21,17 +21,24 @@ extension ScriptBridge {
             return wrap(child)
         }
         guard node.tag != "#document", !node.isDocumentFragment else { return }
+        if node.isElement {
+            installClassList(on: object, node: node)
+            return
+        }
         object.defineHostFunction("remove") { [weak self, weak node] _ in
             guard let self, let node else { return .undefined }
-            let reactions = customElements.removalReactions(node)
-            if let parent = node.parent, parent.remove(node) {
-                needsLayout = true
-                reactions?()
-            }
+            removeNode(node)
             return .undefined
         }
-        guard node.isElement else { return }
-        installClassList(on: object, node: node)
+    }
+
+    func removeNode(_ node: Node) {
+        guard let parent = node.parent else { return }
+        let reactions = customElements.removalReactions(node)
+        if parent.remove(node) {
+            needsLayout = true
+            reactions?()
+        }
     }
 
     func installNodePrototype(on prototype: JSHostInterface) {
@@ -153,7 +160,7 @@ extension ScriptBridge {
         }
     }
 
-    private func insertChildren(
+    func insertChildren(
         _ children: [Node],
         into parent: Node,
         at position: Node.ChildInsertion
@@ -180,6 +187,11 @@ extension ScriptBridge {
     }
 
     func installElementPrototype(on prototype: JSHostInterface) {
+        prototype.method("remove", length: 0) { [weak self] receiver, _ in
+            guard let self else { return .undefined }
+            try removeNode(wrappedElement(from: receiver))
+            return .undefined
+        }
         installParentNodeMethods(on: prototype, for: .element)
         installShadowHost(on: prototype)
         installElementSelectors(on: prototype)

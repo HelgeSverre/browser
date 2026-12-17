@@ -512,6 +512,48 @@ final class RendererTests: XCTestCase {
         XCTAssertEqual(rgbaBytes(try MetalRenderer().render(list)), rgbaBytes(image))
     }
 
+    func testInlineSVGPaintVariablesFollowTheCascade() throws {
+        let document = HTMLParser.parse(
+            """
+            <svg width="24" height="8" fill="var(--base)">
+              <g style="--edge: lime" stroke-width="2">
+                <rect x="1" y="1" width="6" height="6" fill="var(--ink)" stroke="var(--missing, var(--edge))"/>
+                <rect x="9" y="1" width="6" height="6" fill="var(--missing)"/>
+                <rect x="17" y="1" width="6" height="6" fill="var(--ink)" stroke="var(--ink)" style="stroke:blue"/>
+              </g>
+            </svg>
+            """
+        )
+        let engine = LayoutEngine(
+            document,
+            css: """
+                body { margin:0; --base:blue; --ink:red }
+                svg { display:block }
+                svg:hover g { --ink:blue }
+                rect:last-child { fill:var(--edge) }
+                """,
+            viewport: CGSize(width: 24, height: 8),
+            images: [:],
+            fonts: [:]
+        )
+
+        let list = engine.paint(scroll: 0).displayList
+        let software = try SoftwareRenderer.render(list)
+        XCTAssertEqual(pixel(software, x: 4, y: 4), [255, 0, 0, 255])
+        XCTAssertEqual(pixel(software, x: 1, y: 4), [0, 255, 0, 255])
+        XCTAssertEqual(pixel(software, x: 12, y: 4), [0, 0, 255, 255])
+        XCTAssertEqual(pixel(software, x: 20, y: 4), [0, 255, 0, 255])
+        XCTAssertEqual(pixel(software, x: 17, y: 4), [0, 0, 255, 255])
+
+        let svg = try XCTUnwrap(document.descendants.first { $0.tag == "svg" })
+        svg.userActionState.insert(.hover)
+        XCTAssertTrue(engine.updateUserActions(.hover))
+        let updated = try SoftwareRenderer.render(engine.paint(scroll: 0).displayList)
+        XCTAssertEqual(pixel(updated, x: 4, y: 4), [0, 0, 255, 255])
+        try requireMetal()
+        XCTAssertEqual(rgbaBytes(try MetalRenderer().render(list)), rgbaBytes(software))
+    }
+
     func testInlineSVGRootOpacityIsCompositedOnce() throws {
         let list = LayoutEngine.render(
             HTMLParser.parse(
