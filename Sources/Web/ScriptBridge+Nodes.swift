@@ -1,4 +1,5 @@
 import DOM
+import HTML
 import JavaScript
 
 extension ScriptBridge {
@@ -166,6 +167,23 @@ extension ScriptBridge {
         installShadowHost(on: prototype)
         installElementSelectors(on: prototype)
         installClientRects(on: prototype)
+        for (name, includingElement) in [("innerHTML", false), ("outerHTML", true)] {
+            prototype.getter(name) { [weak self] receiver in
+                guard let self else { return .undefined }
+                let element = try wrappedElement(from: receiver)
+                do {
+                    let markup = try HTMLSerializer.serialize(
+                        element,
+                        includingElement: includingElement,
+                        maximumBytes: JSExecutionLimits.document.maximumSourceLength,
+                        step: context.hostIterationStep
+                    )
+                    return .string(markup)
+                } catch is HTMLSerializer.LimitExceeded {
+                    throw JSError.range("HTML serialization limit reached")
+                }
+            }
+        }
         prototype.getter("tagName") { [weak self] receiver in
             guard let self else { return .undefined }
             return .string(nodeName(of: try wrappedElement(from: receiver)))

@@ -199,6 +199,26 @@ import Testing
         )
     }
 
+    @Test func markupGettersReadTheCurrentLightTreeAndTemplateContents() async throws {
+        try await check(
+            "<template><!--<&--><input disabled></template>",
+            #"""
+            const template = root.firstChild, field = template.content.lastChild;
+            root.attachShadow({mode: "open", serializable: true}).append("hidden");
+            template.append("ignored");
+            field.append("ignored");
+            field.setAttribute("title", '"<&>\u00a0');
+            const contents = '<!--<&--><input disabled="" title="&quot;&lt;&amp;&gt;&nbsp;">';
+            check(field.innerHTML === "" && template.innerHTML === contents, "void and template");
+            check(root.innerHTML === "<template>" + contents + "</template>", "light tree");
+            root.replaceChildren('"<\u0301&>\u00a0');
+            check(root.outerHTML === '<section>"&lt;\u0301&amp;&gt;&nbsp;</section>', "text escaping");
+            const get = Object.getOwnPropertyDescriptor(Element.prototype, "outerHTML").get;
+            check(rejects("TypeError", () => get.call(root.firstChild)), "receiver");
+            """#
+        )
+    }
+
     @Test func createElementNSPreservesQualifiedNamesAndDocumentOwnership() async throws {
         try await check(
             "<svg></svg><math></math>",
@@ -233,6 +253,11 @@ import Testing
             const style = document.createElementNS(null, "style");
             root.append(style);
             check(!("sheet" in style) && !document.styleSheets.length, "generic style");
+            const foreign = document.createElementNS("urn:sample", "x:br");
+            style.append("<&");
+            foreign.append(shape, style);
+            check(foreign.outerHTML === "<x:br><linearGradient></linearGradient><style>&lt;&amp;</style></x:br>",
+              "serialized names and foreign text");
             """
         )
     }
