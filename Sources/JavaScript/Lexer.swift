@@ -41,8 +41,8 @@ struct JSToken {
         case punctuator(String)
         /// `#name`, without the `#`.
         case privateName(String)
-        /// The pattern and the flags of a regular expression literal.
-        case regularExpression(String, String)
+        /// Only a regular expression needs two strings. Keep that pair out of every other token.
+        indirect case regularExpression(String, String)
     }
 
     var kind: Kind
@@ -91,15 +91,16 @@ final class JSLexer {
             while index < scalars.count, !JSLexer.isLineTerminator(scalars[index]) { index += 1 }
         }
         while true {
+            // EOF counts too. Reject before scanning or growing either token table again.
+            guard result.count < maximumTokens else {
+                throw JSError.budgetExceeded("token count is larger than maximumTokens")
+            }
             try skipTrivia()
             locations?.tokenStarts.append(index)
             var token = try nextToken(after: result)
             token.newlineBefore = sawNewline
             sawNewline = false
             result.append(token)
-            guard result.count <= maximumTokens else {
-                throw JSError.budgetExceeded("token count is larger than maximumTokens")
-            }
             if token.kind == .eof { return result }
         }
     }

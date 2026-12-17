@@ -360,9 +360,19 @@ struct JavaScriptTests {
 
     @Test("hostile source is bounded before it can exhaust the process")
     func hostileSourceLimits() throws {
-        let smallSourceBudget = JSContext(limits: .init(maximumSourceLength: 32))
-        #expect(throws: JSError.self) {
-            try smallSourceBudget.evaluate("'" + String(repeating: "x", count: 64) + "'")
+        let smallSourceBudget = JSContext(limits: .init(maximumSourceLength: 4))
+        #expect(try smallSourceBudget.evaluate("'é'").description == "é")
+        #expect(throws: JSError.budgetExceeded("source is larger than maximumSourceLength")) {
+            try smallSourceBudget.evaluate("'é';")
+        }
+
+        let smallTokenBudget = JSContext(limits: .init(maximumTokens: 2))
+        #expect(try smallTokenBudget.evaluate("1").description == "1")
+        #expect(throws: JSError.budgetExceeded("token count is larger than maximumTokens")) {
+            try smallTokenBudget.evaluate("1;")
+        }
+        #expect(throws: JSError.budgetExceeded("token count is larger than maximumTokens")) {
+            try smallTokenBudget.evaluate("1; 'unterminated")
         }
 
         let context = JSContext()
