@@ -481,6 +481,32 @@ import Testing
         #expect(page.title == "ready")
     }
 
+    @Test func independentTargetsCanShareLargeSetsOfEventTypes() async throws {
+        let page = Page(
+            html: """
+                <script>
+                  const targets = [];
+                  const record = event => { document.title += event.target.id };
+                  for (let i = 0; i < 64; ++i) {
+                    const node = document.createElement("div");
+                    node.id = String(i);
+                    targets.push(node);
+                    for (let j = 0; j < 80; ++j)
+                      node.addEventListener("item" + j, record, { once: true });
+                  }
+                  targets[0].removeEventListener("item79", record);
+                  for (const index of [0, 1, 63, 1]) {
+                    targets[index].dispatchEvent(new Event("item79"));
+                  }
+                </script>
+                """,
+            url: url
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "163")
+    }
+
     @Test func defaultEventsCaptureWithoutBubblingOrCanceling() async throws {
         let page = Page(
             html: """

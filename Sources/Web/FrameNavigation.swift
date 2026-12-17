@@ -112,6 +112,7 @@ final class FrameNavigation {
         session: BrowserSession,
         scripting: Bool,
         viewport: LayoutViewport?,
+        screen: ScreenMetrics,
         now: @escaping @Sendable () -> ContinuousClock.Instant
     ) {
         let timeOrigin = now()
@@ -137,6 +138,7 @@ final class FrameNavigation {
                     response: response,
                     session: session,
                     viewport: viewport,
+                    screen: screen,
                     network: DocumentNetwork(navigation: policy.network?.navigation),
                     timeOrigin: timeOrigin,
                     now: now

@@ -770,6 +770,66 @@ import Web
         #expect(page.title == "rgb(0, 0, 255)|rgb(255, 0, 0)/2|rgb(0, 128, 0)/green|rgb(0, 0, 255)|1")
     }
 
+    @Test func screenIsIndependentOfWindowResize() async throws {
+        let page = Page(
+            html: """
+                <script>
+                  const display = window.screen, rotation = display.orientation;
+                  const width = Object.getOwnPropertyDescriptor(Screen.prototype, 'width').get;
+                  let rejected = false;
+                  try { width.call(rotation); } catch (e) { rejected = e instanceof TypeError; }
+                  display.width = 1;
+                  display.orientation = null;
+                  rotation.type = 'changed';
+                  if (rejected && display instanceof Screen && rotation instanceof ScreenOrientation &&
+                      rotation instanceof EventTarget && screen === display && rotation === screen.orientation) {
+                    document.title = [display.width, display.height, display.availWidth, display.availHeight,
+                      display.colorDepth, display.pixelDepth, rotation.type, rotation.angle].join('/');
+                  }
+                  onresize = () => document.title += '/' + innerWidth + ':' + display.width + ':' + devicePixelRatio;
+                  display.onchange = () => document.title += '/screen:' + screen.width;
+                  rotation.addEventListener('change', e => {
+                    if (e.target === rotation && !e.bubbles && !e.cancelable)
+                      document.title += '/' + rotation.type + ':' + rotation.angle;
+                  });
+                </script>
+                """,
+            url: origin
+        )
+        let session = BrowserSession()
+        try await page.prepare(
+            session: session,
+            viewport: .init(size: CGSize(width: 160, height: 300)),
+            screen: ScreenMetrics(
+                size: CGSize(width: 800, height: 600),
+                availableSize: CGSize(width: 800, height: 575),
+                colorDepth: 30
+            )
+        )
+        #expect(page.diagnostics.isEmpty)
+        let initial = "800/600/800/575/30/30/landscape-primary/0"
+        #expect(page.title == initial)
+        _ = page.layout(viewport: CGSize(width: 300, height: 160), scale: 2)
+        let resized = initial + "/300:800:2"
+        #expect(page.title == resized)
+        #expect(try await page.runDueTask(session: session) == nil)
+        let portrait = ScreenMetrics(size: CGSize(width: 600, height: 800), angle: 90)
+        page.updateScreen(portrait)
+        #expect(page.title == resized)
+        _ = try await page.runDueTask(session: session)
+        let rotated = resized + "/screen:600/portrait-primary:90"
+        #expect(page.title == rotated)
+        page.updateScreen(portrait)
+        #expect(try await page.runDueTask(session: session) == nil)
+        page.updateScreen(ScreenMetrics(size: CGSize(width: 400, height: 680), angle: 90))
+        _ = try await page.runDueTask(session: session)
+        #expect(page.title == rotated + "/screen:400")
+        page.updateScreen(ScreenMetrics(size: CGSize(width: 400, height: 680), angle: -90))
+        _ = try await page.runDueTask(session: session)
+        #expect(page.title == rotated + "/screen:400/screen:400/portrait-secondary:270")
+        #expect(page.diagnostics.isEmpty)
+    }
+
     @Test(arguments: [true, false])
     func windowResizeUsesTheCurrentCSSViewport(initialViewport: Bool) async throws {
         let page = Page(
