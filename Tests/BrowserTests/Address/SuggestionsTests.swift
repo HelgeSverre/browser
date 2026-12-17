@@ -31,7 +31,7 @@ struct SuggestionsTests {
         )
         #expect(rows.map(\.kind) == [.bookmark, .openTab, .bookmark, .search])
         #expect(rows.map(\.title) == ["Layouts", "Grid layout draft", "Grid layout", "grid"])
-        #expect(rows[1].target == .tab(tab.id))
+        #expect(rows[1].target == .tab(tab.id, url: tab.url))
         #expect(rows[3].target == Suggestion.Target.url(Self.url("https://search.example/find?q=grid")))
     }
 
@@ -49,7 +49,7 @@ struct SuggestionsTests {
         #expect(rows.map(\.kind) == [.typedAddress, .openTab, .bookmark])
         #expect(
             rows.map(\.target) == [
-                .url(Self.url("https://example.org/css")), .tab(tab.id),
+                .url(Self.url("https://example.org/css")), .tab(tab.id, url: tab.url),
                 .url(Self.url("https://example.org/css/selectors")),
             ]
         )
@@ -147,7 +147,7 @@ struct SuggestionsTests {
         )
         #expect(rows.map(\.kind) == [.typedAddress, .openTab, .bookmark])
         #expect(rows.map(\.title) == ["example.org", "Notes", "Archive"])
-        #expect(rows[1].target == .tab(first.id))
+        #expect(rows[1].target == .tab(first.id, url: first.url))
     }
 
     @Test(arguments: [
@@ -176,6 +176,14 @@ struct SuggestionsTests {
             limit: 4
         )
         #expect(rows.map(\.title) == ["Grid 1", "Grid 2", "Grid 3", "grid"])
+        let single = Suggestions.rank(
+            "grid",
+            destination: Self.search,
+            openTabs: [],
+            bookmarks: marks,
+            limit: 1
+        )
+        #expect(single.map(\.kind) == [.search])
         #expect(
             Suggestions.rank("grid", destination: Self.search, openTabs: [], bookmarks: marks, limit: 0)
                 .isEmpty

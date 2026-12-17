@@ -38,7 +38,7 @@ extension BrowserWindow {
         guard let current = selectedTab else { return }
         switch suggestion.target {
         case .url(let url): current.open(url)
-        case .tab(let id):
+        case .tab(let id, _):
             guard let owner = ([self] + windows).first(where: { $0.tabs[id] != nil }),
                 let tab = owner.tabs[id]
             else { return }

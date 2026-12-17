@@ -1,7 +1,6 @@
 import AppKit
 import Interface
 import Profile
-import Workspace
 
 /// The list of suggestions under the address field.
 ///
@@ -29,7 +28,6 @@ final class AddressSuggestions {
     let panel: PopoverPanel
     /// The rows shown, from top to bottom. Empty while the panel is closed.
     private(set) var rows: [Suggestion] = []
-    private var tabAddresses: [TabID: URL] = [:]
 
     init() {
         panel = PopoverPanel(content: list, mode: .passive)
@@ -61,10 +59,7 @@ final class AddressSuggestions {
     /// row has none: the typed text is what it searches for.
     var preview: String? {
         guard let highlighted, highlighted.kind != .search else { return nil }
-        switch highlighted.target {
-        case .url(let url): return url.absoluteString
-        case .tab(let id): return tabAddresses[id]?.absoluteString
-        }
+        return highlighted.target.url.absoluteString
     }
 
     /// Rank suggestions for what the user typed and show them under `anchor`, at its width. Text that
@@ -83,7 +78,6 @@ final class AddressSuggestions {
         guard !ranked.isEmpty else { return close() }
         list.highlightedID = nil
         rows = ranked
-        tabAddresses = Dictionary(sources.openTabs.map { ($0.id, $0.url) }) { first, _ in first }
         list.items = ranked.enumerated().map { index, suggestion in
             .row(
                 ListRow(
@@ -107,14 +101,10 @@ final class AddressSuggestions {
 
     private func leading(for suggestion: Suggestion) -> Leading {
         if suggestion.kind == .search { return .icon(.search) }
-        let url: URL? =
-            switch suggestion.target {
-            case .url(let url): url
-            case .tab(let id): tabAddresses[id]
-            }
-        if let url, let image = icons?[url] { return .image(image) }
+        let url = suggestion.target.url
+        if let image = icons?[url] { return .image(image) }
         if suggestion.kind == .typedAddress { return .icon(.globe) }
-        return .letter(suggestion.title, url.map(BookmarkLook.hue) ?? TabStripView.hue(for: suggestion.title))
+        return .letter(suggestion.title, BookmarkLook.hue(for: url))
     }
 
     func close() {
@@ -124,7 +114,6 @@ final class AddressSuggestions {
 
     private func clear() {
         rows = []
-        tabAddresses = [:]
         list.highlightedID = nil
         list.items = []
         onChange()
