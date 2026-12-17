@@ -1,14 +1,6 @@
 package struct JSStructuredClone: Sendable, Equatable {
     package let root: JSStructuredCloneValue
     package let nodes: [JSStructuredCloneNode]
-    /// Serialized payload plus the storage for graph entries, counted once per backing buffer.
-    package let storageBytes: Int
-
-    package init(root: JSStructuredCloneValue, nodes: [JSStructuredCloneNode], storageBytes: Int = 0) {
-        self.root = root
-        self.nodes = nodes
-        self.storageBytes = storageBytes
-    }
 }
 
 package enum JSStructuredCloneValue: Sendable, Equatable {
@@ -216,12 +208,7 @@ final class JSStructuredCloneSerializer {
                 records[index].intrinsic = .arrayBuffer(try buffer.copiedBytes())
             }
         }
-        let storageBytes =
-            byteCount + records.count * MemoryLayout<JSStructuredCloneNode>.stride
-            + propertyCount * MemoryLayout<JSStructuredCloneProperty>.stride
-        let result = try accept(
-            JSStructuredClone(root: root, nodes: records.map(\.node), storageBytes: storageBytes)
-        )
+        let result = try accept(JSStructuredClone(root: root, nodes: records.map(\.node)))
         for buffer in buffers { buffer.detach() }
         return result
     }
