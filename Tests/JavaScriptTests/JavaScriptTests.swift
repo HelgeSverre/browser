@@ -135,6 +135,10 @@ struct JavaScriptTests {
             try limited.evaluate("function recurse() { return recurse(); } recurse()")
         }
 
+        #expect(throws: JSError.range("maximumCallDepth reached")) {
+            try limited.evaluate("function* nested() { yield* nested() } nested().next()")
+        }
+
         let context = JSContext()
         let result = try context.evaluate(
             """
@@ -910,6 +914,8 @@ struct JavaScriptTests {
             "function* read(item) { yield 1; return item } const item = {}; item.it = read(item); item.it.next(); return item",
             "function* read(item) { return item + (yield) } const item = {}; item.it = read(item); item.it.next(); return item",
             "function* read(item) { for (const entry of [item]) yield } const item = {}; item.it = read(item); item.it.next(); return item",
+            "function* read(item) { yield* [item] } const item = {}; item.it = read(item); item.it.next(); return item",
+            "async function* read(item) { yield* [item.never] } const item = { never: new Promise(() => {}) }; item.it = read(item); item.it.next(); return item",
             "async function* wait() { await item.block } const item = { block: new Promise(() => {}) }; item.it = wait(); item.it.next(); item.it.next(item); return item",
             "const owner = {}; owner.settled = Promise.resolve(owner); return owner",
             "const owner = {}; owner.get = (function () { return owner }).bind(owner); return owner",

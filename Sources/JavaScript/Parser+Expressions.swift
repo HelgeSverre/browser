@@ -14,7 +14,7 @@ extension JSParser {
             if case .identifier("yield") = current.kind, !current.escaped, state.allowsYield {
                 advance()
                 if current.newlineBefore { return .yield(nil) }
-                if consume("*") { throw JSSyntaxFailure.unsupported("yield delegation") }
+                if consume("*") { return .yieldStar(try assignment(allowIn: allowIn)) }
                 if case .punctuator(let token) = current.kind, [";", "}", ")", "]", ",", ":"].contains(token)
                 {
                     return .yield(nil)

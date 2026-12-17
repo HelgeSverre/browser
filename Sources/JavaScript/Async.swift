@@ -1091,6 +1091,22 @@ final class JSAsyncExecution: JSReferenceHolder {
                 case .failure(let error): completion(.failure(error))
                 }
             }
+        case .yieldStar(let operand):
+            guard let isAsync = generator?.isAsync else {
+                completion(.failure(JSError.syntax("yield outside a generator function")))
+                return
+            }
+            evaluate(operand) { [unowned self] result in
+                do {
+                    let source = try result.get()
+                    let iterator =
+                        try isAsync
+                        ? self.interpreter.getAsyncIterator(source) : self.interpreter.getIterator(source)
+                    self.delegate(iterator, isAsync: isAsync, completion: completion)
+                } catch {
+                    completion(.failure(error))
+                }
+            }
         case .yield(let operand):
             guard let generator else {
                 completion(.failure(JSError.syntax("yield outside a generator function")))
@@ -1102,11 +1118,19 @@ final class JSAsyncExecution: JSReferenceHolder {
                     switch result {
                     case .failure(let error): completion(.failure(error))
                     case .success(let value):
-                        generator?.suspend(self, value: value, continuation: completion)
+                        generator?.suspend(
+                            self,
+                            result: self.interpreter.iteratorResult(value, done: false),
+                            continuation: completion
+                        )
                     }
                 }
             } else {
-                generator.suspend(self, value: .undefined, continuation: completion)
+                generator.suspend(
+                    self,
+                    result: interpreter.iteratorResult(.undefined, done: false),
+                    continuation: completion
+                )
             }
         case .sequence(let expressions):
             evaluateSequence(expressions, completion: completion)
@@ -1299,6 +1323,100 @@ final class JSAsyncExecution: JSReferenceHolder {
             // As for statements, an untaken default does not require suspension.
             completion(Result { try interpreter.evaluate(expression, in: scope) })
         }
+    }
+
+    /// YieldExpression with delegation. The iterator remains on the active frame
+    /// across both promise reactions and suspensions at the caller's yield point.
+    private func delegate(
+        _ iterator: JSIteratorRecord,
+        isAsync: Bool,
+        completion: @escaping (Result<JSValue, Error>) -> Void
+    ) {
+        let depth = keep(.iterator(.values(iterator)))
+        unowned let frame = self
+        unowned let record = iterator
+
+        func finish(_ result: Result<JSValue, Error>) {
+            frame.release(from: depth)
+            completion(result)
+        }
+
+        func returned(_ result: Result<JSValue, Error>) {
+            finish(result.flatMap { .failure(JSGeneratorReturn(value: $0)) })
+        }
+
+        func receive(_ result: Result<JSValue, Error>, operation: JSIteratorOperation) {
+            let interpreter = frame.interpreter
+            do {
+                guard case .object(let object) = try result.get() else {
+                    throw JSError.type("an iterator result must be an object")
+                }
+                if JSInterpreter.toBoolean(try interpreter.get(object, "done")) {
+                    let value = try interpreter.get(object, "value")
+                    if operation == .return { returned(.success(value)) } else { finish(.success(value)) }
+                    return
+                }
+                // A synchronous delegate exposes its exact result without reading value.
+                // AsyncGeneratorYield unwraps the result but does not await its value again.
+                let yielded =
+                    isAsync
+                    ? interpreter.iteratorResult(try interpreter.get(object, "value"), done: false)
+                    : .object(object)
+                frame.generator?.suspend(frame, result: yielded, continuation: resume)
+            } catch {
+                finish(.failure(error))
+            }
+        }
+
+        func resume(_ input: Result<JSValue, Error>) {
+            let operation: JSIteratorOperation
+            let value: JSValue
+            switch input {
+            case .success(let next): (operation, value) = (.next, next)
+            case .failure(let abrupt as JSGeneratorReturn): (operation, value) = (.return, abrupt.value)
+            case .failure(let error):
+                guard let reason = frame.interpreter.catchValue(for: error) else {
+                    finish(.failure(error))
+                    return
+                }
+                (operation, value) = (.throw, reason)
+            }
+            do {
+                let interpreter = frame.interpreter
+                try interpreter.step()
+                if let result = try interpreter.invokeIterator(
+                    record,
+                    operation: operation,
+                    arguments: [value]
+                ) {
+                    if isAsync {
+                        frame.awaitValue(result) { receive($0, operation: operation) }
+                    } else {
+                        receive(.success(result), operation: operation)
+                    }
+                } else if operation == .return {
+                    if isAsync {
+                        frame.awaitValue(value, completion: returned)
+                    } else {
+                        returned(.success(value))
+                    }
+                } else {
+                    let missing = JSError.type("delegate has no throw method")
+                    if isAsync {
+                        frame.closeAsyncIterator(record, after: .success(.normal(nil))) { result in
+                            finish(result.flatMap { _ in .failure(missing) })
+                        }
+                    } else {
+                        try interpreter.iteratorClose(record)
+                        finish(.failure(missing))
+                    }
+                }
+            } catch {
+                finish(.failure(error))
+            }
+        }
+
+        resume(.success(.undefined))
     }
 
     private func executeSynchronously(_ statement: JSStatement) throws -> JSCompletion {
@@ -1724,7 +1842,7 @@ final class JSAsyncExecution: JSReferenceHolder {
 
     private static func containsAwait(_ expression: JSExpression) -> Bool {
         switch expression {
-        case .await, .yield: return true
+        case .await, .yield, .yieldStar: return true
         case .array(let values): return values.contains { $0.map(containsAwait) == true }
         case .object(let properties):
             return properties.contains { property in

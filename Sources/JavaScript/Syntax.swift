@@ -211,6 +211,7 @@ indirect enum JSExpression {
     case unary(String, JSExpression)
     case `await`(JSExpression)
     case `yield`(JSExpression?)
+    case yieldStar(JSExpression)
     case importMeta
     /// `import(specifier[, options])`.
     case dynamicImport(JSExpression, JSExpression?)
