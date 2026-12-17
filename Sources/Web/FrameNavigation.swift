@@ -112,6 +112,7 @@ final class FrameNavigation {
         viewportWidth: Double,
         now: @escaping @Sendable () -> ContinuousClock.Instant
     ) {
+        let timeOrigin = now()
         task = Task { [delivery] in
             let prepared: Prepared?
             do {
@@ -138,6 +139,7 @@ final class FrameNavigation {
                     referrerHeaders: response.headerValues(for: "Referrer-Policy"),
                     embedderPolicy: response.headerValues(for: "Cross-Origin-Embedder-Policy").first,
                     network: DocumentNetwork(navigation: policy.network?.navigation),
+                    timeOrigin: timeOrigin,
                     now: now
                 )
                 prepared = Prepared(child, reservation: reservation)

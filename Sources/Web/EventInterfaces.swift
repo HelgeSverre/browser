@@ -6,9 +6,10 @@ import JavaScript
 /// script values it references. In particular, detail can point back to the event.
 final class EventInterfaces {
     private let context: JSContext
-    private let origin = ContinuousClock.now
+    private let clock: PerformanceClock
     private let installTrusted: (JSObject) -> Void
     private let detail = JSHostSlot("detail")
+    private let timeStamp = JSHostSlot("timeStamp")
     private let target = JSHostSlot("target")
     private let wrappers = NSMapTable<DOMEvent, JSObject>(
         keyOptions: [.weakMemory, .objectPointerPersonality],
@@ -37,8 +38,9 @@ final class EventInterfaces {
         }
     }
 
-    init(context: JSContext) {
+    init(context: JSContext, clock: PerformanceClock = PerformanceClock()) {
         self.context = context
+        self.clock = clock
         installTrusted = context.unforgeableGetter("isTrusted") { .boolean(try Self.event($0).isTrusted) }
         _ = targetPrototype
         _ = eventPrototype
@@ -52,16 +54,17 @@ final class EventInterfaces {
         return wrapNode(current)
     }
 
-    private func bind(_ object: JSObject, to event: DOMEvent) {
+    private func bind(_ object: JSObject, to event: DOMEvent, created: ContinuousClock.Instant? = nil) {
         wrappers.setObject(object, forKey: event)
         object.hostState = event
+        timeStamp[object] = .number(clock.timestamp(at: created ?? clock.now()))
         installTrusted(object)
     }
 
     func wrap(_ event: DOMEvent, prototype: JSObject? = nil) -> JSObject {
         if let cached = wrappers.object(forKey: event) { return cached }
         let object = context.makeHostObject(prototype: prototype ?? eventPrototype)
-        bind(object, to: event)
+        bind(object, to: event, created: event.created)
         event.retainDuringDispatch(object)
         installNativeProperties(object, event)
         return object
@@ -212,9 +215,11 @@ final class EventInterfaces {
             }
         }
         interface.getter("type") { .string(try Self.event($0).type) }
-        interface.getter("timeStamp") { [origin] value in
-            let elapsed = try (Self.event(value).created - origin).components
-            return .number(Double(elapsed.seconds) * 1000 + Double(elapsed.attoseconds) / 1e15)
+        interface.getter("timeStamp") { [timeStamp] value in
+            guard case .object(let object) = value, let stamp = timeStamp[object] else {
+                throw JSError.type("Expected an Event")
+            }
+            return stamp
         }
         interface.getter("bubbles") { .boolean(try Self.event($0).bubbles) }
         interface.getter("cancelable") { .boolean(try Self.event($0).cancelable) }

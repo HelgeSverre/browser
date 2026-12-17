@@ -39,6 +39,7 @@ public final class Page {
     private(set) var framePolicy: ScriptPolicy?
     private(set) var permitsScripting = false
     private(set) var frameClock: @Sendable () -> ContinuousClock.Instant = { .now }
+    private var timeOrigin: ContinuousClock.Instant?
     let inlineFrameContext: InlineFrameContext
     var inlineFrames: [ObjectIdentifier: InlineFrameDocument] = [:]
 
@@ -302,6 +303,7 @@ public final class Page {
         viewportWidth: Double,
         navigation: NetworkLog.Navigation?
     ) async throws -> sending Page {
+        let timeOrigin = ContinuousClock.now
         let network = DocumentNetwork(navigation: navigation)
         let initiator: URL? = if case .initiatedBy(let origin) = source { origin } else { nil }
         let inspector = network.source(.document, from: initiator)
@@ -338,7 +340,8 @@ public final class Page {
             policyHeaders: response.headerValues(for: "Content-Security-Policy"),
             referrerHeaders: response.headerValues(for: "Referrer-Policy"),
             embedderPolicy: response.headerValues(for: "Cross-Origin-Embedder-Policy").first,
-            network: network
+            network: network,
+            timeOrigin: timeOrigin
         )
         return page
     }
@@ -370,12 +373,14 @@ public final class Page {
         referrerHeaders: [String],
         embedderPolicy: String?,
         network: DocumentNetwork,
+        timeOrigin: ContinuousClock.Instant? = nil,
         now: @escaping @Sendable () -> ContinuousClock.Instant = { .now }
     ) async throws {
         close()
         console = network.console
         permitsScripting = scriptingEnabled && scripting
         frameClock = now
+        self.timeOrigin = timeOrigin ?? now()
         var resources = Resources(base: url, session: session, network: network)
         let elements = document.descendants
         // A fresh console must see warnings even when preparing the same DOM again.
@@ -512,6 +517,7 @@ public final class Page {
             url: url,
             policy: policy,
             now: frameClock,
+            timeOrigin: timeOrigin,
             focus: interaction.focus,
             viewportWidth: viewportWidth,
             computedStyle: { [weak self] node in self?.computedStyle(for: node) ?? [:] },
