@@ -74,7 +74,7 @@ struct WebPlatformTests {
             url: OfflineTransport.origin
         )
         defer { finish(page) }
-        try await page.prepare(session: session)
+        try await page.prepare(session: session, viewport: .init(size: viewport))
         let report = try await completion(of: page, session: session)
         #expect(report.status == 0, Comment(rawValue: report.message ?? "Harness error"))
         #expect(report.tests.map(\.name) == names)
@@ -98,7 +98,7 @@ struct WebPlatformTests {
             url: OfflineTransport.origin
         )
         defer { finish(page) }
-        try await page.prepare(session: session)
+        try await page.prepare(session: session, viewport: .init(size: viewport))
         let report = try await completion(of: page, session: session)
         #expect(report.status == 0)
         #expect(report.tests.map(\.status) == [1, 0])
@@ -118,7 +118,7 @@ struct WebPlatformTests {
             url: OfflineTransport.origin
         )
         defer { finish(page) }
-        try await page.prepare(session: session)
+        try await page.prepare(session: session, viewport: .init(size: viewport))
         await #expect(throws: OfflineTransport.MissingResources(paths: ["/absent.bin"])) {
             try await completion(of: page, session: session)
         }
@@ -126,7 +126,7 @@ struct WebPlatformTests {
 
     private func load(_ path: String, session: BrowserSession) async throws -> sending Page {
         let url = OfflineTransport.origin.appending(path: path)
-        let page = try await Page.load(url, session: session, viewportWidth: viewport.width)
+        let page = try await Page.load(url, session: session, viewport: .init(size: viewport))
         try #require(page.url == url)
         return page
     }

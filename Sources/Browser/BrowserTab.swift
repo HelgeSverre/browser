@@ -179,10 +179,11 @@ final class BrowserTab: NSWindowController, NSWindowDelegate, NSTextFieldDelegat
         window?.makeFirstResponder(viewport)
         window?.title = "Loading…"
         address.stringValue = url.absoluteString
-        let width = viewport.bounds.width
+        window?.contentView?.layoutSubtreeIfNeeded()
+        let initialViewport = viewport.layoutViewport
         loading = Task { [weak self, content = viewport.content] in
             do {
-                let page = try await content.navigate(to: url, action: action, viewportWidth: width)
+                let page = try await content.navigate(to: url, action: action, viewport: initialViewport)
                 guard let self, !Task.isCancelled else { return }
                 history.commit(page.url, replacing: entry)
                 back.isEnabled = history.previous != nil
