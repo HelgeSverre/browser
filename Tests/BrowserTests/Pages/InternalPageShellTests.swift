@@ -8,8 +8,7 @@ extension ViewportTests {
     /// The page region of the window, as automation finds it.
     private func pageRegion(of window: BrowserWindow) throws -> NSObject {
         let root = try #require(window.window?.contentView)
-        let regions = NSAccessibility.unignoredChildren(from: [root]).compactMap { $0 as? NSObject }
-        return try #require(regions.first { identifier($0) == "page-container" })
+        return try #require(regions(in: root).first { identifier($0) == "page-container" })
     }
 
     @Test func aNewTabShowsTheStartPageAndThePageRegionListsOnlyWhatIsVisible() async throws {

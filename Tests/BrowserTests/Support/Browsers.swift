@@ -55,8 +55,8 @@ func eventually(_ condition: () -> Bool) async {
 /// The AppKit tests share the viewport suite, so that they run in one series, and so do the helpers
 /// they share.
 extension ViewportTests {
-    /// A browser on `profile`, in memory unless given, whose requests go to `protocols` in order:
-    /// the test pages unless given.
+    /// A browser on `profile` whose requests go to `protocols`, tried in order. Unless told otherwise
+    /// the profile is in memory and the test pages answer.
     func makeBrowser(
         profile: UserProfile = UserProfile(),
         appearance: Settings.ColorMode? = nil,

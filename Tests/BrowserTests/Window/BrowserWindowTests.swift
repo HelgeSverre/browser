@@ -307,7 +307,7 @@ extension ViewportTests {
         second.addressText = "draft"
 
         let root = try #require(window.window?.contentView)
-        let regions = NSAccessibility.unignoredChildren(from: [root]).compactMap { $0 as? NSObject }
+        let regions = regions(in: root)
         #expect(
             regions.map { seen($0).identifier } == [
                 "tab-strip", "toolbar", "bookmarks-bar", "page-container",

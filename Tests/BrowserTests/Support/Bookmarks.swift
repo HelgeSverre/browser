@@ -103,6 +103,7 @@ extension ViewportTests {
         browser.profile.bookmarks.value.children(of: folder).map(\.title)
     }
 
+    /// The titles on the bookmarks bar.
     func barTitles(of browser: Browser) -> [String] {
         titles(in: browser.profile.bookmarks.value.bar, of: browser)
     }

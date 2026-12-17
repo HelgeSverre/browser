@@ -233,11 +233,6 @@ extension ViewportTests {
         let content = try #require(window.contentView)
         let panel = controller.bookmarks.panel
         let pages = try #require(tab.viewport.superview)
-        func regions() -> [String] {
-            NSAccessibility.unignoredChildren(from: [content]).compactMap {
-                ($0 as? NSObject).map(seen)?.identifier
-            }
-        }
         let size = content.bounds.size
         let top = window.stripHeight + ChromeLayout.toolbarHeight + 1
         // The host's screen decides how wide the window is, so the page's share is what is left.
@@ -246,7 +241,11 @@ extension ViewportTests {
 
         browser.profile.settings.update { $0.bookmarksPosition = .side }
         #expect(controller.bookmarksPosition == .side)
-        #expect(regions() == ["tab-strip", "toolbar", "bookmarks-panel", "page-container"])
+        #expect(
+            identifiers(regions(in: content)) == [
+                "tab-strip", "toolbar", "bookmarks-panel", "page-container",
+            ]
+        )
         #expect(controller.bookmarks.bar.superview == nil)
         // The panel is 236 wide under the rule, and the page takes the rest beside it.
         #expect(panel.frame == CGRect(x: 0, y: top, width: 236, height: size.height - top))
@@ -275,7 +274,9 @@ extension ViewportTests {
         // Leaving the side gives the bar its place again and the page its width.
         browser.profile.settings.update { $0.bookmarksPosition = .bottom }
         #expect(panel.superview == nil)
-        #expect(regions() == ["tab-strip", "toolbar", "page-container", "bookmarks-bar"])
+        #expect(
+            identifiers(regions(in: content)) == ["tab-strip", "toolbar", "page-container", "bookmarks-bar"]
+        )
         #expect(pages.frame.minX == 0 && pages.frame.width == size.width)
     }
 
@@ -1035,7 +1036,7 @@ extension ViewportTests {
         let (window, tab, ids) = try windowWithBookmarks(in: browser, position: .side)
         try browser.profile.bookmarks.update { try $0.add(try link("Eta", "/page"), to: $0.other, at: nil) }
         let root = try #require(window.window?.contentView)
-        let regions = NSAccessibility.unignoredChildren(from: [root]).compactMap { $0 as? NSObject }
+        let regions = regions(in: root)
         #expect(
             regions.map { seen($0).identifier } == [
                 "tab-strip", "toolbar", "bookmarks-panel", "page-container",

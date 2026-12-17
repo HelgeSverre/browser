@@ -595,8 +595,7 @@ extension ViewportTests {
         #expect(window.developer.shownSize == size)
         // Assistive technology meets the panel right after the page.
         let root = try #require(window.window?.contentView)
-        let regions = NSAccessibility.unignoredChildren(from: [root]).compactMap { $0 as? NSObject }
-            .map { seen($0).identifier }
+        let regions = identifiers(regions(in: root))
         let page = try #require(regions.firstIndex(of: "page-container"))
         #expect(regions[page...].prefix(2) == ["page-container", "developer-panel"])
 

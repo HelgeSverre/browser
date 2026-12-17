@@ -719,11 +719,6 @@ extension ViewportTests {
                 fullScreen: false
             )
         }
-        func regions() -> [String] {
-            NSAccessibility.unignoredChildren(from: [content]).compactMap {
-                ($0 as? NSObject).map(seen)?.identifier
-            }
-        }
         let size = content.bounds.size
         let top = window.stripHeight + ChromeLayout.toolbarHeight
 
@@ -733,7 +728,9 @@ extension ViewportTests {
         #expect(pages.frame == CGRect(x: 0, y: top + 33, width: size.width, height: size.height - top - 33))
         #expect(pages.frame == expected(.top).page)
         #expect(bar.edge == .top)
-        #expect(regions() == ["tab-strip", "toolbar", "bookmarks-bar", "page-container"])
+        #expect(
+            identifiers(regions(in: content)) == ["tab-strip", "toolbar", "bookmarks-bar", "page-container"]
+        )
 
         browser.profile.settings.update { $0.bookmarksPosition = .bottom }
         #expect(controller.bookmarksPosition == .bottom)
@@ -742,21 +739,29 @@ extension ViewportTests {
         #expect(pages.frame == expected(.bottom).page)
         #expect(tab.viewport.frame.size == pages.frame.size)
         #expect(bar.edge == .bottom)
-        #expect(regions() == ["tab-strip", "toolbar", "page-container", "bookmarks-bar"])
+        #expect(
+            identifiers(regions(in: content)) == ["tab-strip", "toolbar", "page-container", "bookmarks-bar"]
+        )
 
         browser.profile.settings.update { $0.bookmarksPosition = .hidden }
         #expect(bar.superview == nil)
         #expect(pages.frame == expected(.hidden).page)
-        #expect(regions() == ["tab-strip", "toolbar", "page-container"])
+        #expect(identifiers(regions(in: content)) == ["tab-strip", "toolbar", "page-container"])
 
         // The side panel takes the bar's place, and the bar comes back with the top position.
         browser.profile.settings.update { $0.bookmarksPosition = .side }
         #expect(bar.superview == nil)
-        #expect(regions() == ["tab-strip", "toolbar", "bookmarks-panel", "page-container"])
+        #expect(
+            identifiers(regions(in: content)) == [
+                "tab-strip", "toolbar", "bookmarks-panel", "page-container",
+            ]
+        )
         browser.profile.settings.update { $0.bookmarksPosition = .top }
         #expect(bar.frame == expected(.top).topBar)
         #expect(pages.frame == expected(.top).page)
-        #expect(regions() == ["tab-strip", "toolbar", "bookmarks-bar", "page-container"])
+        #expect(
+            identifiers(regions(in: content)) == ["tab-strip", "toolbar", "bookmarks-bar", "page-container"]
+        )
     }
 
     // MARK: Folders
@@ -1251,7 +1256,7 @@ extension ViewportTests {
         try browser.profile.bookmarks.update { try $0.add(Bookmark(folder: "Later"), to: $0.other, at: nil) }
         await load("/start", in: tab)
         let root = try #require(window.window?.contentView)
-        let regions = NSAccessibility.unignoredChildren(from: [root]).compactMap { $0 as? NSObject }
+        let regions = regions(in: root)
         let bar = try #require(regions.first { seen($0).identifier == "bookmarks-bar" })
 
         let items = children(of: bar)

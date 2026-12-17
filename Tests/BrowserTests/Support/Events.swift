@@ -94,6 +94,7 @@ extension ViewportTests {
         )
     }
 
+    /// The Escape key going down, for `window`.
     func escapeKeyDown(in window: NSWindow?) throws -> NSEvent {
         try keyEvent("\u{1B}", code: kVK_Escape, in: window)
     }

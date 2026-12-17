@@ -28,6 +28,12 @@ extension ViewportTests {
         children(of: element).flatMap { [$0] + descendants(of: $0) }
     }
 
+    /// The regions automation meets at the top of a window's content view, in reading order.
+    func regions(in content: NSView) -> [NSObject] {
+        NSAccessibility.unignoredChildren(from: [content]).compactMap { $0 as? NSObject }
+    }
+
+    /// What automation sees of `element`.
     func seen(_ element: NSObject) -> Seen {
         let item = element as? NSAccessibilityProtocol
         return Seen(
@@ -42,6 +48,7 @@ extension ViewportTests {
         (element as? NSAccessibilityProtocol)?.accessibilityIdentifier() ?? ""
     }
 
+    /// The identifiers of `elements`, in their order.
     func identifiers(_ elements: [NSObject]) -> [String] { elements.map(identifier) }
 
     /// The kit menu that opens once a request from assistive technology has returned.
