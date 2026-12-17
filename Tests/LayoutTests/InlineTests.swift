@@ -159,12 +159,12 @@ struct InlineTests {
         #expect(abs(match.minX - end.x) < 0.01)
     }
 
-    @Test(arguments: [1.0, 2.0])
-    func trackedInlineFragmentsRoundPaintAdvanceWithoutChangingLinks(scale: Double) throws {
+    @Test(arguments: [1.0, 2.0], [0.0, -0.27])
+    func inlineFragmentsRoundPaintAdvanceWithoutChangingLinks(scale: Double, tracking: Double) throws {
         let document = HTMLParser.parse("<a href='#next'><span>AZ</span> <span>CDEMXYZ</span></a>")
         let result = LayoutEngine.render(
             document,
-            css: "body { margin:0; font:18.4px/24px Menlo; letter-spacing:-.27px }",
+            css: "body { margin:0; font:18.4px/24px Menlo; letter-spacing:\(tracking)px }",
             viewport: CGSize(width: 300, height: 40),
             scale: scale
         )
@@ -193,6 +193,44 @@ struct InlineTests {
         let link = result.links[0]
         #expect(link.href == "#next")
         #expect(abs(link.rect.width - advance(runs[0]) - advance(space) - advance(runs[1])) < 0.000_001)
+    }
+
+    @Test(arguments: [("A", "Violet"), ("T", "orn")])
+    func inlineColorChangePreservesPairKerning(pair: (String, String)) throws {
+        let (left, right) = pair
+        let style = "font:49px/62px 'Times New Roman'"
+        let font = try #require(render(left, style: style).runs.first?.font)
+        func width(_ text: String) -> Double {
+            let string = attributedText(text, font: font, spacing: TextSpacing())
+            return CTLineGetTypographicBounds(CTLineCreateWithAttributedString(string), nil, nil, nil)
+        }
+        let kern = width(left + right) - width(left) - width(right)
+        try #require(kern < -1)
+        let boundary = width(left) + kern / 2
+        let input = "<a href='#x'>\(left)</a>\(right)"
+        let layout = LayoutEngine(
+            HTMLParser.parse(input),
+            css: "body { margin:0; \(style) }",
+            viewport: CGSize(width: 300, height: 100),
+            images: [:],
+            fonts: [:]
+        )
+        let link = try #require(layout.paint(scroll: 0).links.first)
+        #expect(abs(link.rect.width - boundary) < 0.000_001)
+        let match = try #require(layout.matches(for: right).first?.rects.first)
+        #expect(abs(match.minX - (ceil(boundary * 64) / 64 + kern / 2)) < 0.000_001)
+        let selection = try #require(layout.selectAllText())
+        let selected = layout.selectionRects(for: selection, scroll: 0)
+        #expect(selected.first?.maxX == link.rect.maxX)
+        #expect(selected.last?.minX == link.rect.maxX)
+        let raised = render("<span style='vertical-align:5px'>\(left)</span>\(right)", style: style)
+        let raisedX = try #require(raised.runs.last?.origin.x)
+        #expect(abs(raisedX - ceil(width(left) * 64) / 64) < 0.000_001)
+        let fitting = Int(ceil(width("x " + left + right)))
+        let fits = render("x " + input, style: style, width: fitting).runs
+        #expect(fits.first?.origin.y == fits.last?.origin.y)
+        let wraps = render("x " + input, style: style, width: fitting - 1).runs
+        #expect(wraps.first?.origin.y != wraps.last?.origin.y)
     }
 
     @Test(arguments: [
