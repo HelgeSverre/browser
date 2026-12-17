@@ -618,6 +618,7 @@ final class Engine {
         let text: String
         let font: CTFont
         let spacing: TextSpacing
+        var isKerning = false
     }
 
     static let textMeasurementLimit = 2_048
