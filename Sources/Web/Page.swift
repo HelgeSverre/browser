@@ -313,6 +313,10 @@ public final class Page {
         makeLayout(viewport: viewport).scrollOffset(forFragment: fragment)
     }
 
+    package func takeRequestedScroll() -> Double? {
+        clientGeometry?.takeRequestedScroll()
+    }
+
     public func layout(
         viewport: CGSize,
         scroll: Double? = nil,
@@ -320,7 +324,8 @@ public final class Page {
         scrollbarStyle: ScrollbarStyle = .overlay
     ) -> LayoutResult {
         let layout = makeLayout(viewport: viewport, scale: scale, scrollbarStyle: scrollbarStyle)
-        let offset = scroll ?? url.fragment.map { layout.scrollOffset(forFragment: $0) } ?? 0
+        let offset =
+            takeRequestedScroll() ?? scroll ?? url.fragment.map { layout.scrollOffset(forFragment: $0) } ?? 0
         return layout.paint(scroll: offset)
     }
 
@@ -583,6 +588,7 @@ public final class Page {
             }
             interaction.focus.textEditing.geometry = clientGeometry
             interaction.rangeInteraction.geometry = clientGeometry
+            scrollOffsets.didScroll = { [weak clientGeometry] node in clientGeometry?.elementDidScroll(node) }
         }
         frameClock = now
         self.timeOrigin = timeOrigin ?? now()
@@ -608,7 +614,8 @@ public final class Page {
         var policy = ScriptPolicy(
             documentURL: url,
             headerValues: policyHeaders,
-            embedderPolicy: embedderPolicy
+            embedderPolicy: embedderPolicy,
+            ancestorURLs: inlineFrameContext.ancestorURLs
         )
         policy.network = network
         if let referrer = ReferrerPolicy.last(in: referrerHeaders) { policy.referrerPolicy = referrer }
@@ -786,6 +793,7 @@ public final class Page {
 
     package struct TaskUpdate: Sendable {
         package var needsLayout: Bool
+        var scrollChanged = false
         package let dataAttributesChanged: Bool
         package let userActions: UserActionState
         package let focus: FocusChange?
@@ -805,19 +813,19 @@ public final class Page {
                 layout = nil
                 return true
             }
-            // History can rebase the painted links without invalidating the layout.
-            let addressChanged = history.map { $0.current?.url != sourceEntry?.url } ?? false
-            guard let current = layout else { return dataAttributesChanged || addressChanged }
+            // A scroll or link rebase needs paint without discarding the layout.
+            let repaint = scrollChanged || history.map { $0.current?.url != sourceEntry?.url } == true
+            guard let current = layout else { return dataAttributesChanged || repaint }
             if dataAttributesChanged {
                 switch current.updateAttributeStyles() {
-                case .unchanged: return addressChanged
+                case .unchanged: return repaint
                 case .paint: return true
                 case .rebuild:
                     layout = nil
                     return true
                 }
             }
-            return current.updateUserActions(userActions) || addressChanged
+            return current.updateUserActions(userActions) || repaint
         }
     }
 
@@ -939,8 +947,12 @@ public final class Page {
                 scripts.fetches.hasPending || scripts.scriptLoader.hasPending
                 || scripts.workers?.hasPending == true || hasAudio
             if waitForPaint {
+                scripts.scrollWake = wake
                 scripts.intersectionObservers.wake = wake
-                fetching = fetching || scripts.intersectionObservers.hasTargets
+                scripts.resizeObservers.wake = wake
+                fetching =
+                    fetching || scripts.intersectionObservers.hasTargets || scripts.resizeObservers.hasTargets
+                    || scripts.eventListeners.observes("scroll")
             }
         }
         for child in inlineFrames.values {
@@ -1032,6 +1044,7 @@ public final class Page {
             try Task.checkCancellation()
             guard scripts === bridge else { return nil }
             bridge.needsLayout = false
+            bridge.scrollChanged = false
             bridge.dataAttributesChanged = false
             bridge.titleChanged = false
             let writes = performTask(
@@ -1068,9 +1081,15 @@ public final class Page {
         if focus != nil { outcome.changes.formUnion([.focus, .focusVisible, .focusWithin]) }
         let dataAttributesChanged = scripts?.dataAttributesChanged == true
         scripts?.dataAttributesChanged = false
+        let scrolled = scripts?.scrollChanged == true
+        // A write measured after a mutation may have updated only a provisional
+        // layout. Reflow the retained tree from the shared offsets in that case.
+        let measuredScroll = scrolled && clientGeometry?.hasPresentedLayout != true
         defer { location.scrollToFragment = nil }
         return TaskUpdate(
-            needsLayout: arrival != nil || scripts?.needsLayout == true || formControlsChanged,
+            needsLayout: arrival != nil || scripts?.needsLayout == true || formControlsChanged
+                || measuredScroll,
+            scrollChanged: scrolled,
             dataAttributesChanged: dataAttributesChanged,
             userActions: outcome.changes,
             focus: focus,

@@ -22,11 +22,15 @@ struct LanguageSemanticsTests {
             "'use strict'; 010", "'use strict'; with ({}) {}", "'use strict'; var eval;",
             "'use strict'; delete x;", "function f(a, a) { 'use strict'; }", "'use strict'; var public;",
             "break;", "var a = 1 var b = 2", "if (true) let x = 1;", "while (false) let [a] = [];",
+            "for await (x of []) {}", "function sync() { for await (let x of []) {} }",
+            "async () => { for await (var x in {}) {} }", "async () => { for await (;;) {} }",
+            "async () => { for await (let x = 2 of []) {} }", "async () => { for aw\\u0061it (x of []) {} }",
             "if (true) label: function f() {}", "with ({}) function f() {}", "while (false) function f() {}",
             "'use strict'; label: function f() {}", "f() &&= 1;", "f() ??= 1;",
             "let twice; let twice;", "({ a = 1 })", "function f(a = 1) { 'use strict'; }",
             "function f() { super.x; }", "class A { constructor() {} constructor() {} }",
             "/(/", "/a**/", "/\\1/u", "/[b-a]/", "/(?<n>a)(?<n>b)/", "/a/gg", "/{1}/u",
+            "`${/[abc/}`", "`${/x/.test('x')`",
             "class A { m() { return this.#missing; } }", "class A { #x; #x; }",
             "class A { #x; m() { delete this.#x; } }", "class A { x = arguments; }",
             "class A { static { return; } }", "class A { constructor; }", "var object = {}; object.#x;",
@@ -78,6 +82,7 @@ struct LanguageSemanticsTests {
             "function read() { return await; }", "class Example { value = await 1; }",
             "await;", "await = 1;", "await value ** 2;", "aw\\u0061it value;",
             "await value; let await;",
+            "for await (x in {}) {}", "for await (x of []) {} let await;",
         ]
     )
     func moduleAwaitEarlyErrors(_ source: String) throws {
@@ -91,7 +96,10 @@ struct LanguageSemanticsTests {
 
     @Test(
         "Valid top-level await expressions are unsupported",
-        arguments: ["await value;", "await /sample/;", "(await 2) ** 3;", "export default `${await value}`;"]
+        arguments: [
+            "await value;", "await /sample/;", "(await 2) ** 3;", "export default `${await value}`;",
+            "for await (const value of []) {}",
+        ]
     )
     func unsupportedTopLevelAwait(_ source: String) throws {
         do {
@@ -111,11 +119,12 @@ struct LanguageSemanticsTests {
                 """
                 const data = { await: 8 };
                 async function read() { return await data.await; }
-                data.await / 2 + data?.await / 2;
+                async function match() { return `${await /"/.test('x')}`; }
+                `${/"/.test('x')}:${data.await / 2 + data?.await / 2}`;
                 """,
                 sourceName: "module.js",
                 importMeta: JSObject()
-            ).description == "8"
+            ).description == "false:8"
         )
         #expect(try context.evaluate("var await = 8; await / 2").description == "4")
     }
@@ -166,6 +175,18 @@ struct LanguageSemanticsTests {
             request
         }
         #expect(try graph.evaluate("entry").description == "3")
+
+        let source = try record("export async function* read() { yield await 7 }")
+        let consumer = try record(
+            "import { read } from 'source'; read().next().then(r => globalThis.received = r.value)"
+        )
+        let streams = try context.makeModuleGraph(records: ["source": source, "consumer": consumer]) {
+            _,
+            request in request
+        }
+        _ = try streams.evaluate("consumer")
+        #expect(try context.performMicrotaskCheckpoint().uncaughtErrors.isEmpty)
+        #expect(try context.evaluate("received").description == "7")
 
         let namespaceEntry = try record(
             "import * as values from 'shared'; values.raise(); values.default + '/' + values.value"
