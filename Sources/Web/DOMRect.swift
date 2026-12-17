@@ -152,15 +152,33 @@ struct RectangleInterfaces {
 }
 
 extension ScriptBridge {
-    func installClientRects(on prototype: JSHostInterface) {
-        for (name, axis) in [("clientWidth", \CGSize.width), ("clientHeight", \CGSize.height)] {
-            prototype.getter(name) { [weak self] receiver in
+    enum DimensionKind: String {
+        case client, offset
+    }
+
+    func installDimensions(_ kind: DimensionKind, on prototype: JSHostInterface) {
+        for (name, axis) in [("Width", \CGSize.width), ("Height", \CGSize.height)] {
+            prototype.getter(kind.rawValue + name) { [weak self] receiver in
                 guard let self else { return .undefined }
                 let node = try wrappedElement(from: receiver)
-                guard node.root(composed: true) === document else { return .number(0) }
-                return .number(Double(clientGeometry?.box(for: node)?.size[keyPath: axis] ?? 0).rounded())
+                if kind == .offset, node.namespace != .html { throw JSError.type("Expected an HTMLElement") }
+                guard node.root(composed: true) === document, let box = clientGeometry?.box(for: node) else {
+                    return .number(0)
+                }
+                let size: CGSize
+                switch kind {
+                case .client: size = box.size
+                case .offset:
+                    // Each fragment shares the same translation, so it cancels in the border-box size.
+                    size = box.rects.reduce(CGRect.null) { $0.union($1) }.size
+                }
+                return .number(Double(size[keyPath: axis]).rounded())
             }
         }
+    }
+
+    func installClientRects(on prototype: JSHostInterface) {
+        installDimensions(.client, on: prototype)
         for method in ["getClientRects", "getBoundingClientRect"] {
             prototype.method(method, length: 0) { [weak self] receiver, _ in
                 guard let self else { return .undefined }
