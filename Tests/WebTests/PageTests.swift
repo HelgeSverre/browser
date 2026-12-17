@@ -1304,6 +1304,7 @@ import Web
     }
 
     @Test func uncaughtValuesKeepTheirNamesAndMessagesOnlyInTheConsole() async throws {
+        let messageLength = 4096
         let page = Page(
             html: """
                 <script>throw new Error('plain')</script>
@@ -1312,7 +1313,7 @@ import Web
                 <script>throw new AggregateError([], 'aggregate')</script>
                 <script>throw 'a string'</script>
                 <script>throw 42</script>
-                <script>throw 'x'.repeat(4096)</script>
+                <script>throw 'x'.repeat(\(messageLength))</script>
                 """,
             url: origin
         )
@@ -1323,7 +1324,8 @@ import Web
         )
         #expect(
             entries.map(\.message) == [
-                "plain", "eval", "uri", "aggregate", "a string", "42", String(repeating: "x", count: 2048),
+                "plain", "eval", "uri", "aggregate", "a string", "42",
+                String(repeating: "x", count: messageLength),
             ]
         )
         #expect(page.diagnosticSummary == "Script runtime failure")
