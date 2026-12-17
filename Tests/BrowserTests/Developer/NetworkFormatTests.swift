@@ -73,12 +73,11 @@ struct NetworkFormatTests {
         #expect(NetworkFormat.hostSuffix(of: address, document: document) == suffix)
     }
 
-    @Test func aLongNameIsCutBeforeItIsLaidOut() {
-        let long = "https://example.org/" + String(repeating: "a", count: 5000)
-        #expect(NetworkFormat.name(of: long).count == 301)
-        #expect(NetworkFormat.name(of: long).hasSuffix("…"))
-        #expect(NetworkFormat.shown(String(repeating: "b", count: 9000)).count == 8193)
-        #expect(NetworkFormat.shown("short") == "short")
+    @Test func longNamesAndHeaderValuesArePreserved() {
+        let name = String(repeating: "a", count: 5000)
+        let value = String(repeating: "b", count: 9000)
+        #expect(NetworkFormat.name(of: "https://example.org/" + name) == name)
+        #expect(NetworkDetail.items(of: [name: [value]]) == [KeyValueItem(name, value)])
     }
 
     @Test func statusSizeTimeAndInitiatorFollowTheStateOfTheRequest() {
@@ -419,13 +418,12 @@ struct NetworkFormatTests {
         #expect(NetworkDetail.response(for: request(), body: body).raw == [CodeLine(expected)])
     }
 
-    @Test func responseLimitsBytesBeforeDecoding() {
-        let cap = NetworkDetail.largestBody
-        let data = Data(repeating: 0xE9, count: cap + 1)
+    @Test func responseDecodesTheWholeBody() {
+        let data = Data(repeating: 0xE9, count: 265_000)
         let body = NetworkRequest.Body(data: data, mediaType: "text/plain", charset: "windows-1252")
         let response = NetworkDetail.response(for: request(), body: body)
-        #expect(response.truncated)
-        #expect(response.raw?.first?.text.count == cap)
+        #expect(!response.truncated)
+        #expect(response.raw?.first?.text.count == data.count)
     }
 
     @Test func aBodyIsShownAsTextSetOutAsJSONOrDescribedInWords() {
@@ -515,11 +513,8 @@ struct NetworkFormatTests {
                 == "1 byte"
         )
         #expect(NetworkDetail.response(for: request(), body: nil).type == "Unknown type")
-        // More lines than are shown end in a line that says how many were left out.
-        let many = (1...2003).map { "line \($0)" }.joined(separator: "\n")
-        let cut = NetworkDetail.lines(of: many)
-        #expect(cut.count == 2001 && cut[1999].text == "line 2000")
-        #expect(cut.last == CodeLine([LogRun("… 3 more lines not shown", .tertiary)]))
+        let many = (1...2003).map { "line \($0)" }
+        #expect(NetworkDetail.lines(of: many.joined(separator: "\n")).map(\.text) == many)
     }
 
     @Test(
@@ -545,20 +540,29 @@ struct NetworkJSONTests {
         #expect(
             lines == [
                 CodeLine([LogRun("{", .tertiary)]),
-                CodeLine([
-                    LogRun("  \"error\"", .keyword), LogRun(": ", .tertiary),
-                    LogRun("\"not_found\"", .string),
-                    LogRun(",", .tertiary),
-                ]),
-                CodeLine([LogRun("  \"items\"", .keyword), LogRun(": ", .tertiary), LogRun("[", .tertiary)]),
-                CodeLine([LogRun("    1", .number), LogRun(",", .tertiary)]),
-                CodeLine([LogRun("    true", .keyword), LogRun(",", .tertiary)]),
-                CodeLine([LogRun("    null", .keyword)]),
-                CodeLine([LogRun("  ]", .tertiary), LogRun(",", .tertiary)]),
-                CodeLine([
-                    LogRun("  \"empty\"", .keyword), LogRun(": ", .tertiary), LogRun("{", .tertiary),
-                    LogRun("}", .tertiary),
-                ]),
+                CodeLine(
+                    [
+                        LogRun("\"error\"", .keyword), LogRun(": ", .tertiary),
+                        LogRun("\"not_found\"", .string),
+                        LogRun(",", .tertiary),
+                    ],
+                    indentation: 2
+                ),
+                CodeLine(
+                    [LogRun("\"items\"", .keyword), LogRun(": ", .tertiary), LogRun("[", .tertiary)],
+                    indentation: 2
+                ),
+                CodeLine([LogRun("1", .number), LogRun(",", .tertiary)], indentation: 4),
+                CodeLine([LogRun("true", .keyword), LogRun(",", .tertiary)], indentation: 4),
+                CodeLine([LogRun("null", .keyword)], indentation: 4),
+                CodeLine([LogRun("]", .tertiary), LogRun(",", .tertiary)], indentation: 2),
+                CodeLine(
+                    [
+                        LogRun("\"empty\"", .keyword), LogRun(": ", .tertiary), LogRun("{", .tertiary),
+                        LogRun("}", .tertiary),
+                    ],
+                    indentation: 2
+                ),
                 CodeLine([LogRun("}", .tertiary)]),
             ]
         )
@@ -589,28 +593,14 @@ struct NetworkJSONTests {
         #expect(NetworkJSON.lines(source) == nil)
     }
 
-    @Test func nestingTextLengthAndLinesAreBounded() {
-        func nested(_ depth: Int) -> String {
-            String(repeating: "[", count: depth) + String(repeating: "]", count: depth)
-        }
-        #expect(NetworkJSON.lines(nested(64)) != nil)
-        #expect(NetworkJSON.lines(nested(65)) == nil)
-        #expect(NetworkJSON.lines(nested(100_000)) == nil)
-        // A scalar in the deepest list does not count as a level.
-        #expect(
-            NetworkJSON.lines(String(repeating: "[", count: 64) + "1" + String(repeating: "]", count: 64))
-                != nil
-        )
-        // A text longer than a body can be is not read at all.
-        let long = "\"" + String(repeating: "a", count: NetworkJSON.largest) + "\""
-        #expect(NetworkJSON.lines(long) == nil)
-        // More lines than are shown: the text is read to its end, and cut with a note.
+    @Test func largeJSONIsFormattedThroughTheLastMember() {
+        let nested = String(repeating: "[", count: 100) + "1" + String(repeating: "]", count: 100)
+        #expect(text(nested)?.filter { !$0.isWhitespace } == nested)
+        #expect(NetworkJSON.lines(String(repeating: "[", count: 100_000)) == nil)
+        let long = "\"" + String(repeating: "a", count: 265_000) + "\""
+        #expect(text(long) == long)
         let many = "[" + (1...3000).map(String.init).joined(separator: ",") + "]"
-        let cut = NetworkJSON.lines(many)
-        #expect(cut?.count == 2001)
-        #expect(cut?[1999].text == "  1999,")
-        #expect(cut?.last == CodeLine([LogRun("… 1002 more lines not shown", .tertiary)]))
-        // Cut or not, a text that turns out not to be JSON after the cut is not set out.
+        #expect(text(many)?.hasSuffix("  3000\n]") == true)
         #expect(NetworkJSON.lines(String(many.dropLast())) == nil)
     }
 }

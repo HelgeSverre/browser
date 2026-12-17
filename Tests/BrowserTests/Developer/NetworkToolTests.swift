@@ -610,7 +610,7 @@ extension ViewportTests {
                 "{", "  \"error\": \"not_found\",", "  \"message\": \"No price list for EUR\"", "}",
             ]
         )
-        #expect(detail.body.lines[1].runs.first == LogRun("  \"error\"", .keyword))
+        #expect(detail.body.lines[1].runs.first == LogRun("\"error\"", .keyword))
         detail.format.select(1)
         #expect(detail.body.lines.map(\.text) == [sent])
         detail.format.select(0)

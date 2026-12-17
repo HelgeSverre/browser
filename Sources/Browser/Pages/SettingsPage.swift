@@ -206,7 +206,7 @@ final class SettingsPage: NSView {
             row.help =
                 history.store.isReadOnly
                 ? "\(visits) in this read-only profile."
-                : "\(visits) saved. Only the latest \(BrowsingHistory.limit.formatted()) visits are kept."
+                : "\(visits) saved."
         }
         update()
         historyObservation = history.store.observe { [weak self] _, _ in

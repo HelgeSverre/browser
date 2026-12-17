@@ -2,37 +2,23 @@ import Foundation
 import Interface
 
 /// Sets JSON out one member to a line, coloured by what each piece is. It reads the text and
-/// nothing else: no value is ever built from it. A text that is not JSON, is too long or is nested
-/// too deep gives nil; one that would take too many lines is read to its end and cut after them.
+/// nothing else. Invalid JSON gives nil.
 enum NetworkJSON {
-    static let deepest = 64
-    static let mostLines = NetworkDetail.mostLines
-    static let largest = NetworkDetail.largestBody
-
     private struct Invalid: Error {}
 
     private struct Printer {
         let bytes: [UInt8]
         var index = 0
-        var lines: [[LogRun]] = [[]]
-        /// The spaces the next piece on a new line starts with.
-        var indent = ""
-        /// How many lines were left out after the last one kept.
-        var hidden = 0
+        var lines = [CodeLine([])]
+        /// Each open object or array contributes its expected closing delimiter.
+        var closers: [UInt8] = []
 
         mutating func emit(_ text: String, _ tone: LogRun.Tone) {
-            guard hidden == 0 else { return }
-            lines[lines.count - 1].append(LogRun(indent + text, tone))
-            indent = ""
+            lines[lines.count - 1].runs.append(LogRun(text, tone))
         }
 
-        mutating func line(depth: Int) {
-            guard hidden == 0, lines.count < NetworkJSON.mostLines else {
-                hidden += 1
-                return
-            }
-            lines.append([])
-            indent = String(repeating: "  ", count: depth)
+        mutating func line() {
+            lines.append(CodeLine([], indentation: closers.count * 2))
         }
 
         mutating func skipSpace() {
@@ -95,12 +81,8 @@ enum NetworkJSON {
             return text(from: start)
         }
 
-        mutating func value(depth: Int) throws {
-            skipSpace()
-            guard let byte = next else { throw Invalid() }
+        mutating func scalar(_ byte: UInt8) throws {
             switch byte {
-            case UInt8(ascii: "{"): try members(depth: depth, close: UInt8(ascii: "}"), named: true)
-            case UInt8(ascii: "["): try members(depth: depth, close: UInt8(ascii: "]"), named: false)
             case UInt8(ascii: "\""): emit(try string(), .string)
             case UInt8(ascii: "-"), UInt8(ascii: "0")...UInt8(ascii: "9"): emit(try number(), .number)
             default:
@@ -113,60 +95,68 @@ enum NetworkJSON {
             }
         }
 
-        /// The members of an object or the elements of an array, each on a line of its own.
-        mutating func members(depth: Int, close: UInt8, named: Bool) throws {
-            guard depth < NetworkJSON.deepest else { throw Invalid() }
-            emit(String(UnicodeScalar(bytes[index])), .tertiary)
-            index += 1
+        mutating func beginMember() throws {
+            line()
             skipSpace()
-            if next == close {
+            if closers.last == UInt8(ascii: "}") {
+                emit(try string(), .keyword)
+                skipSpace()
+                guard next == UInt8(ascii: ":") else { throw Invalid() }
                 index += 1
-                emit(String(UnicodeScalar(close)), .tertiary)
-                return
-            }
-            while true {
-                line(depth: depth + 1)
+                emit(": ", .tertiary)
                 skipSpace()
-                if named {
-                    emit(try string(), .keyword)
+            }
+        }
+
+        mutating func printValue() throws {
+            skipSpace()
+            while let byte = next {
+                if byte == UInt8(ascii: "{") || byte == UInt8(ascii: "[") {
+                    let close = byte == UInt8(ascii: "{") ? UInt8(ascii: "}") : UInt8(ascii: "]")
+                    emit(String(UnicodeScalar(byte)), .tertiary)
+                    index += 1
                     skipSpace()
-                    guard next == UInt8(ascii: ":") else { throw Invalid() }
-                    index += 1
-                    emit(": ", .tertiary)
-                }
-                try value(depth: depth + 1)
-                skipSpace()
-                if next == UInt8(ascii: ",") {
-                    index += 1
-                    emit(",", .tertiary)
-                } else if next == close {
-                    index += 1
-                    line(depth: depth)
+                    if next != close {
+                        closers.append(close)
+                        try beginMember()
+                        continue
+                    }
                     emit(String(UnicodeScalar(close)), .tertiary)
-                    return
+                    index += 1
                 } else {
-                    throw Invalid()
+                    try scalar(byte)
                 }
+
+                // A completed value may also finish any number of enclosing containers.
+                skipSpace()
+                while let close = closers.last, next == close {
+                    closers.removeLast()
+                    line()
+                    emit(String(UnicodeScalar(close)), .tertiary)
+                    index += 1
+                    skipSpace()
+                }
+                if closers.isEmpty {
+                    guard next == nil else { throw Invalid() }
+                    return
+                }
+                guard next == UInt8(ascii: ",") else { throw Invalid() }
+                index += 1
+                emit(",", .tertiary)
+                try beginMember()
             }
+            throw Invalid()
         }
     }
 
     static func lines(_ text: String) -> [CodeLine]? {
-        guard text.utf8.count <= largest else { return nil }
         var printer = Printer(bytes: Array(text.utf8))
         do {
-            try printer.value(depth: 0)
-            printer.skipSpace()
-            guard printer.next == nil else { return nil }
+            try printer.printValue()
+            return printer.lines
         } catch {
             return nil
         }
-        var lines = printer.lines.map { CodeLine($0) }
-        if printer.hidden > 0 {
-            let more = NetworkFormat.count(printer.hidden, "more line")
-            lines.append(CodeLine([LogRun("… \(more) not shown", .tertiary)]))
-        }
-        return lines
     }
 }
 

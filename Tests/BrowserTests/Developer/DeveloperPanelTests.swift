@@ -477,15 +477,15 @@ struct ConsoleModelTests {
         #expect(thrown.kind == .error && thrown.kindName == "Result" && thrown.chip == nil)
     }
 
-    @Test func textFromThePageIsShownAsItIsAndCutWhenItIsTooLong() {
+    @Test func textFromThePageIsShownAsItIs() {
         let hostile = "<b onclick=\"x()\">bold</b> https://example.org/?q=1 %@ \u{202E}"
         let row = ConsoleModel.Row(message: message(1, .log, hostile))
         let entry = ConsoleToolView.entry(for: row)
         // One run, in the row's own colour, holding the text unchanged.
         #expect(entry.runs == [LogRun(hostile)])
-        let long = String(repeating: "x", count: ConsoleToolView.longestText + 50)
-        let cut = ConsoleToolView.entry(for: ConsoleModel.Row(message: message(2, .log, long)))
-        #expect(cut.text.count == ConsoleToolView.longestText + 1 && cut.text.hasSuffix("…"))
+        let long = String(repeating: "x", count: 4050)
+        let logged = ConsoleToolView.entry(for: ConsoleModel.Row(message: message(2, .log, long)))
+        #expect(logged.text == long)
     }
 
     @Test func aPreviewIsColouredByKindAndNeverAsksAnAccessorOrAProxyForMore() {

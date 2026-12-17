@@ -10,8 +10,6 @@ final class ConsoleToolView: NSView {
     static let barGap = Space.x6
     /// The filter field never gets narrower than this; the levels move under it first.
     static let minimumFilterWidth: CGFloat = 120
-    /// The most characters of one message that are drawn. A page can log text of any length.
-    static let longestText = 4000
 
     static let emptyTitle = "No messages"
     static let emptyMessage =
@@ -139,16 +137,11 @@ final class ConsoleToolView: NSView {
     /// The identifier of a row for automation.
     static func identifier(of id: UInt64) -> String { "console-row.\(id)" }
 
-    /// Text from the page, cut to a length that can be laid out.
-    static func shown(_ text: String) -> String {
-        text.count > longestText ? String(text.prefix(longestText)) + "…" : text
-    }
-
     /// A value on one line, coloured by what it is. An accessor is shown as `(…)` and a proxy by
     /// that word: neither is ever asked for more. With `properties`, an array or an object is
     /// followed by the first few of them, an array without its length.
     static func runs(_ preview: ConsoleMessage.Preview, properties: Bool = true) -> [LogRun] {
-        let text = shown(preview.text)
+        let text = preview.text
         switch preview.kind {
         case .undefined, .null: return [LogRun(text, .tertiary)]
         case .boolean: return [LogRun(text, .keyword)]
@@ -195,7 +188,7 @@ final class ConsoleToolView: NSView {
                 append(value)
                 next = index + 1
             } else {
-                append([LogRun(shown(property.name), .secondary), LogRun(": ")] + value)
+                append([LogRun(property.name, .secondary), LogRun(": ")] + value)
             }
         }
         return runs
@@ -203,8 +196,8 @@ final class ConsoleToolView: NSView {
 
     /// A call of a stack as a line: `at name (place)`.
     static func line(for frame: ConsoleMessage.Frame) -> LogLine {
-        var runs = [LogRun("at \(shown(frame.functionName ?? "(anonymous)"))")]
-        if let position = frame.position { runs.append(LogRun(" (\(shown(position.fullText)))", .tertiary)) }
+        var runs = [LogRun("at \(frame.functionName ?? "(anonymous)")")]
+        if let position = frame.position { runs.append(LogRun(" (\(position.fullText))", .tertiary)) }
         return LogLine(runs)
     }
 
@@ -223,9 +216,9 @@ final class ConsoleToolView: NSView {
                 let mark = children == nil ? LogListStyle.closedMark : LogListStyle.openMark
                 runs.append(LogRun(mark, .tertiary))
             }
-            runs += [LogRun(shown(property.name), .secondary), LogRun(": ")]
+            runs += [LogRun(property.name, .secondary), LogRun(": ")]
             runs += Self.runs(property.value, properties: false)
-            let line = LogLine(runs, depth: depth, id: handle, name: shown(property.name))
+            let line = LogLine(runs, depth: depth, id: handle, name: property.name)
             return [line] + lines(for: children ?? [], expanded: expanded, depth: depth + 1)
         }
     }
@@ -251,9 +244,9 @@ final class ConsoleToolView: NSView {
             kind: kind,
             kindName: message.origin == .result ? "Result" : message.level == .debug ? "Debug" : nil,
             chip: message.chip,
-            runs: message.preview.map { runs($0) } ?? [LogRun(shown(message.summary))],
+            runs: message.preview.map { runs($0) } ?? [LogRun(message.summary)],
             count: row.count,
-            trailing: message.position.map { shown($0.text) },
+            trailing: message.position?.text,
             lines: message.frames.map(line)
         )
         // A value that can be opened shows its properties under it; a stack opens by itself.

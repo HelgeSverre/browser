@@ -36,8 +36,6 @@ public enum PromptFieldStyle {
     public static let maximumLines = 6
     public static let completionWidth: CGFloat = 260
     public static let completionGap = Space.x4
-    /// The most completions offered at once.
-    public static let maximumCompletions = 8
 
     /// The glow of the focused field: the accent at the alpha the design gives a selection.
     public static func selection(_ theme: Theme) -> RGBA {
@@ -151,6 +149,7 @@ public final class PromptField: KitView, NSTextFieldDelegate {
     public let completionList = ListPanel(label: "Completions", highlight: .accent)
     private lazy var completionPanel: PopoverPanel = {
         let panel = PopoverPanel(content: completionList, mode: .passive)
+        panel.maximumHeight = completionList.height(forRows: 8)
         panel.label = "Completions"
         completionList.onHighlight = { [weak self] _ in self?.needsLayout = true }
         completionList.onActivate = { [weak self] _ in self?.acceptCompletion() }
@@ -373,7 +372,7 @@ public final class PromptField: KitView, NSTextFieldDelegate {
         if let prefix, prefix != completionPrefix { return }
         guard isEnabled, window != nil, !names.isEmpty else { return hideCompletions() }
         if !completions.isEmpty { clearSuggestions() }
-        completions = Array(names.prefix(PromptFieldStyle.maximumCompletions))
+        completions = names
         let owner = automationIdentifier
         completionPanel.automationIdentifier = owner.map { "\($0).completions.panel" }
         completionList.automationIdentifier = owner.map { "\($0).completions" }

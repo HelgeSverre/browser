@@ -24,7 +24,7 @@ final class HistoryMenu: NSObject, NSMenuDelegate {
         }
         guard let window, !window.history.store.value.visits.isEmpty else { return }
         menu.addItem(.separator())
-        for (index, visit) in window.history.store.value.visits.prefix(12).enumerated() {
+        for (index, visit) in window.history.store.value.visits.enumerated() {
             let item = menu.addItem(
                 withTitle: visit.title.isEmpty ? visit.url.absoluteString : visit.title,
                 action: #selector(BrowserWindow.openVisit(_:)),

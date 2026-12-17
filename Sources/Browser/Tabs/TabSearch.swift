@@ -178,7 +178,7 @@ final class TabSearch: NSObject {
         override var isFlipped: Bool { true }
 
         private var listHeight: CGFloat {
-            let most = CGFloat(TabSearch.visibleRows) * list.density.rowHeight + 2 * ListPanelStyle.inset
+            let most = list.height(forRows: TabSearch.visibleRows)
             return min(list.intrinsicContentSize.height, most)
         }
 

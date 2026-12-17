@@ -86,41 +86,24 @@ struct BookmarkImportTests {
     ]
 
     @Test(arguments: [unclosed, nested])
-    func readsFoldersLinksAndTheBarWhereverTheParserPutsListItems(markup: String) throws {
-        #expect(try BookmarkImport.parse(Data(markup.utf8)) == Self.expected)
+    func readsFoldersLinksAndTheBarWhereverTheParserPutsListItems(markup: String) {
+        #expect(BookmarkImport.parse(Data(markup.utf8)) == Self.expected)
     }
 
-    @Test func refusesInputOverTheSizeLimit() throws {
-        #expect(BookmarkImport.maximumSize == 20_000_000)
-        let markup = Data(#"<DL><DT><A HREF="https://example.org/">Home</A></DL>"#.utf8)
-        #expect(
-            try BookmarkImport.parse(markup, limit: markup.count) == [
-                Self.link("Home", "https://example.org/")
-            ]
-        )
-        #expect(throws: BookmarkImport.Failure.tooLarge(limit: markup.count - 1)) {
-            try BookmarkImport.parse(markup, limit: markup.count - 1)
-        }
-        #expect(throws: BookmarkImport.Failure.tooLarge(limit: BookmarkImport.maximumSize)) {
-            try BookmarkImport.parse(Data(count: BookmarkImport.maximumSize + 1))
-        }
-        #expect(BookmarkImport.Failure.tooLarge(limit: 20_000_000).localizedDescription.contains("20 MB"))
-    }
-
-    @Test func readsTextThatIsNotUTF8AsWindows1252AndFoldsLineBreaksInTitles() throws {
+    @Test func readsTextThatIsNotUTF8AsWindows1252AndFoldsLineBreaksInTitles() {
         var markup = Data(#"<DL><DT><A HREF="https://example.org/">Caf"#.utf8)
         markup.append(contentsOf: [0xE9, 0x0D, 0x0A, 0x96, 0x20, 0x80])
         markup.append(contentsOf: Data("</A></DL>".utf8))
         #expect(
-            try BookmarkImport.parse(markup) == [
+            BookmarkImport.parse(markup) == [
                 Self.link("Caf\u{E9} \u{2013} \u{20AC}", "https://example.org/")
             ]
         )
     }
 
-    @Test func parsesAwayFromTheMainActor() async throws {
+    @Test func parsesAwayFromTheMainActor() async {
         let data = Data(Self.nested.utf8)
-        let imported = try await Task.detached { try BookmarkImport.parse(data) }.value
+        let imported = await Task.detached { BookmarkImport.parse(data) }.value
         #expect(imported == Self.expected)
     }
 
@@ -128,7 +111,7 @@ struct BookmarkImportTests {
         var tree = BookmarkTree()
         let folder = Bookmark(folder: "Imported")
         try tree.add(folder, to: tree.other, at: nil)
-        tree.merge(try BookmarkImport.parse(Data(Self.unclosed.utf8)), into: folder.id, now: Date())
+        tree.merge(BookmarkImport.parse(Data(Self.unclosed.utf8)), into: folder.id, now: Date())
         #expect(
             outline(tree, tree.bar) == [
                 "Home & away https://example.org/",

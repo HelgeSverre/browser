@@ -321,6 +321,21 @@ extension ViewportTests {
         )
     }
 
+    @Test func allPinnedFavoritesRemainAvailableAcrossRows() throws {
+        let browser = makeBrowser()
+        defer { for tab in browser.tabs { tab.close() } }
+        let page = try startPage(of: browser.openTab())
+        let favorites = (1...17).map {
+            Favorite(title: "Page \($0)", url: URL(string: "https://example.test/\($0)")!)
+        }
+        browser.profile.favorites.update { $0.pinned = favorites }
+        page.layoutSubtreeIfNeeded()
+        #expect(page.tiles.map(\.favorite) == favorites)
+        let first = try #require(page.tiles.first)
+        let last = try #require(page.tiles.last)
+        #expect(last.frame.minY > first.frame.maxY)
+    }
+
     @Test func aTileOpensItsPageInItsOwnTabAndItsMenuTakesItOff() async throws {
         let browser = makeBrowser()
         defer { for tab in browser.tabs { tab.close() } }

@@ -871,8 +871,7 @@ final class Viewport: NSView, NSMenuItemValidation {
             width: ceil(request.size.width * request.scale),
             height: ceil(request.size.height * request.scale)
         )
-        guard pixels.width <= 16_384, pixels.height <= 16_384,
-            pixels.width * pixels.height <= 67_108_864
+        guard pixels.width <= RenderLimits.maximumDimension, pixels.height <= RenderLimits.maximumDimension
         else { return nil }
         if gpu.drawableSize != pixels { gpu.drawableSize = pixels }
         return gpu.nextDrawable()

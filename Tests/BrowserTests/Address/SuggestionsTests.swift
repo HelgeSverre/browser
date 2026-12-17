@@ -166,28 +166,10 @@ struct SuggestionsTests {
         #expect(rows.last?.title == "Example")
     }
 
-    @Test func theLimitKeepsTheSearchRow() {
+    @Test func theSearchRowFollowsAllMatches() {
         let marks = (1...10).map { Mark(title: "Grid \($0)", url: Self.url("https://example.org/\($0)")) }
-        let rows = Suggestions.rank(
-            "grid",
-            destination: Self.search,
-            openTabs: [],
-            bookmarks: marks,
-            limit: 4
-        )
-        #expect(rows.map(\.title) == ["Grid 1", "Grid 2", "Grid 3", "grid"])
-        let single = Suggestions.rank(
-            "grid",
-            destination: Self.search,
-            openTabs: [],
-            bookmarks: marks,
-            limit: 1
-        )
-        #expect(single.map(\.kind) == [.search])
-        #expect(
-            Suggestions.rank("grid", destination: Self.search, openTabs: [], bookmarks: marks, limit: 0)
-                .isEmpty
-        )
+        let rows = Suggestions.rank("grid", destination: Self.search, openTabs: [], bookmarks: marks)
+        #expect(rows.map(\.title) == marks.map(\.title) + ["grid"])
     }
 
     @Test(arguments: ["", "   ", "https://"])
