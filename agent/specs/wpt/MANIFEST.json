@@ -740,6 +740,27 @@
        null,
        {}
       ]
+     ],
+     "ChildNode-before.html": [
+      "86594244654d9e54c425532af260cd443ee7343e",
+      [
+       null,
+       {}
+      ]
+     ],
+     "ChildNode-after.html": [
+      "b5bf7ab5c2746adac2d74658b3e6dd61558cc391",
+      [
+       null,
+       {}
+      ]
+     ],
+     "ChildNode-replaceWith.html": [
+      "aab8b17f2a2fa67cee95c791d8cdeb50b01a1861",
+      [
+       null,
+       {}
+      ]
      ]
     }
    },
