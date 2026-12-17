@@ -1,0 +1,23 @@
+import AppKit
+import Interface
+import Profile
+
+/// Makes the view a tab shows for an internal page.
+@MainActor
+enum InternalPageView {
+    /// - Parameters:
+    ///   - settings: The profile's settings, which the settings page shows and changes.
+    ///   - show: Shows another internal page in the same tab, as a settings section does.
+    static func make(
+        _ page: InternalPage,
+        settings: Store<Settings>,
+        history: HistoryController,
+        show: @escaping @MainActor (InternalPage) -> Void
+    ) -> NSView {
+        switch page {
+        case .start: StartPage()
+        case .settings(let section):
+            SettingsPage(section: section, settings: settings, history: history, show: show)
+        }
+    }
+}

@@ -6,6 +6,7 @@ hubspot
 jt4000
 sema-lang
 sema.run
+splash.computer
 acidtests.org
 acid1
 acid2

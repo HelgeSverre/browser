@@ -1,0 +1,194 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Console components</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+</style>
+</helmet>
+<div style="width: 1360px; height: 1000px; box-sizing: border-box; padding: 32px; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 32px 40px; align-content: start; background: {{t.window}}; color: {{t.text}}; font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', Inter, system-ui, sans-serif; font-size: 13px; line-height: 1.3">
+
+<div style="display: flex; flex-direction: column; gap: 10px">
+<div style="font-size: 12px; font-weight: 600; color: {{t.text3}}">Message rows: level icon, source chip, text, repeat count, place in the source</div>
+<div style="border-radius: 8px; overflow: hidden; background: {{c.panel}}; box-shadow: inset 0 0 0 1px {{t.border}}; font-family: 'SF Mono', ui-monospace, Menlo, monospace; font-size: 12px; line-height: 18px">
+<sc-for list="{{rows}}" as="r" hint-placeholder-count="9">
+<div style="display: flex; align-items: flex-start; gap: 8px; padding: 3px 12px 3px 10px; background: {{r.bg}}; color: {{r.fg}}; border-bottom: 1px solid {{c.rule}}">
+<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="{{r.iconFg}}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex: none; margin-top: 2px"><path d="{{r.icon}}"></path></svg>
+<div style="flex: 1; min-width: 0">
+<div style="display: flex; align-items: baseline; gap: 8px">
+<sc-if value="{{r.hasChip}}" hint-placeholder-val="{{true}}">
+<span style="flex: none; font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', Inter, system-ui, sans-serif; font-size: 10.5px; font-weight: 600; line-height: 16px; padding: 0 5px; border-radius: 4px; color: {{t.text2}}; box-shadow: inset 0 0 0 1px {{t.border}}">{{r.chip}}</span>
+</sc-if>
+<span style="min-width: 0; overflow-wrap: anywhere"><sc-for list="{{r.parts}}" as="p" hint-placeholder-count="2"><span style="white-space: pre-wrap; color: {{p.c}}">{{p.s}}</span></sc-for></span>
+<sc-if value="{{r.hasCount}}" hint-placeholder-val="{{false}}">
+<span style="flex: none; font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', Inter, system-ui, sans-serif; font-size: 10.5px; font-weight: 700; line-height: 16px; min-width: 16px; text-align: center; padding: 0 4px; box-sizing: border-box; border-radius: 8px; background: {{t.hover}}; color: {{t.text2}}">{{r.count}}</span>
+</sc-if>
+</div>
+<sc-for list="{{r.lines}}" as="ln" hint-placeholder-count="0">
+<div style="padding-left: 16px"><sc-for list="{{ln.parts}}" as="p" hint-placeholder-count="2"><span style="white-space: pre-wrap; color: {{p.c}}">{{p.s}}</span></sc-for></div>
+</sc-for>
+</div>
+<span style="flex: none; color: {{t.text3}}">{{r.loc}}</span>
+</div>
+</sc-for>
+</div>
+<div style="font-size: 12px; line-height: 1.45; color: {{t.text2}}">An error or warning tints the whole row and colours its text. A row with a stack opens and closes from its arrow. The same message repeated in a row is shown once with a count.</div>
+</div>
+
+<div style="display: flex; flex-direction: column; gap: 24px">
+
+<div style="display: flex; flex-direction: column; gap: 10px">
+<div style="font-size: 12px; font-weight: 600; color: {{t.text3}}">Values: previews only, no getter is run</div>
+<div style="border-radius: 8px; padding: 8px 12px; background: {{c.panel}}; box-shadow: inset 0 0 0 1px {{t.border}}; display: grid; grid-template-columns: 96px minmax(0, 1fr); gap: 4px 12px; font-size: 12px; line-height: 18px">
+<sc-for list="{{values}}" as="v" hint-placeholder-count="9">
+<span style="color: {{t.text3}}">{{v.name}}</span>
+<span style="font-family: 'SF Mono', ui-monospace, Menlo, monospace; min-width: 0; overflow-wrap: anywhere"><sc-for list="{{v.parts}}" as="p" hint-placeholder-count="2"><span style="white-space: pre-wrap; color: {{p.c}}">{{p.s}}</span></sc-for></span>
+</sc-for>
+</div>
+</div>
+
+<div style="display: flex; flex-direction: column; gap: 10px">
+<div style="font-size: 12px; font-weight: 600; color: {{t.text3}}">Source chips</div>
+<div style="display: flex; flex-wrap: wrap; gap: 8px">
+<sc-for list="{{chips}}" as="chip" hint-placeholder-count="6">
+<span style="font-size: 10.5px; font-weight: 600; line-height: 16px; padding: 0 5px; border-radius: 4px; color: {{t.text2}}; box-shadow: inset 0 0 0 1px {{t.border}}">{{chip.label}}</span>
+</sc-for>
+</div>
+<div style="font-size: 12px; line-height: 1.45; color: {{t.text2}}">JS is page script output and uncaught errors. CSS, HTML, Layout and Network are engine diagnostics. Level carries the colour; the chip only names the source.</div>
+</div>
+
+<div style="display: flex; flex-direction: column; gap: 10px">
+<div style="font-size: 12px; font-weight: 600; color: {{t.text3}}">Opening the panel</div>
+<div style="font-size: 12px; line-height: 1.45; color: {{t.text2}}">No toolbar button. The panel opens from View, Show Console, from the same item in the "…" menu, and with ⌥⌘J. ⌥⌘I is kept for the full tools.</div>
+</div>
+
+</div>
+
+<div style="display: flex; flex-direction: column; gap: 10px">
+<div style="font-size: 12px; font-weight: 600; color: {{t.text3}}">Prompt: resting, typing with completion, an error from the prompt</div>
+<div style="display: flex; flex-direction: column; gap: 12px; font-family: 'SF Mono', ui-monospace, Menlo, monospace; font-size: 12px; line-height: 18px">
+<div style="height: 32px; display: flex; align-items: center; gap: 8px; padding: 0 12px 0 10px; border-radius: 8px; background: {{c.panel}}; box-shadow: inset 0 0 0 1px {{t.border}}; color: {{t.text3}}">
+<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="{{t.accent}}" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 6l6 6-6 6"></path></svg>
+<span>Run JavaScript in this page</span>
+</div>
+<div style="position: relative; height: 132px">
+<div style="position: absolute; left: 92px; top: 0; width: 260px; padding: 4px; border-radius: 8px; background: {{t.surface}}; box-shadow: {{t.pop}}; font-size: 12px">
+<sc-for list="{{completions}}" as="k" hint-placeholder-count="3">
+<div style="display: flex; justify-content: space-between; gap: 12px; padding: 3px 8px; border-radius: 5px; background: {{k.bg}}; color: {{k.fg}}"><span>{{k.label}}</span><span style="color: {{k.kindFg}}">{{k.kind}}</span></div>
+</sc-for>
+</div>
+<div style="position: absolute; left: 0; right: 0; bottom: 0; height: 32px; box-sizing: border-box; display: flex; align-items: center; gap: 8px; padding: 0 12px 0 10px; border-radius: 8px; background: {{c.panel}}; box-shadow: inset 0 0 0 1px {{t.accent}}, 0 0 0 3px {{c.sel}}">
+<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="{{t.accent}}" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 6l6 6-6 6"></path></svg>
+<span>document.qu<span style="color: {{t.text3}}">erySelector</span></span>
+<span style="flex: 1"></span>
+<span style="font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', Inter, system-ui, sans-serif; font-size: 11px; color: {{t.text3}}">Tab to accept · ⇧Return for a new line</span>
+</div>
+</div>
+<div style="border-radius: 8px; overflow: hidden; background: {{c.panel}}; box-shadow: inset 0 0 0 1px {{t.border}}">
+<div style="display: flex; gap: 8px; padding: 3px 12px 3px 10px; border-bottom: 1px solid {{c.rule}}"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="{{t.accent}}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex: none; margin-top: 2px"><path d="M9 6l6 6-6 6"></path></svg><span>cart.items.map(</span></div>
+<div style="display: flex; gap: 8px; padding: 3px 12px 3px 10px; background: {{c.errBg}}; color: {{c.err}}"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex: none; margin-top: 2px"><path d="M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM9 9l6 6M15 9l-6 6"></path></svg><span>SyntaxError: the expression ends before its closing parenthesis</span></div>
+</div>
+</div>
+</div>
+
+<div style="display: flex; flex-direction: column; gap: 10px">
+<div style="font-size: 12px; font-weight: 600; color: {{t.text3}}">Added colour tokens</div>
+<div style="display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px">
+<sc-for list="{{swatches}}" as="s" hint-placeholder-count="8">
+<div style="display: flex; flex-direction: column; gap: 6px">
+<span style="height: 40px; border-radius: 8px; background: {{s.hex}}; box-shadow: inset 0 0 0 1px {{t.border}}"></span>
+<span style="font-size: 12px; font-weight: 600">{{s.name}}</span>
+<span style="font-family: 'SF Mono', ui-monospace, Menlo, monospace; font-size: 11px; color: {{t.text3}}">{{s.hex}}</span>
+</div>
+</sc-for>
+</div>
+<div style="font-size: 12px; line-height: 1.45; color: {{t.text2}}">Everything else reuses the shell tokens: window, surface, field, border, the three text colours and the accent. Code is set in SF Mono 12 on an 18 point line; labels stay in the interface face.</div>
+</div>
+
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["dark","light"],"default":"dark"},"$preview":{"width":1360,"height":1000}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const light = this.props.theme === 'light';
+    const t = light
+      ? { window: '#E8E9EC', surface: '#FFFFFF', field: '#FBFBFC', border: '#CFD2D8', text: '#1B1C1F', text2: '#4E5259', text3: '#5F636B', accent: '#3457D5', hover: '#DCDEE3', pop: '0 0 0 1px #CFD2D8, 0 12px 32px rgba(20, 22, 28, 0.16)' }
+      : { window: '#18191C', surface: '#2B2D33', field: '#0F1012', border: '#34373E', text: '#ECEDEF', text2: '#B1B5BD', text3: '#8E939D', accent: '#7C9CFF', hover: '#26282D', pop: '0 0 0 1px #3D4048, 0 12px 32px rgba(0, 0, 0, 0.45)' };
+    const c = light
+      ? { panel: '#FFFFFF', rule: '#ECEDF0', err: '#B3261E', errBg: '#B3261E0F', warn: '#8A5A00', warnBg: '#8A5A0012', str: '#1F7A46', num: '#7445C7', kw: '#2F5FD0', sel: '#3457D51F' }
+      : { panel: '#111214', rule: '#202226', err: '#FF8A80', errBg: '#FF6B6B14', warn: '#F2C46D', warnBg: '#F2C46D12', str: '#7DD3A0', num: '#B79CFF', kw: '#8AB4FF', sel: '#7C9CFF2E' };
+    const icons = {
+      error: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM9 9l6 6M15 9l-6 6',
+      warn: 'M12 4l9 16H3l9-16zM12 10v4M12 17v.5',
+      info: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 11v6M12 7.5v.5',
+      log: '', input: 'M9 6l6 6-6 6', result: 'M15 6l-6 6 6 6',
+    };
+    const p = (s, col) => ({ s, c: col ?? 'inherit' });
+    const row = (level, parts, o = {}) => ({
+      parts, icon: icons[level],
+      iconFg: level === 'error' ? c.err : level === 'warn' ? c.warn : level === 'input' ? t.accent : t.text3,
+      bg: level === 'error' ? c.errBg : level === 'warn' ? c.warnBg : 'transparent',
+      fg: level === 'error' ? c.err : level === 'warn' ? c.warn : t.text,
+      chip: o.chip ?? '', hasChip: !!o.chip, count: o.count ?? '', hasCount: !!o.count,
+      loc: o.loc ?? '', lines: o.lines ?? [],
+    });
+    const rows = [
+      row('log', [p('console.log: plain output')], { chip: 'JS', loc: 'app.js:12' }),
+      row('info', [p('console.info: the same, with an icon')], { chip: 'JS', loc: 'app.js:13' }),
+      row('warn', [p('console.warn, or an engine warning')], { chip: 'CSS', loc: 'app.css:40' }),
+      row('error', [p('▸ ', t.text3), p('Uncaught RangeError, stack closed')], { chip: 'JS', loc: 'app.js:57' }),
+      row('error', [p('▾ ', t.text3), p('Uncaught TypeError, stack open')], {
+        chip: 'JS', loc: 'app.js:42',
+        lines: [
+          { parts: [p('at formatPrice '), p('(app.js:42:18)', t.text3)] },
+          { parts: [p('at render '), p('(app.js:77:5)', t.text3)] },
+        ],
+      }),
+      row('error', [p('GET example.org/api/items  404 Not Found')], { chip: 'Network', loc: 'app.js:31' }),
+      row('warn', [p('The same warning, repeated')], { chip: 'Layout', count: '12', loc: 'app.css:88' }),
+      row('input', [p('items.length')]),
+      row('result', [p('2', c.num)]),
+    ];
+    const values = [
+      { name: 'String', parts: [p('"EUR"', c.str)] },
+      { name: 'Number', parts: [p('148.5', c.num)] },
+      { name: 'Boolean', parts: [p('true', c.kw)] },
+      { name: 'Empty', parts: [p('null', t.text3), p('  '), p('undefined', t.text3)] },
+      { name: 'Function', parts: [p('ƒ ', c.kw), p('formatPrice(price)')] },
+      { name: 'Array', parts: [p('▸ ', t.text3), p('Array(2) ['), p('12.5', c.num), p(', '), p('136', c.num), p(']')] },
+      { name: 'Object', parts: [p('▸ ', t.text3), p('{'), p('total', t.text2), p(': '), p('148.5', c.num), p(', '), p('label', t.text2), p(': '), p('(…)', t.text3), p('}')] },
+      { name: 'Element', parts: [p('<', t.text3), p('div', c.kw), p(' class', c.num), p('="', t.text3), p('line', c.str), p('">', t.text3)] },
+      { name: 'Error', parts: [p('TypeError: price.toFixed is not a function', c.err)] },
+    ];
+    const button = (state, err, warn) => ({
+      bg: state === 'open' ? t.surface : 'transparent',
+      ring: state === 'open' ? 'inset 0 0 0 1px ' + t.border : 'none',
+      fg: state === 'open' ? t.text : t.text2,
+      err, warn, hasErr: !!err, hasWarn: !!warn,
+    });
+    const completions = [['querySelector', 'method', true], ['querySelectorAll', 'method', false], ['queryCommandEnabled', 'method', false]].map(([label, kind, on]) => ({
+      label, kind, bg: on ? t.accent : 'transparent', fg: on ? (light ? '#FFFFFF' : '#0F1012') : t.text,
+      kindFg: on ? (light ? '#FFFFFFB3' : '#0F1012B3') : t.text3,
+    }));
+    return {
+      t, c, rows, values, completions,
+      chips: ['JS', 'CSS', 'HTML', 'Layout', 'Network', 'Engine'].map((label) => ({ label })),
+      buttons: [button('closed'), button('closed', '', '3'), button('closed', '2', '3'), button('open', '2', '3')],
+      swatches: [
+        { name: 'Error text', hex: c.err }, { name: 'Error row', hex: c.errBg },
+        { name: 'Warning text', hex: c.warn }, { name: 'Warning row', hex: c.warnBg },
+        { name: 'String', hex: c.str }, { name: 'Number', hex: c.num },
+        { name: 'Keyword', hex: c.kw }, { name: 'Row rule', hex: c.rule },
+      ],
+    };
+  }
+}
+</script>
+</body>
+</html>

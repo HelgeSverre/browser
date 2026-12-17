@@ -2,19 +2,24 @@ import Foundation
 import Network
 import Synchronization
 
-package typealias LoopbackReply =
+package typealias LoopbackReply = LoopbackResponder<String>
+package typealias LoopbackResponder<Body> =
     @Sendable (_ line: String, _ headers: [String: String], _ body: String) -> (
-        headers: String, body: String?
+        headers: String, body: Body?
     )
+
+func loopbackListener(on port: NWEndpoint.Port) throws -> NWListener {
+    let parameters = NWParameters.tcp
+    parameters.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: port)
+    return try NWListener(using: parameters)
+}
 
 /// Serve up to 16 small, fixed-length HTTP requests on loopback, one per connection.
 package func withLoopbackServer(
     reply: @escaping LoopbackReply,
     run: (URL) async throws -> Void
 ) async throws {
-    let parameters = NWParameters.tcp
-    parameters.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: .any)
-    let listener = try NWListener(using: parameters)
+    let listener = try loopbackListener(on: .any)
     let queue = DispatchQueue(label: "loopback")
     let connections = Mutex<[NWConnection]?>([])
     defer {
@@ -28,9 +33,10 @@ package func withLoopbackServer(
         connections.withLock {
             guard let count = $0?.count, count < 16 else { return connection.cancel() }
             $0?.append(connection)
-            connection.start(queue: queue)
-            queue.asyncAfter(deadline: .now() + 5) { [weak connection] in connection?.cancel() }
-            receive(on: connection, reply: reply)
+            serve(connection, on: queue) { line, headers, body in
+                let response = reply(line, headers, body)
+                return (response.headers, response.body.map { Data($0.utf8) })
+            }
         }
     }
     let ready = AsyncThrowingStream<URL, Error> { continuation in
@@ -53,7 +59,17 @@ package func withLoopbackServer(
     try await run(url)
 }
 
-private func receive(on connection: NWConnection, prefix: Data = Data(), reply: @escaping LoopbackReply) {
+func serve(_ connection: NWConnection, on queue: DispatchQueue, reply: @escaping LoopbackResponder<Data>) {
+    connection.start(queue: queue)
+    queue.asyncAfter(deadline: .now() + 5) { [weak connection] in connection?.cancel() }
+    receive(on: connection, reply: reply)
+}
+
+private func receive(
+    on connection: NWConnection,
+    prefix: Data = Data(),
+    reply: @escaping LoopbackResponder<Data>
+) {
     let limit = 8192
     let remaining = limit - prefix.count
     connection.receive(minimumIncompleteLength: 1, maximumLength: remaining) { part, _, done, error in
@@ -81,8 +97,9 @@ private func receive(on connection: NWConnection, prefix: Data = Data(), reply: 
         guard body.count >= length else { return readMore() }
         let response = reply(lines[0], headers, String(decoding: body.prefix(length), as: UTF8.self))
         var text = "HTTP/1.1 \(response.headers)\r\nConnection: close\r\n"
-        if let body = response.body { text += "Content-Length: \(body.utf8.count)\r\n" }
-        text += "\r\n" + (response.body ?? "")
-        connection.send(content: Data(text.utf8), completion: .contentProcessed { _ in connection.cancel() })
+        if let body = response.body { text += "Content-Length: \(body.count)\r\n" }
+        var data = Data((text + "\r\n").utf8)
+        if let body = response.body { data.append(body) }
+        connection.send(content: data, completion: .contentProcessed { _ in connection.cancel() })
     }
 }

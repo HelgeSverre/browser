@@ -566,6 +566,59 @@ struct GridTests {
         #expect(child.frame.size == CGSize(width: 20, height: 20))
     }
 
+    @Test("stretch fills only the automatic dimension of each item on resize")
+    func stretchesAutomaticDimensions() throws {
+        let document = HTMLParser.parse("<main><div></div><section></section></main>")
+        let engine = LayoutEngine(
+            document,
+            css: """
+                body { margin: 0 }
+                main { display: grid; grid-template-columns: 1fr 1fr; grid-template-rows: 80px }
+                div { --unit: 110px; width: calc(var(--unit) * 1.3); margin: 4px }
+                section { height: 50%; margin: 10%; padding: 2px; box-sizing: border-box }
+                """,
+            viewport: CGSize(width: 450, height: 180),
+            images: [:],
+            fonts: [:]
+        )
+        let first = try #require(document.descendants.first { $0.tag == "div" })
+        let second = try #require(document.descendants.first { $0.tag == "section" })
+        for column in [225.0, 160.0] {
+            engine.resize(to: CGSize(width: column * 2, height: 180))
+            let frames = engine.paint(scroll: 0).frames
+            let margin = column / 10
+            #expect(frames[ObjectIdentifier(first)] == CGRect(x: 4, y: 4, width: 143, height: 72))
+            #expect(
+                frames[ObjectIdentifier(second)]
+                    == CGRect(x: column + margin, y: margin, width: column - 2 * margin, height: 40)
+            )
+        }
+    }
+
+    @Test("stretch respects size limits and measures automatic rows at the preferred width")
+    func measuresConstrainedItems() {
+        let engine = makeEngine()
+        let grid = box(
+            "div",
+            style: ["display": "grid", "grid-template-columns": "120px 120px"],
+            engine: engine
+        )
+        let first = box("div", style: ["width": "80px", "aspect-ratio": "2"], engine: engine, parent: grid)
+        let second = box(
+            "div",
+            style: ["min-width": "125%", "max-height": "75%"],
+            engine: engine,
+            parent: grid
+        )
+        grid.children = [first, second]
+
+        let height = engine.grid(grid, width: 240, height: nil)
+
+        #expect(height == 40)
+        #expect(first.frame.size == CGSize(width: 80, height: 40))
+        #expect(second.frame.size == CGSize(width: 150, height: 30))
+    }
+
     @Test("normal content alignment stretches automatic tracks before percentages resolve")
     func stretchesAutomaticTrackForPercentageItem() {
         let engine = makeEngine()

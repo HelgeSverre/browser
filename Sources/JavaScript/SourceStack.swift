@@ -29,6 +29,7 @@ package struct JSSourceFrame: Sendable {
 
 package struct JSExceptionDetails: Sendable {
     package let frames: [JSSourceFrame]
+    package let errorClass: String?
     package let message: String?
 }
 
@@ -73,16 +74,22 @@ final class JSSourceStack {
 
     func report(_ error: Error) {
         defer { unwinding = nil }
+        var errorClass: String?
         let message: String?
         switch error {
         case let thrown as JSThrow:
-            // Never consult a prototype, invoke a trap or coerce a value.
-            if case .object(let object) = thrown.value, object.kind == .error,
-                case .data(.string(let text))? = object.storage["message"]?.slot
-            {
-                message = text
-            } else {
-                message = nil
+            // An Error has an intrinsic class and may have an own data message.
+            // Never look up a prototype or ask a thrown object to describe itself.
+            switch thrown.value {
+            case .object(let object):
+                if object.kind == .error, case .error(let name, let text) = thrown.value.inspection {
+                    errorClass = name
+                    message = text
+                } else {
+                    message = nil
+                }
+            case .symbol: message = "Symbol"
+            default: message = thrown.value.description
             }
         case JSError.type(let text), JSError.range(let text), JSError.reference(let text),
             JSError.syntax(let text):
@@ -91,6 +98,7 @@ final class JSSourceStack {
         }
         lastException = JSExceptionDetails(
             frames: unwinding ?? [],
+            errorClass: errorClass,
             message: message.map { jsDisplayText($0) }
         )
     }

@@ -371,20 +371,37 @@ struct FlexTests {
     func inlineFlexShrinkToFit() {
         let fixture = flexFixture(
             container: "display:inline-flex",
-            items: ["width:30px; height:10px; flex:none", "width:20px; height:10px; flex:none"]
+            items: ["width:30.25px; height:10px; flex:none", "width:19.75px; height:10px; flex:none"]
+        )
+        let result = LayoutEngine.render(
+            fixture.document,
+            css: fixture.css,
+            viewport: CGSize(width: 500, height: 200),
+            scale: 1.1
+        )
+        let container = frame(of: fixture.container, in: result)
+        let first = frame(of: fixture.items[0], in: result)
+        let second = frame(of: fixture.items[1], in: result)
+        #expect(container.width == 50)
+        #expect(first.width == 30.25)
+        #expect(second.width == 19.75)
+        #expect(second.minX == first.maxX)
+    }
+
+    @Test("A max-content row fits the measured widths of its text items without shrinking them")
+    func fractionalContributions() {
+        let fixture = flexFixture(
+            container: "display:flex; width:max-content; gap:3px; font:13px Menlo; letter-spacing:0.3px",
+            items: ["flex:none", "flex:none"],
+            contents: ["sun", "moon"]
         )
         let result = LayoutEngine.render(
             fixture.document,
             css: fixture.css,
             viewport: CGSize(width: 500, height: 200)
         )
-        let container = frame(of: fixture.container, in: result)
-        let first = frame(of: fixture.items[0], in: result)
-        let second = frame(of: fixture.items[1], in: result)
-        #expect(container.width == 50)
-        #expect(first.width == 30)
-        #expect(second.width == 20)
-        #expect(second.minX == first.maxX)
+        let last = frame(of: fixture.items[1], in: result)
+        #expect(last.maxX == frame(of: fixture.container, in: result).maxX)
     }
 
     @Test("order changes visual order while preserving source node identity")

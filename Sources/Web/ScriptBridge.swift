@@ -40,6 +40,7 @@ final class ScriptBridge {
     let implementation = JSHostSlot("implementation")
     let authorSheets: DocumentStyleSheets
     let timers: ScriptTimers
+    let audio: DocumentAudio
     let animationFrames: ScriptAnimationFrames
     private let performance: PerformanceTimeline
     let messages: ScriptMessageQueue
@@ -138,6 +139,7 @@ final class ScriptBridge {
         now: @escaping @Sendable () -> ContinuousClock.Instant,
         timeOrigin: ContinuousClock.Instant? = nil,
         focus: DocumentFocus,
+        audio: DocumentAudio = DocumentAudio(),
         clientGeometry: ClientGeometry? = nil,
         computedStyle: @escaping (Node) -> [String: String],
         workerScriptLoader: WorkerScriptLoader? = nil
@@ -150,6 +152,7 @@ final class ScriptBridge {
         self.document = document
         self.authorSheets = authorSheets
         self.focus = focus
+        self.audio = audio
         self.clientGeometry = clientGeometry
         self.computedStyle = computedStyle
         let location = location ?? DocumentLocation(url: url)
@@ -264,6 +267,7 @@ final class ScriptBridge {
         if readyLoad != nil { return timers.now() }
         if let ready = intersectionObservers.deadline { deadline = min(deadline ?? ready, ready) }
         if let reply = fetches.nextDeadline { deadline = min(deadline ?? reply, reply) }
+        if let event = audio.nextDeadline { deadline = min(deadline ?? event, event) }
         if let ready = history.nextDeadline { deadline = min(deadline ?? ready, ready) }
         if messages.hasPending || workers?.hasEvents == true {
             let now = timers.now()
@@ -283,7 +287,8 @@ final class ScriptBridge {
         nextTaskDeadline.map { $0 <= timers.now() } ?? false
     }
 
-    func runNextTask(execute: (Node, Result<Response, Error>) throws -> Void) throws {
+    func runNextTask(session: BrowserSession, execute: (Node, Result<Response, Error>) throws -> Void) throws
+    {
         // The host performs a checkpoint after each task. An immediate continuation
         // takes that turn before a timer, while a sustained chain lets timers run.
         if case .ready = continuation { return }
@@ -297,16 +302,29 @@ final class ScriptBridge {
             nextNonRenderingDeadline.map({ frame < $0 }) ?? true
         {
             animationFrames.run(in: self)
-        } else if let ready = intersectionObservers.deadline, ready == nextNonRenderingDeadline {
+            return
+        }
+        if let ready = intersectionObservers.deadline, ready == nextNonRenderingDeadline {
             intersectionObservers.deliver()
-        } else if let ready = history.nextDeadline, ready == nextNonRenderingDeadline {
+            return
+        }
+        if let ready = history.nextDeadline, ready == nextNonRenderingDeadline {
             try history.deliver(in: self)
-        } else if messages.hasPending {
+            return
+        }
+        if messages.hasPending {
             try messages.deliver(in: context, events: events, source: window, at: location.url)
-        } else if try workers?.deliverNext() != true,
-            try !scriptLoader.deliver(before: timers.nextDeadline, now: timers.now(), execute: execute),
-            try !fetches.deliver(before: timers.nextDeadline, now: timers.now(), in: context)
+            return
+        }
+        if try workers?.deliverNext() == true { return }
+        if try scriptLoader.deliver(before: timers.nextDeadline, now: timers.now(), execute: execute) {
+            return
+        }
+        if let event = audio.nextDeadline, event <= timers.now(),
+            event <= (timers.nextDeadline ?? event), event <= (fetches.nextDeadline ?? event)
         {
+            try audio.deliver(in: self, session: session)
+        } else if try !fetches.deliver(before: timers.nextDeadline, now: timers.now(), in: context) {
             try timers.runNext(in: context)
         }
     }
@@ -316,6 +334,7 @@ final class ScriptBridge {
     func checkpoint() {
         guard !context.isExecuting else { return }
         do {
+            if needsLayout { try audio.reconcile(in: context) }
             let result = try context.performMicrotaskCheckpoint { reportException($0) }
             if result.pendingJobs == 0 {
                 continuation = nil
@@ -517,6 +536,7 @@ final class ScriptBridge {
             }
             installStyleSheet(on: object, node: node)
         }
+        if node.namespace == .html, node.tag == "audio" { installAudio(on: object, node: node) }
         switch node.namespace {
         case .html, .svg, .mathML:
             installElementStyle(on: object, node: node)

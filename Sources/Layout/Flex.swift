@@ -13,9 +13,9 @@ extension Engine {
         let gap = isColumn ? 0 : flexGap(box, vertical: false, basis: width)
         var preferred = gap * Double(max(0, items.count - 1))
         for item in items {
-            let contribution =
-                intrinsic(item, width: width, percentagesAreAuto: percentagesAreAuto)
-                + item.margin.horizontal
+            prepare(item, width: width)
+            let (itemWidth, _) = flexWidth(of: item, width: width, percentagesAreAuto: percentagesAreAuto)
+            let contribution = itemWidth + item.margin.horizontal
             preferred = isColumn ? max(preferred, contribution) : preferred + contribution
         }
         return preferred
@@ -283,25 +283,29 @@ extension Engine {
         {
             if let resolved = box.length(basis, availableMain) { return (max(0, resolved), true) }
         }
-        let mainName = isColumn ? "height" : "width"
-        if let explicit = box.dimension(
-            mainName,
-            availableMain,
-            percentagesAreAuto: !mainIsDefinite
-        ) {
+        if !isColumn {
+            return flexWidth(of: box, width: availableMain, percentagesAreAuto: !mainIsDefinite)
+        }
+        if let explicit = box.dimension("height", availableMain, percentagesAreAuto: !mainIsDefinite) {
             return (max(0, explicit), true)
         }
         // Measure the content without supplying a percentage height basis.
         // The post-flexing main size is definite only if the container is
         // definite or we resolved a definite basis above (Flexbox §9.8).
-        if isColumn {
-            layout(box, width: max(0, cross))
-            return (max(0, Double(box.frame.height)), false)
+        layout(box, width: max(0, cross))
+        return (max(0, Double(box.frame.height)), false)
+    }
+
+    private func flexWidth(of item: Box, width: Double, percentagesAreAuto: Bool) -> (
+        size: Double, definite: Bool
+    ) {
+        if let specified = item.dimension("width", width, percentagesAreAuto: percentagesAreAuto) {
+            return (specified, true)
         }
-        // An intrinsic flex base can contain an unaligned font advance. Keep
-        // its used size on the layout grid without making the content width
-        // infinitesimally smaller than the measurement that established it.
-        return (max(0, intrinsic(box, width: availableMain)).layoutUnit(.up, scale: scale), false)
+        // A font advance can fall between layout units. Round each item up in
+        // both passes so a max-content row fits the sum of its flex bases.
+        let measured = intrinsicContentWidth(of: item, width: width, percentagesAreAuto: percentagesAreAuto)
+        return (max(0, measured).layoutUnit(.up, scale: scale), false)
     }
 
     /// Decomposes the common `flex` shorthand forms. The CSS cascade normally

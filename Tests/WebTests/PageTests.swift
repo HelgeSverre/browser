@@ -1097,6 +1097,33 @@ import Web
         )
     }
 
+    @Test func uncaughtValuesKeepTheirNamesAndMessagesOnlyInTheConsole() async throws {
+        let page = Page(
+            html: """
+                <script>throw new Error('plain')</script>
+                <script>throw new EvalError('eval')</script>
+                <script>throw new URIError('uri')</script>
+                <script>throw new AggregateError([], 'aggregate')</script>
+                <script>throw 'a string'</script>
+                <script>throw 42</script>
+                <script>throw 'x'.repeat(4096)</script>
+                """,
+            url: origin
+        )
+        try await page.prepare(session: BrowserSession())
+        let entries = page.console.snapshot
+        #expect(
+            entries.map(\.errorClass) == ["Error", "EvalError", "URIError", "AggregateError", nil, nil, nil]
+        )
+        #expect(
+            entries.map(\.message) == [
+                "plain", "eval", "uri", "aggregate", "a string", "42", String(repeating: "x", count: 2048),
+            ]
+        )
+        #expect(page.diagnosticSummary == "Script runtime failure")
+        #expect(page.detailedDiagnosticSummary == "Script runtime failure (other exception)")
+    }
+
     @Test func uncaughtExceptionsUseNativeBrandsWithoutInvokingScript() async throws {
         let session = BrowserSession()
         let page = Page(
@@ -1124,6 +1151,7 @@ import Web
         #expect(page.detailedDiagnosticSummary == "Script runtime failure (RangeError, other exception)")
         let errors = page.console.snapshot.filter { $0.origin == .exception }
         #expect(errors.map(\.position?.line) == [7, 8, 9, 10])
+        #expect(errors.map(\.errorClass) == ["RangeError", nil, nil, "Error"])
         #expect(errors.allSatisfy { $0.message == nil })
         let update = try await page.runDueTask(session: session)
         #expect(update?.navigation == .navigate(URL(string: "https://example.org/next")!))
@@ -1151,6 +1179,8 @@ import Web
                   const hidden = new RangeError();
                   Object.defineProperty(hidden, 'message', { get: trap });
                   Promise.reject(hidden);
+                  Promise.reject(new Error("plain"));
+                  Promise.reject("reason");
                 </script>
                 """,
             url: origin
@@ -1158,9 +1188,9 @@ import Web
         try await page.prepare(session: BrowserSession())
         #expect(page.title == "safe")
         let entries = page.console.snapshot
-        #expect(entries.map(\.errorClass) == ["other exception", "RangeError", "TypeError"])
-        #expect(entries.map(\.position?.line) == [7, 15, 10])
-        #expect(entries.map(\.message) == ["Proxy", nil, "bad value"])
+        #expect(entries.map(\.errorClass) == [nil, "RangeError", "Error", nil, "TypeError"])
+        #expect(entries.map(\.position?.line) == [7, 15, 16, 17, 10])
+        #expect(entries.map(\.message) == ["Proxy", nil, "plain", "reason", "bad value"])
         #expect(entries.first?.preview?.kind == .proxy)
         #expect(entries.last?.frames.first?.functionName == "fail")
         #expect(
@@ -1774,6 +1804,29 @@ import Web
                 )
             )
         }
+    }
+
+    @Test func navigationReportsDocumentMilestonesAndSelectsTheLastUsableIcon() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try pixel.write(to: root.appending(path: "mark.png"))
+        let url = root.appending(path: "index.html")
+        try """
+        <link rel="icon" href="data:image/gif;base64,R0lGODlhAgABAIAAAAAAAP///ywAAAAAAgABAAACAkwKADs=">
+        <link rel="icon" href="./mark.png">
+        <link rel="icon" href="data:image/png,invalid">
+        """.write(to: url, atomically: true, encoding: .utf8)
+        let stages = Mutex<[Page.LoadProgress]>([])
+        let page = try await Page.load(url) { stage in stages.withLock { $0.append(stage) } }
+        #expect(stages.withLock { $0 } == [.requesting, .parsed, .stylesLoaded, .domReady, .complete])
+        #expect(page.icon?.width == 1)
+        #expect(page.diagnostics.isEmpty)
+
+        try await page.prepare(session: BrowserSession(), policyHeaders: ["img-src data:"])
+        #expect(page.icon?.width == 2)
+        try await page.prepare(session: BrowserSession(), policyHeaders: ["default-src 'none'"])
+        #expect(page.icon == nil)
     }
 
     @Test func stylesheetAndDocumentResolveTheSameRelativeURLIndependently() async throws {

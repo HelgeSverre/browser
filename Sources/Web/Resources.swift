@@ -37,7 +37,11 @@ struct Resources: Sendable {
     }
 
     /// Resolve and group aliases before charging the per-document request budget.
-    mutating func fetch(_ references: Set<String>, kind: (String) -> NetworkLog.Kind = { _ in .other })
+    mutating func fetch(
+        _ references: Set<String>,
+        policy: ResourceRequestPolicy? = nil,
+        kind: (String) -> NetworkLog.Kind = { _ in .other }
+    )
         async throws -> [String: Response]
     {
         try Task.checkCancellation()
@@ -59,7 +63,9 @@ struct Resources: Sendable {
             while true {
                 while available > 0, let url = next.next() {
                     let inspector = network?.source(pending[url]?.first.map(kind) ?? .other, from: base)
-                    group.addTask { [self] in (url, try? await load(url, inspector: inspector)) }
+                    group.addTask { [self] in
+                        (url, try? await load(url, inspector: inspector, policy: policy))
+                    }
                     available -= 1
                 }
                 guard let (url, response) = try await group.next() else { break }
@@ -72,6 +78,14 @@ struct Resources: Sendable {
         }
         try Task.checkCancellation()
         return result
+    }
+
+    func audio(_ source: String, policy: ResourceRequestPolicy) async throws -> Data {
+        guard !source.isEmpty, source.utf8.count <= 12_582_912,
+            let url = URL(string: source, relativeTo: base)?.absoluteURL, policy.allows(url)
+        else { throw BrowserSessionError.policyRejected }
+        let inspector = network?.source(.other, from: base)
+        return try await load(url, inspector: inspector, policy: policy, audio: true).data
     }
 
     func script(_ path: String, script: DocumentScript, policy: ScriptPolicy) async throws -> Response {
@@ -133,6 +147,7 @@ struct Resources: Sendable {
         _ url: URL,
         inspector: NetworkLog.Source?,
         policy: ResourceRequestPolicy? = nil,
+        audio: Bool = false,
         credentials: ScriptCredentials? = nil,
         referrer: (source: URL, policy: ReferrerPolicy)? = nil
     ) async throws -> Response {
@@ -149,7 +164,7 @@ struct Resources: Sendable {
         } else if base.isFileURL || url.scheme?.lowercased() == "data" {
             let hop = inspector?.begin(url)
             do {
-                response = try localResponse(url, policy: policy)
+                response = try localResponse(url, policy: policy, audio: audio)
                 hop?.finish(response)
             } catch {
                 hop?.fail(error)
@@ -170,9 +185,9 @@ struct Resources: Sendable {
         return response
     }
 
-    private func localResponse(_ url: URL, policy: ResourceRequestPolicy?) throws -> Response {
+    private func localResponse(_ url: URL, policy: ResourceRequestPolicy?, audio: Bool) throws -> Response {
         if url.scheme?.lowercased() == "data" {
-            let response = try dataResponse(url)
+            let response = try dataResponse(url, audio: audio)
             guard policy?.allows(response) ?? true else { throw BrowserSessionError.policyRejected }
             return response
         }
@@ -181,10 +196,13 @@ struct Resources: Sendable {
         guard url.isFileURL, url.host == base.host, file.path.hasPrefix(root.path + "/"),
             try file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true
         else { throw URLError(.noPermissionsToReadFile) }
-        return Response(data: try Data(contentsOf: file), url: file, status: 200, mimeType: nil)
+        let handle = try FileHandle(forReadingFrom: file)
+        defer { try? handle.close() }
+        let bytes = try handle.read(upToCount: 8_388_609) ?? Data()
+        return Response(data: bytes, url: file, status: 200, mimeType: nil)
     }
 
-    private func dataResponse(_ url: URL) throws -> Response {
+    private func dataResponse(_ url: URL, audio: Bool = false) throws -> Response {
         let input = url.absoluteString.dropFirst(5).prefix { $0 != "#" }
         guard let comma = input.firstIndex(of: ",") else { throw URLError(.badURL) }
         var mimeType = String(input[..<comma]).trimmingCharacters(in: asciiSpaces)
@@ -195,8 +213,10 @@ struct Resources: Sendable {
             .split(separator: ";", maxSplits: 1, omittingEmptySubsequences: false).first?
             .trimmingCharacters(in: asciiSpaces).lowercased() ?? "text/plain"
         guard
-            type == "text/css" || type.hasPrefix("image/") || type.hasPrefix("font/")
-                || ScriptPolicy.javaScriptTypes.contains(type)
+            audio
+                ? type.hasPrefix("audio/")
+                : type == "text/css" || type.hasPrefix("image/") || type.hasPrefix("font/")
+                    || ScriptPolicy.javaScriptTypes.contains(type)
         else { throw URLError(.unsupportedURL) }
         let encoded = input[input.index(after: comma)...]
         guard encoded.utf8.count <= 12_582_912 else { throw URLError(.dataLengthExceedsMaximum) }

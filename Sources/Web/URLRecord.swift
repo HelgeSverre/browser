@@ -65,6 +65,11 @@ struct URLRecord {
         return tail
     }
 
+    static func resolve(_ input: String, relativeTo base: URL) -> URL? {
+        guard let record = parse(input, base: parse(base.absoluteString)) else { return nil }
+        return URL(string: record.href)
+    }
+
     static func parse(_ input: String, base: URLRecord? = nil) -> URLRecord? {
         let controls = CharacterSet(charactersIn: "\u{0}"..." ")
         var address = clean(input.trimmingCharacters(in: controls))

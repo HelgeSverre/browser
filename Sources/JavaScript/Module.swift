@@ -277,14 +277,13 @@ package final class JSModuleGraph {
         for entry in record.exports {
             switch entry {
             case .local(let exportedName, _), .indirect(let exportedName, _, _): names.insert(exportedName)
-            case .all: continue
+            case .all(let request):
+                let target = try link(resolve(identity, request), depth: depth + 1)
+                var inherited = try exportedNames(from: target, depth: depth + 1, visited: &visited)
+                inherited.remove("default")
+                names.formUnion(inherited)
             }
         }
-        for case .all(let request) in record.exports {
-            let target = try link(resolve(identity, request), depth: depth + 1)
-            names.formUnion(try exportedNames(from: target, depth: depth + 1, visited: &visited))
-        }
-        names.remove("default")
         return names
     }
 

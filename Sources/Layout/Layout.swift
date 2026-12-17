@@ -399,6 +399,17 @@ enum UsedUserSelect {
 final class Box {
     let node: Node
     let isGenerated: Bool
+
+    // A change to these properties requires rebuilding the box. Float blockification
+    // can change the outer display type but preserves the inner layout mode.
+    enum Positioning { case `static`, relative, absolute, fixed, other }
+    let positioning: Positioning
+    private(set) lazy var isFlex = display.contains("flex")
+    private(set) lazy var isGrid = display.contains("grid")
+    private(set) lazy var hasBorderRadius =
+        style["border-top-left-radius"] != nil || style["border-top-right-radius"] != nil
+        || style["border-bottom-right-radius"] != nil || style["border-bottom-left-radius"] != nil
+
     let pseudoElement: String?
     var cascadedStyle: [String: String]
     var style: [String: String]
@@ -474,7 +485,7 @@ final class Box {
     }
     var viewport: CGSize
     var hasViewportTypography = false
-    var outOfFlow: Bool { ["absolute", "fixed"].contains(self["position"]) }
+    var outOfFlow: Bool { positioning == .absolute || positioning == .fixed }
     var order: Int { Int(self["order"]) ?? 0 }
     var flow: [Box] {
         children.filter {
@@ -552,6 +563,13 @@ final class Box {
         aspectRatio = style["aspect-ratio"].flatMap(CSSAspectRatio.init) ?? .auto()
         viewport = engine.viewport
         display = style["display"] ?? "inline"
+        switch style["position"] {
+        case nil, "", "static": positioning = .static
+        case "relative": positioning = .relative
+        case "absolute": positioning = .absolute
+        case "fixed": positioning = .fixed
+        default: positioning = .other
+        }
         let parentSize = parent?.fontSize ?? 16
         let size =
             CSSLength(fontSize: parentSize, viewport: engine.viewport)
@@ -950,6 +968,21 @@ final class Engine {
     ) -> Double {
         prepare(box, width: width)
         if let size = box.dimension("width", width, percentagesAreAuto: percentagesAreAuto) { return size }
+        return intrinsicContentWidth(
+            of: box,
+            width: width,
+            percentagesAreAuto: percentagesAreAuto,
+            maxContent: maxContent
+        )
+    }
+
+    /// Measure a prepared box whose width wasn't specified.
+    func intrinsicContentWidth(
+        of box: Box,
+        width: Double,
+        percentagesAreAuto: Bool,
+        maxContent: Bool = false
+    ) -> Double {
         if box.node.tag == "#text" {
             return preferredInlineWidth(of: box, width: width, percentagesAreAuto: percentagesAreAuto)
         }
@@ -967,7 +1000,7 @@ final class Engine {
             preferred = iframeViewportSize.width
         } else if box.isTable {
             preferred = tableWidth(box, width: avail)
-        } else if box.display.contains("flex") {
+        } else if box.isFlex {
             preferred = preferredFlexWidth(of: box, width: avail, percentagesAreAuto: percentagesAreAuto)
         } else {
             preferred = preferredInlineWidth(of: box, width: avail, percentagesAreAuto: percentagesAreAuto)
@@ -988,7 +1021,7 @@ final class Engine {
         prepare(box, width: width)
         if let specified = box.dimension("width", width, percentagesAreAuto: true) { return specified }
         if box.node.tag == "#text" { return minimumTextWidth(box) }
-        if box.isReplaced || box.isTable || box.display.contains("flex") || box.usesNativeRange {
+        if box.isReplaced || box.isTable || box.isFlex || box.usesNativeRange {
             return intrinsic(box, width: width, percentagesAreAuto: true, maxContent: true)
         }
         let available = max(0, width - box.extras.width)
@@ -1017,6 +1050,7 @@ final class Engine {
         _ box: Box,
         width: Double,
         height: Double? = nil,
+        stretch: (width: Bool, height: Bool) = (false, false),
         forcedWidth: Double? = nil,
         forcedHeight: Double? = nil,
         forcedHeightIsDefinite: Bool = true,
@@ -1034,10 +1068,15 @@ final class Engine {
             box.isTable || box.display.hasPrefix("inline-") || box.isReplaced
             || box.select != nil || box.node.tag == "img" || box.usesNativeRange
         let ratio = box.preferredRatio
+        // Stretch fills the margin box when no preferred size resolves. Keep
+        // the full containing block for percentages and apply min/max below.
+        let stretchHeight = stretch.height ? height.map { max(0, $0 - box.margin.vertical) } : nil
         let specifiedHeight =
             forcedHeight ?? box.dimension("height", height ?? 0, percentagesAreAuto: height == nil)
+            ?? stretchHeight
         let transferredWidth = specifiedHeight.flatMap { ratio?.width(forHeight: $0) }
-        let specifiedWidth = forcedWidth ?? preferred ?? box.dimension("width", width)
+        let specifiedWidth =
+            forcedWidth ?? preferred ?? box.dimension("width", width) ?? (stretch.width ? available : nil)
         let useIntrinsicWidth = box.canvasSize != nil || box.usesNativeRange
         var outer =
             specifiedWidth ?? transferredWidth
@@ -1073,9 +1112,9 @@ final class Engine {
             natural = h ?? box.iframeViewportSize?.height ?? box.canvasSize?.height ?? 0
         } else if let size = box.nativeControlSize {
             natural = size.height
-        } else if box.display.contains("grid") {
+        } else if box.isGrid {
             natural = grid(box, width: w, height: h)
-        } else if box.display.contains("flex") {
+        } else if box.isFlex {
             natural = flex(box, width: w, height: h, heightLimits: minimum...maximum)
         } else if box.isTable {
             natural = table(box, width: w)
@@ -1102,7 +1141,7 @@ final class Engine {
     }
 
     func position(_ child: Box, in box: Box, size: CGSize) {
-        let fixed = child["position"] == "fixed"
+        let fixed = child.positioning == .fixed
         let w = fixed ? viewport.width : size.width + box.padding.horizontal
         let h = fixed ? viewport.height : size.height + box.padding.vertical
         prepare(child, width: w)
