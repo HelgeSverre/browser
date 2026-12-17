@@ -827,6 +827,70 @@ import Testing
         )
     }
 
+    @Test func slotAssignmentFollowsTreeOrderWithoutMovingNodes() async throws {
+        try await check(
+            "<b slot=lead></b>plain<!--ignored-->",
+            """
+            const item = root.firstChild, text = item.nextSibling;
+            const outer = root.attachShadow({mode:"open"});
+            const host = document.createElement("div");
+            const named = document.createElement("slot"), other = document.createElement("slot");
+            const plain = document.createElement("slot");
+            named.name = other.name = "lead";
+            other.append("fallback");
+            host.append(named, other, plain);
+            outer.append(host);
+            const inner = host.attachShadow({mode:"closed"});
+            const all = document.createElement("slot");
+            inner.append(all);
+            check(item.assignedSlot === named && text.assignedSlot === plain &&
+              named.assignedSlot === null && named.assignedElements()[0] === item &&
+              item.parentNode === root && !outer.contains(item), "assignment and visibility");
+            const flat = all.assignedNodes({flatten:true});
+            check(flat.length === 3 && flat[0] === item && flat[1] === other.firstChild &&
+              flat[2] === text && all.assignedElements({flatten:true}).length === 1, "flatten");
+            named.remove();
+            check(item.assignedSlot === other && named.assignedNodes().length === 0, "tree order");
+            item.slot = "";
+            check(item.assignedSlot === plain && plain.assignedNodes().length === 2 &&
+              other.assignedNodes().length === 0, "live reassignment");
+            """
+        )
+    }
+
+    @Test func projectedLinksAndFallbacksParticipateInFocusOrder() async throws {
+        let page = Page(
+            html: """
+                <section><a href="first">one</a><a href="missing" slot="absent">two</a></section>
+                <script>
+                  const host = document.querySelector("section"), root = host.attachShadow({mode:"open"});
+                  const slot = document.createElement("slot"), fallback = document.createElement("a");
+                  fallback.setAttribute("href", "fallback");
+                  fallback.append("three");
+                  slot.append(fallback);
+                  root.append(slot);
+                  const other = document.createElement("slot");
+                  other.setAttribute("name", "visible");
+                  root.append(other);
+                  const item = host.firstChild;
+                  let calls = 0;
+                  root.addEventListener("slotchange", e => {
+                    if (e.bubbles && e.target === slot) document.title = String(++calls);
+                  });
+                  item.setAttribute("slot", "absent");
+                  item.setAttribute("slot", "visible");
+                  item.focus();
+                </script>
+                """,
+            url: URL(string: "https://example.org/")!
+        )
+        try await page.prepare(session: BrowserSession())
+        let layout = page.layout(viewport: CGSize(width: 300, height: 100))
+        #expect(page.title == "1")
+        #expect(layout.focusTargets.compactMap(\.href) == ["fallback", "first"])
+        #expect(layout.links.map(\.href) == ["fallback", "first"])
+    }
+
     @Test func shadowRootAccessReflectsHostEligibilityAndMode() async throws {
         try await check(
             "<input><svg><foreignObject></foreignObject></svg>",

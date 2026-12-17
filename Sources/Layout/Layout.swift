@@ -168,7 +168,7 @@ public final class LayoutEngine {
         self.embeddedContentProvider = embeddedContentProvider
         self.didPaint = didPaint
         // Tree order survives reflow, scrolling and changes to paint order.
-        interactionCandidates = document.descendants.filter(\.canReceiveInteraction)
+        interactionCandidates = document.flatTreeDescendants.filter(\.canReceiveInteraction)
         root = engine.build(document)
         engine.layoutDocument(root)
         userActionMatcher = engine.sheet.userActionMatcher(in: document)
@@ -805,7 +805,7 @@ final class Engine {
                 box.children.append(generated)
                 box.hasViewportTypography = box.hasViewportTypography || generated.hasViewportTypography
             }
-            for child in (node.shadowRoot ?? node).children
+            for child in node.flatTreeChildren
             where !["#comment", "head", "meta", "link", "style", "script", "template", "title", "base"]
                 .contains(child.tag) && child["hidden"] == nil
             {

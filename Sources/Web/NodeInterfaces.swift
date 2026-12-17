@@ -90,13 +90,16 @@ struct NodeInterfaces {
             bridge.installChildNodeMethods(on: interface, accepting: \.isCharacterData)
             bridge.installElementSiblings(on: interface, accepting: \.isCharacterData)
         }
-        text = context.installHostInterface("Text", inheriting: characterData)
+        text = context.installHostInterface("Text", inheriting: characterData) {
+            bridge.installAssignedSlot(on: $0, text: true)
+        }
         comment = context.installHostInterface("Comment", inheriting: characterData)
         element = context.installHostInterface(
             "Element",
             inheriting: node,
             configure: { [attributes] interface in
                 bridge.installElementPrototype(on: interface)
+                bridge.installAssignedSlot(on: interface)
                 attributes.install(onElement: interface, in: bridge)
             }
         )
@@ -156,6 +159,7 @@ struct NodeInterfaces {
                 case .webHTMLSelectElement, .webHTMLOptionElement, .webHTMLOptGroupElement:
                     bridge.installSelectionMembers(on: interface, kind: kind)
                 case .webHTMLScriptElement: bridge.installScriptPrototype(interface)
+                case .webHTMLSlotElement: bridge.installSlotPrototype(interface)
                 case .webHTMLTemplateElement: bridge.installTemplatePrototype(interface)
                 default: break
                 }
