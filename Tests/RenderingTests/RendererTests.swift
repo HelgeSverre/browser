@@ -409,7 +409,7 @@ final class RendererTests: XCTestCase {
                 p { width: 65px; white-space: nowrap; overflow: hidden }
                 p::selection { background: red }
                 .gone { opacity: 0 }
-                .soft { opacity: .5 }
+                .soft { opacity: .5; background: green }
                 div { position: absolute; left: 0; top: 0; width: 36px; height: 40px; background: blue }
                 """,
             viewport: CGSize(width: 130, height: 55),

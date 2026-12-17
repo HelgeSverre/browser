@@ -108,7 +108,8 @@ extension Box {
     func forEachInlineAncestor(of target: Node, _ visit: (ObjectIdentifier) -> Void) {
         var element: Node? = target
         while let inline = element, inline !== node {
-            visit(ObjectIdentifier(inline))
+            let id = ObjectIdentifier(inline)
+            if inline === target || !decoratedInlines.contains(id) { visit(id) }
             element = inline.parent
         }
     }

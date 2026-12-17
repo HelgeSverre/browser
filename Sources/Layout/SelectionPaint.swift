@@ -61,7 +61,6 @@ final class SelectionPaint {
             -> (commands: [DrawCommand], backgroundBounds: CGRect)
         {
             var painted: [DrawCommand] = []
-            var backgrounds: [DrawCommand] = []
             var bounds = CGRect.null
             for command in commands {
                 switch command {
@@ -92,7 +91,9 @@ final class SelectionPaint {
                     let rects = fragments.map { $0.snapped(to: scale) }.filter { !$0.isEmpty }
                     if background.w > 0 {
                         for rect in rects {
-                            backgrounds.append(.fill(rect, background, radius: 0))
+                            // Inline decorations precede their text. Place the
+                            // highlight above the decoration and below the glyphs.
+                            painted.append(.fill(rect, background, radius: 0))
                             bounds = bounds.union(rect)
                         }
                     }
@@ -132,8 +133,7 @@ final class SelectionPaint {
                     painted.append(command.offset(origin, snappingFillYTo: scale))
                 }
             }
-            backgrounds.append(contentsOf: painted)
-            return (backgrounds, bounds)
+            return (painted, bounds)
         }
 
         return paint(box.lines).commands

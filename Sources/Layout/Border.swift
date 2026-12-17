@@ -3,7 +3,7 @@ import Foundation
 import Graphics
 
 extension Box {
-    func cornerRadii(in size: CGSize) -> CornerRadii {
+    func cornerRadii(in size: CGSize, slice: InlineSlice = .whole) -> CornerRadii {
         guard hasBorderRadius, size.width > 0, size.height > 0 else { return .zero }
         func corner(_ key: String) -> CGSize {
             guard let value = style[key] else { return .zero }
@@ -14,10 +14,10 @@ extension Box {
             return CGSize(width: x, height: y)
         }
         return CornerRadii(
-            topLeft: corner("border-top-left-radius"),
-            topRight: corner("border-top-right-radius"),
-            bottomRight: corner("border-bottom-right-radius"),
-            bottomLeft: corner("border-bottom-left-radius")
+            topLeft: slice.start ? corner("border-top-left-radius") : .zero,
+            topRight: slice.end ? corner("border-top-right-radius") : .zero,
+            bottomRight: slice.end ? corner("border-bottom-right-radius") : .zero,
+            bottomLeft: slice.start ? corner("border-bottom-left-radius") : .zero
         ).fitted(to: size)
     }
 
@@ -39,10 +39,12 @@ extension Box {
     func paintBorder(
         in rect: CGRect,
         radii: CornerRadii,
+        slice: InlineSlice = .whole,
         viewport: CGRect,
         scale: Double,
         commands: inout [DrawCommand]
     ) {
+        let border = slice.edges(self.border)
         guard border.horizontal + border.vertical > 0 else { return }
         func side(_ name: String, width: Double) -> BorderSide {
             BorderSide(

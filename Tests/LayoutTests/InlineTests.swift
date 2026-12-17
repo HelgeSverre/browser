@@ -27,6 +27,60 @@ struct InlineTests {
         #expect(engine.textWidth("measure", box: sample(["font-size": "32px"])) > first)
     }
 
+    @Test(arguments: [61, 100])
+    func inlinePaddingAndBackgroundAreSlicedAcrossLines(width: Int) throws {
+        let wrapped = width == 61
+        let style = "font:16px/26px Menlo"
+        let plain = render("<span>ab\(wrapped ? "<br>" : " ")cd</span>!", style: style, width: width)
+        let decorated = render(
+            "<span style='padding:3px 5px; background:red'>ab cd</span>!",
+            style: style,
+            width: width
+        )
+        let first = try #require(decorated.runs.first)
+        let last = try #require(decorated.runs.first { $0.text == "cd" })
+        let reference = try #require(plain.runs.first { $0.text == "cd" })
+        let following = try #require(decorated.runs.last)
+        #expect(first.origin.x == 5)
+        #expect(last.origin.x == reference.origin.x + (wrapped ? 0 : 5))
+        #expect(last.origin.y == reference.origin.y)
+        #expect(following.origin.x == (try #require(plain.runs.last)).origin.x + (wrapped ? 5 : 10))
+        let backgrounds = decorated.fills.filter { !plain.fills.contains($0) }
+        #expect(backgrounds.count == (wrapped ? 2 : 1))
+        let metrics = FontMetrics(first.font, scale: 1)
+        for fill in backgrounds {
+            #expect(fill.minX == 0)
+            #expect(abs(fill.height - (metrics.ascent + metrics.descent + 6)) < 0.001)
+        }
+    }
+
+    @Test(arguments: [42, 160])
+    func nestedInlineEdgesSurroundAtomicContentAndExcludeMarginsFromHits(width: Int) throws {
+        let document = HTMLParser.parse("<a href='#target'><span><i></i></span></a>")
+        let layout = LayoutEngine(
+            document,
+            css: """
+                body { margin: 0; width: \(width)px }
+                a { margin: 0 7px; border: 2px solid; padding: 0 3px }
+                span { padding: 0 4px; background: red }
+                i { display: inline-block; width: 20px; height: 10px }
+                """,
+            viewport: CGSize(width: 160, height: 60),
+            images: [:],
+            fonts: [:]
+        )
+        let result = layout.paint(scroll: 0)
+        let link = try #require(result.links.first)
+        let nested = try #require(document.descendants.first { $0.tag == "i" })
+        let atomic = try #require(result.frames[ObjectIdentifier(nested)])
+        #expect(atomic.minX == 16)
+        #expect(link.rect.minX == 7 && link.rect.width == 38)
+        #expect(layout.clientBoxes(scroll: 0)[link.nodeID]?.rects == [link.rect])
+        #expect(
+            result.hitRegions.contains { $0.nodeID == link.nodeID && $0.rect.contains(CGPoint(x: 8, y: 5)) }
+        )
+    }
+
     @Test func blockDescendantsSplitInlineAncestorsAndResumeTheLine() throws {
         let line = render(
             "<span>a<span><span style='display:block;height:37px'></span></span>b</span>",
@@ -226,7 +280,7 @@ struct InlineTests {
         let kern = width(left + right) - width(left) - width(right)
         try #require(kern < -1)
         let boundary = width(left) + kern / 2
-        let input = "<a href='#x'>\(left)</a>\(right)"
+        let input = "<a href='#x' style='background:yellow'>\(left)</a>\(right)"
         let layout = LayoutEngine(
             HTMLParser.parse(input),
             css: "body { margin:0; \(style) }",

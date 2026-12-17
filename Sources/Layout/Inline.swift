@@ -48,10 +48,12 @@ extension Engine {
                 finishLine()
             } else if item.isInlineContainer, floatSide(of: item) == nil {
                 prepare(item, width: width)
-                let edges = item.extras.width + item.margin.horizontal
-                if edges != 0 { append(edges) }
+                let start = InlineEdge.start.advance(in: item)
+                if start != 0 { append(start) }
                 let root = item.changesBaseline ? item : baselineRoot
                 for child in item.children where !child.outOfFlow { visit(child, baselineRoot: root) }
+                let end = InlineEdge.end.advance(in: item)
+                if end != 0 { append(end) }
             } else {
                 let advance =
                     intrinsic(item, width: width, percentagesAreAuto: percentagesAreAuto)
@@ -188,7 +190,7 @@ extension Engine {
     /// coordinate within the containing box's content area.
     @discardableResult
     func inline(
-        _ children: [(Box, InlineContext?)],
+        _ children: [InlineContent],
         in container: Box,
         y: Double,
         width: Double,
@@ -220,7 +222,7 @@ extension Engine {
                         .text(
                             value,
                             box: box,
-                            breakBefore: output.items.last?.isAtomic == true,
+                            breakBefore: output.items.last { !$0.isClosingEdge }?.isAtomic == true,
                             context: context,
                             spacing: box.spacing
                         )
@@ -230,15 +232,20 @@ extension Engine {
             }
         }
 
-        for (item, context) in children {
-            if item.node.tag == "#text" {
-                addText(item, context: context)
-            } else if item.node.tag == "br" {
-                output.flush(.forced)
-                collapsingSpace = true
-            } else {
-                output.add(.atomic(item, context: context))
-                collapsingSpace = false
+        for child in children {
+            switch child {
+            case .edge(let edge, let context):
+                output.add(.edge(edge, context: context))
+            case .box(let item, let context):
+                if item.node.tag == "#text" {
+                    addText(item, context: context)
+                } else if item.node.tag == "br" {
+                    output.flush(.forced)
+                    collapsingSpace = true
+                } else {
+                    output.add(.atomic(item, context: context))
+                    collapsingSpace = false
+                }
             }
         }
         output.flush(.end)
@@ -363,6 +370,39 @@ private enum InlinePiece {
     case `break`
 }
 
+enum InlineContent {
+    case box(Box, InlineContext?)
+    case edge(InlineEdge, InlineContext)
+}
+
+/// Internal line breaks cut through the padding, border and rounded corners.
+struct InlineSlice {
+    let start: Bool
+    let end: Bool
+
+    static let whole = InlineSlice(start: true, end: true)
+
+    func edges(_ value: Edges) -> Edges {
+        var result = value
+        if !start { result.left = 0 }
+        if !end { result.right = 0 }
+        return result
+    }
+}
+
+/// The horizontal edges participate in line breaking. A soft wrap does
+/// not generate another pair of edges (CSS Fragmentation §5.4, slice).
+enum InlineEdge {
+    case start, end
+
+    func advance(in box: Box) -> Double {
+        switch self {
+        case .start: box.margin.left + box.border.left + box.padding.left
+        case .end: box.padding.right + box.border.right + box.margin.right
+        }
+    }
+}
+
 final class InlineContext {
     struct Group {
         let box: Box
@@ -373,10 +413,15 @@ final class InlineContext {
     let parent: InlineContext?
     let baselineRoot: Box?
     let groups: [Group]
+    let decorated: Bool
 
     init(_ box: Box, parent: InlineContext?) {
         self.box = box
         self.parent = parent
+        decorated =
+            box.padding.horizontal != 0 || box.padding.vertical != 0
+            || box.margin.left != 0 || box.margin.right != 0
+            || box.border.horizontal != 0 || box.border.vertical != 0 || box.hasBackground
         baselineRoot = box.changesBaseline ? box : parent?.baselineRoot
         var groups = parent?.groups ?? []
         if let effects = box.groupEffects {
@@ -412,6 +457,7 @@ private struct InlinePosition {
 private enum InlineItem {
     case text(String, box: Box, breakBefore: Bool, context: InlineContext?, spacing: TextSpacing)
     case atomic(Box, context: InlineContext?)
+    case edge(InlineEdge, context: InlineContext)
 
     var text: InlineText? {
         guard case .text(let string, let box, _, let context, _) = self else { return nil }
@@ -421,11 +467,28 @@ private enum InlineItem {
     var box: Box {
         switch self {
         case .text(_, let box, _, _, _), .atomic(let box, _): return box
+        case .edge(_, let context): return context.box
         }
     }
 
     var isAtomic: Bool {
         if case .atomic = self { return true }
+        return false
+    }
+
+    // CSS Text §8.2 permits shaping across a boundary without horizontal separation.
+    var joinsText: Bool {
+        if case .edge(let edge, let context) = self { return edge.advance(in: context.box) == 0 }
+        return false
+    }
+
+    var isClosingEdge: Bool {
+        if case .edge(.end, _) = self { return true }
+        return false
+    }
+
+    var isOpeningEdge: Bool {
+        if case .edge(.start, _) = self { return true }
         return false
     }
 
@@ -438,12 +501,14 @@ private enum InlineItem {
         switch self {
         case .text(_, _, let allowed, _, _): return allowed
         case .atomic: return true
+        case .edge: return false
         }
     }
 
     var context: InlineContext? {
         switch self {
         case .text(_, _, _, let context, _), .atomic(_, let context): return context
+        case .edge(_, let context): return context
         }
     }
 }
@@ -517,10 +582,11 @@ private struct InlineLineAccumulator {
         }
         let itemWidth = measure(item)
         let doesWrap = engine.whitespaceMode(of: item.box).wraps
-        if doesWrap, items.isEmpty, itemWidth > width, width > 0, item.box.canBreakLongWords(),
+        if doesWrap, itemWidth + used > width, width > 0, item.box.canBreakLongWords(),
+            items.allSatisfy(\.isOpeningEdge),
             case .text(let text, let box, _, let context, let spacing) = item
         {
-            let fragments = breakText(text, box: box, width: width)
+            let fragments = breakText(text, box: box, width: width, indent: used)
             for (index, fragment) in fragments.enumerated() {
                 let part = InlineItem.text(
                     fragment,
@@ -536,7 +602,7 @@ private struct InlineLineAccumulator {
             }
             return
         }
-        let kern = engine.kerning(from: items.last?.text, to: item.text)
+        let kern = item.text == nil ? 0 : engine.kerning(from: precedingText, to: item.text)
         if doesWrap, !items.isEmpty, used + kern + itemWidth > width {
             if item.isSpace {
                 // A collapsed space at the beginning of a wrapped line is
@@ -544,22 +610,15 @@ private struct InlineLineAccumulator {
                 flush(.soft, space: item)
                 return
             }
-            if item.canBreakBefore {
-                flush(.soft)
-            } else if let boundary = items.lastIndex(where: \.canBreakBefore), boundary > 0 {
-                let boundaryItem = items[boundary]
-                let trailing: [InlineItem]
-                if boundaryItem.isSpace {
-                    trailing = Array(items[(boundary + 1)...])
-                } else {
-                    trailing = Array(items[boundary...])
-                }
+            if let boundary = breakIndex(before: item) {
+                let space = boundary < items.count && items[boundary].isSpace ? items[boundary] : nil
+                let trailing = Array(items[(boundary + (space == nil ? 0 : 1))...])
                 items.removeSubrange(boundary...)
                 used = lineWidth()
-                flush(.soft, space: boundaryItem.isSpace ? boundaryItem : nil)
+                flush(.soft, space: space)
                 items = trailing
                 used = lineWidth()
-            } else if item.box.canBreakLongWords() {
+            } else if item.text != nil, item.box.canBreakLongWords() {
                 flush(.soft, then: .none)
             }
         }
@@ -572,6 +631,16 @@ private struct InlineLineAccumulator {
             }
         }
         append(item, width: itemWidth + (items.isEmpty ? 0 : kern))
+    }
+
+    /// A break before an atomic inline carries its enclosing opening
+    /// edges to the next line. An edge alone cannot form a preceding line.
+    private func breakIndex(before item: InlineItem) -> Int? {
+        guard var index = item.canBreakBefore ? items.count : items.lastIndex(where: \.canBreakBefore)
+        else { return nil }
+        while index > 0, items[index - 1].isOpeningEdge { index -= 1 }
+        if index > 0, items[index - 1].isSpace { index -= 1 }
+        return index > 0 ? index : nil
     }
 
     enum LineBreak { case soft, forced, end }
@@ -692,6 +761,12 @@ private struct InlineLineAccumulator {
         var advance = 0.0
         var previous: InlineText?
         for (index, item) in text.enumerated() {
+            if case .edge = item, box == nil {
+                if first == index { wordStart = advance }
+                if !item.joinsText { previous = nil }
+                advance += measure(item)
+                continue
+            }
             guard let run = item.text, box == nil || item.box === box else { return nil }
             let mode = engine.whitespaceMode(of: item.box)
             guard mode.collapses && mode.wraps else { return nil }
@@ -791,6 +866,51 @@ private struct InlineLineAccumulator {
         if elide { transition(to: []) }
         let lineStart = container.lines.count
         var x = left + alignedX(for: used)
+        let lineEnd = x + used
+        // Find the closing edges before emitting backgrounds. A continued
+        // inline has no opening edge on this line, so reopen its ancestors
+        // in paint order at the first item's position.
+        var ends: [ObjectIdentifier: Double] = [:]
+        if let last = items.lastIndex(where: \.isClosingEdge) {
+            var right = x
+            var leading = 0.0
+            for index in 0...last {
+                let item = items[index]
+                right += measure(item)
+                if item.text != nil {
+                    let trailing = engine.kerning(from: item.text, to: followingText(after: index)) / 2
+                    right += leading + trailing
+                    leading = trailing
+                }
+                if case .edge(.end, let context) = item {
+                    ends[ObjectIdentifier(context.box)] = right - context.box.margin.right
+                }
+            }
+        }
+        func continuation(_ first: InlineItem) -> [InlineContext] {
+            var current = first.context
+            if case .edge(.start, _) = first { current = current?.parent }
+            var ancestors: [InlineContext] = []
+            while let context = current {
+                if context.decorated { ancestors.append(context) }
+                current = context.parent
+            }
+            return ancestors.reversed()
+        }
+        if let first = items.first {
+            for context in continuation(first) {
+                let id = ObjectIdentifier(context.box)
+                if let position = positions[id] {
+                    paintFragment(
+                        context,
+                        from: x,
+                        to: ends[id] ?? lineEnd,
+                        position: position,
+                        slice: InlineSlice(start: false, end: ends[id] != nil)
+                    )
+                }
+            }
+        }
         // Round only at fragment boundaries. Words in one text node share
         // their fractional advance, even when drawn in separate commands.
         var fragmentStart = x
@@ -798,15 +918,29 @@ private struct InlineLineAccumulator {
         var leading = 0.0
         for index in items.indices {
             let item = items[index]
-            let position = positions[index]
             let box = item.box
+            guard let position = positions[ObjectIdentifier(box)] else { continue }
             switch item {
+            case .edge(let edge, let context):
+                if edge == .start {
+                    let end = ends[ObjectIdentifier(box)]
+                    paintFragment(
+                        context,
+                        from: x + box.margin.left,
+                        to: end ?? lineEnd,
+                        position: position,
+                        slice: InlineSlice(start: true, end: end != nil),
+                        shift: paintShift
+                    )
+                }
+                x += edge.advance(in: box)
+                fragmentStart = x
             case .text(let string, _, _, let context, let spacing):
                 if !openGroups.isEmpty || context?.groups.isEmpty == false {
                     transition(to: context?.groups ?? [])
                 }
                 let baseline = position.group.offset + position.baseline
-                let next = index + 1 < items.count ? items[index + 1].text : nil
+                let next = followingText(after: index)
                 // Split pair kerning between the two fragments. The second
                 // glyph receives both halves, including its leading offset.
                 let trailing = engine.kerning(from: item.text, to: next) / 2
@@ -858,7 +992,9 @@ private struct InlineLineAccumulator {
                     baseline: baseline,
                     width: itemWidth
                 )
-                if let owner = interactionOwner(for: box.node) {
+                if let owner = interactionOwner(for: box.node),
+                    !container.decoratedInlines.contains(ObjectIdentifier(owner))
+                {
                     container.interactionFragments.append(
                         (CGRect(x: x, y: cursor, width: itemWidth, height: height), owner)
                     )
@@ -897,6 +1033,52 @@ private struct InlineLineAccumulator {
         cursor += height
         items.removeAll(keepingCapacity: true)
         used = 0
+    }
+
+    private mutating func paintFragment(
+        _ context: InlineContext,
+        from left: Double,
+        to right: Double,
+        position: InlinePosition,
+        slice: InlineSlice,
+        shift: Double = 0
+    ) {
+        let box = context.box
+        transition(to: context.groups)
+        let metrics = box.fontMetrics
+        let baseline = position.group.offset + position.baseline
+        let rect = CGRect(
+            x: left,
+            y: baseline - metrics.ascent - box.padding.top - box.border.top,
+            width: max(0, right - left),
+            height: metrics.ascent + metrics.descent + box.padding.vertical + box.border.vertical
+        )
+        guard !rect.isEmpty else { return }
+        if let owner = interactionOwner(for: box.node) {
+            container.decoratedInlines.insert(ObjectIdentifier(box.node))
+            container.interactionFragments.append((rect, owner))
+        }
+        guard !["hidden", "collapse"].contains(box["visibility"]) else { return }
+        let space = PaintSpace(scale: engine.scale)
+        let painted = rect.offsetBy(dx: shift, dy: 0)
+        let radii = box.cornerRadii(in: painted.size, slice: slice)
+        engine.paintBackground(
+            box,
+            rect: painted,
+            in: space,
+            radii: radii,
+            slice: slice,
+            commands: &container.lines
+        )
+        let bounds = space.snapped(painted)
+        box.paintBorder(
+            in: bounds,
+            radii: radii,
+            slice: slice,
+            viewport: bounds,
+            scale: engine.scale,
+            commands: &container.lines
+        )
     }
 
     // CSS Overflow 3 §6.1. The block supplies the marker's font, color and
@@ -1014,10 +1196,17 @@ private struct InlineLineAccumulator {
         return fragment(low)
     }
 
+    private var precedingText: InlineText? { items.last { !$0.joinsText }?.text }
+
+    private func followingText(after index: Int) -> InlineText? {
+        items[(index + 1)...].first { !$0.joinsText }?.text
+    }
+
     private func lineWidth() -> Double {
         var previous: InlineText?
         var total = 0.0
         for item in items {
+            if item.joinsText { continue }
             total += engine.kerning(from: previous, to: item.text) + measure(item)
             previous = item.text
         }
@@ -1028,6 +1217,7 @@ private struct InlineLineAccumulator {
         switch item {
         case .text(let string, let box, _, _, let spacing):
             return engine.textWidth(string, box: box, spacing: spacing)
+        case .edge(let edge, let context): return edge.advance(in: context.box)
         case .atomic(let box, _):
             // Atomic layout ran before measuring. A zero size, including an
             // empty inline-block without a native appearance, is meaningful.
@@ -1045,7 +1235,9 @@ private struct InlineLineAccumulator {
 
     /// Resolve every box once in its nearest aligned subtree. A top or bottom
     /// alignment starts a separate subtree whose whole bounds meet the line edge.
-    private func alignLine() -> (positions: [InlinePosition], height: Double, baseline: Double) {
+    private func alignLine() -> (
+        positions: [ObjectIdentifier: InlinePosition], height: Double, baseline: Double
+    ) {
         let root = AlignedSubtree(.baseline)
         let strut = container.fontMetrics.baseline(lineHeight: container.lineHeight)
         root.include(top: -strut, height: container.lineHeight)
@@ -1092,7 +1284,13 @@ private struct InlineLineAccumulator {
             return position
         }
 
-        let leaves = items.map { place($0.box, context: $0.context, atomic: $0.isAtomic) }
+        for item in items {
+            if case .edge(_, let context) = item {
+                _ = place(context.box, context: context.parent, atomic: false)
+            } else {
+                _ = place(item.box, context: item.context, atomic: item.isAtomic)
+            }
+        }
         var height = root.height
         var above = -root.top
         for edge in edges {
@@ -1103,7 +1301,7 @@ private struct InlineLineAccumulator {
         for edge in edges {
             edge.offset = cursor + (edge.alignment == .top ? -edge.top : height - edge.bottom)
         }
-        return (leaves, height, root.offset)
+        return (positions, height, root.offset)
     }
 
     private func xHeight(of box: Box) -> Double {
@@ -1132,13 +1330,15 @@ private struct InlineLineAccumulator {
     }
 
     private mutating func discardTrailingCollapsedSpace() {
-        guard let last = items.last, last.isSpace, engine.whitespaceMode(of: last.box).collapses
+        guard let index = items.lastIndex(where: { !$0.isClosingEdge }),
+            items[index].isSpace, engine.whitespaceMode(of: items[index].box).collapses
         else { return }
-        items.removeLast()
-        used -= measure(last) + engine.kerning(from: items.last?.text, to: last.text)
+        let last = items.remove(at: index)
+        let previous = items[..<index].last { !$0.joinsText }?.text
+        used -= measure(last) + engine.kerning(from: previous, to: last.text)
     }
 
-    private func breakText(_ text: String, box: Box, width: Double) -> [String] {
+    private func breakText(_ text: String, box: Box, width: Double, indent: Double) -> [String] {
         guard !text.isEmpty else { return [] }
         let attributed = NSMutableAttributedString(string: "")
         box.fontCascade.forEachRun(in: text) { run, font in
@@ -1149,7 +1349,8 @@ private struct InlineLineAccumulator {
         var start = 0
         var result: [String] = []
         while start < length {
-            let count = max(1, CTTypesetterSuggestLineBreak(typesetter, start, width))
+            let available = start == 0 ? max(0, width - indent) : width
+            let count = max(1, CTTypesetterSuggestLineBreak(typesetter, start, available))
             let end = min(length, start + count)
             guard let range = Range(NSRange(location: start, length: end - start), in: text) else { break }
             result.append(String(text[range]))

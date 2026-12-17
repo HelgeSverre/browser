@@ -287,7 +287,7 @@ extension Engine {
                 }
                 for (fragment, target) in box.interactionFragments {
                     let rect = fragment.offsetBy(dx: origin.x, dy: origin.y)
-                    interactions.record(target, fragment: rect)
+                    interactions.record(target, fragment: rect, decoratedAncestors: box.decoratedInlines)
                     if let port {
                         box.forEachInlineAncestor(of: target) { result.scrollPorts[$0] = port }
                     }
