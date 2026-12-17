@@ -7,22 +7,6 @@ import Workspace
 /// Reload Tab, Duplicate Tab and Close Other Tabs, driven through a tab's menu, the Tab menu and a
 /// tab's accessibility actions.
 extension ViewportTests {
-    private func settle(_ tab: BrowserTab) async {
-        await tab.loading?.value
-        await tab.viewport.pageTasks?.value
-        await tab.loading?.value
-        await tab.viewport.pageTasks?.value
-        await tab.viewport.drawing?.value
-    }
-
-    /// Loads a test page. Pages without a title of their own show the cookies they were sent, so
-    /// a page fetched again after another page set a cookie shows a new title.
-    private func load(_ path: String, in tab: BrowserTab) async {
-        tab.addressText = "https://example.test\(path)"
-        tab.go()
-        await settle(tab)
-    }
-
     /// A window with `count` tabs on the start page, the first selected.
     private func openWindow(
         withTabs count: Int,

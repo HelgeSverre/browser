@@ -84,9 +84,6 @@ extension ViewportTests {
     /// the other root, an empty folder among them; a favorite.
     private func populatedWindow(in browser: Browser) async throws -> BrowserWindow {
         try browser.profile.bookmarks.update { tree in
-            func link(_ title: String, _ path: String) throws -> Bookmark {
-                Bookmark(title: title, url: try #require(URL(string: "https://example.test\(path)")))
-            }
             try tree.add(try link("Alpha", "/start"), to: tree.bar, at: nil)
             let reading = Bookmark(folder: "Reading")
             try tree.add(reading, to: tree.bar, at: nil)
@@ -111,12 +108,6 @@ extension ViewportTests {
         window.select(loose)
         window.window?.contentView?.layoutSubtreeIfNeeded()
         return window
-    }
-
-    /// The kit menu that opens once a request from assistive technology has returned.
-    private func openedMenu() async throws -> PopupMenu {
-        for _ in 0..<10 where KitMenu.shown == nil { await Task.yield() }
-        return try #require(KitMenu.shown)
     }
 
     /// Presses the item with a title in the open level of a kit menu, as assistive technology does.
@@ -180,9 +171,7 @@ extension ViewportTests {
             )
             #expect(row.accessibilityPerformPress())
         case .suggestions:
-            window.openLocation(nil)
-            let editor = try #require(window.window?.firstResponder as? NSTextView)
-            editor.insertText("example", replacementRange: editor.selectedRange())
+            try typeAddress("example", in: window)
             #expect(window.address.suggestions.isOpen)
         case .tabSearch:
             window.searchTabs(nil)
@@ -231,7 +220,7 @@ extension ViewportTests {
             await web.loading?.value
             await web.viewport.drawing?.value
             let link = try #require(web.viewport.frameData?.links.first)
-            web.viewport.mouseMoved(with: try mouse(.mouseMoved, in: web.viewport, at: link.rect))
+            web.viewport.mouseMoved(with: try mouseEvent(.mouseMoved, in: web.viewport, at: link.rect))
             #expect(window.linkStatus.phase == .shown)
         case .console:
             let web = window.openTab()

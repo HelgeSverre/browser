@@ -99,11 +99,6 @@ extension ViewportTests {
         return (window, ids)
     }
 
-    private func barTitles(of browser: Browser) -> [String] {
-        let tree = browser.profile.bookmarks.value
-        return tree.children(of: tree.bar).map(\.title)
-    }
-
     // MARK: Reading a menu description
 
     @Test func aMenuDescriptionBecomesKitItemsWithItsKeysChecksAndNames() throws {
@@ -201,7 +196,9 @@ extension ViewportTests {
         let strip = window.tabStrip
         func rightClick(_ tab: BrowserTab) throws {
             let frame = try #require(strip.frame(of: tab.id))
-            host.sendEvent(try press(.rightMouseDown, in: strip, at: CGPoint(x: frame.midX, y: frame.midY)))
+            host.sendEvent(
+                try mouseEvent(.rightMouseDown, in: strip, at: CGPoint(x: frame.midX, y: frame.midY))
+            )
         }
 
         try rightClick(third)
@@ -277,7 +274,7 @@ extension ViewportTests {
 
         // Empty strip offers a new tab alone.
         let empty = CGPoint(x: strip.bounds.maxX - 4, y: strip.bounds.midY)
-        host.sendEvent(try press(.rightMouseDown, in: strip, at: empty))
+        host.sendEvent(try mouseEvent(.rightMouseDown, in: strip, at: empty))
         menu = try openMenu(.tab)
         #expect(entries(of: menu.elements) == [Entry(title: "New Tab", isEnabled: true)])
         #expect(try press("New Tab", in: menu))
@@ -296,7 +293,7 @@ extension ViewportTests {
         let strip = window.tabStrip
         let chip = try #require(strip.arrangement.groups.first?.chip)
 
-        host.sendEvent(try press(.rightMouseDown, in: strip, at: CGPoint(x: chip.midX, y: chip.midY)))
+        host.sendEvent(try mouseEvent(.rightMouseDown, in: strip, at: CGPoint(x: chip.midX, y: chip.midY)))
         var menu = try openMenu(.tabGroup)
         #expect(entries(of: menu.elements) == entries(of: window.groupMenu(for: group), in: window))
         #expect(
@@ -315,7 +312,7 @@ extension ViewportTests {
         #expect(KitMenu.shown == nil)
         #expect(window.strip.groups.first?.color.rawValue.capitalized == other)
 
-        host.sendEvent(try press(.rightMouseDown, in: strip, at: CGPoint(x: chip.midX, y: chip.midY)))
+        host.sendEvent(try mouseEvent(.rightMouseDown, in: strip, at: CGPoint(x: chip.midX, y: chip.midY)))
         menu = try openMenu(.tabGroup)
         #expect(try press("Ungroup", in: menu))
         #expect(window.strip.groups.isEmpty && browser.tabs.count == 2)
@@ -336,7 +333,11 @@ extension ViewportTests {
         // The bar: the menu of the item under the pointer.
         let alpha = try #require(bar.item(for: try id("Alpha")))
         host.sendEvent(
-            try press(.rightMouseDown, in: alpha, at: NSPoint(x: alpha.bounds.midX, y: alpha.bounds.midY))
+            try mouseEvent(
+                .rightMouseDown,
+                in: alpha,
+                at: NSPoint(x: alpha.bounds.midX, y: alpha.bounds.midY)
+            )
         )
         var menu = try openMenu(.bookmark)
         #expect(entries(of: menu.elements) == entries(of: bookmarks.menu(for: ids["Alpha"]), in: window))
@@ -370,7 +371,7 @@ extension ViewportTests {
 
         // Empty bar: the bar's own commands.
         let empty = NSPoint(x: bar.bounds.maxX - 200, y: bar.bounds.midY)
-        host.sendEvent(try press(.rightMouseDown, in: bar, at: empty))
+        host.sendEvent(try mouseEvent(.rightMouseDown, in: bar, at: empty))
         menu = try openMenu(.bookmark)
         #expect(entries(of: menu.elements).map(\.title) == ["New Folder…", "Import Bookmarks…"])
         KitMenu.dismiss()
@@ -383,13 +384,15 @@ extension ViewportTests {
         let level = try #require(bar.folders.levels.first)
         let row = try #require(level.list.frame(ofRow: try id("Gamma")))
         let center = NSPoint(x: row.midX, y: row.midY)
-        level.list.mouseDown(with: try press(.leftMouseDown, in: level.list, at: center, modifiers: .control))
+        level.list.mouseDown(
+            with: try mouseEvent(.leftMouseDown, in: level.list, at: center, modifiers: .control)
+        )
         menu = try openMenu(.bookmark)
         #expect(entries(of: menu.elements) == entries(of: bookmarks.menu(for: ids["Gamma"]), in: window))
         #expect(menu.levels[0].panel.window.parent === level.panel.window)
         // The control-click was no press on the row: the link did not open.
         #expect(browser.tabs.count == 1 && bar.folders.isOpen)
-        level.list.rightMouseDown(with: try press(.rightMouseDown, in: level.list, at: center))
+        level.list.rightMouseDown(with: try mouseEvent(.rightMouseDown, in: level.list, at: center))
         #expect(!menu.isShown)
         menu = try openMenu(.bookmark)
         #expect(entries(of: menu.elements) == entries(of: bookmarks.menu(for: ids["Gamma"]), in: window))
@@ -405,7 +408,7 @@ extension ViewportTests {
         try #require(panel.window === host)
         let beta = try #require(panel.rowFrame(for: try id("Beta")))
         host.sendEvent(
-            try press(.rightMouseDown, in: panel.tree, at: NSPoint(x: beta.midX, y: beta.midY))
+            try mouseEvent(.rightMouseDown, in: panel.tree, at: NSPoint(x: beta.midX, y: beta.midY))
         )
         menu = try openMenu(.bookmark)
         #expect(panel.selected == ids["Beta"])

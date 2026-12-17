@@ -400,11 +400,13 @@ extension ViewportTests {
     private func webWindow(_ browser: Browser) async throws -> (BrowserWindow, BrowserTab) {
         let tab = browser.openTab()
         let window = try #require(tab.host as? BrowserWindow)
-        try await load("/start", in: tab)
+        await loadWithoutSettling("/start", in: tab)
         return (window, tab)
     }
 
-    private func load(_ path: String, in tab: BrowserTab) async throws {
+    /// Loads a test page and waits for the load alone, which must leave the tab idle. Unlike
+    /// `load(_:in:)` it does not wait for the page's tasks or drawing.
+    private func loadWithoutSettling(_ path: String, in tab: BrowserTab) async {
         tab.addressText = "https://example.test\(path)"
         tab.go()
         await tab.loading?.value
@@ -735,7 +737,7 @@ extension ViewportTests {
         // Another tab in front shows its own requests and is recorded too; the first no longer
         // has a listener, and keeps recording while the panel is open.
         let second = window.openTab(beside: first)
-        try await load("/next", in: second)
+        await loadWithoutSettling("/next", in: second)
         let two = FakeNetwork()
         two.add("two", .document)
         second.networkFeed = two.feed()
@@ -1004,13 +1006,6 @@ extension ViewportTests {
 
 /// The Network tool over the engine's own log, with pages served from memory.
 extension ViewportTests {
-    private func shopBrowser() -> Browser {
-        _ = NSApplication.shared
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.protocolClasses = [NetworkPages.self]
-        return Browser(session: BrowserSession(configuration: configuration))
-    }
-
     /// Waits for the log to reach a state, one signal of the log at a time. No clock is involved.
     private func until(_ log: NetworkLog, _ reached: @escaping @Sendable (NetworkLog) -> Bool) async {
         for await _ in log.updates() where reached(log) { return }
@@ -1028,7 +1023,7 @@ extension ViewportTests {
 
     @Test(.timeLimit(.minutes(1)))
     func theNetworkToolShowsWhatAPageReallyLoadsOnceItIsReloadedWithTheToolOpen() async throws {
-        let browser = shopBrowser()
+        let browser = makeBrowser(serving: [NetworkPages.self])
         defer { for tab in browser.tabs { tab.close() } }
         let tab = browser.openTab()
         let window = try #require(tab.host as? BrowserWindow)

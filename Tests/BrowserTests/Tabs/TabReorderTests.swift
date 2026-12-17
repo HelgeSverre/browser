@@ -1,5 +1,4 @@
 import AppKit
-import Carbon.HIToolbox
 import Interface
 import Testing
 import Workspace
@@ -17,23 +16,6 @@ extension ViewportTests {
         for _ in 1..<count { tabs.append(window.openTab(beside: tabs.last, selected: false)) }
         #expect(window.strip.selected == first.id)
         return (window, tabs)
-    }
-
-    private func escape(in window: NSWindow?) throws -> NSEvent {
-        try #require(
-            NSEvent.keyEvent(
-                with: .keyDown,
-                location: .zero,
-                modifierFlags: [],
-                timestamp: 0,
-                windowNumber: window?.windowNumber ?? 0,
-                context: nil,
-                characters: "\u{1B}",
-                charactersIgnoringModifiers: "\u{1B}",
-                isARepeat: false,
-                keyCode: UInt16(kVK_Escape)
-            )
-        )
     }
 
     /// Records every drop the strip commits, and still hands each to the window.
@@ -61,7 +43,7 @@ extension ViewportTests {
             defer { index += 1 }
             return index < later.count ? later[index] : nil
         }
-        strip.mouseDown(with: try press(.leftMouseDown, in: strip, at: start))
+        strip.mouseDown(with: try mouseEvent(.leftMouseDown, in: strip, at: start))
         #expect(index >= later.count)
         #expect(!strip.isDragging)
     }
@@ -87,19 +69,23 @@ extension ViewportTests {
             from: start,
             then: [
                 // Three points is not a drag yet.
-                try press(.leftMouseDragged, in: strip, at: CGPoint(x: start.x + 3, y: start.y)),
+                try mouseEvent(.leftMouseDragged, in: strip, at: CGPoint(x: start.x + 3, y: start.y)),
                 // Half a tab on, the tab has followed but its centre has not passed the midpoint.
-                try press(.leftMouseDragged, in: strip, at: CGPoint(x: start.x + step / 2 - 1, y: start.y)),
+                try mouseEvent(
+                    .leftMouseDragged,
+                    in: strip,
+                    at: CGPoint(x: start.x + step / 2 - 1, y: start.y)
+                ),
                 // A whole place on, the third tab has made room. The pointer has strayed below the
                 // strip, by less than the strip is high, which is not far enough to leave it.
-                try press(
+                try mouseEvent(
                     .leftMouseDragged,
                     in: strip,
                     at: CGPoint(x: start.x + step, y: strip.bounds.maxY + strip.bounds.height - 1)
                 ),
                 // Far past the end the tab stops at the last place there is.
-                try press(.leftMouseDragged, in: strip, at: CGPoint(x: start.x + 4000, y: start.y)),
-                try press(.leftMouseUp, in: strip, at: CGPoint(x: start.x + 4000, y: start.y)),
+                try mouseEvent(.leftMouseDragged, in: strip, at: CGPoint(x: start.x + 4000, y: start.y)),
+                try mouseEvent(.leftMouseUp, in: strip, at: CGPoint(x: start.x + 4000, y: start.y)),
             ]
         ) { handed in
             held[handed] = item.frame.minX
@@ -140,9 +126,9 @@ extension ViewportTests {
             in: strip,
             from: start,
             then: [
-                try press(.leftMouseDragged, in: strip, at: CGPoint(x: start.x - 3, y: start.y + 2)),
-                try press(.leftMouseDragged, in: strip, at: CGPoint(x: start.x + 4, y: start.y)),
-                try press(.leftMouseUp, in: strip, at: CGPoint(x: start.x + 4, y: start.y)),
+                try mouseEvent(.leftMouseDragged, in: strip, at: CGPoint(x: start.x - 3, y: start.y + 2)),
+                try mouseEvent(.leftMouseDragged, in: strip, at: CGPoint(x: start.x + 4, y: start.y)),
+                try mouseEvent(.leftMouseUp, in: strip, at: CGPoint(x: start.x + 4, y: start.y)),
             ]
         ) { handed in
             if handed == 0 { selectedOnPress = window.strip.selected }
@@ -158,9 +144,9 @@ extension ViewportTests {
             in: strip,
             from: start,
             then: [
-                try press(.leftMouseDragged, in: strip, at: CGPoint(x: start.x - 30, y: start.y)),
-                try press(.leftMouseDragged, in: strip, at: start),
-                try press(.leftMouseUp, in: strip, at: start),
+                try mouseEvent(.leftMouseDragged, in: strip, at: CGPoint(x: start.x - 30, y: start.y)),
+                try mouseEvent(.leftMouseDragged, in: strip, at: start),
+                try mouseEvent(.leftMouseUp, in: strip, at: start),
             ]
         )
         #expect(moves().isEmpty)
@@ -183,10 +169,10 @@ extension ViewportTests {
             in: strip,
             from: start,
             then: [
-                try press(.leftMouseDragged, in: strip, at: far),
-                try escape(in: window.window),
-                try press(.leftMouseDragged, in: strip, at: far),
-                try press(.leftMouseUp, in: strip, at: far),
+                try mouseEvent(.leftMouseDragged, in: strip, at: far),
+                try escapeKeyDown(in: window.window),
+                try mouseEvent(.leftMouseDragged, in: strip, at: far),
+                try mouseEvent(.leftMouseUp, in: strip, at: far),
             ]
         ) { handed in
             live[handed] = tabs.map { strip.item(for: $0.id)?.frame.minX }
@@ -222,8 +208,8 @@ extension ViewportTests {
             in: strip,
             from: start,
             then: [
-                try press(.leftMouseDragged, in: strip, at: CGPoint(x: frames[1].midX, y: start.y)),
-                try press(.leftMouseUp, in: strip, at: CGPoint(x: frames[1].midX, y: start.y)),
+                try mouseEvent(.leftMouseDragged, in: strip, at: CGPoint(x: frames[1].midX, y: start.y)),
+                try mouseEvent(.leftMouseUp, in: strip, at: CGPoint(x: frames[1].midX, y: start.y)),
             ]
         ) { handed in
             // While it is held there the group's line already runs under three tabs.
@@ -242,8 +228,8 @@ extension ViewportTests {
             in: strip,
             from: from,
             then: [
-                try press(.leftMouseDragged, in: strip, at: CGPoint(x: from.x + 2000, y: from.y)),
-                try press(.leftMouseUp, in: strip, at: CGPoint(x: from.x + 2000, y: from.y)),
+                try mouseEvent(.leftMouseDragged, in: strip, at: CGPoint(x: from.x + 2000, y: from.y)),
+                try mouseEvent(.leftMouseUp, in: strip, at: CGPoint(x: from.x + 2000, y: from.y)),
             ]
         )
         #expect(moves().last == .tab(ids[1], to: 2, joining: nil))
@@ -258,8 +244,8 @@ extension ViewportTests {
             in: strip,
             from: lead,
             then: [
-                try press(.leftMouseDragged, in: strip, at: CGPoint(x: -500, y: lead.y)),
-                try press(.leftMouseUp, in: strip, at: CGPoint(x: -500, y: lead.y)),
+                try mouseEvent(.leftMouseDragged, in: strip, at: CGPoint(x: -500, y: lead.y)),
+                try mouseEvent(.leftMouseUp, in: strip, at: CGPoint(x: -500, y: lead.y)),
             ]
         )
         #expect(moves().last == .tab(ids[0], to: 0, joining: nil))
@@ -287,8 +273,8 @@ extension ViewportTests {
             in: strip,
             from: start,
             then: [
-                try press(.leftMouseDragged, in: strip, at: CGPoint(x: start.x + step, y: start.y)),
-                try press(.leftMouseUp, in: strip, at: CGPoint(x: start.x + step, y: start.y)),
+                try mouseEvent(.leftMouseDragged, in: strip, at: CGPoint(x: start.x + step, y: start.y)),
+                try mouseEvent(.leftMouseUp, in: strip, at: CGPoint(x: start.x + step, y: start.y)),
             ]
         ) { handed in
             guard handed == 1 else { return }
@@ -314,8 +300,8 @@ extension ViewportTests {
             in: strip,
             from: from,
             then: [
-                try press(.leftMouseDragged, in: strip, at: CGPoint(x: from.x + 3000, y: from.y)),
-                try press(.leftMouseUp, in: strip, at: CGPoint(x: from.x + 3000, y: from.y)),
+                try mouseEvent(.leftMouseDragged, in: strip, at: CGPoint(x: from.x + 3000, y: from.y)),
+                try mouseEvent(.leftMouseUp, in: strip, at: CGPoint(x: from.x + 3000, y: from.y)),
             ]
         )
         #expect(moves().last == .group(reading, before: nil))
@@ -339,8 +325,8 @@ extension ViewportTests {
             in: strip,
             from: start,
             then: [
-                try press(.leftMouseDragged, in: strip, at: far),
-                try press(.leftMouseUp, in: strip, at: far),
+                try mouseEvent(.leftMouseDragged, in: strip, at: far),
+                try mouseEvent(.leftMouseUp, in: strip, at: far),
             ]
         ) { handed in
             if handed == 1 {
@@ -360,9 +346,9 @@ extension ViewportTests {
             in: strip,
             from: start,
             then: [
-                try press(.leftMouseDragged, in: strip, at: far),
-                try press(.leftMouseDragged, in: strip, at: far),
-                try press(.leftMouseUp, in: strip, at: far),
+                try mouseEvent(.leftMouseDragged, in: strip, at: far),
+                try mouseEvent(.leftMouseDragged, in: strip, at: far),
+                try mouseEvent(.leftMouseUp, in: strip, at: far),
             ]
         ) { handed in
             if handed == 1 { window.close(tabs[2]) }
@@ -377,7 +363,7 @@ extension ViewportTests {
         -> NSEvent
     {
         strip.buttonNumber = { $0.type == .otherMouseDown || $0.type == .otherMouseUp ? 2 : $0.buttonNumber }
-        return try press(type, in: strip, at: point)
+        return try mouseEvent(type, in: strip, at: point)
     }
 
     @Test func aMiddleClickClosesTheTabUnderThePointerAndNothingElse() throws {
@@ -463,8 +449,8 @@ extension ViewportTests {
                 in: strip,
                 from: start,
                 then: [
-                    try press(.leftMouseDragged, in: strip, at: end),
-                    try press(.leftMouseUp, in: strip, at: end),
+                    try mouseEvent(.leftMouseDragged, in: strip, at: end),
+                    try mouseEvent(.leftMouseUp, in: strip, at: end),
                 ]
             )
         }
@@ -551,7 +537,7 @@ extension ViewportTests {
         var pending: [NSEvent] = []
         strip.nextPointerEvent = { pending.isEmpty ? nil : pending.removeFirst() }
         strip.mouseDown(
-            with: try press(.leftMouseDown, in: strip, at: CGPoint(x: room - 2, y: try frame(cut).midY))
+            with: try mouseEvent(.leftMouseDown, in: strip, at: CGPoint(x: room - 2, y: try frame(cut).midY))
         )
         #expect(window.strip.selected == tabs[cut].id)
         #expect(try frame(cut).maxX == room)
@@ -572,8 +558,8 @@ extension ViewportTests {
             in: strip,
             from: from,
             then: [
-                try press(.leftMouseDragged, in: strip, at: CGPoint(x: from.x + 2 * 74, y: from.y)),
-                try press(.leftMouseUp, in: strip, at: CGPoint(x: from.x + 2 * 74, y: from.y)),
+                try mouseEvent(.leftMouseDragged, in: strip, at: CGPoint(x: from.x + 2 * 74, y: from.y)),
+                try mouseEvent(.leftMouseUp, in: strip, at: CGPoint(x: from.x + 2 * 74, y: from.y)),
             ]
         )
         #expect(moves() == [.tab(tabs[0].id, to: 2, joining: nil)])
@@ -607,9 +593,9 @@ extension ViewportTests {
         let mark = try #require(strip.frame(of: tabs[2].id))
         var pending: [NSEvent] = []
         strip.nextPointerEvent = { pending.isEmpty ? nil : pending.removeFirst() }
-        pending = [try press(.leftMouseUp, in: strip, at: CGPoint(x: mark.maxX - 12, y: mark.midY))]
+        pending = [try mouseEvent(.leftMouseUp, in: strip, at: CGPoint(x: mark.maxX - 12, y: mark.midY))]
         strip.mouseDown(
-            with: try press(.leftMouseDown, in: strip, at: CGPoint(x: mark.maxX - 12, y: mark.midY))
+            with: try mouseEvent(.leftMouseDown, in: strip, at: CGPoint(x: mark.maxX - 12, y: mark.midY))
         )
         #expect(window.strip.tabs.count == 40 && window.strip.selected == tabs[2].id)
         // It still offers Close to assistive technology, once, like a full tab.

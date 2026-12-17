@@ -1,6 +1,5 @@
 import AppKit
 import Interface
-import Networking
 import Profile
 import Testing
 import Workspace
@@ -76,59 +75,6 @@ struct BookmarksBarLayoutTests {
             #expect(BookmarkLook.opensNewTab(event) == newTab)
         }
         #expect(!BookmarkLook.opensNewTab(nil))
-    }
-}
-
-/// A tree for the drop rules. The bar holds a link, a folder and a link; the folder holds a link and
-/// a folder of one link; the other root holds one link.
-struct DropTree {
-    var tree = BookmarkTree()
-    private var ids: [String: BookmarkID] = [:]
-
-    init() throws {
-        ids = ["bar": tree.bar, "other": tree.other]
-        try add("First", to: "bar")
-        try add("Folder", to: "bar", isFolder: true)
-        try add("Inner", to: "Folder")
-        try add("Nested", to: "Folder", isFolder: true)
-        try add("Deep", to: "Nested")
-        try add("Last", to: "bar")
-        try add("Later", to: "other")
-    }
-
-    private mutating func add(_ title: String, to parent: String, isFolder: Bool = false) throws {
-        let url = try #require(URL(string: "https://example.com/\(title)"))
-        let node = isFolder ? Bookmark(folder: title) : Bookmark(title: title, url: url)
-        ids[title] = node.id
-        try tree.add(node, to: self[parent], at: nil)
-    }
-
-    subscript(name: String) -> BookmarkID { ids[name]! }
-}
-
-/// A place a piece is held at, and where the drop rules must put it.
-struct Landing: Sendable, CustomTestStringConvertible {
-    var x: CGFloat = 200
-    var y: CGFloat = 0
-    /// The bookmark that is moved; nil for a link that is new to the tree.
-    var dragging: String?
-    /// The folder that takes the piece; nil where the piece cannot go.
-    var folder: String?
-    var index = 0
-    /// The centre of the line that marks the place; nil when the folder itself is marked.
-    var line: CGFloat?
-    var depth = 0
-
-    var testDescription: String { "\(dragging ?? "a new link") at \(x), \(y)" }
-
-    func expected(in made: DropTree) -> BookmarkDrop.Target? {
-        folder.map {
-            BookmarkDrop.Target(
-                folder: made[$0],
-                index: index,
-                mark: line.map { .line(at: $0, depth: depth) } ?? .folder(made[$0])
-            )
-        }
     }
 }
 
@@ -251,73 +197,8 @@ struct BookmarkBarDropTests {
     }
 }
 
-/// The bookmarks a test made, by title.
-private struct Named {
-    let ids: [String: BookmarkID]
-
-    subscript(title: String) -> BookmarkID { ids[title]! }
-}
-
 /// Bookmarks in a window, in the same series as the other AppKit cases.
 extension ViewportTests {
-    private func settle(_ tab: BrowserTab) async {
-        await tab.loading?.value
-        await tab.viewport.pageTasks?.value
-        await tab.loading?.value
-        await tab.viewport.pageTasks?.value
-        await tab.viewport.drawing?.value
-    }
-
-    private func load(_ path: String, in tab: BrowserTab) async {
-        tab.addressText = "https://example.test\(path)"
-        tab.go()
-        await settle(tab)
-    }
-
-    private func browser(profile: UserProfile) -> Browser {
-        _ = NSApplication.shared
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.protocolClasses = [TabPages.self]
-        return Browser(session: BrowserSession(configuration: configuration), profile: profile)
-    }
-
-    private func link(_ title: String, _ path: String) throws -> Bookmark {
-        Bookmark(title: title, url: try #require(URL(string: "https://example.test\(path)")))
-    }
-
-    /// A window whose bar holds two links and then a folder with two links and a folder of one.
-    private func windowWithBookmarks(
-        in browser: Browser
-    ) throws -> (window: BrowserWindow, tab: BrowserTab, ids: Named) {
-        var ids: [String: BookmarkID] = [:]
-        try browser.profile.bookmarks.update { tree in
-            func add(_ node: Bookmark, to parent: BookmarkID) throws {
-                ids[node.title] = node.id
-                try tree.add(node, to: parent, at: nil)
-            }
-            try add(link("Alpha", "/start"), to: tree.bar)
-            try add(link("Beta", "/control"), to: tree.bar)
-            try add(Bookmark(folder: "Reading"), to: tree.bar)
-            let reading = try #require(ids["Reading"])
-            try add(link("Gamma", "/next"), to: reading)
-            try add(link("Delta", "/links"), to: reading)
-            try add(Bookmark(folder: "Work"), to: reading)
-            let work = try #require(ids["Work"])
-            try add(link("Epsilon", "/actions"), to: work)
-        }
-        let tab = browser.openTab()
-        let window = try #require(tab.host as? BrowserWindow)
-        return (window, tab, Named(ids: ids))
-    }
-
-    private func titles(in folder: BookmarkID, of browser: Browser) -> [String] {
-        browser.profile.bookmarks.value.children(of: folder).map(\.title)
-    }
-
-    private func barTitles(of browser: Browser) -> [String] {
-        titles(in: browser.profile.bookmarks.value.bar, of: browser)
-    }
-
     /// Choose the item at the end of a path of titles, as the keyboard would after walking there.
     /// It fails when an item on the way is missing or the last one is disabled.
     /// An item of the menu's own commands has no target; it reaches the front window, here `window`.
@@ -362,7 +243,7 @@ extension ViewportTests {
 
     /// One launch that saves a page with the command and ends by closing its window.
     private func saveThePage(inAProfileAt directory: URL) async throws {
-        let first = browser(profile: UserProfile(location: .directory(directory)))
+        let first = makeBrowser(profile: UserProfile(location: .directory(directory)))
         let tab = first.openTab()
         let window = try #require(tab.host as? BrowserWindow)
         await load("/start", in: tab)
@@ -375,10 +256,7 @@ extension ViewportTests {
     }
 
     @Test func aBookmarkAddedWithTheCommandIsStillThereAfterARelaunch() async throws {
-        let directory = FileManager.default.temporaryDirectory.appending(
-            path: "bookmarks-" + UUID().uuidString,
-            directoryHint: .isDirectory
-        )
+        let directory = profileDirectory("bookmarks")
         defer { try? FileManager.default.removeItem(at: directory) }
         try await saveThePage(inAProfileAt: directory)
         // The first launch lets go of the profile once its window is released, which AppKit does a
@@ -389,7 +267,7 @@ extension ViewportTests {
             profile = UserProfile(location: .directory(directory))
         }
 
-        let second = browser(profile: profile)
+        let second = makeBrowser(profile: profile)
         defer { for tab in second.tabs { tab.close() } }
         #expect(second.profileProblem == nil)
         let tab = second.openTab()
@@ -711,20 +589,7 @@ extension ViewportTests {
         var asked: [BookmarkID?] = []
         bookmarks.bar.onContextMenu = { id, _ in asked.append(id) }
         func rightClick(at point: NSPoint) throws {
-            let event = try #require(
-                NSEvent.mouseEvent(
-                    with: .rightMouseDown,
-                    location: bookmarks.bar.convert(point, to: nil),
-                    modifierFlags: [],
-                    timestamp: 0,
-                    windowNumber: bookmarks.bar.window?.windowNumber ?? 0,
-                    context: nil,
-                    eventNumber: 1,
-                    clickCount: 1,
-                    pressure: 1
-                )
-            )
-            bookmarks.bar.rightMouseDown(with: event)
+            bookmarks.bar.rightMouseDown(with: try mouseEvent(.rightMouseDown, in: bookmarks.bar, at: point))
         }
         let second = try #require(bookmarks.bar.item(for: ids["Beta"]))
         try rightClick(at: NSPoint(x: second.frame.midX, y: second.frame.midY))
@@ -854,11 +719,6 @@ extension ViewportTests {
                 fullScreen: false
             )
         }
-        func regions() -> [String] {
-            NSAccessibility.unignoredChildren(from: [content]).compactMap {
-                ($0 as? NSObject).map(seen)?.identifier
-            }
-        }
         let size = content.bounds.size
         let top = window.stripHeight + ChromeLayout.toolbarHeight
 
@@ -868,7 +728,9 @@ extension ViewportTests {
         #expect(pages.frame == CGRect(x: 0, y: top + 33, width: size.width, height: size.height - top - 33))
         #expect(pages.frame == expected(.top).page)
         #expect(bar.edge == .top)
-        #expect(regions() == ["tab-strip", "toolbar", "bookmarks-bar", "page-container"])
+        #expect(
+            identifiers(regions(in: content)) == ["tab-strip", "toolbar", "bookmarks-bar", "page-container"]
+        )
 
         browser.profile.settings.update { $0.bookmarksPosition = .bottom }
         #expect(controller.bookmarksPosition == .bottom)
@@ -877,21 +739,29 @@ extension ViewportTests {
         #expect(pages.frame == expected(.bottom).page)
         #expect(tab.viewport.frame.size == pages.frame.size)
         #expect(bar.edge == .bottom)
-        #expect(regions() == ["tab-strip", "toolbar", "page-container", "bookmarks-bar"])
+        #expect(
+            identifiers(regions(in: content)) == ["tab-strip", "toolbar", "page-container", "bookmarks-bar"]
+        )
 
         browser.profile.settings.update { $0.bookmarksPosition = .hidden }
         #expect(bar.superview == nil)
         #expect(pages.frame == expected(.hidden).page)
-        #expect(regions() == ["tab-strip", "toolbar", "page-container"])
+        #expect(identifiers(regions(in: content)) == ["tab-strip", "toolbar", "page-container"])
 
         // The side panel takes the bar's place, and the bar comes back with the top position.
         browser.profile.settings.update { $0.bookmarksPosition = .side }
         #expect(bar.superview == nil)
-        #expect(regions() == ["tab-strip", "toolbar", "bookmarks-panel", "page-container"])
+        #expect(
+            identifiers(regions(in: content)) == [
+                "tab-strip", "toolbar", "bookmarks-panel", "page-container",
+            ]
+        )
         browser.profile.settings.update { $0.bookmarksPosition = .top }
         #expect(bar.frame == expected(.top).topBar)
         #expect(pages.frame == expected(.top).page)
-        #expect(regions() == ["tab-strip", "toolbar", "bookmarks-bar", "page-container"])
+        #expect(
+            identifiers(regions(in: content)) == ["tab-strip", "toolbar", "bookmarks-bar", "page-container"]
+        )
     }
 
     // MARK: Folders
@@ -1015,34 +885,6 @@ extension ViewportTests {
         </DL><p>
         """
 
-    /// An event source that hands over `events` one at a time and then runs out, as a followed
-    /// press reads them. Before each event `observe` is called with the number handed over so far.
-    func handing(_ events: [NSEvent], observe: @escaping (Int) -> Void = { _ in }) -> () -> NSEvent? {
-        var index = 0
-        return {
-            observe(index)
-            defer { index += 1 }
-            return index < events.count ? events[index] : nil
-        }
-    }
-
-    func escapeKeyDown(in window: NSWindow?) throws -> NSEvent {
-        try #require(
-            NSEvent.keyEvent(
-                with: .keyDown,
-                location: .zero,
-                modifierFlags: [],
-                timestamp: 0,
-                windowNumber: window?.windowNumber ?? 0,
-                context: nil,
-                characters: "\u{1B}",
-                charactersIgnoringModifiers: "\u{1B}",
-                isARepeat: false,
-                keyCode: 53
-            )
-        )
-    }
-
     @Test func aBarItemDraggedPastTheThresholdIsDroppedWhereTheRulesSay() throws {
         let browser = makeBrowser()
         defer { for tab in browser.tabs { tab.close() } }
@@ -1076,11 +918,11 @@ extension ViewportTests {
         var pressed: [Int: Bool] = [:]
         var dimmed: [Int: CGFloat] = [:]
         bar.nextPointerEvent = handing([
-            try press(.leftMouseDragged, in: bar, at: CGPoint(x: start.x + 3, y: start.y)),
-            try press(.leftMouseDragged, in: bar, at: afterBeta),
-            try press(.leftMouseDragged, in: bar, at: onReading),
-            try press(.leftMouseDragged, in: bar, at: afterBeta),
-            try press(.leftMouseUp, in: bar, at: afterBeta),
+            try mouseEvent(.leftMouseDragged, in: bar, at: CGPoint(x: start.x + 3, y: start.y)),
+            try mouseEvent(.leftMouseDragged, in: bar, at: afterBeta),
+            try mouseEvent(.leftMouseDragged, in: bar, at: onReading),
+            try mouseEvent(.leftMouseDragged, in: bar, at: afterBeta),
+            try mouseEvent(.leftMouseUp, in: bar, at: afterBeta),
         ]) { handed in
             dragged[handed] = bar.dragged
             marks[handed] = bar.dropIndicator.isHidden ? nil : bar.dropIndicator.frame
@@ -1090,7 +932,7 @@ extension ViewportTests {
             // The mark is not one of the bar's elements.
             #expect(self.children(of: bar).map { self.seen($0).identifier } == listed)
         }
-        bar.mouseDown(with: try press(.leftMouseDown, in: bar, at: start))
+        bar.mouseDown(with: try mouseEvent(.leftMouseDown, in: bar, at: start))
 
         // Three points is a press, which the item shows; past that the item is dragged.
         #expect(dragged == [0: nil, 1: nil, 2: ids["Alpha"], 3: ids["Alpha"], 4: ids["Alpha"]])
@@ -1119,11 +961,11 @@ extension ViewportTests {
         let folder = try #require(bar.item(for: ids["Reading"])).frame
         let onFolder = CGPoint(x: folder.midX, y: folder.midY)
         bar.nextPointerEvent = handing([
-            try press(.leftMouseDragged, in: bar, at: onFolder),
-            try press(.leftMouseUp, in: bar, at: onFolder),
+            try mouseEvent(.leftMouseDragged, in: bar, at: onFolder),
+            try mouseEvent(.leftMouseUp, in: bar, at: onFolder),
         ])
         bar.mouseDown(
-            with: try press(.leftMouseDown, in: bar, at: CGPoint(x: item.frame.midX, y: item.frame.midY))
+            with: try mouseEvent(.leftMouseDown, in: bar, at: CGPoint(x: item.frame.midX, y: item.frame.midY))
         )
         #expect(barTitles(of: browser) == ["Alpha", "Reading"])
         #expect(titles(in: ids["Reading"], of: browser) == ["Gamma", "Delta", "Work", "Beta"])
@@ -1146,24 +988,30 @@ extension ViewportTests {
         }
         func follow(_ title: String, _ later: [NSEvent], observe: @escaping (Int) -> Void = { _ in }) throws {
             bar.nextPointerEvent = handing(later, observe: observe)
-            bar.mouseDown(with: try press(.leftMouseDown, in: bar, at: try center(title)))
+            bar.mouseDown(with: try mouseEvent(.leftMouseDown, in: bar, at: try center(title)))
         }
 
         let alpha = try center("Alpha")
         let near = CGPoint(x: alpha.x + 3, y: alpha.y + 2)
         try follow(
             "Alpha",
-            [try press(.leftMouseDragged, in: bar, at: near), try press(.leftMouseUp, in: bar, at: near)]
+            [
+                try mouseEvent(.leftMouseDragged, in: bar, at: near),
+                try mouseEvent(.leftMouseUp, in: bar, at: near),
+            ]
         )
         #expect(opened == ["/start"])
         // The release decides between this tab and a new one.
-        try follow("Beta", [try press(.leftMouseUp, in: bar, at: try center("Beta"), modifiers: .command)])
+        try follow(
+            "Beta",
+            [try mouseEvent(.leftMouseUp, in: bar, at: try center("Beta"), modifiers: .command)]
+        )
         #expect(opened == ["/start", "/control in a new tab"])
         // A folder opens its list, and a second press closes it.
         let reading = try center("Reading")
-        try follow("Reading", [try press(.leftMouseUp, in: bar, at: reading)])
+        try follow("Reading", [try mouseEvent(.leftMouseUp, in: bar, at: reading)])
         #expect(bar.folders.source == .folder(ids["Reading"]))
-        try follow("Reading", [try press(.leftMouseUp, in: bar, at: reading)])
+        try follow("Reading", [try mouseEvent(.leftMouseUp, in: bar, at: reading)])
         #expect(!bar.folders.isOpen)
         #expect(opened.count == 2 && drops == 0 && store.value == before)
 
@@ -1172,17 +1020,17 @@ extension ViewportTests {
         try follow(
             "Alpha",
             [
-                try press(.leftMouseDragged, in: bar, at: reading),
+                try mouseEvent(.leftMouseDragged, in: bar, at: reading),
                 try escapeKeyDown(in: bar.window),
-                try press(.leftMouseDragged, in: bar, at: reading),
-                try press(.leftMouseUp, in: bar, at: reading),
+                try mouseEvent(.leftMouseDragged, in: bar, at: reading),
+                try mouseEvent(.leftMouseUp, in: bar, at: reading),
             ]
         ) { marked[$0] = !bar.dropIndicator.isHidden && bar.dragged != nil }
         #expect(marked == [0: false, 1: true, 2: false, 3: false])
         #expect(opened.count == 2 && drops == 0 && store.value == before)
         #expect(bar.item(for: ids["Alpha"])?.alphaValue == 1)
         // The events running out before a release drops nothing either.
-        try follow("Alpha", [try press(.leftMouseDragged, in: bar, at: reading)])
+        try follow("Alpha", [try mouseEvent(.leftMouseDragged, in: bar, at: reading)])
         #expect(drops == 0 && store.value == before && bar.dropIndicator.isHidden && bar.dragged == nil)
     }
 
@@ -1213,10 +1061,10 @@ extension ViewportTests {
             let start = CGPoint(x: frame.midX, y: frame.midY)
             var marks: [Int: NSRect?] = [:]
             strip.nextPointerEvent = handing(
-                [try press(.leftMouseDragged, in: strip, at: CGPoint(x: start.x + 8, y: start.y))]
+                [try mouseEvent(.leftMouseDragged, in: strip, at: CGPoint(x: start.x + 8, y: start.y))]
                     + (try later(start))
             ) { marks[$0] = bar.dropIndicator.isHidden ? nil : bar.dropIndicator.frame }
-            strip.mouseDown(with: try press(.leftMouseDown, in: strip, at: start))
+            strip.mouseDown(with: try mouseEvent(.leftMouseDown, in: strip, at: start))
             #expect(!strip.isDragging)
             return marks
         }
@@ -1225,9 +1073,9 @@ extension ViewportTests {
         // The tab had been dragged past the other tab first, and still ends where it began.
         var marks = try drag(tab.id) { start in
             [
-                try press(.leftMouseDragged, in: strip, at: CGPoint(x: start.x + 4000, y: start.y)),
-                try press(.leftMouseDragged, in: bar, at: held),
-                try press(.leftMouseUp, in: bar, at: held),
+                try mouseEvent(.leftMouseDragged, in: strip, at: CGPoint(x: start.x + 4000, y: start.y)),
+                try mouseEvent(.leftMouseDragged, in: bar, at: held),
+                try mouseEvent(.leftMouseUp, in: bar, at: held),
             ]
         }
         let line = NSRect(x: beta.minX - 2, y: beta.minY, width: 2, height: beta.height)
@@ -1244,18 +1092,18 @@ extension ViewportTests {
         // Brought back into the strip, the tab is the strip's again and no link is made.
         marks = try drag(tab.id) { start in
             [
-                try press(.leftMouseDragged, in: bar, at: held),
-                try press(.leftMouseDragged, in: strip, at: CGPoint(x: start.x + 8, y: start.y)),
-                try press(.leftMouseUp, in: strip, at: CGPoint(x: start.x + 8, y: start.y)),
+                try mouseEvent(.leftMouseDragged, in: bar, at: held),
+                try mouseEvent(.leftMouseDragged, in: strip, at: CGPoint(x: start.x + 8, y: start.y)),
+                try mouseEvent(.leftMouseUp, in: strip, at: CGPoint(x: start.x + 8, y: start.y)),
             ]
         }
         #expect(marks == [0: nil, 1: nil, 2: line, 3: nil])
         // Escape over the bar gives the drag up.
         marks = try drag(tab.id) { _ in
             [
-                try press(.leftMouseDragged, in: bar, at: held),
+                try mouseEvent(.leftMouseDragged, in: bar, at: held),
                 try escapeKeyDown(in: bar.window),
-                try press(.leftMouseUp, in: bar, at: held),
+                try mouseEvent(.leftMouseUp, in: bar, at: held),
             ]
         }
         #expect(marks == [0: nil, 1: nil, 2: line, 3: nil])
@@ -1264,7 +1112,8 @@ extension ViewportTests {
         marks = try drag(drawn.id) { start in
             let below = CGPoint(x: bar.convert(start, from: strip).x, y: held.y)
             return [
-                try press(.leftMouseDragged, in: bar, at: below), try press(.leftMouseUp, in: bar, at: below),
+                try mouseEvent(.leftMouseDragged, in: bar, at: below),
+                try mouseEvent(.leftMouseUp, in: bar, at: below),
             ]
         }
         #expect(marks == [0: nil, 1: nil, 2: nil])
@@ -1407,7 +1256,7 @@ extension ViewportTests {
         try browser.profile.bookmarks.update { try $0.add(Bookmark(folder: "Later"), to: $0.other, at: nil) }
         await load("/start", in: tab)
         let root = try #require(window.window?.contentView)
-        let regions = NSAccessibility.unignoredChildren(from: [root]).compactMap { $0 as? NSObject }
+        let regions = regions(in: root)
         let bar = try #require(regions.first { seen($0).identifier == "bookmarks-bar" })
 
         let items = children(of: bar)

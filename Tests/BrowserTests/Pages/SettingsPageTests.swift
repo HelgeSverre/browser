@@ -1,7 +1,6 @@
 import AppKit
 import Carbon.HIToolbox
 import Interface
-import Networking
 import Profile
 import Testing
 
@@ -48,18 +47,7 @@ extension ViewportTests {
         return view
     }
 
-    private func browser(on profile: UserProfile) -> Browser {
-        _ = NSApplication.shared
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.protocolClasses = [TabPages.self]
-        return Browser(session: BrowserSession(configuration: configuration), profile: profile)
-    }
-
     // MARK: The tree automation reads
-
-    private func identifier(_ element: NSObject?) -> String {
-        (element as? NSAccessibilityProtocol)?.accessibilityIdentifier() ?? ""
-    }
 
     /// The element automation finds by `id` below `root`.
     private func element(_ id: String, in root: NSObject) throws -> NSObject {
@@ -109,20 +97,7 @@ extension ViewportTests {
             default: NSRightArrowFunctionKey
             }
         let text = String(try #require(UnicodeScalar(character)))
-        return try #require(
-            NSEvent.keyEvent(
-                with: .keyDown,
-                location: .zero,
-                modifierFlags: .function,
-                timestamp: 0,
-                windowNumber: 0,
-                context: nil,
-                characters: text,
-                charactersIgnoringModifiers: text,
-                isARepeat: false,
-                keyCode: UInt16(key)
-            )
-        )
+        return try keyEvent(text, code: key, modifiers: .function, in: nil)
     }
 
     // MARK: Tests
@@ -339,13 +314,10 @@ extension ViewportTests {
     }
 
     @Test func aSettingChangedOnThePageSurvivesASecondBrowserOnTheSameProfile() throws {
-        let directory = FileManager.default.temporaryDirectory.appending(
-            path: "profile-" + UUID().uuidString,
-            directoryHint: .isDirectory
-        )
+        let directory = profileDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
         try autoreleasepool {
-            let first = browser(on: UserProfile(location: .directory(directory)))
+            let first = makeBrowser(profile: UserProfile(location: .directory(directory)))
             let tab = first.openTab()
             tab.show(.settings(.tabs))
             let page = try installedPage(for: tab, settings: first.profile.settings)
@@ -355,7 +327,7 @@ extension ViewportTests {
             for tab in first.tabs { tab.close() }
         }
 
-        let second = browser(on: UserProfile(location: .directory(directory)))
+        let second = makeBrowser(profile: UserProfile(location: .directory(directory)))
         defer { for tab in second.tabs { tab.close() } }
         #expect(second.profileProblem == nil)
         #expect(second.profile.settings.value.compactTabs)
@@ -665,20 +637,15 @@ extension ViewportTests {
         tab.show(.settings(.search))
         let page = try installedPage(for: tab, settings: browser.profile.settings)
         let suggestions = window.address.suggestions
-        func typeAddress(_ text: String) throws {
-            window.openLocation(nil)
-            let editor = try #require(host.firstResponder as? NSTextView)
-            editor.insertText(text, replacementRange: editor.selectedRange())
-        }
 
         // No address is shipped, so words that are no address offer nothing.
-        try typeAddress("garden notes")
+        try typeAddress("garden notes", in: window)
         #expect(!suggestions.isOpen)
 
         let editor = try type("search.example/find?q=%s", into: try searchField(in: page), in: host)
         editor.doCommand(by: returnKey)
         #expect(browser.profile.settings.value.searchTemplate == "https://search.example/find?q=%s")
-        try typeAddress("garden notes")
+        try typeAddress("garden notes", in: window)
         #expect(suggestions.rows.map(\.kind) == [.search])
         #expect(suggestions.rows.first?.title == "garden notes")
         suggestions.close()
