@@ -20,18 +20,30 @@ final class JSParseLocations {
 
     init(_ start: JSSourcePosition) { self.start = start }
 
-    func positions(in source: String) -> [JSSourcePosition] {
+    /// Share the source address until the parser needs a position for a statement or call.
+    struct Positions {
+        let address: String
+        let coordinates: [(line: Int, column: Int)]
+
+        subscript(index: Int) -> JSSourcePosition {
+            let (line, column) = coordinates[index]
+            return JSSourcePosition(address: address, line: line, column: column)
+        }
+    }
+
+    func positions(in source: String) -> Positions {
         var cursor = source.unicodeScalars.makeIterator()
         var offset = 0
         var position = start
         var afterCR = false
-        return tokenStarts.map { target in
+        let coordinates = tokenStarts.map { target in
             while offset < target, let scalar = cursor.next() {
                 position.advance(scalar, afterCR: &afterCR)
                 offset += 1
             }
-            return position
+            return (position.line, position.column)
         }
+        return Positions(address: start.address, coordinates: coordinates)
     }
 
     func diagnostic(_ failure: JSSyntaxFailure, source: String) -> JSSyntaxDiagnostic {

@@ -6,14 +6,18 @@ import Networking
 import WebAssemblyBindings
 
 extension JSExecutionLimits {
-    /// A dense script can have many short tokens. With a 40-byte token and
-    /// an 8-byte source offset, this allows 12 MiB of entries at full capacity.
     static let webContent = Self(maximumTokens: 256 * 1024)
 
-    /// A single task can update several image buffers. Each channel assignment
-    /// evaluates multiple expressions. The host also limits elapsed time across jobs.
+    /// Allow four UTF-8 bytes per token on average at capacity. The lexer needs at most
+    /// 16 MiB of scalars. A tracked script has up to 48 MiB of table entries on 64-bit
+    /// hosts (24 bytes per token, 8 per offset, 16 per line/column pair). Syntax nodes,
+    /// literal payloads and allocator overhead are additional.
     static let document: Self = {
         var limits = webContent
+        limits.maximumSourceLength = 4 * 1024 * 1024
+        limits.maximumTokens = 1024 * 1024
+        // A single task can update several image buffers. Each channel assignment
+        // evaluates multiple expressions. The host also limits elapsed time across jobs.
         limits.maximumSteps = 16 * 1024 * 1024
         return limits
     }()
