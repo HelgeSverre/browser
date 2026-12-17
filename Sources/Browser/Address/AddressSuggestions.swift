@@ -113,6 +113,7 @@ final class AddressSuggestions {
             case .tab(let id): tabAddresses[id]
             }
         if let url, let image = icons?[url] { return .image(image) }
+        if suggestion.kind == .typedAddress { return .icon(.globe) }
         return .letter(suggestion.title, url.map(BookmarkLook.hue) ?? TabStripView.hue(for: suggestion.title))
     }
 

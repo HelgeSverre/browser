@@ -3,7 +3,7 @@ import CoreGraphics
 /// The kit's line icons. Each is drawn in a 24-unit box with the y axis pointing down, and stroked.
 public enum Icon: CaseIterable, Sendable {
     case back, forward, reload, download, sidebar, more
-    case search, star, close, plus, check, chevronRight, chevronDown
+    case search, globe, star, close, plus, check, chevronRight, chevronDown
     case folder, audio, muted, appearance, tabs, bookmark, shield, history, sliders
     case terminal, errorMark, warningMark, infoMark, chevronLeft, clear, filter, dockSide, dockBottom
 
@@ -29,6 +29,8 @@ public enum Icon: CaseIterable, Sendable {
         case .sidebar: PathData.path("M4 5h16v14H4zM9 5v14")
         case .more: PathData.path("M5 12h.01M12 12h.01M19 12h.01")
         case .search: PathData.path("M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM20 20l-4-4")
+        case .globe:
+            PathData.path("M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 3c5 5 5 13 0 18-5-5-5-13 0-18zM3 12h18")
         case .star:
             PathData.path("M12 4l2.5 5.2 5.7.8-4.1 4 1 5.6L12 17l-5.1 2.6 1-5.6-4.1-4 5.7-.8z")
         case .close: PathData.path("M6 6l12 12M18 6L6 18")
