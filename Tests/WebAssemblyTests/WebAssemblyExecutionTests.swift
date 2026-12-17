@@ -90,6 +90,17 @@ struct WebAssemblyExecutionTests {
         #expect(try instance.call("f", arguments: [.i32(-1)]) == [.i32(12), .i64(5)])
     }
 
+    @Test("a result passes through deeply nested block labels")
+    func nestedBlocks() throws {
+        let depth = 1 << 14
+        var body: [UInt8] = [0]
+        for _ in 0..<depth { body += [0x02, 0x7f] }
+        body += [0x41, 42]
+        body += repeatElement(UInt8(0x0b), count: depth + 1)
+        let nested = try function(signature: [0x60, 0, 1, 0x7f], body: body)
+        #expect(try WebAssemblyInstance(module: nested).call("f") == [.i32(42)])
+    }
+
     @Test("loop branches restart with their parameters and both if arms produce results")
     func loop() throws {
         let binary = try function(
@@ -118,12 +129,34 @@ struct WebAssemblyExecutionTests {
         #expect(try instance.call("f", arguments: [.i32(0)]) == [.i32(5)])
     }
 
-    @Test("recursion, operand growth and endless loops exhaust independent budgets")
+    @Test("guest recursion can unwind a deep stack of calls")
+    func recursiveCountdown() throws {
+        // Return 42 at zero, otherwise call f(n - 1).
+        let binary = try function(
+            signature: [0x60, 1, 0x7f, 1, 0x7f],
+            body: [
+                0, 0x20, 0, 0x04, 0x7f, 0x20, 0, 0x41, 1, 0x6b, 0x10, 0,
+                0x05, 0x41, 42, 0x0b, 0x0b,
+            ]
+        )
+        let instance = try WebAssemblyInstance(module: binary)
+        #expect(try instance.call("f", arguments: [.i32(2048)]) == [.i32(42)])
+        let limited = try WebAssemblyInstance(module: binary, limits: .init(maximumCallDepth: 8))
+        #expect(throws: WebAssemblyTrap.callDepthExceeded) { try limited.call("f", arguments: [.i32(8)]) }
+    }
+
+    @Test("operand growth and endless loops exhaust independent budgets")
     func executionLimits() throws {
-        let recursive = try function(body: [0, 0x10, 0, 0x0b])
-        let deep = try WebAssemblyInstance(module: recursive, limits: .init(maximumCallDepth: 20_000))
-        #expect(throws: WebAssemblyTrap.callDepthExceeded) { try deep.call("f") }
-        let locals = try function(body: [1, 10, 0x7f, 0x0b])
+        // The last local receives 42 and the first still has its zero initializer.
+        let locals = try function(
+            signature: [0x60, 0, 1, 0x7f],
+            body: [
+                1, 0x81, 0x80, 0x40, 0x7f,
+                0x41, 42, 0x21, 0x80, 0x80, 0x40,
+                0x20, 0, 0x20, 0x80, 0x80, 0x40, 0x6a, 0x0b,
+            ]
+        )
+        #expect(try WebAssemblyInstance(module: locals).call("f") == [.i32(42)])
         let limited = try WebAssemblyInstance(module: locals, limits: .init(maximumStackValues: 9))
         #expect(throws: WebAssemblyTrap.stackOverflow) { try limited.call("f") }
         let infinite = try function(body: [0, 0x03, 0x40, 0x0c, 0, 0x0b, 0x0b])

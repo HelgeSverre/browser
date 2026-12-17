@@ -6,6 +6,7 @@ struct WebAssemblyInterpreter {
         let instructions: [WebAssemblyInstruction]
         let base: Int
         let labelBase: Int
+        let callerStackLimit: Int
         let resultCount: Int
         var pc = 0
     }
@@ -22,10 +23,12 @@ struct WebAssemblyInterpreter {
     private var frames: [Frame] = []
     private var labels: [Label] = []
     private var stack: [WebAssemblyValue] = []
+    private var stackLimit: Int
 
     init(limits: WebAssemblyExecutionLimits, budget: WebAssemblyExecutionBudget) {
         self.limits = limits
         self.budget = budget
+        stackLimit = limits.maximumStackValues
     }
 
     mutating func run(_ function: WebAssemblyFunction, arguments: [WebAssemblyValue]) throws
@@ -110,7 +113,7 @@ struct WebAssemblyInterpreter {
             default:
                 try frame.instance.storage.execute(instruction, stack: &stack, budget: budget)
             }
-            guard stack.count <= limits.maximumStackValues, labels.count <= limits.maximumStackValues else {
+            guard stack.count <= stackLimit, labels.count <= limits.maximumStackValues else {
                 throw WebAssemblyTrap.stackOverflow
             }
         }
@@ -118,7 +121,7 @@ struct WebAssemblyInterpreter {
 
     private mutating func enter(_ function: WebAssemblyFunction) throws {
         guard frames.count < limits.maximumCallDepth else { throw WebAssemblyTrap.callDepthExceeded }
-        guard stack.count <= limits.maximumStackValues else { throw WebAssemblyTrap.stackOverflow }
+        guard stack.count <= stackLimit else { throw WebAssemblyTrap.stackOverflow }
         let base = stack.count - function.type.parameters.count
         switch function.body {
         case .host:
@@ -126,27 +129,30 @@ struct WebAssemblyInterpreter {
             let arguments = Array(stack[base...])
             stack.removeLast(arguments.count)
             let results = try function.call(arguments)
-            guard results.count <= limits.maximumStackValues - base else {
+            guard results.count <= stackLimit - base else {
                 throw WebAssemblyTrap.stackOverflow
             }
             stack.append(contentsOf: results)
         case .guest(let instance, let index):
             let functionBody = instance.module.functions[index]
             let count = Int(functionBody.body.localCount)
-            guard count <= limits.maximumStackValues - stack.count else {
+            guard count <= stackLimit - stack.count else {
                 throw WebAssemblyTrap.stackOverflow
             }
+            // Explicit stack and fuel budgets still count all declared locals, including unused ones.
+            let callerStackLimit = stackLimit
+            stackLimit -= count - functionBody.referencedLocals.count
             for run in functionBody.body.locals {
                 try budget.consume(1 + Int(run.count) / 256)
-                let initial = try WebAssemblyValue(zero: run.type)
-                stack.append(contentsOf: repeatElement(initial, count: Int(run.count)))
             }
+            for type in functionBody.referencedLocals { stack.append(try WebAssemblyValue(zero: type)) }
             frames.append(
                 Frame(
                     instance: instance,
                     instructions: functionBody.instructions,
                     base: base,
                     labelBase: labels.count,
+                    callerStackLimit: callerStackLimit,
                     resultCount: function.type.results.count
                 )
             )
@@ -171,6 +177,7 @@ struct WebAssemblyInterpreter {
     }
 
     private mutating func leave(_ frame: Frame) {
+        stackLimit = frame.callerStackLimit
         stack.removeSubrange(frame.base..<(stack.count - frame.resultCount))
         labels.removeLast(labels.count - frame.labelBase)
     }

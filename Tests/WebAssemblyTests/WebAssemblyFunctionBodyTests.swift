@@ -59,7 +59,7 @@ struct WebAssemblyFunctionBodyTests {
     }
 
     @Test("body lengths, local types, and local totals are bounded before expansion")
-    func bodyFailures() {
+    func bodyFailures() throws {
         expectBinaryError(
             .vectorLengthExceedsLimit(actual: 1, limit: 0),
             bytes: preamble + section(10, [1]),
@@ -77,9 +77,14 @@ struct WebAssemblyFunctionBodyTests {
             .sectionPayloadHasTrailingBytes(.code),
             bytes: preamble + section(10, [0, 0xff])
         )
+        let bytes = preamble + definedFunction + section(10, [1, 6, 1, 0x81, 0x80, 0x40, 0x7f, 0x0b])
+        let module = try WebAssemblyModule(bytes: bytes)
+        let bodies = try module.decodeFunctionBodies(using: module.decodeDeclarations())
+        #expect(bodies.functions.first?.local(at: 1_048_576) == .i32)
         expectBodyError(
-            .localCountExceedsLimit(actual: 1_048_577, limit: 1_000_000),
-            bytes: preamble + definedFunction + section(10, [1, 6, 1, 0x81, 0x80, 0x40, 0x7f, 0x0b])
+            .localCountExceedsLimit(actual: 1_048_577, limit: 8),
+            bytes: bytes,
+            limits: .init(maximumVectorLength: 8)
         )
     }
 
@@ -91,8 +96,7 @@ struct WebAssemblyFunctionBodyTests {
                 preamble
                 + section(1, [1, 0x60, 1, 0x7f, 0])
                 + section(3, [1, 0])
-                + section(10, [1, 8, 1, 0xff, 0xff, 0xff, 0xff, 0x0f, 0x7f, 0x0b]),
-            limits: .init(maximumVectorLength: Int(UInt32.max))
+                + section(10, [1, 8, 1, 0xff, 0xff, 0xff, 0xff, 0x0f, 0x7f, 0x0b])
         )
     }
 

@@ -3,7 +3,7 @@ public enum WebAssemblyStreamingError: Error {
 }
 
 /// Feed each chunk once, then finish at EOF. A failure ends this stream.
-/// Storage is bounded by the module size limit and retained for data ranges.
+/// Retain the module bytes for data ranges, respecting any caller-specified size limit.
 public struct WebAssemblyStreamingDecoder: Sendable {
     private var bytes: [UInt8] = []
     private var framing: ModuleFraming

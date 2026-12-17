@@ -1,11 +1,6 @@
+/// Optional host restrictions. The decoder always checks encoded lengths against the input.
 public struct WebAssemblyDecodingLimits: Sendable, Equatable {
-    public static let `default` = Self(
-        maximumModuleSize: 16 * 1024 * 1024,
-        maximumSectionCount: 1_000,
-        maximumSectionSize: 8 * 1024 * 1024,
-        maximumVectorLength: 1_000_000,
-        maximumNameByteLength: 64 * 1024
-    )
+    public static let `default` = Self()
 
     public let maximumModuleSize: Int
     public let maximumSectionCount: Int
@@ -14,11 +9,11 @@ public struct WebAssemblyDecodingLimits: Sendable, Equatable {
     public let maximumNameByteLength: Int
 
     public init(
-        maximumModuleSize: Int = Self.default.maximumModuleSize,
-        maximumSectionCount: Int = Self.default.maximumSectionCount,
-        maximumSectionSize: Int = Self.default.maximumSectionSize,
-        maximumVectorLength: Int = Self.default.maximumVectorLength,
-        maximumNameByteLength: Int = Self.default.maximumNameByteLength
+        maximumModuleSize: Int = .max,
+        maximumSectionCount: Int = .max,
+        maximumSectionSize: Int = .max,
+        maximumVectorLength: Int = .max,
+        maximumNameByteLength: Int = .max
     ) {
         self.maximumModuleSize = maximumModuleSize
         self.maximumSectionCount = maximumSectionCount
