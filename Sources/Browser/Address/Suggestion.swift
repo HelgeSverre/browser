@@ -9,8 +9,14 @@ struct Suggestion: Equatable, Sendable {
 
     /// What choosing the row does: select an open tab, or open an address in the current tab.
     enum Target: Equatable, Sendable {
-        case tab(TabID)
+        case tab(TabID, url: URL)
         case url(URL)
+
+        var url: URL {
+            switch self {
+            case .tab(_, let url), .url(let url): url
+            }
+        }
     }
 
     let kind: Kind

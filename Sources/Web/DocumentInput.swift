@@ -177,7 +177,7 @@ final class DocumentInteraction {
                 break
             }
             result.clipboardText = try focus.textEditing.perform(command, in: field) {
-                self.focus.focused === field && self.focus.accepts(field)
+                self.focus.isFocusedAndEligible(field)
             }
         case .select(let id, let index):
             guard let session = selectSession, session.picker.id == id else { break }
@@ -303,18 +303,17 @@ final class DocumentInteraction {
 
     private func handleControlKey(_ key: KeyboardEventDetails, on field: Node) throws -> Bool {
         if field.isRangeInput {
-            guard focus.focused === field, focus.accepts(field) else { return false }
+            guard focus.isFocusedAndEligible(field) else { return false }
             return try rangeInteraction.handle(key, in: field)
         }
         if field.isListBox { return try listBox.key(key, in: field, focus: focus) }
         return try focus.textEditing.handle(key, in: field) {
-            self.focus.focused === field && self.focus.accepts(field)
+            self.focus.isFocusedAndEligible(field)
         }
     }
 
     private func canPick(_ select: Node) -> Bool {
-        select.isDropDownSelect && focus.focused === select && !select.excludedFromInteraction
-            && select.elementAncestors.last?.parent === document && focus.isRendered?(select) != false
+        select.isDropDownSelect && focus.isFocusedAndEligible(select)
     }
 
     private func openPicker(_ select: Node) -> SelectPicker? {

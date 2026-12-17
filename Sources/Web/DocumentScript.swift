@@ -42,11 +42,6 @@ enum ScriptKind: Sendable {
 }
 
 extension Node {
-    /// Child text content excludes text nested in descendant elements.
-    var scriptText: String {
-        children.lazy.filter { $0.tag == "#text" }.map(\.data).joined()
-    }
-
     private var scriptLanguage: ScriptKind.Language? {
         let language = self["language"] ?? ""
         return ScriptKind.Language(
@@ -66,7 +61,7 @@ extension Node {
         // and type checks. A later mutation can retry those scripts as async.
         scriptState = .unprepared
         if parser && self["async"] == nil { forceAsync = true }
-        guard self["src"] != nil || !scriptText.isEmpty, scriptLanguage != nil else { return nil }
+        guard self["src"] != nil || !childTextContent.isEmpty, scriptLanguage != nil else { return nil }
         let root = root(composed: true)
         guard root.tag == "#document" else { return nil }
         // Parser scripts stay parser-owned across moves. A fresh Page.prepare
@@ -119,7 +114,7 @@ struct DocumentScript {
         integrity = node["integrity"] ?? ""
         referrerPolicy = ReferrerPolicy(rawValue: node["referrerpolicy"]?.asciiLowercased ?? "")
         sourceStart = node["src"] == nil ? node.sourceStart : nil
-        source = node["src"].map(Source.external) ?? .inline(node.scriptText)
+        source = node["src"].map(Source.external) ?? .inline(node.childTextContent)
         switch kind {
         case .classic:
             deferred = node["src"] != nil && node["defer"] != nil && node["async"] == nil

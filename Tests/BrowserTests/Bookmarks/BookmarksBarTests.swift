@@ -305,8 +305,19 @@ extension ViewportTests {
         #expect(star.accessibilityValue() as? Int == 0)
         #expect(star.accessibilityLabel() == "Bookmark This Page")
         #expect(commandIsEnabled())
+        // Saving while a navigation is pending or failed uses the page still on screen.
+        tab.open(try #require(URL(string: "https://example.test/unreachable")))
+        try #require(tab.load == .loading)
         #expect(star.accessibilityPerformPress())
         #expect(barTitles(of: browser) == ["First"])
+        await settle(tab)
+        guard case .failed = tab.load else {
+            Issue.record("Expected navigation failure")
+            return
+        }
+        window.pinToFavorites(nil)
+        #expect(window.pinnedFavorite?.title == "First")
+        #expect(window.pinnedFavorite?.url.path == "/start")
         #expect(star.isOn)
         #expect(star.accessibilityValue() as? Int == 1)
         #expect(star.accessibilityLabel() == "Edit Bookmark")

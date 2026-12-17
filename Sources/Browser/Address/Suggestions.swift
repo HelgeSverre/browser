@@ -57,40 +57,42 @@ enum Suggestions {
         }
 
         // Source order breaks ties between matches, including repeated visits to a page.
+        let capacity = limit - first.count - last.count
+        guard capacity > 0 else { return first + last }
         let query = Query(trimmed)
         let candidates =
-            openTabs.map { Candidate(title: $0.title, url: $0.url, kind: .openTab, target: .tab($0.id)) }
-            + bookmarks.map { Candidate(title: $0.title, url: $0.url, kind: .bookmark, target: .url($0.url)) }
-            + history.map { Candidate(title: $0.title, url: $0.url, kind: .history, target: .url($0.url)) }
+            openTabs.map { Candidate(title: $0.title, kind: .openTab, target: .tab($0.id, url: $0.url)) }
+            + bookmarks.map { Candidate(title: $0.title, kind: .bookmark, target: .url($0.url)) }
+            + history.map { Candidate(title: $0.title, kind: .history, target: .url($0.url)) }
         let ranked = candidates.enumerated().compactMap { position, candidate in
-            query.match(title: candidate.title, url: candidate.url).map {
+            query.match(title: candidate.title, url: candidate.target.url).map {
                 (match: $0, position: position, candidate: candidate)
             }
         }
         var matches: [Suggestion] = []
         for (_, _, candidate) in ranked.sorted(by: { ($0.match, $0.position) < ($1.match, $1.position) }) {
-            let page = key(candidate.url)
+            let page = key(candidate.target.url)
             if candidate.kind == .openTab {
                 guard shownTabs.insert(page).inserted else { continue }
             } else {
                 guard !shownTabs.contains(page), opened.insert(page).inserted else { continue }
             }
+            let detail = address(candidate.target.url)
             matches.append(
                 Suggestion(
                     kind: candidate.kind,
-                    title: candidate.title.isEmpty ? address(candidate.url) : candidate.title,
-                    detail: address(candidate.url),
+                    title: candidate.title.isEmpty ? detail : candidate.title,
+                    detail: detail,
                     target: candidate.target
                 )
             )
+            if matches.count == capacity { break }
         }
-        let rows = first + Array(matches.prefix(max(0, limit - first.count - last.count))) + last
-        return Array(rows.prefix(limit))
+        return first + matches + last
     }
 
     private struct Candidate {
         let title: String
-        let url: URL
         let kind: Suggestion.Kind
         let target: Suggestion.Target
     }

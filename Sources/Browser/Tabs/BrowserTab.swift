@@ -49,6 +49,11 @@ final class BrowserTab: Hashable {
     private(set) var committedTitle = "New Tab" {
         didSet { host?.tab(self, changed: .title) }
     }
+    var committedWebPage: (url: URL, title: String)? {
+        guard let current, current.isWebAddress else { return nil }
+        return (current, committedTitle)
+    }
+
     var title: String {
         switch load {
         case .idle: committedTitle

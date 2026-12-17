@@ -132,19 +132,12 @@ final class BookmarkController: NSObject, NSMenuItemValidation {
 
     // MARK: The page's bookmark
 
-    /// The address of the selected tab when it shows a web page. The pages the shell draws itself
-    /// have other addresses, so they have no bookmark.
-    private var pageURL: URL? {
-        guard let url = window?.selectedTab?.current, url.isWebAddress else { return nil }
-        return url
-    }
-
-    var canBookmarkPage: Bool { pageURL != nil }
+    var canBookmarkPage: Bool { window?.selectedTab?.committedWebPage != nil }
 
     /// Bring the star in line with the selected tab's page and the tree.
     func refreshStar() {
         guard let star = window?.address.star else { return }
-        let url = pageURL
+        let url = window?.selectedTab?.committedWebPage?.url
         let isBookmarked = url.map { !store.value.ids(for: $0).isEmpty } ?? false
         star.isEnabled = url != nil
         star.isOn = isBookmarked
@@ -154,13 +147,13 @@ final class BookmarkController: NSObject, NSMenuItemValidation {
     }
 
     func bookmarkPage() {
-        guard let window, let tab = window.selectedTab, let url = pageURL else { return }
+        guard let window, let page = window.selectedTab?.committedWebPage else { return }
         // A press on the star has just closed the panel by taking key status from it.
         if let editor, editor.panel.wasClosed(by: NSApp.currentEvent) { return }
-        if let existing = store.value.ids(for: url).first {
+        if let existing = store.value.ids(for: page.url).first {
             edit(existing, from: window.address.star)
         } else {
-            let link = Bookmark(title: tab.title, url: url, added: now())
+            let link = Bookmark(title: page.title, url: page.url, added: now())
             try? store.update { try $0.add(link, to: $0.bar, at: nil) }
         }
     }

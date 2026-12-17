@@ -110,7 +110,7 @@ extension ScriptBridge {
         for key in ["text", "textContent", "innerText"] {
             property(
                 key,
-                get: { _, node in .string(key == "text" ? node.scriptText : node.textContent) },
+                get: { _, node in .string(key == "text" ? node.childTextContent : node.textContent) },
                 set: { bridge, node, value in
                     let text: String
                     switch (key, value) {

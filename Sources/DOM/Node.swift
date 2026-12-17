@@ -646,6 +646,11 @@ public final class Node: DOMEventTarget {
         return true
     }
 
+    /// The DOM child text content includes only direct Text children, in tree order.
+    package var childTextContent: String {
+        children.lazy.filter { $0.tag == "#text" }.map(\.data).joined()
+    }
+
     /// The concatenated text descendants. Setting it replaces existing children
     /// with one text node, matching the useful DOM-facing `textContent` shape.
     public var textContent: String {

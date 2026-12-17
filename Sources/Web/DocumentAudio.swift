@@ -166,7 +166,7 @@ final class DocumentAudio {
     }
 
     func deliver(in bridge: ScriptBridge, session: BrowserSession) throws {
-        guard let (id, event) = inbox.take(before: nil), let track = tracks[id] else { return }
+        guard let (id, event) = inbox.take(before: nil)?.message, let track = tracks[id] else { return }
         let element = track.element
         let now = bridge.timers.now
         switch event {
