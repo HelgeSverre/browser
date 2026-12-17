@@ -13,6 +13,7 @@ final class EventInterfaces {
     private let target = JSHostSlot("target")
     private let messageFields: MessageEventFields
     private let uiFields = UIEventFields()
+    private let clipboardData = EventAttribute("clipboardData")
     private let errorFields = ErrorEventFields()
     private let wrappers = NSMapTable<DOMEvent, JSObject>(
         keyOptions: [.weakMemory, .objectPointerPersonality],
@@ -27,6 +28,8 @@ final class EventInterfaces {
     private(set) lazy var eventPrototype = installEvent("Event")
     private lazy var uiPrototype = installEvent("UIEvent")
     private lazy var inputPrototype = installEvent("InputEvent")
+    private lazy var clipboardPrototype = installEvent("ClipboardEvent")
+    private lazy var transferPrototype = ScriptDataTransfer.install(in: context)
     private lazy var mousePrototype = installEvent("MouseEvent")
     private lazy var messagePrototype = installEvent("MessageEvent")
     private lazy var errorPrototype = installEvent("ErrorEvent")
@@ -70,6 +73,8 @@ final class EventInterfaces {
         _ = messagePrototype
         _ = errorPrototype
         if isWindow {
+            _ = transferPrototype
+            _ = clipboardPrototype
             _ = inputPrototype
             _ = mousePrototype
         }
@@ -93,6 +98,8 @@ final class EventInterfaces {
         let intrinsic: JSObject
         if let prototype {
             intrinsic = prototype
+        } else if event.clipboardData != nil {
+            intrinsic = clipboardPrototype
         } else if event.input != nil {
             intrinsic = inputPrototype
         } else if event.mouse != nil {
@@ -101,6 +108,11 @@ final class EventInterfaces {
             intrinsic = eventPrototype
         }
         let object = context.makeHostObject(prototype: intrinsic)
+        if let store = event.clipboardData {
+            let transfer = context.makeHostObject(prototype: transferPrototype)
+            transfer.hostState = store
+            clipboardData.slot[object] = .object(transfer)
+        }
         if event.input != nil || event.mouse != nil {
             let window = (event.target as? Node)?.nodeDocument?.documentWindow
             uiFields.initializeNative(
@@ -254,6 +266,9 @@ final class EventInterfaces {
             )
             event.composed = try member("composed").isTruthy
             event.isTrusted = false
+            if name == "ClipboardEvent" {
+                clipboardData.slot[object] = try ScriptDataTransfer.nullable(member("clipboardData"))
+            }
             if ui {
                 try uiFields.initialize(object, event: event, name: name, in: context, member: member)
             }
@@ -305,6 +320,10 @@ final class EventInterfaces {
             return interface.prototype
         }
         if name == "ProgressEvent" { return interface.prototype }
+        if name == "ClipboardEvent" {
+            clipboardData.install(on: interface)
+            return interface.prototype
+        }
         if name == "ErrorEvent" {
             errorFields.install(on: interface)
             return interface.prototype

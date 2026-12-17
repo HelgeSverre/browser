@@ -153,6 +153,65 @@ import Testing
         )
     }
 
+    @Test func clipboardDefaultsRunOnlyAfterUncanceledEventsInTheSameEditor() async throws {
+        let page = Page(
+            html: """
+                <input value=old maxlength=4><textarea></textarea>
+                <script>
+                const field = document.querySelector("input");
+                field.oncut = e => { document.title += "cut|"; };
+                field.oncopy = e => {
+                    e.clipboardData.setData("text", "custom");
+                    e.preventDefault();
+                };
+                field.onpaste = e => {
+                    document.title += "paste|";
+                    if (e.clipboardData.getData("text") === "cancel") e.preventDefault();
+                };
+                field.onbeforeinput = field.oninput = e => {
+                    document.title += [e.type, e.inputType, field.value].join("/") + "|";
+                    if (e.data === "stop") e.preventDefault();
+                };
+                field.onchange = () => { document.title += "change|"; };
+                </script>
+                """,
+            url: URL(string: "https://example.org/")!
+        )
+        defer { page.close() }
+        let session = BrowserSession()
+        try await page.prepare(session: session)
+        let field = try #require(page.document.descendants.first { $0.tag == "input" })
+        let area = try #require(page.document.descendants.first { $0.tag == "textarea" })
+        @discardableResult func send(_ action: DocumentInput.Action) async throws -> String? {
+            let event = DocumentInput(documentID: ObjectIdentifier(page.document), action: action)
+            return try await page.runDueTask(session: session, input: event)?.clipboardText
+        }
+        let id = ObjectIdentifier(field)
+        try await send(.focus(id))
+        try await send(.edit(.selectAll, target: id))
+        #expect(try await send(.edit(.clipboard(.copy), target: id)) == "custom")
+        #expect(try await send(.edit(.clipboard(.cut), target: id)) == "old")
+        for text in ["cancel", "stop", "a\r\n😀🐞"] {
+            try await send(.edit(.clipboard(.paste(text)), target: id))
+        }
+        #expect(field.controlValue == "a😀")
+        #expect(field.textSelection?.range == 3..<3)
+        #expect(
+            page.title.split(separator: "|") == [
+                "cut", "beforeinput/deleteByCut/old", "input/deleteByCut/", "paste", "paste",
+                "beforeinput/insertFromPaste/", "paste", "beforeinput/insertFromPaste/",
+                "input/insertFromPaste/a😀",
+            ]
+        )
+        try await send(.focus(ObjectIdentifier(area)))
+        try await send(.edit(.clipboard(.paste("stale")), target: id))
+        #expect(page.title.hasSuffix("|change|"))
+        try await send(.edit(.clipboard(.paste("a\rb\r\nc")), target: ObjectIdentifier(area)))
+        #expect(area.controlValue == "a\nb\nc")
+        #expect(area.textSelection?.range == 5..<5)
+        #expect(page.diagnostics.isEmpty)
+    }
+
     @Test func movementUsesGraphemeBoundariesAndRechecksTheTargetAfterListeners() throws {
         let document = Node(tag: "#document")
         let body = Node(tag: "body")

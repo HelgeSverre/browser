@@ -578,6 +578,66 @@ struct ViewportTests {
         }
     }
 
+    @Test func editingCommandsStayInTheFocusedFieldAndProtectPasswords() async throws {
+        try await withSelectionPage(
+            """
+            <style>body { margin: 0 } input { display: block; width: 120px }</style>
+            <input value=field><input type=password value=private><input readonly value=fixed>page text
+            <script>document.onkeydown = e => { document.title = e.key; };</script>
+            """
+        ) { viewport, window, _ in
+            var written: [String] = []
+            viewport.writeSelectionToPasteboard = { written.append($0) }
+            var reads = 0
+            viewport.readTextFromPasteboard = {
+                reads += 1
+                return "new"
+            }
+            let fields = try #require(viewport.frameData?.programmaticFocusTargets)
+            try #require(fields.count == 3)
+            let edit = try #require(MenuCommands.mainMenu().main.item(withTitle: "Edit")?.submenu)
+            for item in edit.items { item.target = viewport }
+            @MainActor func press(_ character: String, _ code: Int) async throws {
+                let event = try keyEvent(character, code: code, modifiers: .command, in: window)
+                try #require(edit.performKeyEquivalent(with: event))
+                await viewport.pageTasks?.value
+                await viewport.drawing?.value
+            }
+            @MainActor func enabled(_ key: String) throws -> Bool {
+                edit.update()
+                return try #require(edit.items.first { $0.keyEquivalent == key }).isEnabled
+            }
+            @MainActor func select(_ field: FocusTarget) async throws {
+                try click(viewport, at: field.bounds)
+                try #require(window.firstResponder === viewport)
+                try await press("a", kVK_ANSI_A)
+            }
+            try await select(fields[0])
+            try await press("x", kVK_ANSI_X)
+            try await press("v", kVK_ANSI_V)
+            try await press("a", kVK_ANSI_A)
+            try await press("c", kVK_ANSI_C)
+            #expect(written == ["field", "new"])
+
+            try await select(fields[1])
+            #expect(try !enabled("c"))
+            #expect(try !enabled("x"))
+            viewport.copy(nil)
+            viewport.cut(nil)
+            try await press("v", kVK_ANSI_V)
+            viewport.keyDown(with: try keyEvent("\t", code: kVK_Tab, in: window))
+            try await press("a", kVK_ANSI_A)
+            #expect(viewport.focusedTargetID == fields[2].id)
+            #expect(try !enabled("v"))
+            #expect(try !enabled("x"))
+            viewport.paste(nil)
+            viewport.cut(nil)
+            try await press("c", kVK_ANSI_C)
+            #expect(reads == 2)
+            #expect(written == ["field", "new", "fixed"])
+        }
+    }
+
     @Test func reverseDragCopiesTextWhileAnOrdinaryClickFollowsTheLink() async throws {
         try await withSelectionPage(
             """

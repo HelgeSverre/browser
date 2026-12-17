@@ -30,6 +30,19 @@ extension Node {
         Self.inputType(for: self["type"])
     }
 
+    package var isPasswordField: Bool {
+        tag == "input" && namespace == .html && inputType == "password"
+    }
+
+    /// A textarea exposes LF in its API value. Single-line editors remove
+    /// both CR and LF before computing the inserted length and caret offset.
+    package func normalizedLineBreaks(in text: String) -> String {
+        guard tag == "textarea" else { return text.withoutNewlines }
+        guard text.utf8.contains(13) else { return text }
+        return text.replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+    }
+
     private static func inputType(for attribute: String?) -> String {
         let type = attribute?.asciiLowercased ?? ""
         switch type {
@@ -59,10 +72,7 @@ extension Node {
     /// HTML §4.10.5.4. A value write leaves the default untouched in value mode.
     package var controlValue: String {
         if tag == "textarea" {
-            let raw = valueState?.raw ?? defaultControlValue
-            guard raw.utf8.contains(13) else { return raw }
-            return raw.replacingOccurrences(of: "\r\n", with: "\n")
-                .replacingOccurrences(of: "\r", with: "\n")
+            return normalizedLineBreaks(in: valueState?.raw ?? defaultControlValue)
         }
         let type = inputType
         switch ValueMode(type) {
