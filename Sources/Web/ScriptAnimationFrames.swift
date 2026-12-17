@@ -58,10 +58,14 @@ final class ScriptAnimationFrames {
         nextDeadline = nil
     }
 
+    func timestamp(at instant: ContinuousClock.Instant) -> Double {
+        origin.duration(to: instant) / .milliseconds(1)
+    }
+
     func run(in bridge: ScriptBridge) {
         let instant = now()
         guard let deadline = nextDeadline, deadline <= instant else { return }
-        let timestamp = origin.duration(to: instant) / .milliseconds(1)
+        let timestamp = timestamp(at: instant)
         // Snapshot this opportunity in reverse so each callback can be removed
         // before invocation. Cancellation still sees the rest of the batch.
         delivering = pending.reversed()

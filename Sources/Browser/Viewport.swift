@@ -95,7 +95,7 @@ actor Content {
     func observeTasks(_ wake: AsyncStream<Void>.Continuation)
         -> (deadline: ContinuousClock.Instant?, fetching: Bool)
     {
-        page?.observeTasks(wake) ?? (nil, false)
+        page?.observeTasks(wake, waitForPaint: true) ?? (nil, false)
     }
 
     func nextTask(

@@ -37,7 +37,7 @@ final class ScriptBridge {
     }()
     let authorSheets: DocumentStyleSheets
     let timers: ScriptTimers
-    private let animationFrames: ScriptAnimationFrames
+    let animationFrames: ScriptAnimationFrames
     let messages: ScriptMessageQueue
     let fetches = ScriptFetches()
     var workers: WorkerHost?
@@ -67,6 +67,7 @@ final class ScriptBridge {
     private var mediaQueryLists: [ScriptMediaQueryList] = []
     var reportException: (Error) -> Void = { _ in }
     private lazy var mutationObservers = MutationObserverInstaller(bridge: self)
+    lazy var intersectionObservers = IntersectionObservers(bridge: self)
     private var objects: [ObjectIdentifier: JSObject] = [:]
     private(set) var nodes: [ObjectIdentifier: Node] = [:]
     var datasets: [ObjectIdentifier: JSObject] = [:]
@@ -142,6 +143,7 @@ final class ScriptBridge {
         Navigator.window.install(in: context)
         URLBindings.install(in: context)
         _ = mutationObservers
+        _ = intersectionObservers
         for name in ["window", "self", "frames", "parent", "top"] {
             window.defineAccessor(name) { [weak window] in window.map(JSValue.object) ?? .undefined }
         }
@@ -206,6 +208,7 @@ final class ScriptBridge {
 
     private var nextNonRenderingDeadline: ContinuousClock.Instant? {
         var deadline = timers.nextDeadline
+        if let ready = intersectionObservers.deadline { deadline = min(deadline ?? ready, ready) }
         if let reply = fetches.nextDeadline { deadline = min(deadline ?? reply, reply) }
         if messages.hasPending || workers?.hasEvents == true {
             let now = timers.now()
@@ -232,6 +235,8 @@ final class ScriptBridge {
             nextNonRenderingDeadline.map({ frame < $0 }) ?? true
         {
             animationFrames.run(in: self)
+        } else if let ready = intersectionObservers.deadline, ready == nextNonRenderingDeadline {
+            intersectionObservers.deliver()
         } else if messages.hasPending {
             try messages.deliver(in: context, events: events, source: window, at: location.url)
         } else if try workers?.deliverNext() != true,
@@ -278,6 +283,7 @@ final class ScriptBridge {
         workers = nil
         modules.cancelDynamicImports()
         mutationObservers.close()
+        intersectionObservers.close()
         attributeInterfaces.close()
         canvases.close()
         context.invalidate()

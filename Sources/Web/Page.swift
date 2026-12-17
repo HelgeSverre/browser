@@ -207,6 +207,14 @@ public final class Page {
     ) -> LayoutEngine {
         synchronizeInlineFrames()
         _ = viewportDidResize(to: viewport.width)
+        let didPaint: ((CGSize, LayoutResult) -> Void)?
+        if let observers = scripts?.intersectionObservers, observers.hasTargets {
+            didPaint = { [weak observers] viewport, result in
+                observers?.update(viewport: viewport, layout: result)
+            }
+        } else {
+            didPaint = nil
+        }
         return LayoutEngine(
             document,
             sheet: styleSheet,
@@ -225,7 +233,8 @@ public final class Page {
                     scale: scale,
                     scrollbarStyle: scrollbarStyle
                 )
-            }
+            },
+            didPaint: didPaint
         )
     }
 
@@ -578,14 +587,16 @@ public final class Page {
 
     /// Register before reading deadlines so even a reply racing with sleep
     /// either appears in the snapshot or wakes the waiting event loop.
-    package func observeTasks(_ wake: AsyncStream<Void>.Continuation)
+    /// The viewport also waits for paints, while loading-only callers may
+    /// finish once network and worker activity settles.
+    package func observeTasks(_ wake: AsyncStream<Void>.Continuation, waitForPaint: Bool = false)
         -> (deadline: ContinuousClock.Instant?, fetching: Bool)
     {
-        let fetching = observePendingWork(wake)
+        let fetching = observePendingWork(wake, waitForPaint: waitForPaint)
         return (nextTaskDeadline, fetching)
     }
 
-    private func observePendingWork(_ wake: AsyncStream<Void>.Continuation) -> Bool {
+    private func observePendingWork(_ wake: AsyncStream<Void>.Continuation, waitForPaint: Bool) -> Bool {
         var fetching = false
         if let scripts {
             scripts.fetches.observe(wake)
@@ -594,10 +605,16 @@ public final class Page {
             fetching =
                 scripts.fetches.hasPending || scripts.modules.hasPendingDynamicImport
                 || scripts.workers?.hasPending == true
+            if waitForPaint {
+                scripts.intersectionObservers.wake = wake
+                fetching = fetching || scripts.intersectionObservers.hasTargets
+            }
         }
         for child in inlineFrames.values {
             child.navigation?.observe(wake)
-            if child.page.observePendingWork(wake) || child.isLoading { fetching = true }
+            if child.page.observePendingWork(wake, waitForPaint: waitForPaint) || child.isLoading {
+                fetching = true
+            }
         }
         return fetching
     }
