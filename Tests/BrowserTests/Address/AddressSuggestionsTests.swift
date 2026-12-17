@@ -62,7 +62,14 @@ extension ViewportTests {
         let suggestions = stage.window.address.suggestions
         #expect(!suggestions.isOpen)
 
-        let editor = try typeAddress("example.test", in: stage.window)
+        var typedIcon: Leading? {
+            guard case .row(let row) = suggestions.list.items.first else { return nil }
+            return row.leading
+        }
+        let editor = try typeAddress("example.te", in: stage.window)
+        #expect(typedIcon == .icon(.globe))
+        editor.insertText("st", replacementRange: editor.selectedRange())
+        #expect(typedIcon == .icon(.globe))
         #expect(suggestions.isOpen)
         // The typed address, this window's tab before the other window's, then the bookmark. The tab
         // typed in is on the start page and is not offered; the bookmark on another host does not match.
