@@ -55,7 +55,9 @@ public final class Node: DOMEventTarget {
     package var prefix: String?
     package var qualifiedName: String { prefix.map { $0 + ":" + tag } ?? tag }
     package let isElement: Bool
-    package var attributeList: AttributeList
+    package var attributeList: AttributeList {
+        didSet { nodeDocument?.selectorRevision &+= 1 }
+    }
     public var attributes: [String: String] {
         get { attributeList.values }
         set { attributeList.replace(with: newValue) }
@@ -63,7 +65,9 @@ public final class Node: DOMEventTarget {
     package internal(set) var options: [Node] = []
     var selected = false
     var selectionDirty = false
-    public var children: [Node]
+    public var children: [Node] {
+        didSet { nodeDocument?.selectorRevision &+= 1 }
+    }
     public weak var parent: Node? {
         didSet {
             if let parent { ownerDocument = parent.nodeDocument }
@@ -107,7 +111,13 @@ public final class Node: DOMEventTarget {
     }
 
     package var mutationRegistrations: [DOMMutationRegistration] = []
-    package var userActionState: UserActionState = []
+    /// Document-wide because a change can affect ancestors and siblings as well as descendants.
+    package private(set) var selectorRevision: UInt64 = 0
+    package var userActionState: UserActionState = [] {
+        didSet {
+            if userActionState != oldValue { nodeDocument?.selectorRevision &+= 1 }
+        }
+    }
     package weak var documentWindow: DOMEventTarget?
     /// HTML §4.12.1. Parser-created scripts start with this flag cleared.
     package enum ScriptState {
@@ -127,6 +137,7 @@ public final class Node: DOMEventTarget {
     public var data: String {
         didSet {
             guard oldValue != data else { return }
+            nodeDocument?.selectorRevision &+= 1
             queueMutation(
                 DOMMutation(type: .characterData, target: self, oldValue: oldValue)
             )

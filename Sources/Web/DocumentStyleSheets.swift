@@ -43,6 +43,7 @@ final class DocumentStyleSheets {
     private var linked: [ObjectIdentifier: Sheet] = [:]
     private var edits: [ObjectIdentifier: (source: String, text: String)] = [:]
     private var cached: Snapshot? = Snapshot()
+    private(set) var revision: UInt64 = 0
 
     init(document: Node) {
         self.document = document
@@ -52,7 +53,7 @@ final class DocumentStyleSheets {
         linked.removeAll()
         edits.removeAll()
         pending = Set(elements.lazy.filter(\.isStyleSheetOwner).map(ObjectIdentifier.init))
-        cached = nil
+        invalidate()
     }
 
     func activate(_ node: Node, externalSheet: Sheet? = nil) {
@@ -73,6 +74,7 @@ final class DocumentStyleSheets {
     }
 
     func invalidate() {
+        revision &+= 1
         cached = nil
     }
 

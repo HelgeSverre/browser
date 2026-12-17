@@ -27,10 +27,10 @@ final class InlineFrameDocument {
     private(set) var page: Page
     private var document: InlineFrameBudget.Reservation?
     private var body: InlineFrameBudget.Reservation?
-    private var layout: LayoutEngine?
+    fileprivate var layout: LayoutEngine?
     private var painted: LayoutResult?
     private var viewport: LayoutViewport?
-    private var scroll = 0.0
+    fileprivate private(set) var scroll = 0.0
     private var started = false
     private var inlineLoad: ContinuousClock.Instant?
     private(set) var navigation: FrameNavigation?
@@ -246,12 +246,56 @@ extension Page {
         return (focus, programmatic, documentOwners)
     }
 
-    package func scrollInlineDocument(_ documentID: ObjectIdentifier, by delta: Double) -> Bool {
-        for frame in inlineFrames.values {
-            if ObjectIdentifier(frame.page.document) == documentID { return frame.scroll(by: delta) }
-            if frame.page.scrollInlineDocument(documentID, by: delta) { return true }
+    /// Chain a wheel event through enclosing elements and child viewports before
+    /// letting the window scroll. A sibling frame must never consume the event.
+    package func scroll(
+        in documentID: ObjectIdentifier,
+        at nodeID: ObjectIdentifier?,
+        by delta: Double,
+        layout: LayoutEngine?
+    ) -> Bool {
+        scrollWithinDocument(documentID, at: nodeID, by: delta, layout: layout) ?? false
+    }
+
+    private func scrollWithinDocument(
+        _ documentID: ObjectIdentifier,
+        at nodeID: ObjectIdentifier?,
+        by delta: Double,
+        layout: LayoutEngine?
+    ) -> Bool? {
+        if ObjectIdentifier(document) == documentID {
+            guard let nodeID else { return false }
+            return layout?.scroll(at: nodeID, by: delta) == true
         }
-        return false
+        for (id, frame) in inlineFrames {
+            if let handled = frame.page.scrollWithinDocument(
+                documentID,
+                at: nodeID,
+                by: delta,
+                layout: frame.layout
+            ) {
+                return handled || frame.scroll(by: delta) || layout?.scroll(at: id, by: delta) == true
+            }
+        }
+        return nil
+    }
+
+    /// Unwind the embedding chain in local CSS pixels, starting in the focused document.
+    package func reveal(_ id: ObjectIdentifier, in result: LayoutResult, layout: LayoutEngine) -> CGRect? {
+        if let target = result.programmaticFocusTargets.first(where: { $0.id == id }) {
+            return layout.reveal(id, rect: target.bounds)
+        }
+        for (element, viewport) in result.embeddedViewports {
+            guard let frame = inlineFrames[element], let child = frame.paintedResult,
+                let childLayout = frame.layout,
+                var rect = frame.page.reveal(id, in: child, layout: childLayout)
+            else { continue }
+            let previous = frame.scroll
+            _ = frame.scroll(by: rect.verticalRevealOffset(in: viewport.size.rect))
+            rect = rect.offsetBy(dx: viewport.minX, dy: viewport.minY - (frame.scroll - previous))
+            return layout.reveal(element, rect: rect)
+        }
+        return nil
     }
 
     private func interactionRegions(
@@ -324,20 +368,29 @@ extension Page {
         in result: LayoutResult,
         order: KeyPath<LayoutResult, [FocusTarget]>,
         origin: CGPoint,
+        clip: CGRect? = nil,
         _ visit: (FocusTarget, ObjectIdentifier) -> Void
     ) {
         let documentID = ObjectIdentifier(document)
         for target in result[keyPath: order] {
             if let viewport = result.embeddedViewports[target.id] {
                 guard let frame = inlineFrames[target.id], let child = frame.paintedResult else { continue }
+                let visible = target.scrollClip?.intersection(viewport) ?? viewport
+                let bounds = visible.offsetBy(dx: origin.x, dy: origin.y)
                 frame.page.visitFocusTargets(
                     in: child,
                     order: order,
                     origin: viewport.origin.translated(by: origin),
+                    clip: clip?.intersection(bounds) ?? bounds,
                     visit
                 )
+            } else if let clip {
+                var child = translated(target, by: origin)
+                let local = target.scrollClip?.offsetBy(dx: origin.x, dy: origin.y)
+                child.scrollClip = local?.intersection(clip) ?? clip
+                visit(child, documentID)
             } else {
-                visit(origin == .zero ? target : translated(target, by: origin), documentID)
+                visit(target, documentID)
             }
         }
     }

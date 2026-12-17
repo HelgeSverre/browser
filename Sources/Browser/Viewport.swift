@@ -12,6 +12,7 @@ struct FrameRequest: Sendable, Equatable {
     var scroll: Double
     var revision: UInt64 = 0
     var selectionPalette: SelectionPalette = .fallback
+    var revealTarget: ObjectIdentifier?
 }
 
 struct Frame: Sendable {
@@ -180,8 +181,13 @@ actor Content {
         return (layout ?? paintedLayout)?.selectedText(in: range)
     }
 
-    func scrollInlineDocument(_ documentID: ObjectIdentifier, by delta: Double) -> Bool {
-        page?.scrollInlineDocument(documentID, by: delta) ?? false
+    func scroll(at hit: DocumentHitRegion, by delta: Double) -> Bool {
+        page?.scroll(
+            in: hit.documentID,
+            at: hit.nodeID,
+            by: delta,
+            layout: paintedLayout
+        ) == true
     }
 
     func frame(for request: FrameRequest, target: WindowTarget?) throws -> Frame? {
@@ -200,13 +206,20 @@ actor Content {
         try Task.checkCancellation()
         let range = ScrollRange(viewportHeight: request.size.height, contentHeight: layout.contentHeight)
         let desired = pendingFragment.map { layout.scrollOffset(forFragment: $0) } ?? request.scroll
-        let offset = range.clamped(desired)
+        var offset = range.clamped(desired)
         pendingFragment = nil
-        let result = layout.paint(
-            scroll: offset,
-            selection: textSelection.range,
-            palette: request.selectionPalette
-        )
+        func paint() -> LayoutResult {
+            layout.paint(scroll: offset, selection: textSelection.range, palette: request.selectionPalette)
+        }
+        var result = paint()
+        if let id = request.revealTarget,
+            let rect = page.reveal(id, in: result, layout: layout)
+        {
+            offset = range.clamped(
+                offset + rect.verticalRevealOffset(in: CGRect(origin: .zero, size: request.size))
+            )
+            result = paint()
+        }
         let focusTargets = page.compositedFocusTargets(in: result)
         let image: CGImage?
         if let target {
@@ -220,6 +233,7 @@ actor Content {
         paintedLayout = layout
         var completed = request
         completed.scroll = offset
+        completed.revealTarget = nil
         return Frame(
             image: image,
             links: result.links,
@@ -507,16 +521,25 @@ final class Viewport: NSView, NSMenuItemValidation {
     override func scrollWheel(with event: NSEvent) {
         let delta = -event.scrollingDeltaY * (event.hasPreciseScrollingDeltas ? 1 : 28)
         let point = convert(event.locationInWindow, from: nil)
-        guard let viewport = frameData?.viewport(at: point) else {
+        scroll(at: point, by: delta)
+    }
+
+    func scroll(at point: CGPoint, by delta: Double) {
+        guard let frame = frameData, let hit = frame.hit(at: point),
+            hit.documentID != frame.documentID || hit.hasWheelTarget
+        else {
             scroll(by: delta)
             return
         }
+        let documentID = frame.documentID
         Task { [weak self, content] in
-            guard let self else { return }
-            if await content.scrollInlineDocument(viewport.documentID, by: delta) {
-                self.requestFrame()
+            let changed = await content.scroll(at: hit, by: delta)
+            guard let self, frameData?.documentID == documentID else { return }
+            if changed {
+                revision &+= 1
+                requestFrame()
             } else {
-                self.scroll(by: delta)
+                scroll(by: delta)
             }
         }
     }
@@ -817,7 +840,7 @@ final class Viewport: NSView, NSMenuItemValidation {
         return LayoutViewport(size: size, scale: Double(window?.backingScaleFactor ?? 1))
     }
 
-    private func requestFrame() {
+    private func requestFrame(revealing target: ObjectIdentifier? = nil) {
         guard hasPage, let viewport = layoutViewport else { return }
         let palette = selectionPalette ?? ViewportSelection.palette(in: effectiveAppearance)
         selectionPalette = palette
@@ -826,7 +849,8 @@ final class Viewport: NSView, NSMenuItemValidation {
             scale: viewport.scale,
             scroll: scroll,
             revision: revision,
-            selectionPalette: palette
+            selectionPalette: palette,
+            revealTarget: target ?? pending?.revealTarget.flatMap { $0 == focusedTargetID ? $0 : nil }
         )
         if let active {
             pending = active == request ? nil : request
@@ -966,6 +990,12 @@ final class Viewport: NSView, NSMenuItemValidation {
         }
         if revealFocus {
             revealFocus = false
+            if let clip = target.scrollClip, clip.isNull || target.bounds.verticalRevealOffset(in: clip) != 0
+            {
+                focusOverlay.isHidden = true
+                requestFrame(revealing: id)
+                return
+            }
             let delta = KeyboardNavigation.revealOffset(for: target, in: bounds)
             // Use the scroll position that produced the target's rectangles.
             scroll(to: frame.request.scroll + delta)
@@ -976,8 +1006,9 @@ final class Viewport: NSView, NSMenuItemValidation {
         }
         let path = CGMutablePath()
         for rect in target.rects {
-            guard rect.intersects(bounds) else { continue }
-            path.addRoundedRect(in: rect, cornerWidth: 3, cornerHeight: 3)
+            let visible = target.scrollClip?.intersection(rect) ?? rect
+            guard visible.intersects(bounds) else { continue }
+            path.addRoundedRect(in: visible, cornerWidth: 3, cornerHeight: 3)
         }
         focusOverlay.path = path
         focusOverlay.frame = bounds

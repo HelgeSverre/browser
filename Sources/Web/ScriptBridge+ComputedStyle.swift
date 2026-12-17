@@ -37,6 +37,11 @@ extension ScriptBridge {
     }
 
     private func cssOMValue(_ property: String, in style: [String: String]) -> String {
+        if property == "overflow" {
+            let x = cssOMValue("overflow-x", in: style)
+            let y = cssOMValue("overflow-y", in: style)
+            return x == y ? x : x + " " + y
+        }
         if property == "white-space" {
             return serializedCSSWhiteSpace(
                 collapse: cssOMValue("white-space-collapse", in: style),
@@ -56,6 +61,8 @@ extension ScriptBridge {
 }
 
 private let cssOMInitialValues = [
+    "overflow-x": "visible",
+    "overflow-y": "visible",
     "background-color": "transparent",
     "image-rendering": "auto",
     "color": "black",

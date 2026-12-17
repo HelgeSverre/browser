@@ -51,6 +51,7 @@ package struct DocumentHitRegion: Sendable {
     let containingFrameBoundaries: [Boundary]
 
     package var cursor: String { boundary?.region.cursor ?? "auto" }
+    package var hasWheelTarget: Bool { boundary?.region.hasWheelTarget == true }
 
     package func contains(_ point: CGPoint) -> Bool {
         rect.contains(point)
