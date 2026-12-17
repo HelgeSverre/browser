@@ -3,6 +3,22 @@ import Foundation
 
 /// A document keeps positions across layout tree replacements without retaining removed nodes.
 package final class ElementScrollOffsets {
+    private let revealedRows = NSMapTable<Node, Node>(
+        keyOptions: [.weakMemory, .objectPointerPersonality],
+        valueOptions: .weakMemory
+    )
+
+    /// A new cursor or script selection should come into view. Reflowing
+    /// an unchanged list must preserve a user's wheel position.
+    func revealRow(in box: Box, viewport: CGRect) -> Double {
+        let row =
+            box.children.first { $0.node.userActionState.contains(.listBoxCursor) }
+            ?? box.children.first { $0.node.optionSelected }
+        guard row?.node !== revealedRows.object(forKey: box.node) else { return 0 }
+        revealedRows.setObject(row?.node, forKey: box.node)
+        return row?.frame.verticalRevealOffset(in: viewport) ?? 0
+    }
+
     package var didScroll: ((Node) -> Void)?
     private let positions = NSMapTable<Node, NSValue>(
         keyOptions: [.weakMemory, .objectPointerPersonality],
@@ -77,7 +93,11 @@ extension Box {
         }
         guard isScrollContainer else { return }
         let previous = offsets[node]
-        scrollOffset = clampedOffset(previous)
+        var desired = previous
+        if select != nil, node.isListBox {
+            desired.y += offsets.revealRow(in: self, viewport: CGRect(origin: previous, size: used))
+        }
+        scrollOffset = clampedOffset(desired)
         if scrollOffset != previous { offsets[node] = scrollOffset }
     }
 

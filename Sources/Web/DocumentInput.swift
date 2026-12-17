@@ -108,6 +108,8 @@ final class DocumentInteraction {
     private var keyboardPress: [Node] = []
     private var pendingChanges: UserActionState = []
     private var selectSession: SelectSession?
+    private let listBox = ListBoxInteraction()
+    private weak var pressedListBox: Node?
 
     init(document: Node) {
         self.document = document
@@ -187,21 +189,7 @@ final class DocumentInteraction {
             let pressed = keyboardPress.first
             if !down, details.code == "Space" { releaseKeyboardPress() }
             guard !result.canceled else { break }
-            if down, let focused, focused.isRangeInput, focus.focused === focused, focus.accepts(focused),
-                try rangeInteraction.handle(details, in: focused)
-            {
-                result.handledKeyboardActivation = true
-                break
-            }
-            if down, let focused,
-                try focus.textEditing.handle(
-                    details,
-                    in: focused,
-                    focused: {
-                        self.focus.focused === focused && self.focus.accepts(focused)
-                    }
-                )
-            {
+            if down, let focused, try handleControlKey(details, on: focused) {
                 result.handledKeyboardActivation = true
                 break
             }
@@ -246,16 +234,23 @@ final class DocumentInteraction {
                     focus.focusFromPointer(field)
                     if let field, field === focus.focused {
                         try rangeInteraction.begin(at: mouse.clientX, in: field)
+                        if field.isListBox, let target, target.tag == "option",
+                            !target.optionDisabled, !target.excludedFromInteraction,
+                            target.elementAncestors.first(where: { $0.tag == "select" }) === field
+                        {
+                            pressedListBox = field
+                        }
                         focus.textEditing.point(mouse, in: field, dragging: false)
                     }
                     if let target, canPick(target) { result.selectPicker = openPicker(target) }
                 }
             case .up:
                 let original = press
-                releasePress(cancelRange: false)
+                let list = pressedListBox
+                releasePress(cancelRange: target == nil)
                 if original?.button == 0 { result.changes.insert(.active) }
                 guard let target else { break }
-                try send("mouseup", to: target, mouse: mouse)
+                let allowed = try send("mouseup", to: target, mouse: mouse)
                 try rangeInteraction.commit()
                 // When down and up hit different descendants, click their
                 // nearest common inclusive ancestor, never an unrelated link.
@@ -263,7 +258,19 @@ final class DocumentInteraction {
                     let common = commonAncestor(of: original.path, and: path),
                     !common.excludedFromInteraction, common.elementAncestors.last?.parent === document
                 {
-                    result.link = try activate(common, mouse: mouse)
+                    if let list, let start = original.path.first {
+                        if try send("click", to: common, mouse: mouse), allowed {
+                            try listBox.click(
+                                from: start,
+                                to: target,
+                                modifiers: mouse.modifiers,
+                                in: list,
+                                focus: focus
+                            )
+                        }
+                    } else {
+                        result.link = try activate(common, mouse: mouse)
+                    }
                 }
             case .cancel:
                 if press?.button == 0 { result.changes.insert(.active) }
@@ -276,6 +283,17 @@ final class DocumentInteraction {
         }
         result.changes.formUnion(takePendingChanges())
         return result
+    }
+
+    private func handleControlKey(_ key: KeyboardEventDetails, on field: Node) throws -> Bool {
+        if field.isRangeInput {
+            guard focus.focused === field, focus.accepts(field) else { return false }
+            return try rangeInteraction.handle(key, in: field)
+        }
+        if field.isListBox { return try listBox.key(key, in: field, focus: focus) }
+        return try focus.textEditing.handle(key, in: field) {
+            self.focus.focused === field && self.focus.accepts(field)
+        }
     }
 
     private func canPick(_ select: Node) -> Bool {
@@ -306,6 +324,7 @@ final class DocumentInteraction {
 
     private func releasePress(cancelRange: Bool = true) {
         if cancelRange { rangeInteraction.cancel() }
+        pressedListBox = nil
         focus.textEditing.endDrag()
         if let press, press.button == 0 { set(.active, from: press.path, to: []) }
         press = nil
@@ -320,6 +339,8 @@ final class DocumentInteraction {
 
     private func focusDidChange() {
         if focus.focused !== rangeInteraction.captured { rangeInteraction.cancel() }
+        listBox.reconcile(focus.focused)
+        if focus.focused !== pressedListBox { pressedListBox = nil }
         if focus.focused !== selectSession?.select { selectSession = nil }
         if focus.focused !== keyboardPress.first { releaseKeyboardPress() }
     }

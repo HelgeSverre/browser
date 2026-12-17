@@ -478,7 +478,8 @@ private enum Condition: Sendable {
                 switch node.tag {
                 case "button", "input", "select", "textarea":
                     return node.isDisabledFormControl == (name == "disabled")
-                case "option", "optgroup", "fieldset":
+                case "option": return node.optionDisabled == (name == "disabled")
+                case "optgroup", "fieldset":
                     return (node["disabled"] != nil) == (name == "disabled")
                 default: return false
                 }

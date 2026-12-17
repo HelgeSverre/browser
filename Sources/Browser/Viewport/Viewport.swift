@@ -53,7 +53,14 @@ final class Viewport: NSView, NSMenuItemValidation {
         pasteboard.clearContents()
         pasteboard.setString(text, forType: .string)
     }
-    private(set) var frameData: Frame?
+    private let accessibleLists = AccessibleListBoxes()
+    private(set) var frameData: Frame? {
+        didSet { accessibleLists.update(frameData, in: self) }
+    }
+
+    override func accessibilityChildren() -> [Any]? {
+        (super.accessibilityChildren() ?? []) + accessibleLists.children
+    }
     private(set) var drawing: Task<Void, Never>?
     private(set) var pageTasks: Task<Void, Never>?
     private var wake: AsyncStream<Void>.Continuation?
@@ -649,15 +656,20 @@ final class Viewport: NSView, NSMenuItemValidation {
         return frameData?.programmaticFocusTargets.first { $0.id == focusedTargetID }
     }
 
+    private var focusedListBox: ListBoxSnapshot? {
+        guard let focusedTargetID else { return nil }
+        return frameData?.listBoxes.first { $0.id == focusedTargetID }
+    }
+
     private func handlesKeyboardActivation(_ event: NSEvent) -> Bool {
         switch event.keyDetails.code {
         case "Enter", "NumpadEnter", "Space": return true
         case "ArrowUp", "ArrowDown": return focusedTargetID != nil
-        case "ArrowLeft", "ArrowRight", "Home", "End":
-            guard let focusedControl else { return false }
-            return focusedControl.isRangeInput || focusedControl.acceptsTextInput
         case "Tab": return false
-        default: return focusedControl?.acceptsTextInput == true
+        case "ArrowLeft", "ArrowRight", "Home", "End":
+            if focusedControl?.isRangeInput == true { return true }
+            fallthrough
+        default: return focusedControl?.acceptsTextInput == true || focusedListBox != nil
         }
     }
 
@@ -679,6 +691,12 @@ final class Viewport: NSView, NSMenuItemValidation {
     }
 
     override func selectAll(_ sender: Any?) {
+        if focusedListBox?.multiple == true {
+            var details = KeyboardEventDetails(key: "a", code: "KeyA")
+            details.modifiers.metaKey = true
+            enqueue(.key(details, down: true), documentID: focusedDocumentID)
+            return
+        }
         enqueueSelectionCommand(.selectAll)
     }
 
