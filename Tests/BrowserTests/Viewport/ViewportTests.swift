@@ -859,9 +859,10 @@ struct ViewportTests {
         }
     }
 
-    @Test func listBoxExposesLiveSelectionAndRevealsKeyboardTarget() async throws {
+    @Test(arguments: [false, true])
+    func listBoxExposesLiveSelectionAndRevealsKeyboardTarget(multiple: Bool) async throws {
         let html = """
-            <select size=2 aria-label=Choices>
+            <select size=2 aria-label=Choices \(multiple ? "multiple" : "")>
               <option selected>A<option>B<option disabled>C<option>D
             </select>
             """
@@ -888,6 +889,10 @@ struct ViewportTests {
             #expect(rows[3].isAccessibilitySelected())
             #expect(bounds.height >= rows[3].accessibilityFrameInParentSpace().maxY)
             #expect(view.frameData?.request.scroll == 0)
+            #expect(view.tryToPerform(#selector(NSText.selectAll(_:)), with: nil))
+            await view.pageTasks?.value
+            await view.drawing?.value
+            #expect(list.accessibilityValue() as? String == (multiple ? "A, B, D" : "D"))
         }
     }
 
