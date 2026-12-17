@@ -25,11 +25,11 @@ extension Box {
         (backgroundColor?.w ?? 0) > 0 || !["", "none"].contains(self["background-image"])
     }
 
-    func backgroundBox(_ value: String, in rect: CGRect) -> CGRect {
+    func backgroundBox(_ value: String, in rect: CGRect, slice: InlineSlice = .whole) -> CGRect {
         switch value {
         case "border-box": rect
-        case "content-box": contentBox(in: rect)
-        default: rect.inset(by: border)
+        case "content-box": rect.inset(by: slice.edges(border)).inset(by: slice.edges(padding))
+        default: rect.inset(by: slice.edges(border))
         }
     }
 }
@@ -41,6 +41,7 @@ extension Engine {
         in space: PaintSpace,
         radii: CornerRadii,
         root: Box? = nil,
+        slice: InlineSlice = .whole,
         commands: inout [DrawCommand]
     ) {
         let color = box.backgroundColor
@@ -53,7 +54,7 @@ extension Engine {
 
         func clip(_ index: Int) -> (CGRect, CornerRadii) {
             if root != nil { return (canvas, .zero) }
-            let bounds = box.backgroundBox(clips[index], in: rect)
+            let bounds = box.backgroundBox(clips[index], in: rect, slice: slice)
             return (space.snapped(bounds), radii.inset(from: rect, to: bounds))
         }
         // Color uses the bottom layer's clip even when its image is none.
@@ -73,7 +74,7 @@ extension Engine {
             let layer = layers[index]
             guard layer != "none" else { continue }
             let (bounds, corner) = clip(index)
-            let positioningBox = (root ?? box).backgroundBox(origins[index], in: rect)
+            let positioningBox = (root ?? box).backgroundBox(origins[index], in: rect, slice: slice)
             let area = attachments[index] == "fixed" ? canvas : space.snapped(positioningBox)
             let source = cssResourceURLs(in: layer).first.flatMap { images[$0.value] }
             guard

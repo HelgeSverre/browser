@@ -141,7 +141,7 @@ struct InteractionGeometry {
         }
     }
 
-    mutating func record(_ node: Node, fragment: CGRect) {
+    mutating func record(_ node: Node, fragment: CGRect, decoratedAncestors: Set<ObjectIdentifier>) {
         guard !fragment.isEmpty else { return }
         // The inline formatter supplies the real element, including for
         // generated text. Outlines and keyboard focus use the same line boxes.
@@ -149,6 +149,7 @@ struct InteractionGeometry {
         while let owner = current {
             current = owner.flatTreeParent
             let id = ObjectIdentifier(owner)
+            if owner !== node, decoratedAncestors.contains(id) { continue }
             guard owner.canReceiveInteraction || inlineOutlines.contains(id) else { continue }
             fragments[id, default: []].appendFragment(fragment)
             if painted.insert(id).inserted { paintOrder.append(id) }

@@ -28,7 +28,7 @@ extension Engine {
         let context = inherited ?? FloatContext(width: width)
         var y = 0.0
         var adjoining = AdjoiningMargins()
-        var inlineRun: [(Box, InlineContext?)] = []
+        var inlineRun: [InlineContent] = []
         var hasInFlowBox = false
         let collapseStart = inherited != nil && box.border.top == 0 && box.padding.top == 0
         let collapseEnd =
@@ -73,12 +73,15 @@ extension Engine {
             // ancestors. Keep the original tree for painting and positioning,
             // and carry the inline context only for the runs on either side.
             if child.isInlineContainer {
+                prepare(child, width: width)
                 let inlineParent = InlineContext(child, parent: inlineContext)
+                if inlineParent.decorated { inlineRun.append(.edge(.start, inlineParent)) }
                 for item in child.children where !item.outOfFlow { visit(item, inlineContext: inlineParent) }
+                if inlineParent.decorated { inlineRun.append(.edge(.end, inlineParent)) }
                 return
             }
             if child.display.hasPrefix("inline") || child.node.tag == "#text" {
-                inlineRun.append((child, inlineContext))
+                inlineRun.append(.box(child, inlineContext))
                 return
             }
             flushInlineRun()

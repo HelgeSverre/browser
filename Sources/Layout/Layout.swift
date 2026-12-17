@@ -547,6 +547,7 @@ final class Box {
     var ellipsized: EllipsizedContent?
     var textSources: [TextSource] = []
     var interactionFragments: [(CGRect, Node)] = []
+    var decoratedInlines = Set<ObjectIdentifier>()
     /// Offset from the top border edge to the first baseline of this formatting context.
     var firstBaseline: Double? {
         if let firstFlexBaseline { return firstFlexBaseline }
@@ -781,6 +782,7 @@ final class Engine {
         box.lines.removeAll(keepingCapacity: true)
         box.textSources.removeAll(keepingCapacity: true)
         box.interactionFragments.removeAll(keepingCapacity: true)
+        box.decoratedInlines.removeAll(keepingCapacity: true)
         for index in box.children.indices {
             box.children[index] = reflow(box.children[index], parent: box)
         }
@@ -978,9 +980,12 @@ final class Engine {
             if update.attributesChanged, changed.contains("background-image") || changed.contains("filter") {
                 return false
             }
-            // Inline groups and text visibility are recorded in the line commands.
+            // Inline groups, fragment decorations and text visibility are baked into line commands.
             if box.isInlineContainer || box.node.tag == "#text" {
-                if changed.contains(where: { ["opacity", "filter", "visibility"].contains($0) }) {
+                if changed.contains(where: {
+                    ["opacity", "filter", "visibility"].contains($0) || $0.hasPrefix("background-")
+                        || $0.hasPrefix("border-")
+                }) {
                     return false
                 }
             }
@@ -1182,6 +1187,7 @@ final class Engine {
         box.lines.removeAll(keepingCapacity: true)
         box.textSources.removeAll(keepingCapacity: true)
         box.interactionFragments.removeAll(keepingCapacity: true)
+        box.decoratedInlines.removeAll(keepingCapacity: true)
         let extra = box.extras
         let available = max(0, width - box.margin.horizontal)
         let preferred = box["width"] == "max-content" ? intrinsic(box, width: width, maxContent: true) : nil
@@ -1228,7 +1234,7 @@ final class Engine {
         let h = forcedHeightIsDefinite ? fixed.map { max(minimum, min($0 - extra.height, maximum)) } : nil
         var natural = 0.0
         if box.node.tag == "#text" {
-            natural = inline([(box, nil)], in: box, y: 0, width: w)
+            natural = inline([.box(box, nil)], in: box, y: 0, width: w)
         } else if box.isReplaced {
             natural = h ?? box.iframeViewportSize?.height ?? box.canvasSize?.height ?? 0
         } else if let size = box.nativeControlSize {
