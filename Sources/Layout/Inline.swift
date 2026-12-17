@@ -76,9 +76,17 @@ extension Engine {
     func minimumTextWidth(_ box: Box) -> Double {
         let mode = whitespaceMode(of: box)
         guard mode.wraps else { return preferredInlineWidth(of: box, width: 0, percentagesAreAuto: true) }
+        let breakWithinWords = box.canBreakLongWords(minContent: true)
         var width = 0.0
         for piece in inlinePieces(box, mode: mode) {
-            if case .word(let word) = piece { width = max(width, textWidth(word, box: box)) }
+            guard case .word(let word) = piece else { continue }
+            if breakWithinWords {
+                for cluster in word {
+                    width = max(width, textWidth(String(cluster), box: box))
+                }
+            } else {
+                width = max(width, textWidth(word, box: box))
+            }
         }
         return width
     }
@@ -311,6 +319,14 @@ extension Engine {
 }
 
 extension Box {
+    // CSS Text §5.5: break-word permits emergency wrapping during layout,
+    // but those opportunities do not reduce the min-content size.
+    fileprivate func canBreakLongWords(minContent: Bool = false) -> Bool {
+        let wrapping = self["overflow-wrap"].lowercased()
+        return wrapping == "anywhere" || (!minContent && wrapping == "break-word")
+            || self["word-break"].lowercased() == "break-all"
+    }
+
     fileprivate var changesBaseline: Bool {
         let alignment = self["vertical-align"].lowercased()
         return !alignment.isEmpty && alignment != "baseline"
@@ -509,7 +525,7 @@ private struct InlineLineAccumulator {
         }
         let itemWidth = measure(item)
         let doesWrap = engine.whitespaceMode(of: item.box).wraps
-        if doesWrap, items.isEmpty, itemWidth > width, width > 0, canBreakLongWords(item.box),
+        if doesWrap, items.isEmpty, itemWidth > width, width > 0, item.box.canBreakLongWords(),
             case .text(let text, let box, _, let context, let spacing) = item
         {
             let fragments = breakText(text, box: box, width: width)
@@ -551,7 +567,7 @@ private struct InlineLineAccumulator {
                 flush(.soft, space: boundaryItem.isSpace ? boundaryItem : nil)
                 items = trailing
                 used = lineWidth()
-            } else if canBreakLongWords(item.box) {
+            } else if item.box.canBreakLongWords() {
                 flush(.soft, then: .none)
             }
         }
@@ -1027,12 +1043,6 @@ private struct InlineLineAccumulator {
             // empty inline-block without a native appearance, is meaningful.
             return box.frame.width + box.margin.horizontal
         }
-    }
-
-    private func canBreakLongWords(_ box: Box) -> Bool {
-        let wrapping = box["overflow-wrap"].lowercased()
-        return wrapping == "anywhere" || wrapping == "break-word"
-            || box["word-break"].lowercased() == "break-all"
     }
 
     private func alignedX(for used: Double) -> Double {

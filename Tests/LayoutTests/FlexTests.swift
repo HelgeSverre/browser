@@ -454,6 +454,29 @@ struct FlexTests {
         #expect(frame(of: item.children[1], in: result).minY == frame(of: item.children[0], in: result).maxY)
     }
 
+    @Test(
+        "Only intrinsic word breaks reduce the automatic flex minimum",
+        arguments: ["overflow-wrap:anywhere", "word-break:break-all"]
+    )
+    func wordBreakMinimum(style: String) {
+        let fixture = flexFixture(
+            container: "display:flex; width:160px; align-items:flex-start; font:16px/20px Menlo",
+            items: ["flex:1; overflow-wrap:break-word", "flex:1; \(style)"],
+            contents: ["yellowjacket", "grasshoppers"]
+        )
+        let result = LayoutEngine.render(
+            fixture.document,
+            css: fixture.css,
+            viewport: CGSize(width: 300, height: 200)
+        )
+        let first = frame(of: fixture.items[0], in: result)
+        let second = frame(of: fixture.items[1], in: result)
+        #expect(first.width > 80)
+        #expect(first.height == 20)
+        #expect(second.maxX == frame(of: fixture.container, in: result).maxX)
+        #expect(second.height > first.height)
+    }
+
     @Test("A max-content row fits the measured widths of its text items without shrinking them")
     func fractionalContributions() {
         let fixture = flexFixture(
