@@ -373,7 +373,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `built-ins/String/prototype/at` | 11 | 22 | 0 | 0 |
 | `built-ins/String/prototype/charAt` | 30 | 60 | 0 | 0 |
 | `built-ins/String/prototype/charCodeAt` | 25 | 50 | 0 | 0 |
-| `built-ins/String/prototype/codePointAt` | 16 | 28 | 0 | 4 |
+| `built-ins/String/prototype/codePointAt` | 16 | 32 | 0 | 0 |
 | `built-ins/String/prototype/concat` | 22 | 44 | 0 | 0 |
 | `built-ins/String/prototype/constructor` | 2 | 4 | 0 | 0 |
 | `built-ins/String/prototype/endsWith` | 27 | 54 | 0 | 0 |
@@ -407,7 +407,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `built-ins/String/prototype/valueOf` | 7 | 12 | 2 | 0 |
 | `built-ins/String/raw` | 30 | 60 | 0 | 0 |
 | `built-ins/StringIteratorPrototype` | 2 | 4 | 0 | 0 |
-| `built-ins/StringIteratorPrototype/next` | 5 | 8 | 0 | 2 |
+| `built-ins/StringIteratorPrototype/next` | 5 | 10 | 0 | 0 |
 | `built-ins/Symbol` | 12 | 22 | 0 | 0 |
 | `built-ins/Symbol/asyncDispose` | 3 | 2 | 4 | 0 |
 | `built-ins/Symbol/asyncIterator` | 2 | 2 | 2 | 0 |
@@ -447,8 +447,8 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `built-ins/WeakSet/prototype/has` | 20 | 40 | 0 | 0 |
 | `built-ins/decodeURI` | 55 | 88 | 0 | 22 |
 | `built-ins/decodeURIComponent` | 56 | 90 | 0 | 22 |
-| `built-ins/encodeURI` | 31 | 50 | 0 | 12 |
-| `built-ins/encodeURIComponent` | 31 | 50 | 0 | 12 |
+| `built-ins/encodeURI` | 31 | 60 | 0 | 2 |
+| `built-ins/encodeURIComponent` | 31 | 60 | 0 | 2 |
 | `built-ins/eval` | 10 | 20 | 0 | 0 |
 | `built-ins/global` | 29 | 50 | 0 | 6 |
 | `built-ins/isFinite` | 15 | 30 | 0 | 0 |
@@ -560,13 +560,13 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `language/expressions/function/early-errors` | 4 | 8 | 0 | 0 |
 | `language/expressions/function/forbidden-ext/b1` | 2 | 2 | 0 | 0 |
 | `language/expressions/function/forbidden-ext/b2` | 3 | 3 | 0 | 0 |
-| `language/expressions/greater-than` | 49 | 95 | 0 | 2 |
+| `language/expressions/greater-than` | 49 | 97 | 0 | 0 |
 | `language/expressions/greater-than-or-equal` | 43 | 85 | 0 | 0 |
 | `language/expressions/grouping` | 9 | 16 | 0 | 0 |
 | `language/expressions/in` | 36 | 69 | 0 | 0 |
 | `language/expressions/instanceof` | 43 | 85 | 0 | 0 |
 | `language/expressions/left-shift` | 45 | 89 | 0 | 0 |
-| `language/expressions/less-than` | 45 | 87 | 0 | 2 |
+| `language/expressions/less-than` | 45 | 89 | 0 | 0 |
 | `language/expressions/less-than-or-equal` | 47 | 93 | 0 | 0 |
 | `language/expressions/logical-and` | 18 | 33 | 1 | 0 |
 | `language/expressions/logical-assignment` | 81 | 138 | 0 | 0 |
@@ -741,7 +741,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `language/types/string` | 24 | 48 | 0 | 0 |
 | `language/types/undefined` | 8 | 15 | 0 | 0 |
 | `language/white-space` | 67 | 134 | 0 | 0 |
-| **Total** | 32537 | 53581 | 9176 | 173 |
+| **Total** | 32537 | 53611 | 9176 | 143 |
 
 ## Skipped
 
@@ -783,7 +783,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | Category | Scenarios |
 | --- | ---: |
 | limit | 106 |
-| assertion | 45 |
+| assertion | 15 |
 | exception: ReferenceError | 14 |
 | exception: SyntaxError | 6 |
 | exception: TypeError | 2 |
