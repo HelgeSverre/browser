@@ -47,7 +47,7 @@ import Web
     }
 
     @Test(arguments: [false, true])
-    func clientDimensionsProvideViewportAndPaddingBoxSizes(quirks: Bool) async throws {
+    func elementDimensionsDistinguishViewportPaddingAndBorderBoxes(quirks: Bool) async throws {
         let page = Page(
             html: """
                 \(quirks ? "" : "<!doctype html>")
@@ -66,17 +66,18 @@ import Web
             """
             const root = \(quirks ? "document.body" : "document.documentElement");
             const box = document.querySelector("section");
-            const size = el => [el.clientWidth, el.clientHeight].join("x");
-            const initial = [size(root), size(box), size(box.firstElementChild)];
+            const client = el => [el.clientWidth, el.clientHeight].join("x");
+            const offset = el => [el.offsetWidth, el.offsetHeight].join("x");
+            const initial = [client(root), client(box), offset(box), client(box.firstElementChild)];
             box.setAttribute("style", "width: 23px");
-            initial.push(size(box));
+            initial.push(client(box), offset(box));
             box.remove();
-            document.title = initial.concat(size(box)).join();
+            document.title = initial.concat(client(box), offset(box)).join();
             """,
             in: page.console,
             session: session
         )
-        #expect(page.title == "120x90,20x10,0x0,27x10,0x0")
+        #expect(page.title == "120x90,20x10,22x12,0x0,27x10,29x12,0x0,0x0")
     }
 
     @Test func clientRectsFollowLinesAndDetachments() async throws {
@@ -87,18 +88,19 @@ import Web
             """
             const span = document.querySelector('span'), lines = span.getClientRects();
             const box = span.getBoundingClientRect();
+            const spansLines = span.offsetHeight === Math.round(lines[1].bottom - lines[0].top);
             let rejected = false;
             try { Element.prototype.getClientRects.call(document) } catch (e) { rejected = e instanceof TypeError }
             span.remove();
             lines[0].width = -2;
             document.title = [lines.length, lines[0].top < lines[1].top, lines[0].left === lines[0].x - 2,
-                box.top === lines[0].top, box.bottom === lines[1].bottom, span.getClientRects().length,
+                box.top === lines[0].top, box.bottom === lines[1].bottom, spansLines, span.getClientRects().length,
                 span.getBoundingClientRect().width, rejected, lines.item(2) === null, lines[2] === undefined].join();
             """,
             in: page.console,
             session: session
         )
-        #expect(page.title == "2,true,true,true,true,0,0,true,true,true")
+        #expect(page.title == "2,true,true,true,true,true,0,0,true,true,true")
         #expect(page.diagnostics.isEmpty)
     }
 
