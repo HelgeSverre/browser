@@ -22,6 +22,25 @@ package enum SVGImage {
         )
     }
 
+    package static func standalone(_ node: Node) -> DecodedImage? {
+        let size = intrinsicSize(node)
+        // Use the CSS default object size for a preview of large vectors.
+        // Paint requests the actual backing dimensions after layout.
+        let preview = size.fittedImageSize(in: CGSize(width: 300, height: 150), fit: "scale-down")
+        guard let bitmap = rasterizeStandalone(node, size: preview) else { return nil }
+        var image = DecodedImage(bitmap: bitmap, naturalSize: size)
+        image.hasIntrinsicDimensions = node["width"] != nil || node["height"] != nil
+        var cached: CGImage?
+        image.rasterize = { target in
+            if let cached, CGFloat(cached.width) == target.width, CGFloat(cached.height) == target.height {
+                return cached
+            }
+            cached = rasterizeStandalone(node, size: target)
+            return cached
+        }
+        return image
+    }
+
     static func intrinsicSize(_ node: Node) -> CGSize {
         let viewBox = ViewBox(node["viewBox"])
         let width = svgNumber(node["width"]) ?? viewBox?.width ?? 300

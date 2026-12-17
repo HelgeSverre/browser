@@ -27,7 +27,9 @@ struct ResponsiveImage: Hashable {
             let size = image.naturalSize
             let natural = CGSize(width: size.width / density, height: size.height / density)
             guard natural.width.isFinite, natural.height.isFinite else { return image }
-            return DecodedImage(bitmap: image.bitmap, naturalSize: natural, cropSource: image.cropSource)
+            var adjusted = image
+            adjusted.naturalSize = natural
+            return adjusted
         }
     }
 

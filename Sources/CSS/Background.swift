@@ -32,6 +32,26 @@ func background(_ value: String, make: (String, String) -> Declaration) -> [Decl
     ]
 }
 
+let maskLonghands = [
+    "mask-image", "mask-position", "mask-size", "mask-repeat", "mask-origin", "mask-clip",
+]
+
+/// A single CSS image mask shares background positioning and repeat syntax.
+func mask(_ value: String, make: (String, String) -> Declaration) -> [Declaration] {
+    if CSSPropertyValue.cssWideKeywords.contains(value.lowercased()) {
+        return maskLonghands.map { make($0, value) }
+    }
+    guard let layer = BackgroundLayer(value, permitsColor: false, mask: true) else { return [] }
+    return [
+        make("mask-image", layer.image),
+        make("mask-position", layer.position),
+        make("mask-size", layer.size),
+        make("mask-repeat", layer.repeatStyle),
+        make("mask-origin", layer.origin),
+        make("mask-clip", layer.clip),
+    ]
+}
+
 private struct BackgroundLayer {
     var image = "none"
     var position = "0% 0%"
@@ -42,7 +62,8 @@ private struct BackgroundLayer {
     var clip = "border-box"
     var color: String?
 
-    init?(_ source: String, permitsColor: Bool) {
+    init?(_ source: String, permitsColor: Bool, mask: Bool = false) {
+        if mask { origin = "border-box" }
         let sections = splitTopLevel(source, separator: "/")
         guard !source.isEmpty, !source.hasSuffix("/"), (1...2).contains(sections.count) else { return nil }
         var sawImage = false
@@ -57,7 +78,7 @@ private struct BackgroundLayer {
                 let lower = token.lowercased()
                 switch lower {
                 case "scroll", "fixed", "local":
-                    guard !sawAttachment else { return nil }
+                    guard !mask, !sawAttachment else { return nil }
                     attachment = lower
                     sawAttachment = true
                 case "repeat", "no-repeat", "space", "round", "repeat-x", "repeat-y":

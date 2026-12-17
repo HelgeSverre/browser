@@ -12,8 +12,18 @@ public struct DecodedImage {
     }
 
     public let bitmap: CGImage
-    public let naturalSize: CGSize
+    public package(set) var naturalSize: CGSize
     package let cropSource: CGImage?
+    package var hasIntrinsicDimensions = true
+    package var rasterize: ((CGSize) -> CGImage?)?
+
+    /// Vector sources can draw directly on the destination backing grid.
+    package func bitmap(for size: CGSize, scale: Double) -> CGImage {
+        guard let rasterize else { return bitmap }
+        let target = CGSize(width: ceil(size.width * scale), height: ceil(size.height * scale))
+        if target.width == CGFloat(bitmap.width), target.height == CGFloat(bitmap.height) { return bitmap }
+        return rasterize(target) ?? bitmap
+    }
 
     public init(_ bitmap: CGImage) {
         self.init(bitmap: bitmap, naturalSize: CGSize(width: bitmap.width, height: bitmap.height))

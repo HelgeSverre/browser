@@ -91,7 +91,7 @@ public enum SoftwareRenderer {
     }
 }
 
-private final class SoftwarePass {
+final class SoftwarePass {
     let scale: Double
     private var glyphMask = GlyphMask()
     private let images = ImageResourceCache<CGImage>()
@@ -253,7 +253,26 @@ private final class SoftwarePass {
                 defer { context.restoreGState() }
                 let rect = pixelRect(allocation, scale: 1 / scale)
                 context.setAlpha(effects.opacity)
-                if effects.filters.isEmpty {
+                if effects.needsRasterization {
+                    // Resolve coverage in the element's own coordinate space,
+                    // then rotate the masked result about its transform origin.
+                    let local = rect.applying(effects.transform.inverted())
+                    let source = pixelRect(local, scale: scale).integral
+                    var layer = try rasterize(commands, in: source)
+                    if !effects.filters.isEmpty { layer.apply(effects) }
+                    let image = try layer.makeImage()
+                    let coverage = try effects.mask.map {
+                        try rasterize([.clip($0.clip, radii: .zero), $0.command, .restore], in: source)
+                            .makeImage()
+                    }
+                    context.concatenate(effects.transform)
+                    let area = pixelRect(source, scale: 1 / scale)
+                    withFlippedRect(area, in: context) {
+                        let target = CGRect(origin: .zero, size: area.size)
+                        if let coverage { context.clip(to: target, mask: coverage) }
+                        context.draw(image, in: target)
+                    }
+                } else if effects.filters.isEmpty {
                     context.clip(to: rect)
                     context.beginTransparencyLayer(auxiliaryInfo: nil)
                     defer { context.endTransparencyLayer() }

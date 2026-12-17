@@ -1,7 +1,5 @@
 import CoreGraphics
-import DOM
 import Foundation
-import HTML
 import ImageIO
 import Layout
 import UniformTypeIdentifiers
@@ -69,25 +67,7 @@ enum IconDecoder {
     }
 
     private static func vector(_ data: Data, target: Int) -> CGImage? {
-        guard let text = String(data: data, encoding: .utf8) else { return nil }
-        var source = text.drop(while: { $0 == "\u{FEFF}" || $0.isWhitespace })
-        while source.hasPrefix("<?xml") || source.hasPrefix("<!--") {
-            let terminator = source.hasPrefix("<!--") ? "-->" : "?>"
-            guard let end = source.range(of: terminator) else { return nil }
-            source = source[end.upperBound...].drop(while: \.isWhitespace)
-        }
-
-        // HTML recovery can synthesize a document around fragments or leave
-        // elements open at EOF. Only accept one complete, standalone SVG root.
-        let markup = source.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard markup.hasPrefix("<svg"), markup.hasSuffix("</svg>") else { return nil }
-        let fragment = HTMLParser.parseInert(markup, fragmentContext: Node(tag: "div"))
-        guard fragment.children.count == 1, let svg = fragment.children.first, svg.tag == "svg",
-            svg.namespace == .svg
-        else { return nil }
-        if let namespace = svg.attribute(qualified: "xmlns"), namespace.value != NodeNamespace.svg.uri {
-            return nil
-        }
+        guard let svg = SVGImage.parse(data) else { return nil }
         return SVGImage.rasterizeStandalone(svg, size: CGSize(width: target, height: target))
     }
 }

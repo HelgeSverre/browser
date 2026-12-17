@@ -2380,6 +2380,41 @@ import Web
         #expect(firstPixel[3] == 255)
     }
 
+    @Test func standaloneSVGImagesAndVariableMasksUseTheirOwnViewports() async throws {
+        let vector = """
+            <svg xmlns="http://www.w3.org/2000/svg" width="12" height="6">
+              <rect width="6" height="6" fill="blue"/>
+            </svg>
+            """
+        let source = "data:image/svg+xml;base64," + Data(vector.utf8).base64EncodedString()
+        let mask =
+            "data:image/svg+xml,%3Csvg viewBox='0,0,4,3'%3E%3Cpath fill='%2300f' d='M0 0H4V3H0Z'/%3E%3C/svg%3E"
+        let page = Page(
+            html: """
+                <style>div { --shape: url("\(mask)"); mask: var(--shape) no-repeat; background:red; height:9px }</style>
+                <img src="\(source)"><div></div>
+                """,
+            url: origin
+        )
+        try await page.prepare(session: BrowserSession())
+        let result = page.layout(viewport: CGSize(width: 80, height: 60))
+        let image = try #require(page.document.descendants.first { $0.tag == "img" })
+        #expect(result.frames[ObjectIdentifier(image)]?.size == CGSize(width: 12, height: 6))
+        let layer = try #require(
+            result.displayList.commands.compactMap { command -> ImageMask? in
+                guard case .group(_, let effects, _) = command else { return nil }
+                return effects.mask
+            }.first
+        )
+        // A viewBox supplies the aspect ratio. Auto sizing fits the 9px height.
+        #expect(layer.bounds.size == CGSize(width: 12, height: 9))
+        let context = try imageContext(width: 1, height: 1)
+        context.draw(layer.image, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+        let pixel = try #require(context.data).assumingMemoryBound(to: UInt8.self)
+        #expect(pixel[2] == 255 && pixel[3] == 255)
+        #expect(page.diagnostics.isEmpty)
+    }
+
     @Test func binaryDataImagesReplaceFallbackContentAndPreserveTheStyleAttribute() async throws {
         let encoded = try pixel.map { String(format: "%%%02X", $0) }.joined()
         let source = "data:image/png,\(encoded)"

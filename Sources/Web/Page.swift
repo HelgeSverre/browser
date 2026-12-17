@@ -1273,7 +1273,18 @@ public final class Page {
 
     private func decodedImage(_ file: Response, crop: Bool) -> DecodedImage? {
         if let existing = decodedImages[file.url] { return existing }
-        guard let image = Self.decode(file.data, keepCropSource: crop) else { return nil }
+        let image: DecodedImage
+        if file.mimeType == "image/svg+xml"
+            || (file.mimeType == nil && file.url.pathExtension.lowercased() == "svg")
+        {
+            guard let root = SVGImage.parse(file.data), let decoded = SVGImage.standalone(root) else {
+                return nil
+            }
+            image = decoded
+        } else {
+            guard let decoded = Self.decode(file.data, keepCropSource: crop) else { return nil }
+            image = decoded
+        }
         decodedImages[file.url] = image
         return image
     }
@@ -1707,7 +1718,7 @@ public final class Page {
         var result = ""
         var cursor = css.startIndex
         for reference in cssResourceURLs(in: css) {
-            guard let target = URL(string: reference.value, relativeTo: base)?.absoluteURL,
+            guard let target = Resources.resolve(reference.value, relativeTo: base),
                 target.absoluteString != reference.value
             else { continue }
             result += css[cursor..<reference.range.lowerBound]
