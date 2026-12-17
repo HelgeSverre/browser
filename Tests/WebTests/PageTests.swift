@@ -2186,7 +2186,7 @@ import Web
         #expect(try await page.runDueTask(session: BrowserSession(), input: up)?.link?.href == "/inside")
 
         let child = try #require(page.documentViewports(in: first).first)
-        #expect(page.scrollInlineDocument(child.documentID, by: 30))
+        #expect(page.scroll(in: child.documentID, at: inside.nodeID, by: 30, layout: nil))
         let scrolled = page.layout(viewport: viewport)
         #expect(
             page.inputRegions(in: scrolled).contains {

@@ -38,6 +38,7 @@ public final class Page {
     private var layeredSheet: (source: String, sheet: StyleSheet)?
     package private(set) var authorSheetParseCount = 0
     private var viewportWidth: Double = 0
+    private let scrollOffsets = ElementScrollOffsets()
     package var workerScriptLoader: WorkerScriptLoader?
     private(set) var framePolicy: ScriptPolicy?
     private(set) var permitsScripting = false
@@ -255,6 +256,7 @@ public final class Page {
             fontSources: loadedFonts,
             scale: scale,
             scrollbarStyle: scrollbarStyle,
+            scrollOffsets: scrollOffsets,
             canvasProvider: permitsScripting
                 ? { [weak self] node in
                     (CanvasDimensions(node).size, self?.scripts?.canvases.image(for: node))

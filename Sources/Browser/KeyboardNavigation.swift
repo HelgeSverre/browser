@@ -92,12 +92,6 @@ enum KeyboardNavigation {
 
     /// CSSOM View nearest-edge alignment leaves a target spanning the viewport in place.
     static func revealOffset(for target: FocusTarget, in viewport: CGRect) -> Double {
-        let bounds = target.rects.reduce(CGRect.null) { $0.union($1) }
-        guard !bounds.isNull else { return 0 }
-        let top = bounds.minY - viewport.minY
-        let bottom = bounds.maxY - viewport.maxY
-        if top < 0, bottom < 0 { return max(top, bottom) }
-        if top > 0, bottom > 0 { return min(top, bottom) }
-        return 0
+        target.bounds.verticalRevealOffset(in: viewport)
     }
 }

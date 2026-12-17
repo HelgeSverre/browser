@@ -145,6 +145,13 @@ enum CSSPropertyValue {
         else { return nil }
 
         switch name {
+        case "overflow", "overflow-x", "overflow-y":
+            let axes = splitWhitespace(input.lowercased())
+            guard (1...(name == "overflow" ? 2 : 1)).contains(axes.count),
+                axes.allSatisfy({ ["visible", "clip", "hidden", "auto", "scroll", "overlay"].contains($0) })
+            else { return nil }
+            let values = axes.map { $0 == "overlay" ? "auto" : $0 }
+            return values.first == values.last ? values.first : values.joined(separator: " ")
         case "float":
             let keyword = input.lowercased()
             return ["left", "right", "none", "inline-start", "inline-end"].contains(keyword) ? keyword : nil

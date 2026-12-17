@@ -91,9 +91,7 @@ extension Engine {
                 // A measured content basis also supplies the automatic minimum
                 // for a non-scrollable item (Flexbox §4.5).
                 if !base.definite, item["min-height"].isEmpty || item["min-height"] == "auto",
-                    !["overflow", "overflow-x", "overflow-y"].contains(where: {
-                        ["auto", "scroll", "hidden"].contains(item[$0])
-                    })
+                    !item.overflow.scrollable
                 {
                     items[index].minimum = min(base.size, limits.upperBound)
                 }
