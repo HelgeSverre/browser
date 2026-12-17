@@ -444,6 +444,10 @@ extension ViewportTests {
         #expect(titles.contains("New Tab") && titles.contains("Reload") && titles.contains("Move Tab Left"))
         // An alternate key of a command is not a second item.
         #expect(titles.filter { $0 == "Show Next Tab" }.count == 1)
+        // A rule only stands between two commands: never first, last or beside another rule.
+        let rules = titles.map(\.isEmpty)
+        #expect(rules.first == false && rules.last == false)
+        #expect(!zip(rules, rules.dropFirst()).contains { $0 && $1 })
         // The keys are shown, read as each item's help.
         let shown = try items(of: menu)
         func help(_ title: String) -> String? {
