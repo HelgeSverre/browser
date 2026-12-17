@@ -3,8 +3,10 @@ import Synchronization
 /// A producer can wake the document executor, but only the executor delivers
 /// a message to the script realm, in deadline order with its other tasks.
 final class DocumentInbox<Message: Sendable>: Sendable {
+    typealias Entry = (message: Message, ready: ContinuousClock.Instant)
+
     private struct State {
-        var replies: [(message: Message, ready: ContinuousClock.Instant)] = []
+        var replies: [Entry] = []
         var wake: (@Sendable () -> Void)?
     }
 
@@ -29,11 +31,11 @@ final class DocumentInbox<Message: Sendable>: Sendable {
         wake?()
     }
 
-    func take(before deadline: ContinuousClock.Instant?) -> Message? {
+    func take(before deadline: ContinuousClock.Instant?) -> Entry? {
         state.withLock { state in
             guard let first = state.replies.first else { return nil }
             if let deadline, deadline < first.ready { return nil }
-            return state.replies.removeFirst().message
+            return state.replies.removeFirst()
         }
     }
 

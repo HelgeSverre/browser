@@ -358,7 +358,7 @@ final class ScriptFetches {
         // A completed response already in the inbox wins through the deadline,
         // even when a long script delayed the document's next networking task.
         let limit = min(cutoff, expiry?.value ?? cutoff)
-        guard let reply = inbox.take(before: limit) else {
+        guard let reply = inbox.take(before: limit)?.message else {
             guard let expiry, expiry.value <= cutoff, case .stream(let update) = consumers[expiry.key] else {
                 return false
             }
