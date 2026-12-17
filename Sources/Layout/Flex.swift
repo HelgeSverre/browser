@@ -114,6 +114,7 @@ extension Engine {
             let base = flexBase(
                 item,
                 basis: basis,
+                canShrink: properties.shrink > 0,
                 isColumn: isColumn,
                 mainIsDefinite: mainIsDefinite,
                 availableMain: availableMain,
@@ -353,6 +354,7 @@ extension Engine {
     fileprivate func flexBase(
         _ box: Box,
         basis: Double?,
+        canShrink: Bool,
         isColumn: Bool,
         mainIsDefinite: Bool,
         availableMain: Double,
@@ -360,7 +362,14 @@ extension Engine {
     ) -> (size: Double, definite: Bool) {
         if let basis { return (basis, true) }
         if !isColumn {
-            return flexWidth(of: box, width: availableMain, percentagesAreAuto: !mainIsDefinite)
+            // A nonshrinking item keeps its full max-content basis even
+            // when it overflows the row (Flexbox §9.2 and §9.7).
+            return flexWidth(
+                of: box,
+                width: availableMain,
+                percentagesAreAuto: !mainIsDefinite,
+                maxContent: !canShrink
+            )
         }
         if let explicit = box.dimension("height", availableMain, percentagesAreAuto: !mainIsDefinite) {
             return (max(0, explicit), true)
@@ -383,7 +392,7 @@ extension Engine {
         return height
     }
 
-    private func flexWidth(of item: Box, width: Double, percentagesAreAuto: Bool, maxContent: Bool = false)
+    private func flexWidth(of item: Box, width: Double, percentagesAreAuto: Bool, maxContent: Bool)
         -> (
             size: Double, definite: Bool
         )
@@ -391,14 +400,17 @@ extension Engine {
         if let specified = item.dimension("width", width, percentagesAreAuto: percentagesAreAuto) {
             return (specified, true)
         }
-        // A font advance can fall between layout units. Round each item up in
-        // both passes so a max-content row fits the sum of its flex bases.
+        // The item can resolve its own width against the row. Its descendants
+        // depend on the width we are measuring, so their percentages are cyclic
+        // until final layout (CSS Sizing §5.2.1).
         let measured = intrinsicContentWidth(
             of: item,
             width: width,
-            percentagesAreAuto: percentagesAreAuto,
+            percentagesAreAuto: true,
             maxContent: maxContent
         )
+        // A font advance can fall between layout units. Round each item up in
+        // both passes so a max-content row fits the sum of its flex bases.
         return (max(0, measured).layoutUnit(.up, scale: scale), false)
     }
 

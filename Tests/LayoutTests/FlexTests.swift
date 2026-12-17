@@ -457,6 +457,29 @@ struct FlexTests {
         }
     }
 
+    @Test(
+        "A percentage child resolves against the flex item's final width",
+        arguments: [(240, 40, 100), (180, 28, 50), (180, 220, 100)]
+    )
+    func percentageChild(available: Int, content: Int, percentage: Int) {
+        let fixture = flexFixture(
+            container: "display:flex; width:\(available)px",
+            items: ["flex-shrink:0", "flex-grow:1"]
+        )
+        let child = Node(tag: "div")
+        child.append(Node(tag: "i"))
+        fixture.items[0].append(child)
+        let result = LayoutEngine.render(
+            fixture.document,
+            css: fixture.css
+                + "#item0 > div { display:flex; width:\(percentage)% } i { width:\(content)px }",
+            viewport: CGSize(width: 320, height: 80)
+        )
+        #expect(width(of: fixture.items[0], in: result) == CGFloat(content))
+        #expect(width(of: child, in: result) == CGFloat(content * percentage) / 100)
+        #expect(width(of: fixture.items[1], in: result) == CGFloat(max(0, available - content)))
+    }
+
     @Test("A shrink-to-fit flex row allows its nested items to wrap", arguments: [140, 170])
     func nestedWrapping(available: Int) {
         let fixture = flexFixture(

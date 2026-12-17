@@ -9,7 +9,12 @@ private typealias InlineText = (text: String, box: Box, baselineRoot: Box?)
 extension Engine {
     /// Max-content measurement takes forced breaks only. Defer a collapsed
     /// space until the next run, including across inline element boundaries.
-    func preferredInlineWidth(of box: Box, width: Double, percentagesAreAuto: Bool) -> Double {
+    func preferredInlineWidth(
+        of box: Box,
+        width: Double,
+        percentagesAreAuto: Bool,
+        maxContent: Bool = false
+    ) -> Double {
         var maximum = 0.0
         var line = 0.0
         var pendingSpace: Double?
@@ -56,7 +61,12 @@ extension Engine {
                 if end != 0 { append(end) }
             } else {
                 let advance =
-                    intrinsic(item, width: width, percentagesAreAuto: percentagesAreAuto)
+                    intrinsic(
+                        item,
+                        width: width,
+                        percentagesAreAuto: percentagesAreAuto,
+                        maxContent: maxContent
+                    )
                     + item.margin.horizontal
                 if item.display.hasPrefix("inline") {
                     append(advance)

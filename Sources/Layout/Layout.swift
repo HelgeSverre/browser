@@ -1114,7 +1114,12 @@ final class Engine {
                 constraint: maxContent ? .maxContent : .available
             )
         } else {
-            preferred = preferredInlineWidth(of: box, width: avail, percentagesAreAuto: percentagesAreAuto)
+            preferred = preferredInlineWidth(
+                of: box,
+                width: avail,
+                percentagesAreAuto: percentagesAreAuto,
+                maxContent: maxContent
+            )
         }
         let maximum = box.dimension("max-width", width) ?? (maxContent ? .infinity : width)
         return max(box.dimension("min-width", width) ?? 0, min(preferred + box.extras.width, maximum))
