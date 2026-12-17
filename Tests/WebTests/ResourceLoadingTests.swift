@@ -663,6 +663,34 @@ struct ResourceLoadingTests {
         #expect(ModuleLoadingProtocol.referrer(of: "/leaf.js") == nil)
     }
 
+    @Test("A cached import retains its turn when a later timer becomes overdue")
+    func cachedModulePrecedesLaterTimer() async throws {
+        let session = moduleSession()
+        let clock = Mutex(ContinuousClock.now)
+        let page = Page(
+            html: """
+                <script type=module>
+                import * as shared from './shared.js';
+                setTimeout(() => {
+                    import('./shared.js').then(ns => { if (ns === shared) document.title += 'import'; });
+                    setTimeout(() => { document.title += 'timer'; }, 2);
+                    document.title = 'sync';
+                }, 0);
+                </script>
+                """,
+            url: URL(string: "https://modules.example.test/document")!
+        )
+        defer { page.close() }
+        try await page.prepare(session: session, now: { clock.withLock { $0 } })
+        _ = try await page.runDueTask(session: session)
+        #expect(page.title == "sync")
+        clock.withLock { $0 += .milliseconds(10) }
+        while try await page.runDueTask(session: session) != nil {}
+        #expect(page.title == "syncimporttimer")
+        #expect(ModuleLoadingProtocol.paths == ["/shared.js"])
+        #expect(page.diagnostics.isEmpty)
+    }
+
     @Test("Deferred imports inherit credentials from the referring module even with identical base URLs")
     func dynamicImportCredentials() async throws {
         let session = moduleSession()
