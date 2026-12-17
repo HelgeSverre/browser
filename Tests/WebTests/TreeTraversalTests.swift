@@ -847,6 +847,34 @@ import Testing
         )
     }
 
+    @Test func prependUsesTheFirstChildRemainingAfterConversionAndMoves() async throws {
+        try await check(
+            "<i></i><b></b><u></u>",
+            """
+            const [a, b] = root.children, fragment = document.createDocumentFragment();
+            const observer = new MutationObserver(() => {});
+            observer.observe(root, {childList: true});
+            check(root.prepend() === undefined && !observer.takeRecords().length, "no arguments");
+            fragment.prepend("tail");
+            const marker = document.createComment("here");
+            root.prepend(a, b, {toString() { root.insertBefore(marker, a); return "text"; }}, a, fragment);
+            check(root.innerHTML === "<b></b>text<i></i>tail<!--here--><u></u>" && !fragment.firstChild, "order");
+            observer.takeRecords();
+            root.prepend(a, b, a);
+            const records = observer.takeRecords(), added = records[records.length - 1];
+            check(root.firstChild === b && b.nextSibling === a && added.previousSibling === null &&
+              added.nextSibling.data === "text" && added.addedNodes[1] === a, "remaining sibling");
+            const doc = document.implementation.createHTMLDocument(), html = doc.documentElement;
+            check(rejects("HierarchyRequestError", () => doc.prepend(marker, doc.doctype)) &&
+              marker.parentNode === root, "doctype cannot enter the temporary fragment");
+            doc.doctype.remove();
+            doc.prepend(marker, html);
+            check(doc.firstChild === marker && marker.ownerDocument === doc && doc.documentElement === html,
+              "moving the document element");
+            """
+        )
+    }
+
     @Test func replacingChildrenMovesNodesAndGroupsTheDestinationMutation() async throws {
         try await check(
             "<i></i><div>old<b></b></div>",
@@ -881,6 +909,9 @@ import Testing
             const html = document.documentElement, text = root.firstChild, next = document.createElement('main');
             check(text.replaceChildren === undefined &&
               rejects('TypeError', () => Element.prototype.replaceChildren.call(text)), "receiver");
+            check(rejects('TypeError', () => Element.prototype.prepend.call(document, text)) &&
+              rejects('HierarchyRequestError', () => document.prepend(text, next)) &&
+              root.firstChild === text && !next.parentNode, "invalid prepend");
             check(rejects('TypeError', () => root.replaceChildren(text, Symbol())) &&
               rejects('HierarchyRequestError', () => root.replaceChildren(html)) &&
               root.firstChild === text, "unchanged after conversion or cycle error");
