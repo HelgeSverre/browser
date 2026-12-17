@@ -513,6 +513,8 @@ import Testing
                     () => document.dispatchEvent(e),
                     () => document.dispatchEvent(Object.create(Event.prototype)),
                     () => document.dispatchEvent.call({}, new Event("ok")),
+                    () => document.addEventListener("note", 1),
+                    () => document.removeEventListener("note", "invalid"),
                     () => Event.prototype.preventDefault.call({}),
                     () => Object.getOwnPropertyDescriptor(CustomEvent.prototype, "detail").get.call(e),
                     () => new CustomEvent("bad", 3),
@@ -539,6 +541,57 @@ import Testing
         try await page.prepare(session: BrowserSession())
         #expect(page.diagnostics.isEmpty)
         #expect(page.title == "rejected")
+    }
+
+    @Test func listenerObjectsUseLiveMethodsAndOriginalIdentity() async throws {
+        let page = Page(
+            html: """
+                <script>
+                  const target = new EventTarget(), log = [];
+                  const listener = {};
+                  target.addEventListener("note", listener);
+                  target.addEventListener("note", listener, {once:true});
+                  target.addEventListener("note", listener, true);
+                  target.removeEventListener("note", listener, true);
+                  listener.handleEvent = function(e) {
+                    if (this === listener && e.currentTarget === target) log.push(e.type);
+                  };
+                  target.dispatchEvent(new Event("note"));
+                  listener.handleEvent = () => log.push("changed");
+                  target.dispatchEvent(new Event("note"));
+                  target.removeEventListener("note", listener);
+                  function callback() { if (this === target) log.push("function"); }
+                  callback.handleEvent = () => log.push("wrong");
+                  target.addEventListener("note", callback);
+                  target.dispatchEvent(new Event("note"));
+                  document.title = log.join();
+                </script>
+                """,
+            url: url
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "note,changed,function")
+    }
+
+    @Test func listenerLookupAndInvocationReportFailuresWithoutStoppingDispatch() async {
+        let result = await DedicatedWorkerRuntime().run(
+            """
+            const log = [], lookup = {}, call = {};
+            self.onerror = (message, file, line, column, error) => {
+              log.push(error === lookup ? "lookup" : error === call ? "call" : error.name);
+              return true;
+            };
+            addEventListener("note", { get handleEvent() { throw lookup; } }, {once:true});
+            addEventListener("note", { handleEvent() { throw call; } }, {once:true});
+            addEventListener("note", {}, {once:true});
+            addEventListener("note", () => log.push("next"));
+            dispatchEvent(new Event("note"));
+            dispatchEvent(new Event("note"));
+            log.join()
+            """
+        )
+        #expect(result == .value("lookup,call,TypeError,next,next"))
     }
 
     @Test func workerGlobalReceivesTheOriginalEventAndCanStopFurtherListeners() async {
