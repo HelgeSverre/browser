@@ -18,15 +18,17 @@ package func attributedText(
     spacing: TextSpacing,
     color: CGColor? = nil
 ) -> NSAttributedString {
-    var attributes: [NSAttributedString.Key: Any] = [.init(kCTFontAttributeName as String): font]
+    // Build Core Text's attributes directly to avoid bridging a Swift dictionary for each run.
+    let attributes = NSMutableDictionary(object: font, forKey: kCTFontAttributeName as NSString)
     // Core Text tracking adds advance after each grapheme, including a final one.
-    if spacing.letter != 0 { attributes[.init(kCTTrackingAttributeName as String)] = spacing.letter }
-    if let color { attributes[.init(kCTForegroundColorAttributeName as String)] = color }
+    if spacing.letter != 0 { attributes[kCTTrackingAttributeName as NSString] = spacing.letter }
+    if let color { attributes[kCTForegroundColorAttributeName as NSString] = color }
+    let base = CFAttributedStringCreate(nil, text as CFString, attributes) as NSAttributedString
     guard spacing.word != 0, text.unicodeScalars.contains(where: wordSeparators.contains) else {
-        return NSAttributedString(string: text, attributes: attributes)
+        return base
     }
 
-    let attributed = NSMutableAttributedString(string: text, attributes: attributes)
+    let attributed = NSMutableAttributedString(attributedString: base)
     var offset = 0
     for scalar in text.unicodeScalars {
         let length = scalar.utf16.count
