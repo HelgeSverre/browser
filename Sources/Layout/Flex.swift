@@ -152,6 +152,7 @@ extension Engine {
                 isColumn: isColumn,
                 reverse: isReverse,
                 availableMain: usedMain,
+                containerWidth: width,
                 lineCrossStart: lines[lineIndex].crossStart,
                 lineCrossSize: lines[lineIndex].cross,
                 gap: gap
@@ -426,12 +427,17 @@ extension Engine {
         for index in line.items.indices {
             var item = line.items[index]
             if isColumn {
-                layout(
-                    item.box,
-                    width: containerWidth,
-                    forcedHeight: item.target,
-                    forcedHeightIsDefinite: item.mainIsDefinite
-                )
+                // An indefinite content basis was measured at this width.
+                // Preserve the measurement unless flexing changed the size,
+                // established a percentage basis or could transfer a ratio.
+                if item.mainIsDefinite || item.target != item.base || item.box.preferredRatio != nil {
+                    layout(
+                        item.box,
+                        width: containerWidth,
+                        forcedHeight: item.target,
+                        forcedHeightIsDefinite: item.mainIsDefinite
+                    )
+                }
                 item.cross = item.box.frame.width
             } else {
                 layout(item.box, width: item.target, height: containerHeight, forcedWidth: item.target)
@@ -504,6 +510,7 @@ extension Engine {
         isColumn: Bool,
         reverse: Bool,
         availableMain: Double,
+        containerWidth: Double,
         lineCrossStart: Double,
         lineCrossSize: Double,
         gap: Double
@@ -554,18 +561,19 @@ extension Engine {
             {
                 let forced = max(0, lineCrossSize - item.crossStartMargin - item.crossEndMargin)
                 if isColumn {
-                    // Re-layout the cross size while preserving the resolved
-                    // main size. Without the forced height, an automatic
-                    // block child would lose the flexed column height here.
-                    layout(
-                        item.box,
-                        width: forced,
-                        forcedWidth: forced,
-                        forcedHeight: item.target,
-                        forcedHeightIsDefinite: item.mainIsDefinite
-                    )
-                    item.cross = Double(item.box.frame.width)
-                } else {
+                    // The containing width also resolves percentage padding
+                    // and margins, even when the border box already fits.
+                    if forced != item.cross || forced != containerWidth {
+                        layout(
+                            item.box,
+                            width: forced,
+                            forcedWidth: forced,
+                            forcedHeight: item.target,
+                            forcedHeightIsDefinite: item.mainIsDefinite
+                        )
+                        item.cross = Double(item.box.frame.width)
+                    }
+                } else if !item.box.canReuseBlockLayout(atHeight: forced) {
                     layout(
                         item.box,
                         width: item.target,

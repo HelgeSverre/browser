@@ -7,7 +7,10 @@ import WebAssemblyBindings
 final class ScriptResponse {
     /// The filtered HTTP fields and body belong to the response, independently
     /// of any properties that script shadows on its wrapper.
-    final class State {
+    final class State: JSReferenceHolder {
+        var abortError: JSStoredError?
+        func visitReferences(_ graph: inout JSReferenceGraph) { abortError?.visitReferences(&graph) }
+
         let status: Int
         fileprivate let statusText: String
         let type: String
@@ -37,7 +40,7 @@ final class ScriptResponse {
         private static let nullBodyStatuses = [101, 103, 204, 205, 304]
 
         fileprivate init(_ args: [JSValue], in context: JSContext) throws {
-            let body = try Body(args.first ?? .null, in: context)
+            let body = try ScriptBodyInit(args.first ?? .null, in: context)
             var entries: [(name: String, value: String)] = []
             var code = 200
             var message = ""
@@ -93,53 +96,14 @@ final class ScriptResponse {
             case .stream(let body):
                 guard let fetches else { throw JSError.host("Context closed") }
                 content = .used
-                fetches.read(body, into: compilation, complete: complete)
+                fetches.read(body, into: compilation) { [self] result in
+                    try complete(abortError.map { .failure($0.error) } ?? result)
+                }
             case .bytes(let bytes):
                 content = .used
                 try complete(.success(bytes))
             case .used:
                 throw JSError.type("Response body has already been read")
-            }
-        }
-    }
-
-    /// Convert the BodyInit union before reading ResponseInit. The byte snapshot
-    /// happens after the dictionary getters, which can mutate or detach the buffer.
-    private enum Body {
-        case buffer(JSValue)
-        case query(URLQuery)
-        case text(String)
-
-        init?(_ value: JSValue, in context: JSContext) throws {
-            switch value {
-            case .undefined, .null: return nil
-            case .object(let object):
-                if let query = object.hostState as? URLQuery {
-                    self = .query(query)
-                    return
-                }
-                do {
-                    try context.validateBufferSource(value, operation: "Response")
-                    self = .buffer(value)
-                    return
-                } catch JSError.type { break }
-            default: break
-            }
-            self = .text(try context.string(value))
-        }
-
-        func extract(in context: JSContext, headers: ScriptHeaders) throws -> Data {
-            switch self {
-            case .buffer(let value):
-                return Data(
-                    try context.bufferSourceBytes(value, operation: "Response", detachedAsEmpty: true)
-                )
-            case .query(let query):
-                headers.defaultContentType("application/x-www-form-urlencoded;charset=UTF-8")
-                return Data(query.serialized.utf8)
-            case .text(let text):
-                headers.defaultContentType("text/plain;charset=UTF-8")
-                return Data(text.utf8)
             }
         }
     }
@@ -168,9 +132,7 @@ final class ScriptResponse {
 
     private let prototype: JSObject
 
-    init(in context: JSContext) {
-        let slot = JSHostSlot("headers")
-        let headerPrototype = ScriptHeaders.install(in: context)
+    init(in context: JSContext, headers headerPrototype: JSObject) {
         let interface = context.installHostInterface("Response", length: 0) {
             [weak context] object, arguments in
             guard let context else { throw JSError.host("Context closed") }
@@ -184,30 +146,11 @@ final class ScriptResponse {
         interface.getter("type") { .string(try Self.require($0).type) }
         interface.getter("redirected") { .boolean(try Self.require($0).redirected) }
         interface.getter("bodyUsed") { .boolean(try Self.require($0).isUsed) }
-        interface.getter("headers") { [weak context] receiver in
-            guard let context, case .object(let object) = receiver else {
-                throw JSError.type("Expected a Response")
-            }
-            let state = try Self.require(receiver)
-            if let cached = slot[object] { return cached }
-            let fields = context.makeHostObject(prototype: headerPrototype)
-            fields.hostState = state.headers
-            slot[object] = .object(fields)
-            return .object(fields)
+        ScriptHeaders.installGetter(on: interface, prototype: headerPrototype, in: context) {
+            try Self.require($0).headers
         }
-        for name in ["arrayBuffer", "bytes", "text", "json"] {
-            interface.method(name, length: 0) { [weak context] receiver, _ in
-                guard let context else { return .undefined }
-                let promise = try context.makePromise()
-                do {
-                    try Self.require(receiver).consume { result in
-                        try Self.settle(promise, method: name, body: result, in: context)
-                    }
-                } catch {
-                    try context.reject(promise, because: error)
-                }
-                return promise.value
-            }
+        ScriptBodyInit.installReaders(on: interface, in: context) { receiver, complete in
+            try Self.require(receiver).consume(complete: complete)
         }
     }
 
@@ -222,31 +165,4 @@ final class ScriptResponse {
         return .object(object)
     }
 
-    private static func settle(
-        _ promise: JSHostPromise,
-        method: String,
-        body: Result<Data, any Error>,
-        in context: JSContext
-    ) throws {
-        do {
-            let bytes = try body.get()
-            switch method {
-            case "arrayBuffer":
-                try context.resolve(promise, with: try context.makeArrayBuffer(copying: Array(bytes)))
-            case "bytes":
-                try context.resolve(promise, with: try context.makeUint8Array(copying: Array(bytes)))
-            case "json":
-                try context.resolve(promise, json: decodeText(bytes))
-            default:
-                try context.resolve(promise, with: .string(decodeText(bytes)))
-            }
-        } catch {
-            try context.reject(promise, because: error)
-        }
-    }
-
-    private static func decodeText(_ bytes: Data) -> String {
-        let start = bytes.starts(with: [0xEF, 0xBB, 0xBF]) ? 3 : 0
-        return String(decoding: bytes.dropFirst(start), as: UTF8.self)
-    }
 }

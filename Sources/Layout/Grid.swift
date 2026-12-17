@@ -91,10 +91,14 @@ extension Engine {
 
         // Measure intrinsic rows at the final grid area width, including any
         // distributed space between columns spanned by the item (Grid §12.1).
+        func measuresRow(_ placement: GridPlacement) -> Bool {
+            let row = placement.rows.lowerBound
+            return placement.rows.count == 1 && row < rows.count && rows[row].isIntrinsic
+        }
         for (index, item) in items.enumerated() {
             let placement = placements[index]
             let row = placement.rows.lowerBound
-            guard placement.rows.count == 1, row < rows.count, rows[row].isIntrinsic else { continue }
+            guard measuresRow(placement) else { continue }
             let cellWidth = trackSpan(columnSizes, range: placement.columns, gap: columnOrigin.gap)
             let horizontal = gridSelf(item, axis: .column, container: box)
             layout(item, width: cellWidth, stretch: (horizontal == "stretch", false))
@@ -123,12 +127,18 @@ extension Engine {
             let cellHeight = trackSpan(rowSizes, range: placement.rows, gap: rowOrigin.gap)
             let horizontal = gridSelf(item, axis: .column, container: box)
             let vertical = gridSelf(item, axis: .row, container: box)
-            layout(
-                item,
-                width: cellWidth,
-                height: cellHeight,
-                stretch: (horizontal == "stretch", vertical == "stretch")
-            )
+            let measured = measuresRow(placement) && !item.usesPercentageHeight
+            if !measured
+                || (vertical == "stretch"
+                    && !item.canReuseBlockLayout(atHeight: cellHeight - item.margin.vertical))
+            {
+                layout(
+                    item,
+                    width: cellWidth,
+                    height: cellHeight,
+                    stretch: (horizontal == "stretch", vertical == "stretch")
+                )
+            }
             item.frame.origin.x = CGFloat(
                 x
                     + gridAlignOffset(

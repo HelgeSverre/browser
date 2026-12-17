@@ -4,15 +4,12 @@ import JavaScript
 import Networking
 import Synchronization
 
-/// One network inbox for classic scripts and dynamic imports. Only request
+/// One network inbox for script-created resources and dynamic imports. Only request
 /// snapshots cross executors. Nodes, promises and execution stay in the realm.
 final class DocumentScriptLoader {
-    private struct Classic: Sendable {
+    private struct Pending {
         let id: ObjectIdentifier
-        let script: DocumentScript
-        let address: String
-        let base: URL
-        let policy: ScriptPolicy
+        let fetch: @Sendable (Resources) async throws -> Response
     }
 
     private struct Reply: Sendable {
@@ -34,10 +31,11 @@ final class DocumentScriptLoader {
     private let referrerPolicy: () -> ReferrerPolicy
     private var nextInlineIdentity = 0
     private var dynamicImports: [(promise: JSHostPromise, graph: ModuleMap.Graph)] = []
+    private var importReady: ContinuousClock.Instant?
     private let inbox = Inbox()
     private var active: [ObjectIdentifier: Task<Void, Never>] = [:]
     private var elements: [ObjectIdentifier: Node] = [:]
-    private var pending: [Classic] = []
+    private var pending: [Pending] = []
     private var ordered: [ObjectIdentifier] = []
     private var waiting: [ObjectIdentifier: Reply] = [:]
     var resources: Resources?
@@ -54,8 +52,28 @@ final class DocumentScriptLoader {
     func enqueue(_ script: DocumentScript, element: Node, address: String, base: URL, policy: ScriptPolicy) {
         let id = ObjectIdentifier(element)
         elements[id] = element
-        pending.append(Classic(id: id, script: script, address: address, base: base, policy: policy))
+        pending.append(
+            Pending(id: id) { resources in
+                var client = resources
+                client.base = base
+                return try await client.script(address, script: script, policy: policy)
+            }
+        )
         if !element.forceAsync && element["async"] == nil { ordered.append(id) }
+    }
+
+    func enqueueStyleSheet(_ node: Node, fetch: @escaping @Sendable (Resources) async throws -> Response) {
+        let id = ObjectIdentifier(node)
+        elements[id] = node
+        pending.append(Pending(id: id, fetch: fetch))
+    }
+
+    func cancelStyleSheet(_ id: ObjectIdentifier) {
+        guard elements.removeValue(forKey: id) != nil else { return }
+        pending.removeAll { $0.id == id }
+        active.removeValue(forKey: id)?.cancel()
+        // The producer checks cancellation under this same lock before publishing.
+        inbox.state.withLock { $0.replies.removeAll { $0.id == id } }
     }
 
     var delaysLoad: Bool { !elements.isEmpty }
@@ -67,36 +85,38 @@ final class DocumentScriptLoader {
 
     func nextDeadline(now: ContinuousClock.Instant) -> ContinuousClock.Instant? {
         guard hasPending, resources != nil else { return nil }
-        if let first = ordered.first, let reply = waiting[first] { return reply.ready }
+        let response =
+            ordered.first.flatMap { waiting[$0]?.ready }
+            ?? inbox.state.withLock { $0.replies.first?.ready }
+        if let importReady { return min(importReady, response ?? importReady) }
+        if let response { return response }
         if active.count < Resources.maximumConcurrentRequests {
             // Host callbacks (for example a resize) may enqueue work outside a task.
             if !pending.isEmpty { return now }
             if let graph = dynamicImports.first?.graph, active[ObjectIdentifier(graph)] == nil { return now }
         }
-        return inbox.state.withLock { $0.replies.first?.ready }
+        return nil
     }
 
     func startPending(policy: ScriptPolicy, now: @escaping @Sendable () -> ContinuousClock.Instant) {
-        guard let resources, active.count < Resources.maximumConcurrentRequests else { return }
+        guard let resources else { return }
         // One graph at a time populates the shared module map.
-        if let graph = dynamicImports.first?.graph, active[ObjectIdentifier(graph)] == nil,
-            let request = map.pendingFetch(in: graph)
+        if importReady == nil, let graph = dynamicImports.first?.graph, active[ObjectIdentifier(graph)] == nil
         {
-            start(ObjectIdentifier(graph), module: request, now: now) {
-                try await resources.module(request, policy: policy)
+            if let request = map.pendingFetch(in: graph) {
+                guard active.count < Resources.maximumConcurrentRequests else { return }
+                start(ObjectIdentifier(graph), module: request, now: now) {
+                    try await resources.module(request, policy: policy)
+                }
+            } else {
+                // A cached module has no network reply to timestamp. Keep its
+                // place even if a timer becomes overdue before the next poll.
+                importReady = now()
             }
         }
         while active.count < Resources.maximumConcurrentRequests, !pending.isEmpty {
             let request = pending.removeFirst()
-            start(request.id, now: now) {
-                var client = resources
-                client.base = request.base
-                return try await client.script(
-                    request.address,
-                    script: request.script,
-                    policy: request.policy
-                )
-            }
+            start(request.id, now: now) { try await request.fetch(resources) }
         }
     }
 
@@ -130,9 +150,15 @@ final class DocumentScriptLoader {
         execute: (Node, Result<Response, Error>) throws -> Void
     ) throws -> Bool {
         guard let ready = nextDeadline(now: now), timer.map({ ready <= $0 }) ?? true else { return false }
-        let reply =
-            ordered.first.flatMap { waiting.removeValue(forKey: $0) }
-            ?? inbox.state.withLock { $0.replies.isEmpty ? nil : $0.replies.removeFirst() }
+        let reply: Reply?
+        if ready == importReady {
+            importReady = nil
+            reply = nil
+        } else {
+            reply =
+                ordered.first.flatMap { waiting.removeValue(forKey: $0) }
+                ?? inbox.state.withLock { $0.replies.isEmpty ? nil : $0.replies.removeFirst() }
+        }
         if let reply {
             active.removeValue(forKey: reply.id)
             if reply.module == nil {
@@ -182,6 +208,7 @@ final class DocumentScriptLoader {
         resources = nil
         inbox.state.withLock { $0 = Inbox.State() }
         dynamicImports.removeAll()
+        importReady = nil
     }
 
     private func enqueueDynamicImport(_ request: JSDynamicImportRequest) throws -> JSValue {
