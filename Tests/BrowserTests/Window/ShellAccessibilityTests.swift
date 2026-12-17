@@ -113,12 +113,6 @@ extension ViewportTests {
         return window
     }
 
-    /// The kit menu that opens once a request from assistive technology has returned.
-    private func openedMenu() async throws -> PopupMenu {
-        for _ in 0..<10 where KitMenu.shown == nil { await Task.yield() }
-        return try #require(KitMenu.shown)
-    }
-
     /// Presses the item with a title in the open level of a kit menu, as assistive technology does.
     private func press(_ title: String, inLevel depth: Int, of menu: PopupMenu) throws {
         let list = try #require(children(of: menu.levels[depth].panel.surface).first)

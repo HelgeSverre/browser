@@ -1,4 +1,5 @@
 import AppKit
+import Interface
 import Testing
 
 @testable import Browser
@@ -30,9 +31,22 @@ extension ViewportTests {
     func seen(_ element: NSObject) -> Seen {
         let item = element as? NSAccessibilityProtocol
         return Seen(
-            identifier: item?.accessibilityIdentifier() ?? "",
+            identifier: identifier(element),
             role: item?.accessibilityRole(),
             label: item?.accessibilityLabel() ?? ""
         )
+    }
+
+    /// The identifier automation finds an element by, empty for none.
+    func identifier(_ element: NSObject?) -> String {
+        (element as? NSAccessibilityProtocol)?.accessibilityIdentifier() ?? ""
+    }
+
+    func identifiers(_ elements: [NSObject]) -> [String] { elements.map(identifier) }
+
+    /// The kit menu that opens once a request from assistive technology has returned.
+    func openedMenu() async throws -> PopupMenu {
+        for _ in 0..<10 where KitMenu.shown == nil { await Task.yield() }
+        return try #require(KitMenu.shown)
     }
 }

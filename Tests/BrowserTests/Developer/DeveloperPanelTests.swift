@@ -542,10 +542,6 @@ extension ViewportTests {
         try #require(window.developer.chrome)
     }
 
-    private func walk(_ element: NSObject) -> [NSObject] {
-        children(of: element).flatMap { [$0] + walk($0) }
-    }
-
     @Test(
         arguments: [Settings.BookmarksPosition.top, .side, .bottom, .hidden],
         [Settings.DeveloperPanelDock.bottom, .side]
@@ -965,7 +961,7 @@ extension ViewportTests {
         )
         #expect(rows.allSatisfy { children(of: $0).isEmpty })
         // Everything in the panel has a role, a label and an identifier of its own.
-        let all = [panel as NSObject] + walk(panel)
+        let all = [panel as NSObject] + descendants(of: panel)
         for element in all.map(seen) {
             #expect(element.role != nil && element.role != .unknown, "\(element)")
             #expect(!element.label.isEmpty && !element.identifier.isEmpty, "\(element)")

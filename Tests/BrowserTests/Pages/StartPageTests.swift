@@ -224,8 +224,6 @@ extension ViewportTests {
         return page
     }
 
-    private func identifiers(_ elements: [NSObject]) -> [String] { elements.map { seen($0).identifier } }
-
     private func part(_ identifier: String, of page: StartPage) throws -> NSObject {
         try #require(children(of: page).first { seen($0).identifier == identifier }, "no \(identifier)")
     }

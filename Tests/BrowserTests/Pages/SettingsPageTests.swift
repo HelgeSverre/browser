@@ -49,10 +49,6 @@ extension ViewportTests {
 
     // MARK: The tree automation reads
 
-    private func identifier(_ element: NSObject?) -> String {
-        (element as? NSAccessibilityProtocol)?.accessibilityIdentifier() ?? ""
-    }
-
     /// The element automation finds by `id` below `root`.
     private func element(_ id: String, in root: NSObject) throws -> NSObject {
         func search(_ element: NSObject) -> NSObject? {

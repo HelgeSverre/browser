@@ -376,7 +376,6 @@ extension ViewportTests {
         let reading = try #require(window.groupTabs([second.id, third.id], name: "Reading", color: .green))
         let strip = window.tabStrip
 
-        func identifiers(_ elements: [NSObject]) -> [String] { elements.map { seen($0).identifier } }
         #expect(identifiers(children(of: strip)) == ["tab-1", "tab-group-1", "new-tab", "tab-search"])
         let element = children(of: strip)[1]
         let item = try #require(element as? NSAccessibilityProtocol)

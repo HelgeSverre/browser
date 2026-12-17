@@ -5,10 +5,6 @@ import Testing
 
 /// Internal pages in a window, in the same series as the other AppKit cases.
 extension ViewportTests {
-    private func identifier(_ element: NSObject) -> String {
-        (element as? NSAccessibilityProtocol)?.accessibilityIdentifier() ?? ""
-    }
-
     /// The page region of the window, as automation finds it.
     private func pageRegion(of window: BrowserWindow) throws -> NSObject {
         let root = try #require(window.window?.contentView)

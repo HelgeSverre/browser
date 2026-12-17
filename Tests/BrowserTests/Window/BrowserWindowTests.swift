@@ -367,8 +367,7 @@ extension ViewportTests {
         // right click on that tab offers.
         defer { KitMenu.dismiss() }
         #expect(tabItems[1].accessibilityPerformShowMenu())
-        for _ in 0..<10 where KitMenu.shown == nil { await Task.yield() }
-        let menu = try #require(KitMenu.shown)
+        let menu = try await openedMenu()
         #expect(menu.automationIdentifier == "tab-menu")
         let titles = menu.elements.compactMap { element -> String? in
             guard case .item(let item) = element else { return nil }
