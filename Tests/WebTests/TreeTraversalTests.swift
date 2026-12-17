@@ -32,14 +32,17 @@ import Testing
         try await check(
             "<template><b id=item>text</b></template>",
             """
-            const contains = Node.prototype.contains, template = root.firstChild;
-            const fragment = template.content, item = fragment.firstChild, text = item.firstChild;
-            check(contains.length === 1 && contains === root.contains && contains.call(text, text) &&
-              !root.contains(null) && !root.contains(undefined), "identity and nullable argument");
+            const template = root.firstChild, fragment = template.content;
+            const item = fragment.firstChild, text = item.firstChild;
             const fake = Object.create(Node.prototype);
-            check(rejects("TypeError", () => contains.call(fake, null)) &&
-              rejects("TypeError", () => root.contains()) &&
-              rejects("TypeError", () => root.contains(fake)), "conversion");
+            for (const name of ["contains", "isEqualNode", "isSameNode"]) {
+              const method = Node.prototype[name];
+              check(method.length === 1 && method === root[name] && method.call(text, text) &&
+                !root[name](null) && !root[name](undefined), name + " identity and nullable argument");
+              check(rejects("TypeError", () => method.call(fake, null)) &&
+                rejects("TypeError", () => root[name]()) &&
+                rejects("TypeError", () => root[name](fake)), name + " conversion");
+            }
             const attr = item.getAttributeNode("id");
             check(attr.contains(attr) && !item.contains(attr) && !attr.contains(item) &&
               rejects("TypeError", () => attr.contains(1)), "attribute ownership");
@@ -52,6 +55,60 @@ import Testing
             const shadow = root.attachShadow({mode: "closed"});
             shadow.append(item);
             check(shadow.contains(text) && !root.contains(shadow) && !document.contains(text), "shadow tree");
+            """
+        )
+    }
+
+    @Test func nodeEqualityComparesLiveStructureAcrossDocuments() async throws {
+        try await check(
+            "<div a=1 b=2><i>one</i><!--two--></div>",
+            """
+            const parser = new DOMParser(), left = root.firstChild;
+            const other = parser.parseFromString("<div b=2 a=1><i>one</i><!--two--></div>", "text/html");
+            const right = other.body.firstChild;
+            right.remove();
+            Object.defineProperty(right, "attributes", { get() { throw Error(); } });
+            check(left.isEqualNode(right) && !left.isSameNode(right), "detached node and attribute order");
+            const shadow = left.attachShadow({mode: "closed"});
+            check(!shadow.isEqualNode(document.createDocumentFragment()), "distinct fragment interfaces");
+            shadow.append("hidden");
+            check(left.isEqualNode(right), "ordinary children only");
+            right.firstChild.firstChild.data = "two";
+            check(!left.isEqualNode(right), "descendant data");
+            right.firstChild.firstChild.data = "one";
+            right.appendChild(right.firstChild);
+            check(!right.isEqualNode(left), "sibling order");
+            right.appendChild(right.firstChild);
+            right.setAttribute("b", "3");
+            check(!left.isEqualNode(right), "attribute value");
+            const doc = markup => parser.parseFromString(markup, "text/html");
+            const a = doc("<!DOCTYPE html>");
+            check(a.isEqualNode(document.implementation.createHTMLDocument()) &&
+              !a.isEqualNode(doc("<!DOCTYPE html SYSTEM 'alternate'>")), "document and doctype");
+            """
+        )
+    }
+
+    @Test func nodeEqualityDistinguishesNamesAndCharacterData() async throws {
+        try await check(
+            "<i title=é></i>",
+            """
+            const item = root.firstChild, attr = item.getAttributeNode("title");
+            const copy = document.createAttribute("title");
+            copy.value = "é";
+            check(copy.isEqualNode(attr) && !copy.isSameNode(attr) &&
+              attr.isSameNode(item.attributes[0]), "attribute ownership and identity");
+            item.removeAttributeNode(attr);
+            attr.value = "e\\u0301";
+            check(!attr.isEqualNode(copy) && !attr.isEqualNode(item), "detached attribute");
+            const text = document.createTextNode("é");
+            check(!text.isEqualNode(document.createComment("é")) &&
+              !text.isEqualNode(document.createTextNode("e\\u0301")), "type and exact character data");
+            const create = (ns, name) => document.createElementNS(ns, name);
+            const element = create("urn:a", "p:x");
+            check(element.isEqualNode(create("urn:a", "p:x")) && !element.isEqualNode(create("urn:b", "p:x")) &&
+              !element.isEqualNode(create("urn:a", "q:x")) && !element.isEqualNode(create("urn:a", "p:X")),
+              "namespace, prefix, local name");
             """
         )
     }
