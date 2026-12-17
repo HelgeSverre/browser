@@ -107,12 +107,8 @@ final class InlineFrameDocument {
     }
 
     func updateAfterTask(_ update: Page.TaskUpdate) -> Bool {
-        if update.needsLayout {
-            // The current hit map belongs to the visible frame until the next paint.
-            layout = nil
-            return true
-        }
-        return layout?.updateUserActions(update.userActions) == true
+        // The current hit map belongs to the visible frame until the next paint.
+        return update.applyLayout(to: &layout)
     }
 
     func displayList(viewport: CGSize, scale: Double, scrollbarStyle: ScrollbarStyle) -> DisplayList {
@@ -120,8 +116,8 @@ final class InlineFrameDocument {
     }
 
     func paint(viewport: CGSize, scale: Double, scrollbarStyle: ScrollbarStyle) -> LayoutResult {
+        if page.viewportDidResize(to: viewport.width) { layout = nil }
         if let layout {
-            _ = page.viewportDidResize(to: viewport.width)
             layout.resize(to: viewport, scale: scale, scrollbarStyle: scrollbarStyle)
         } else {
             layout = page.makeLayout(viewport: viewport, scale: scale, scrollbarStyle: scrollbarStyle)
