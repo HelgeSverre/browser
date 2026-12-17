@@ -1129,6 +1129,9 @@ private final class WorkerTransport: URLProtocol, @unchecked Sendable {
           const read = empty.json.call(data), retry = data.text().catch(rejected);
           if (!data.bodyUsed || (await read).number !== 7 || await retry !== true) return "borrow";
           if (await none.text() !== "" || (await none.arrayBuffer()).byteLength !== 0 || none.bodyUsed) return "null";
+          const head = await fetch("detail", {method: "HEAD"});
+          if (head.status !== 404 || await head.text() !== "" || head.bodyUsed ||
+              (await head.arrayBuffer()).byteLength !== 0 || head.bodyUsed) return "head";
           const fake = Object.create(Response.prototype);
           if (await Response.prototype.text.call(fake).catch(rejected) !== true) return "forged";
           const get = Object.getOwnPropertyDescriptor(Response.prototype, "status").get;

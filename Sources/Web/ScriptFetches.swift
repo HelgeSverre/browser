@@ -85,7 +85,7 @@ final class ScriptFetches {
     }
 
     private enum Delivery: Sendable {
-        case head(Response, Body)
+        case head(Response, Body?)
         case progress(Body)
         case finished(success: Bool)
         case read(Data?)
@@ -311,7 +311,8 @@ final class ScriptFetches {
                         maxBytes: budget.remaining
                     )
                     try Task.checkCancellation()
-                    inbox.post(Reply(id: request.id, delivery: .head(stream.head, body)), at: now())
+                    let content: Body? = if case .head = request.method { nil } else { body }
+                    inbox.post(Reply(id: request.id, delivery: .head(stream.head, content)), at: now())
                     while let chunk = try await stream.next() {
                         try budget.charge(chunk.count)
                         if request.notifyChunks && deadlines.expired(request.id, at: now()) {

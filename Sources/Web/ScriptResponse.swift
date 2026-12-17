@@ -26,14 +26,14 @@ final class ScriptResponse {
         private var content = Content.null
         private weak var fetches: ScriptFetches?
 
-        fileprivate init(_ response: Response, body: ScriptFetches.Body, fetches: ScriptFetches) {
+        fileprivate init(_ response: Response, body: ScriptFetches.Body?, fetches: ScriptFetches) {
             status = response.status
             statusText = ""
             type = response.isCORS ? "cors" : "basic"
             url = String(response.url.absoluteString.prefix { $0 != "#" })
             redirected = response.redirected
             headers = ScriptHeaders(network: response.headers)
-            if !Self.nullBodyStatuses.contains(status) { content = .stream(body) }
+            if let body, !Self.nullBodyStatuses.contains(status) { content = .stream(body) }
             self.fetches = fetches
         }
 
@@ -156,7 +156,7 @@ final class ScriptResponse {
 
     func value(
         for response: Response,
-        body: ScriptFetches.Body,
+        body: ScriptFetches.Body?,
         fetches: ScriptFetches,
         in context: JSContext
     ) -> JSValue {
