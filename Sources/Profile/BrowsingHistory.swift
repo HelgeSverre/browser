@@ -16,7 +16,6 @@ public struct BrowsingHistory: Codable, Equatable, Sendable {
         }
     }
 
-    public static let limit = 1_000
     public private(set) var visits: [Visit] = []
 
     public init() {}
@@ -26,13 +25,12 @@ public struct BrowsingHistory: Codable, Equatable, Sendable {
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         let saved = try container.decode([Visit].self, forKey: .visits)
-        visits = Array(saved.lazy.filter(\.canSave).prefix(Self.limit))
+        visits = saved.filter(\.canSave)
     }
 
     mutating func record(_ visit: Visit) {
         guard visit.canSave else { return }
         visits.insert(visit, at: 0)
-        if visits.count > Self.limit { visits.removeLast() }
     }
 }
 

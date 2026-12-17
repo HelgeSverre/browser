@@ -4,9 +4,8 @@ import Networking
 /// One request of a tab as the shell shows it. Its shape follows the engine's `NetworkLog.Record`
 /// field for field, so the adapter only copies.
 ///
-/// Everything that comes from the network or the page is untrusted display text, already bounded
-/// by the engine. The shell draws it as plain text and never reads it as markup, a link or
-/// formatting, never logs it and never stores it.
+/// The shell treats network and page content as untrusted plain text. It never interprets this
+/// text as markup, links or formatting and never logs or saves it.
 struct NetworkRequest: Identifiable, Equatable, Sendable {
     enum Kind: String, CaseIterable, Sendable {
         case document, styleSheet, script, image, font, fetch, other

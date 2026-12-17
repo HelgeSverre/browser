@@ -12,8 +12,6 @@ final class DocumentInbox<Message: Sendable>: Sendable {
 
     private let state = Mutex(State())
 
-    var count: Int { state.withLock { $0.replies.count } }
-
     var nextDeadline: ContinuousClock.Instant? {
         state.withLock { $0.replies.first?.ready }
     }

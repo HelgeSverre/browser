@@ -3,6 +3,7 @@ import CoreText
 import DOM
 import Foundation
 import Graphics
+import Platform
 
 /// Layout positions stay in the viewport's untransformed coordinate system.
 /// Snap local edges first, then carry the full transform into paint and hit testing.
@@ -97,6 +98,7 @@ extension Engine {
             html?.hasBackground != true
             ? html?.children.first { $0.node.tag == "body" } : html
         let viewportSpace = PaintSpace(scale: scale)
+        let stack = NativeStackLimit()
         func visit(
             _ box: Box,
             at point: CGPoint,
@@ -109,6 +111,7 @@ extension Engine {
             ancestorTextVisible: Bool = true,
             flow: FlowPaint? = nil
         ) {
+            guard stack.hasSpace else { return }
             let space = parent.translated(by: box)
             let local = box.positionedFrame(
                 at: point,

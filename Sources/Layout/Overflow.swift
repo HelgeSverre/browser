@@ -64,13 +64,11 @@ struct Overflow {
 
     func clip(_ padding: CGRect) -> CGRect {
         if clipsX && clipsY { return padding }
-        // Keep the visible axis open across the supported CSS coordinate range.
-        let extent = 33_554_432.0
         return CGRect(
-            x: clipsX ? padding.minX : -extent,
-            y: clipsY ? padding.minY : -extent,
-            width: clipsX ? padding.width : extent * 2,
-            height: clipsY ? padding.height : extent * 2
+            x: clipsX ? padding.minX : CGRect.infinite.minX,
+            y: clipsY ? padding.minY : CGRect.infinite.minY,
+            width: clipsX ? padding.width : CGRect.infinite.width,
+            height: clipsY ? padding.height : CGRect.infinite.height
         )
     }
 }

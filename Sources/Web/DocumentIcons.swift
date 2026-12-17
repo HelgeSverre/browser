@@ -40,7 +40,7 @@ final class DocumentIcons {
     init(resources: Resources, policy: ScriptPolicy, scale: Double) {
         self.resources = resources
         self.policy = policy
-        pixels = Int((16 * min(8, max(1, scale))).rounded(.up))
+        pixels = Int(exactly: (16 * max(1, scale)).rounded(.up)) ?? 16
     }
 
     func close() {
@@ -95,7 +95,7 @@ final class DocumentIcons {
     {
         for url in urls {
             guard !Task.isCancelled else { break }
-            guard let file = try? await resources.icon(url, policy: policy), !Task.isCancelled else {
+            guard let file = try? await resources.image(url, policy: policy), !Task.isCancelled else {
                 continue
             }
             if let image = IconDecoder.decode(file.data, mediaType: file.mimeType, targetPixels: pixels) {

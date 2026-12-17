@@ -89,8 +89,9 @@ extension WebAssemblyHost {
             let table: WebAssemblyTableInstance = try state(receiver)
             let delta = try index(args.first)
             let previous = try table.grow(delta, value: tableValue(args, as: table.element))
-            guard previous >= 0 else { throw JSError.range("WebAssembly table cannot grow") }
-            return .number(Double(previous))
+            // The guest returns the old u32 size as i32 bits. A full table can still grow by zero.
+            guard previous != -1 || delta == 0 else { throw JSError.range("WebAssembly table cannot grow") }
+            return .number(Double(UInt32(bitPattern: previous)))
         }
     }
 

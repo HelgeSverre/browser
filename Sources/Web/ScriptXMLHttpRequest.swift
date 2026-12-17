@@ -3,9 +3,9 @@ import Foundation
 import JavaScript
 import Networking
 
-/// One document-realm request. Only the filtered head and charged body chunks
+/// One document-realm request. Only the filtered head and body chunks
 /// reach this object. ScriptFetches owns scheduling and the underlying transfer.
-/// POST accepts null or UTF-8 text up to the Fetch request limit. Cross-origin
+/// POST accepts null or UTF-8 text. Cross-origin
 /// POST, upload events, binary, form, stream and document uploads are unsupported.
 final class ScriptXMLHttpRequest {
     private enum State: Int { case unsent, opened, headersReceived, loading, done }
@@ -144,9 +144,7 @@ final class ScriptXMLHttpRequest {
             guard let header = FetchHeader(name: name, value: value) else {
                 throw JSHostException("SyntaxError", "Invalid request header")
             }
-            guard xhr.headers.combine(header) else {
-                throw JSHostException("QuotaExceededError", "Request header capacity exceeded")
-            }
+            xhr.headers.combine(header)
             return .undefined
         }
         interface.method("send", length: 0) { receiver, arguments in
@@ -229,12 +227,8 @@ final class ScriptXMLHttpRequest {
         var outgoing = method
         var fields = headers
         if case .post = method, let body {
-            outgoing = .post(
-                try ScriptBodyInit.encode(body, byteLimit: bridge.context.maximumBufferSourceByteLength)
-            )
-            guard fields.prepareTextBody() else {
-                throw JSHostException("QuotaExceededError", "Request header capacity exceeded")
-            }
+            outgoing = .post(Data(body.utf8))
+            fields.prepareTextBody()
         }
         let current = generation
         sending = true
@@ -242,27 +236,21 @@ final class ScriptXMLHttpRequest {
         // A loadstart handler can abort, reopen and send again before returning.
         guard generation == current, sending else { return }
         let client = bridge.location.url
-        do {
-            let id = try bridge.fetches.enqueue(
-                .stream { [object] update in
-                    try withExtendedLifetime(object) { try self.receive(update, generation: current) }
-                },
-                url: url,
-                client: client,
-                referrer: RequestReferrer(client, policy: bridge.policy.referrerPolicy),
-                method: outgoing,
-                headers: fields,
-                credentials: withCredentials ? .include : .sameOrigin,
-                policy: bridge.policy,
-                now: bridge.timers.now,
-                context: bridge.context
-            )
-            transfer = (id, bridge.timers.now())
-            updateDeadline()
-        } catch {
-            sending = false
-            throw error
-        }
+        let id = bridge.fetches.enqueue(
+            .stream { [object] update in
+                try withExtendedLifetime(object) { try self.receive(update, generation: current) }
+            },
+            url: url,
+            client: client,
+            referrer: RequestReferrer(client, policy: bridge.policy.referrerPolicy),
+            method: outgoing,
+            headers: fields,
+            credentials: withCredentials ? .include : .sameOrigin,
+            policy: bridge.policy,
+            context: bridge.context
+        )
+        transfer = (id, bridge.timers.now())
+        updateDeadline()
     }
 
     private func updateDeadline() {

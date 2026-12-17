@@ -1,4 +1,5 @@
 import DOM
+import Platform
 
 /// HTML §13.3. Neither markup getter includes shadow roots.
 package struct HTMLSerializer {
@@ -7,22 +8,21 @@ package struct HTMLSerializer {
     private var remainingBytes: Int
     private let step: () throws -> Void
     private var output = ""
-    // Empty text nodes can consume work even when they contribute no bytes.
-    private var remainingNodes = 65_536
+    private let stack = NativeStackLimit()
 
     package static func serialize(
         _ element: Node,
         includingElement: Bool,
-        maximumBytes: Int,
+        maximumBytes: Int = .max,
         step: @escaping () throws -> Void = {}
     ) throws -> String {
         var serializer = Self(remainingBytes: maximumBytes, step: step)
-        try serializer.write(element, includeTags: includingElement, depth: 0)
+        try serializer.write(element, includeTags: includingElement)
         return serializer.output
     }
 
-    private mutating func write(_ element: Node, includeTags: Bool, depth: Int) throws {
-        guard depth < Node.maximumTreeDepth else { throw LimitExceeded() }
+    private mutating func write(_ element: Node, includeTags: Bool) throws {
+        guard stack.hasSpace else { throw LimitExceeded() }
         try step()
         if includeTags {
             try append("<")
@@ -47,10 +47,7 @@ package struct HTMLSerializer {
             }
         }
 
-        let children = (element.templateContents ?? element).children
-        guard children.count <= remainingNodes else { throw LimitExceeded() }
-        remainingNodes -= children.count
-        for child in children {
+        for child in (element.templateContents ?? element).children {
             switch child.tag {
             case "#text":
                 try step()
@@ -65,7 +62,7 @@ package struct HTMLSerializer {
                 try append(child.data)
                 try append("-->")
             default:
-                try write(child, includeTags: true, depth: depth + 1)
+                try write(child, includeTags: true)
             }
         }
         if includeTags {

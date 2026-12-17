@@ -52,17 +52,17 @@ extension JSInterpreter {
     }
 
     func applyBigInt(_ operation: String, _ x: JSBigInt, _ y: JSBigInt) throws -> JSBigInt {
-        try chargeBigIntWork(x.wordCount + y.wordCount)
+        try chargeBigIntWork(Int128(x.wordCount + y.wordCount))
         switch operation {
         case "+": return try x.adding(y)
         case "-": return try x.adding(-y)
         case "*":
-            try chargeBigIntWork(x.wordCount * y.wordCount)
+            try chargeBigIntWork(Int128(x.wordCount) * Int128(y.wordCount))
             return try x.multiplied(by: y)
         case "**": return try x.power(y, charge: chargeBigIntWork)
         case "/", "%":
             if y.wordCount > 1 {
-                try chargeBigIntWork(x.wordCount * max(1, x.wordCount - y.wordCount + 1) * 64)
+                try chargeBigIntWork(Int128(x.wordCount) * Int128(max(1, x.wordCount - y.wordCount + 1)) * 64)
             }
             let result = try x.divided(by: y)
             return operation == "/" ? result.quotient : result.remainder
@@ -82,17 +82,17 @@ extension JSInterpreter {
     }
 
     func bigIntString(_ value: JSBigInt, radix: Int = 10) throws -> String {
-        try chargeBigIntWork(value.wordCount * value.wordCount)
+        try chargeBigIntWork(Int128(value.wordCount) * Int128(value.wordCount))
         return value.string(radix: radix)
     }
 
     /// Charge batches of word operations against the same budget as JS code.
     /// Small integers are covered by the ordinary expression step.
-    private func chargeBigIntWork(_ units: Int) throws {
+    private func chargeBigIntWork(_ units: Int128) throws {
         let cost = units / 16
         guard cost > 0 else { return }
         guard stepsRemaining >= cost else { throw JSError.budgetExceeded("maximumSteps reached") }
         if interruptionRequested?() == true { throw JSError.budgetExceeded("execution interrupted") }
-        stepsRemaining -= cost
+        stepsRemaining -= Int(cost)
     }
 }

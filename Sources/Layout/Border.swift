@@ -217,8 +217,7 @@ private enum BorderPattern: String {
         let first = max(0, floor((visible.lowerBound - offset) / step) - 1)
         let last = min(intervals, ceil((visible.upperBound - offset) / step) + 1)
         guard first <= last else { return }
-        // The rasterizer caps either device dimension at 16,384 pixels.
-        let count = Int(min(16_384, last - first + 1))
+        guard let count = Int(exactly: last - first + 1) else { return }
         for index in 0..<count {
             let cell = first + Double(index)
             if cell == 0 {

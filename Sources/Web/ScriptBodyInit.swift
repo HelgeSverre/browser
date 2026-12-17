@@ -27,24 +27,18 @@ enum ScriptBodyInit {
         self = .text(try context.string(value))
     }
 
-    func extract(in context: JSContext, headers: ScriptHeaders, byteLimit: Int = .max) throws -> Data {
+    func extract(in context: JSContext, headers: ScriptHeaders) throws -> Data {
         switch self {
         case .buffer(let value):
             let bytes = try context.bufferSourceBytes(value, operation: "Body", detachedAsEmpty: true)
-            guard bytes.count <= byteLimit else { throw JSError.type("Request body too large") }
             return Data(bytes)
         case .query(let query):
             try headers.defaultContentType("application/x-www-form-urlencoded;charset=UTF-8")
-            return try Self.encode(query.serialized, byteLimit: byteLimit)
+            return Data(query.serialized.utf8)
         case .text(let text):
             try headers.defaultContentType(FetchHeader.textContentType)
-            return try Self.encode(text, byteLimit: byteLimit)
+            return Data(text.utf8)
         }
-    }
-
-    static func encode(_ text: String, byteLimit: Int) throws -> Data {
-        guard text.utf8.count <= byteLimit else { throw JSError.type("Request body too large") }
-        return Data(text.utf8)
     }
 
     static func installReaders(

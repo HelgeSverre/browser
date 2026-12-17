@@ -217,14 +217,13 @@ import Testing
         )
     }
 
-    @Test func deepCloningLimitsRetainedDescendants() async throws {
+    @Test func deepCloningPreservesAllTemplateDescendants() async throws {
         try await check(
             "<template><i></i></template>",
             """
             const template = root.firstChild;
-            check(rejects("RangeError", () => {
-              for (let i = 0; i < 16; ++i) template.content.append(template.cloneNode(true).content);
-            }), "unwrapped template descendants count toward the document limit");
+            for (let i = 0; i < 15; ++i) template.content.append(template.cloneNode(true).content);
+            check(template.content.childNodes.length === 32768, "all descendants copied");
             check(template.content.firstChild.localName === "i", "source remains intact");
             """
         )
@@ -428,9 +427,10 @@ import Testing
               root.firstChild.data === "  &" && old.parentNode === null, "replacement");
             const item = live[0];
             check(rejects("TypeError", () => replace(Symbol())) &&
-              rejects("RangeError", () => replace("<hr>".repeat(17000))) &&
-              rejects("RangeError", () => replace("x".repeat(1048577))) &&
               item === live[0] && !observer.takeRecords().length, "atomic failure");
+            const text = "x".repeat(1048577);
+            replace(text);
+            check(root.innerHTML === text, "complete text round trip");
             replace(null);
             check(!root.firstChild && !live.length, "null clears the element");
             """
@@ -445,7 +445,7 @@ import Testing
             const observer = new MutationObserver(() => {});
             observer.observe(root, {childList: true});
             function replace(element, value) { "use strict"; element.outerHTML = value; }
-            check(rejects("RangeError", () => replace(old, "x".repeat(1048577))) &&
+            check(rejects("TypeError", () => replace(old, Symbol())) &&
               left.nextSibling === old && !observer.takeRecords().length, "atomic failure");
             replace(old, "a<b>b</b>");
             const records = observer.takeRecords(), record = records[0];

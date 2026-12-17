@@ -194,7 +194,7 @@ private struct TableGrid {
             for cell in row.children where cell.display == "table-cell" {
                 while occupied[column] != nil { column += 1 }
                 let columnSpan = TableGrid.span(cell.node["colspan"])
-                let rowSpan = TableGrid.span(cell.node["rowspan"])
+                let rowSpan = TableGrid.span(cell.node["rowspan"], maximum: 65_534)
                 slots.append(
                     Slot(row: rowIndex, column: column, rowSpan: rowSpan, columnSpan: columnSpan, cell: cell)
                 )
@@ -260,13 +260,12 @@ private struct TableGrid {
         return Double(cleaned.replacingOccurrences(of: "px", with: ""))
     }
 
-    private static let maximumCellSpan = 1_000
-
-    private static func span(_ value: String?) -> Int {
+    // HTML §4.9.12. Column spans and row spans have distinct ranges.
+    private static func span(_ value: String?, maximum: Int = 1_000) -> Int {
         guard let value, let span = Int(value.trimmingCharacters(in: .whitespacesAndNewlines)) else {
             return 1
         }
-        return min(maximumCellSpan, max(1, span))
+        return min(maximum, max(1, span))
     }
 }
 

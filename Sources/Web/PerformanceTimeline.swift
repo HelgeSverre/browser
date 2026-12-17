@@ -147,9 +147,6 @@ final class PerformanceTimeline {
 
     private func record(_ object: JSObject) throws -> JSValue {
         let entry = try Entry.read(.object(object))
-        guard entries.count < 1_024, entry.name.utf8.count <= 16_384 else {
-            throw JSError.budgetExceeded("User timing capacity exceeded")
-        }
         entries.append((entry, object))
         return .object(object)
     }
@@ -195,12 +192,10 @@ final class PerformanceTimeline {
 
     private func clone(_ value: JSValue?) throws -> JSValue {
         guard let value else { return .null }
-        // Each buffered entry can retain its own graph until explicitly cleared.
         do {
             return try context.withStructuredClone(
                 value,
                 transfer: .sequence(.undefined),
-                limits: .init(maximumNodes: 128, maximumProperties: 256, maximumBytes: 16_384),
                 accept: context.reconstructStructuredClone
             )
         } catch is JSStructuredCloneError {

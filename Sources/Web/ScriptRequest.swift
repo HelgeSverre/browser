@@ -50,9 +50,9 @@ final class ScriptRequest: JSReferenceHolder {
     }
 
     static func parse(_ address: String, base: URLRecord?) throws -> URLRecord {
-        guard address.utf8.count <= 65_536, let record = URLRecord.parse(address, base: base),
-            record.href.utf8.count <= 65_536
-        else { throw JSError.type("Invalid request URL") }
+        guard let record = URLRecord.parse(address, base: base) else {
+            throw JSError.type("Invalid request URL")
+        }
         return record
     }
 
@@ -186,11 +186,7 @@ final class ScriptRequest: JSReferenceHolder {
             throw JSError.type("GET and HEAD requests cannot have a body")
         }
         if let body {
-            bytes = try body.extract(
-                in: context,
-                headers: headers,
-                byteLimit: context.maximumBufferSourceByteLength
-            )
+            bytes = try body.extract(in: context, headers: headers)
         } else {
             try source?.checkBody()
             bytes = source?.bytes
@@ -313,7 +309,7 @@ final class ScriptRequest: JSReferenceHolder {
                 policy: options.referrerPolicy ?? defaultPolicy ?? .strictOriginWhenCrossOrigin
             )
         }
-        let id = try fetches.enqueue(
+        let id = fetches.enqueue(
             .promise(promise),
             url: target,
             client: client,

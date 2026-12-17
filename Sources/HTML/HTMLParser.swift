@@ -12,24 +12,13 @@ public enum HTMLParser {
         return Builder(scriptingEnabled: scriptingEnabled).build(tokenizer.tokens())
     }
 
-    /// A script can keep every returned tree alive. Charge actual nodes, including
-    /// implicit sections, formatting clones and hidden template fragments.
-    package static func parseInert(
-        _ source: String,
-        fragmentContext: Node? = nil,
-        remainingNodes: inout Int
-    ) -> Node? {
+    package static func parseInert(_ source: String, fragmentContext: Node? = nil) -> Node {
         let target = fragmentContext?.templateContents ?? fragmentContext
         let scripting = target?.nodeDocument?.documentWindow != nil
         var tokenizer = Tokenizer(source, scriptingEnabled: scripting)
         let builder = Builder(scriptingEnabled: scripting, fragmentContext: fragmentContext)
-        guard tokenizer.parseInert(into: builder, context: fragmentContext, nodeLimit: remainingNodes) else {
-            return nil
-        }
-        let result = builder.finish()
-        guard builder.nodeCount <= remainingNodes else { return nil }
-        remainingNodes -= builder.nodeCount
-        return result
+        tokenizer.parseInert(into: builder, context: fragmentContext)
+        return builder.finish()
     }
 }
 
@@ -72,10 +61,7 @@ struct Tokenizer {
         position = 0
     }
 
-    var pendingBytes: Int { input.reduce(0) { $0 + $1.utf8.count } }
-
     private var incomplete = false
-    var finished: Bool { position == input.count }
 
     mutating func tokens(final: Bool = true, pauseAtScript: Bool = false, limit: Int = .max) -> [Token] {
         var result: [Token] = []
@@ -143,26 +129,23 @@ struct Tokenizer {
         }
     }
 
-    mutating func parseInert(into builder: Builder, context: Node?, nodeLimit: Int) -> Bool {
+    mutating func parseInert(into builder: Builder, context: Node?) {
         // HTML §13.4. The context's start tag was never emitted, so even a
         // matching end tag is data. Only RCDATA resolves character references.
         if let context, context.namespace == .html, isTextElement(context.tag) {
             let value = String(input)
             let rcdata = context.tag == "title" || context.tag == "textarea"
             builder.consume(.text(rcdata ? decodeCharacterReferences(in: value) : value))
-            return true
+            return
         }
         // Let tree construction select the namespace before entering a text
         // mode. For example an SVG title accepts child elements.
-        for _ in 0..<65_536 {
-            guard let token = tokens(limit: 1).first else { break }
+        while let token = tokens(limit: 1).first {
             builder.consume(token)
-            guard builder.nodeCount <= nodeLimit else { return false }
             if case .startTag(let name, _, _, _) = token, isTextElement(name) {
                 rawTextTag = builder.current.namespace == .html && builder.current.tag == name ? name : nil
             }
         }
-        return finished
     }
 
     private mutating func consumeRawText(for tag: String, into tokens: inout [Token]) {
@@ -615,20 +598,15 @@ struct Tokenizer {
 }
 
 final class Builder {
-    /// A hostile document should not make parser state unbounded. Nodes beyond
-    /// this nesting depth remain siblings of the deepest accepted element.
-    private static let maximumTreeDepth = Node.maximumTreeDepth
     private let scriptingEnabled: Bool
     private let document: Node
     private let fragmentContext: Node?
-    private(set) var nodeCount = 1
     private var initial = true
     private let insertion: InsertionPoint?
     private var stack: [Node]
     /// Template fragments are insertion targets and boundaries for all open-element searches.
     private var templateRoots: [Int] = []
     private var scope: ArraySlice<Node> { stack[(templateRoots.last ?? 0)...] }
-    private var skippedTemplates = 0
     private var html: Node?
     private var head: Node?
     private var body: Node?
@@ -663,7 +641,6 @@ final class Builder {
             initial = false
             html = document
             if context.namespace != .html || context.tag != "html" { body = document }
-            nodeCount = 0
         } else {
             document = Node(tag: "#document")
             document.quirksMode = true
@@ -710,15 +687,6 @@ final class Builder {
             default: initial = false
             }
         }
-        // At the depth limit, never flatten inert markup into the surrounding document.
-        if skippedTemplates > 0 {
-            switch token {
-            case .startTag("template", _, _, _): skippedTemplates += 1
-            case .endTag("template"): skippedTemplates -= 1
-            default: break
-            }
-            return
-        }
         switch token {
         case .doctype: break
         case .startTag(let name, let attributes, let selfClosing, let sourceStart):
@@ -746,7 +714,6 @@ final class Builder {
         if tag == "script" && namespace == .html {
             node.scriptState = scriptingEnabled && fragmentContext == nil ? .parserInserted : .started
         }
-        nodeCount += node.templateContents == nil ? 1 : 2
         return node
     }
 
@@ -770,22 +737,16 @@ final class Builder {
         if stack.count == 1, let fragmentContext { return fragmentContext }
         return current
     }
-    private var insertionParent: Node {
-        stack.count < Self.maximumTreeDepth ? current : stack[Self.maximumTreeDepth - 2]
-    }
 
     private func start(_ name: String, _ attributes: AttributeList, _ selfClosing: Bool) {
         if fragmentContext != nil, body === document, name == "html" || name == "head" || name == "body" {
             return
         }
         if name == "template", namespaceForStartTag(name) == .html {
-            let parent = templateRoots.isEmpty && body == nil ? ensureHead() : insertionParent
+            let parent = templateRoots.isEmpty && body == nil ? ensureHead() : current
             let node = makeNode(tag: name, attributes: attributes)
             append(node, to: parent)
-            guard stack.count < Self.maximumTreeDepth - 1, let contents = node.templateContents else {
-                skippedTemplates = 1
-                return
-            }
+            guard let contents = node.templateContents else { return }
             templateRoots.append(stack.count)
             stack.append(contents)
             return
@@ -825,7 +786,7 @@ final class Builder {
         if templateRoots.isEmpty, headElements.contains(name), body == nil {
             let node = makeNode(tag: name, attributes: attributes)
             append(node, to: ensureHead())
-            if !voidElements.contains(name), !selfClosing, stack.count < Self.maximumTreeDepth {
+            if !voidElements.contains(name), !selfClosing {
                 stack = [document, ensureHTML(), ensureHead(), node]
             }
             return
@@ -833,7 +794,7 @@ final class Builder {
         if !scriptingEnabled, body == nil, current.tag == "noscript" {
             let node = makeNode(tag: name, attributes: attributes)
             append(node, to: current)
-            if !voidElements.contains(name), !selfClosing, stack.count < Self.maximumTreeDepth {
+            if !voidElements.contains(name), !selfClosing {
                 stack.append(node)
             }
             return
@@ -853,19 +814,19 @@ final class Builder {
         if name == "select", isInTableContext {
             let node = makeNode(tag: name, attributes: attributes)
             fosterAppend(node)
-            if !selfClosing, stack.count < Self.maximumTreeDepth { stack.append(node) }
+            if !selfClosing { stack.append(node) }
             return
         }
         if ["math", "svg"].contains(name), isInTableContext {
             let node = makeElement(name, attributes: attributes)
             fosterAppend(node)
-            if !selfClosing, stack.count < Self.maximumTreeDepth { stack.append(node) }
+            if !selfClosing { stack.append(node) }
             return
         }
         if fosterParentedElements.contains(name), isInTableContext {
             let node = makeElement(name, attributes: attributes)
             fosterAppend(node)
-            if !selfClosing, stack.count < Self.maximumTreeDepth { stack.append(node) }
+            if !selfClosing { stack.append(node) }
             return
         }
         if (name == "caption" && hasTableAncestorAboveCurrent)
@@ -876,7 +837,7 @@ final class Builder {
         if name == "caption", current.tag == "table" {
             let node = makeNode(tag: name, attributes: attributes)
             append(node, to: current)
-            if !selfClosing, stack.count < Self.maximumTreeDepth { stack.append(node) }
+            if !selfClosing { stack.append(node) }
             return
         }
         closeForStartTag(name)
@@ -894,8 +855,8 @@ final class Builder {
             stack.append(section)
         }
         let node = makeElement(name, attributes: attributes)
-        append(node, to: insertionParent)
-        if !voidElements.contains(name), !selfClosing, stack.count < Self.maximumTreeDepth {
+        append(node, to: current)
+        if !voidElements.contains(name), !selfClosing {
             stack.append(node)
         }
     }

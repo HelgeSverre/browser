@@ -30,7 +30,7 @@ extension ScriptBridge {
             guard arguments.count >= 2 else { throw JSError.type("Expected markup and a content type") }
             let source = try context.string(arguments[0])
             switch try context.string(arguments[1]) {
-            case "text/html": return try parseHTMLDocument(source)
+            case "text/html": return parseHTMLDocument(source)
             case "text/xml", "application/xml", "application/xhtml+xml", "image/svg+xml":
                 throw JSHostException("NotSupportedError", "XML parsing is unavailable")
             default: throw JSError.type("Invalid DOMParser content type")
@@ -48,7 +48,7 @@ extension ScriptBridge {
             case nil, .undefined?: title = nil
             case let value?: title = try context.string(value)
             }
-            return try createHTMLDocument(title: title, origin: creator.origin)
+            return createHTMLDocument(title: title, origin: creator.origin)
         }
     }
 
@@ -130,7 +130,7 @@ extension ScriptBridge {
                     throw JSHostException(error.rawValue, "Invalid element name or namespace")
                 }
                 node.ownerDocument = owner
-                return try customElements.create(node)
+                return customElements.create(node)
             }
         }
         for (method, tag) in [("createTextNode", "#text"), ("createComment", "#comment")] {
@@ -140,7 +140,7 @@ extension ScriptBridge {
                 guard let value = arguments.first else { throw JSError.type("Missing text") }
                 let node = Node(tag: tag, data: try context.string(value))
                 node.ownerDocument = owner
-                return try wrapNewNode(node)
+                return wrapNewNode(node)
             }
         }
         prototype.method("importNode", length: 1) { [weak self] receiver, arguments in
@@ -153,7 +153,7 @@ extension ScriptBridge {
             guard let self else { return .undefined }
             let fragment = Node.documentFragment()
             fragment.ownerDocument = try wrappedParent(receiver, as: .document)
-            return try wrapNewNode(fragment)
+            return wrapNewNode(fragment)
         }
         prototype.method("createEvent", length: 1) { [weak self] receiver, arguments in
             guard let self else { return .undefined }

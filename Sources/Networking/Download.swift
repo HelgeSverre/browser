@@ -77,7 +77,7 @@ extension HTTPURLResponse {
         forbidden.insert(charactersIn: "/\\:")
         let name = (suggestedFilename ?? "").components(separatedBy: forbidden).joined(separator: "_")
             .trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: ".")))
-        return name.isEmpty || name.utf8.count > 230 ? "Download" : name
+        return name.isEmpty ? "Download" : name
     }
 }
 
@@ -153,14 +153,24 @@ struct DownloadWriter: Sendable {
     }
 
     private func publish() throws -> URL {
+        do {
+            return try publish(as: filename)
+        } catch let error as POSIXError where error.code == .ENAMETOOLONG {
+            // Let the destination filesystem decide which names fit, including collision suffixes.
+            return try publish(as: "Download")
+        }
+    }
+
+    private func publish(as filename: String) throws -> URL {
         let base = (filename as NSString).deletingPathExtension
         let suffix = filename.dropFirst(base.count)
-        for number in 1...1000 {
+        var number = 1
+        while true {
             let name = number == 1 ? filename : "\(base) (\(number))\(suffix)"
             let url = folder.appending(component: name, directoryHint: .notDirectory)
             if renamex_np(stagingURL.path, url.path, UInt32(RENAME_EXCL)) == 0 { return url }
             guard errno == EEXIST else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+            number += 1
         }
-        throw CocoaError(.fileWriteFileExists)
     }
 }

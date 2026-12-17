@@ -49,6 +49,8 @@ struct WebAssemblyModuleTests {
         #expect(throws: Never.self) {
             try WebAssemblyModule(bytes: preamble + [1, 0, 0, 0, 2, 0])
         }
+        let custom = Array(repeating: [UInt8(0), 1, 0], count: 1024).joined()
+        #expect(throws: Never.self) { try WebAssemblyModule(bytes: preamble + custom).validate() }
     }
 
     @Test("configured resource limits cap module bytes, sections, and section payloads")

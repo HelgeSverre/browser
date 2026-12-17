@@ -52,9 +52,7 @@ enum ScriptDataTransfer {
             guard let context, arguments.count >= 2 else { throw JSError.type("Expected a format and data") }
             let format = try context.string(arguments[0])
             let value = try context.string(arguments[1])
-            guard store.setData(value, for: format, byteLimit: context.maximumBufferSourceByteLength) else {
-                throw JSError.budgetExceeded("DataTransfer capacity exceeded")
-            }
+            store.setData(value, for: format)
             return .undefined
         }
         interface.method("clearData", length: 0) { [weak context] receiver, arguments in

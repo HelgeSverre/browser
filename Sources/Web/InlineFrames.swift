@@ -25,8 +25,7 @@ final class InlineFrameDocument {
     let source: InlineFrameSource
     let element: Node
     private(set) var page: Page
-    private var document: InlineFrameBudget.Reservation?
-    private var body: InlineFrameBudget.Reservation?
+    private var closed = false
     fileprivate var layout: LayoutEngine?
     private var painted: LayoutResult?
     private var viewport: LayoutViewport?
@@ -40,20 +39,15 @@ final class InlineFrameDocument {
         page.isLoadPending ? nil : inlineLoad ?? navigation?.ready
     }
 
-    init?(source: InlineFrameSource, element: Node, parent: Page, inheritedBaseURL: URL) {
+    init(source: InlineFrameSource, element: Node, parent: Page, inheritedBaseURL: URL) {
         let sandbox = FrameSandbox.parse(element["sandbox"])
-        guard
-            let context = parent.inlineFrameContext.descendant(
-                embeddedBy: parent.url,
-                sandboxedOrigin: parent.sandboxedOrigin || sandbox?.preservesOrigin != true
-            )
-        else { return nil }
+        let context = parent.inlineFrameContext.descendant(
+            embeddedBy: parent.url,
+            sandboxedOrigin: parent.sandboxedOrigin || sandbox?.preservesOrigin != true
+        )
         let markup = if case .srcdoc(let value, _) = source { value } else { "" }
-        guard let reservation = context.budget.reserve(documents: 1, bytes: markup.utf8.count)
-        else { return nil }
         self.element = element
         self.source = source
-        self.document = reservation
         page = Page(
             html: markup,
             url: parent.url,
@@ -66,9 +60,8 @@ final class InlineFrameDocument {
     }
 
     func start(parent: Page, session: BrowserSession, initialViewport: @autoclosure () -> LayoutViewport?) {
-        guard !started, document != nil else { return }
+        guard !started, !closed else { return }
         started = true
-        guard page.inlineFrameContext.budget.beginNavigation() else { return }
         guard case .external(let reference, let sandbox) = source,
             let url = URL(string: reference, relativeTo: parent.url)?.absoluteURL, url.isWebAddress,
             !page.inlineFrameContext.ancestorURLs.contains(where: { $0.hasSameDocumentURL(as: url) })
@@ -101,7 +94,7 @@ final class InlineFrameDocument {
     /// Rejected navigations retain their empty document. Either outcome
     /// dispatches load without exposing a cross-origin response to the parent.
     func finishNavigation(screen: ScreenMetrics) throws {
-        guard document != nil, ready != nil else { return }
+        guard !closed, ready != nil else { return }
         let prepared = navigation?.takeResult()
         navigation = nil
         inlineLoad = nil
@@ -109,7 +102,6 @@ final class InlineFrameDocument {
             page.close()
             page = child
             page.updateScreen(screen)
-            body = prepared.reservation
             layout = nil
             painted = nil
             scroll = 0
@@ -165,14 +157,13 @@ final class InlineFrameDocument {
     }
 
     func close() {
-        guard document != nil else { return }
+        guard !closed else { return }
         navigation = nil
         inlineLoad = nil
         page.close()
         layout = nil
         painted = nil
-        body = nil
-        document = nil
+        closed = true
     }
 
     deinit { close() }
@@ -209,14 +200,12 @@ extension Page {
             let source = InlineFrameSource(frame)
             guard inlineFrames[id]?.source != source else { continue }
             inlineFrames.removeValue(forKey: id)?.close()
-            if let child = InlineFrameDocument(
+            inlineFrames[id] = InlineFrameDocument(
                 source: source,
                 element: frame,
                 parent: self,
                 inheritedBaseURL: inheritedBaseURL
-            ) {
-                inlineFrames[id] = child
-            }
+            )
         }
     }
 

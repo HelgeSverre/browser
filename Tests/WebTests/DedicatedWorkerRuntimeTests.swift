@@ -31,11 +31,19 @@ struct DedicatedWorkerRuntimeTests {
     }
 
     @Test func workerGlobalsAndMicrotasksStayIsolated() async {
-        let first = DedicatedWorkerRuntime()
+        let first = DedicatedWorkerRuntime(limits: .init(maximumJobsPerCheckpoint: 1))
         let second = DedicatedWorkerRuntime()
 
         let initial = await first.run(
-            "self.label = 'first'; Promise.resolve().then(() => self.label += '-job');"
+            """
+            self.label = 'first';
+            let steps = 100;
+            function advance() {
+                if (--steps) queueMicrotask(advance);
+                else self.label += '-job';
+            }
+            Promise.resolve().then(advance);
+            """
         )
         guard case .value = initial else {
             Issue.record("expected the initial worker task to complete")
@@ -47,7 +55,7 @@ struct DedicatedWorkerRuntimeTests {
 
     @Test(arguments: ["while (true) {}", "btoa('a'.repeat(1024))", "atob('AAAA'.repeat(256))"])
     func workerStopsAtTheExecutionBudget(_ source: String) async {
-        let worker = DedicatedWorkerRuntime(limits: .init(execution: .init(maximumSteps: 128)))
+        let worker = DedicatedWorkerRuntime(limits: .init(maximumSteps: 128))
 
         guard case .failure(.budgetExceeded) = await worker.run(source) else {
             Issue.record("expected a bounded task failure")
@@ -65,9 +73,10 @@ struct DedicatedWorkerRuntimeTests {
         #expect(await worker.run("1") == .terminated)
     }
 
-    @Test func terminateDiscardsWorkQueuedBehindTheCurrentTask() async {
-        let worker = DedicatedWorkerRuntime(limits: .init(execution: .init(maximumSteps: 10_000_000)))
-        let active = Task { await worker.run("while (true) {}") }
+    @Test(arguments: ["while (true) {}", "function spin() { queueMicrotask(spin) } spin()"])
+    func terminateDiscardsWorkQueuedBehindTheCurrentTask(_ source: String) async {
+        let worker = DedicatedWorkerRuntime()
+        let active = Task { await worker.run(source) }
         for _ in 0..<100 where !worker.isExecuting { try? await Task.sleep(for: .milliseconds(1)) }
         #expect(worker.isExecuting)
 

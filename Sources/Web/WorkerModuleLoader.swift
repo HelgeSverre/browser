@@ -14,14 +14,13 @@ final class WorkerModuleLoader {
     init(
         context: JSContext,
         script: WorkerScript,
-        capacity: Int,
         schedule: @escaping @Sendable (ModuleMap.Reply?) -> Void
     ) {
         map = ModuleMap(context: context)
         self.script = script
         self.schedule = schedule
         context.setDynamicImportHandler { [weak self] request in
-            guard let self, pending.count < capacity else {
+            guard let self else {
                 throw JSError.type("Worker import queue is unavailable")
             }
             let job = try map.beginImport(request, policy: script.policy.referrerPolicy)

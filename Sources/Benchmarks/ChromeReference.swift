@@ -10,8 +10,6 @@ struct ChromeReference: Codable, Sendable {
         let nanoseconds: [Double]
     }
 
-    private static let maximumBatch = 65_536
-
     static func run(_ scripts: [ScriptWorkload], samples: Int, warmups: Int) throws -> ChromeReference {
         guard let chrome = Bundle(path: "/Applications/Google Chrome.app"),
             let executable = chrome.executableURL,
@@ -21,14 +19,12 @@ struct ChromeReference: Codable, Sendable {
         else { throw BenchmarkError.unavailable("Google Chrome is required in /Applications for --chrome.") }
 
         let html = document(scripts, samples: samples, warmups: warmups)
-        // Allow startup and calibration, then 40 ms per batch targeting 8 ms.
-        let timeout = 15 + Double((samples + warmups) * scripts.count) * 0.04
-        let body = try dumpBody(html, using: executable, timeout: timeout)
+        let body = try dumpBody(html, using: executable)
         guard let results = try? JSONDecoder().decode([Result].self, from: Data(body.utf8)),
             results.count == scripts.count
-        else { throw BenchmarkError.invalidResult("Unexpected Chrome output: \(body.prefix(100))") }
+        else { throw BenchmarkError.invalidResult("Unexpected Chrome output: \(body)") }
         for (result, script) in zip(results, scripts) {
-            guard result.name == script.name, (1...maximumBatch).contains(result.batchSize),
+            guard result.name == script.name, result.batchSize > 0,
                 result.batchSize.nonzeroBitCount == 1, result.nanoseconds.count == samples,
                 result.nanoseconds.allSatisfy({ $0.isFinite && $0 > 0 })
             else { throw BenchmarkError.invalidResult("Invalid Chrome samples for \(script.name).") }
@@ -36,7 +32,7 @@ struct ChromeReference: Codable, Sendable {
         return ChromeReference(version: version, results: results)
     }
 
-    private static func dumpBody(_ html: String, using executable: URL, timeout: TimeInterval) throws
+    private static func dumpBody(_ html: String, using executable: URL) throws
         -> Substring
     {
         let files = FileManager.default
@@ -64,17 +60,8 @@ struct ChromeReference: Codable, Sendable {
         ]
         process.standardOutput = handle
         process.standardError = FileHandle.nullDevice
-        let finished = DispatchSemaphore(value: 0)
-        process.terminationHandler = { _ in finished.signal() }
         try process.run()
-        if finished.wait(timeout: .now() + timeout) == .timedOut {
-            if process.isRunning { process.terminate() }
-            if finished.wait(timeout: .now() + 2) == .timedOut && process.isRunning {
-                kill(process.processIdentifier, SIGKILL)
-                _ = finished.wait(timeout: .now() + 2)
-            }
-            throw BenchmarkError.invalidResult("Chrome timed out.")
-        }
+        process.waitUntilExit()
         guard process.terminationStatus == 0 else {
             throw BenchmarkError.invalidResult("Chrome exited with status \(process.terminationStatus).")
         }
@@ -93,7 +80,7 @@ struct ChromeReference: Codable, Sendable {
             <body><script>
             function measure(name, call, expected) {
                 let batchSize = 1;
-                const values = new Array(\(maximumBatch));
+                const values = [];
                 function batch() {
                     const start = performance.now();
                     for (let i = 0; i < batchSize; i++) values[i] = call();
@@ -104,7 +91,7 @@ struct ChromeReference: Codable, Sendable {
                     return elapsed;
                 }
                 // Require two long enough batches to avoid calibrating against a single slow call.
-                while (batchSize < values.length && (batch() < 8 || batch() < 8)) batchSize *= 2;
+                while (batch() < 8 || batch() < 8) batchSize *= 2;
                 for (let i = 0; i < \(warmups); i++) batch();
                 const nanoseconds = Array.from({length: \(samples)}, () => batch() * 1e6 / batchSize);
                 return {name, batchSize, nanoseconds};

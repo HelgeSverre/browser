@@ -5,33 +5,11 @@ import JavaScript
 import Networking
 import WebAssemblyBindings
 
-extension JSExecutionLimits {
-    static let webContent = Self(maximumTokens: 256 * 1024)
-
-    /// Allow four UTF-8 bytes per token on average at capacity. The lexer needs at most
-    /// 16 MiB of scalars. A tracked script has up to 48 MiB of table entries on 64-bit
-    /// hosts (24 bytes per token, 8 per offset, 16 per line/column pair). Syntax nodes,
-    /// literal payloads and allocator overhead are additional.
-    static let document: Self = {
-        var limits = webContent
-        limits.maximumSourceLength = 4 * 1024 * 1024
-        limits.maximumTokens = 1024 * 1024
-        // Document workers have room for calls that alternate between
-        // visiting an item and traversing its children. The interpreter
-        // still checks the native stack independently on every invocation.
-        limits.maximumCallDepth = 512
-        // A single task can update several image buffers. Each channel assignment
-        // evaluates multiple expressions. The host also limits elapsed time across jobs.
-        limits.maximumSteps = 16 * 1024 * 1024
-        return limits
-    }()
-}
-
 /// Installs the browser host objects in a fresh realm per document.
 final class ScriptBridge {
     enum ReadyState: String { case loading, interactive, complete }
 
-    let context = JSContext(limits: .document, redactThrownValues: true)
+    let context = JSContext(limits: .init(), redactThrownValues: true)
     let prompt = ConsolePrompt()
     let imageRequests = DocumentImages()
     lazy var scriptLoader = DocumentScriptLoader(context: context) { [weak self] in
@@ -50,12 +28,7 @@ final class ScriptBridge {
     let fetches = ScriptFetches()
     var workers: WorkerHost?
     var policy: ScriptPolicy
-    private enum JobContinuation {
-        case ready
-        case deferred(ContinuousClock.Instant)
-    }
-    private var continuation: JobContinuation?
-    private var rejections = JSPendingRejections<PageConsole.Rejection>(limit: 256)
+    private var rejections = JSPendingRejections<PageConsole.Rejection>(limit: .max)
     var cachedNames: [String: [Node]]?
     var needsLayout = false {
         didSet {
@@ -122,24 +95,6 @@ final class ScriptBridge {
     var cookies: CookieView?
     var writes: [String] = []
     var parserInsertion: ParserInsertion?
-    var parserWriteDepth = 0
-    // The wrapper table retains generated trees until this realm closes.
-    private var remainingParsedHTMLBytes = 1_048_576
-    private var remainingTreeNodes = 16_384
-    var remainingParserWrites = 4096
-    var remainingParserBytes = 1_048_576
-    // Limit generated elements before resolving URLs or retaining a request
-    // snapshot. Even invalid or policy-blocked sources cost preparation work.
-    private var remainingGeneratedScripts = 128
-
-    func reserveGeneratedScript() -> Bool {
-        guard remainingGeneratedScripts > 0 else {
-            reportException(JSError.budgetExceeded("Document script limit reached"))
-            return false
-        }
-        remainingGeneratedScripts -= 1
-        return true
-    }
 
     init(
         document: Node,
@@ -280,10 +235,6 @@ final class ScriptBridge {
     /// Selection API §6.2 coalesces selectionchange per target. HTML's select
     /// event gets its own task for each explicit change of extent or direction.
     private func queueSelectionEvents(on control: Node, explicit: Bool) {
-        guard selectionEvents.count < 4096 else {
-            reportException(JSError.budgetExceeded("Selection event capacity exceeded"))
-            return
-        }
         if pendingSelectionChanges.insert(ObjectIdentifier(control)).inserted {
             selectionEvents.append((control, "selectionchange"))
         }
@@ -313,11 +264,7 @@ final class ScriptBridge {
         if let reply = scriptLoader.nextDeadline(now: timers.now()) {
             deadline = min(deadline ?? reply, reply)
         }
-        switch continuation {
-        case .none: return deadline
-        case .ready: return timers.now()
-        case .deferred(let time): return min(deadline ?? time, time)
-        }
+        return deadline
     }
 
     var hasDueTask: Bool {
@@ -326,9 +273,6 @@ final class ScriptBridge {
 
     func runNextTask(session: BrowserSession, execute: (Node, Result<Response, Error>) throws -> Void) throws
     {
-        // The host performs a checkpoint after each task. An immediate continuation
-        // takes that turn before a timer, while a sustained chain lets timers run.
-        if case .ready = continuation { return }
         if let load = readyLoad {
             pendingLoad = nil
             try load()
@@ -403,15 +347,9 @@ final class ScriptBridge {
             if needsLayout { try audio.reconcile(in: context) }
             let result = try context.performMicrotaskCheckpoint { reportException($0) }
             if result.pendingJobs == 0 {
-                continuation = nil
                 for rejection in rejections.drain() { reportException(rejection) }
-            } else if continuation == nil {
-                continuation = .ready
-            } else {
-                continuation = .deferred(timers.now().advanced(by: .milliseconds(4)))
             }
         } catch {
-            continuation = nil
             reportException(error)
         }
     }
@@ -428,7 +366,6 @@ final class ScriptBridge {
         }
         selectionEvents.removeAll()
         pendingSelectionChanges.removeAll()
-        continuation = nil
         context.promiseRejectionTracker = nil
         _ = rejections.drain()
         timers.cancelAll()
@@ -506,49 +443,23 @@ final class ScriptBridge {
         objects[ObjectIdentifier(target)] = object
     }
 
-    func checkNodeCapacity() throws {
-        guard nodes.count < 16_384 else { throw JSError.range("Document node limit reached") }
-    }
-
-    func reserveTreeNodes(_ count: Int) throws {
-        guard (0...remainingTreeNodes).contains(count) else {
-            throw JSError.range("Document node limit reached")
-        }
-        remainingTreeNodes -= count
-    }
-
-    func wrapNewNode(_ node: Node, using object: JSObject? = nil) throws -> JSValue {
-        try checkNodeCapacity()
+    func wrapNewNode(_ node: Node, using object: JSObject? = nil) -> JSValue {
         if node.nodeDocument == nil { node.ownerDocument = document }
         return bind(node, to: object)
     }
 
-    func createHTMLDocument(title: String?, origin: HTTPOrigin?) throws -> JSValue {
-        try checkNodeCapacity()
+    func createHTMLDocument(title: String?, origin: HTTPOrigin?) -> JSValue {
         return bind(Node.htmlDocument(title: title), origin: origin)
     }
 
-    func parseHTMLDocument(_ source: String) throws -> JSValue {
-        try checkNodeCapacity()
-        let parsed = try parseInertHTML(source)
+    func parseHTMLDocument(_ source: String) -> JSValue {
+        let parsed = parseInertHTML(source)
         let url = location.url
         return bind(parsed, origin: HTTPOrigin(url), address: url.absoluteString)
     }
 
-    func parseInertHTML(_ source: String, fragmentContext: Node? = nil) throws -> Node {
-        let bytes = source.utf8.count
-        guard bytes <= remainingParsedHTMLBytes else { throw JSError.range("HTML source limit reached") }
-        remainingParsedHTMLBytes -= bytes
-        guard
-            let parsed = HTMLParser.parseInert(
-                source,
-                fragmentContext: fragmentContext,
-                remainingNodes: &remainingTreeNodes
-            )
-        else {
-            throw JSError.range("HTML tree limit reached")
-        }
-        return parsed
+    func parseInertHTML(_ source: String, fragmentContext: Node? = nil) -> Node {
+        HTMLParser.parseInert(source, fragmentContext: fragmentContext)
     }
 
     func cloneNode(_ source: JSValue, into destination: Node? = nil, options: JSValue) throws -> JSValue {
@@ -560,25 +471,22 @@ final class ScriptBridge {
                 options.isTruthy
             }
         guard let node else {
-            try reserveTreeNodes(1)
             return try attributeInterfaces.clone(source, into: destination, in: self)
         }
         if destination != nil, node.tag == "#document" {
             throw JSHostException("NotSupportedError", "Cannot import a document")
         }
-        try checkNodeCapacity()
         let copy: Node
         do {
             copy = try node.clone(
                 in: destination ?? node.ownerDocument,
                 subtree: subtree,
-                remainingNodes: &remainingTreeNodes,
                 step: context.hostIterationStep
             )
         } catch Node.CloneError.shadowRoot {
             throw JSHostException("NotSupportedError", "Cannot clone a shadow root")
         } catch Node.CloneError.limitExceeded {
-            throw JSError.range("Document node limit reached")
+            throw JSError.range("Cannot clone a tree deeper than the available stack")
         }
         if node.tag == "#document", let metadata = documentMetadata(for: node) {
             return bind(copy, origin: metadata.origin, address: metadata.address)

@@ -7,10 +7,10 @@ public struct WebAssemblyValidationLimits: Sendable, Equatable {
     public let maximumOperands: Int
 
     public init(
-        maximumInstructions: Int = 4_000_000,
-        maximumSignatureValues: Int = 16_000_000,
-        maximumNesting: Int = 10_000,
-        maximumOperands: Int = 100_000
+        maximumInstructions: Int = .max,
+        maximumSignatureValues: Int = .max,
+        maximumNesting: Int = .max,
+        maximumOperands: Int = .max
     ) {
         self.maximumInstructions = maximumInstructions
         self.maximumSignatureValues = maximumSignatureValues
@@ -49,6 +49,7 @@ public struct WebAssemblyValidatedModule: Sendable {
 public struct WebAssemblyValidatedFunction: Sendable {
     public let body: WebAssemblyFunctionBody
     public var instructionCount: Int { instructions.count }
+    let referencedLocals: [WebAssemblyValueType]
     let instructions: [WebAssemblyInstruction]
 }
 
@@ -128,7 +129,7 @@ struct ModuleValidation: Sendable {
     }
 
     func checkLimits() throws {
-        guard (0...Int(UInt32.max)).contains(budget.maximumInstructions),
+        guard budget.maximumInstructions >= 0,
             budget.maximumNesting >= 0, budget.maximumOperands >= 0, budget.maximumSignatureValues >= 0
         else { throw WebAssemblyBinaryError.invalidLimits }
     }
@@ -189,7 +190,13 @@ struct ModuleValidation: Sendable {
             )
             try validator.validate(results: declarations.functionTypes[Int(type)].results)
             budget = validator.budget
-            functions.append(.init(body: body, instructions: validator.instructions))
+            functions.append(
+                .init(
+                    body: body,
+                    referencedLocals: validator.referencedLocals,
+                    instructions: validator.instructions
+                )
+            )
         }
     }
 

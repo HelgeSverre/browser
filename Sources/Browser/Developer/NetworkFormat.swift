@@ -3,16 +3,6 @@ import Interface
 
 /// How the Network tool words sizes, times and addresses. Every function is pure.
 enum NetworkFormat {
-    /// The most characters of an address or a name that are laid out in a cell.
-    static let longestName = 300
-    /// The most characters of one value in the pane beside the list.
-    private static let longestValue = 8192
-
-    /// Text from the network, cut to a length that can be laid out.
-    static func shown(_ text: String, limit: Int = longestValue) -> String {
-        text.count > limit ? String(text.prefix(limit)) + "…" : text
-    }
-
     /// A number of bytes: whole bytes under a thousand, then kB and MB with one decimal under a
     /// hundred and none from there on.
     static func bytes(_ count: Int) -> String {
@@ -51,20 +41,20 @@ enum NetworkFormat {
     /// that ends at its host is called by the host, and one that is no address by itself.
     static func name(of address: String) -> String {
         guard let parts = URLComponents(string: address), let scheme = parts.scheme?.lowercased() else {
-            return shown(address, limit: longestName)
+            return address
         }
         if scheme == "data" {
             // The type alone: what follows it is the content itself.
             let type = address.dropFirst(5).prefix { $0 != "," && $0 != ";" }
-            return shown("data:" + type, limit: longestName)
+            return "data:" + type
         }
-        guard let host = parts.host, !host.isEmpty else { return shown(address, limit: longestName) }
+        guard let host = parts.host, !host.isEmpty else { return address }
         let path = parts.percentEncodedPath
         let query = parts.percentEncodedQuery.flatMap { $0.isEmpty ? nil : "?" + $0 } ?? ""
         guard let last = path.split(separator: "/").last else {
-            return shown(query.isEmpty ? host : query, limit: longestName)
+            return query.isEmpty ? host : query
         }
-        return shown(last + (path.hasSuffix("/") ? "/" : "") + query, limit: longestName)
+        return last + (path.hasSuffix("/") ? "/" : "") + query
     }
 
     /// What follows a name when the request went to another host than its document: the part of
@@ -103,14 +93,14 @@ enum NetworkFormat {
     /// no reply.
     static func statusLine(of request: NetworkRequest) -> String {
         if let status = request.status, request.state != .pending {
-            return [String(status), request.statusText.map { shown($0, limit: 256) }].compactMap { $0 }
+            return [String(status), request.statusText].compactMap { $0 }
                 .joined(separator: " ")
         }
         return switch request.state {
         case .pending: "Pending"
         case .finished: "Finished"
-        case .failed(let reason): "Failed: \(shown(reason, limit: 256))"
-        case .blocked(let reason): "Blocked: \(shown(reason, limit: 256))"
+        case .failed(let reason): "Failed: \(reason)"
+        case .blocked(let reason): "Blocked: \(reason)"
         }
     }
 
@@ -133,7 +123,7 @@ enum NetworkFormat {
     static func initiator(of request: NetworkRequest) -> String {
         let source =
             request.initiator.contains(":")
-            ? name(of: request.initiator) : shown(request.initiator, limit: longestName)
+            ? name(of: request.initiator) : request.initiator
         return request.line.map { "\(source):\($0)" } ?? source
     }
 

@@ -12,7 +12,6 @@ import Workspace
 final class BookmarkController: NSObject, NSMenuItemValidation {
     /// Why an import added nothing.
     enum ImportFailure: Error, Equatable {
-        case tooLarge
         case unreadable
         case empty
     }
@@ -365,25 +364,16 @@ final class BookmarkController: NSObject, NSMenuItemValidation {
         }
     }
 
-    /// The bookmarks of an exported file. The size is checked before the file is read.
     private nonisolated static func read(_ url: URL) -> Result<[ImportedBookmark], ImportFailure> {
-        let limit = BookmarkImport.maximumSize
-        if let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize, size > limit {
-            return .failure(.tooLarge)
+        guard let data = try? Data(contentsOf: url, options: .mappedIfSafe) else {
+            return .failure(.unreadable)
         }
-        guard let data = try? Data(contentsOf: url) else { return .failure(.unreadable) }
-        guard let items = try? BookmarkImport.parse(data, limit: limit) else { return .failure(.tooLarge) }
+        let items = BookmarkImport.parse(data)
         return items.isEmpty ? .failure(.empty) : .success(items)
     }
 
     static func importFailureText(_ failure: ImportFailure) -> (title: String, detail: String) {
         switch failure {
-        case .tooLarge:
-            let limit = ByteCountFormatter.string(
-                fromByteCount: Int64(BookmarkImport.maximumSize),
-                countStyle: .file
-            )
-            return ("The bookmarks file is too large", "Files over \(limit) are not imported.")
         case .unreadable:
             return ("The bookmarks file could not be read", "Check that the file still exists and try again.")
         case .empty:

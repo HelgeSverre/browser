@@ -15,10 +15,10 @@ enum Suggestions {
         var url: URL
     }
 
-    /// Orders the suggestions for `text`, which resolved to `destination`, keeping at most `limit` rows.
+    /// Orders the suggestions for `text`, which resolved to `destination`.
     ///
     /// - The typed address comes first when `destination` is a web address; a search row comes last when
-    ///   it is a search. Both are kept within the limit before any match.
+    ///   it is a search.
     /// - A candidate matches when its title, or the host, port and path of its URL, contains the text,
     ///   ignoring case and a typed `http://` or `https://`. The query and fragment are not matched.
     /// - Matches whose address starts with the text, with or without `www.`, come before other matches.
@@ -30,10 +30,8 @@ enum Suggestions {
         destination: AddressInput.Destination,
         openTabs: [TabCandidate],
         bookmarks: [BookmarkCandidate],
-        history: [BrowsingHistory.Visit] = [],
-        limit: Int = 8
+        history: [BrowsingHistory.Visit] = []
     ) -> [Suggestion] {
-        guard limit > 0 else { return [] }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         var first: [Suggestion] = []
         var last: [Suggestion] = []
@@ -57,8 +55,6 @@ enum Suggestions {
         }
 
         // Source order breaks ties between matches, including repeated visits to a page.
-        let capacity = limit - first.count - last.count
-        guard capacity > 0 else { return first + last }
         let query = Query(trimmed)
         let candidates =
             openTabs.map { Candidate(title: $0.title, kind: .openTab, target: .tab($0.id, url: $0.url)) }
@@ -86,7 +82,6 @@ enum Suggestions {
                     target: candidate.target
                 )
             )
-            if matches.count == capacity { break }
         }
         return first + matches + last
     }

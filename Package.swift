@@ -15,10 +15,11 @@ let package = Package(
     targets: [
         .target(name: "Commands"),
         .target(name: "LineEditor"),
-        .target(name: "DOM"),
-        .target(name: "HTML", dependencies: ["DOM"]),
-        .target(name: "CSS", dependencies: ["DOM"]),
-        .target(name: "JavaScript"),
+        .target(name: "Platform"),
+        .target(name: "DOM", dependencies: ["Platform"]),
+        .target(name: "HTML", dependencies: ["DOM", "Platform"]),
+        .target(name: "CSS", dependencies: ["DOM", "Platform"]),
+        .target(name: "JavaScript", dependencies: ["Platform"]),
         .target(name: "WebAssembly"),
         .target(name: "WebAssemblyBindings", dependencies: ["JavaScript", "WebAssembly"]),
         .target(
@@ -28,7 +29,7 @@ let package = Package(
         ),
         .target(name: "Networking"),
         .target(name: "Graphics"),
-        .target(name: "Layout", dependencies: ["CSS", "DOM", "Graphics"]),
+        .target(name: "Layout", dependencies: ["CSS", "DOM", "Graphics", "Platform"]),
         .target(name: "Rendering", dependencies: ["Graphics"]),
         .target(name: "PixelTest"),
         .target(

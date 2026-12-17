@@ -305,7 +305,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `built-ins/Reflect/preventExtensions` | 10 | 20 | 0 | 0 |
 | `built-ins/Reflect/set` | 18 | 36 | 0 | 0 |
 | `built-ins/Reflect/setPrototypeOf` | 14 | 28 | 0 | 0 |
-| `built-ins/RegExp` | 488 | 968 | 2 | 6 |
+| `built-ins/RegExp` | 488 | 972 | 2 | 2 |
 | `built-ins/RegExp/CharacterClassEscapes` | 12 | 12 | 0 | 12 |
 | `built-ins/RegExp/Symbol.species` | 4 | 8 | 0 | 0 |
 | `built-ins/RegExp/dotall` | 4 | 8 | 0 | 0 |
@@ -323,7 +323,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `built-ins/RegExp/prototype/Symbol.search` | 23 | 46 | 0 | 0 |
 | `built-ins/RegExp/prototype/Symbol.split` | 44 | 86 | 2 | 0 |
 | `built-ins/RegExp/prototype/dotAll` | 8 | 14 | 2 | 0 |
-| `built-ins/RegExp/prototype/exec` | 79 | 150 | 2 | 6 |
+| `built-ins/RegExp/prototype/exec` | 79 | 156 | 2 | 0 |
 | `built-ins/RegExp/prototype/flags` | 16 | 32 | 0 | 0 |
 | `built-ins/RegExp/prototype/global` | 10 | 18 | 2 | 0 |
 | `built-ins/RegExp/prototype/hasIndices` | 8 | 14 | 2 | 0 |
@@ -450,7 +450,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `built-ins/encodeURI` | 31 | 60 | 0 | 2 |
 | `built-ins/encodeURIComponent` | 31 | 60 | 0 | 2 |
 | `built-ins/eval` | 10 | 20 | 0 | 0 |
-| `built-ins/global` | 29 | 50 | 0 | 6 |
+| `built-ins/global` | 29 | 56 | 0 | 0 |
 | `built-ins/isFinite` | 15 | 30 | 0 | 0 |
 | `built-ins/isNaN` | 15 | 30 | 0 | 0 |
 | `built-ins/parseFloat` | 54 | 106 | 0 | 2 |
@@ -741,7 +741,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `language/types/string` | 24 | 48 | 0 | 0 |
 | `language/types/undefined` | 8 | 15 | 0 | 0 |
 | `language/white-space` | 67 | 134 | 0 | 0 |
-| **Total** | 32537 | 53611 | 9176 | 143 |
+| **Total** | 32537 | 53627 | 9176 | 127 |
 
 ## Skipped
 
@@ -782,8 +782,8 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 
 | Category | Scenarios |
 | --- | ---: |
-| limit | 106 |
+| limit | 94 |
 | assertion | 15 |
 | exception: ReferenceError | 14 |
-| exception: SyntaxError | 6 |
+| exception: SyntaxError | 2 |
 | exception: TypeError | 2 |

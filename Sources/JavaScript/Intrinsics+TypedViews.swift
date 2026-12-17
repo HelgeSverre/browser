@@ -246,7 +246,8 @@ extension JSInterpreter {
         -> JSObject
     {
         let size = try kind.byteLength(for: length)
-        let buffer = try makeArrayBuffer(copying: Array(repeating: 0, count: size))
+        let buffer = makeObject(prototype: arrayBufferPrototype, kind: .arrayBuffer)
+        buffer.arrayBuffer = try JSArrayBuffer(byteLength: size)
         return try makeTypedArray(
             kind,
             bufferObject: buffer,

@@ -11,8 +11,7 @@ package typealias WorkerScriptLoader = @Sendable (URL) async throws -> String
 final class WorkerMailbox: Sendable {
     private struct State {
         var pending: [JSStructuredClone]? = []
-        var events: [(event: DedicatedWorkerEvent, bytes: Int)] = []
-        var queuedBytes = 0
+        var events: [DedicatedWorkerEvent] = []
         var sender: DispatchSemaphore?
         var wake: AsyncStream<Void>.Continuation?
         var closed = false
@@ -23,60 +22,46 @@ final class WorkerMailbox: Sendable {
         }
     }
 
-    private let capacity: Int
-    private let byteCapacity: Int
     private let state = Mutex(State())
+    // Pause a fast sender until the owner takes a reply. Nothing is discarded.
+    private let highWaterMark: Int
 
-    init(capacity: Int, byteCapacity: Int = 2 * JSStructuredCloneLimits.default.maximumBytes) {
-        self.capacity = capacity
-        self.byteCapacity = byteCapacity
+    init(highWaterMark: Int = 64) {
+        self.highWaterMark = highWaterMark
     }
 
-    func post(_ clone: JSStructuredClone, to runtime: DedicatedWorkerRuntime) throws {
-        try state.withLock { state in
+    func post(_ clone: JSStructuredClone, to runtime: DedicatedWorkerRuntime) {
+        state.withLock { state in
             guard !state.closed else { return }
-            if let count = state.pending?.count {
-                guard count < capacity else {
-                    throw JSError.budgetExceeded("Worker startup queue is full")
-                }
+            if state.pending != nil {
                 state.pending?.append(clone)
             } else {
-                try runtime.post(clone)
+                runtime.post(clone)
             }
         }
     }
 
-    func start(_ runtime: DedicatedWorkerRuntime) throws {
-        try state.withLock { state in
+    func start(_ runtime: DedicatedWorkerRuntime) {
+        state.withLock { state in
             guard !state.closed, let pending = state.pending else { return }
             state.pending = nil
-            for clone in pending { try runtime.post(clone) }
+            for clone in pending { runtime.post(clone) }
         }
     }
 
     /// Only the worker's serial dispatch queue sends here. Wait outside the lock
     /// so the owner can take a reply or shut down even during a long burst.
     func send(_ event: DedicatedWorkerEvent) throws {
-        let bytes: Int =
-            switch event {
-            case .message(let clone): clone.storageBytes
-            case .scriptError(let error): error.message.utf8.count + error.filename.utf8.count
-            case .startupError: 0
-            }
-        guard capacity > 0, bytes <= byteCapacity else {
-            throw JSHostException("QuotaExceededError", "Worker message exceeds queue capacity")
-        }
         while true {
             var sender: DispatchSemaphore?
             let wake = try state.withLock { state -> AsyncStream<Void>.Continuation? in
                 guard !state.closed else { throw JSHostException("InvalidStateError", "Worker is closed") }
-                guard state.events.count < capacity, bytes <= byteCapacity - state.queuedBytes else {
+                guard state.events.count < highWaterMark else {
                     sender = DispatchSemaphore(value: 0)
                     state.sender = sender
                     return nil
                 }
-                state.events.append((event, bytes))
-                state.queuedBytes += bytes
+                state.events.append(event)
                 return state.wake
             }
             guard let sender else {
@@ -95,9 +80,8 @@ final class WorkerMailbox: Sendable {
         state.withLock { state in
             guard !state.events.isEmpty else { return nil }
             let next = state.events.removeFirst()
-            state.queuedBytes -= next.bytes
             state.resumeSender()
-            return next.event
+            return next
         }
     }
 
@@ -109,10 +93,9 @@ final class WorkerMailbox: Sendable {
         let wake = state.withLock { state in
             if discardEvents {
                 state.events.removeAll()
-                state.queuedBytes = 0
             } else if !state.closed, startupFailed {
                 // Reserve a final startup error without blocking the asynchronous loader.
-                state.events.append((.startupError, 0))
+                state.events.append(.startupError)
             }
             state.pending = nil
             state.closed = true
@@ -186,11 +169,9 @@ private final class WorkerEndpoint {
         interfaces: EventInterfaces,
         request: WorkerRequest
     ) {
-        let limits = DedicatedWorkerLimits()
-        let mailbox = WorkerMailbox(capacity: limits.maximumPendingTasks)
+        let mailbox = WorkerMailbox()
         self.mailbox = mailbox
         let runtime = DedicatedWorkerRuntime(
-            limits: limits,
             isSecureContext: request.policy.isSecureContext,
             onClose: { mailbox.close() },
             emit: { try mailbox.send($0) }
@@ -202,7 +183,7 @@ private final class WorkerEndpoint {
         object.defineHostFunction("postMessage") { [weak self, weak context] arguments in
             guard let self, let context else { return .undefined }
             try context.cloneMessage(arguments) { clone in
-                try self.mailbox.post(clone, to: self.runtime)
+                self.mailbox.post(clone, to: self.runtime)
             }
             return .undefined
         }
@@ -220,7 +201,7 @@ private final class WorkerEndpoint {
                 let script = try await request.load(session: session, imports: imports)
                 try Task.checkCancellation()
                 switch await runtime.run(script) {
-                case .value: try mailbox.start(runtime)
+                case .value: mailbox.start(runtime)
                 case .failure(let error): throw error
                 case .terminated: return
                 }
@@ -275,11 +256,10 @@ final class WorkerHost {
             }
             let text = try self.context.string(argument)
             let options = try WorkerOptions(arguments.dropFirst().first, in: self.context)
-            guard text.utf8.count <= 65_536, let url = URL(string: text, relativeTo: base)?.absoluteURL else {
+            guard let url = URL(string: text, relativeTo: base)?.absoluteURL else {
                 throw JSHostException("SyntaxError", "Invalid worker URL")
             }
             endpoints.removeAll { $0.mailbox.finished }
-            guard endpoints.count < 32 else { throw JSError.budgetExceeded("Too many workers") }
             endpoints.append(
                 WorkerEndpoint(
                     context: self.context,

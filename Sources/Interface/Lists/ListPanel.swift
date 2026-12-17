@@ -286,6 +286,11 @@ public final class ListPanel: InteractiveView {
         if case .row = item { density.rowHeight } else { Self.separatorHeight }
     }
 
+    /// The height of a panel showing the given number of rows without separators.
+    public func height(forRows count: Int) -> CGFloat {
+        CGFloat(count) * density.rowHeight + 2 * ListPanelStyle.inset
+    }
+
     /// The height that shows every row, with the inset above and below.
     private var contentHeight: CGFloat {
         items.reduce(2 * ListPanelStyle.inset) { $0 + height(of: $1) }

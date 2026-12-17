@@ -418,6 +418,9 @@ struct StyleSheetTests {
 
     @Test("Layer order follows first declaration and reverses for important declarations")
     func layerOrder() {
+        let name = String(repeating: "group.", count: 70) + "end"
+        let layered = StyleSheet("@layer \(name) { p { color: red } }", viewportWidth: 320)
+        #expect(layered.style(for: Node(tag: "p"))["color"] == "red")
         let sheet = StyleSheet(
             """
             @layer base {
@@ -598,6 +601,10 @@ struct StyleSheetTests {
 
     @Test("custom-property substitution preserves adjacent token boundaries")
     func customPropertySubstitutionSeparatesRetokenizedValues() {
+        var resolver = CustomPropertyResolver(values: [
+            "--part": "x", "--many": String(repeating: "var(--part) ", count: 150),
+        ])
+        #expect(resolver.resolve("--many") == String(repeating: "x ", count: 150))
         let node = Node(tag: "div", attributes: ["class": "sample"])
         let sheet = StyleSheet(
             """

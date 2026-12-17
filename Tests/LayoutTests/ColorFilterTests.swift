@@ -31,7 +31,8 @@ import simd
     }
 
     @Test func colorTransformsPreserveFunctionOrder() throws {
-        let transforms = try #require(colorFilters("brightness(50%) contrast(200%)"))
+        let prefix = String(repeating: "brightness(1) ", count: 33)
+        let transforms = try #require(colorFilters(prefix + "brightness(50%) contrast(200%)"))
         let result = transforms.reduce(SIMD4<Float>(0.4, 0.2, 0.1, 0.5)) { color, transform in
             transform * color
         }
@@ -68,14 +69,13 @@ import simd
         }
     }
 
-    @Test func malformedUnsupportedAndUnboundedListsAreRejected() {
+    @Test func malformedAndUnsupportedListsAreRejected() {
         let invalid = [
             "", "none brightness(1)", "brightness(-1)", "brightness(infinity)",
             "hue-rotate(nan)", "hue-rotate(1px)", "brightness(1, 2)", "brightness(calc(1))",
             "brightness(3.5e38)",
             "brightness(0x1)", "brightness(1.)", "hue-rotate(1.deg)",
             "brightness(1", "blur(1px)", "url(example.svg#filter)",
-            String(repeating: "brightness(1) ", count: 33),
         ]
         for value in invalid { #expect(colorFilters(value) == nil) }
     }

@@ -8,22 +8,6 @@ import Web
 ///
 /// Pure and not bound to an actor, so a caller can read and parse the file in a background task.
 enum BookmarkImport {
-    enum Failure: Error, Equatable, Sendable, LocalizedError {
-        /// The file is larger than `limit` bytes. The parser holds the whole text in memory several times
-        /// over, so a large file is refused before reading it as text.
-        case tooLarge(limit: Int)
-
-        var errorDescription: String? {
-            switch self {
-            case .tooLarge(let limit):
-                "The file is larger than \(ByteCountFormatter.string(fromByteCount: Int64(limit), countStyle: .file))."
-            }
-        }
-    }
-
-    /// 20 MB, counted as the Finder counts file sizes.
-    static let maximumSize = 20_000_000
-
     /// The folders and links of an exported bookmark file, in file order.
     ///
     /// The text is UTF-8, or Windows-1252 when it is not valid UTF-8. The parsed document is walked in
@@ -35,8 +19,7 @@ enum BookmarkImport {
     /// - An `A` with an `http` or `https` `HREF` is a link. Other links are dropped.
     ///
     /// Titles are trimmed and runs of whitespace become one space.
-    static func parse(_ data: Data, limit: Int = maximumSize) throws -> [ImportedBookmark] {
-        guard data.count <= limit else { throw Failure.tooLarge(limit: limit) }
+    static func parse(_ data: Data) -> [ImportedBookmark] {
         let source =
             String(data: data, encoding: .utf8) ?? String(data: data, encoding: .windowsCP1252)
             ?? String(decoding: data, as: UTF8.self)

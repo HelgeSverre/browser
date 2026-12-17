@@ -141,33 +141,16 @@ struct SVGImageTests {
         #expect(pixel(image, 15, 10) == [0, 0, 128, 128])
     }
 
-    @Test func reportsIntrinsicSizeAndRejectsHostileInput() {
-        let svg = Node(
-            tag: "svg",
-            namespace: .svg,
-            attributes: ["width": "16", "height": "8", "viewBox": "0 0 100 100"]
-        )
-        #expect(SVGImage.intrinsicSize(svg) == CGSize(width: 16, height: 8))
-        let malformed = Node(tag: "svg", namespace: .svg, attributes: ["viewBox": "0 0 10 10"])
-        malformed.append(
-            Node(tag: "path", namespace: .svg, attributes: ["d": String(repeating: "M 0 0 ", count: 9_000)])
-        )
+    @Test func preservesWideImagesAndLongPaths() throws {
+        let svg = Node(tag: "svg", namespace: .svg, attributes: ["width": "8000", "height": "2"])
+        #expect(SVGImage.intrinsicSize(svg) == CGSize(width: 8000, height: 2))
+        let path = String(repeating: "M 0 0 ", count: 9_000) + "M0 0H2V2H0Z"
+        let transform = String(repeating: "translate(1) ", count: 70)
+        svg.append(Node(tag: "path", namespace: .svg, attributes: ["d": path, "transform": transform]))
+        let image = try #require(SVGImage.rasterizeStandalone(svg, size: CGSize(width: 8000, height: 2)))
+        #expect(pixel(image, 71, 1) == [0, 0, 0, 255])
         #expect(
-            SVGImage.rasterize(
-                malformed,
-                size: CGSize(width: 20, height: 20),
-                currentColor: Color(0, 0, 0, 1),
-                sheet: sheet
-            )
-                != nil
-        )
-        #expect(
-            SVGImage.rasterize(
-                svg,
-                size: CGSize(width: 8_000, height: 2),
-                currentColor: Color(0, 0, 0, 1),
-                sheet: sheet
-            )
+            SVGImage.rasterizeStandalone(svg, size: CGSize(width: CGFloat.greatestFiniteMagnitude, height: 2))
                 == nil
         )
     }

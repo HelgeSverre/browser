@@ -110,7 +110,7 @@ extension Engine {
 
     // A collapsed separator keeps its pair kerning until the line breaks there.
     // Attach both pair adjustments to the space so trimming it removes them.
-    // Only measure adjacent clusters, reusing the bounded text width cache.
+    // Only measure adjacent clusters, reusing the text width cache.
     fileprivate func spaceSpacing(in box: Box, left: Character?, right: Character?) -> TextSpacing {
         let kern = spaceKerning(in: box, left: left, right: right)
         return TextSpacing(letter: box.spacing.letter, word: box.spacing.word + kern)
@@ -169,11 +169,7 @@ extension Engine {
 
     fileprivate func runWidth(_ text: String, font: CTFont, spacing: TextSpacing) -> Double {
         guard !text.isEmpty else { return 0 }
-        let shouldCache = text.utf8.count <= Self.textMeasurementStringLimit
-        let key =
-            shouldCache
-            ? TextMeasurementKey(text: text, font: font, spacing: spacing)
-            : nil
+        let key = TextMeasurementKey(text: text, font: font, spacing: spacing)
         return measurement(key) {
             let attributed = attributedText(text, font: font, spacing: spacing)
             let line = CTLineCreateWithAttributedString(attributed)
@@ -181,13 +177,9 @@ extension Engine {
         }
     }
 
-    private func measurement(_ key: TextMeasurementKey?, compute: () -> Double) -> Double {
-        if let key, let width = textMeasurements[key] { return width }
+    private func measurement(_ key: TextMeasurementKey, compute: () -> Double) -> Double {
+        if let width = textMeasurements[key] { return width }
         let width = compute()
-        guard let key else { return width }
-        if textMeasurements.count >= Self.textMeasurementLimit {
-            textMeasurements.removeAll(keepingCapacity: true)
-        }
         textMeasurements[key] = width
         return width
     }
@@ -720,9 +712,7 @@ private struct InlineLineAccumulator {
 
     private func rebalancedLines(requiring box: Box? = nil) -> [InlineLine]? {
         let lineCount = pending.count
-        // The search compares pairs of break opportunities. Limit the
-        // text to 128 words including their intervening spaces.
-        guard lineCount > 1, pending.reduce(0, { $0 + $1.items.count + 1 }) <= 256 else { return nil }
+        guard lineCount > 1 else { return nil }
 
         var text: [InlineItem] = []
         for (index, line) in pending.enumerated() {

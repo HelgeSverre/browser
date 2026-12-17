@@ -9,14 +9,10 @@ package final class CanvasBitmap {
     private var pixels = Data()
     private var snapshot: CGImage?
 
-    package var byteCount: Int { pixels.count }
-
-    package init?(width: Int, height: Int, availableBytes: Int = .max) {
+    package init?(width: Int, height: Int) {
         // Match the maximum texture dimension accepted by the renderers.
         let sides = 1...DecodedImage.maximumTextureDimension
-        guard sides.contains(width), sides.contains(height),
-            width * height <= availableBytes / 4
-        else { return nil }
+        guard sides.contains(width), sides.contains(height) else { return nil }
         self.width = width
         self.height = height
     }

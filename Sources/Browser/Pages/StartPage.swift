@@ -8,8 +8,6 @@ import Workspace
 /// corners. It reads the profile and the strip through the window that shows it.
 @MainActor
 final class StartPage: NSView {
-    private static let maximumFavorites = StartPageLayout.favoriteColumns
-
     private weak var host: BrowserWindow?
     private var favoritesObservation: Profile.Observation?
     private let scroll = NSScrollView()
@@ -93,9 +91,9 @@ final class StartPage: NSView {
         self.host = host
         guard let host else { return }
         favoritesObservation = host.profile.favorites.observe { [weak self] _, favorites in
-            self?.show(favorites.tiles(limit: Self.maximumFavorites))
+            self?.show(favorites.pinned)
         }
-        show(host.profile.favorites.value.tiles(limit: Self.maximumFavorites))
+        show(host.profile.favorites.value.pinned)
         stripDidChange()
     }
 

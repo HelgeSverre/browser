@@ -96,9 +96,7 @@ public struct KeyDecoder {
                 let paramString = String(decoding: params, as: UTF8.self)
                 return mapCSI(params: paramString, final: byte, terminal: terminal)
             }
-            if params.count < 32 {
-                params.append(byte)
-            }
+            params.append(byte)
         }
         return .unknown
     }

@@ -23,7 +23,7 @@ extension JSContext {
     ) throws -> JSValue {
         try perform {
             try interpreter.withActivation {
-                guard objectEnvironments.count <= limits.maximumTraversalDepth else {
+                guard objectEnvironments.count <= limits.maximumCallDepth else {
                     throw JSError.budgetExceeded("Too many object environments")
                 }
                 var scope = interpreter.globalScope

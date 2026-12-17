@@ -1,36 +1,10 @@
 import Foundation
 import Networking
-import Synchronization
 
-/// All subresources for a document share one request and byte budget.
 struct Resources: Sendable {
     var base: URL
     let session: BrowserSession
     private let network: DocumentNetwork?
-    static let maximumConcurrentRequests = 6
-
-    /// Copies sent to parallel script tasks must debit the same document.
-    private final class Budget: Sendable {
-        // Module dependencies share the document's allowance with styles,
-        // fonts and images. Keep the transfer and concurrency limits separate.
-        let remaining = Mutex((requests: 256, bytes: 64 * 1024 * 1024))
-
-        func reserve() -> Bool {
-            remaining.withLock {
-                guard $0.requests > 0, $0.bytes > 0 else { return false }
-                $0.requests -= 1
-                return true
-            }
-        }
-
-        func charge(_ response: Response) throws {
-            try remaining.withLock {
-                $0.bytes -= response.data.count
-                guard $0.bytes >= 0 else { throw URLError(.dataLengthExceedsMaximum) }
-            }
-        }
-    }
-    private let budget = Budget()
 
     init(base: URL, session: BrowserSession, network: DocumentNetwork? = nil) {
         self.network = network
@@ -38,8 +12,8 @@ struct Resources: Sendable {
         self.session = session
     }
 
-    /// Resolve and group aliases before charging the per-document request budget.
-    mutating func fetch(
+    /// Resolve references once so aliases can reuse the same response.
+    func fetch(
         _ references: Set<String>,
         policy: ResourceRequestPolicy? = nil,
         kind: (String) -> NetworkLog.Kind = { _ in .other }
@@ -52,7 +26,6 @@ struct Resources: Sendable {
         for reference in references.sorted() {
             guard let target = URL(string: reference, relativeTo: base)?.absoluteURL else { continue }
             if pending[target] == nil {
-                guard budget.reserve() else { continue }
                 urls.append(target)
             }
             pending[target, default: []].append(reference)
@@ -61,7 +34,7 @@ struct Resources: Sendable {
         var result: [String: Response] = [:]
         try await withThrowingTaskGroup(of: (URL, Response?).self) { group in
             var next = urls.makeIterator()
-            var available = Self.maximumConcurrentRequests
+            var available = session.requestConcurrency
             while true {
                 while available > 0, let url = next.next() {
                     let inspector = network?.source(pending[url]?.first.map(kind) ?? .other, from: base)
@@ -74,7 +47,6 @@ struct Resources: Sendable {
                 try Task.checkCancellation()
                 available += 1
                 guard let response else { continue }
-                try budget.charge(response)
                 for reference in pending[url] ?? [] { result[reference] = response }
             }
         }
@@ -93,7 +65,6 @@ struct Resources: Sendable {
             inspector?.begin(target).fail(BrowserSessionError.policyRejected)
             throw BrowserSessionError.policyRejected
         }
-        guard budget.reserve() else { throw URLError(.dataLengthExceedsMaximum) }
         let response = try await load(
             target,
             inspector: inspector,
@@ -101,33 +72,24 @@ struct Resources: Sendable {
             credentials: credentials,
             referrer: (base, link.referrerPolicy ?? policy.referrerPolicy)
         )
-        try budget.charge(response)
         try response.verifyScriptIntegrity(link.integrity, from: base)
         return response
     }
 
-    func icon(_ url: URL, policy: ScriptPolicy) async throws -> Response {
-        try await image(url, policy: policy, maxBytes: IconDecoder.maximumBytes)
-    }
-
-    func image(_ url: URL, policy: ScriptPolicy, maxBytes: Int = 8_388_608) async throws -> Response {
+    func image(_ url: URL, policy: ScriptPolicy) async throws -> Response {
         try Task.checkCancellation()
         let boundary = policy.iconRequestPolicy
         guard boundary.allows(url) else { throw BrowserSessionError.policyRejected }
-        guard budget.reserve() else { throw URLError(.dataLengthExceedsMaximum) }
-        let response = try await load(
+        return try await load(
             url,
             inspector: network?.source(.image, from: base),
             policy: boundary,
-            referrer: (base, policy.referrerPolicy),
-            maxBytes: maxBytes
+            referrer: (base, policy.referrerPolicy)
         )
-        try budget.charge(response)
-        return response
     }
 
     func audio(_ source: String, policy: ResourceRequestPolicy) async throws -> Data {
-        guard !source.isEmpty, source.utf8.count <= 12_582_912,
+        guard !source.isEmpty,
             let url = URL(string: source, relativeTo: base)?.absoluteURL, policy.allows(url)
         else { throw BrowserSessionError.policyRejected }
         let inspector = network?.source(.other, from: base)
@@ -174,19 +136,13 @@ struct Resources: Sendable {
             inspector?.begin(url).fail(BrowserSessionError.policyRejected)
             throw BrowserSessionError.policyRejected
         }
-        guard budget.reserve() else {
-            inspector?.begin(url).fail(URLError(.dataLengthExceedsMaximum))
-            throw URLError(.dataLengthExceedsMaximum)
-        }
-        let response = try await load(
+        return try await load(
             url,
             inspector: inspector,
             policy: boundary,
             credentials: kind.corsCredentials(for: url),
             referrer: referrer
         )
-        try budget.charge(response)
-        return response
     }
 
     private func load(
@@ -195,8 +151,7 @@ struct Resources: Sendable {
         policy: ResourceRequestPolicy? = nil,
         audio: Bool = false,
         credentials: ScriptCredentials? = nil,
-        referrer: (source: URL, policy: ReferrerPolicy)? = nil,
-        maxBytes: Int = 8_388_608
+        referrer: (source: URL, policy: ReferrerPolicy)? = nil
     ) async throws -> Response {
         let response: Response
         if let credentials, !base.isFileURL {
@@ -211,7 +166,7 @@ struct Resources: Sendable {
         } else if base.isFileURL || url.scheme?.lowercased() == "data" {
             let hop = inspector?.begin(url)
             do {
-                response = try localResponse(url, policy: policy, audio: audio, maxBytes: maxBytes)
+                response = try localResponse(url, policy: policy, audio: audio)
                 hop?.finish(response)
             } catch {
                 hop?.fail(error)
@@ -224,16 +179,14 @@ struct Resources: Sendable {
                 requestPolicy: policy,
                 referrer: referrer?.source,
                 referrerPolicy: referrer?.policy ?? .strictOriginWhenCrossOrigin,
-                maxBytes: maxBytes,
                 inspector: inspector
             )
         }
         guard (200..<300).contains(response.status) else { throw URLError(.badServerResponse) }
-        guard response.data.count <= maxBytes else { throw URLError(.dataLengthExceedsMaximum) }
         return response
     }
 
-    private func localResponse(_ url: URL, policy: ResourceRequestPolicy?, audio: Bool, maxBytes: Int) throws
+    private func localResponse(_ url: URL, policy: ResourceRequestPolicy?, audio: Bool) throws
         -> Response
     {
         if url.scheme?.lowercased() == "data" {
@@ -248,7 +201,7 @@ struct Resources: Sendable {
         else { throw URLError(.noPermissionsToReadFile) }
         let handle = try FileHandle(forReadingFrom: file)
         defer { try? handle.close() }
-        let bytes = try handle.read(upToCount: maxBytes + 1) ?? Data()
+        let bytes = try handle.readToEnd() ?? Data()
         return Response(data: bytes, url: file, status: 200, mimeType: nil)
     }
 
@@ -269,7 +222,6 @@ struct Resources: Sendable {
                     || ScriptPolicy.javaScriptTypes.contains(type)
         else { throw URLError(.unsupportedURL) }
         let encoded = input[input.index(after: comma)...]
-        guard encoded.utf8.count <= 12_582_912 else { throw URLError(.dataLengthExceedsMaximum) }
         let decoded = try URLCoding.percentDecode(Array(encoded.utf8)[...]) {
             throw URLError(.cannotDecodeContentData)
         }
