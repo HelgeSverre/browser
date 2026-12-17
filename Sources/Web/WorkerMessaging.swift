@@ -8,19 +8,28 @@ package typealias WorkerScriptLoader = @Sendable (URL) async throws -> String
 
 /// The two realms share only structured clones and the wake signal. Messages
 /// sent before startup are drained under the same lock as later submissions.
-private final class WorkerMailbox: Sendable {
+final class WorkerMailbox: Sendable {
     private struct State {
         var pending: [JSStructuredClone]? = []
-        var events: [DedicatedWorkerEvent] = []
+        var events: [(event: DedicatedWorkerEvent, bytes: Int)] = []
+        var queuedBytes = 0
+        var sender: DispatchSemaphore?
         var wake: AsyncStream<Void>.Continuation?
         var closed = false
+
+        mutating func resumeSender() {
+            sender?.signal()
+            sender = nil
+        }
     }
 
     private let capacity: Int
+    private let byteCapacity: Int
     private let state = Mutex(State())
 
-    init(capacity: Int) {
+    init(capacity: Int, byteCapacity: Int = 2 * JSStructuredCloneLimits.default.maximumBytes) {
         self.capacity = capacity
+        self.byteCapacity = byteCapacity
     }
 
     func post(_ clone: JSStructuredClone, to runtime: DedicatedWorkerRuntime) throws {
@@ -45,13 +54,37 @@ private final class WorkerMailbox: Sendable {
         }
     }
 
-    func append(_ event: DedicatedWorkerEvent) {
-        let wake = state.withLock { state -> AsyncStream<Void>.Continuation? in
-            guard !state.closed, state.events.count < capacity else { return nil }
-            state.events.append(event)
-            return state.wake
+    /// Only the worker's serial dispatch queue sends here. Wait outside the lock
+    /// so the owner can take a reply or shut down even during a long burst.
+    func send(_ event: DedicatedWorkerEvent) throws {
+        let bytes: Int =
+            switch event {
+            case .message(let clone): clone.storageBytes
+            case .scriptError(let error): error.description.utf8.count
+            case .messageError: 0
+            }
+        guard capacity > 0, bytes <= byteCapacity else {
+            throw JSHostException("QuotaExceededError", "Worker message exceeds queue capacity")
         }
-        wake?.yield()
+        while true {
+            var sender: DispatchSemaphore?
+            let wake = try state.withLock { state -> AsyncStream<Void>.Continuation? in
+                guard !state.closed else { throw JSHostException("InvalidStateError", "Worker is closed") }
+                guard state.events.count < capacity, bytes <= byteCapacity - state.queuedBytes else {
+                    sender = DispatchSemaphore(value: 0)
+                    state.sender = sender
+                    return nil
+                }
+                state.events.append((event, bytes))
+                state.queuedBytes += bytes
+                return state.wake
+            }
+            guard let sender else {
+                wake?.yield()
+                return
+            }
+            sender.wait()
+        }
     }
 
     func observe(_ wake: AsyncStream<Void>.Continuation) {
@@ -59,17 +92,31 @@ private final class WorkerMailbox: Sendable {
     }
 
     func take() -> DedicatedWorkerEvent? {
-        state.withLock { $0.events.isEmpty ? nil : $0.events.removeFirst() }
+        state.withLock { state in
+            guard !state.events.isEmpty else { return nil }
+            let next = state.events.removeFirst()
+            state.queuedBytes -= next.bytes
+            state.resumeSender()
+            return next.event
+        }
     }
 
     var hasEvents: Bool { state.withLock { !$0.events.isEmpty } }
+    var isBackpressured: Bool { state.withLock { $0.sender != nil } }
     var finished: Bool { state.withLock { $0.closed && $0.events.isEmpty } }
 
-    func close(discardEvents: Bool = false) {
+    func close(discardEvents: Bool = false, failure: JSError? = nil) {
         let wake = state.withLock { state in
-            if discardEvents { state.events.removeAll() }
+            if discardEvents {
+                state.events.removeAll()
+                state.queuedBytes = 0
+            } else if !state.closed, let failure {
+                // Reserve a final startup error without blocking the asynchronous loader.
+                state.events.append((.scriptError(failure), 0))
+            }
             state.pending = nil
             state.closed = true
+            state.resumeSender()
             defer { state.wake = nil }
             return state.wake
         }
@@ -130,7 +177,7 @@ private final class WorkerEndpoint {
         let runtime = DedicatedWorkerRuntime(
             limits: limits,
             onClose: { mailbox.close() },
-            emit: { mailbox.append($0) }
+            emit: { try mailbox.send($0) }
         )
         self.runtime = runtime
         events = WorkerEvents(object: object, events: interfaces)
@@ -162,9 +209,7 @@ private final class WorkerEndpoint {
                 }
             } catch {
                 if !Task.isCancelled {
-                    mailbox.append(
-                        .scriptError(error as? JSError ?? .host("Worker script could not be loaded"))
-                    )
+                    mailbox.close(failure: error as? JSError ?? .host("Worker script could not be loaded"))
                 }
                 runtime.terminate()
             }
@@ -250,6 +295,7 @@ final class WorkerHost {
 
     var hasPending: Bool { endpoints.contains { !$0.mailbox.finished } }
     var hasEvents: Bool { endpoints.contains { $0.mailbox.hasEvents } }
+    var hasBlockedWorker: Bool { endpoints.contains { $0.mailbox.isBackpressured } }
 
     func deliverNext() throws -> Bool {
         guard let index = endpoints.firstIndex(where: { $0.mailbox.hasEvents }) else { return false }
