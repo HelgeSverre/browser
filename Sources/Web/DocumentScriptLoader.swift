@@ -4,15 +4,12 @@ import JavaScript
 import Networking
 import Synchronization
 
-/// One network inbox for classic scripts and dynamic imports. Only request
+/// One network inbox for script-created resources and dynamic imports. Only request
 /// snapshots cross executors. Nodes, promises and execution stay in the realm.
 final class DocumentScriptLoader {
-    private struct Classic: Sendable {
+    private struct Pending {
         let id: ObjectIdentifier
-        let script: DocumentScript
-        let address: String
-        let base: URL
-        let policy: ScriptPolicy
+        let fetch: @Sendable (Resources) async throws -> Response
     }
 
     private struct Reply: Sendable {
@@ -37,7 +34,7 @@ final class DocumentScriptLoader {
     private let inbox = Inbox()
     private var active: [ObjectIdentifier: Task<Void, Never>] = [:]
     private var elements: [ObjectIdentifier: Node] = [:]
-    private var pending: [Classic] = []
+    private var pending: [Pending] = []
     private var ordered: [ObjectIdentifier] = []
     private var waiting: [ObjectIdentifier: Reply] = [:]
     var resources: Resources?
@@ -54,8 +51,28 @@ final class DocumentScriptLoader {
     func enqueue(_ script: DocumentScript, element: Node, address: String, base: URL, policy: ScriptPolicy) {
         let id = ObjectIdentifier(element)
         elements[id] = element
-        pending.append(Classic(id: id, script: script, address: address, base: base, policy: policy))
+        pending.append(
+            Pending(id: id) { resources in
+                var client = resources
+                client.base = base
+                return try await client.script(address, script: script, policy: policy)
+            }
+        )
         if !element.forceAsync && element["async"] == nil { ordered.append(id) }
+    }
+
+    func enqueueStyleSheet(_ node: Node, fetch: @escaping @Sendable (Resources) async throws -> Response) {
+        let id = ObjectIdentifier(node)
+        elements[id] = node
+        pending.append(Pending(id: id, fetch: fetch))
+    }
+
+    func cancelStyleSheet(_ id: ObjectIdentifier) {
+        guard elements.removeValue(forKey: id) != nil else { return }
+        pending.removeAll { $0.id == id }
+        active.removeValue(forKey: id)?.cancel()
+        // The producer checks cancellation under this same lock before publishing.
+        inbox.state.withLock { $0.replies.removeAll { $0.id == id } }
     }
 
     var delaysLoad: Bool { !elements.isEmpty }
@@ -88,15 +105,7 @@ final class DocumentScriptLoader {
         }
         while active.count < Resources.maximumConcurrentRequests, !pending.isEmpty {
             let request = pending.removeFirst()
-            start(request.id, now: now) {
-                var client = resources
-                client.base = request.base
-                return try await client.script(
-                    request.address,
-                    script: request.script,
-                    policy: request.policy
-                )
-            }
+            start(request.id, now: now) { try await request.fetch(resources) }
         }
     }
 

@@ -610,31 +610,6 @@ struct ResourceLoadingTests {
         #expect(page.diagnostics.isEmpty)
     }
 
-    private func drainImports(on page: Page, session: BrowserSession) async throws {
-        let (signals, wake) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
-        let timeout = Task {
-            try await Task.sleep(for: .seconds(3))
-            wake.finish()
-        }
-        defer {
-            timeout.cancel()
-            wake.finish()
-        }
-        var iterator = signals.makeAsyncIterator()
-        while true {
-            let (deadline, pending) = page.observeTasks(wake)
-            if let deadline {
-                try await Task.sleep(until: deadline, clock: .continuous)
-                _ = try await page.runDueTask(session: session)
-            } else if pending {
-                let signal: Void? = await iterator.next()
-                try #require(signal != nil, "Module loader did not wake the document")
-            } else {
-                return
-            }
-        }
-    }
-
     @Test("A deferred import uses the final script URL and document cookies", arguments: ["", "type=module"])
     func dynamicImportsUseDocumentModuleMap(_ attributes: String) async throws {
         let session = moduleSession()
@@ -1132,5 +1107,30 @@ private final class ResourceWindowProtocol: URLProtocol, @unchecked Sendable {
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: Data(source.utf8))
         client?.urlProtocolDidFinishLoading(self)
+    }
+}
+
+func drainImports(on page: Page, session: BrowserSession) async throws {
+    let (signals, wake) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+    let timeout = Task {
+        try await Task.sleep(for: .seconds(3))
+        wake.finish()
+    }
+    defer {
+        timeout.cancel()
+        wake.finish()
+    }
+    var iterator = signals.makeAsyncIterator()
+    while true {
+        let (deadline, pending) = page.observeTasks(wake)
+        if let deadline {
+            try await Task.sleep(until: deadline, clock: .continuous)
+            _ = try await page.runDueTask(session: session)
+        } else if pending {
+            let signal: Void? = await iterator.next()
+            try #require(signal != nil, "Resource loader did not wake the document")
+        } else {
+            return
+        }
     }
 }

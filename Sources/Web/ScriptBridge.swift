@@ -336,6 +336,7 @@ final class ScriptBridge {
     /// event dispatch continues. A nested callback returns to its caller first.
     func checkpoint() {
         guard !context.isExecuting else { return }
+        defer { if needsLayout { reconcileStyleLinks() } }
         do {
             if needsLayout { try audio.reconcile(in: context) }
             let result = try context.performMicrotaskCheckpoint { reportException($0) }
@@ -526,10 +527,11 @@ final class ScriptBridge {
             node.textContent = text
             self?.needsLayout = true
         }
-        if node.htmlInterface == .webHTMLScriptElement {
+        if node.htmlInterface == .webHTMLScriptElement || node.htmlInterface == .webHTMLLinkElement {
             eventListeners.installHandler("load", on: object, target: node)
             eventListeners.installHandler("error", on: object, target: node)
-        } else {
+        }
+        if node.htmlInterface != .webHTMLScriptElement {
             object.defineAccessor("textContent", getter: { .string(node.textContent) }, setter: setText)
         }
         guard node.isElement else { return .object(object) }
