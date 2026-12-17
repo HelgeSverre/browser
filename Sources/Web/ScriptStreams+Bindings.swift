@@ -59,7 +59,7 @@ enum ScriptStreams {
         installCountStrategy(in: context)
         let readSlot = JSHostSlot("readable controller")
         let writeSlot = JSHostSlot("writable controller")
-        let read = installReadable(in: context, endpoint: readSlot)
+        let read = installReadable(in: context, endpoint: readSlot, destination: writeSlot)
         let write = installWritable(in: context, endpoint: writeSlot)
         let controller = installController(.transform, in: context)
         let readable = JSHostSlot("readable")
@@ -144,7 +144,9 @@ enum ScriptStreams {
         }
     }
 
-    private static func installReadable(in context: JSContext, endpoint: JSHostSlot) -> JSObject {
+    private static func installReadable(in context: JSContext, endpoint: JSHostSlot, destination: JSHostSlot)
+        -> JSObject
+    {
         let controller = installController(.readable, in: context)
         let source = context.installHostInterface("ReadableStream", length: 0) {
             [weak context] object, args in
@@ -152,6 +154,26 @@ enum ScriptStreams {
             let owner = context.makeHostObject(prototype: controller)
             endpoint[object] = .object(owner)
             try ScriptStream(.readable, controller: owner, arguments: args, context: context).start()
+        }
+        source.method("pipeTo", length: 1) { [weak context] receiver, args in
+            guard let context else { throw JSError.host("Context closed") }
+            return try context.streamPromise {
+                let input = try endpoint.stream(receiver)
+                let output = try destination.stream(args.first ?? .undefined)
+                let options = args.dropFirst().first ?? .undefined
+                return try StreamPipe.start(input, output, options: options, handled: false)
+            }
+        }
+        source.method("pipeThrough", length: 1) { [weak context] receiver, args in
+            guard let context else { throw JSError.host("Context closed") }
+            let input = try endpoint.stream(receiver)
+            let pair = args.first ?? .undefined
+            let readable = try context.property("readable", of: pair)
+            _ = try endpoint.stream(readable)
+            let output = try destination.stream(context.property("writable", of: pair))
+            let options = args.dropFirst().first ?? .undefined
+            _ = try StreamPipe.start(input, output, options: options, handled: true)
+            return readable
         }
         let lock = JSHostSlot("reader controller")
         func acquire(_ object: JSObject, _ value: JSValue) throws {

@@ -99,6 +99,10 @@ struct ScriptStreamsTests {
             w.releaseLock();
             checks.push(!readable.locked, !writable.locked, r.read().catch(typeError),
               w.write(1).catch(typeError), throwsType(() => w.desiredSize));
+            const empty = new ReadableStream({ start(c) { c.close(); } });
+            const output = new WritableStream();
+            const drained = empty.pipeTo(output, { preventClose: true });
+            checks.push(empty.locked, output.locked, drained.then(() => !empty.locked && !output.locked));
             const next = readable.getReader();
             checks.push(next.read().then(result => result.value === 7));
             writable.getWriter().write(7);
@@ -249,6 +253,11 @@ struct ScriptStreamsTests {
         writer.ready.then(() => writer);
         """,
         """
+        const input = new ReadableStream({ start(c) { track(c); } });
+        const output = new WritableStream();
+        input.pipeTo(output).then(() => input);
+        """,
+        """
         let controller;
         const pair = new TransformStream({
           start(c) { track(c); controller = c; c.gate = new Promise(() => {}); },
@@ -312,6 +321,73 @@ struct ScriptStreamsTests {
         #expect(try context.evaluate("same && result === 7").description == "true")
     }
 
+    @Test func pipingLocksBothEndsUntilTheLastWriteSettles() throws {
+        let context = JSContext()
+        defer { context.invalidate() }
+        ScriptStreams.install(in: context)
+        try context.evaluate(
+            """
+            let release, done = false, written = [];
+            const source = new ReadableStream({
+              start(c) { c.enqueue(3); c.enqueue(5); c.close(); }
+            });
+            const sink = new WritableStream({
+              write(chunk) {
+                written.push(chunk);
+                if (chunk === 3) return new Promise(resolve => { release = resolve; });
+              }
+            });
+            const middle = source.pipeThrough(new TransformStream());
+            middle.pipeTo(sink).then(() => done = true);
+            const started = source.locked && middle.locked && sink.locked;
+            """
+        )
+        try context.performMicrotaskCheckpoint()
+        context.collectCycles()
+        #expect(
+            try context.evaluate("started && !done && sink.locked && written.join() === '3'").description
+                == "true"
+        )
+        try context.evaluate("release()")
+        let checkpoint = try context.performMicrotaskCheckpoint()
+        #expect(checkpoint.uncaughtErrors.isEmpty)
+        #expect(
+            try context.evaluate(
+                "done && !source.locked && !middle.locked && !sink.locked && written.join() === '3,5'"
+            ).description == "true"
+        )
+    }
+
+    @Test func abortDuringWriteDrainsAndUnlocksOnce() async {
+        let worker = DedicatedWorkerRuntime()
+        defer { worker.terminate() }
+        let result = await worker.run(
+            """
+            const control = new AbortController(), reason = {}, log = [];
+            let resume;
+            const input = new ReadableStream({
+              start(c) { c.enqueue(1); c.enqueue(2); },
+              cancel(e) { if (e === reason) log.push('cancel'); }
+            });
+            const output = new WritableStream({
+              write(n) {
+                log.push(n);
+                control.abort(reason);
+                return new Promise(resolve => { resume = resolve; });
+              },
+              abort(e) { if (e === reason) log.push('abort'); }
+            });
+            input.pipeTo(output, { signal: control.signal }).catch(e => {
+              log.push(e === reason && !input.locked && !output.locked);
+            });
+            input.locked && output.locked
+            """
+        )
+        #expect(result == .value("true"))
+        #expect(await worker.run("resume(); log.join()") == .value("1"))
+        #expect(await worker.run("log.join()") == .value("1,abort,cancel,true"))
+    }
+
     @Test func pendingOperationsAndCallbackCyclesReleaseWithTheirRealm() throws {
         weak var realm: JSContext?
         weak var owner: JSObject?
@@ -337,7 +413,7 @@ struct ScriptStreamsTests {
                   start(c) { track(c); this.controller = c; return new Promise(() => {}); }
                 });
                 pair.writable.getWriter().write(pair);
-                pair.readable.getReader().read();
+                pair.readable.pipeTo(new WritableStream());
                 """
             )
             #expect(owner != nil)
