@@ -5,8 +5,7 @@ extension Node {
     /// https://html.spec.whatwg.org/multipage/dom.html#document.title
     package var documentTitle: String? {
         guard let title = titleElement else { return nil }
-        let text: String = title.children.lazy.filter { $0.tag == "#text" }.map(\.data).joined()
-        return text.asciiWhitespaceCollapsed
+        return title.childTextContent.asciiWhitespaceCollapsed
     }
 
     package func setDocumentTitle(_ text: String) {

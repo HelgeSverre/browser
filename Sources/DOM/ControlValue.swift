@@ -57,8 +57,7 @@ extension Node {
     package var defaultControlValue: String {
         get {
             guard tag == "textarea" else { return self["value"] ?? "" }
-            // HTML uses child text content here, not the text of all descendants.
-            return children.lazy.filter { $0.tag == "#text" }.map(\.data).joined()
+            return childTextContent
         }
         set {
             if tag == "textarea" {

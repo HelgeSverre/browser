@@ -108,7 +108,12 @@ final class DocumentFocus {
         dispatch("focusin", to: next, relatedTarget: previous, bubbles: true)
     }
 
-    func accepts(_ node: Node) -> Bool {
+    /// Listeners can move focus or make the target ineligible before the default action runs.
+    func isFocusedAndEligible(_ node: Node) -> Bool {
+        focused === node && accepts(node)
+    }
+
+    private func accepts(_ node: Node) -> Bool {
         node.canReceiveInteraction && !node.excludedFromInteraction && isConnected(node)
             && isRendered?(node) != false
     }

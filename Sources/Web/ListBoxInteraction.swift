@@ -46,7 +46,7 @@ final class ListBoxInteraction {
         in select: Node,
         focus: DocumentFocus
     ) throws {
-        guard focus.focused === select, select.isListBox, focus.accepts(select) else { return }
+        guard select.isListBox, focus.isFocusedAndEligible(select) else { return }
         let rows = choices(in: select, focus: focus)
         guard rows.contains(where: { $0 === start }), let index = rows.firstIndex(where: { $0 === target })
         else { return }
@@ -58,7 +58,7 @@ final class ListBoxInteraction {
 
     @discardableResult
     func selectAll(in select: Node, focus: DocumentFocus) throws -> Bool {
-        guard select.isListBox, select["multiple"] != nil, focus.focused === select, focus.accepts(select)
+        guard select.isListBox, select["multiple"] != nil, focus.isFocusedAndEligible(select)
         else { return false }
         let rows = choices(in: select, focus: focus)
         if let last = rows.indices.last {
@@ -68,7 +68,7 @@ final class ListBoxInteraction {
     }
 
     func key(_ key: KeyboardEventDetails, in select: Node, focus: DocumentFocus) throws -> Bool {
-        guard select.isListBox, focus.focused === select, focus.accepts(select), !key.modifiers.altKey else {
+        guard select.isListBox, focus.isFocusedAndEligible(select), !key.modifiers.altKey else {
             return false
         }
         let multiple = select["multiple"] != nil
