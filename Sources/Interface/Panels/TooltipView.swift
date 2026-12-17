@@ -25,7 +25,9 @@ public final class TooltipView: KitView {
     private var spokenText: String { shortcut.map { "\(text)  \($0)" } ?? text }
 
     private func update() {
-        let lines = text.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        var lines = text.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        if let shortcut { lines[0] += "  \(shortcut)" }
+        lines = lines.flatMap(Self.wrap)
         while labels.count < lines.count {
             let label = Label(style: TooltipStyle.text)
             label.takesPointer = false
@@ -34,12 +36,36 @@ public final class TooltipView: KitView {
             labels.append(label)
         }
         while labels.count > lines.count { labels.removeLast().removeFromSuperview() }
-        for (index, line) in lines.enumerated() {
-            labels[index].text = index == 0 ? shortcut.map { "\(line)  \($0)" } ?? line : line
-        }
+        for (label, line) in zip(labels, lines) { label.text = line }
         invalidateIntrinsicContentSize()
         needsLayout = true
         needsDisplay = true
+    }
+
+    private static let attributes = Label(style: TooltipStyle.text).textAttributes
+
+    /// Breaks a line wider than a tooltip grows into rows, between words where it can.
+    private static func wrap(_ line: String) -> [String] {
+        let storage = NSTextStorage(string: line, attributes: attributes)
+        let layout = NSLayoutManager()
+        // A label rounds the width of its text up, so a row is kept a point inside the room.
+        let room = TooltipStyle.maximumWidth - 2 * TooltipStyle.paddingX - 1
+        let container = NSTextContainer(size: NSSize(width: room, height: .greatestFiniteMagnitude))
+        container.lineFragmentPadding = 0
+        layout.addTextContainer(container)
+        storage.addLayoutManager(layout)
+        var rows: [String] = []
+        layout.enumerateLineFragments(forGlyphRange: layout.glyphRange(for: container)) {
+            _,
+            _,
+            _,
+            glyphs,
+            _ in
+            let characters = layout.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)
+            let row = (storage.string as NSString).substring(with: characters)
+            rows.append(row.trimmingCharacters(in: .whitespaces))
+        }
+        return rows.isEmpty ? [line] : rows
     }
 
     private var lineHeight: CGFloat { labels.first?.fittingSize.height ?? TooltipStyle.text.lineHeight }

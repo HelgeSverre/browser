@@ -80,7 +80,8 @@ public enum TabItemStyle {
 }
 
 /// One item of a strip: a leading mark, a title, and a close mark while selected or under the pointer.
-public final class TabItem: InteractiveView {
+/// The kit tooltip shows the title while the item cuts it off or shows only its mark.
+public final class TabItem: InteractiveView, TooltipOwner {
     public var title: String {
         didSet { update() }
     }
@@ -200,6 +201,11 @@ public final class TabItem: InteractiveView {
 
     public override func layout() {
         super.layout()
+        var titleRoom: CGFloat = 0
+        defer {
+            tooltipText = !title.isEmpty && (isPinned || label.textWidth > titleRoom) ? title : nil
+            refreshTooltip()
+        }
         let slotY = ((bounds.height - slot.side) / 2).rounded()
         slot.isHidden = !slot.isOccupied || (isPinned && showsAudio)
         label.isHidden = isPinned
@@ -233,7 +239,8 @@ public final class TabItem: InteractiveView {
             )
             textEnd = audioX - TabItemStyle.gap
         }
-        label.place(textX: textX, width: textEnd - textX, parentHeight: bounds.height)
+        titleRoom = max(0, textEnd - textX)
+        label.place(textX: textX, width: titleRoom, parentHeight: bounds.height)
     }
 
     public override func refresh() { apply(TabItemStyle.resolve(state, interfaceTheme)) }
@@ -258,11 +265,77 @@ public final class TabItem: InteractiveView {
         !closeBacking.isHidden && closeRect.contains(convert(event.locationInWindow, from: nil))
     }
 
-    public override func mouseMoved(with event: NSEvent) { closeHovered = isOverClose(event) }
+    public override func mouseEntered(with event: NSEvent) {
+        super.mouseEntered(with: event)
+        pointerInWindow = event.locationInWindow
+        refreshTooltip()
+    }
+
+    public override func mouseMoved(with event: NSEvent) {
+        closeHovered = isOverClose(event)
+        pointerInWindow = event.locationInWindow
+        refreshTooltip()
+    }
 
     public override func mouseExited(with event: NSEvent) {
         super.mouseExited(with: event)
         closeHovered = false
+        pointerInWindow = nil
+        refreshTooltip()
+    }
+
+    // MARK: Tooltip
+
+    /// The tooltip the title shows in. Items share the kit's one with every control.
+    var tooltip = Tooltip.shared
+
+    private(set) var tooltipText: String?
+    var tooltipShortcut: String? { nil }
+
+    private var pointerInWindow: NSPoint?
+    private var offeredTooltip: String?
+
+    /// A resize or a new audio mark can put a control under a resting pointer.
+    private var isPointerOnTitle: Bool {
+        guard let pointerInWindow else { return false }
+        let point = convert(pointerInWindow, from: nil)
+        return visibleRect.contains(point)
+            && (isPinned || !closeRect.contains(point))
+            && !(showsAudio && audio.frame.contains(point))
+    }
+
+    /// Only a new offer starts the delay. A title change updates an existing tooltip without
+    /// bringing back one dismissed by a press, scrolling or a window losing focus.
+    private func refreshTooltip() {
+        let onTitle = isPointerOnTitle
+        let text = onTitle ? tooltipText : nil
+        guard text != offeredTooltip else { return }
+        let wasOffering = offeredTooltip != nil
+        offeredTooltip = text
+        if !wasOffering {
+            tooltip.pointerEntered(self)
+        } else if !onTitle {
+            tooltip.pointerExited(self)
+        } else {
+            tooltip.contentChanged(of: self)
+        }
+    }
+
+    // An item that leaves its window or is hidden hears no exit, so its tooltip goes here.
+    public override func viewWillMove(toWindow newWindow: NSWindow?) {
+        super.viewWillMove(toWindow: newWindow)
+        if newWindow !== window { leaveTooltip() }
+    }
+
+    public override func viewDidHide() {
+        super.viewDidHide()
+        leaveTooltip()
+    }
+
+    private func leaveTooltip() {
+        pointerInWindow = nil
+        offeredTooltip = nil
+        tooltip.controlLeft(self)
     }
 
     override func pressed(at point: NSPoint) {

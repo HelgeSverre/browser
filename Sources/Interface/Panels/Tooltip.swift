@@ -6,7 +6,7 @@ public enum TooltipStyle {
     public static let text = TextStyle.caption
     /// Space between a control and its tooltip.
     public static let gap = Space.x6
-    /// The widest a tooltip grows. A longer line is cut off at its end.
+    /// The widest a tooltip grows. A longer line wraps.
     public static let maximumWidth: CGFloat = 360
     /// How long the pointer rests on a control before its tooltip shows.
     public static let delay: TimeInterval = 0.6

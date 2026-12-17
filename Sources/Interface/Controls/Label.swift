@@ -72,7 +72,7 @@ public final class Label: NSTextField, ThemeFollowing {
     private var resolvedFont: NSFont { fontOverride ?? style.font }
 
     // A kern attribute of zero would switch the font's own kerning off, so it is set only when used.
-    private var textAttributes: [NSAttributedString.Key: Any] {
+    var textAttributes: [NSAttributedString.Key: Any] {
         var attributes: [NSAttributedString.Key: Any] = [.font: resolvedFont]
         if fontOverride == nil, style.tracking != 0 { attributes[.kern] = style.tracking }
         return attributes
