@@ -9,7 +9,7 @@ enum BookmarksBarLayout {
     /// The widest an item may be; a longer title is cut off.
     static let maximumItemWidth: CGFloat = 200
     /// Room under the items of a bar that sits above the page.
-    static let topBarPadding = Space.x4
+    private static let topBarPadding = Space.x4
 
     /// How many of the leading items are shown. All of them when they fit in `available`; otherwise
     /// as many as fit beside the overflow button, which then holds the rest.

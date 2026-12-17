@@ -14,8 +14,8 @@ final class BookmarkDropIndicator: NSView {
     }
 
     static let lineWidth: CGFloat = 2
-    static let frameWidth: CGFloat = 1.5
-    static let frameFillAlpha = 0.12
+    private static let frameWidth: CGFloat = 1.5
+    private static let frameFillAlpha = 0.12
 
     private(set) var shape = Shape.line
 

@@ -8,7 +8,7 @@ import Workspace
 /// corners. It reads the profile and the strip through the window that shows it.
 @MainActor
 final class StartPage: NSView {
-    static let maximumFavorites = StartPageLayout.favoriteColumns
+    private static let maximumFavorites = StartPageLayout.favoriteColumns
 
     private weak var host: BrowserWindow?
     private var favoritesObservation: Profile.Observation?
@@ -16,9 +16,9 @@ final class StartPage: NSView {
     private let document = Document()
     private let grids = [DotGridView(.topRight), DotGridView(.bottomLeft)]
     let search = StartSearchField()
-    let favoritesRow = StartRow(label: "Favorites")
+    private let favoritesRow = StartRow(label: "Favorites")
     let empty = StartEmptyState()
-    let groupsRow = StartRow(label: "Tab Groups")
+    private let groupsRow = StartRow(label: "Tab Groups")
     let customize = StartCustomizeButton()
     private(set) var favorites: [Favorite] = []
     private(set) var groups: [StartPageGroup] = []
@@ -154,7 +154,7 @@ final class StartPage: NSView {
     }
 
     /// Expand a group and select its first tab.
-    func showGroup(_ id: GroupID) {
+    private func showGroup(_ id: GroupID) {
         guard let host,
             let first = StartPageGroup.all(in: host.strip).first(where: { $0.id == id })?.firstTab,
             let tab = host.tabs[first]

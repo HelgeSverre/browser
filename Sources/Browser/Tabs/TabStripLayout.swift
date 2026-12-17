@@ -5,22 +5,22 @@ import Workspace
 /// Rectangles have their origin at the top left of the strip.
 struct TabStripLayout: Equatable {
     static let tabHeight: CGFloat = 28
-    static let maximumTabWidth: CGFloat = 184
+    private static let maximumTabWidth: CGFloat = 184
     static let minimumTabWidth: CGFloat = 72
     /// A compact tab shows only its leading mark.
-    static let compactTabWidth: CGFloat = 34
+    private static let compactTabWidth: CGFloat = 34
     /// A pinned tab always shows only its leading mark, as a compact one does.
-    static let pinnedTabWidth = compactTabWidth
+    private static let pinnedTabWidth = compactTabWidth
     static let chipHeight: CGFloat = 22
     static let buttonSide: CGFloat = 28
     /// Between two tabs of one run.
-    static let tabGap: CGFloat = 2
+    private static let tabGap: CGFloat = 2
     /// Between a group's chip and its first tab: the gap between two tabs plus the chip's own margin.
     static let chipGap: CGFloat = 4
     /// Between runs, and around the new-tab button.
-    static let runGap: CGFloat = 8
+    private static let runGap: CGFloat = 8
     static let lineGap: CGFloat = 2
-    static let lineThickness: CGFloat = 2
+    private static let lineThickness: CGFloat = 2
 
     struct Group: Equatable {
         let id: GroupID

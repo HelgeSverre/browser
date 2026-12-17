@@ -192,7 +192,7 @@ final class ConsoleModel {
     }
 
     /// The text a row is searched by: what it shows, with its chip, its place and its stack.
-    static func searchText(of row: Row) -> String {
+    private static func searchText(of row: Row) -> String {
         let message = row.message
         let frames = message.frames.compactMap(\.functionName)
         return

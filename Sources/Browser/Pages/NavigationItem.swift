@@ -22,7 +22,7 @@ enum NavigationItemStyle {
     static let padding = Space.x10
     static let radius = Radius.control
     static let icon: CGFloat = 16
-    static let iconGap = Space.x10
+    fileprivate static let iconGap = Space.x10
 
     /// The shown section is a filled row in the text colour; the others are quieter until pressed.
     static func resolve(_ state: NavigationItemState, _ theme: Theme) -> NavigationItemAppearance {

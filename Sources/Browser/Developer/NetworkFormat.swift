@@ -6,7 +6,7 @@ enum NetworkFormat {
     /// The most characters of an address or a name that are laid out in a cell.
     static let longestName = 300
     /// The most characters of one value in the pane beside the list.
-    static let longestValue = 8192
+    private static let longestValue = 8192
 
     /// Text from the network, cut to a length that can be laid out.
     static func shown(_ text: String, limit: Int = longestValue) -> String {

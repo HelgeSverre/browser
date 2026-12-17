@@ -54,7 +54,7 @@ enum BookmarkDrop {
 
     /// The part of a folder's item, at each end, that belongs to the space beside it. The rest of
     /// the item takes the piece into the folder.
-    static let folderEdge = 0.25
+    private static let folderEdge = 0.25
 
     // MARK: The bar
 

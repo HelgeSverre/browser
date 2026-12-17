@@ -21,7 +21,7 @@ extension BrowserWindow {
     }
 
     /// Every tab of this window in strip order, including those of collapsed groups.
-    var tabSearchEntries: [TabSearch.Entry] {
+    private var tabSearchEntries: [TabSearch.Entry] {
         strip.tabs.compactMap { entry in
             guard let tab = tabs[entry.id] else { return nil }
             let url = tab.page == nil ? tab.current : nil

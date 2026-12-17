@@ -43,7 +43,7 @@ extension BookmarkController {
     }
 
     /// Add one link to the tab's page where the tab was dropped. The tab stays in the strip.
-    func dropTab(_ id: TabID, at point: NSPoint) {
+    private func dropTab(_ id: TabID, at point: NSPoint) {
         let target = indicateDrop(ofTab: id, at: point)
         indicateDrop(ofTab: id, at: nil)
         guard let target, let link = link(forTab: id) else { return }

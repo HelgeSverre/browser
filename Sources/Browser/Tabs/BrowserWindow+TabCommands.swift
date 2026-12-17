@@ -22,7 +22,7 @@ extension BrowserWindow {
     }
 
     /// Whether a command can run on a tab of this window now.
-    func canRun(_ command: TabCommand, on tab: BrowserTab) -> Bool {
+    private func canRun(_ command: TabCommand, on tab: BrowserTab) -> Bool {
         guard tabs[tab.id] === tab else { return false }
         switch command {
         case .reload: return tab.current != nil
@@ -74,7 +74,7 @@ extension BrowserWindow {
     /// Closes every tab of this window but `tab` and the pinned tabs, those in collapsed groups
     /// included. The kept tab is selected first, so no other tab is shown on the way. Groups left
     /// without tabs go.
-    func closeTabs(except tab: BrowserTab) {
+    private func closeTabs(except tab: BrowserTab) {
         guard tabs[tab.id] === tab else { return }
         select(tab)
         for entry in strip.tabs where entry.id != tab.id && !entry.isPinned {

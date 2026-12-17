@@ -10,11 +10,11 @@ final class NetworkDetailView: ThemedView {
     static let barHeight: CGFloat = 32
     static let barPadding = Space.x6
     static let barGap = Space.x2
-    static let summaryPaddingX = Space.x14
-    static let summaryPaddingY = Space.x6
-    static let summaryGap = Space.x12
-    static let notePadding = Space.x24
-    static let noteWidth: CGFloat = 340
+    private static let summaryPaddingX = Space.x14
+    private static let summaryPaddingY = Space.x6
+    private static let summaryGap = Space.x12
+    private static let notePadding = Space.x24
+    private static let noteWidth: CGFloat = 340
 
     let close = IconButton(.close, label: "Close Details", size: .field, shortcut: "esc")
     let tabs = PillBar(Tab.allCases.map { PillOption($0.title) }, label: "Request details", size: .detail)

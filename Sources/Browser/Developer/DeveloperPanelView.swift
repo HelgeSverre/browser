@@ -10,11 +10,11 @@ final class DeveloperPanelView: NSView {
     static let barHeight: CGFloat = 36
     static let barPadding = Space.x8
     static let buttonSide = Height.segment
-    static let buttonGap = Space.x4
+    private static let buttonGap = Space.x4
     static let tools = ["Console", "Network", "Elements"]
 
-    static func laterHelp(_ tool: String) -> String { "\(tool) comes in a later version" }
-    static let noRequestsHelp = "This page makes no requests"
+    private static func laterHelp(_ tool: String) -> String { "\(tool) comes in a later version" }
+    private static let noRequestsHelp = "This page makes no requests"
 
     /// The tools that are built, by their place among the tabs.
     enum Tool: Int {

@@ -35,6 +35,6 @@ extension BrowserWindow {
 
     /// Save the selected tab's page to the bar, or edit its bookmark when it has one.
     @objc func bookmarkThisPage(_ sender: Any?) { bookmarks.bookmarkPage() }
-    @objc func newBookmarkFolder(_ sender: Any?) { bookmarks.newFolder(in: nil) }
+    @objc private func newBookmarkFolder(_ sender: Any?) { bookmarks.newFolder(in: nil) }
     @objc func importBookmarks(_ sender: Any?) { bookmarks.importBookmarks() }
 }
