@@ -20,7 +20,7 @@ final class StartPage: NSView {
     let customize = StartCustomizeButton()
     private(set) var favorites: [Favorite] = []
     private(set) var groups: [StartPageGroup] = []
-    private(set) var tiles: [FavoriteTile] = []
+    private(set) var tiles: [PinnedFavoriteTile] = []
     private(set) var chips: [GroupChip] = []
     /// Where the last layout put everything.
     private(set) var frames: StartPageLayout.Frames?
@@ -112,7 +112,7 @@ final class StartPage: NSView {
         self.groups = groups
         for chip in chips { chip.removeFromSuperview() }
         chips = groups.enumerated().map { place, group in
-            let chip = GroupChip(group)
+            let chip = GroupChip(group.title, count: group.count, hue: ThemeBridge.hue(group.color))
             chip.setAccessibilityIdentifier("start-group-\(place + 1)")
             chip.onPress = { [weak self] in self?.showGroup(group.id) }
             return chip
@@ -130,7 +130,7 @@ final class StartPage: NSView {
         guard favorites != self.favorites else { return }
         self.favorites = favorites
         tiles = favorites.enumerated().map { place, favorite in
-            let tile = FavoriteTile(favorite)
+            let tile = PinnedFavoriteTile(favorite)
             tile.setAccessibilityIdentifier("favorite-\(place + 1)")
             tile.onPress = { [weak self] in self?.tab?.open(favorite.url) }
             tile.onRemove = { [weak self] in self?.host?.unpinFavorite(favorite.id) }

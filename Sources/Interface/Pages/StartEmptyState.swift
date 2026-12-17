@@ -1,17 +1,14 @@
 import AppKit
-import Interface
-import Profile
-import Workspace
 
 /// What the page shows instead of favorites on a fresh profile: how to pin one, and the import.
-@MainActor
-final class StartEmptyState: NSView {
-    static let text = "Pages you pin will collect here. Pin the page you are on from the Bookmarks menu."
+public final class StartEmptyState: NSView {
+    public static let text =
+        "Pages you pin will collect here. Pin the page you are on from the Bookmarks menu."
 
-    let message = WrappedLabel(style: .body, alignment: .center)
-    let importButton = Button("Import bookmarks", kind: .secondary)
+    public let message = WrappedLabel(style: .body, alignment: .center)
+    public let importButton = Button("Import bookmarks", kind: .secondary)
 
-    init() {
+    public init() {
         super.init(frame: .zero)
         wantsLayer = true
         message.text = Self.text
@@ -20,16 +17,17 @@ final class StartEmptyState: NSView {
         addSubview(importButton)
     }
 
-    required init?(coder: NSCoder) { nil }
+    @available(*, unavailable)
+    public required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
-    override var isFlipped: Bool { true }
-    override var wantsUpdateLayer: Bool { true }
+    public override var isFlipped: Bool { true }
+    public override var wantsUpdateLayer: Bool { true }
 
-    override func updateLayer() {
+    public override func updateLayer() {
         message.ink = StartPageStyle.message(interfaceTheme)
     }
 
-    override func viewDidChangeEffectiveAppearance() {
+    public override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
         needsDisplay = true
     }
@@ -38,12 +36,12 @@ final class StartEmptyState: NSView {
         message.size(forWidth: min(StartPageStyle.messageWidth, width) + 2 * Label.inset)
     }
 
-    func height(forWidth width: CGFloat) -> CGFloat {
+    public func height(forWidth width: CGFloat) -> CGFloat {
         messageSize(width: width).height + StartPageStyle.messageGap
             + importButton.intrinsicContentSize.height
     }
 
-    override func layout() {
+    public override func layout() {
         super.layout()
         let size = messageSize(width: bounds.width)
         message.frame = NSRect(
@@ -62,9 +60,9 @@ final class StartEmptyState: NSView {
     }
 
     // A group named by its sentence, holding the import button.
-    override func isAccessibilityElement() -> Bool { true }
-    override func accessibilityRole() -> NSAccessibility.Role? { .group }
-    override func accessibilityLabel() -> String? { Self.text }
-    override func isAccessibilityEnabled() -> Bool { true }
-    override func accessibilityChildren() -> [Any]? { [importButton] }
+    public override func isAccessibilityElement() -> Bool { true }
+    public override func accessibilityRole() -> NSAccessibility.Role? { .group }
+    public override func accessibilityLabel() -> String? { Self.text }
+    public override func isAccessibilityEnabled() -> Bool { true }
+    public override func accessibilityChildren() -> [Any]? { [importButton] }
 }

@@ -14,6 +14,7 @@ struct Board: Sendable {
         Board(name: "controls", build: controls),
         Board(name: "menus", build: menus),
         Board(name: "settings", build: settings),
+        Board(name: "start", build: start),
         Board(name: "pages", build: pages),
         Board(name: "console", build: console),
         Board(name: "network", build: network),

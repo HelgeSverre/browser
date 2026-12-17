@@ -12,9 +12,6 @@ enum StartPageLayout {
     static let top: CGFloat = 150
     /// Space between the column's parts.
     static let gap: CGFloat = 32
-    private static let searchHeight: CGFloat = 48
-    private static let favoriteColumns = 8
-    private static let favoriteGap = Space.x8
     static let chipGap = Space.x8
     /// The page never lays out shorter than this; a shorter window scrolls.
     static let minimumHeight: CGFloat = 560
@@ -82,23 +79,22 @@ enum StartPageLayout {
         let outer = min(maximumColumnWidth, size.width)
         let x = ((size.width - outer) / 2).rounded() + sidePadding
         let width = max(0, outer - 2 * sidePadding)
-        let search = CGRect(x: x, y: top, width: width, height: searchHeight)
+        let search = CGRect(x: x, y: top, width: width, height: StartPageStyle.searchHeight)
         var bottom = search.maxY + gap
         var favorites: [CGRect] = []
         var empty: CGRect?
         if content.favorites > 0 {
-            let gaps = CGFloat(favoriteColumns - 1) * favoriteGap
-            let cell = ((width - gaps) / CGFloat(favoriteColumns)).rounded(.down)
-            for start in stride(from: 0, to: content.favorites, by: favoriteColumns) {
-                if start > 0 { bottom += favoriteGap }
-                let count = min(content.favorites - start, favoriteColumns)
-                let used = CGFloat(count) * cell + CGFloat(count - 1) * favoriteGap
+            let cell = StartPageStyle.favoriteWidth(inRow: width)
+            for start in stride(from: 0, to: content.favorites, by: StartPageStyle.favoriteColumns) {
+                if start > 0 { bottom += StartPageStyle.favoriteGap }
+                let count = min(content.favorites - start, StartPageStyle.favoriteColumns)
+                let used = CGFloat(count) * cell + CGFloat(count - 1) * StartPageStyle.favoriteGap
                 var left = x + ((width - used) / 2).rounded()
                 for _ in 0..<count {
                     favorites.append(
                         CGRect(x: left, y: bottom, width: cell, height: StartPageStyle.tileHeight)
                     )
-                    left += cell + favoriteGap
+                    left += cell + StartPageStyle.favoriteGap
                 }
                 bottom += StartPageStyle.tileHeight
             }

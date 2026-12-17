@@ -1,23 +1,19 @@
 import AppKit
-import Interface
-import Profile
-import Workspace
 
 /// Looks like a search field, and hands the keyboard to the window's address field when pressed.
-@MainActor
-final class StartSearchField: StartControl {
+public final class StartSearchField: StartControl {
     private let icon = IconView(.search, side: StartPageStyle.searchIconSide)
     private let placeholder = Label(StartPageStyle.placeholder)
     private let keycap = Keycap(StartPageStyle.keycap)
 
-    init() {
+    public init() {
         super.init(frame: .zero)
         placeholder.fontOverride = .systemFont(ofSize: StartPageStyle.searchTextSize)
         placeholder.setAccessibilityElement(false)
         for part in [icon, placeholder, keycap] as [NSView] { addSubview(part) }
     }
 
-    override func layout() {
+    public override func layout() {
         super.layout()
         let style = StartPageStyle.self
         let side = style.searchIconSide
@@ -43,9 +39,9 @@ final class StartSearchField: StartControl {
         )
     }
 
-    override func refresh() { apply(StartPageStyle.search(interaction, interfaceTheme)) }
+    public override func refresh() { apply(StartPageStyle.search(interaction, interfaceTheme)) }
 
-    func apply(_ appearance: StartPageStyle.SearchAppearance) {
+    public func apply(_ appearance: StartPageStyle.SearchAppearance) {
         layer?.backgroundColor = appearance.fill.cgColor
         layer?.cornerRadius = StartPageStyle.searchRadius
         layer?.borderWidth = 1
@@ -56,8 +52,8 @@ final class StartSearchField: StartControl {
         setGlow(appearance.glow, cornerRadius: StartPageStyle.searchRadius)
     }
 
-    override func accessibilityLabel() -> String? { StartPageStyle.placeholder }
-    override func accessibilityHelp() -> String? { "Moves the keyboard to the address field (⌘L)" }
+    public override func accessibilityLabel() -> String? { StartPageStyle.placeholder }
+    public override func accessibilityHelp() -> String? { "Moves the keyboard to the address field (⌘L)" }
 
     /// The shortcut shown at the trailing end, in a thin ring.
     private final class Keycap: NSView {

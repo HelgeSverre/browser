@@ -1,24 +1,20 @@
 import AppKit
-import Interface
-import Profile
-import Workspace
 
 /// The quiet button in the bottom-right corner that opens the settings.
-@MainActor
-final class StartCustomizeButton: StartControl {
-    static let title = "Customize"
+public final class StartCustomizeButton: StartControl {
+    public static let title = "Customize"
 
     private let icon = IconView(.sliders, side: StartPageStyle.customizeIconSide)
     private let label = Label(StartCustomizeButton.title, style: .label)
 
-    init() {
+    public init() {
         super.init(frame: .zero)
         label.setAccessibilityElement(false)
         addSubview(icon)
         addSubview(label)
     }
 
-    override var intrinsicContentSize: NSSize {
+    public override var intrinsicContentSize: NSSize {
         let style = StartPageStyle.self
         return NSSize(
             width: ceil(
@@ -28,7 +24,7 @@ final class StartCustomizeButton: StartControl {
         )
     }
 
-    override func layout() {
+    public override func layout() {
         super.layout()
         let style = StartPageStyle.self
         let side = style.customizeIconSide
@@ -42,9 +38,9 @@ final class StartCustomizeButton: StartControl {
         place(label, x: start, width: bounds.width - start - style.customizePadding, height: bounds.height)
     }
 
-    override func refresh() { apply(StartPageStyle.customize(interaction, interfaceTheme)) }
+    public override func refresh() { apply(StartPageStyle.customize(interaction, interfaceTheme)) }
 
-    func apply(_ appearance: StartPageStyle.Appearance) {
+    public func apply(_ appearance: StartPageStyle.Appearance) {
         layer?.backgroundColor = appearance.fill.cgColor
         layer?.cornerRadius = StartPageStyle.customizeRadius
         icon.ink = appearance.ink
@@ -52,5 +48,5 @@ final class StartCustomizeButton: StartControl {
         setGlow(appearance.glow, cornerRadius: StartPageStyle.customizeRadius)
     }
 
-    override func accessibilityLabel() -> String? { Self.title }
+    public override func accessibilityLabel() -> String? { Self.title }
 }

@@ -1,33 +1,27 @@
 import AppKit
-import Interface
-import Profile
-import Workspace
 
-/// A pinned page: its letter on the host's hue over its title. A press opens the page in the start
-/// page's own tab; its menu takes it off the start page.
-@MainActor
-final class FavoriteTile: StartControl {
-    let favorite: Favorite
-    let title: String
-    let hue: Hue
-    var onRemove: () -> Void = {}
-    private let square = NSView()
-    private let picture = NSImageView()
-    var icon: NSImage? {
+/// A pinned page: its letter on a hue over its title, or its icon when it has one.
+open class FavoriteTile: StartControl {
+    public let title: String
+    /// The page's address, read as the tile's value and shown in its tooltip.
+    public let address: String
+    public let hue: Hue
+    public var icon: NSImage? {
         didSet {
             picture.image = icon
             picture.isHidden = icon == nil
             square.isHidden = icon != nil
         }
     }
+    private let square = NSView()
+    private let picture = NSImageView()
     private let letter = Label()
     private let label = Label(style: StartPageStyle.tileText)
 
-    init(_ favorite: Favorite) {
-        self.favorite = favorite
-        let host = favorite.url.host() ?? favorite.url.absoluteString
-        title = favorite.title.isEmpty ? host : favorite.title
-        hue = BookmarkLook.hue(for: favorite.url)
+    public init(_ title: String, address: String, hue: Hue) {
+        self.title = title
+        self.address = address
+        self.hue = hue
         super.init(frame: .zero)
         square.wantsLayer = true
         letter.fontOverride = .systemFont(ofSize: StartPageStyle.letterSize, weight: .bold)
@@ -40,10 +34,10 @@ final class FavoriteTile: StartControl {
         addSubview(picture)
         addSubview(square)
         addSubview(label)
-        help = "\(title)\n\(favorite.url.absoluteString)"
+        help = "\(title)\n\(address)"
     }
 
-    override func layout() {
+    open override func layout() {
         super.layout()
         let style = StartPageStyle.self
         let side = style.letterSide
@@ -70,12 +64,12 @@ final class FavoriteTile: StartControl {
         )
     }
 
-    override func refresh() {
+    open override func refresh() {
         let theme = interfaceTheme
         apply(StartPageStyle.favorite(interaction, theme), letter: StartPageStyle.letter(hue, theme))
     }
 
-    func apply(_ appearance: StartPageStyle.Appearance, letter mark: LetterTileAppearance) {
+    public func apply(_ appearance: StartPageStyle.Appearance, letter mark: LetterTileAppearance) {
         layer?.backgroundColor = appearance.fill.cgColor
         layer?.cornerRadius = StartPageStyle.tileRadius
         label.ink = appearance.ink
@@ -85,41 +79,6 @@ final class FavoriteTile: StartControl {
         setGlow(appearance.glow, cornerRadius: StartPageStyle.tileRadius)
     }
 
-    /// What a right click on the tile offers.
-    func contextMenu() -> NSMenu {
-        let menu = NSMenu()
-        let remove = menu.addItem(
-            withTitle: "Remove from Favorites",
-            action: #selector(removeFromMenu(_:)),
-            keyEquivalent: ""
-        )
-        remove.target = self
-        return menu
-    }
-
-    @objc private func removeFromMenu(_ sender: Any?) { onRemove() }
-
-    /// A right click or a control-click, which the window hands here.
-    override func rightMouseDown(with event: NSEvent) {
-        KitMenu.popUpContextMenu(contextMenu(), named: .favorite, with: event, for: self)
-    }
-
-    override func accessibilityLabel() -> String? { title }
-    override func accessibilityValue() -> Any? { favorite.url.absoluteString }
-
-    override func accessibilityCustomActions() -> [NSAccessibilityCustomAction]? {
-        [
-            NSAccessibilityCustomAction(name: "Remove from Favorites") { [weak self] in
-                self?.onRemove()
-                return true
-            }
-        ]
-    }
-
-    override func accessibilityPerformShowMenu() -> Bool {
-        KitMenu.popUp(contextMenu(), named: .favorite, at: NSPoint(x: 0, y: bounds.maxY), in: self)
-        return true
-    }
+    open override func accessibilityLabel() -> String? { title }
+    open override func accessibilityValue() -> Any? { address }
 }
-
-extension FavoriteTile: ContextMenuHost {}

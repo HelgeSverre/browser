@@ -590,7 +590,8 @@ extension Board {
         backdrop.setFrameSize(NSSize(width: canvas.bounds.width, height: canvas.cursor + Canvas.margin + 400))
     }
 
-    /// A tree with folders, the tiles of a start page and the block shown when a list is empty.
+    /// A tree with folders, a grid of tiles and the block shown when a list is empty. The start page has
+    /// its own favorites and empty state, on the start board.
     static func pages(_ canvas: Canvas) {
         canvas.title(canvas.interfaceTheme.scheme == .dark ? "Dark" : "Light")
 
