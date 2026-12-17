@@ -11,12 +11,6 @@ public struct ToggleState: Hashable, Sendable {
     }
 }
 
-/// How far a toggle's fill moves towards the text colour under the pointer and when pressed.
-private func shift(_ interaction: InteractionOverride) -> Double {
-    interaction.contains(.pressed)
-        ? ButtonStyle.pressShift : interaction.contains(.hovered) ? ButtonStyle.hoverShift : 0
-}
-
 // MARK: Switch
 
 public struct SwitchAppearance: Hashable, Sendable {
@@ -38,7 +32,7 @@ public enum SwitchStyle {
         }
         let fill = state.isOn ? palette.accent : palette.track
         return SwitchAppearance(
-            fill: fill.mixed(with: palette.text, amount: shift(state.interaction)),
+            fill: fill.mixed(with: palette.text, amount: ButtonStyle.shift(state.interaction)),
             // The knob is white when off in both schemes, as the design draws it.
             knob: state.isOn ? palette.onAccent : .white,
             glow: state.interaction.contains(.focused) ? palette.glow : nil
@@ -133,7 +127,7 @@ private func resolveMark(_ state: ToggleState, _ theme: Theme) -> MarkAppearance
         )
     }
     let glow = state.interaction.contains(.focused) ? palette.glow : nil
-    let amount = shift(state.interaction)
+    let amount = ButtonStyle.shift(state.interaction)
     if state.isOn {
         return MarkAppearance(
             fill: palette.accent.mixed(with: palette.text, amount: amount),
