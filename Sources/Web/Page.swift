@@ -469,7 +469,7 @@ public final class Page {
         policy.network = network
         if let referrer = ReferrerPolicy.last(in: referrerHeaders) { policy.referrerPolicy = referrer }
         let bridge = needsScripts ? try installScripts(policy: policy) : nil
-        var deferred: [(DocumentScript, ScriptPolicy)] = []
+        var deferred: [(Node, DocumentScript, ScriptPolicy)] = []
         var original = elements.makeIterator()
         var inserted: [Node] = []
         while let node = inserted.popLast() ?? original.next() {
@@ -503,9 +503,9 @@ public final class Page {
                     policy.applyParserPolicy(node)
                 }
             case "script":
-                guard let bridge, let script = DocumentScript(node) else { break }
+                guard let bridge, let script = node.prepareScript(in: document, parser: true) else { break }
                 if script.deferred {
-                    deferred.append((script, bridge.policy))
+                    deferred.append((node, script, bridge.policy))
                 } else {
                     let pending = try await executeParserScript(
                         script,
@@ -537,9 +537,10 @@ public final class Page {
             try document.dispatchEvent(DOMEvent(type: "readystatechange"))
         }
         if let bridge {
-            for (script, policy) in deferred {
+            for (node, script, policy) in deferred where node.nodeDocument === document {
                 try await execute(
                     script,
+                    at: node,
                     using: bridge,
                     policy: policy,
                     resources: &resources
@@ -557,19 +558,25 @@ public final class Page {
         try await loadExternalFrames(using: session)
         resources.base = url
         try await loadAssets(using: &resources)
-        try await runTask(using: bridge, session: session) {
+        let complete = { [weak self, weak bridge] in
+            guard let self else { return }
             bridge?.readyState = .complete
             try document.dispatchEvent(DOMEvent(type: "readystatechange"))
             if inlineFrameContext.ancestorURLs.isEmpty { network.navigation?.markLoad() }
             try bridge?.windowTarget.dispatchEvent(DOMEvent(type: "load"), targetOverride: document)
+        }
+        if let bridge, bridge.scriptLoader.delaysLoad {
+            bridge.pendingLoad = complete
+        } else {
+            try await runTask(using: bridge, session: session, complete)
         }
         startFrameNavigations(using: session)
         navigation = location.takeRequest()
         location.scrollToFragment = nil
         if bridge?.location.rejected == true { record(.navigationPolicyRejected) }
         if permitsScripting && bridge == nil { promptResources = resources }
-        bridge?.modules.resources = resources
-        if let bridge { bridge.modules.startPending(policy: bridge.policy, now: bridge.timers.now) }
+        bridge?.scriptLoader.resources = resources
+        if let bridge { bridge.scriptLoader.startPending(policy: bridge.policy, now: bridge.timers.now) }
     }
 
     private func activateStyleSheet(_ node: Node, externalSheet: DocumentStyleSheets.Sheet? = nil) {
@@ -608,7 +615,7 @@ public final class Page {
         guard let resources = promptResources, let framePolicy else { return nil }
         let bridge = try installScripts(policy: framePolicy)
         bridge.readyState = .complete
-        bridge.modules.resources = resources
+        bridge.scriptLoader.resources = resources
         promptResources = nil
         return bridge
     }
@@ -706,9 +713,9 @@ public final class Page {
         if let scripts {
             scripts.fetches.observe(wake)
             scripts.workers?.observe(wake)
-            scripts.modules.observe(wake)
+            scripts.scriptLoader.observe(wake)
             fetching =
-                scripts.fetches.hasPending || scripts.modules.hasPendingDynamicImport
+                scripts.fetches.hasPending || scripts.scriptLoader.hasPending
                 || scripts.workers?.hasPending == true
             if waitForPaint {
                 scripts.intersectionObservers.wake = wake
@@ -805,7 +812,9 @@ public final class Page {
                 } else if let arrival {
                     try arrival.finishNavigation()
                 } else {
-                    try bridge.runNextTask()
+                    try bridge.runNextTask { node, result in
+                        try executeInsertedScript(node, result: result, using: bridge)
+                    }
                 }
             }
             focus = interaction.focus.takeChange()
@@ -903,6 +912,37 @@ public final class Page {
         }
     }
 
+    private func executeInsertedScript(
+        _ node: Node,
+        result: Result<Response, Error>,
+        using bridge: ScriptBridge
+    ) throws {
+        guard node.nodeDocument === document, scripts === bridge else { return }
+        switch result {
+        case .failure(let error):
+            recordScriptLoadFailure(error)
+            try node.dispatchEvent(DOMEvent(type: "error"))
+        case .success(let response):
+            performScriptOperation {
+                try bridge.evaluate(
+                    String(decoding: response.data, as: UTF8.self),
+                    at: node,
+                    sourceName: response.url.absoluteString
+                )
+            }
+            bridge.checkpoint()
+            try node.dispatchEvent(DOMEvent(type: "load"))
+        }
+    }
+
+    private func recordScriptLoadFailure(_ error: Error) {
+        switch error {
+        case BrowserSessionError.policyRejected, BrowserSessionError.corsRejected:
+            record(.scriptPolicyRejected)
+        default: record(.resourceLoadFailure)
+        }
+    }
+
     private func executeParserScript(
         _ script: DocumentScript,
         at node: Node,
@@ -914,13 +954,7 @@ public final class Page {
         if case .classic = script.kind, node["src"] == nil || node["async"] == nil {
             insertion = ParserInsertion(after: node, in: document) { [weak self, weak bridge] element in
                 guard let self, let bridge else { return }
-                if element.tag == "script" {
-                    guard bridge.remainingWrittenScripts > 0 else {
-                        record(.scriptResourceLimit)
-                        return
-                    }
-                    bridge.remainingWrittenScripts -= 1
-                }
+                if element.tag == "script" && !bridge.reserveGeneratedScript() { return }
                 // A blocking resource must precede later written scripts.
                 if !pending.isEmpty || !processWritten(element, using: bridge) {
                     pending.append(element)
@@ -929,6 +963,7 @@ public final class Page {
         }
         try await execute(
             script,
+            at: node,
             using: bridge,
             policy: bridge.policy,
             resources: &resources,
@@ -946,13 +981,15 @@ public final class Page {
         case "meta":
             bridge.policy.applyParserPolicy(node)
         case "script":
-            guard let script = DocumentScript(node) else { return true }
-            guard case .classic = script.kind, case .inline(let source) = script.source else { return false }
+            guard node["src"] == nil, case .classic = node.scriptKind else { return false }
+            guard let script = node.prepareScript(in: document, parser: true),
+                case .inline(let source) = script.source
+            else { return true }
             guard bridge.policy.allowsInlineScript else {
                 record(.scriptPolicyRejected)
                 return true
             }
-            performScriptOperation { try bridge.evaluate(source) }
+            performScriptOperation { try bridge.evaluate(source, at: node) }
         default:
             return false
         }
@@ -961,6 +998,7 @@ public final class Page {
 
     private func execute(
         _ script: DocumentScript,
+        at node: Node,
         using bridge: ScriptBridge,
         policy: ScriptPolicy,
         resources: inout Resources,
@@ -982,16 +1020,12 @@ public final class Page {
         switch script.source {
         case .external(let path):
             do {
-                let response = try await resources.script(path, kind: script.kind, policy: policy)
-                try response.verifyScriptIntegrity(script.integrity, from: resources.base)
+                let response = try await resources.script(path, script: script, policy: policy)
                 source = String(decoding: response.data, as: UTF8.self)
                 sourceName = response.url.absoluteString
-            } catch BrowserSessionError.policyRejected, BrowserSessionError.corsRejected {
-                record(.scriptPolicyRejected)
-                return
             } catch {
                 try Task.checkCancellation()
-                record(.resourceLoadFailure)
+                recordScriptLoadFailure(error)
                 return
             }
         case .inline(let text):
@@ -1011,7 +1045,7 @@ public final class Page {
             let start = script.sourceStart.map {
                 JSSourcePosition(address: sourceName, line: $0.line, column: $0.column)
             }
-            try bridge.evaluate(source, sourceName: sourceName, sourceStart: start)
+            try bridge.evaluate(source, at: node, sourceName: sourceName, sourceStart: start)
         }
     }
 
@@ -1022,7 +1056,7 @@ public final class Page {
         policy: ScriptPolicy,
         resources: inout Resources
     ) async throws {
-        let moduleLoader = bridge.modules
+        let moduleLoader = bridge.scriptLoader
         do {
             let entry: String
             switch script.source {
@@ -1092,7 +1126,7 @@ public final class Page {
         try Task.checkCancellation()
         guard scripts === bridge else { return }
         bridge.fetches.startPending(session: session, now: bridge.timers.now)
-        bridge.modules.startPending(policy: bridge.policy, now: bridge.timers.now)
+        bridge.scriptLoader.startPending(policy: bridge.policy, now: bridge.timers.now)
         bridge.workers?.startPending(session: session)
     }
 

@@ -1,21 +1,30 @@
+import DOM
 import Foundation
 import JavaScript
 import Networking
 import Synchronization
 
-/// Request URLs identify external modules. A response's final URL instead
-/// provides the base for its import specifiers and `import.meta.url`.
-final class DocumentModuleLoader {
+/// One network inbox for classic scripts and dynamic imports. Only request
+/// snapshots cross executors. Nodes, promises and execution stay in the realm.
+final class DocumentScriptLoader {
+    private struct Classic: Sendable {
+        let id: ObjectIdentifier
+        let script: DocumentScript
+        let address: String
+        let base: URL
+        let policy: ScriptPolicy
+    }
+
     private struct Reply: Sendable {
-        let request: ModuleMap.Request
+        let id: ObjectIdentifier
+        let module: ModuleMap.Request?
         let response: Result<Response, Error>
-        let resources: Resources
         let ready: ContinuousClock.Instant
     }
 
     private final class Inbox: Sendable {
         struct State {
-            var reply: Reply?
+            var replies: [Reply] = []
             var wake: AsyncStream<Void>.Continuation?
         }
         let state = Mutex(State())
@@ -26,7 +35,11 @@ final class DocumentModuleLoader {
     private var nextInlineIdentity = 0
     private var dynamicImports: [(promise: JSHostPromise, graph: ModuleMap.Graph)] = []
     private let inbox = Inbox()
-    private var active: Task<Void, Never>?
+    private var active: [ObjectIdentifier: Task<Void, Never>] = [:]
+    private var elements: [ObjectIdentifier: Node] = [:]
+    private var pending: [Classic] = []
+    private var ordered: [ObjectIdentifier] = []
+    private var waiting: [ObjectIdentifier: Reply] = [:]
     var resources: Resources?
 
     init(context: JSContext, referrerPolicy: @escaping () -> ReferrerPolicy) {
@@ -38,55 +51,109 @@ final class DocumentModuleLoader {
         }
     }
 
-    var hasPendingDynamicImport: Bool { !dynamicImports.isEmpty }
+    func enqueue(_ script: DocumentScript, element: Node, address: String, base: URL, policy: ScriptPolicy) {
+        let id = ObjectIdentifier(element)
+        elements[id] = element
+        pending.append(Classic(id: id, script: script, address: address, base: base, policy: policy))
+        if !element.forceAsync && element["async"] == nil { ordered.append(id) }
+    }
+
+    var delaysLoad: Bool { !elements.isEmpty }
+    var hasPending: Bool { delaysLoad || !dynamicImports.isEmpty }
 
     func observe(_ wake: AsyncStream<Void>.Continuation) {
-        if hasPendingDynamicImport { inbox.state.withLock { $0.wake = wake } }
+        if hasPending { inbox.state.withLock { $0.wake = wake } }
     }
 
     func nextDeadline(now: ContinuousClock.Instant) -> ContinuousClock.Instant? {
-        guard hasPendingDynamicImport, resources != nil else { return nil }
-        return active == nil ? now : inbox.state.withLock { $0.reply?.ready }
+        guard hasPending, resources != nil else { return nil }
+        if let first = ordered.first, let reply = waiting[first] { return reply.ready }
+        if active.count < Resources.maximumConcurrentRequests {
+            // Host callbacks (for example a resize) may enqueue work outside a task.
+            if !pending.isEmpty { return now }
+            if let graph = dynamicImports.first?.graph, active[ObjectIdentifier(graph)] == nil { return now }
+        }
+        return inbox.state.withLock { $0.replies.first?.ready }
     }
 
-    /// Only the network request crosses executors. One graph at a time owns
-    /// the remaining document budget and populates the shared module map.
     func startPending(policy: ScriptPolicy, now: @escaping @Sendable () -> ContinuousClock.Instant) {
-        guard active == nil, let graph = dynamicImports.first?.graph, let resources,
+        guard let resources, active.count < Resources.maximumConcurrentRequests else { return }
+        // One graph at a time populates the shared module map.
+        if let graph = dynamicImports.first?.graph, active[ObjectIdentifier(graph)] == nil,
             let request = map.pendingFetch(in: graph)
-        else { return }
-        active = Task { [inbox] in
-            var budget = resources
+        {
+            start(ObjectIdentifier(graph), module: request, now: now) {
+                try await resources.module(request, policy: policy)
+            }
+        }
+        while active.count < Resources.maximumConcurrentRequests, !pending.isEmpty {
+            let request = pending.removeFirst()
+            start(request.id, now: now) {
+                var client = resources
+                client.base = request.base
+                return try await client.script(
+                    request.address,
+                    script: request.script,
+                    policy: request.policy
+                )
+            }
+        }
+    }
+
+    private func start(
+        _ id: ObjectIdentifier,
+        module: ModuleMap.Request? = nil,
+        now: @escaping @Sendable () -> ContinuousClock.Instant,
+        fetch: @escaping @Sendable () async throws -> Response
+    ) {
+        active[id] = Task { [inbox] in
             let result: Result<Response, Error>
             do {
-                result = .success(try await budget.module(request, policy: policy))
+                try Task.checkCancellation()
+                result = .success(try await fetch())
             } catch {
                 result = .failure(error)
             }
-            guard !Task.isCancelled else { return }
-            let reply = Reply(request: request, response: result, resources: budget, ready: now())
-            let wake = inbox.state.withLock {
-                $0.reply = reply
-                return $0.wake
+            let reply = Reply(id: id, module: module, response: result, ready: now())
+            let wake = inbox.state.withLock { state -> AsyncStream<Void>.Continuation? in
+                guard !Task.isCancelled else { return nil }
+                state.replies.append(reply)
+                return state.wake
             }
             wake?.yield()
         }
     }
 
-    func deliver(before timer: ContinuousClock.Instant?, now: ContinuousClock.Instant) throws -> Bool {
-        guard let request = dynamicImports.first, let ready = nextDeadline(now: now) else { return false }
-        if let timer, timer < ready { return false }
+    func deliver(
+        before timer: ContinuousClock.Instant?,
+        now: ContinuousClock.Instant,
+        execute: (Node, Result<Response, Error>) throws -> Void
+    ) throws -> Bool {
+        guard let ready = nextDeadline(now: now), timer.map({ ready <= $0 }) ?? true else { return false }
+        let reply =
+            ordered.first.flatMap { waiting.removeValue(forKey: $0) }
+            ?? inbox.state.withLock { $0.replies.isEmpty ? nil : $0.replies.removeFirst() }
+        if let reply {
+            active.removeValue(forKey: reply.id)
+            if reply.module == nil {
+                if ordered.first == reply.id {
+                    ordered.removeFirst()
+                } else if ordered.contains(reply.id) {
+                    // Release the network slot even if an earlier script is outstanding.
+                    waiting[reply.id] = reply
+                    return true
+                }
+                if let node = elements.removeValue(forKey: reply.id) { try execute(node, reply.response) }
+                return true
+            }
+        }
+        guard let request = dynamicImports.first else { return false }
         let graph = request.graph
         var completed = true
         defer { if completed { dynamicImports.removeFirst() } }
         do {
-            if let reply = inbox.state.withLock({ state in
-                defer { state.reply = nil }
-                return state.reply
-            }) {
-                active = nil
-                resources = reply.resources
-                try map.register(reply.response, for: reply.request)
+            if let reply, let module = reply.module {
+                try map.register(reply.response, for: module)
             }
             if try map.nextRequest(in: graph) != nil {
                 completed = false
@@ -105,9 +172,13 @@ final class DocumentModuleLoader {
         return true
     }
 
-    func cancelDynamicImports() {
-        active?.cancel()
-        active = nil
+    func cancelAll() {
+        for task in active.values { task.cancel() }
+        active.removeAll()
+        pending.removeAll()
+        elements.removeAll()
+        ordered.removeAll()
+        waiting.removeAll()
         resources = nil
         inbox.state.withLock { $0 = Inbox.State() }
         dynamicImports.removeAll()
