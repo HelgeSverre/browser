@@ -151,7 +151,9 @@ public final class SettingsRow: KitView, HeightForWidth {
     public override func accessibilityRole() -> NSAccessibility.Role? { .group }
     public override func accessibilityLabel() -> String? { title }
     public override func accessibilityHelp() -> String? { help }
-    public override func accessibilityChildren() -> [Any]? { accessory.map { [$0] } ?? [] }
+    public override func accessibilityChildren() -> [Any]? {
+        accessory.map { NSAccessibility.unignoredChildren(from: [$0]) } ?? []
+    }
 
     private func update() {
         titleLabel.text = title

@@ -45,7 +45,9 @@ public final class SectionHeader: KitView {
     public override func accessibilityRole() -> NSAccessibility.Role? { .staticText }
     public override func accessibilityLabel() -> String? { title }
     public override func accessibilityValue() -> Any? { title }
-    public override func accessibilityChildren() -> [Any]? { accessory.map { [$0] } ?? [] }
+    public override func accessibilityChildren() -> [Any]? {
+        accessory.map { NSAccessibility.unignoredChildren(from: [$0]) } ?? []
+    }
 
     public override var intrinsicContentSize: NSSize {
         let text = label.fittingSize
