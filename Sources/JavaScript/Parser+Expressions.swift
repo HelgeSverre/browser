@@ -175,11 +175,10 @@ extension JSParser {
     }
 
     func consumeAwait() -> Bool {
-        guard case .identifier("await") = current.kind, !current.escaped,
-            state.allowsAwait || (goal == .module && !state.isFunction)
-        else { return false }
-        // Finish validating module syntax before reporting that execution is unsupported.
-        if !state.allowsAwait, topLevelAwaitTokenIndex == nil { topLevelAwaitTokenIndex = index }
+        guard case .identifier("await") = current.kind, !current.escaped, state.allowsAwait else {
+            return false
+        }
+        if !state.isFunction { state.hasTopLevelAwait = true }
         advance()
         return true
     }

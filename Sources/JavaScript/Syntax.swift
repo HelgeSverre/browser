@@ -105,6 +105,7 @@ final class JSTemplateSite {
 }
 
 final class JSProgramNode {
+    var hasTopLevelAwait = false
     var body: [JSStatement] = []
     var sourceName: String?
     var strict = false

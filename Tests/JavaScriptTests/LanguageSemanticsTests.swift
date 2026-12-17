@@ -95,20 +95,86 @@ struct LanguageSemanticsTests {
     }
 
     @Test(
-        "Valid top-level await expressions are unsupported",
+        "Top-level await expressions parse in modules",
         arguments: [
             "await value;", "await /sample/;", "(await 2) ** 3;", "export default `${await value}`;",
             "for await (const value of []) {}",
         ]
     )
-    func unsupportedTopLevelAwait(_ source: String) throws {
-        do {
-            _ = try JSContext().parseModule(source, sourceName: "module.js", importMeta: JSObject())
-            Issue.record("Accepted unsupported top-level await")
-        } catch let diagnostic as JSSyntaxDiagnostic {
-            #expect(diagnostic.message == "top-level await is not supported")
-            #expect(diagnostic.unsupported)
+    func moduleAwaitSyntax(_ source: String) throws {
+        _ = try JSContext().parseModule(source, sourceName: "module.js", importMeta: JSObject())
+    }
+
+    @Test("Module await runs siblings immediately and resumes importers once in dependency order")
+    func moduleAwaitOrder() throws {
+        let context = JSContext()
+        try context.evaluate("var log = '', release, gate = new Promise(r => release = r)")
+        let sources = [
+            "root": "import 'left'; import 'right'; log += 'z';",
+            "left": "import x from 'shared'; log += x;",
+            "right": "import 'shared'; import 'sibling'; log += 'r';",
+            "sibling": "log += 's';",
+            "shared": "log += 'a'; export default await gate;",
+        ]
+        let records = try sources.mapValues {
+            try context.parseModule($0, sourceName: "module.js", importMeta: JSObject())
         }
+        let graph = try context.makeModuleGraph(records: records) { _, name in name }
+        try graph.evaluate("root")
+        let pending = try context.makePromise()
+        try graph.evaluate("shared", resolving: pending)
+        context.setGlobal("result", value: pending.value)
+        try context.evaluate("result.then(ns => log += ns.default)")
+        #expect(try context.performMicrotaskCheckpoint().uncaughtErrors.isEmpty)
+        #expect(try context.evaluate("log").description == "as")
+        try context.evaluate("release('l')")
+        #expect(try context.performMicrotaskCheckpoint().uncaughtErrors.isEmpty)
+        #expect(try context.evaluate("log").description == "aslrzl")
+    }
+
+    @Test("An async cycle waits for its root and preserves the original rejection")
+    func moduleAwaitRejection() throws {
+        let context = JSContext()
+        try context.evaluate("var reason = {}, log = ''")
+        let sources = [
+            "root": "import 'child'; log += 'r'; await Promise.reject(reason);",
+            "child": "import 'root'; await 0; log += 'c';",
+            "parent": "import 'child'; log += 'p';",
+        ]
+        let records = try sources.mapValues {
+            try context.parseModule($0, sourceName: "module.js", importMeta: JSObject())
+        }
+        let graph = try context.makeModuleGraph(records: records) { _, name in name }
+        for entry in ["root", "parent", "child"] {
+            let pending = try context.makePromise()
+            try graph.evaluate(entry, resolving: pending)
+            context.setGlobal("result", value: pending.value)
+            try context.evaluate("result.catch(e => { if (e === reason) log += '!' })")
+        }
+        #expect(try context.performMicrotaskCheckpoint().uncaughtErrors.isEmpty)
+        #expect(try context.evaluate("log").description == "cr!!!")
+        #expect(throws: JSError.self) { try graph.evaluate("child") }
+    }
+
+    @Test("Standalone modules suspend in class definitions, templates and async loops")
+    func moduleAwaitStatements() throws {
+        let context = JSContext()
+        try context.evaluate("var total = 0")
+        try context.evaluateModule(
+            """
+            class C extends (await Object) { static [await 'step'] = 2 }
+            const Item = class { [await 'value']() { return C.step; } };
+            for await (let n of [1, Promise.resolve(3)]) {
+                total += n * new Item().value();
+            }
+            globalThis.text = `total=${await total}`;
+            """,
+            sourceName: "module.js",
+            importMeta: JSObject()
+        )
+        #expect(try context.evaluate("total").description == "0")
+        #expect(try context.performMicrotaskCheckpoint().uncaughtErrors.isEmpty)
+        #expect(try context.evaluate("text").description == "total=8")
     }
 
     @Test("Await expressions in async functions and await property names are supported in modules")

@@ -147,6 +147,13 @@ extension JSInterpreter {
         strict = true
         defer { strict = savedStrict }
 
+        let classScope = classScope(node, in: scope)
+        let heritage = try node.heritage.map { try evaluate($0, in: classScope) }
+        let (constructor, prototype) = try beginClass(node, in: classScope, heritage: heritage)
+        return try finishClass(node, in: classScope, constructor: constructor, prototype: prototype)
+    }
+
+    func classScope(_ node: JSClassNode, in scope: JSScope) -> JSScope {
         let classScope = makeScope(parent: scope)
         if !node.privateNames.isEmpty {
             classScope.privateNames = Dictionary(
@@ -162,10 +169,16 @@ extension JSInterpreter {
             )
         }
 
+        return classScope
+    }
+
+    func beginClass(_ node: JSClassNode, in classScope: JSScope, heritage: JSValue?) throws -> (
+        JSObject, JSObject
+    ) {
         var prototypeParent: JSObject? = objectPrototype
         var constructorParent = functionPrototype
-        if let heritage = node.heritage {
-            switch try evaluate(heritage, in: classScope) {
+        if let heritage {
+            switch heritage {
             case .null: prototypeParent = nil
             case .object(let superclass) where JSInterpreter.isConstructor(superclass):
                 switch try get(superclass, "prototype") {
@@ -193,12 +206,30 @@ extension JSInterpreter {
         constructor.defineOwn("prototype", .constant(.object(prototype)))
         prototype.defineOwn("constructor", .hidden(.object(constructor)))
 
+        return (constructor, prototype)
+    }
+
+    func classKey(_ value: JSValue, isStatic: Bool) throws -> JSPropertyKey {
+        let key = try toPropertyKey(value)
+        if isStatic, key == "prototype" {
+            throw JSError.type("a class cannot have a static member named 'prototype'")
+        }
+        return key
+    }
+
+    func finishClass(
+        _ node: JSClassNode,
+        in classScope: JSScope,
+        constructor: JSObject,
+        prototype: JSObject,
+        keys: [Int: JSPropertyKey] = [:]
+    ) throws -> JSValue {
         let elements = JSClassElements()
         var staticPrivateMethods: [(JSPrivateName, JSProperty)] = []
         var staticFields: [JSClassElements.Field?] = []
         var staticBlocks: [Int: JSObject] = [:]
 
-        for member in node.members {
+        for (index, member) in node.members.enumerated() {
             let target = member.isStatic ? constructor : prototype
             var function: JSObject?
             if let body = member.function {
@@ -273,10 +304,10 @@ extension JSInterpreter {
             let key: JSPropertyKey
             switch member.key {
             case .fixed(let name): key = .string(name)
-            case .computed(let expression): key = try toPropertyKey(try evaluate(expression, in: classScope))
-            }
-            if member.isStatic, key == "prototype" {
-                throw JSError.type("a class cannot have a static member named 'prototype'")
+            case .computed(let expression):
+                key =
+                    try keys[index]
+                    ?? classKey(evaluate(expression, in: classScope), isStatic: member.isStatic)
             }
             if member.kind == .field {
                 let field = JSClassElements.Field(

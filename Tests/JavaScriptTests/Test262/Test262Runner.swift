@@ -41,7 +41,8 @@ final class Test262Runner {
         "class-fields-public", "class-fields-private", "class-methods-private",
         "class-static-fields-public", "class-static-fields-private", "class-static-methods-private",
         "class-static-block", "class-fields-private-in", "hashbang",
-        "error-cause", "Error.isError", "Promise", "async-functions", "async-iteration", "u180e",
+        "error-cause", "Error.isError", "top-level-await", "Promise", "async-functions", "async-iteration",
+        "u180e",
         "regexp-named-groups", "regexp-lookbehind", "regexp-dotall", "regexp-match-indices",
         "regexp-duplicate-named-groups", "regexp-modifiers", "regexp-v-flag", "String.prototype.matchAll",
         "String.prototype.replaceAll",
@@ -52,7 +53,7 @@ final class Test262Runner {
         "Reflect.setPrototypeOf", "for-in-order", "Symbol.unscopables", "__proto__",
     ]
 
-    /// Flags that require host behaviour the engine does not have: asynchronous modules and shared-memory agents.
+    /// Flags that require host behaviour the engine does not have: shared-memory agents.
     static let unsupportedFlags: Set<String> = ["CanBlockIsFalse", "CanBlockIsTrue"]
 
     /// The engine's default limits. A test that exhausts them is a failure in the `limit` category.
@@ -102,11 +103,11 @@ final class Test262Runner {
         if let flag = metadata.flags.sorted().first(where: Test262Runner.unsupportedFlags.contains) {
             return .skip("flag: \(flag)")
         }
-        if let feature = metadata.features.first(where: { !Test262Runner.supportedFeatures.contains($0) }) {
+        let module = metadata.flags.contains("module")
+        if let feature = metadata.features.first(where: {
+            !Test262Runner.supportedFeatures.contains($0) && !(module && $0 == "dynamic-import")
+        }) {
             return .skip("feature: \(feature)")
-        }
-        if metadata.flags.contains("module"), metadata.flags.contains("async") {
-            return .skip("module: async host")
         }
 
         let context = JSContext(limits: Test262Runner.limits)
@@ -136,6 +137,7 @@ final class Test262Runner {
                 source: source,
                 metadata: metadata,
                 path: path,
+                completion: completion,
                 context: context,
                 interpreter: interpreter
             )
@@ -170,7 +172,8 @@ final class Test262Runner {
             return .fail(category: "missing-runtime-error", detail: "expected \(negative.type) to be thrown")
         }
         if let completion {
-            return finishAsyncScenario(context: context, interpreter: interpreter, completion: completion)
+            return drainJobs(context: context, interpreter: interpreter)
+                ?? asyncOutcome(completion, interpreter: interpreter)
         }
         return .pass
     }
@@ -220,6 +223,7 @@ final class Test262Runner {
         source: String,
         metadata: Test262Metadata,
         path: String?,
+        completion: Test262Completion?,
         context: JSContext,
         interpreter: JSInterpreter
     ) -> Test262Outcome {
@@ -248,12 +252,39 @@ final class Test262Runner {
             try moduleIdentity(request, from: importer, root: root)
         }
         func load(_ identity: String) throws {
-            guard records[identity] == nil else { return }
-            let record = try parse(readSource(for: identity), identity: identity)
-            records[identity] = record
-            for request in record.requestedSpecifiers {
-                try load(resolve(request, from: identity))
+            var pending = [identity]
+            while let next = pending.popLast() {
+                guard records[next] == nil else { continue }
+                let record = try parse(readSource(for: next), identity: next)
+                records[next] = record
+                for request in record.requestedSpecifiers.reversed() {
+                    pending.append(try resolve(request, from: next))
+                }
             }
+        }
+
+        // Defer imports until the current module traversal unwinds. Every import
+        // shares the entry's root-confined resolver and evaluated module records.
+        context.setDynamicImportHandler { request in
+            guard case .module(let importer?) = request.referrer else {
+                throw JSError.type("missing module referrer")
+            }
+            let promise = try context.makePromise()
+            try context.enqueueMicrotask {
+                do {
+                    let target = try resolve(request.specifier, from: importer)
+                    try load(target)
+                    let graph = try context.makeModuleGraph(records: records) { importer, request in
+                        try resolve(request, from: importer)
+                    }
+                    try graph.evaluate(target, resolving: promise)
+                } catch let error as JSSyntaxDiagnostic {
+                    try context.reject(promise, because: JSError.syntax(error.message))
+                } catch {
+                    try context.reject(promise, because: error)
+                }
+            }
+            return promise.value
         }
 
         func outcome(for error: Error, phase: String) -> Test262Outcome {
@@ -315,13 +346,23 @@ final class Test262Runner {
         } catch {
             return outcome(for: error, phase: "runtime")
         }
+        if let evaluation = entryRecord.evaluationPromise {
+            if let failure = drainJobs(context: context, interpreter: interpreter) { return failure }
+            switch evaluation.state {
+            case .pending: return .fail(category: "async-incomplete", detail: "module evaluation is pending")
+            case .rejected: return outcome(for: JSThrow(value: evaluation.result), phase: "runtime")
+            case .fulfilled: break
+            }
+        } else if completion != nil, let failure = drainJobs(context: context, interpreter: interpreter) {
+            return failure
+        }
         if let negative = metadata.negative {
             return .fail(
                 category: "missing-runtime-error",
                 detail: "expected \(negative.type) during evaluation"
             )
         }
-        return .pass
+        return completion.map { asyncOutcome($0, interpreter: interpreter) } ?? .pass
     }
 
     private func moduleIdentity(_ request: String, from importer: String?, root: URL) throws -> String {
@@ -345,11 +386,7 @@ final class Test262Runner {
 
     /// Delivers microtasks until the async harness finishes and the queue is quiet. A completed
     /// test is not accepted before this catches a second `$DONE` or a later uncaught callback error.
-    private func finishAsyncScenario(
-        context: JSContext,
-        interpreter: JSInterpreter,
-        completion: Test262Completion
-    ) -> Test262Outcome {
+    private func drainJobs(context: JSContext, interpreter: JSInterpreter) -> Test262Outcome? {
         var jobsRun = 0
         while true {
             let checkpoint: JSJobCheckpoint
@@ -369,18 +406,20 @@ final class Test262Runner {
                     detail: "completion did not quiesce within \(Test262Runner.maximumAsyncJobs) jobs"
                 )
             }
-            if checkpoint.pendingJobs > 0 { continue }
+            if checkpoint.pendingJobs == 0 { return nil }
+        }
+    }
 
-            switch completion.result {
-            case .success:
-                return .pass
-            case .failure(let value):
-                return .fail(category: "async-failure", detail: describe(value, interpreter))
-            case .duplicate:
-                return .fail(category: "async-duplicate-completion", detail: "$DONE called more than once")
-            case .pending:
-                return .fail(category: "async-incomplete", detail: "$DONE was not called")
-            }
+    private func asyncOutcome(_ completion: Test262Completion, interpreter: JSInterpreter) -> Test262Outcome {
+        switch completion.result {
+        case .success:
+            return .pass
+        case .failure(let value):
+            return .fail(category: "async-failure", detail: describe(value, interpreter))
+        case .duplicate:
+            return .fail(category: "async-duplicate-completion", detail: "$DONE called more than once")
+        case .pending:
+            return .fail(category: "async-incomplete", detail: "$DONE was not called")
         }
     }
 

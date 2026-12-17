@@ -215,6 +215,26 @@ final class JSAsyncExecution: JSReferenceHolder {
             return
         }
         switch statement {
+        case .moduleDefault(let expression):
+            evaluate(expression) { [unowned self] result in
+                completion(
+                    result.map { value in
+                        self.scope.bindings["*default*"] = JSScope.Binding(value: value)
+                        return .normal(nil)
+                    }
+                )
+            }
+        case .classDeclaration(let node):
+            evaluateClass(node) { [unowned self] result in
+                completion(
+                    result.map { value in
+                        if let name = node.name {
+                            self.scope.bindings[name] = JSScope.Binding(value: value, lexical: true)
+                        }
+                        return .normal(nil)
+                    }
+                )
+            }
         case .expression(let expression):
             evaluate(expression) { completion($0.map { .normal($0) }) }
         case .return(let expression):
@@ -1068,6 +1088,81 @@ final class JSAsyncExecution: JSReferenceHolder {
 
     // MARK: Expressions
 
+    /// Class heritage and computed names use the enclosing function's suspension
+    /// context, but the class's strict environment and uninitialized name binding.
+    private func evaluateClass(_ node: JSClassNode, completion: @escaping (Result<JSValue, Error>) -> Void) {
+        let child = JSAsyncExecution(
+            interpreter: interpreter,
+            statements: [],
+            scope: interpreter.classScope(node, in: scope),
+            strict: true,
+            generator: generator,
+            parent: self
+        )
+        unowned let frame = child
+        var keys: [Int: JSPropertyKey] = [:]
+        var index = 0
+
+        func members(_ resumed: Result<JSValue, Error>?) {
+            var result = resumed
+            do {
+                while index < node.members.count {
+                    let member = node.members[index]
+                    if case .computed(let expression) = member.key {
+                        if result == nil {
+                            result = immediate(
+                                { frame.evaluate(expression, completion: $0) },
+                                afterSuspension: members
+                            )
+                        }
+                        guard let computed = result else { return }
+                        keys[index] = try frame.strictResult {
+                            try frame.interpreter.classKey(computed.get(), isStatic: member.isStatic)
+                        }.get()
+                        result = nil
+                    }
+                    index += 1
+                }
+                guard case .object(let constructor) = frame.value(at: 0),
+                    case .object(let prototype) = frame.value(at: 1)
+                else { preconditionFailure("class constructor and prototype must be objects") }
+                completion(
+                    frame.strictResult {
+                        try frame.interpreter.finishClass(
+                            node,
+                            in: frame.scope,
+                            constructor: constructor,
+                            prototype: prototype,
+                            keys: keys
+                        )
+                    }
+                )
+            } catch {
+                completion(.failure(error))
+            }
+        }
+
+        func begin(_ heritage: Result<JSValue, Error>?) {
+            do {
+                let (constructor, prototype) = try frame.strictResult {
+                    try frame.interpreter.beginClass(node, in: frame.scope, heritage: heritage?.get())
+                }.get()
+                _ = frame.keep(.value(.object(constructor)), .value(.object(prototype)))
+                members(nil)
+            } catch {
+                completion(.failure(error))
+            }
+        }
+
+        withExtendedLifetime(child) {
+            if let heritage = node.heritage {
+                child.evaluate(heritage) { begin($0) }
+            } else {
+                begin(nil)
+            }
+        }
+    }
+
     private func evaluate(_ expression: JSExpression, completion: @escaping (Result<JSValue, Error>) -> Void)
     {
         let savedStrict = interpreter.strict
@@ -1084,6 +1179,7 @@ final class JSAsyncExecution: JSReferenceHolder {
             return
         }
         switch expression {
+        case .class(let node): evaluateClass(node, completion: completion)
         case .await(let operand):
             evaluate(operand) { [unowned self] result in
                 switch result {
@@ -1801,10 +1897,20 @@ final class JSAsyncExecution: JSReferenceHolder {
         }
     }
 
+    private static func containsAwait(_ node: JSClassNode) -> Bool {
+        node.heritage.map(containsAwait) == true
+            || node.members.contains { member in
+                if case .computed(let expression) = member.key { return containsAwait(expression) }
+                return false
+            }
+    }
+
     private static func containsAwait(_ statement: JSStatement) -> Bool {
         switch statement {
         case .located(_, let body): return containsAwait(body)
-        case .expression(let expression), .return(let expression?): return containsAwait(expression)
+        case .classDeclaration(let node): return containsAwait(node)
+        case .expression(let expression), .return(let expression?), .moduleDefault(let expression):
+            return containsAwait(expression)
         case .variable(_, let declarations):
             return declarations.contains {
                 $0.initializer.map(containsAwait) == true || $0.pattern.map(containsAwait) == true
@@ -1842,6 +1948,7 @@ final class JSAsyncExecution: JSReferenceHolder {
 
     private static func containsAwait(_ expression: JSExpression) -> Bool {
         switch expression {
+        case .class(let node): return containsAwait(node)
         case .await, .yield, .yieldStar: return true
         case .array(let values): return values.contains { $0.map(containsAwait) == true }
         case .object(let properties):

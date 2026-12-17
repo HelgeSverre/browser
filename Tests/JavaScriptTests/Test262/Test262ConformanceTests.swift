@@ -269,6 +269,18 @@ struct Test262ConformanceTests {
         #expect(category(negative("runtime", missingExport)) == "wrong-phase")
         #expect(category(negative("resolution", "throw new SyntaxError();")) == "missing-resolution-error")
         #expect(negative("runtime", "throw new SyntaxError();") == .pass)
+        #expect(negative("runtime", "await Promise.reject(new SyntaxError());") == .pass)
+
+        func asynchronous(_ body: String) -> Test262Outcome {
+            var metadata = Test262Metadata()
+            metadata.flags = ["module", "async"]
+            return runner.run(source: body, metadata: metadata, mode: .strict, path: "entry.js")
+        }
+        #expect(asynchronous("await 0; $DONE();") == .pass)
+        #expect(asynchronous("await import('./language/comments/hashbang/module.js'); $DONE();") == .pass)
+        #expect(category(asynchronous("$DONE(); await new Promise(() => {});")) == "async-incomplete")
+        #expect(category(asynchronous("$DONE(); await 0; $DONE();")) == "async-duplicate-completion")
+        #expect(category(asynchronous("$DONE(); await 0; throw new TypeError();")) == "exception: TypeError")
 
         let escaping = "/*---\nflags: [module]\n---*/\nimport '../../../harness/assert.js';"
         #expect(
