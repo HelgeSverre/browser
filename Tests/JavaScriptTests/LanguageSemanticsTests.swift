@@ -30,6 +30,7 @@ struct LanguageSemanticsTests {
             "let twice; let twice;", "({ a = 1 })", "function f(a = 1) { 'use strict'; }",
             "function f() { super.x; }", "class A { constructor() {} constructor() {} }",
             "/(/", "/a**/", "/\\1/u", "/[b-a]/", "/(?<n>a)(?<n>b)/", "/a/gg", "/{1}/u",
+            "`${/[abc/}`", "`${/x/.test('x')`",
             "class A { m() { return this.#missing; } }", "class A { #x; #x; }",
             "class A { #x; m() { delete this.#x; } }", "class A { x = arguments; }",
             "class A { static { return; } }", "class A { constructor; }", "var object = {}; object.#x;",
@@ -118,11 +119,12 @@ struct LanguageSemanticsTests {
                 """
                 const data = { await: 8 };
                 async function read() { return await data.await; }
-                data.await / 2 + data?.await / 2;
+                async function match() { return `${await /"/.test('x')}`; }
+                `${/"/.test('x')}:${data.await / 2 + data?.await / 2}`;
                 """,
                 sourceName: "module.js",
                 importMeta: JSObject()
-            ).description == "8"
+            ).description == "false:8"
         )
         #expect(try context.evaluate("var await = 8; await / 2").description == "4")
     }

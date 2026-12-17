@@ -253,8 +253,8 @@ extension JSParser {
                     callee = .member(callee, key)
                 } else if isPunctuator("?.") {
                     throw JSSyntaxFailure("an optional chain cannot be the callee of 'new'")
-                } else if case .template(let raw) = current.kind {
-                    let (parts, expressions) = try consumeLiteral { try templateParts(raw, tagged: true) }
+                } else if case .template(let literal) = current.kind {
+                    let (parts, expressions) = try consumeLiteral { try templateParts(literal, tagged: true) }
                     callee = .taggedTemplate(
                         callee,
                         JSTemplateSite(cooked: parts.strings, raw: parts.raw),
@@ -314,8 +314,8 @@ extension JSParser {
                 guard !isOptionalChain else {
                     throw JSSyntaxFailure("a template cannot follow an optional chain")
                 }
-                guard case .template(let raw) = current.kind else { break }
-                let (parts, expressions) = try consumeLiteral { try templateParts(raw, tagged: true) }
+                guard case .template(let literal) = current.kind else { break }
+                let (parts, expressions) = try consumeLiteral { try templateParts(literal, tagged: true) }
                 value = .taggedTemplate(
                     value,
                     JSTemplateSite(cooked: parts.strings, raw: parts.raw),
@@ -430,8 +430,8 @@ extension JSParser {
             if token.legacyOctal, state.strict { throw JSSyntaxFailure("octal escape in strict mode code") }
             advance()
             return .literal(.string(value))
-        case .template(let raw):
-            return try consumeLiteral { try template(raw) }
+        case .template(let literal):
+            return try consumeLiteral { try template(literal) }
         case .regularExpression(let pattern, let flags):
             return try consumeLiteral { .regExp(pattern, try JSInterpreter.compileRegExp(pattern, flags)) }
         case .identifier(let name):
@@ -610,20 +610,18 @@ extension JSParser {
         }
     }
 
-    private func template(_ raw: String) throws -> JSExpression {
-        let (parts, expressions) = try templateParts(raw, tagged: false)
+    private func template(_ literal: JSTemplateToken) throws -> JSExpression {
+        let (parts, expressions) = try templateParts(literal, tagged: false)
         return .template(parts.strings.map { $0 ?? "" }, expressions)
     }
 
-    private func templateParts(_ raw: String, tagged: Bool) throws -> (
-        (strings: [String?], raw: [String], expressions: [String]), [JSExpression]
+    private func templateParts(_ literal: JSTemplateToken, tagged: Bool) throws -> (
+        (strings: [String?], raw: [String]), [JSExpression]
     ) {
-        let parts = try JSLexer.templateParts(of: raw, tagged: tagged)
+        let segments = try literal.segments.map { try JSLexer.templateSegment($0, tagged: tagged) }
         let templateIndex = index - 1
         var expressions: [JSExpression] = []
-        for source in parts.expressions {
-            let tokens = try JSLexer(source: source, maximumTokens: maximumTokens, isModule: goal == .module)
-                .lex()
+        for tokens in literal.substitutions {
             let parser = JSParser(tokens: tokens, parent: self)
             let value = try parser.expression()
             guard parser.current.kind == .eof else {
@@ -635,7 +633,7 @@ extension JSParser {
             }
             expressions.append(value)
         }
-        return (parts, expressions)
+        return ((segments.map(\.cooked), segments.map(\.raw)), expressions)
     }
 }
 
