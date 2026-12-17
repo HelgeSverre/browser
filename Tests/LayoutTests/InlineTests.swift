@@ -247,7 +247,8 @@ struct InlineTests {
         let link = try #require(layout.paint(scroll: 0).links.first)
         #expect(abs(link.rect.width - boundary) < 0.000_001)
         let match = try #require(layout.matches(for: right).first?.rects.first)
-        #expect(abs(match.minX - (ceil(boundary * 64) / 64 + kern / 2)) < 0.000_001)
+        let expectedStart = (boundary * 64).rounded(.up) / 64 + kern / 2
+        #expect(abs(match.minX - expectedStart) < 0.000_001)
         let selection = try #require(layout.selectAllText())
         let selected = layout.selectionRects(for: selection, scroll: 0)
         #expect(selected.first?.maxX == link.rect.maxX)
