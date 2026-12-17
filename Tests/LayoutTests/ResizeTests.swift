@@ -24,7 +24,7 @@ import Testing
             images: [:],
             fonts: [:]
         )
-        for width in [300.0, 200.0] {
+        for width: CGFloat in [300, 200] {
             engine.resize(to: CGSize(width: width, height: 240))
             let frames = engine.paint(scroll: 0).frames
             // The aside sets the natural height. Its preceding sibling
