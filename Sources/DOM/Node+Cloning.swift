@@ -26,7 +26,7 @@ extension Node {
             let options = shadow?.shadowOptions
             let cloneShadow = options?.clonable == true
             let count =
-                1 + source.attributeList.names.count + (source.templateContents == nil ? 0 : 1)
+                1 + source.attributeList.entries.count + (source.templateContents == nil ? 0 : 1)
                 + (cloneShadow ? 1 : 0)
             guard depth <= Self.maximumTreeDepth, count <= remaining else { throw CloneError.limitExceeded }
             remaining -= count

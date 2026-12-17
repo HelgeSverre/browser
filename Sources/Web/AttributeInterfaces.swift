@@ -4,12 +4,12 @@ import JavaScript
 /// An attribute outlives its position in the list. Removal preserves the last
 /// value, even when a new attribute with the same name is immediately added.
 private final class AttributeView {
-    let name: String
+    let name: QualifiedName
     weak var owner: Node?
     var detachedValue = ""
     weak var detachedDocument: Node?
 
-    init(_ name: String, owner: Node?) {
+    init(_ name: QualifiedName, owner: Node?) {
         self.name = name
         self.owner = owner
     }
@@ -25,15 +25,12 @@ private final class AttributeView {
     }
 
     static func install(on interface: JSHostInterface, bridge: ScriptBridge) {
-        for key in ["name", "localName", "nodeName"] {
-            interface.getter(key) { .string(try from($0).name) }
+        for key in ["name", "nodeName"] {
+            interface.getter(key) { .string(try from($0).name.qualified) }
         }
-        for key in ["prefix", "namespaceURI"] {
-            interface.getter(key) {
-                _ = try from($0)
-                return .null
-            }
-        }
+        interface.getter("localName") { .string(try from($0).name.localName) }
+        interface.getter("prefix") { try from($0).name.prefix.map(JSValue.string) ?? .null }
+        interface.getter("namespaceURI") { try from($0).name.namespace.map(JSValue.string) ?? .null }
         interface.getter("specified") {
             _ = try from($0)
             return .boolean(true)
@@ -59,8 +56,7 @@ private final class AttributeView {
                         text = try bridge.context.string(input)
                     }
                     if let owner = attr.owner {
-                        owner.setAttribute(attr.name, value: text)
-                        bridge.attributeDidChange(attr.name, on: owner)
+                        bridge.changeAttribute(attr.name, on: owner, to: text)
                     } else {
                         attr.detachedValue = text
                     }
@@ -75,7 +71,7 @@ private final class AttributeView {
 private final class AttributeMap: DOMMutationObserver {
     weak var element: Node?
     weak var registration: DOMMutationRegistration?
-    private var views: [String: JSObject] = [:]
+    private var views: [QualifiedName: JSObject] = [:]
 
     init(_ element: Node) {
         self.element = element
@@ -87,7 +83,7 @@ private final class AttributeMap: DOMMutationObserver {
     }
 
     func enqueueMutation(_ mutation: DOMMutation) {
-        if let name = mutation.attributeName, mutation.target.attributeList[name] == nil,
+        if let name = mutation.attribute, mutation.target.attributeList[name] == nil,
             let value = mutation.oldValue
         {
             detach(name, value: value)
@@ -96,7 +92,7 @@ private final class AttributeMap: DOMMutationObserver {
 
     func registerTransientMutationNode(_ node: Node) {}
 
-    private func detach(_ name: String, value: String) {
+    private func detach(_ name: QualifiedName, value: String) {
         guard let attr = views.removeValue(forKey: name)?.hostState as? AttributeView else { return }
         attr.detachedValue = value
         attr.detachedDocument = attr.owner?.ownerDocument
@@ -110,15 +106,16 @@ private final class AttributeMap: DOMMutationObserver {
         return map
     }
 
-    var names: [String] { element?.attributeList.names ?? [] }
+    var entries: [AttributeList.Entry] { element?.attributeList.entries ?? [] }
 
     func item(_ index: Int, in bridge: ScriptBridge) -> JSObject? {
-        guard names.indices.contains(index) else { return nil }
-        return attribute(names[index], in: bridge)
+        guard entries.indices.contains(index) else { return nil }
+        return attribute(entries[index], in: bridge)
     }
 
-    func attribute(_ name: String, in bridge: ScriptBridge) -> JSObject? {
-        guard let element, element.attributeList[name] != nil else { return nil }
+    func attribute(_ entry: AttributeList.Entry?, in bridge: ScriptBridge) -> JSObject? {
+        guard let element, let entry else { return nil }
+        let name = entry.name
         if let cached = views[name] { return cached }
         let object = bridge.attributeInterfaces.makeAttribute(name, owner: element, in: bridge)
         views[name] = object
@@ -134,20 +131,21 @@ private final class AttributeMap: DOMMutationObserver {
             }
             return .object(object)
         }
-        let previous = attribute(attr.name, in: bridge)
-        if let old = element.attributeList[attr.name] { detach(attr.name, value: old) }
-        element.setAttribute(attr.name, value: attr.value)
+        let old = element.attributeList.entry(named: attr.name)
+        let previous = attribute(old, in: bridge)
+        if let old { detach(old.name, value: old.value) }
+        let text = attr.value
         attr.owner = element
         views[attr.name] = object
-        bridge.attributeDidChange(attr.name, on: element)
+        bridge.changeAttribute(attr.name, on: element, to: text)
         return previous.map(JSValue.object) ?? .null
     }
 
-    func remove(_ name: String, in bridge: ScriptBridge) throws -> JSValue {
-        guard let element, let attr = attribute(name, in: bridge), element.removeAttribute(name) else {
+    func remove(_ entry: AttributeList.Entry?, in bridge: ScriptBridge) throws -> JSValue {
+        guard let element, let entry, let attr = attribute(entry, in: bridge) else {
             throw JSHostException("NotFoundError", "No such attribute")
         }
-        bridge.attributeDidChange(name, on: element)
+        bridge.changeAttribute(entry.name, on: element, to: nil)
         return .object(attr)
     }
 }
@@ -165,7 +163,9 @@ final class AttributeInterfaces {
         let a = try AttributeView.from(lhs)
         let b = try AttributeView.from(rhs)
         if !byValue { return a === b }
-        return a.name.utf8.elementsEqual(b.name.utf8) && a.value.utf8.elementsEqual(b.value.utf8)
+        return a.name.namespace == b.name.namespace
+            && a.name.localName.utf8.elementsEqual(b.name.localName.utf8)
+            && a.value.utf8.elementsEqual(b.value.utf8)
     }
 
     static func isAttribute(_ receiver: JSValue) -> Bool {
@@ -180,21 +180,29 @@ final class AttributeInterfaces {
         }
         mapPrototype = context.installHostInterface("NamedNodeMap") { interface in
             context.installArrayLikeIterator(on: interface.prototype)
-            interface.getter("length") { .number(Double(try AttributeMap.from($0).names.count)) }
+            interface.getter("length") { .number(Double(try AttributeMap.from($0).entries.count)) }
             interface.method("item", length: 1) { [weak bridge] receiver, arguments in
                 let map = try AttributeMap.from(receiver)
                 guard let bridge, let input = arguments.first else { throw JSError.type("Missing index") }
                 let index = Int(try bridge.context.int32(input))
                 return map.item(index, in: bridge).map(JSValue.object) ?? .null
             }
-            for name in ["getNamedItem", "removeNamedItem", "setNamedItem"] {
-                interface.method(name, length: 1) { [weak bridge] receiver, arguments in
+            for method in ["getNamedItem", "removeNamedItem", "getNamedItemNS", "removeNamedItemNS"] {
+                let ns = method.hasSuffix("NS")
+                interface.method(method, length: ns ? 2 : 1) { [weak bridge] receiver, arguments in
                     guard let bridge else { return .undefined }
                     let map = try AttributeMap.from(receiver)
-                    if name == "setNamedItem" { return try map.set(arguments.first, in: bridge) }
-                    let key = try bridge.attributeName(from: arguments).asciiLowercased
-                    if name == "removeNamedItem" { return try map.remove(key, in: bridge) }
-                    return map.attribute(key, in: bridge).map(JSValue.object) ?? .null
+                    let entry = try AttributeArgument(arguments, namespaced: ns, in: bridge).lookup(
+                        on: map.element
+                    )
+                    if method.hasPrefix("remove") { return try map.remove(entry, in: bridge) }
+                    return map.attribute(entry, in: bridge).map(JSValue.object) ?? .null
+                }
+            }
+            for name in ["setNamedItem", "setNamedItemNS"] {
+                interface.method(name, length: 1) { [weak bridge] receiver, arguments in
+                    guard let bridge else { return .undefined }
+                    return try AttributeMap.from(receiver).set(arguments.first, in: bridge)
                 }
             }
         }
@@ -223,7 +231,7 @@ final class AttributeInterfaces {
     }
 
     fileprivate func makeAttribute(
-        _ name: String,
+        _ name: QualifiedName,
         owner: Node?,
         in bridge: ScriptBridge,
         detachedDocument: Node? = nil,
@@ -241,6 +249,7 @@ final class AttributeInterfaces {
         let id = ObjectIdentifier(element)
         if let existing = collections[id] { return existing }
         let map = AttributeMap(element)
+        let html = element.namespace == .html
         let object = bridge.context.makeHostObject(prototype: mapPrototype)
         object.hostState = map
         func index(_ key: String) -> Int? {
@@ -254,14 +263,19 @@ final class AttributeInterfaces {
         }
         object.defineLiveProperties(
             keys: {
-                let names = map.names
-                return names.indices.map(String.init) + names.filter(visible)
+                let entries = map.entries
+                var seen = Set<String>()
+                let names = entries.map { $0.name.qualified }.filter {
+                    (!html || $0 == $0.asciiLowercased) && seen.insert($0).inserted && visible($0)
+                }
+                return entries.indices.map(String.init) + names
             },
             value: { [weak bridge] key in
                 guard let bridge else { return nil }
                 if let index = index(key) { return map.item(index, in: bridge).map(JSValue.object) }
                 guard visible(key) else { return nil }
-                return map.attribute(key, in: bridge).map(JSValue.object)
+                guard !html || key == key.asciiLowercased else { return nil }
+                return map.attribute(map.element?.attribute(qualified: key), in: bridge).map(JSValue.object)
             }
         )
         collections[id] = object
@@ -269,21 +283,21 @@ final class AttributeInterfaces {
     }
 
     func install(onDocument interface: JSHostInterface, in bridge: ScriptBridge) {
-        interface.method("createAttribute", length: 1) { [weak bridge] receiver, arguments in
-            guard let bridge else { return .undefined }
-            let document = try bridge.wrappedParent(receiver, as: .document)
-            let name = try bridge.attributeName(from: arguments)
-            guard Node.isValidAttributeName(name) else {
-                throw JSHostException("InvalidCharacterError", "Invalid attribute name")
-            }
-            return .object(
-                bridge.attributeInterfaces.makeAttribute(
-                    name.asciiLowercased,
-                    owner: nil,
-                    in: bridge,
-                    detachedDocument: document
+        for method in ["createAttribute", "createAttributeNS"] {
+            let ns = method.hasSuffix("NS")
+            interface.method(method, length: ns ? 2 : 1) { [weak bridge] receiver, arguments in
+                guard let bridge else { return .undefined }
+                let document = try bridge.wrappedParent(receiver, as: .document)
+                let name = try AttributeArgument(arguments, namespaced: ns, in: bridge).validated(html: true)
+                return .object(
+                    bridge.attributeInterfaces.makeAttribute(
+                        name,
+                        owner: nil,
+                        in: bridge,
+                        detachedDocument: document
+                    )
                 )
-            )
+            }
         }
     }
 
@@ -294,31 +308,119 @@ final class AttributeInterfaces {
         }
         element.method("hasAttributes", length: 0) { [weak bridge] receiver, _ in
             guard let bridge else { return .undefined }
-            return .boolean(try !bridge.wrappedElement(from: receiver).attributeList.names.isEmpty)
+            return .boolean(try !bridge.wrappedElement(from: receiver).attributeList.entries.isEmpty)
         }
         element.method("getAttributeNames", length: 0) { [weak bridge] receiver, _ in
             guard let bridge else { return .undefined }
             let names = try bridge.wrappedElement(from: receiver).attributeList.names
             return try bridge.context.makeArray(names.map(JSValue.string))
         }
-        for method in ["getAttributeNode", "setAttributeNode", "removeAttributeNode"] {
+        for method in [
+            "getAttribute", "hasAttribute", "removeAttribute", "getAttributeNode",
+            "getAttributeNS", "hasAttributeNS", "removeAttributeNS", "getAttributeNodeNS",
+        ] {
+            let ns = method.hasSuffix("NS")
+            element.method(method, length: ns ? 2 : 1) { [weak bridge, weak self] receiver, arguments in
+                guard let bridge, let self else { return .undefined }
+                let node = try bridge.wrappedElement(from: receiver)
+                let entry = try AttributeArgument(arguments, namespaced: ns, in: bridge).lookup(on: node)
+                switch method {
+                case "getAttribute", "getAttributeNS": return entry.map { .string($0.value) } ?? .null
+                case "hasAttribute", "hasAttributeNS": return .boolean(entry != nil)
+                case "removeAttribute", "removeAttributeNS":
+                    if let entry {
+                        bridge.changeAttribute(entry.name, on: node, to: nil)
+                    }
+                    return .undefined
+                default:
+                    let map = try AttributeMap.from(.object(collection(for: node, in: bridge)))
+                    return map.attribute(entry, in: bridge).map(JSValue.object) ?? .null
+                }
+            }
+        }
+        for method in ["setAttribute", "setAttributeNS"] {
+            let ns = method.hasSuffix("NS")
+            let count = ns ? 3 : 2
+            element.method(method, length: count) { [weak bridge] receiver, arguments in
+                guard let bridge else { return .undefined }
+                let node = try bridge.wrappedElement(from: receiver)
+                guard arguments.count >= count else { throw JSError.type("Missing attribute argument") }
+                let input = try AttributeArgument(arguments, namespaced: ns, in: bridge)
+                let value = try bridge.context.string(arguments[count - 1])
+                let name = try input.validated(html: node.namespace == .html)
+                // Setting a value retains the prefix of an existing attribute.
+                let target =
+                    ns
+                    ? node.attributeList.entry(named: name)?.name ?? name
+                    : node.attribute(qualified: input.name)?.name ?? name
+                bridge.changeAttribute(target, on: node, to: value)
+                return .undefined
+            }
+        }
+        for method in ["setAttributeNode", "setAttributeNodeNS", "removeAttributeNode"] {
             element.method(method, length: 1) { [weak bridge, weak self] receiver, arguments in
                 guard let bridge, let self else { return .undefined }
                 let node = try bridge.wrappedElement(from: receiver)
                 let map = try AttributeMap.from(.object(collection(for: node, in: bridge)))
-                switch method {
-                case "getAttributeNode":
-                    let key = try bridge.attributeName(from: arguments).asciiLowercased
-                    return map.attribute(key, in: bridge).map(JSValue.object) ?? .null
-                case "setAttributeNode": return try map.set(arguments.first, in: bridge)
-                default:
-                    let attr = try AttributeView.from(arguments.first)
-                    guard attr.owner === node else {
-                        throw JSHostException("NotFoundError", "No such attribute")
-                    }
-                    return try map.remove(attr.name, in: bridge)
-                }
+                if method != "removeAttributeNode" { return try map.set(arguments.first, in: bridge) }
+                let attr = try AttributeView.from(arguments.first)
+                guard attr.owner === node else { throw JSHostException("NotFoundError", "No such attribute") }
+                return try map.remove(node.attributeList.entry(named: attr.name), in: bridge)
             }
+        }
+    }
+}
+
+/// Web IDL converts all arguments, including a setter's value, before DOM
+/// name validation. Lookup by local name does not validate or lowercase it.
+private struct AttributeArgument {
+    let namespace: String?
+    let name: String
+    let namespaced: Bool
+
+    init(_ arguments: [JSValue], namespaced: Bool, in bridge: ScriptBridge) throws {
+        self.namespaced = namespaced
+        guard arguments.count >= (namespaced ? 2 : 1) else { throw JSError.type("Missing attribute name") }
+        if namespaced {
+            switch arguments[0] {
+            case .null, .undefined: namespace = nil
+            default: namespace = try bridge.context.string(arguments[0])
+            }
+        } else {
+            namespace = nil
+        }
+        name = try bridge.context.string(arguments[namespaced ? 1 : 0])
+    }
+
+    func lookup(on node: Node?) -> AttributeList.Entry? {
+        if namespaced {
+            return node?.attributeList.entry(named: QualifiedName(name, namespace: namespace))
+        }
+        return node?.attribute(qualified: name)
+    }
+
+    func validated(html: Bool) throws -> QualifiedName {
+        if namespaced {
+            do {
+                return try Node.validatedName(name, namespace: namespace, attribute: true)
+            } catch {
+                throw JSHostException(error.rawValue, "Invalid attribute name or namespace")
+            }
+        }
+        guard Node.isValidAttributeName(name) else {
+            throw JSHostException("InvalidCharacterError", "Invalid attribute name")
+        }
+        return QualifiedName(html ? name.asciiLowercased : name)
+    }
+}
+
+extension ScriptBridge {
+    func changeAttribute(_ name: QualifiedName, on node: Node, to value: String?) {
+        guard node.updateAttribute(name, value: value) else { return }
+        if name.namespace == nil {
+            attributeDidChange(name.localName, on: node)
+        } else {
+            needsLayout = true
         }
     }
 }

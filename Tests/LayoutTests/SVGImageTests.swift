@@ -10,7 +10,7 @@ import Testing
 @Suite("inline SVG rasterization")
 struct SVGImageTests {
     @Test func preservesTopLeftViewBoxGeometry() throws {
-        let svg = Node(tag: "svg", namespace: .svg, attributes: ["viewbox": "0 0 20 10"])
+        let svg = Node(tag: "svg", namespace: .svg, attributes: ["viewBox": "0 0 20 10"])
         svg.append(
             Node(
                 tag: "rect",
@@ -39,7 +39,7 @@ struct SVGImageTests {
     }
 
     @Test func resolvesCurrentColorAndPresentationWithAuthorStyles() throws {
-        let svg = Node(tag: "svg", namespace: .svg, attributes: ["viewbox": "0 0 10 10"])
+        let svg = Node(tag: "svg", namespace: .svg, attributes: ["viewBox": "0 0 10 10"])
         let group = Node(tag: "g", namespace: .svg, attributes: ["color": "#ff0000"])
         group.append(
             Node(
@@ -65,7 +65,7 @@ struct SVGImageTests {
     }
 
     @Test func supportsPathCommandsTransformsAndArcs() throws {
-        let svg = Node(tag: "svg", namespace: .svg, attributes: ["viewbox": "0 0 24 24"])
+        let svg = Node(tag: "svg", namespace: .svg, attributes: ["viewBox": "0 0 24 24"])
         svg.append(
             Node(
                 tag: "path",
@@ -91,7 +91,7 @@ struct SVGImageTests {
     }
 
     @Test func composesGroupOpacityOnceAndAcceptsAdjacentArcFlags() throws {
-        let svg = Node(tag: "svg", namespace: .svg, attributes: ["viewbox": "0 0 20 10"])
+        let svg = Node(tag: "svg", namespace: .svg, attributes: ["viewBox": "0 0 20 10"])
         let group = Node(tag: "g", namespace: .svg, attributes: ["opacity": "0.5"])
         group.append(
             Node(
@@ -115,7 +115,7 @@ struct SVGImageTests {
     }
 
     @Test func compositesOverlappingShapesBeforeApplyingGroupOpacity() throws {
-        let svg = Node(tag: "svg", namespace: .svg, attributes: ["viewbox": "0 0 2 2"])
+        let svg = Node(tag: "svg", namespace: .svg, attributes: ["viewBox": "0 0 2 2"])
         let group = Node(tag: "g", namespace: .svg, attributes: ["opacity": "0.5"])
         group.append(
             Node(tag: "rect", namespace: .svg, attributes: ["width": "2", "height": "2", "fill": "#f00"])
@@ -145,10 +145,10 @@ struct SVGImageTests {
         let svg = Node(
             tag: "svg",
             namespace: .svg,
-            attributes: ["width": "16", "height": "8", "viewbox": "0 0 100 100"]
+            attributes: ["width": "16", "height": "8", "viewBox": "0 0 100 100"]
         )
         #expect(SVGImage.intrinsicSize(svg) == CGSize(width: 16, height: 8))
-        let malformed = Node(tag: "svg", namespace: .svg, attributes: ["viewbox": "0 0 10 10"])
+        let malformed = Node(tag: "svg", namespace: .svg, attributes: ["viewBox": "0 0 10 10"])
         malformed.append(
             Node(tag: "path", namespace: .svg, attributes: ["d": String(repeating: "M 0 0 ", count: 9_000)])
         )

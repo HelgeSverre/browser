@@ -27,12 +27,12 @@ package struct HTMLSerializer {
         if includeTags {
             try append("<")
             try writeName(element)
-            for name in element.attributeList.names {
+            for entry in element.attributeList.entries {
                 try step()
                 try append(" ")
-                try append(name)
+                try append(entry.name.serialized)
                 try append("=\"")
-                try escape(element.attributeList[name] ?? "", attribute: true)
+                try escape(entry.value, attribute: true)
                 try append("\"")
             }
             try append(">")
@@ -117,6 +117,17 @@ package struct HTMLSerializer {
                 try charge(scalar.utf8.count)
                 output.unicodeScalars.append(scalar)
             }
+        }
+    }
+}
+
+extension QualifiedName {
+    fileprivate var serialized: String {
+        switch namespace {
+        case QualifiedName.xml: "xml:" + localName
+        case QualifiedName.xmlns: localName == "xmlns" ? localName : "xmlns:" + localName
+        case QualifiedName.xlink: "xlink:" + localName
+        default: qualified
         }
     }
 }

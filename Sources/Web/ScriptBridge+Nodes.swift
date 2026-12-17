@@ -263,35 +263,6 @@ extension ScriptBridge {
             guard let self else { return .undefined }
             return .string(try wrappedElement(from: receiver).tag)
         }
-        prototype.method("getAttribute", length: 1) { [weak self] receiver, arguments in
-            guard let self else { return .undefined }
-            let node = try wrappedElement(from: receiver)
-            return node[try attributeName(from: arguments)].map(JSValue.string) ?? .null
-        }
-        prototype.method("hasAttribute", length: 1) { [weak self] receiver, arguments in
-            guard let self else { return .undefined }
-            let node = try wrappedElement(from: receiver)
-            return .boolean(node[try attributeName(from: arguments)] != nil)
-        }
-        prototype.method("setAttribute", length: 2) { [weak self] receiver, arguments in
-            guard let self else { return .undefined }
-            let node = try wrappedElement(from: receiver)
-            guard arguments.count >= 2 else { throw JSError.type("Missing attribute name or value") }
-            let name = try context.string(arguments[0])
-            let value = try context.string(arguments[1])
-            guard node.setAttribute(name, value: value) else {
-                throw JSHostException("InvalidCharacterError", "Invalid attribute name")
-            }
-            attributeDidChange(name, on: node)
-            return .undefined
-        }
-        prototype.method("removeAttribute", length: 1) { [weak self] receiver, arguments in
-            guard let self else { return .undefined }
-            let node = try wrappedElement(from: receiver)
-            let name = try attributeName(from: arguments)
-            if node.removeAttribute(name) { attributeDidChange(name, on: node) }
-            return .undefined
-        }
     }
 
     private func replaceMarkup(of element: Node, with source: String) throws {
@@ -324,11 +295,6 @@ extension ScriptBridge {
         } catch is HTMLSerializer.LimitExceeded {
             throw JSError.range("HTML serialization limit reached")
         }
-    }
-
-    func attributeName(from arguments: [JSValue]) throws -> String {
-        guard let name = arguments.first else { throw JSError.type("Missing attribute name") }
-        return try context.string(name)
     }
 
     func wrappedElement(from value: JSValue) throws -> Node {
