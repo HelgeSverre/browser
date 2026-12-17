@@ -116,6 +116,20 @@ struct JavaScriptTests {
         )
         #expect(try limited.performMicrotaskCheckpoint().uncaughtErrors == [limit])
         #expect(try limited.evaluate("caught").description == "false")
+        try interrupted.evaluate(
+            """
+            var caught = false;
+            (async () => {
+                try { for await (const item of "a".repeat(128)) {} }
+                catch { caught = true; }
+            })().catch(() => { caught = true; });
+            """
+        )
+        let stopped = interrupted.withInterruptionCheck(stop) {
+            Result { try interrupted.performMicrotaskCheckpoint() }
+        }
+        #expect(try stopped.get().uncaughtErrors == [.budgetExceeded("execution interrupted")])
+        #expect(try interrupted.evaluate("caught").description == "false")
         #expect(throws: JSError.self) { try limited.evaluate("while (true) { }") }
         #expect(throws: JSError.range("maximumCallDepth reached")) {
             try limited.evaluate("function recurse() { return recurse(); } recurse()")
@@ -970,6 +984,8 @@ struct JavaScriptTests {
             "label: while (true) { if (await never) break label }",
             "do {} while (await never)",
             "for (const item of [local]) await item.never",
+            "for await (const item of [never]) {}",
+            "for await (const item of { [Symbol.asyncIterator]() { return this }, next() { return never } }) {}",
             "for (const key in local) { const [item = await never] = [] }",
             "for (const item of await never) {}",
             "for (let item = local; ; ) await never",

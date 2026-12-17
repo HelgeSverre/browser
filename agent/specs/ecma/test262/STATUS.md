@@ -582,7 +582,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `language/expressions/object/method-definition` | 299 | 199 | 370 | 0 |
 | `language/expressions/object/method-definition/forbidden-ext/b1` | 8 | 4 | 4 | 0 |
 | `language/expressions/object/method-definition/forbidden-ext/b2` | 12 | 6 | 6 | 0 |
-| `language/expressions/optional-chaining` | 38 | 72 | 0 | 4 |
+| `language/expressions/optional-chaining` | 38 | 74 | 0 | 2 |
 | `language/expressions/postfix-decrement` | 37 | 63 | 2 | 0 |
 | `language/expressions/postfix-increment` | 38 | 64 | 2 | 0 |
 | `language/expressions/prefix-decrement` | 34 | 56 | 2 | 0 |
@@ -741,7 +741,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `language/types/string` | 24 | 48 | 0 | 0 |
 | `language/types/undefined` | 8 | 15 | 0 | 0 |
 | `language/white-space` | 67 | 134 | 0 | 0 |
-| **Total** | 32537 | 48474 | 13979 | 477 |
+| **Total** | 32537 | 48476 | 13979 | 475 |
 
 ## Skipped
 
@@ -785,7 +785,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 
 | Category | Scenarios |
 | --- | ---: |
-| unsupported-syntax | 246 |
+| unsupported-syntax | 244 |
 | limit | 106 |
 | assertion | 45 |
 | exception: SyntaxError | 38 |

@@ -230,8 +230,17 @@ extension JSInterpreter {
             return .normal(value)
         case .for(let initializer, let test, let update, let body, let perIteration):
             return try executeFor(initializer, test, update, body, perIteration, in: scope, labels: labels)
-        case .forIn(let kind, let target, let object, let body, let isOf):
-            return try executeForIn(kind, target, object, body, isOf: isOf, in: scope, labels: labels)
+        case .forIn(let kind, let target, let object, let body, let iteration):
+            guard iteration != .awaitOf else { throw JSError.syntax("for-await-of requires async execution") }
+            return try executeForIn(
+                kind,
+                target,
+                object,
+                body,
+                isOf: iteration == .of,
+                in: scope,
+                labels: labels
+            )
         case .break(let label): return .breakTo(label, nil)
         case .continue(let label): return .continueTo(label, nil)
         case .try(let block, let parameter, let handler, let finalizer):
@@ -245,13 +254,17 @@ extension JSInterpreter {
             }
             return completion
         case .with(let object, let body):
-            let target = try toObject(try evaluate(object, in: scope))
-            let inner = makeScope(parent: scope)
-            inner.object = target
-            inner.isWith = true
+            let inner = try withScope(evaluate(object, in: scope), in: scope)
             return completionValue(try execute(body, in: inner))
         default: preconditionFailure("statement classification changed")
         }
+    }
+
+    func withScope(_ value: JSValue, in scope: JSScope) throws -> JSScope {
+        let inner = makeScope(parent: scope)
+        inner.object = try toObject(value)
+        inner.isWith = true
+        return inner
     }
 
     /// `UpdateEmpty(completion, undefined)`.

@@ -352,6 +352,114 @@ describe("async functions", () => {
         );
     });
 
+    test("for-await prefers the async iterator and awaits only its next result", async () => {
+        const value = Promise.resolve(7);
+        const trace = [];
+        function source() {
+            trace.push("source");
+            return {
+                [Symbol.iterator]() { throw "wrong iterator"; },
+                [Symbol.asyncIterator]() {
+                    let count = 0;
+                    return {
+                        get next() {
+                            trace.push("next");
+                            return async function () {
+                                if (count++) return { done: true, get value() { throw "done"; } };
+                                return { value };
+                            };
+                        },
+                        return() { throw "already done"; }
+                    };
+                }
+            };
+        }
+        let async;
+        for await (async of source()) trace.push(async === value);
+        expect(trace).toEqual(["source", "next", true]);
+        const broken = { [Symbol.asyncIterator]: 0, [Symbol.iterator]() { throw "fallback"; } };
+        try { for await (async of broken) {} }
+        catch (error) { trace.push(error.name); }
+        expect(trace[3]).toBe("TypeError");
+    });
+
+    test("for-await unwraps synchronous yields and resumes each binding in its own scope", async () => {
+        const read = [];
+        const items = [Promise.resolve([1]), [2], [], [4]];
+        outer: for await (const [value = await 3] of await items) {
+            if (value === 2) continue outer;
+            read.push(() => value);
+        }
+        expect(read.map(get => get())).toEqual([1, 3, 4]);
+        const trace = [];
+        function* rows(value) {
+            try { yield value; }
+            finally { trace.push("closed"); }
+        }
+        const invalid = Promise.resolve(1);
+        Object.defineProperty(invalid, "constructor", { get() { throw "invalid"; } });
+        for (const value of [Promise.reject("failed"), invalid]) {
+            try { for await (var row of rows(value)) trace.push(row); }
+            catch (error) { trace.push(error); }
+        }
+        expect(trace).toEqual(["closed", "failed", "closed", "invalid"]);
+    });
+
+    test("for-await preserves the enclosing with scope across steps", async () => {
+        const target = { items: [1, 2], total: 0 };
+        with (target) { for await (const item of items) total += item; }
+        expect(target.total).toBe(3);
+    });
+
+    test("continuing an outer loop waits for the synchronous iterator's return value", async () => {
+        const trace = [];
+        const items = {
+            [Symbol.asyncIterator]: null,
+            [Symbol.iterator]() { return this; },
+            next() { return { value: 1 }; },
+            return() { return { value: Promise.resolve().then(() => trace.push("closed")) }; }
+        };
+        outer: for (let i = 0; i < 2; i++) {
+            trace.push(i);
+            for await (const item of items) continue outer;
+        }
+        expect(trace).toEqual([0, "closed", 1, "closed"]);
+    });
+
+    test("for-await waits for close and keeps a pending throw ahead of close errors", async () => {
+        const trace = [];
+        const items = {
+            [Symbol.asyncIterator]() { return this; },
+            next() { return { value: [] }; },
+            async return() { await 0; trace.push("closed"); throw "close"; }
+        };
+        async function consume(fail) {
+            for await (const [item = await (fail ? Promise.reject("binding") : 1)] of items) {
+                trace.push(item);
+                break;
+            }
+        }
+        for (const fail of [false, true]) await consume(fail).catch(error => trace.push(error));
+        expect(trace).toEqual([1, "closed", "close", "closed", "binding"]);
+    });
+
+    test("for-await validates results and closes only after a successful step", async () => {
+        let closed = 0;
+        async function first(result) {
+            const items = {
+                [Symbol.asyncIterator]() { return this; },
+                next() { return result; },
+                return() { closed++; return Promise.resolve(0); }
+            };
+            for await (let item of items) return item;
+        }
+        expect(await first(Promise.reject("next")).catch(e => e)).toBe("next");
+        expect(await first(0).catch(e => e.name)).toBe("TypeError");
+        expect(closed).toBe(0);
+        expect(await first({ value: 9 }).catch(e => e.name)).toBe("TypeError");
+        expect(closed).toBe(1);
+    });
+
     test("for-of resumes each iteration with its own bindings", () => {
         async function collect(items) {
             const read = [];

@@ -323,8 +323,6 @@ language/expressions/less-than/S11.8.1_A4.12_T1.js	sloppy	assertion
 language/expressions/less-than/S11.8.1_A4.12_T1.js	strict	assertion
 language/expressions/object/fn-name-class.js	sloppy	assertion
 language/expressions/object/fn-name-class.js	strict	assertion
-language/expressions/optional-chaining/iteration-statement-for-await-of.js	sloppy	unsupported-syntax
-language/expressions/optional-chaining/iteration-statement-for-await-of.js	strict	unsupported-syntax
 language/expressions/optional-chaining/member-expression.js	sloppy	unsupported-syntax
 language/expressions/optional-chaining/member-expression.js	strict	unsupported-syntax
 language/literals/regexp/S7.8.5_A1.1_T2.js	sloppy	limit

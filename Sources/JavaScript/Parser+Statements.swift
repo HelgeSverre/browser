@@ -415,40 +415,53 @@ extension JSParser {
 
     private func forStatement() throws -> JSStatement {
         advance()
-        if case .identifier("await") = current.kind { throw JSSyntaxFailure.unsupported("for-await-of") }
+        let isAwait = consumeAwait()
         try expect("(")
         let head = BlockState()
         state.blocks.append(head)
         defer { state.blocks.removeLast() }
 
+        func iterationKind() throws -> JSIterationKind? {
+            if isContextualOf { return isAwait ? .awaitOf : .of }
+            if isAwait { throw JSSyntaxFailure("expected 'of' in a for-await-of head") }
+            return isKeyword("in") ? .in : nil
+        }
+
+        func iterationLoop(_ iteration: JSIterationKind, kind: JSVariableKind?, target: JSPattern) throws
+            -> JSStatement
+        {
+            advance()
+            let object = iteration == .in ? try expression() : try assignment()
+            try expect(")")
+            return .forIn(
+                kind: kind,
+                target: target,
+                object: object,
+                body: try loopBody(),
+                iteration: iteration
+            )
+        }
+
         var initializer: JSStatement?
         var perIteration: [JSLexicalName] = []
-        if consume(";") {
+        if !isAwait && consume(";") {
             // No initializer.
         } else if isKeyword("var") || isKeyword("const") || isLetDeclaration() {
             let kind: JSVariableKind = isKeyword("var") ? .var : (isKeyword("const") ? .const : .let)
             advance()
             let declarators = try variableDeclarations(kind, allowIn: false, inForHead: true)
-            if isKeyword("in") || isContextualOf {
-                let isOf = isContextualOf
+            if let iteration = try iterationKind() {
                 guard declarators.count == 1 else {
                     throw JSSyntaxFailure("a for-in or for-of head declares exactly one binding")
                 }
                 let hasInitializer = declarators[0].initializer != nil
                 guard
                     !hasInitializer
-                        || (!isOf && kind == .var && !state.strict && declarators[0].pattern == nil)
+                        || (iteration == .in && kind == .var && !state.strict
+                            && declarators[0].pattern == nil)
                 else { throw JSSyntaxFailure("a for-in or for-of declaration cannot have an initializer") }
-                advance()
-                let object = isOf ? try assignment() : try expression()
-                try expect(")")
-                let loop = JSStatement.forIn(
-                    kind: kind,
-                    target: declarators[0].pattern ?? .target(.identifier(declarators[0].name)),
-                    object: object,
-                    body: try loopBody(),
-                    isOf: isOf
-                )
+                let target = declarators[0].pattern ?? .target(.identifier(declarators[0].name))
+                let loop = try iterationLoop(iteration, kind: kind, target: target)
                 guard hasInitializer else { return loop }
                 return .block(JSBlockNode(statements: [.variable(.var, declarators), loop]))
             }
@@ -463,17 +476,17 @@ extension JSParser {
             let start = index
             let startsWithLet = current.kind == .identifier("let")
             let value = try expression(allowIn: false)
-            if isKeyword("in") || isContextualOf {
-                let isOf = isContextualOf
-                if isOf, startsWithLet { throw JSSyntaxFailure("a for-of head cannot start with 'let'") }
-                if isOf, case .identifier("async") = value, !tokens[start].escaped, index == start + 1 {
+            if let iteration = try iterationKind() {
+                if iteration != .in, startsWithLet {
+                    throw JSSyntaxFailure("a for-of head cannot start with 'let'")
+                }
+                if iteration == .of, case .identifier("async") = value, !tokens[start].escaped,
+                    index == start + 1
+                {
                     throw JSSyntaxFailure("a for-of head cannot start with 'async of'")
                 }
                 let target = try assignmentPattern(value, from: start)
-                advance()
-                let object = isOf ? try assignment() : try expression()
-                try expect(")")
-                return .forIn(kind: nil, target: target, object: object, body: try loopBody(), isOf: isOf)
+                return try iterationLoop(iteration, kind: nil, target: target)
             }
             try expect(";")
             initializer = .expression(value)
