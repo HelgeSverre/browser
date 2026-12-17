@@ -50,6 +50,7 @@ extension Engine {
             return (space.snapped(bounds), radii.inset(from: rect, to: bounds))
         }
         // Color uses the bottom layer's clip even when its image is none.
+        let backgroundStart = commands.count
         if let color, color.w > 0 {
             let (area, corner) = clip(max(0, layers.count - 1))
             if !area.isEmpty { commands.append(.fill(area, color, radii: corner)) }
@@ -88,6 +89,16 @@ extension Engine {
                     ? .image(source.bitmap, geometry.bounds)
                     : .tile(source.bitmap, geometry.bounds, pattern: geometry.pattern)
             } else if let gradient = Gradient(layer.lowercased(), box: box, geometry: geometry) {
+                // Painting a hidden fill applies fractional edge coverage twice.
+                // An opaque gradient must cover the same clip without gaps.
+                if commands.count > backgroundStart,
+                    case .fill(let fill, _, let radii) = commands[backgroundStart],
+                    fill == bounds, radii == corner, geometry.bounds.contains(fill),
+                    geometry.pattern.step == geometry.pattern.size,
+                    gradient.stops.allSatisfy({ $0.color.w == 1 })
+                {
+                    commands.remove(at: backgroundStart)
+                }
                 command = .gradient(gradient, geometry.bounds)
             } else {
                 continue
