@@ -1396,6 +1396,34 @@ import Web
         #expect(page.diagnostics.isEmpty)
     }
 
+    @Test func documentAndTimerCanWalkDeepTreesWithinTheScriptBudget() async throws {
+        let session = BrowserSession()
+        let page = Page(
+            html: """
+                <script>
+                  function size(node) {
+                    let count = 1;
+                    if (node.children) {
+                      for (const child of node.children) count += size(child);
+                    }
+                    return count;
+                  }
+                  let tree = {};
+                  for (let i = 0; i < 120; ++i) tree = { children: [tree] };
+                  setTimeout(() => document.title += "/" + size(tree), 0);
+                  document.title = String(size(tree));
+                </script>
+                """,
+            url: origin
+        )
+        defer { page.close() }
+        try await page.prepare(session: session)
+        #expect(page.title == "121")
+        _ = try await page.runDueTask(session: session)
+        #expect(page.title == "121/121")
+        #expect(page.diagnostics.isEmpty)
+    }
+
     @Test func animationFramesRunOneOrderedBatchBeforeLayout() async throws {
         let session = BrowserSession()
         let clock = Mutex(ContinuousClock.now)

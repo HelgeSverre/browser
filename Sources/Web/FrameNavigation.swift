@@ -134,12 +134,9 @@ final class FrameNavigation {
                     inlineFrameContext: context
                 )
                 try await child.prepare(
+                    response: response,
                     session: session,
-                    scripting: allowScripts,
                     viewport: viewport,
-                    policyHeaders: response.headerValues(for: "Content-Security-Policy"),
-                    referrerHeaders: response.headerValues(for: "Referrer-Policy"),
-                    embedderPolicy: response.headerValues(for: "Cross-Origin-Embedder-Policy").first,
                     network: DocumentNetwork(navigation: policy.network?.navigation),
                     timeOrigin: timeOrigin,
                     now: now
