@@ -135,6 +135,10 @@ extension ScriptBridge {
 
     private func scriptBaseURL(for node: Node) -> URLRecord? {
         guard !node.inTemplateDocument else { return nil }
+        return documentBaseURL
+    }
+
+    var documentBaseURL: URLRecord? {
         let fallback = URLRecord.parse(location.url.absoluteString)
         guard
             let href = document.descendants.first(where: {

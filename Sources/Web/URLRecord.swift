@@ -44,6 +44,16 @@ struct URLRecord {
         return Self.defaultPorts[scheme] == nil ? "null" : scheme + "://" + host
     }
 
+    /// HTML §7.2.5, “can have its URL rewritten”. Compare the URL itself,
+    /// including credentials, even for documents with opaque origins.
+    func canRewrite(to target: URLRecord) -> Bool {
+        guard scheme == target.scheme, username == target.username, password == target.password,
+            hostname == target.hostname, port == target.port
+        else { return false }
+        if scheme == "http" || scheme == "https" { return true }
+        return path == target.path && (scheme == "file" || query == target.query)
+    }
+
     private static func clean(_ input: String) -> String {
         String(input.unicodeScalars.filter { $0 != "\t" && $0 != "\n" && $0 != "\r" })
     }

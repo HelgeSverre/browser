@@ -17,14 +17,14 @@ final class ScriptEventListeners {
     }
 
     private let context: JSContext
-    private let invoke: (JSCallback, DOMEvent) -> Void
+    private let invoke: (JSCallback, DOMEvent, _ isHandler: Bool) -> Void
     private var listeners: [Listener: (target: DOMEventTarget, token: DOMEventListenerToken)] = [:]
     private var handlers:
         [Handler: (
             target: DOMEventTarget, token: DOMEventListenerToken, value: JSValue, callback: JSCallback
         )] = [:]
 
-    init(context: JSContext, invoke: @escaping (JSCallback, DOMEvent) -> Void) {
+    init(context: JSContext, invoke: @escaping (JSCallback, DOMEvent, Bool) -> Void) {
         self.context = context
         self.invoke = invoke
     }
@@ -72,7 +72,7 @@ final class ScriptEventListeners {
         let token = target.addEventListener(type, options: options) { [weak self] event in
             guard let self else { return }
             if options.once { listeners.removeValue(forKey: listener) }
-            invoke(listener.callback, event)
+            invoke(listener.callback, event, false)
         }
         listeners[listener] = (target, token)
     }
@@ -95,7 +95,7 @@ final class ScriptEventListeners {
                     handlers[handler]?.token
                     ?? target.addEventListener(type) { [weak self] event in
                         guard let self, let current = handlers[handler] else { return }
-                        invoke(current.callback, event)
+                        invoke(current.callback, event, true)
                     }
                 handlers[handler] = (target, token, value, callback)
             }

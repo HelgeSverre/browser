@@ -1,0 +1,128 @@
+import JavaScript
+
+extension JSContext {
+    /// Entry parse failures and resource limits have no catchable value and
+    /// continue to the host. Only execution errors enter event dispatch.
+    func reportingExceptions(to report: ((JSValue) -> Void)?, _ operation: () throws -> JSValue) throws
+        -> JSValue
+    {
+        guard let report else { return try operation() }
+        return try withExceptionCapture { take in
+            do {
+                return try operation()
+            } catch {
+                guard let value = take() else { throw error }
+                report(value)
+                return .undefined
+            }
+        }
+    }
+}
+
+/// The throw itself never crosses the worker boundary.
+package struct ScriptErrorInfo: Sendable, Equatable {
+    let message: String
+    let filename: String
+    let line: UInt32
+    let column: UInt32
+}
+
+/// Event values are private slots so that cycles through data or error are collectible.
+private struct Attribute {
+    let name: String
+    let slot: JSHostSlot
+
+    init(_ name: String) {
+        self.name = name
+        slot = JSHostSlot(name)
+    }
+
+    func install(on interface: JSHostInterface) {
+        interface.getter(name) { receiver in
+            guard case .object(let object) = receiver, let value = slot[object] else {
+                throw JSError.type("Invalid receiver for \(name)")
+            }
+            return value
+        }
+    }
+}
+
+struct MessageEventFields {
+    private let isWindow: Bool
+    private let data = Attribute("data")
+    private let origin = Attribute("origin")
+    private let lastEventID = Attribute("lastEventId")
+    private let source = Attribute("source")
+    private let ports = Attribute("ports")
+    private let freeze: Result<JSCallback, Error>
+
+    init(context: JSContext, isWindow: Bool) {
+        self.isWindow = isWindow
+        freeze = Result {
+            let object = context.globalObject["Object"] ?? .undefined
+            return try context.callback(from: context.property("freeze", of: object))
+        }
+    }
+
+    func install(on interface: JSHostInterface) {
+        for field in [data, origin, lastEventID, source, ports] { field.install(on: interface) }
+    }
+
+    func isMessage(_ object: JSObject) -> Bool { data.slot[object] != nil }
+
+    func validatePorts(_ value: JSValue, in context: JSContext) throws {
+        switch value {
+        case .undefined: return
+        case .object where try context.iterate(value).isEmpty: return
+        default: throw JSError.type("Expected a sequence of MessagePort objects")
+        }
+    }
+
+    func validateSource(_ value: JSValue, in context: JSContext) throws -> JSValue {
+        switch value {
+        case .null, .undefined: return .null
+        case .object(let source) where isWindow && source === context.globalObject: return value
+        default: throw JSError.type("Invalid message source")
+        }
+    }
+
+    func initialize(
+        _ object: JSObject,
+        in context: JSContext,
+        data: JSValue,
+        origin: String,
+        lastEventID: String = "",
+        source: JSValue
+    ) throws {
+        self.data.slot[object] = data
+        self.origin.slot[object] = .string(origin)
+        self.lastEventID.slot[object] = .string(lastEventID)
+        self.source.slot[object] = source
+        ports.slot[object] = try context.invoke(freeze.get(), arguments: [context.makeArray([])])
+    }
+}
+
+struct ErrorEventFields {
+    private let message = Attribute("message")
+    private let filename = Attribute("filename")
+    private let line = Attribute("lineno")
+    private let column = Attribute("colno")
+    private let error = Attribute("error")
+
+    func install(on interface: JSHostInterface) {
+        for field in [message, filename, line, column, error] { field.install(on: interface) }
+    }
+
+    func initialize(_ object: JSObject, info: ScriptErrorInfo, error: JSValue) {
+        message.slot[object] = .string(info.message)
+        filename.slot[object] = .string(info.filename)
+        line.slot[object] = .number(Double(info.line))
+        column.slot[object] = .number(Double(info.column))
+        self.error.slot[object] = error
+    }
+
+    func handlerArguments(for object: JSObject) -> [JSValue]? {
+        guard error.slot[object] != nil else { return nil }
+        return [message, filename, line, column, error].compactMap { $0.slot[object] }
+    }
+}
