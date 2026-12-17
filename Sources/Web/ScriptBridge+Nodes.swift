@@ -8,24 +8,18 @@ extension ScriptBridge {
         object.defineHostFunction("removeChild") { [weak self, weak node] arguments in
             guard let self, let node else { return .undefined }
             let child = try wrappedNode(from: arguments.first)
-            let reactions = customElements.removalReactions(child)
-            guard node.remove(child) else { throw JSHostException("NotFoundError", "Node is not a child") }
-            needsLayout = true
-            reactions?()
+            try remove(child, from: node)
             return wrap(child)
-        }
-        guard node.tag != "#document", !node.isDocumentFragment else { return }
-        object.defineHostFunction("remove") { [weak self, weak node] _ in
-            guard let self, let node else { return .undefined }
-            let reactions = customElements.removalReactions(node)
-            if let parent = node.parent, parent.remove(node) {
-                needsLayout = true
-                reactions?()
-            }
-            return .undefined
         }
         guard node.isElement else { return }
         installClassList(on: object, node: node)
+    }
+
+    private func remove(_ child: Node, from parent: Node) throws {
+        let reactions = customElements.removalReactions(child)
+        guard parent.remove(child) else { throw JSHostException("NotFoundError", "Node is not a child") }
+        needsLayout = true
+        reactions?()
     }
 
     func installNodePrototype(on prototype: JSHostInterface) {
@@ -127,20 +121,67 @@ extension ScriptBridge {
             ("prepend", Node.ChildInsertion.prepend), ("append", .before(nil)),
             ("replaceChildren", .replaceAll),
         ] {
-            prototype.method(name, length: 0) { [weak self] receiver, arguments in
+            prototype.method(name, length: 0, unscopable: true) { [weak self] receiver, arguments in
                 guard let self else { return .undefined }
                 let parent = try wrappedParent(receiver, as: kind)
-                let children = try arguments.map { value in
-                    if case .object(let object) = value, let child = self.nodes[ObjectIdentifier(object)] {
-                        return child
-                    }
-                    let text = Node(tag: "#text", data: try self.context.string(value))
-                    _ = try self.wrapNewNode(text)
-                    return text
+                let children = try insertionNodes(arguments)
+                try insertChildren(children, into: parent, at: position)
+                return .undefined
+            }
+        }
+    }
+
+    func installChildNodeMethods(on prototype: JSHostInterface, accepting valid: @escaping (Node) -> Bool) {
+        for name in ["before", "after", "replaceWith", "remove"] {
+            prototype.method(name, length: 0, unscopable: true) { [weak self] receiver, arguments in
+                guard let self else { return .undefined }
+                let node = try wrappedNode(from: receiver)
+                guard valid(node) else { throw JSError.type("Invalid ChildNode receiver") }
+                if name == "remove" {
+                    if let parent = node.parent { try remove(node, from: parent) }
+                    return .undefined
+                }
+                let children = try insertionNodes(arguments, relativeTo: node)
+                guard let parent = node.parent else { return .undefined }
+                let position: Node.ChildInsertion
+                if name == "after" || (children.count > 1 && children.contains { $0 === node }) {
+                    // When the temporary fragment takes the receiver, its old
+                    // position and the gap after it have the same next sibling.
+                    let moved = Set(children.map(ObjectIdentifier.init))
+                    let following = parent.children.drop(while: { $0 !== node }).dropFirst()
+                    position = .before(following.first { !moved.contains(ObjectIdentifier($0)) })
+                } else {
+                    position = name == "before" ? .before(node) : .replace(node)
                 }
                 try insertChildren(children, into: parent, at: position)
                 return .undefined
             }
+        }
+    }
+
+    /// Web IDL string conversion may reparent the receiver. Finish it before
+    /// checking for a parent or allocating text wrappers for an insertion.
+    private func insertionNodes(_ arguments: [JSValue], relativeTo child: Node? = nil) throws -> [Node] {
+        let converted = try arguments.map { value -> JSValue in
+            try context.hostIterationStep()
+            if case .object(let object) = value,
+                nodes[ObjectIdentifier(object)] != nil || AttributeInterfaces.isAttribute(value)
+            {
+                return value
+            }
+            return .string(try context.string(value))
+        }
+        if let child, child.parent == nil { return [] }
+        return try converted.map { value in
+            if case .string(let data) = value {
+                let text = Node(tag: "#text", data: data)
+                _ = try wrapNewNode(text)
+                return text
+            }
+            guard let node = try treeNode(from: value) else {
+                throw JSHostException("HierarchyRequestError", "Cannot insert an attribute")
+            }
+            return node
         }
     }
 
@@ -171,6 +212,7 @@ extension ScriptBridge {
     }
 
     func installElementPrototype(on prototype: JSHostInterface) {
+        installChildNodeMethods(on: prototype, accepting: \.isElement)
         installParentNodeMethods(on: prototype, for: .element)
         installElementSiblings(on: prototype, accepting: \.isElement)
         installShadowHost(on: prototype)

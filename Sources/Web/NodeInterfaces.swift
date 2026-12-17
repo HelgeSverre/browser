@@ -60,6 +60,7 @@ struct NodeInterfaces {
             configure: bridge.installDOMImplementation
         )
         documentType = context.installHostInterface("DocumentType", inheriting: node) { interface in
+            bridge.installChildNodeMethods(on: interface) { $0.tag == "#doctype" }
             for key in ["name", "publicId", "systemId"] {
                 interface.getter(key) { [weak bridge] receiver in
                     guard let type = try bridge?.wrappedNode(from: receiver), type.tag == "#doctype" else {
@@ -79,6 +80,7 @@ struct NodeInterfaces {
             attributes.install(onDocument: interface, in: bridge)
         }
         let characterData = context.installHostInterface("CharacterData", inheriting: node) { interface in
+            bridge.installChildNodeMethods(on: interface, accepting: \.isCharacterData)
             bridge.installElementSiblings(on: interface, accepting: \.isCharacterData)
         }
         text = context.installHostInterface("Text", inheriting: characterData)

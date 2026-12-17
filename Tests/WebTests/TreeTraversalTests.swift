@@ -1034,6 +1034,67 @@ import Testing
         )
     }
 
+    @Test func childNodeMethodsUseTheNearestSiblingThatStaysInPlace() async throws {
+        try await check(
+            "a<i></i><!--b--><u></u>z",
+            """
+            const [text, left, note, right, end] = root.childNodes;
+            const fragment = new DocumentFragment();
+            fragment.append("x", document.createElement("b"));
+            text.after(fragment);
+            check(!fragment.firstChild && root.innerHTML === "ax<b></b><i></i><!--b--><u></u>z", "fragment");
+            note.before(note, left);
+            check(note.nextSibling === left && left.nextSibling === right, "moving the receiver");
+            note.after(right, left, 3);
+            check(root.innerHTML === "ax<b></b><!--b--><u></u><i></i>3z", "moving both next siblings");
+            const observer = new MutationObserver(() => {});
+            observer.observe(root, {childList: true});
+            right.replaceWith("y", end);
+            const changes = observer.takeRecords();
+            check(changes.length === 2 && changes[1].removedNodes[0] === right &&
+              changes[1].addedNodes[1] === end && changes[1].previousSibling === note &&
+              changes[1].nextSibling === left, "combined replacement");
+            note.replaceWith(end, note);
+            check(root.innerHTML === "ax<b></b>z<!--b-->y<i></i>3", "reinserting the receiver");
+            note.replaceWith();
+            check(!note.parentNode && end.nextSibling.data === "y", "empty replacement");
+            observer.takeRecords();
+            const following = end.nextSibling;
+            following.replaceWith(end);
+            const moved = observer.takeRecords();
+            check(moved.length === 2 && moved[0].nextSibling === following && moved[1].previousSibling === end &&
+              moved[1].removedNodes[0] === following, "adopt the sibling before removing the target");
+            """
+        )
+    }
+
+    @Test func childNodeMethodsValidateReceiversAndConvertBeforeCheckingTheParent() async throws {
+        try await check(
+            "text",
+            """
+            const text = root.firstChild, loose = document.createElement("i");
+            const doc = document.implementation.createHTMLDocument();
+            const type = doc.doctype;
+            for (const name of ["before", "after", "replaceWith", "remove"]) {
+              for (const [proto, node, wrong] of [[Element.prototype, loose, text],
+                [CharacterData.prototype, text, type], [DocumentType.prototype, type, loose]]) {
+                const method = proto[name];
+                check(method.length === 0 && node[name] === method && proto[Symbol.unscopables][name] &&
+                  rejects("TypeError", () => method.call(wrong)), name + " receiver");
+              }
+            }
+            loose.before(text, "x");
+            check(text.parentNode === root && rejects("TypeError", () => loose.after(Symbol())), "detached");
+            loose.after({toString() { root.append(loose); return "tail"; }});
+            check(loose.nextSibling.data === "tail", "reentrant conversion");
+            check(rejects("HierarchyRequestError", () => type.before("text")) &&
+              rejects("HierarchyRequestError", () => loose.replaceWith(root)), "hierarchy");
+            type.replaceWith(document.createComment("ok"), doc.documentElement);
+            check(doc.firstChild.data === "ok" && doc.lastChild === doc.documentElement, "document order");
+            """
+        )
+    }
+
     @Test func walkerSkipsWrappersAndPrunesRejectedSubtreesInBothDirections() async throws {
         try await check(
             "<i><b></b></i><s><u></u></s><em></em>",
