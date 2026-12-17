@@ -6,9 +6,29 @@ import Graphics
 
 /// A small, bounded SVG image rasterizer for document inline icons and diagrams.
 /// It intentionally has no document side effects and never follows SVG links.
-enum SVGImage {
+package enum SVGImage {
     private static let maximumDimension = 4_096
     private static let maximumPixels = 16_777_216
+    private static let maximumDepth = 48
+
+    /// A standalone image has no enclosing document styles or resource loader.
+    package static func rasterizeStandalone(_ node: Node, size: CGSize) -> CGImage? {
+        func fits(_ element: Node, depth: Int) -> Bool {
+            depth < maximumDepth
+                && element.children.allSatisfy { !$0.isElement || fits($0, depth: depth + 1) }
+        }
+        guard fits(node, depth: 0) else { return nil }
+        return rasterize(
+            node,
+            size: size,
+            currentColor: Color(0, 0, 0, 1),
+            sheet: StyleSheet("", viewportWidth: size.width),
+            fallbackSize: CGSize(
+                width: svgNumber(node["width"]) ?? size.width,
+                height: svgNumber(node["height"]) ?? size.height
+            )
+        )
+    }
 
     static func intrinsicSize(_ node: Node) -> CGSize {
         let viewBox = ViewBox(node["viewBox"])
@@ -28,7 +48,8 @@ enum SVGImage {
         size: CGSize,
         currentColor: Color,
         sheet: StyleSheet,
-        rootStyle: [String: String]? = nil
+        rootStyle: [String: String]? = nil,
+        fallbackSize: CGSize? = nil
     ) -> CGImage? {
         guard node.tag == "svg", size.width.isFinite, size.height.isFinite,
             size.width > 0, size.height > 0, size.width <= Double(maximumDimension),
@@ -54,8 +75,10 @@ enum SVGImage {
         context.translateBy(x: 0, y: CGFloat(height))
         context.scaleBy(x: 1, y: -1)
         let viewport = CGSize(width: Double(width), height: Double(height))
+        // Without a viewBox a standalone image is scaled from its declared dimensions.
+        let fallback = fallbackSize ?? viewport
         let viewBox =
-            ViewBox(node["viewBox"]) ?? ViewBox(x: 0, y: 0, width: viewport.width, height: viewport.height)
+            ViewBox(node["viewBox"]) ?? ViewBox(x: 0, y: 0, width: fallback.width, height: fallback.height)
         guard viewBox.width > 0, viewBox.height > 0 else { return nil }
         applyViewport(
             viewBox,
@@ -77,7 +100,7 @@ enum SVGImage {
         sheet: StyleSheet,
         depth: Int
     ) {
-        guard depth < 48, style.visible else { return }
+        guard depth < maximumDepth, style.visible else { return }
         context.saveGState()
         defer { context.restoreGState() }
         if let transform = Transform(node["transform"]) { context.concatenate(transform.affine) }
@@ -599,6 +622,7 @@ private func addArc(
     )
     let startAngle = atan2((y1 - cy1) / ry, (x1 - cx1) / rx)
     var delta = atan2((-y1 - cy1) / ry, (-x1 - cx1) / rx) - startAngle
+    guard delta.isFinite else { return }
     if !sweep, delta > 0 { delta -= .pi * 2 }
     if sweep, delta < 0 { delta += .pi * 2 }
     let segments = max(1, Int(ceil(abs(delta) / (.pi / 2))))
