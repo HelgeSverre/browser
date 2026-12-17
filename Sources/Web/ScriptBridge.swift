@@ -271,7 +271,7 @@ final class ScriptBridge {
             event <= (timers.nextDeadline ?? event), event <= (fetches.nextDeadline ?? event)
         {
             try audio.deliver(in: self, session: session)
-        } else if try !fetches.deliver(before: timers.nextDeadline, in: context) {
+        } else if try !fetches.deliver(before: timers.nextDeadline, now: timers.now(), in: context) {
             try timers.runNext(in: context)
         }
     }

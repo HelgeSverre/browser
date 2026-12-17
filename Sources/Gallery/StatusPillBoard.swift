@@ -8,7 +8,7 @@ extension Board {
     static func statusPills(_ canvas: Canvas) {
         canvas.section("Status pill over a page, six in from its corner")
         func page(_ name: String, _ runs: (String, String, String), pointerOverLeadingCorner: Bool = false) {
-            let page = Swatch(ring: { $0.palette.border }) { $0.palette.page }
+            let page = Swatch(ring: { $0.palette.border }, fill: { $0.palette.page })
             page.setFrameSize(NSSize(width: canvas.contentWidth, height: 48))
             canvas.place(page, x: Canvas.margin, y: canvas.cursor)
             canvas.space(page.frame.height + 12)
