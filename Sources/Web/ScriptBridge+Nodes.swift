@@ -65,8 +65,7 @@ extension ScriptBridge {
     func installNodePrototype(on prototype: JSHostInterface) {
         prototype.getter("parentElement") { [weak self] receiver in
             guard let self else { return .undefined }
-            if AttributeInterfaces.isAttribute(receiver) { return .null }
-            guard let parent = try wrappedNode(from: receiver).parent, parent.isElement else { return .null }
+            guard let parent = try treeNode(from: receiver)?.parent, parent.isElement else { return .null }
             return wrap(parent)
         }
         for (name, length) in [("appendChild", 1), ("insertBefore", 2)] {
@@ -94,13 +93,26 @@ extension ScriptBridge {
         }
         prototype.getter("isConnected") { [weak self] receiver in
             guard let self else { return .undefined }
-            if AttributeInterfaces.isAttribute(receiver) { return .boolean(false) }
-            let node = try wrappedNode(from: receiver)
-            return .boolean(node.root(composed: true).tag == "#document")
+            return .boolean(try treeNode(from: receiver)?.root(composed: true).tag == "#document")
+        }
+        prototype.method("contains", length: 1) { [weak self] receiver, arguments in
+            guard let self else { return .undefined }
+            let ancestor = try treeNode(from: receiver)
+            guard let other = arguments.first else { throw JSError.type("Missing node") }
+            switch other {
+            case .null, .undefined: return .boolean(false)
+            default: break
+            }
+            if let descendant = try treeNode(from: other) {
+                return .boolean(ancestor?.contains(descendant) ?? false)
+            }
+            // An attribute is contained only by itself, never by its owner.
+            guard case .object(let a) = receiver, case .object(let b) = other else { return .boolean(false) }
+            return .boolean(a === b)
         }
         prototype.method("getRootNode", length: 0) { [weak self] receiver, arguments in
             guard let self else { return .undefined }
-            let node = AttributeInterfaces.isAttribute(receiver) ? nil : try wrappedNode(from: receiver)
+            let node = try treeNode(from: receiver)
             // Reading composed can invoke a getter that changes the tree.
             let composed: Bool
             switch arguments.first {
@@ -228,6 +240,11 @@ extension ScriptBridge {
         let node = try wrappedNode(from: value)
         guard node.isElement else { throw JSError.type("value is not an Element") }
         return node
+    }
+
+    /// Validate a Node receiver or argument. Attr wrappers have no tree node.
+    private func treeNode(from value: JSValue) throws -> Node? {
+        AttributeInterfaces.isAttribute(value) ? nil : try wrappedNode(from: value)
     }
 
     func wrappedNode(from value: JSValue?) throws -> Node {

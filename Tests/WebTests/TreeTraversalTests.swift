@@ -27,6 +27,34 @@ import Web
         #expect(page.title == "passed")
     }
 
+    @Test func containmentFollowsOrdinaryParentsAcrossTreeBoundaries() async throws {
+        try await check(
+            "<template><b id=item>text</b></template>",
+            """
+            const contains = Node.prototype.contains, template = root.firstChild;
+            const fragment = template.content, item = fragment.firstChild, text = item.firstChild;
+            check(contains.length === 1 && contains === root.contains && contains.call(text, text) &&
+              !root.contains(null) && !root.contains(undefined), "identity and nullable argument");
+            const fake = Object.create(Node.prototype);
+            check(rejects("TypeError", () => contains.call(fake, null)) &&
+              rejects("TypeError", () => root.contains()) &&
+              rejects("TypeError", () => root.contains(fake)), "conversion");
+            const attr = item.getAttributeNode("id");
+            check(attr.contains(attr) && !item.contains(attr) && !attr.contains(item) &&
+              rejects("TypeError", () => attr.contains(1)), "attribute ownership");
+            check(fragment.contains(text) && !template.contains(text) && !document.contains(text),
+              "template content");
+            root.append(fragment);
+            check(document.contains(text) && root.contains(item) && !fragment.contains(item), "insertion");
+            item.remove();
+            check(!document.contains(item) && item.contains(text) && !text.contains(item), "detached");
+            const shadow = root.attachShadow({mode: "closed"});
+            shadow.append(item);
+            check(shadow.contains(text) && !root.contains(shadow) && !document.contains(text), "shadow tree");
+            """
+        )
+    }
+
     @Test func elementNavigationTracksDirectChildrenAcrossMovesAndRemovals() async throws {
         try await check(
             "start<i id=one><b></b></i>text<!--note--><svg></svg>end",
