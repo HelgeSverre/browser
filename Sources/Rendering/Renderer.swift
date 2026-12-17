@@ -40,7 +40,7 @@ public enum RenderingError: Error, LocalizedError, Sendable {
         case .commandBufferCreationFailed: "Unable to create a Metal command buffer."
         case .renderPassCreationFailed: "Unable to configure a Metal render pass."
         case .groupLimitExceeded(let size):
-            "The visible compositing groups exceed the surface budget. Got \(size)."
+            "The compositing group exceeds the texture dimensions. Got \(size)."
         case .commandFailed(let message): "Metal command execution failed. \(message)"
         }
     }
@@ -95,7 +95,6 @@ private final class SoftwarePass {
     let scale: Double
     private var glyphMask = GlyphMask()
     private let images = ImageResourceCache<CGImage>()
-    private var remainingGroupPixels = RenderLimits.maximumGroupPixels
 
     init(scale: Double) { self.scale = scale }
 
@@ -250,16 +249,8 @@ private final class SoftwarePass {
                 guard effects.opacity > 0, !visible.isEmpty, !visible.isNull else { continue }
                 // The outer clip applies fractional coverage once, at composite time.
                 let allocation = pixelRect(visible, scale: scale).integral
-                let area = allocation.width * allocation.height
-                guard area <= CGFloat(remainingGroupPixels) else {
-                    throw RenderingError.groupLimitExceeded(allocation.size)
-                }
-                remainingGroupPixels -= Int(area)
                 context.saveGState()
-                defer {
-                    context.restoreGState()
-                    remainingGroupPixels += Int(area)
-                }
+                defer { context.restoreGState() }
                 let rect = pixelRect(allocation, scale: 1 / scale)
                 context.setAlpha(effects.opacity)
                 if effects.filters.isEmpty {
@@ -684,10 +675,9 @@ public final class MetalRenderer {
 }
 
 public enum RenderLimits {
-    public static let maximumDimension = 16_384.0
-    public static let maximumPixels = 67_108_864
-    /// All in-flight group surfaces on the same compositor share this cap.
-    public static let maximumGroupPixels = 16_777_216
+    public static let maximumDimension = Double(DecodedImage.maximumTextureDimension)
+    public static let maximumPixels = Int(maximumDimension * maximumDimension)
+    public static let maximumGroupPixels = maximumPixels
     static let bytesPerPixel = 4
     static let bitsPerComponent = 8
     static let bitsPerPixel = 32
@@ -755,7 +745,7 @@ func checkedByteCount(width: Int, height: Int) throws -> Int {
     return try checkedByteCount(bytesPerRow: bytesPerRow, height: height)
 }
 
-/// Keeps public rendering APIs from allocating unbounded CPU bitmaps or GPU readback buffers.
+/// The software and Metal paths use the same backing texture dimensions.
 func rasterDimensions(size: CGSize, scale: Double) throws -> (width: Int, height: Int) {
     guard scale.isFinite, scale > 0 else {
         throw RenderingError.invalidScale(scale)
@@ -777,13 +767,7 @@ func rasterDimensions(size: CGSize, scale: Double) throws -> (width: Int, height
     else {
         throw RenderingError.invalidCanvasSize(size)
     }
-    let width = Int(scaledWidth.rounded(.up))
-    let height = Int(scaledHeight.rounded(.up))
-    let (area, overflow) = width.multipliedReportingOverflow(by: height)
-    guard !overflow, area <= RenderLimits.maximumPixels else {
-        throw RenderingError.invalidCanvasSize(size)
-    }
-    return (width, height)
+    return (Int(scaledWidth.rounded(.up)), Int(scaledHeight.rounded(.up)))
 }
 
 func alignedBytesPerRow(for width: Int) -> Int {

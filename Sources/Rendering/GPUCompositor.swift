@@ -3,7 +3,6 @@ import CoreText
 import Foundation
 import Graphics
 import Metal
-import Synchronization
 
 private enum CompositorConstants {
     static let maxClipRegions = 4
@@ -158,25 +157,6 @@ private final class EncodeContext {
     }
 }
 
-/// Tracks private group textures until the GPU has finished every encoder
-/// which samples them. This caps cumulative nested and in-flight allocations.
-private final class GroupTextureBudget: Sendable {
-    private let reserved = Mutex(0)
-
-    func reserve(_ pixels: Int, for size: CGSize) throws {
-        try reserved.withLock { total in
-            guard pixels <= RenderLimits.maximumGroupPixels - total else {
-                throw RenderingError.groupLimitExceeded(size)
-            }
-            total += pixels
-        }
-    }
-
-    func release(_ pixels: Int) {
-        reserved.withLock { $0 -= pixels }
-    }
-}
-
 final class GPUCompositor {
     private let images = ImageResourceCache<any MTLTexture>()
     private let text = ResourceCache<TextTextureKey, TextTexture>(countLimit: 512)
@@ -187,7 +167,6 @@ final class GPUCompositor {
     private let backdrop: MetalRenderer.Backdrop
     private let pixelFormat: MTLPixelFormat
     private let transparentTexture: any MTLTexture
-    private let groupTextureBudget = GroupTextureBudget()
 
     init(
         device: any MTLDevice,
@@ -221,7 +200,8 @@ final class GPUCompositor {
         let target = try makeRenderTarget(width: width, height: height, shaderRead: presentation != nil)
         let bytesPerRow = alignedBytesPerRow(for: width)
         let readbackLength = try checkedByteCount(bytesPerRow: bytesPerRow, height: height)
-        guard let readback = device.makeBuffer(length: readbackLength, options: .storageModeShared)
+        guard readbackLength <= device.maxBufferLength,
+            let readback = device.makeBuffer(length: readbackLength, options: .storageModeShared)
         else {
             throw RenderingError.bufferCreationFailed
         }
@@ -299,32 +279,20 @@ final class GPUCompositor {
         guard let buffer = commandQueue.makeCommandBuffer() else {
             throw RenderingError.commandBufferCreationFailed
         }
-        var groupPixels = 0
-        do {
-            // Every isolated group is clipped to its parent. A single private
-            // texture therefore fits every draw, even through nested passes.
-            let snapshot =
-                backdrop == .copy
-                ? try makeRenderTarget(width: target.width, height: target.height, shaderRead: true) : nil
-            try encode(
-                list.commands,
-                into: target,
-                snapshot: snapshot,
-                origin: .zero,
-                commandBuffer: buffer,
-                scale: scale,
-                groupPixels: &groupPixels
-            )
-            try finish(buffer)
-        } catch {
-            if groupPixels > 0 { groupTextureBudget.release(groupPixels) }
-            throw error
-        }
-        if groupPixels > 0 {
-            buffer.addCompletedHandler { [groupTextureBudget, groupPixels] _ in
-                groupTextureBudget.release(groupPixels)
-            }
-        }
+        // Every isolated group is clipped to its parent. A single private
+        // texture therefore fits every draw, even through nested passes.
+        let snapshot =
+            backdrop == .copy
+            ? try makeRenderTarget(width: target.width, height: target.height, shaderRead: true) : nil
+        try encode(
+            list.commands,
+            into: target,
+            snapshot: snapshot,
+            origin: .zero,
+            commandBuffer: buffer,
+            scale: scale
+        )
+        try finish(buffer)
         buffer.commit()
         return buffer
     }
@@ -336,8 +304,7 @@ final class GPUCompositor {
         origin: CGPoint,
         commandBuffer: any MTLCommandBuffer,
         scale: Double,
-        transparencyLayer: Bool = false,
-        groupPixels: inout Int
+        transparencyLayer: Bool = false
     ) throws {
         let pass = EncodeContext(
             target: target,
@@ -506,7 +473,7 @@ final class GPUCompositor {
                 let groupBounds = allocationBounds.intersection(pass.viewport).integral
                 guard !groupBounds.isEmpty, !groupBounds.isNull else { continue }
                 pass.endEncoding()
-                let texture = try makeGroupTexture(bounds: groupBounds, groupPixels: &groupPixels)
+                let texture = try makeGroupTexture(bounds: groupBounds)
                 try encode(
                     commands,
                     into: texture,
@@ -514,8 +481,7 @@ final class GPUCompositor {
                     origin: groupBounds.origin,
                     commandBuffer: commandBuffer,
                     scale: scale,
-                    transparencyLayer: effects.filters.isEmpty,
-                    groupPixels: &groupPixels
+                    transparencyLayer: effects.filters.isEmpty
                 )
                 try encodeItem(
                     groupBounds,
@@ -571,10 +537,7 @@ final class GPUCompositor {
         return encoder
     }
 
-    private func makeGroupTexture(
-        bounds: CGRect,
-        groupPixels: inout Int
-    ) throws -> any MTLTexture {
+    private func makeGroupTexture(bounds: CGRect) throws -> any MTLTexture {
         guard (1...RenderLimits.maximumDimension).contains(bounds.width),
             (1...RenderLimits.maximumDimension).contains(bounds.height)
         else {
@@ -582,9 +545,6 @@ final class GPUCompositor {
         }
         let width = Int(bounds.width)
         let height = Int(bounds.height)
-        let pixels = width * height
-        try groupTextureBudget.reserve(pixels, for: bounds.size)
-        groupPixels += pixels
         return try makeRenderTarget(width: width, height: height, shaderRead: true)
     }
 

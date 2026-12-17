@@ -76,29 +76,20 @@ struct ImageSamplingTests {
         #expect(released == nil)
     }
 
-    @Test func mipDecodeBudgetIncludesScratchAndIntermediates() {
-        let sourceByteCount = 512 * 512 * 4
-        #expect(!BitmapMip.fitsDecodeBudget(width: 512, height: 512, bytes: sourceByteCount))
-        #expect(BitmapMip.fitsDecodeBudget(width: 512, height: 512, bytes: sourceByteCount * 2))
-        #expect(!BitmapMip.fitsDecodeBudget(width: 512, height: .max, bytes: .max))
+    @Test func sourceDimensionsMustHaveARepresentableRGBAByteCount() {
+        #expect(DecodedImage.canRepresentRGBA(width: 10_000, height: 10_000))
+        #expect(!DecodedImage.canRepresentRGBA(width: 512, height: .max))
+        #expect(!DecodedImage.canRepresentRGBA(width: .max / 2, height: 1))
+        #expect(!DecodedImage.canRepresentRGBA(width: 1, height: 0))
     }
 
-    @Test func exhaustingTheCropBudgetPreservesTheOrdinaryMip() throws {
+    @Test func retainingCropDetailPreservesTheOrdinaryMip() throws {
         let source = try rgbaImage(width: 12, height: 8, pixels: Array(repeating: 255, count: 384))
-        var remaining = 6 * 4 * 4
-        func decode() throws -> DecodedImage {
-            try #require(
-                BitmapMip.image(
-                    from: source,
-                    maximumSide: 3,
-                    byteBudget: 1024,
-                    encodedBytes: 0,
-                    cropBytes: &remaining
-                )
-            )
+        func decode(crop: Bool) throws -> DecodedImage {
+            try #require(BitmapMip.image(from: source, maximumSide: 3, keepCropSource: crop))
         }
-        let first = try decode()
-        let second = try decode()
+        let first = try decode(crop: true)
+        let second = try decode(crop: false)
         #expect(first.cropSource?.width == 6)
         #expect(second.cropSource == nil)
         #expect(first.naturalSize == second.naturalSize)
@@ -109,5 +100,15 @@ struct ImageSamplingTests {
     @Test func rejectsUnboundedDestination() throws {
         let source = try rgbaImage(width: 1, height: 1, pixels: [0, 0, 0, 0])
         #expect(ImageSampling.resize(source, width: .max, height: 2) == nil)
+    }
+
+    @Test func largeRenderTargetsRespectEachTextureAxis() throws {
+        let side = RenderLimits.maximumDimension
+        let size = CGSize(width: side, height: side)
+        let dimensions = try rasterDimensions(size: size, scale: 1)
+        #expect(dimensions.width == Int(side) && dimensions.height == Int(side))
+        #expect(throws: RenderingError.self) {
+            _ = try rasterDimensions(size: CGSize(width: side + 1, height: 1), scale: 1)
+        }
     }
 }

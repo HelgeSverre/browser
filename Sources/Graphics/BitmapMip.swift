@@ -33,23 +33,6 @@ package struct BitmapMip {
         shift = UInt16((horizontalWeights - 1) + (verticalWeights - 1))
     }
 
-    /// Bound decoded rows and working buffers before asking ImageIO for an
-    /// original-size image. An exact native row stride can be checked again
-    /// before drawing the lazy decode into a bitmap context.
-    package static func fitsDecodeBudget(width: Int, height: Int, bytes: Int) -> Bool {
-        guard (1...16_384).contains(width), (1...16_384).contains(height) else { return false }
-        let mip = Self(width: width, height: height)
-        let alignedSourceRowBytes = (width * 4 + 63) / 64 * 64
-        return mip.fitsDecodeBudget(sourceRowBytes: alignedSourceRowBytes, bytes: bytes)
-    }
-
-    private func fitsDecodeBudget(sourceRowBytes: Int, bytes: Int) -> Bool {
-        let scratchBytes = sourceWidth * scratchHeight * 4
-        let nextMip = Self(width: width, height: height)
-        let workingBytes = width * height * 4 + max(scratchBytes, nextMip.width * nextMip.height * 4)
-        return bytes >= workingBytes && sourceRowBytes <= (bytes - workingBytes) / sourceHeight
-    }
-
     private var scratchHeight: Int {
         (min(height, Self.batchRows) - 1) * verticalStep + verticalWeights
     }
@@ -59,35 +42,30 @@ package struct BitmapMip {
     package static func image(
         from source: CGImage,
         maximumSide: Int,
-        byteBudget: Int,
-        encodedBytes: Int,
-        cropBytes: inout Int
+        keepCropSource: Bool
     ) -> DecodedImage? {
         var mip = Self(width: source.width, height: source.height)
         guard maximumSide > 0, max(source.width, source.height) > maximumSide, source.bitsPerComponent <= 8,
-            mip.fitsDecodeBudget(sourceRowBytes: source.bytesPerRow, bytes: byteBudget)
+            DecodedImage.canRepresentRGBA(width: source.width, height: source.height),
+            source.bytesPerRow <= Int.max / source.height
         else { return nil }
         var pixels = Data(count: mip.width * mip.height * 4)
         guard pixels.withUnsafeMutableBytes({ mip.seed(from: source, into: $0.bindMemory(to: Pixel.self)) })
         else { return nil }
-        // Preserve at most the level just above the ordinary bitmap. When
-        // that level is the decoder's original, also account for its provider.
+        // Unaligned crops need the finer level's own pixel boundaries.
         var detail: CGImage?
-        var detailCost = max(source.bytesPerRow, source.width * 4) * source.height + encodedBytes
-        if max(mip.width, mip.height) <= maximumSide, detailCost <= cropBytes {
+        if keepCropSource, max(mip.width, mip.height) <= maximumSide {
             detail = source
         }
         while max(mip.width, mip.height) > maximumSide {
             let next = Self(width: mip.width, height: mip.height)
-            if max(next.width, next.height) <= maximumSide, pixels.count <= cropBytes {
-                detailCost = pixels.count
+            if keepCropSource, max(next.width, next.height) <= maximumSide {
                 detail = mip.image(pixels)
             }
             pixels = pixels.withUnsafeBytes { next.reduced($0.bindMemory(to: Pixel.self)) }
             mip = next
         }
         guard let bitmap = mip.image(pixels) else { return nil }
-        if detail != nil { cropBytes -= detailCost }
         return DecodedImage(
             bitmap: bitmap,
             naturalSize: CGSize(width: source.width, height: source.height),

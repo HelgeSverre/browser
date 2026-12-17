@@ -100,6 +100,7 @@ struct SnapshotTests {
         #expect(flags(full) == Array(repeating: true, count: 6))
         #expect(full.comparison?.reference.lastPathComponent == "old.png")
         #expect(full.comparison?.difference.lastPathComponent == "diff.png")
+        #expect(try Options.parse(["page.html", "page.png", "4096", "4096", "--scale", "4"]) != nil)
         #expect(try Options.parse(["--help"]) == nil)
     }
 
@@ -115,7 +116,6 @@ struct SnapshotTests {
             ),
             (["page.html", "page.png", "320", "200", "--scale"], "Option '--scale' requires <factor>"),
             (["page.html", "page.png", "8192", "8192"], "exceeds the render limits"),
-            (["page.html", "page.png", "4096", "4096", "--scale", "4"], "exceeds the render limits"),
             (["page.html", "page.png", "8192", "100", "--scale", "4"], "exceeds the render limits"),
             (
                 ["page.html", "page.png", "320", "200", "--compare", "old.png"],
