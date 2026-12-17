@@ -36,7 +36,9 @@ final class InlineFrameDocument {
     private(set) var navigation: FrameNavigation?
 
     var isLoading: Bool { navigation != nil || inlineLoad != nil }
-    var ready: ContinuousClock.Instant? { inlineLoad ?? navigation?.ready }
+    var ready: ContinuousClock.Instant? {
+        page.isLoadPending ? nil : inlineLoad ?? navigation?.ready
+    }
 
     init?(source: InlineFrameSource, element: Node, parent: Page) {
         guard let context = parent.inlineFrameContext.descendant(embeddedBy: parent.url) else { return nil }
@@ -102,6 +104,12 @@ final class InlineFrameDocument {
             layout = nil
             painted = nil
             scroll = 0
+            // Commit the interactive page now so its timers and script replies
+            // can run. Keep the frame load queued until the child's window load.
+            if page.isLoadPending {
+                inlineLoad = page.frameClock()
+                return
+            }
         }
         try element.dispatchEvent(DOMEvent(type: "load"))
     }
