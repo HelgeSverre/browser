@@ -1,0 +1,270 @@
+import Foundation
+import JavaScript
+import Networking
+import Testing
+
+@testable import Web
+
+@Suite("Script streams")
+struct ScriptStreamsTests {
+    @Test func subclassTransformsChunksAndFlushesInOrder() async throws {
+        let page = Page(
+            html: """
+                <script>
+                  class Scale extends TransformStream {
+                    constructor(n) {
+                      super({
+                        n,
+                        start(c) { this.controller = c; c.enqueue(0); },
+                        async transform(x, c) {
+                          await Promise.resolve();
+                          if (this.controller === c) c.enqueue(x * this.n);
+                        },
+                        flush(c) { c.enqueue("end"); }
+                      });
+                    }
+                  }
+                  const pair = new Scale(3);
+                  const r = pair.readable.getReader(), w = pair.writable.getWriter();
+                  const valid = pair instanceof Scale && pair instanceof TransformStream &&
+                    pair.readable instanceof ReadableStream && pair.writable instanceof WritableStream &&
+                    r instanceof ReadableStreamDefaultReader && w instanceof WritableStreamDefaultWriter;
+                  const reads = Promise.all([r.read(), r.read(), r.read(), r.read(), r.read()]);
+                  Promise.all([reads, w.write(2), w.write(4), w.close(), r.closed, w.closed])
+                    .then(([items]) => document.title = [valid, ...items.map(i => i.done ? "done" : i.value)].join(","));
+                </script>
+                """,
+            url: URL(string: "https://example.test/")!
+        )
+        defer { page.close() }
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "true,0,6,12,end,done")
+    }
+
+    @Test func identityTransformWaitsForDemandAndReleasesBackpressure() async {
+        let worker = DedicatedWorkerRuntime()
+        defer { worker.terminate() }
+        let result = await worker.run(
+            """
+            const stream = new TransformStream(), writer = stream.writable.getWriter();
+            const chunk = {}, log = [writer.desiredSize];
+            writer.write(chunk).then(() => log.push('written'));
+            writer.ready.then(() => log.push('ready'));
+            log.push(writer.desiredSize);
+            log.join()
+            """
+        )
+        #expect(result == .value("1,0"))
+        #expect(await worker.run("log.join()") == .value("1,0"))
+        _ = await worker.run(
+            """
+            stream.readable.getReader().read().then(r => log.push(r.value === chunk && !r.done))
+            """
+        )
+        #expect(
+            await worker.run("log.concat(writer.desiredSize).join()") == .value("1,0,true,written,ready,1")
+        )
+    }
+
+    private func check(_ program: String) throws {
+        let context = JSContext()
+        defer { context.invalidate() }
+        ScriptStreams.install(in: context)
+        try context.evaluate("let passed = false;\n" + program)
+        let checkpoint = try context.performMicrotaskCheckpoint()
+        #expect(checkpoint.uncaughtErrors.isEmpty)
+        #expect(checkpoint.pendingJobs == 0)
+        #expect(try context.evaluate("passed").description == "true")
+    }
+
+    @Test func locksAndBrandsSurviveAliasingAndRelease() throws {
+        try check(
+            """
+            const pair = new TransformStream(), {readable, writable} = pair;
+            const r = new ReadableStreamDefaultReader(readable);
+            const w = new WritableStreamDefaultWriter(writable);
+            function typeError(e) { return e instanceof TypeError; }
+            function throwsType(f) { try { f(); } catch (e) { return typeError(e); } }
+            const checks = [
+              readable.locked, writable.locked, readable === pair.readable, writable === pair.writable,
+              throwsType(() => readable.getReader()), throwsType(() => writable.getWriter()),
+              throwsType(() => new TransformStreamDefaultController()),
+              throwsType(() => Object.create(TransformStream.prototype).readable),
+              readable.cancel().catch(typeError), writable.close().catch(typeError),
+              r.read.call(w).catch(typeError), w.write.call(r, 5).catch(typeError),
+              r.read().catch(typeError)
+            ];
+            r.releaseLock();
+            w.releaseLock();
+            checks.push(!readable.locked, !writable.locked, r.read().catch(typeError),
+              w.write(1).catch(typeError), throwsType(() => w.desiredSize));
+            const next = readable.getReader();
+            checks.push(next.read().then(result => result.value === 7));
+            writable.getWriter().write(7);
+            checks.push((async () => {
+              const sink = new WritableStream({ abort() {} });
+              const first = sink.getWriter();
+              await Promise.resolve();
+              const closed = first.closed.catch(typeError);
+              const abort = first.abort("stopped");
+              first.releaseLock();
+              await abort;
+              const second = sink.getWriter();
+              const ready = second.ready.catch(e => e === "stopped");
+              second.releaseLock();
+              return await closed && await ready && await second.ready.catch(typeError);
+            })());
+            Promise.all(checks).then(results => passed = results.every(x => x === true));
+            """
+        )
+    }
+
+    @Test func releasingReaderPreservesAnOutstandingPull() throws {
+        try check(
+            """
+            const pair = new TransformStream(), reader = pair.readable.getReader();
+            const writer = pair.writable.getWriter();
+            reader.read().catch(() => {});
+            Promise.resolve().then(() => {}).then(() => {
+              reader.releaseLock();
+              return writer.write(42);
+            }).then(() => pair.readable.getReader().read())
+              .then(result => passed = result.value === 42);
+            """
+        )
+    }
+
+    @Test func abortDuringAnErrorWaitsForTheInFlightWrite() throws {
+        try check(
+            """
+            let finish;
+            const reason = {}, writer = new WritableStream({
+              write(_, c) { c.error(reason); return new Promise(resolve => finish = resolve); }
+            }).getWriter();
+            Promise.resolve().then(async () => {
+              const write = writer.write(1);
+              const abort = writer.abort(), repeated = writer.abort();
+              let rejected;
+              abort.catch(e => rejected = e);
+              repeated.catch(() => {});
+              await Promise.resolve();
+              const pending = rejected === undefined;
+              finish();
+              await write;
+              await abort.catch(() => {});
+              passed = pending && abort === repeated && rejected === reason;
+            });
+            """
+        )
+    }
+
+    @Test(arguments: ["start", "transform", "flush"])
+    func callbackFailuresPreserveReasonForBothEnds(_ method: String) throws {
+        try check(
+            """
+            const reason = {}, same = e => e === reason;
+            const pair = new TransformStream({
+              [ '\(method)' ]() { return { then(_, reject) { reject(reason); } }; }
+            });
+            const r = pair.readable.getReader(), w = pair.writable.getWriter();
+            const action = '\(method)' === 'flush' ? w.close() : w.write(1);
+            Promise.all([action, r.read(), w.closed, r.closed].map(p => p.catch(same)))
+              .then(checks => passed = checks.every(v => v === true));
+            """
+        )
+    }
+
+    @Test(arguments: [true, false])
+    func cancellationSettlesTheOppositeEnd(_ abort: Bool) throws {
+        try check(
+            """
+            const reason = {}, failure = {}, abort = \(abort);
+            let calls = 0;
+            const pair = new TransformStream({
+              cancel(r) { if (r === reason) ++calls; throw failure; }
+            });
+            const r = pair.readable.getReader(), w = pair.writable.getWriter();
+            const results = [
+              (abort ? w.abort(reason) : r.cancel(reason)).catch(e => e === failure),
+              (abort ? r.closed : w.closed).catch(e => e === failure)
+            ];
+            Promise.all(results).then(checks => passed = calls === 1 && checks.every(Boolean));
+            """
+        )
+    }
+
+    @Test func defaultSourceAndSinkSerializePullsAndWrites() throws {
+        try check(
+            """
+            let i = 0;
+            const reader = new ReadableStream({
+              async pull(c) { await Promise.resolve(); c.enqueue(++i); if (i === 2) c.close(); }
+            }).getReader();
+            const log = [];
+            const writer = new WritableStream({
+              write(n) { log.push(n); return Promise.resolve().then(() => log.push(-n)); },
+              close() { log.push(0); }
+            }, new CountQueuingStrategy({highWaterMark: 2})).getWriter();
+            Promise.all([reader.read(), reader.read(), reader.read()]).then(async ([a,b,end]) => {
+              const writes = [writer.write(a.value), writer.write(b.value)];
+              const full = writer.desiredSize === 0;
+              await writer.close();
+              passed = end.done && full && log.join() === '1,-1,2,-2,0';
+            });
+            """
+        )
+    }
+
+    @Test func zeroSizedChunksRemainBounded() throws {
+        try check(
+            """
+            const zero = { size() { return 0; }, highWaterMark: Infinity };
+            let overflow = false;
+            try {
+              new ReadableStream({ start(c) {
+                for (let i = 0; i <= \(ScriptStream.capacity); ++i) c.enqueue(i);
+              }}, zero);
+            } catch (e) { overflow = e instanceof RangeError; }
+            const w = new TransformStream({}, zero).writable.getWriter();
+            for (let i = 0; i < \(ScriptStream.capacity); ++i) w.write(i);
+            w.write(1).catch(e => passed = overflow && e instanceof RangeError);
+            """
+        )
+    }
+
+    @Test func pendingOperationsAndCallbackCyclesReleaseWithTheirRealm() throws {
+        weak var realm: JSContext?
+        weak var owner: JSObject?
+        do {
+            let context = JSContext()
+            realm = context
+            ScriptStreams.install(in: context)
+            context.setHostFunction("track") { arguments in
+                if case .object(let controller) = arguments.first { owner = controller }
+                return .undefined
+            }
+            try context.evaluate(
+                """
+                new ReadableStream({ start(c) { track(c); c.enqueue(c); } });
+                """
+            )
+            try context.performMicrotaskCheckpoint()
+            context.collectCycles()
+            #expect(owner == nil)
+            try context.evaluate(
+                """
+                const pair = new TransformStream({
+                  start(c) { track(c); this.controller = c; return new Promise(() => {}); }
+                });
+                pair.writable.getWriter().write(pair);
+                pair.readable.getReader().read();
+                """
+            )
+            #expect(owner != nil)
+            context.invalidate()
+        }
+        #expect(realm == nil)
+        #expect(owner == nil)
+    }
+}
