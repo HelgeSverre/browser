@@ -6,9 +6,16 @@ import Layout
 /// Merely focusing a control or setting its value from a script never starts one.
 final class TextEditing {
     weak var geometry: ClientGeometry?
+    weak var scrollOffsets: ElementScrollOffsets?
     private var uncommittedValue: String?
     private var preferredX: Double?
     private var dragAnchor: Int?
+
+    /// Resolve once against the next layout of the edited value, before a
+    /// synchronous geometry read or paint. Script selections preserve scroll.
+    func revealCaret(in field: Node) {
+        scrollOffsets?.caretToReveal = field
+    }
 
     func commit(_ field: Node) {
         preferredX = nil
@@ -123,6 +130,7 @@ final class TextEditing {
             return
         }
         field.replaceControlText(replacement, in: range)
+        revealCaret(in: field)
         guard !value.utf8.elementsEqual(field.controlValue.utf8) else { return }
         if uncommittedValue == nil { uncommittedValue = value }
         try field.dispatchInput(details)
@@ -191,16 +199,16 @@ final class TextEditing {
     }
 
     private func select(_ field: Node, from anchor: Int, to target: Int) {
-        guard target != anchor else {
-            field.setTextSelection(start: target, end: target, userInitiated: true)
-            return
-        }
+        let previous = field.textSelection
+        let direction: TextControlSelection.Direction =
+            target == anchor ? .none : target < anchor ? .backward : .forward
         field.setTextSelection(
             start: min(anchor, target),
             end: max(anchor, target),
-            direction: target < anchor ? .backward : .forward,
+            direction: direction,
             userInitiated: true
         )
+        if field.textSelection != previous { revealCaret(in: field) }
     }
 
     /// Arrow keys and deletion cross one user-perceived character, while the
