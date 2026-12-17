@@ -61,6 +61,10 @@ extension ScriptBridge {
                 return wrap(child)
             }
         }
+        prototype.method("cloneNode", length: 0) { [weak self] receiver, arguments in
+            guard let self else { return .undefined }
+            return try cloneNode(receiver, subtree: arguments.first?.isTruthy ?? false)
+        }
         prototype.getter("nodeName") { [weak self] receiver in
             guard let self else { return .undefined }
             return .string(try nodeName(of: wrappedNode(from: receiver)))
@@ -296,7 +300,7 @@ extension ScriptBridge {
     }
 
     /// Validate a Node receiver or argument. Attr wrappers have no tree node.
-    private func treeNode(from value: JSValue) throws -> Node? {
+    func treeNode(from value: JSValue) throws -> Node? {
         AttributeInterfaces.isAttribute(value) ? nil : try wrappedNode(from: value)
     }
 

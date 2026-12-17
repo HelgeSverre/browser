@@ -99,7 +99,7 @@ final class CustomElements {
             guard let self else { return .undefined }
             try checkReceiver(receiver)
             let root = try bridge.wrappedNode(from: arguments.first)
-            for node in candidates([root]) { upgrade(node) }
+            upgradeSubtree(root)
             return .undefined
         }
     }
@@ -257,6 +257,11 @@ final class CustomElements {
             if let shadow = node.shadowRoot { stack.append(shadow) }
         }
         return result
+    }
+
+    func upgradeSubtree(_ root: Node) {
+        guard !definitions.isEmpty else { return }
+        for node in candidates([root]) { upgrade(node) }
     }
 
     private func upgrade(_ node: Node) {
