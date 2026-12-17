@@ -38,6 +38,19 @@ struct Resources: Sendable {
         self.session = session
     }
 
+    /// Foundation escapes '%' again if an opaque URL also contains a space.
+    /// Preserve existing escapes so data bytes are decoded exactly once.
+    static func resolve(_ reference: String, relativeTo base: URL) -> URL? {
+        if reference.prefix(5).lowercased() == "data:" {
+            let allowed = CharacterSet.urlQueryAllowed.union(CharacterSet(charactersIn: "%#"))
+            guard let encoded = reference.addingPercentEncoding(withAllowedCharacters: allowed) else {
+                return nil
+            }
+            return URL(string: encoded, encodingInvalidCharacters: false)
+        }
+        return URL(string: reference, relativeTo: base)?.absoluteURL
+    }
+
     /// Resolve and group aliases before charging the per-document request budget.
     mutating func fetch(
         _ references: Set<String>,
@@ -50,7 +63,7 @@ struct Resources: Sendable {
         var pending: [URL: [String]] = [:]
         var urls: [URL] = []
         for reference in references.sorted() {
-            guard let target = URL(string: reference, relativeTo: base)?.absoluteURL else { continue }
+            guard let target = Self.resolve(reference, relativeTo: base) else { continue }
             if pending[target] == nil {
                 guard budget.reserve() else { continue }
                 urls.append(target)

@@ -474,6 +474,20 @@ final class GPUCompositor {
                 }
                 let groupBounds = allocationBounds.intersection(pass.viewport).integral
                 guard !groupBounds.isEmpty, !groupBounds.isNull else { continue }
+                if effects.needsRasterization {
+                    // Rasterize just this isolated layer. Ancestor clips and
+                    // source-over blending remain on the destination pass.
+                    let layer = try SoftwarePass(scale: scale).rasterize([command], in: groupBounds)
+                    try encodeItem(
+                        groupBounds,
+                        color: SIMD4(1, 1, 1, 1),
+                        kind: .pixelAlignedTexture,
+                        texture: try makeTexture(from: layer),
+                        clips: clips,
+                        context: pass
+                    )
+                    continue
+                }
                 pass.endEncoding()
                 let texture = try makeGroupTexture(bounds: groupBounds)
                 try encode(

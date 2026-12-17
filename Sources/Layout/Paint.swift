@@ -171,7 +171,7 @@ extension Engine {
                     .clip(clipPath.isEmpty ? .zero : space.snapped(clipPath), radii: .zero)
                 )
             }
-            let effects = box.groupEffects
+            let effects = groupEffects(for: box, rect: local, space: space)
             let textVisible = ancestorTextVisible && effects?.opacity != 0
             // While selecting or scrolling horizontally, expose the original
             // line, including the part normally covered by the ellipsis.
@@ -328,7 +328,7 @@ extension Engine {
                         }
                     // Resolve the crop from the fitted image's CSS pixel edges.
                     // Keep the visible area on the same backing grid as its box.
-                    if case .auto = sampling, !clip.contains(destination),
+                    if image.rasterize == nil, case .auto = sampling, !clip.contains(destination),
                         let command = image.cropped(
                             in: space.map(fitted.snapped(to: 1)),
                             visible: destination.intersection(clip),
@@ -338,7 +338,11 @@ extension Engine {
                         result.displayList.commands.append(command)
                     } else {
                         result.displayList.commands.append(
-                            .image(image.bitmap, destination, sampling: sampling),
+                            .image(
+                                image.bitmap(for: destination.size, scale: scale),
+                                destination,
+                                sampling: sampling
+                            ),
                             bounds: destination,
                             clippedTo: clip
                         )
@@ -453,6 +457,7 @@ extension Engine {
                     } else if child.display.hasPrefix("inline") {
                         layers.inline.append { paintChild(child) }
                     } else if child.display != "block" || child.clipsContents || child.groupEffects != nil
+                        || child.hasImageMask || child.rotation != nil
                         || child.isReplaced && child.hasBorderRadius
                     {
                         paintChild(child)
@@ -598,7 +603,69 @@ extension Box {
     }
 }
 
+extension Engine {
+    private func groupEffects(for box: Box, rect: CGRect, space: PaintSpace) -> GroupEffects? {
+        let base = box.groupEffects
+        let angle = box.rotation
+        guard box.hasImageMask || angle != nil else { return base }
+        var effects = base ?? GroupEffects(opacity: 1)
+        if let angle {
+            let bounds = space.map(rect)
+            let origin = box.position(splitWhitespace(box["transform-origin"]), in: bounds.size)
+            let x = bounds.minX + origin.x
+            let y = bounds.minY + origin.y
+            effects.transform = CGAffineTransform(translationX: x, y: y)
+                .rotated(by: angle).translatedBy(x: -x, y: -y)
+        }
+        if box.hasImageMask {
+            func area(_ name: String) -> CGRect {
+                let value = box[name]
+                return space.snapped(box.backgroundBox(value.isEmpty ? "border-box" : value, in: rect))
+            }
+            let clip = area("mask-clip")
+            let origin = area("mask-origin")
+            let repeatValue = box["mask-repeat"]
+            // A failed mask image contributes transparent black.
+            guard let url = cssResourceURLs(in: box["mask-image"]).first,
+                let source = images[url.value],
+                let geometry = BackgroundGeometry(
+                    box: box,
+                    area: origin,
+                    visible: clip,
+                    intrinsic: source.tileSize(in: origin.size),
+                    scale: scale,
+                    size: box["mask-size"],
+                    position: box["mask-position"],
+                    repeatValue: repeatValue
+                )
+            else { return GroupEffects(opacity: 0) }
+            effects.mask = ImageMask(
+                image: source.bitmap(for: geometry.pattern.size, scale: scale),
+                bounds: geometry.bounds,
+                clip: clip,
+                pattern: repeatValue == "no-repeat" ? nil : geometry.pattern
+            )
+        }
+        return effects
+    }
+}
+
 extension Box {
+    fileprivate var hasImageMask: Bool {
+        self["mask-image"].prefix(4).lowercased() == "url("
+    }
+
+    fileprivate var rotation: Double? {
+        let value = self["transform"]
+        guard value.hasSuffix(")"), value.prefix(7).lowercased() == "rotate(",
+            let degrees = cssAngle(
+                value.dropFirst(7).dropLast().trimmingCharacters(in: .whitespacesAndNewlines)
+            ),
+            degrees != 0
+        else { return nil }
+        return degrees * .pi / 180
+    }
+
     var groupEffects: GroupEffects? {
         let value = self["opacity"]
         let opacity = value.isEmpty || value == "1" ? 1 : normalizedComponent(value) ?? 1
@@ -618,9 +685,11 @@ extension Array where Element == DrawCommand {
         }
         let contents = Array(self[start...])
         removeSubrange(start...)
-        guard let bounds = DrawCommand.paintBounds(of: contents)?.intersection(clip),
-            !bounds.isNull, !bounds.isEmpty
-        else { return }
+        guard var bounds = DrawCommand.paintBounds(of: contents) else { return }
+        if let mask = effects.mask { bounds = bounds.intersection(mask.bounds).intersection(mask.clip) }
+        guard !bounds.isNull, !bounds.isEmpty else { return }
+        bounds = bounds.applying(effects.transform).intersection(clip)
+        guard !bounds.isNull, !bounds.isEmpty else { return }
         append(.group(bounds: bounds, effects: effects, commands: contents))
     }
 

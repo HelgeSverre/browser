@@ -8,6 +8,13 @@ extension Color {
     var premultiplied: Color { self * SIMD4(w, w, w, 1) }
 }
 
+extension DecodedImage {
+    /// CSS Images §4.3. Auto sizing uses contain when a vector supplies only an aspect ratio.
+    func tileSize(in area: CGSize) -> CGSize {
+        hasIntrinsicDimensions ? naturalSize : naturalSize.fittedImageSize(in: area, fit: "contain")
+    }
+}
+
 extension Box {
     var backgroundColor: Color? {
         let value = self["background-color"]
@@ -18,7 +25,7 @@ extension Box {
         (backgroundColor?.w ?? 0) > 0 || !["", "none"].contains(self["background-image"])
     }
 
-    fileprivate func backgroundBox(_ value: String, in rect: CGRect) -> CGRect {
+    func backgroundBox(_ value: String, in rect: CGRect) -> CGRect {
         switch value {
         case "border-box": rect
         case "content-box": contentBox(in: rect)
@@ -74,7 +81,7 @@ extension Engine {
                     box: box,
                     area: area,
                     visible: bounds.intersection(canvas),
-                    intrinsic: source?.naturalSize,
+                    intrinsic: source?.tileSize(in: area.size),
                     scale: scale,
                     size: sizes[index],
                     position: positions[index],
@@ -84,10 +91,11 @@ extension Engine {
 
             let command: DrawCommand
             if let source {
+                let bitmap = source.bitmap(for: geometry.pattern.size, scale: scale)
                 command =
                     repeats[index] == "no-repeat"
-                    ? .image(source.bitmap, geometry.bounds)
-                    : .tile(source.bitmap, geometry.bounds, pattern: geometry.pattern)
+                    ? .image(bitmap, geometry.bounds)
+                    : .tile(bitmap, geometry.bounds, pattern: geometry.pattern)
             } else if let gradient = Gradient(layer.lowercased(), box: box, geometry: geometry) {
                 // Painting a hidden fill applies fractional edge coverage twice.
                 // An opaque gradient must cover the same clip without gaps.

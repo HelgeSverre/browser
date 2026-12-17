@@ -72,6 +72,36 @@ final class RendererTests: XCTestCase {
         check(try MetalRenderer().render(list))
     }
 
+    func testImageMaskUsesAlphaAcrossTheRotatedElementAndItsChildren() throws {
+        let white: [UInt8] = [255, 255, 255, 255]
+        let red: [UInt8] = [255, 0, 0, 255]
+        let blue: [UInt8] = [0, 0, 255, 255]
+        let mask = try rgbaImage(width: 2, height: 1, pixels: [0, 0, 0, 255, 0, 0, 0, 0])
+        let result = LayoutEngine.render(
+            HTMLParser.parse("<div><p></p></div><div class=turned><p></p></div>"),
+            css: """
+                body, p { margin: 0 }
+                div { width: 12px; height: 12px; background: red; --shape: url(shape);
+                      mask: var(--shape) no-repeat; mask-size: 100% 100% }
+                p { height: 6px; background: blue }
+                .turned { transform: rotate(.25turn) }
+                """,
+            viewport: CGSize(width: 12, height: 24),
+            images: ["shape": mask]
+        )
+        func check(_ image: CGImage) {
+            XCTAssertEqual(pixel(image, x: 1, y: 1), blue)
+            XCTAssertEqual(pixel(image, x: 1, y: 10), red)
+            XCTAssertEqual(pixel(image, x: 10, y: 1), white)
+            XCTAssertEqual(pixel(image, x: 1, y: 13), red)
+            XCTAssertEqual(pixel(image, x: 10, y: 13), blue)
+            XCTAssertEqual(pixel(image, x: 1, y: 22), white)
+        }
+        check(try SoftwareRenderer.render(result.displayList))
+        try requireMetal()
+        check(try MetalRenderer().render(result.displayList))
+    }
+
     func testImageRenderingInheritsAndKeepsIntegralEnlargementsSharp() throws {
         let colors: [UInt8] = [255, 0, 0, 255, 0, 0, 255, 255]
         let source = try rgbaImage(width: 2, height: 1, pixels: colors)

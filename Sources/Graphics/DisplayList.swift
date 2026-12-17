@@ -37,6 +37,22 @@ public struct DisplayList {
 public struct GroupEffects: Sendable {
     public let opacity: Double
     package let filters: [simd_float4x4]
+    package var mask: ImageMask?
+    package var transform = CGAffineTransform.identity
+
+    package var needsRasterization: Bool { mask != nil || !transform.isIdentity }
+
+    package func offset(_ point: CGPoint) -> Self {
+        guard needsRasterization else { return self }
+        var moved = self
+        if let mask {
+            moved.mask?.bounds = mask.bounds.offsetBy(dx: point.x, dy: point.y)
+            moved.mask?.clip = mask.clip.offsetBy(dx: point.x, dy: point.y)
+        }
+        moved.transform = CGAffineTransform(translationX: -point.x, y: -point.y)
+            .concatenating(transform).concatenating(CGAffineTransform(translationX: point.x, y: point.y))
+        return moved
+    }
 
     public init(opacity: Double) {
         self.init(opacity: opacity, filters: [])
@@ -45,6 +61,26 @@ public struct GroupEffects: Sendable {
     package init(opacity: Double, filters: [simd_float4x4]) {
         self.opacity = min(1, max(0, opacity))
         self.filters = filters
+    }
+}
+
+/// Alpha coverage of a single image layer, in the group's local CSS coordinates.
+package struct ImageMask: Sendable {
+    package let image: CGImage
+    package var bounds: CGRect
+    package var clip: CGRect
+    package let pattern: TilePattern?
+
+    package init(image: CGImage, bounds: CGRect, clip: CGRect, pattern: TilePattern?) {
+        self.image = image
+        self.bounds = bounds
+        self.clip = clip
+        self.pattern = pattern
+    }
+
+    package var command: DrawCommand {
+        if let pattern { return .tile(image, bounds, pattern: pattern) }
+        return .image(image, bounds)
     }
 }
 
@@ -157,7 +193,7 @@ extension DrawCommand {
         case .group(let bounds, let effects, let commands):
             return .group(
                 bounds: move(bounds),
-                effects: effects,
+                effects: effects.offset(point),
                 commands: commands.map { $0.offset(point, snappingFillYTo: scale) }
             )
         case .restore: return .restore

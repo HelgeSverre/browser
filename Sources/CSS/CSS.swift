@@ -127,7 +127,7 @@ public struct StyleSheet: Sendable {
 
     /// Gather possible consumers once, including media and user actions which
     /// can become active without another document load. Only match selectors
-    /// for rules that actually reference a background resource.
+    /// for rules that actually reference an image resource.
     package func referencedResources(in nodes: [Node]) -> (images: Set<String>, fonts: [FontFaceRule]) {
         var imageValues: [String: Set<String>] = [:]
         var fontValues = Set<String>()
@@ -146,7 +146,7 @@ public struct StyleSheet: Sendable {
                     } else if declaration.value.lowercased().contains("var(") {
                         variableWidth = true
                     }
-                } else if name == "background-image" || name.hasPrefix("--") {
+                } else if name == "background-image" || name == "mask-image" || name.hasPrefix("--") {
                     let value = declaration.value
                     guard value.contains("(") else { continue }
                     let folded = value.lowercased()
@@ -185,7 +185,7 @@ public struct StyleSheet: Sendable {
         // A URL in a custom property only becomes a potential image through
         // substitution. Consume each property once, even for cyclic definitions.
         var images = Set<String>()
-        var needed = ["background-image"]
+        var needed = ["background-image", "mask-image"]
         while let name = needed.popLast() {
             guard let values = imageValues.removeValue(forKey: name) else { continue }
             for value in values {
@@ -1433,6 +1433,16 @@ private struct CSSParser {
                 values: values,
                 make: declaration
             )
+        case "-webkit-mask-image", "-webkit-mask-position", "-webkit-mask-size", "-webkit-mask-repeat",
+            "-webkit-mask-origin", "-webkit-mask-clip":
+            return [declaration(String(name.dropFirst("-webkit-".count)), value)]
+        case "mask", "-webkit-mask":
+            if value.lowercased().contains("var(") {
+                return maskLonghands.map {
+                    Declaration(name: $0, value: value, important: important, pendingShorthand: "mask")
+                }
+            }
+            return mask(value, make: declaration)
         case "background":
             if value.lowercased().contains("var(") {
                 return backgroundLonghands.map {

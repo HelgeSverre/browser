@@ -73,30 +73,37 @@ enum IconDecoder {
     }
 
     private static func vector(_ data: Data, target: Int) -> CGImage? {
-        guard data.count <= 256 * 1024, let text = String(data: data, encoding: .utf8) else { return nil }
-        var source = text.drop(while: { $0 == "\u{FEFF}" || $0.isWhitespace })
-        while source.hasPrefix("<?xml") || source.hasPrefix("<!--") {
-            let terminator = source.hasPrefix("<!--") ? "-->" : "?>"
-            guard let end = source.range(of: terminator) else { return nil }
-            source = source[end.upperBound...].drop(while: \.isWhitespace)
-        }
-
-        // HTML recovery can synthesize a document around fragments or leave
-        // elements open at EOF. Only accept one complete, standalone SVG root.
-        let markup = source.trimmingCharacters(in: .whitespacesAndNewlines)
-        var remaining = 1024
-        guard markup.hasPrefix("<svg"), markup.hasSuffix("</svg>"),
-            let fragment = HTMLParser.parseInert(
-                markup,
-                fragmentContext: Node(tag: "div"),
-                remainingNodes: &remaining
-            ),
-            fragment.children.count == 1, let svg = fragment.children.first, svg.tag == "svg",
-            svg.namespace == .svg
-        else { return nil }
-        if let namespace = svg.attribute(qualified: "xmlns"), namespace.value != NodeNamespace.svg.uri {
-            return nil
-        }
+        guard data.count <= 256 * 1024, let svg = standaloneSVG(data, nodeLimit: 1024) else { return nil }
         return SVGImage.rasterizeStandalone(svg, size: CGSize(width: target, height: target))
     }
+}
+
+/// Decode only an inert SVG root. Icons and document images share the same
+/// parser and never run scripts or resolve subresources in the image.
+func standaloneSVG(_ data: Data, nodeLimit: Int = .max) -> Node? {
+    guard let text = String(data: data, encoding: .utf8) else { return nil }
+    var source = text.drop(while: { $0 == "\u{FEFF}" || $0.isWhitespace })
+    while source.hasPrefix("<?xml") || source.hasPrefix("<!--") {
+        let terminator = source.hasPrefix("<!--") ? "-->" : "?>"
+        guard let end = source.range(of: terminator) else { return nil }
+        source = source[end.upperBound...].drop(while: \.isWhitespace)
+    }
+
+    // HTML recovery can synthesize a document around fragments or leave
+    // elements open at EOF. Only accept one complete, standalone SVG root.
+    let markup = source.trimmingCharacters(in: .whitespacesAndNewlines)
+    var remaining = nodeLimit
+    guard markup.hasPrefix("<svg"), markup.hasSuffix("</svg>"),
+        let fragment = HTMLParser.parseInert(
+            markup,
+            fragmentContext: Node(tag: "div"),
+            remainingNodes: &remaining
+        ),
+        fragment.children.count == 1, let svg = fragment.children.first, svg.tag == "svg",
+        svg.namespace == .svg
+    else { return nil }
+    if let namespace = svg.attribute(qualified: "xmlns"), namespace.value != NodeNamespace.svg.uri {
+        return nil
+    }
+    return svg
 }

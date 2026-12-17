@@ -29,7 +29,9 @@ struct ResponsiveImage: Hashable {
                 width: min(33_554_431, size.width / density),
                 height: min(33_554_431, size.height / density)
             )
-            return DecodedImage(bitmap: image.bitmap, naturalSize: natural, cropSource: image.cropSource)
+            var adjusted = image
+            adjusted.naturalSize = natural
+            return adjusted
         }
     }
 
