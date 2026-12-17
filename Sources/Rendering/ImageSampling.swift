@@ -6,7 +6,7 @@ import Graphics
 /// bilinear interpolation at the final pixel centers.
 enum ImageSampling {
     private typealias Pixel = SIMD4<UInt8>
-    private typealias Sum = SIMD4<UInt16>
+    private typealias Sum = SIMD4<UInt32>
     private static let maximumPixels = 16_777_216
 
     enum Filter {
@@ -87,11 +87,22 @@ enum ImageSampling {
             source.width > 0, source.height > 0, source.width <= maximumPixels / source.height,
             var bitmap = Bitmap(source)
         else { return nil }
-        while bitmap.width / 2 >= width, bitmap.height / 2 >= height {
+        // A prepared image covers whole source blocks, including the partial
+        // block on an odd edge. Intermediate box mips themselves round down.
+        var divisor = 1
+        while source.width / (divisor * 2) >= width, source.height / (divisor * 2) >= height {
+            divisor *= 2
+        }
+        let levelWidth = (source.width + divisor - 1) / divisor
+        let levelHeight = (source.height + divisor - 1) / divisor
+        while bitmap.width / 2 >= levelWidth, bitmap.height / 2 >= levelHeight {
             bitmap = bitmap.halfSize()
         }
+        if bitmap.width != levelWidth || bitmap.height != levelHeight {
+            bitmap = bitmap.interpolated(width: levelWidth, height: levelHeight, pass: .preparation)
+        }
         if width != bitmap.width || height != bitmap.height {
-            bitmap = bitmap.interpolated(width: width, height: height)
+            bitmap = bitmap.interpolated(width: width, height: height, pass: .destination)
         }
         return bitmap.raster
     }
@@ -154,15 +165,38 @@ enum ImageSampling {
             return result
         }
 
-        func interpolated(width: Int, height: Int) -> Bitmap {
+        enum Pass {
+            case preparation
+            case destination
+        }
+
+        func interpolated(width: Int, height: Int, pass: Pass) -> Bitmap {
+            // Leave eight bits for the channel. Preparation uses the remaining
+            // twelve bits per axis. The final scanline pass truncates to four.
+            let preparing = pass == .preparation
+            let bits: UInt32 = preparing ? 12 : 4
+            let one: UInt32 = 1 << bits
+            let shift = 2 * bits
+            let half: UInt32 = 1 << (shift - 1)
             var result = Bitmap(width: width, height: height)
-            // Step across each scanline in high precision from a single inverse
-            // scale. Map row centers independently in the texture's Float space.
-            let dx = Double(1 / (Float(width) / Float(self.width)))
+
+            func sample(_ center: Double, limit: Int) -> (lower: Int, upper: Int, fraction: UInt32) {
+                let position = min(Double(limit - 1), max(0, center - 0.5))
+                let start = Int(position)
+                let fraction = (position - Double(start)) * Double(one)
+                return (start, min(start + 1, limit - 1), UInt32(preparing ? fraction.rounded() : fraction))
+            }
+            let dx =
+                preparing
+                ? Double(self.width) / Double(width) : Double(1 / (Float(width) / Float(self.width)))
             let scaleY = Float(height) / Float(self.height)
             let horizontal = (0..<width).map { sample((Double($0) + 0.5) * dx, limit: self.width) }
-            let vertical = (0..<height).map { sample(Double((Float($0) + 0.5) / scaleY), limit: self.height) }
-            for (y, v) in vertical.enumerated() {
+            for y in 0..<height {
+                let center =
+                    preparing
+                    ? (Double(y) + 0.5) * Double(self.height) / Double(height)
+                    : Double((Float(y) + 0.5) / scaleY)
+                let v = sample(center, limit: self.height)
                 let top = v.lower * self.width
                 let bottom = v.upper * self.width
                 for (x, u) in horizontal.enumerated() {
@@ -170,20 +204,17 @@ enum ImageSampling {
                     let b = Sum(truncatingIfNeeded: pixels[top + u.upper])
                     let c = Sum(truncatingIfNeeded: pixels[bottom + u.lower])
                     let d = Sum(truncatingIfNeeded: pixels[bottom + u.upper])
-                    // Four fractional bits per axis keep the largest sum at 255 × 256.
-                    let upper = a &* (16 - u.fraction) &+ b &* u.fraction
-                    let lower = c &* (16 - u.fraction) &+ d &* u.fraction
-                    let sum = upper &* (16 - v.fraction) &+ lower &* v.fraction
-                    result.pixels[y * width + x] = Pixel(truncatingIfNeeded: sum &>> 8)
+                    let upper = a &* (one - u.fraction) &+ b &* u.fraction
+                    let lower = c &* (one - u.fraction) &+ d &* u.fraction
+                    var color = upper &* (one - v.fraction) &+ lower &* v.fraction
+                    if preparing {
+                        // Round half to even when converting the intermediate back to bytes.
+                        color &+= (half - 1) &+ ((color &>> shift) & 1)
+                    }
+                    result.pixels[y * width + x] = Pixel(truncatingIfNeeded: color &>> shift)
                 }
             }
             return result
-        }
-
-        private func sample(_ center: Double, limit: Int) -> (lower: Int, upper: Int, fraction: UInt16) {
-            let position = min(Double(limit - 1), max(0, center - 0.5))
-            let start = Int(position)
-            return (start, min(start + 1, limit - 1), UInt16((position - Double(start)) * 16))
         }
     }
 }
