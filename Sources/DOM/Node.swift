@@ -23,7 +23,23 @@ public final class Node: DOMEventTarget {
         set { attributeList.replace(with: newValue) }
     }
     public var children: [Node]
-    public weak var parent: Node?
+    public weak var parent: Node? {
+        didSet {
+            if let parent, parent.inTemplateDocument != inTemplateDocument {
+                inTemplateDocument = parent.inTemplateDocument
+            }
+        }
+    }
+    package private(set) var templateContents: Node?
+    /// Removal preserves the node document. Insertion adopts ordinary descendants
+    /// with their parent, but nested template contents remain in the inert document.
+    package var inTemplateDocument = false {
+        didSet {
+            if oldValue != inTemplateDocument {
+                for child in children { child.inTemplateDocument = inTemplateDocument }
+            }
+        }
+    }
     package var mutationRegistrations: [DOMMutationRegistration] = []
     package var userActionState: UserActionState = []
     package weak var documentWindow: DOMEventTarget?
@@ -65,6 +81,13 @@ public final class Node: DOMEventTarget {
         self.attributeList = attributes
         self.children = []
         self.data = data
+        super.init()
+        if namespace == .html, tag == "template" {
+            let content = Node.documentFragment()
+            content.documentFragmentHost = self
+            content.inTemplateDocument = true
+            templateContents = content
+        }
     }
 
     public subscript(attribute: String) -> String? {
@@ -94,6 +117,7 @@ public final class Node: DOMEventTarget {
         return data
     }
 
+    package weak var documentFragmentHost: Node?
     package static func documentFragment() -> Node { Node(tag: "#document-fragment") }
     package var isDocumentFragment: Bool { tag == "#document-fragment" }
     package var isParentNode: Bool { isElement || tag == "#document" || isDocumentFragment }
@@ -142,7 +166,7 @@ public final class Node: DOMEventTarget {
         while let current = ancestor {
             if nodes.contains(where: { $0 === current }) { throw .hierarchyRequest }
             remaining -= 1
-            ancestor = current.parent
+            ancestor = current.parent ?? current.documentFragmentHost
         }
         if let reference, reference.parent !== self { throw .notFound }
         let additions = Self.insertionNodes(nodes)
@@ -189,7 +213,7 @@ public final class Node: DOMEventTarget {
         var ancestor: Node? = self
         while let current = ancestor {
             if current === child { return false }
-            ancestor = current.parent
+            ancestor = current.parent ?? current.documentFragmentHost
         }
         updateChildren(adding: [child], replacingAll: false)
         return true

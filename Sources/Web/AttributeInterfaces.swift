@@ -7,6 +7,7 @@ private final class AttributeView {
     let name: String
     weak var owner: Node?
     var detachedValue = ""
+    var detachedInTemplateDocument = false
 
     init(_ name: String, owner: Node?) {
         self.name = name
@@ -44,9 +45,10 @@ private final class AttributeView {
             try bridge?.wrap(from(receiver).owner) ?? .null
         }
         interface.getter("ownerDocument") { [weak bridge] receiver in
-            _ = try from(receiver)
+            let attribute = try from(receiver)
             guard let bridge else { return .null }
-            return bridge.wrap(bridge.document)
+            let inert = attribute.owner?.inTemplateDocument ?? attribute.detachedInTemplateDocument
+            return bridge.wrap(inert ? bridge.templateDocument : bridge.document)
         }
         for key in ["value", "nodeValue", "textContent"] {
             interface.accessor(
@@ -102,6 +104,7 @@ private final class AttributeMap: DOMMutationObserver {
     private func detach(_ name: String, value: String) {
         guard let attr = views.removeValue(forKey: name)?.hostState as? AttributeView else { return }
         attr.detachedValue = value
+        attr.detachedInTemplateDocument = attr.owner?.inTemplateDocument ?? false
         attr.owner = nil
     }
 
@@ -195,9 +198,16 @@ final class AttributeInterfaces {
         collections.removeAll()
     }
 
-    fileprivate func makeAttribute(_ name: String, owner: Node?, in bridge: ScriptBridge) -> JSObject {
+    fileprivate func makeAttribute(
+        _ name: String,
+        owner: Node?,
+        in bridge: ScriptBridge,
+        detachedInTemplateDocument: Bool = false
+    ) -> JSObject {
         let object = bridge.context.makeHostObject(prototype: attrPrototype)
-        object.hostState = AttributeView(name, owner: owner)
+        let attribute = AttributeView(name, owner: owner)
+        attribute.detachedInTemplateDocument = detachedInTemplateDocument
+        object.hostState = attribute
         return object
     }
 
@@ -234,15 +244,19 @@ final class AttributeInterfaces {
 
     func install(onDocument interface: JSHostInterface, in bridge: ScriptBridge) {
         interface.method("createAttribute", length: 1) { [weak bridge] receiver, arguments in
-            guard let bridge, try bridge.wrappedNode(from: receiver) === bridge.document else {
-                throw JSError.type("Expected a Document")
-            }
+            guard let bridge else { return .undefined }
+            let document = try bridge.wrappedParent(receiver, as: .document)
             let name = try bridge.attributeName(from: arguments)
             guard Node.isValidAttributeName(name) else {
                 throw JSHostException("InvalidCharacterError", "Invalid attribute name")
             }
             return .object(
-                bridge.attributeInterfaces.makeAttribute(name.asciiLowercased, owner: nil, in: bridge)
+                bridge.attributeInterfaces.makeAttribute(
+                    name.asciiLowercased,
+                    owner: nil,
+                    in: bridge,
+                    detachedInTemplateDocument: document.inTemplateDocument
+                )
             )
         }
     }

@@ -9,6 +9,7 @@ struct NodeInterfaces {
     private let html: JSObject
     private let canvas: JSObject
     private let meta: JSObject
+    private let template: JSObject
     private let svg: JSObject
     private let mathML: JSObject
     private let text: JSObject
@@ -34,8 +35,10 @@ struct NodeInterfaces {
             bridge.installParentNodeMethods(on: interface, for: .document)
             interface.method("createDocumentFragment", length: 0) { [weak bridge] receiver, _ in
                 guard let bridge else { return .undefined }
-                _ = try bridge.wrappedParent(receiver, as: .document)
-                return try bridge.wrapNewNode(.documentFragment())
+                let owner = try bridge.wrappedParent(receiver, as: .document)
+                let fragment = Node.documentFragment()
+                fragment.inTemplateDocument = owner.inTemplateDocument
+                return try bridge.wrapNewNode(fragment)
             }
             attributes.install(onDocument: interface, in: bridge)
             interface.method("createEvent", length: 1) { [weak bridge] receiver, arguments in
@@ -73,6 +76,15 @@ struct NodeInterfaces {
             inheriting: html,
             configure: bridge.installMetaPrototype
         )
+        template = context.installHostInterface("HTMLTemplateElement", inheriting: html) { interface in
+            interface.getter("content") { [weak bridge] receiver in
+                guard let bridge else { return .undefined }
+                guard let content = try bridge.wrappedElement(from: receiver).templateContents else {
+                    throw JSError.type("Expected an HTMLTemplateElement")
+                }
+                return bridge.wrap(content)
+            }
+        }
     }
 
     private static func installNodeTypes(on prototype: JSObject) {
@@ -102,6 +114,7 @@ struct NodeInterfaces {
                 switch node.tag {
                 case "canvas": canvas
                 case "meta": meta
+                case "template": template
                 default: html
                 }
             case .svg: svg

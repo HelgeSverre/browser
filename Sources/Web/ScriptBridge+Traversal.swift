@@ -41,8 +41,8 @@ extension ScriptBridge {
         object.defineAccessor(
             "ownerDocument",
             getter: { [weak self, weak node] in
-                guard let self, node?.tag != "#document" else { return .null }
-                return self.wrap(self.document)
+                guard let self, let node, node.tag != "#document" else { return .null }
+                return self.wrap(node.inTemplateDocument ? templateDocument : document)
             }
         )
 

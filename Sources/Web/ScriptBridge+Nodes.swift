@@ -2,20 +2,32 @@ import DOM
 import JavaScript
 
 extension ScriptBridge {
-    func installNodeFactory(on documentObject: JSObject) {
-        installTreeTraversal(on: documentObject)
+    func installNodeFactory(on documentObject: JSObject, for document: Node) {
+        installElementCollections(on: documentObject, scope: document)
+        documentObject.defineAccessor("documentElement") { [weak self] in
+            self?.wrap(document.firstElementChild) ?? .null
+        }
+        for name in ["head", "body"] {
+            documentObject.defineAccessor(name) { [weak self] in
+                let root = document.children.first { $0.tag == "html" }
+                return self?.wrap(root?.children.first { $0.tag == name }) ?? .null
+            }
+        }
         documentObject.defineHostFunction("createElement") { [weak self] arguments in
             guard let self else { return .undefined }
             guard let value = arguments.first else { throw JSError.type("Missing element name") }
             guard let node = Node.htmlElement(named: value.description) else {
                 throw JSHostException("InvalidCharacterError", "Invalid element name")
             }
+            node.inTemplateDocument = document.inTemplateDocument
             return try wrapNewNode(node)
         }
         documentObject.defineHostFunction("createTextNode") { [weak self] arguments in
             guard let self else { return .undefined }
             guard let value = arguments.first else { throw JSError.type("Missing text") }
-            return try wrapNewNode(Node(tag: "#text", data: value.description))
+            let text = Node(tag: "#text", data: value.description)
+            text.inTemplateDocument = document.inTemplateDocument
+            return try wrapNewNode(text)
         }
     }
 

@@ -533,6 +533,10 @@ final class Builder {
     private let document: Node
     private let insertion: InsertionPoint?
     private var stack: [Node]
+    /// Template fragments are insertion targets and boundaries for all open-element searches.
+    private var templateRoots: [Int] = []
+    private var scope: ArraySlice<Node> { stack[(templateRoots.last ?? 0)...] }
+    private var skippedTemplates = 0
     private var html: Node?
     private var head: Node?
     private var body: Node?
@@ -541,8 +545,7 @@ final class Builder {
         "track", "wbr",
     ]
     private let headElements: Set<String> = [
-        "base", "basefont", "bgsound", "link", "meta", "noframes", "noscript", "script", "style", "template",
-        "title",
+        "base", "basefont", "bgsound", "link", "meta", "noframes", "noscript", "script", "style", "title",
     ]
     private let blockElements: Set<String> = [
         "address", "article", "aside", "blockquote", "center", "details", "dialog", "dir", "div", "dl",
@@ -581,6 +584,15 @@ final class Builder {
     }
 
     func consume(_ token: Token) {
+        // At the depth limit, never flatten inert markup into the surrounding document.
+        if skippedTemplates > 0 {
+            switch token {
+            case .startTag("template", _, _, _): skippedTemplates += 1
+            case .endTag("template"): skippedTemplates -= 1
+            default: break
+            }
+            return
+        }
         switch token {
         case .startTag(let name, let attributes, let selfClosing, let sourceStart):
             start(name, attributes, selfClosing)
@@ -588,7 +600,7 @@ final class Builder {
         case .endTag(let name):
             let closed = current
             end(name)
-            if closed.tag == name, name == "script" || name == "style" {
+            if templateRoots.isEmpty, closed.tag == name, name == "script" || name == "style" {
                 insertion?.completed(closed)
             }
         case .text(let value): text(value)
@@ -603,15 +615,30 @@ final class Builder {
         } else {
             parent.append(node)
         }
-        if node.tag == "meta" || node.tag == "link" { insertion?.completed(node) }
+        if templateRoots.isEmpty, node.tag == "meta" || node.tag == "link" { insertion?.completed(node) }
     }
 
     private var current: Node { stack.last ?? document }
+    private var insertionParent: Node {
+        stack.count < Self.maximumTreeDepth ? current : stack[Self.maximumTreeDepth - 2]
+    }
 
     private func start(_ name: String, _ attributes: AttributeList, _ selfClosing: Bool) {
+        if name == "template", namespaceForStartTag(name) == .html {
+            let parent = templateRoots.isEmpty && body == nil ? ensureHead() : insertionParent
+            let node = Node(tag: name, attributes: attributes)
+            append(node, to: parent)
+            guard stack.count < Self.maximumTreeDepth - 1, let contents = node.templateContents else {
+                skippedTemplates = 1
+                return
+            }
+            templateRoots.append(stack.count)
+            stack.append(contents)
+            return
+        }
+        if !templateRoots.isEmpty, name == "html" || name == "head" || name == "body" { return }
         if name == "html" {
             if let html {
-                guard !stack.contains(where: { $0.tag == "template" }) else { return }
                 html.attributeList.mergeMissing(attributes)
             } else {
                 let node = Node(tag: name, attributes: attributes)
@@ -634,7 +661,6 @@ final class Builder {
             return
         }
         if name == "body" {
-            guard !stack.contains(where: { $0.tag == "template" }) else { return }
             if let body {
                 body.attributeList.mergeMissing(attributes)
             } else {
@@ -642,7 +668,7 @@ final class Builder {
             }
             return
         }
-        if headElements.contains(name), body == nil {
+        if templateRoots.isEmpty, headElements.contains(name), body == nil {
             let node = Node(tag: name, attributes: attributes)
             append(node, to: ensureHead())
             if !voidElements.contains(name), !selfClosing, stack.count < Self.maximumTreeDepth {
@@ -658,7 +684,7 @@ final class Builder {
             }
             return
         }
-        ensureBody()
+        if templateRoots.isEmpty { ensureBody() }
 
         if shouldExitForeignContent(for: name) {
             popForeignContent()
@@ -714,18 +740,23 @@ final class Builder {
             stack.append(section)
         }
         let node = makeElement(name, attributes: attributes)
-        let parent = stack.count < Self.maximumTreeDepth ? current : stack[Self.maximumTreeDepth - 2]
-        append(node, to: parent)
+        append(node, to: insertionParent)
         if !voidElements.contains(name), !selfClosing, stack.count < Self.maximumTreeDepth {
             stack.append(node)
         }
     }
 
     private func end(_ name: String) {
-        if name == "body" || name == "html", stack.contains(where: { $0.tag == "table" }) {
+        if name == "template", !scope.contains(where: { $0.tag == "template" }),
+            let start = templateRoots.popLast()
+        {
+            stack.removeSubrange(start...)
             return
         }
-        if formattingElements.contains(name), let index = stack.lastIndex(where: { $0.tag == name }) {
+        if name == "body" || name == "html", tableIndex != nil {
+            return
+        }
+        if formattingElements.contains(name), let index = scope.lastIndex(where: { $0.tag == name }) {
             adoptFormattingElement(at: index)
             return
         }
@@ -776,7 +807,7 @@ final class Builder {
     }
 
     private func closeInScope(_ tags: Set<String>, before boundaries: Set<String>) {
-        for index in stack.indices.reversed() {
+        for index in scope.indices.reversed() {
             let name = stack[index].tag
             if boundaries.contains(name) { return }
             if tags.contains(name) {
@@ -787,7 +818,7 @@ final class Builder {
     }
 
     private func closeThrough(_ tag: String) {
-        guard let index = stack.lastIndex(where: { $0.tag == tag }) else { return }
+        guard let index = scope.lastIndex(where: { $0.tag == tag }) else { return }
         stack.removeSubrange(index..<stack.count)
         if stack.isEmpty { stack = [document] }
     }
@@ -844,7 +875,7 @@ final class Builder {
     }
 
     private var tableIndex: Int? {
-        stack.lastIndex(where: { $0.tag == "table" })
+        scope.lastIndex(where: { $0.tag == "table" })
     }
 
     /// The in-table insertion modes do not apply inside a cell or caption.
