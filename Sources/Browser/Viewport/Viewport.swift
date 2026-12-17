@@ -40,7 +40,7 @@ final class Viewport: NSView, NSMenuItemValidation {
         case currentTab, newTab, backgroundTab
     }
 
-    var onLink: (String, LinkDisposition) -> Void = { _, _ in }
+    var onLink: (URL, LinkDisposition) -> Void = { _, _ in }
     var onDocumentUpdate: (Page.TaskUpdate) -> Void = { _ in }
     var onBack: () -> Void = {}
     var onForward: () -> Void = {}
@@ -202,7 +202,7 @@ final class Viewport: NSView, NSMenuItemValidation {
                     apply(update, documentID: input?.documentID)
                     guard !Task.isCancelled, update.navigation == nil else { continue }
                     if let link = update.link {
-                        followLink(link.href, target: link.target, disposition: event?.disposition)
+                        followLink(link, disposition: event?.disposition)
                     } else if let key = event?.key, !update.canceled, !update.handledKeyboardActivation {
                         if update.needsLayout { await drawing?.value }
                         guard !Task.isCancelled else { return }
@@ -475,7 +475,7 @@ final class Viewport: NSView, NSMenuItemValidation {
         let hit = pointerHit(at: point, in: frameData)
         NSCursor.forCSS(hit?.cursor).set()
         guard let frame = frameData else { return }
-        linkHover = frame.linkHover(over: hit, at: point)
+        linkHover = LinkHover(over: hit, at: point)
         let mouse = frame.cssMouse(rawMouse)
         let cssPoint = CGPoint(x: mouse.clientX, y: mouse.clientY)
         let hitDocumentID = hit?.documentID ?? frame.documentID
@@ -535,7 +535,7 @@ final class Viewport: NSView, NSMenuItemValidation {
         guard let pointer else { return }
         let point = CGPoint(x: pointer.clientX, y: pointer.clientY)
         let hit = pointerHit(at: point, in: frame)
-        linkHover = frame.linkHover(over: hit, at: point)
+        linkHover = LinkHover(over: hit, at: point)
         if window?.isKeyWindow == true { NSCursor.forCSS(hit?.cursor).set() }
         if previous?.scroll != frame.request.scroll || previous?.size != frame.request.size
             || previous?.zoom != frame.request.zoom
@@ -567,8 +567,9 @@ final class Viewport: NSView, NSMenuItemValidation {
         return result
     }
 
-    private func followLink(_ href: String, target: String?, disposition: LinkDisposition?) {
-        onLink(href, disposition ?? (target?.lowercased() == "_blank" ? .newTab : .currentTab))
+    private func followLink(_ link: DocumentLink, disposition: LinkDisposition?) {
+        guard let url = link.destination else { return }
+        onLink(url, disposition ?? (link.target?.lowercased() == "_blank" ? .newTab : .currentTab))
     }
 
     override func keyDown(with event: NSEvent) {

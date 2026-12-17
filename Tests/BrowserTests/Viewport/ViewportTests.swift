@@ -71,9 +71,9 @@ struct ViewportTests {
         """.write(to: file, atomically: true, encoding: .utf8)
         _ = try await viewport.content.navigate(to: file)
         var activated: [String] = []
-        viewport.onLink = { href, disposition in
+        viewport.onLink = { url, disposition in
             #expect(disposition == .newTab)
-            activated.append(href)
+            activated.append(url.path)
         }
         viewport.startPage()
         await viewport.drawing?.value
@@ -199,9 +199,10 @@ struct ViewportTests {
           section { position:relative; width:100px; overflow:hidden; border-top-left-radius:14px }
           section i { position:absolute; inset:0 0 0 80px; cursor:crosshair }
         </style>
+        <base href="https://reader.test/text/">
         <a href="/before">Before</a>
         <section>
-          <iframe srcdoc='<style>body{margin:0}div{height:20px;overflow:auto}a{display:block;height:12px}p{height:32px;margin:0}p+a{margin-left:100px;width:72px}</style><div><a href="/inside" tabindex="1">Inside</a><p></p><a href="/second">Second</a></div>'></iframe>
+          <iframe srcdoc='<style>body{margin:0}div{height:20px;overflow:auto}a{display:block;height:12px}p{height:32px;margin:0}p+a{margin-left:100px;width:72px}</style><div><a href="inside" tabindex="1">Inside</a><p></p><a href="/second">Second</a></div>'></iframe>
           <i></i>
         </section>
         <a href="/after">After</a>
@@ -209,12 +210,12 @@ struct ViewportTests {
         """.write(to: file, atomically: true, encoding: .utf8)
         _ = try await viewport.content.navigate(to: file)
         var activated: [String] = []
-        viewport.onLink = { href, _ in activated.append(href) }
+        viewport.onLink = { url, _ in activated.append(url.absoluteString) }
         viewport.startPage()
         await viewport.drawing?.value
         try #require(window.makeFirstResponder(viewport))
         let first = try #require(viewport.frameData)
-        #expect(first.focusTargets.map(\.href) == ["/before", "/inside", "/second", "/after"])
+        #expect(first.focusTargets.map(\.href) == ["/before", "inside", "/second", "/after"])
         let before = try #require(first.focusTargets.first)
         let inside = try #require(first.focusTargets.dropFirst().first)
         let second = try #require(first.focusTargets.dropFirst(2).first)
@@ -245,12 +246,21 @@ struct ViewportTests {
         let zoomed = try #require(viewport.frameData)
         let original = try #require(zoomed.focusTargets.first { $0.id == second.id })
         try #require(zoomed.hit(at: zoomedPoint)?.hasWheelTarget == true)
+        var hovered: String?
+        viewport.onLinkHover = { hovered = $0?.url.absoluteString }
+        viewport.mouseMoved(with: try mouseEvent(.mouseMoved, in: viewport, at: zoomedPoint))
+        #expect(hovered == "https://reader.test/text/inside")
+        let clipped = CGPoint(x: (childOrigin.x + 1) * 2, y: (childOrigin.y + 1) * 2)
+        viewport.mouseMoved(with: try mouseEvent(.mouseMoved, in: viewport, at: clipped))
+        #expect(hovered == nil)
+        viewport.mouseMoved(with: try mouseEvent(.mouseMoved, in: viewport, at: zoomedPoint))
         viewport.scroll(at: zoomedPoint, by: CGVector(dx: 40, dy: 20))
         try await waitFor { viewport.frameData?.request.revision != zoomed.request.revision }
         let shifted = try #require(viewport.frameData?.focusTargets.first { $0.id == second.id })
         #expect(shifted.bounds == original.bounds.offsetBy(dx: -20, dy: -10))
         viewport.scroll(at: zoomedPoint, by: CGVector(dx: 104, dy: 52))
         try await waitFor { viewport.frameData?.hit(at: zoomedPoint)?.focusID == second.id }
+        #expect(hovered == "https://reader.test/second")
         #expect(viewport.frameData?.request.scroll == first.request.scroll)
         viewport.scroll(at: zoomedPoint, by: CGVector(dx: -144, dy: -72))
         try await waitFor { viewport.frameData?.hit(at: zoomedPoint)?.focusID == inside.id }
@@ -258,7 +268,7 @@ struct ViewportTests {
         await viewport.drawing?.value
         try click(viewport, at: childLink.rect)
         await viewport.pageTasks?.value
-        #expect(activated == ["/inside"])
+        #expect(activated == ["https://reader.test/text/inside"])
 
         viewport.moveFocus(.backward)
         await viewport.pageTasks?.value
@@ -443,7 +453,7 @@ struct ViewportTests {
         #expect(tab.title == "TypeError")
     }
 
-    private func waitFor(_ condition: @MainActor () async -> Bool) async throws {
+    func waitFor(_ condition: @MainActor () async -> Bool) async throws {
         let timeout = ContinuousClock.now.advanced(by: .seconds(3))
         while !(await condition()), ContinuousClock.now < timeout {
             try await Task.sleep(for: .milliseconds(5))
@@ -539,7 +549,7 @@ struct ViewportTests {
             let end = CGRect(x: link.minX + 0.5, y: link.midY, width: 0, height: 0)
             var followed: [String] = []
             var copied: [String] = []
-            viewport.onLink = { href, _ in followed.append(href) }
+            viewport.onLink = { url, _ in followed.append(url.path) }
             viewport.writeSelectionToPasteboard = { copied.append($0) }
 
             @MainActor func dragAndCopy(returningToAnchor: Bool) async throws {
@@ -731,7 +741,7 @@ struct ViewportTests {
             var followed: [String] = []
             var copied: [String] = []
             viewport.onDocumentUpdate = { if let title = $0.title { updates.append(title) } }
-            viewport.onLink = { href, _ in followed.append(href) }
+            viewport.onLink = { url, _ in followed.append(url.path) }
             viewport.writeSelectionToPasteboard = { copied.append($0) }
 
             viewport.mouseDown(with: try mouseEvent(.leftMouseDown, in: viewport, at: start))

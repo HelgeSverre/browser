@@ -28,7 +28,6 @@ struct Frame: Sendable {
     let programmaticFocusTargets: [FocusTarget]
     let focusDocuments: [ObjectIdentifier: ObjectIdentifier]
     let overridesNativeFocus: Set<ObjectIdentifier>
-    let hitRegions: [HitRegion]
     let inputRegions: [DocumentHitRegion]
     let documentViewports: [DocumentViewport]
     let documentID: ObjectIdentifier
@@ -336,7 +335,6 @@ actor Content {
             programmaticFocusTargets: focusTargets.programmatic,
             focusDocuments: focusTargets.documentOwners,
             overridesNativeFocus: result.overridesNativeFocus,
-            hitRegions: result.hitRegions,
             inputRegions: page.inputRegions(in: result),
             documentViewports: page.documentViewports(in: result),
             documentID: ObjectIdentifier(page.document),
