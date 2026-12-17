@@ -145,7 +145,7 @@ final class ConsoleToolView: NSView {
 
     /// A value on one line, coloured by what it is. An accessor is shown as `(…)` and a proxy by
     /// that word: neither is ever asked for more. With `properties`, an array or an object is
-    /// followed by the first few of them.
+    /// followed by the first few of them, an array without its length.
     static func runs(_ preview: ConsoleMessage.Preview, properties: Bool = true) -> [LogRun] {
         let text = shown(preview.text)
         switch preview.kind {
@@ -162,12 +162,17 @@ final class ConsoleToolView: NSView {
             guard text.hasPrefix("ƒ ") else { return [LogRun(text)] }
             return [LogRun("ƒ ", .keyword), LogRun(String(text.dropFirst(2)))]
         case .array, .object:
-            guard properties, !preview.properties.isEmpty else { return [LogRun(text)] }
             let isArray = preview.kind == .array
+            // An array's length is in its text already, so only what it holds is listed.
+            let listed = isArray ? preview.properties.filter { $0.name != "length" } : preview.properties
+            guard properties, !listed.isEmpty else { return [LogRun(text)] }
             var runs = [LogRun(text + (isArray ? " [" : " {"))]
-            for (index, property) in preview.properties.enumerated() {
+            for (index, property) in listed.enumerated() {
                 if index > 0 { runs.append(LogRun(", ")) }
-                if !isArray { runs += [LogRun(shown(property.name), .secondary), LogRun(": ")] }
+                // A place in an array is shown by its value alone; any other property keeps its name.
+                if !isArray || UInt32(property.name) == nil {
+                    runs += [LogRun(shown(property.name), .secondary), LogRun(": ")]
+                }
                 runs += Self.runs(property.value, properties: false)
             }
             return runs + [LogRun(isArray ? "]" : "}")]
