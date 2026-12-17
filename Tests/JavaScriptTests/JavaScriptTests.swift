@@ -1,5 +1,6 @@
 import Dispatch
 import Foundation
+import Synchronization
 import Testing
 
 @testable import JavaScript
@@ -360,18 +361,45 @@ struct JavaScriptTests {
             try { add(1000, 1); } catch (e) { error = e.name; }
             [error, add(16, \(nested)), total(values)].join();
             """
-        let result = ThreadEvaluation()
+        #expect(try evaluate(source, stackSize: 512 * 1024) == "RangeError,16,10")
+    }
+
+    @Test("calls and constructors have independent statement nesting")
+    func statementDepthPerInvocation() throws {
+        // Leave enough native stack to exercise syntax depth even in a debug build.
+        let source = """
+            function descend(n) {
+                if (n > 0) {
+                    if (new.target) {
+                        return new descend(n - 1);
+                    } else {
+                        return descend(n - 1);
+                    }
+                }
+                if (!new.target) throw 7;
+                this.value = 42;
+            }
+            let caught;
+            try { descend(28); } catch (value) { caught = value; }
+            [caught, new descend(28).value].join();
+            """
+        #expect(try evaluate(source, stackSize: 2 * 1024 * 1024) == "7,42")
+    }
+
+    private func evaluate(_ source: String, stackSize: Int) throws -> String {
+        let result = Mutex<Result<String, Error>?>(nil)
         let done = DispatchSemaphore(value: 0)
         let thread = Thread {
             defer { done.signal() }
             let context = JSContext()
             context.enableSourceTracking()
-            result.set(Result { try context.evaluate(source, sourceName: "sum.js").description })
+            let evaluation = Result { try context.evaluate(source, sourceName: "nested.js").description }
+            result.withLock { $0 = evaluation }
         }
-        thread.stackSize = 512 * 1024
+        thread.stackSize = stackSize
         thread.start()
-        #expect(done.wait(timeout: .now() + 5) == .success)
-        #expect(try result.value() == "RangeError,16,10")
+        try #require(done.wait(timeout: .now() + 5) == .success)
+        return try result.withLock { try #require($0).get() }
     }
 
     @Test("hostile source is bounded before it can exhaust the process")
@@ -1134,22 +1162,5 @@ struct JavaScriptTests {
         }
         #expect(cyclic == nil)
         #expect(try context.evaluate("survivor.self === survivor").description == "true")
-    }
-}
-
-private final class ThreadEvaluation: @unchecked Sendable {
-    private let lock = NSLock()
-    private var result: Result<String, Error>?
-
-    func set(_ result: Result<String, Error>) {
-        lock.lock()
-        self.result = result
-        lock.unlock()
-    }
-
-    func value() throws -> String {
-        lock.lock()
-        defer { lock.unlock() }
-        return try result?.get() ?? { throw JSError.host("worker did not produce a result") }()
     }
 }
