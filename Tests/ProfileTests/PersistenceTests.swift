@@ -76,6 +76,25 @@ let noteMigrations: [Migration] = [
         #expect(exists("history.json"))
     }
 
+    @Test func aSupersededWriteCannotPublishVisitsAfterAFailedClear() throws {
+        let profile = launch()
+        let history = profile.history
+        history.record(url: page("one"), title: "One")
+        let late = scheduler.takePending()
+        try #require(!late.isEmpty)
+        let file = url("history.json")
+        try FileManager.default.createDirectory(at: file, withIntermediateDirectories: false)
+        history.clearHistory()
+        try #require(history.failure == .write)
+        try FileManager.default.removeItem(at: file)
+        for write in late { write() }
+        #expect(!exists("history.json"))
+        #expect(history.failure == .write)
+        profile.flush()
+        #expect(history.failure == nil)
+        #expect(try stored(BrowsingHistory.self, in: "history.json").visits.isEmpty)
+    }
+
     // MARK: Writing
 
     @Test func threeUpdatesCoalesceIntoOneWrite() throws {

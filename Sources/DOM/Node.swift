@@ -126,7 +126,7 @@ public final class Node: DOMEventTarget {
     package var mutationRegistrations: [DOMMutationRegistration] = []
     /// Document-wide because a change can affect ancestors and siblings as well as descendants.
     package private(set) var selectorRevision: UInt64 = 0
-    package var controlStyleDidChange: ((_ committed: Bool) -> Void)?
+    package var selectorStateDidChange: ((_ requiresLayout: Bool) -> Void)?
     package var didAdoptElement: ((Node) -> Void)?
     package var textSelectionDidChange: ((_ control: Node, _ explicit: Bool) -> Void)?
     package var focusLabeledControl: ((Node) -> Void)?
@@ -136,12 +136,15 @@ public final class Node: DOMEventTarget {
     package func formControlStateChanged(committed: Bool = true) {
         guard let document = nodeDocument, root(composed: true) === document else { return }
         document.selectorRevision &+= 1
-        document.controlStyleDidChange?(committed)
+        document.selectorStateDidChange?(committed)
     }
 
     package var userActionState: UserActionState = [] {
         didSet {
-            if userActionState != oldValue { nodeDocument?.selectorRevision &+= 1 }
+            guard userActionState != oldValue, let document = nodeDocument else { return }
+            document.selectorRevision &+= 1
+            // Listeners can read geometry before the retained layout processes this action.
+            document.selectorStateDidChange?(false)
         }
     }
     package weak var documentWindow: DOMEventTarget?

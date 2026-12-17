@@ -190,12 +190,12 @@ final class ProfileFiles: Sendable {
         states.withLock { $0[name]?.failed ?? false }
     }
 
-    /// Replaces `name`'s file with `data`, unless the profile is read-only or a write of this generation or
-    /// a newer one already succeeded.
+    /// Only the latest issued write may replace the file. A failed flush must
+    /// not let an older queued snapshot publish stale data or erase the failure.
     func write(_ data: Data, to name: String, generation: UInt64) {
         let failed = states.withLock { states in
             var state = states[name, default: FileState()]
-            guard !isReadOnly, generation > state.written else { return false }
+            guard !isReadOnly, generation == state.issued, generation > state.written else { return false }
             do {
                 try replace(name, with: data)
                 state.written = generation

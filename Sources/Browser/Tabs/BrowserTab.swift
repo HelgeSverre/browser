@@ -42,14 +42,19 @@ final class BrowserTab: Hashable {
     var canGoBack: Bool { history.previous != nil }
     var canGoForward: Bool { history.next != nil }
 
-    /// A download restores the displayed document even if it superseded another pending navigation.
-    private var titleBeforeLoad = "New Tab"
-
     private(set) var load = Load.idle {
         didSet { host?.tab(self, changed: .load) }
     }
-    private(set) var title = "New Tab" {
+    /// Travels with the history entry even when a pending navigation changes windows.
+    private(set) var committedTitle = "New Tab" {
         didSet { host?.tab(self, changed: .title) }
+    }
+    var title: String {
+        switch load {
+        case .idle: committedTitle
+        case .loading: "Loading…"
+        case .failed(let message): message
+        }
     }
     /// The tab's draft of the window's address field.
     var addressText = "" {
@@ -123,7 +128,7 @@ final class BrowserTab: Hashable {
     func restore(_ url: URL, title: String) {
         history.commit(url)
         awaitsRestoredLoad = true
-        self.title = title.isEmpty ? url.host ?? url.absoluteString : title
+        committedTitle = title.isEmpty ? url.host ?? url.absoluteString : title
         addressText = url.absoluteString
     }
 
@@ -211,7 +216,7 @@ final class BrowserTab: Hashable {
         }
         guard let current else { return }
         if let title = update.title {
-            self.title = title.isEmpty ? current.host ?? current.absoluteString : title
+            committedTitle = title.isEmpty ? current.host ?? current.absoluteString : title
         }
         switch update.navigation {
         case .none: break
@@ -236,7 +241,6 @@ final class BrowserTab: Hashable {
 
     private func fail(_ error: Error) {
         load = .failed(error.localizedDescription)
-        title = error.localizedDescription
     }
 
     /// Load `url`, as a navigation started by the document at `source` when one is given.
@@ -290,9 +294,9 @@ final class BrowserTab: Hashable {
         console = nil
         self.page = page
         history.commit(page.url, replacing: entry)
+        committedTitle = page.title
         host?.tab(self, changed: .history)
         load = .idle
-        title = page.title
         addressText = Self.addressText(for: page.url)
         // The page's view exists now. The window gives it the keyboard, or keeps the keyboard in the
         // address field when the page has nothing to focus.
@@ -329,11 +333,9 @@ final class BrowserTab: Hashable {
         viewport.pausePageTasks()
         // An internal page stays in front, with the keyboard, until the document has loaded.
         if page == nil { request(.page) }
-        if load != .loading { titleBeforeLoad = title }
         progress = .requesting
         load = .loading
         let folder = profile.settings.value.downloadDirectory
-        title = "Loading…"
         addressText = url.absoluteString
         let startingAddressInteraction = addressInteraction
         let initialViewport = viewport.initialLayoutViewport
@@ -358,10 +360,10 @@ final class BrowserTab: Hashable {
                     self.page = nil
                     if shouldFocusPage { request(.page) }
                 }
+                committedTitle = page.title.isEmpty ? page.url.host ?? page.url.absoluteString : page.title
                 host?.tab(self, changed: .history)
                 load = .idle
-                title = page.title.isEmpty ? page.url.host ?? page.url.absoluteString : page.title
-                profile.history.record(url: page.url, title: title)
+                profile.history.record(url: page.url, title: committedTitle)
                 if addressText == url.absoluteString { addressText = page.url.absoluteString }
                 viewport.startPage()
             } catch let transfer as Page.DownloadStarted {
@@ -371,7 +373,6 @@ final class BrowserTab: Hashable {
                 }
                 downloads.add(transfer.download)
                 load = .idle
-                title = titleBeforeLoad
                 if addressText == url.absoluteString { revertAddress() }
                 if page == nil { viewport.resumePageTasks() }
             } catch {

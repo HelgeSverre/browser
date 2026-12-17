@@ -71,6 +71,30 @@ import Web
         #expect(page.diagnostics.isEmpty)
     }
 
+    @Test func listBoxMovesFromTheSelectionLeftByKeydown() async throws {
+        let page = Page(
+            html: """
+                <select size=3 onkeydown="this.selectedIndex = 0" oninput="document.title += this.value">
+                  <option selected>A<option>B<option>C
+                </select>
+                """,
+            url: URL(string: "https://example.org/")!
+        )
+        defer { page.close() }
+        let session = BrowserSession()
+        try await page.prepare(session: session)
+        let select = try #require(page.document.descendants.first { $0.tag == "select" })
+        let key = KeyboardEventDetails(key: "ArrowDown", code: "ArrowDown")
+        let actions: [DocumentInput.Action] = [
+            .focus(ObjectIdentifier(select)), .key(key, down: true), .key(key, down: true),
+        ]
+        for action in actions {
+            let input = DocumentInput(documentID: ObjectIdentifier(page.document), action: action)
+            _ = try await page.runDueTask(session: session, input: input)
+        }
+        #expect(page.title == "BB")
+    }
+
     private func run(_ markup: String, script: String) async throws -> String {
         let page = Page(
             html: "\(markup)<script>\(script)</script>",

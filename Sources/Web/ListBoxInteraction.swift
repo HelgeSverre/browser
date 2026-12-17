@@ -32,7 +32,9 @@ final class ListBoxInteraction {
     }
 
     private func choices(in select: Node, focus: DocumentFocus) -> [Node] {
-        select.options.filter {
+        // A listener may have changed the selection since the previous action.
+        reconcile(select)
+        return select.options.filter {
             !$0.optionDisabled && !$0.excludedFromInteraction && focus.isRendered?($0) != false
         }
     }

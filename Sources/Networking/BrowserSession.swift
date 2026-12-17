@@ -149,6 +149,7 @@ public actor BrowserSession {
     private let session: URLSession
     private var cookieStore = CookieStore()
     package nonisolated let localStorage = LocalStorage()
+    package nonisolated let downloadTransfers = DownloadTransfers()
 
     public init() {
         self.init(configuration: .ephemeral)
@@ -402,6 +403,7 @@ public actor BrowserSession {
                 let collector = ResponseCollector(
                     limit: streamLimit ?? min(max(0, maxBytes), Self.maximumResponseBytes),
                     downloadFolder: downloadFolder,
+                    transfers: downloadTransfers,
                     hop: hop,
                     streaming: streamLimit != nil
                 )
@@ -441,7 +443,7 @@ public actor BrowserSession {
                         // Hand off only after policy and cookie processing. The collector
                         // owns the inspector hop until the body finishes or is cancelled.
                         try Task.checkCancellation()
-                        try collector.accept(received ?? response, writer: result.pending?.writer)
+                        try collector.accept(received ?? response, pending: result.pending)
                         handedOff = true
                         response.download = result.pending?.download
                     } else {

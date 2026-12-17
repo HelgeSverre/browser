@@ -58,12 +58,14 @@ extension ViewportTests {
         #expect(tab.page == .start)
     }
 
-    @Test func downloadsCanBeCancelledFromAnotherWindowsAccessibilityTree() async throws {
+    @Test(arguments: [false, true])
+    func downloadsOutliveTheirTabUntilCancelledInAnotherWindowOrAtQuit(quitting: Bool) async throws {
         _ = NSApplication.shared
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [PendingAttachment.self]
         config.timeoutIntervalForRequest = 5
-        let browser = Browser(session: BrowserSession(configuration: config))
+        let session = BrowserSession(configuration: config)
+        let browser = Browser(session: session)
         let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -87,10 +89,38 @@ extension ViewportTests {
         )
         panel.dismiss()
         #expect(!button.isOn)
-        tab.open(URL(string: "https://example.test/file")!)
+        let url = URL(string: "https://example.test/file")!
+        tab.open(url)
         await tab.loading?.value
         let entry = try #require(browser.downloads.entries.first)
         tab.close()
+        try await waitFor {
+            browser.downloads.entries.first?.state == .receiving(bytes: 8192, total: 16384)
+        }
+        if quitting {
+            // Hold another attachment between network acceptance and its handoff to the panel.
+            let response = try await session.navigate(to: url, downloadFolder: folder)
+            let download = try #require(response.download)
+            defer { download.cancel() }
+            var states = download.updates.makeAsyncIterator()
+            try #require(await states.next() == .receiving(bytes: 8192, total: 16384))
+            try #require(try FileManager.default.contentsOfDirectory(atPath: folder.path).count == 2)
+            var replied = false
+            let pending = session.downloadTransfers.cancelForTermination {
+                replied = true
+                #expect((try? FileManager.default.contentsOfDirectory(atPath: folder.path)) == [])
+            }
+            try #require(pending)
+            try await waitFor { replied }
+            #expect(await states.next() == .cancelled)
+            await browser.downloads.waitForCompletion(of: entry.id)
+            #expect(browser.downloads.entries.first?.state == .cancelled)
+            await #expect(throws: CancellationError.self) {
+                try await session.navigate(to: url, downloadFolder: folder)
+            }
+            #expect(browser.applicationShouldTerminate(.shared) == .terminateNow)
+            return
+        }
         #expect(button.isOn)
         #expect(button.accessibilityPerformPress())
         let row = try #require(children(of: list).first)

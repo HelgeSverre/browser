@@ -345,6 +345,22 @@ import Testing
         #expect(page.diagnostics.isEmpty)
     }
 
+    @Test(arguments: [false, true])
+    func copyUsesTheEmailValueAfterTheListenerChangesMultiple(edited: Bool) throws {
+        let field = Node(tag: "input")
+        field.setAttribute("type", value: "email")
+        field.defaultControlValue = "a,   b"
+        if edited { field.setControlValue("c,  d") }
+        let editing = TextEditing()
+        _ = try editing.perform(.selectAll, in: field) { true }
+        _ = field.addEventListener("copy") { [weak field] _ in
+            field?.setAttribute("multiple", value: "")
+        }
+        let text = try editing.perform(.clipboard(.copy), in: field) { true }
+        #expect(text == (edited ? "c,d" : "a,b"))
+        #expect(field.textSelection?.range == 0..<3)
+    }
+
     @Test func movementUsesGraphemeBoundariesAndRechecksTheTargetAfterListeners() throws {
         let document = Node(tag: "#document")
         let body = Node(tag: "body")

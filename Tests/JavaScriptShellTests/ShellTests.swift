@@ -218,6 +218,24 @@ struct ShellTests {
         #expect(!saved.contains(".clear"))
     }
 
+    @Test("Thrown scripts run queued jobs before the next prompt")
+    func replDrainsJobsAfterThrows() throws {
+        let file = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString + ".js")
+        defer { try? FileManager.default.removeItem(at: file) }
+        try "queueMicrotask(() => value++); throw 'loaded'".write(to: file, atomically: true, encoding: .utf8)
+        let shell = Session()
+        shell.lines = [
+            "let value = 0; queueMicrotask(() => value++); throw 'inline'",
+            "value",
+            ".load \(file.path(percentEncoded: false))",
+            "value",
+            ".exit",
+        ]
+        #expect(shell.run("-i") == 0)
+        #expect(shell.output == "1\n2\n")
+        #expect(shell.errors.contains("inline") && shell.errors.contains("loaded"))
+    }
+
     @Test("REPL resolves history path from environment")
     func replHistoryPath() {
         #expect(REPL.defaultHistoryURL(environment: ["JS_HISTORY_FILE": ""]) == nil)

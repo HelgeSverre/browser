@@ -213,9 +213,9 @@ public final class Page {
         self.navigationContext = navigationContext
         self.inlineFrameContext = inlineFrameContext
         self.inheritedBaseURL = inheritedBaseURL
-        document.controlStyleDidChange = { [weak self] committed in
+        document.selectorStateDidChange = { [weak self] requiresLayout in
             self?.clientGeometry?.invalidate()
-            if committed { self?.formControlsChanged = true }
+            if requiresLayout { self?.formControlsChanged = true }
         }
         interaction.focus.isRendered = { [weak self] in self?.isRendered($0) == true }
     }

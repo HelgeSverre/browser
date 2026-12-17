@@ -1,6 +1,47 @@
 import CoreServices
 import Darwin
 import Foundation
+import Synchronization
+
+/// A writer can stage bytes before the tab receives its download. Track it from
+/// response acceptance through publication or cleanup, independent of the UI.
+package final class DownloadTransfers: Sendable {
+    private struct State {
+        var tasks: [Int: URLSessionTask] = [:]
+        var closed = false
+        var drained: (@MainActor @Sendable () -> Void)?
+    }
+    private let state = Mutex(State())
+
+    func accept(_ task: URLSessionTask) throws {
+        try state.withLock {
+            guard !$0.closed else { throw CancellationError() }
+            $0.tasks[task.taskIdentifier] = task
+        }
+    }
+
+    func finish(_ task: URLSessionTask) {
+        let drained = state.withLock { state -> (@MainActor @Sendable () -> Void)? in
+            state.tasks[task.taskIdentifier] = nil
+            guard state.tasks.isEmpty else { return nil }
+            defer { state.drained = nil }
+            return state.drained
+        }
+        if let drained { Task { @MainActor in drained() } }
+    }
+
+    /// Stop accepting new writers. Return true if the caller must wait for cleanup.
+    @MainActor
+    package func cancelForTermination(whenDrained: @escaping @MainActor @Sendable () -> Void) -> Bool {
+        let tasks = state.withLock { state in
+            state.closed = true
+            if !state.tasks.isEmpty && state.drained == nil { state.drained = whenDrained }
+            return Array(state.tasks.values)
+        }
+        for task in tasks { task.cancel() }
+        return !tasks.isEmpty
+    }
+}
 
 /// Once the session accepts the headers the response belongs to its own task.
 public struct Download: Sendable {
