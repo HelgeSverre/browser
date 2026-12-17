@@ -144,8 +144,8 @@ public actor BrowserSession {
         return "Browser/\(version) (\(platform))"
     }()
 
+    // Fetch's HTTP-redirect fetch algorithm rejects the next hop after twenty redirects.
     private static let maximumRedirects = 20
-    private static let maximumResponseBytes = 20 * 1_024 * 1_024
     private let session: URLSession
     private var cookieStore = CookieStore()
     package nonisolated let localStorage = LocalStorage()
@@ -161,8 +161,6 @@ public actor BrowserSession {
         copied.httpShouldSetCookies = false
         copied.httpCookieStorage = nil
         copied.urlCredentialStorage = nil
-        copied.timeoutIntervalForRequest = min(copied.timeoutIntervalForRequest, 30)
-        copied.timeoutIntervalForResource = min(copied.timeoutIntervalForResource, 120)
         session = URLSession(configuration: copied)
     }
 
@@ -263,8 +261,7 @@ public actor BrowserSession {
             requestPolicy: requestPolicy,
             opaqueImport: opaqueImport,
             method: method,
-            inspector: inspector,
-            streamLimit: nil
+            inspector: inspector
         ).response
     }
 
@@ -291,7 +288,8 @@ public actor BrowserSession {
             method: method,
             headers: headers,
             inspector: inspector,
-            streamLimit: max(0, min(maxBytes, Self.maximumResponseBytes))
+            streaming: true,
+            maxBytes: maxBytes
         )
         return ResponseStream(
             head: transfer.response,
@@ -317,7 +315,8 @@ public actor BrowserSession {
         method: FetchMethod,
         headers: AuthorRequestHeaders = .init(),
         inspector: NetworkLog.Source?,
-        streamLimit: Int?
+        streaming: Bool = false,
+        maxBytes: Int = .max
     ) async throws -> Transfer {
         let script: ScriptRequest
         do {
@@ -341,7 +340,8 @@ public actor BrowserSession {
             script: script,
             referrer: referrer,
             opaqueImport: opaqueImport,
-            streamLimit: streamLimit,
+            streaming: streaming,
+            maxBytes: maxBytes,
             inspector: inspector
         )
     }
@@ -358,7 +358,7 @@ public actor BrowserSession {
         referrer: RequestReferrer? = nil,
         opaqueImport: Bool = false,
         downloadFolder: URL? = nil,
-        streamLimit: Int? = nil,
+        streaming: Bool = false,
         maxBytes: Int = .max,
         inspector: NetworkLog.Source?
     ) async throws -> Transfer {
@@ -401,22 +401,22 @@ public actor BrowserSession {
                 }
                 hop?.prepare(&request)
                 let collector = ResponseCollector(
-                    limit: streamLimit ?? min(max(0, maxBytes), Self.maximumResponseBytes),
+                    limit: max(0, maxBytes),
                     downloadFolder: downloadFolder,
                     transfers: downloadTransfers,
                     hop: hop,
-                    streaming: streamLimit != nil
+                    streaming: streaming
                 )
                 let task = session.dataTask(with: request)
                 let result = try await collector.load(task)
                 let http = result.response
-                let awaitingDecision = streamLimit != nil || result.pending != nil
+                let awaitingDecision = streaming || result.pending != nil
                 var handedOff = false
                 defer {
                     if awaitingDecision && !handedOff { collector.cancel(task) }
                 }
                 try Task.checkCancellation()
-                var fields = try responseHeaders(http, streaming: streamLimit != nil)
+                var fields = responseHeaders(http)
                 let cookies = fields.removeValue(forKey: "set-cookie") ?? []
                 fields.removeValue(forKey: "set-cookie2")
                 var response = Response(
@@ -556,9 +556,7 @@ private struct Cookie: Sendable {
 }
 
 private struct CookieStore: Sendable {
-    private static let maximumCookieBytes = 4_096
-    private static let maximumCookiesPerDomain = 180
-    private static let maximumCookies = 3_000
+    // Cache eviction only causes a lookup to be recomputed. Cookies stay in the store.
     private static let maximumCachedLookups = 256
     private static let maximumBytesPerLookup = 8_192
     private var entries: [Cookie] = []
@@ -573,8 +571,7 @@ private struct CookieStore: Sendable {
 
     mutating func set(_ raw: String, for url: URL, from source: CookieSource) {
         if removeExpired() { invalidateLookups() }
-        guard url.isHTTP, raw.utf8.count <= Self.maximumCookieBytes,
-            let parsed = ParsedCookie(raw), let host = url.host?.lowercased()
+        guard url.isHTTP, let parsed = ParsedCookie(raw), let host = url.host?.lowercased()
         else { return }
         let domain: String
         let hostOnly: Bool
@@ -653,7 +650,6 @@ private struct CookieStore: Sendable {
                 creationOrder: creationOrder
             )
         )
-        enforceLimits(for: domain)
     }
 
     mutating func requestHeader(for url: URL, context: CookieContext) -> String? {
@@ -691,21 +687,6 @@ private struct CookieStore: Sendable {
     }
 
     private mutating func invalidateLookups() { lookups.removeAll(keepingCapacity: true) }
-
-    private mutating func enforceLimits(for domain: String) {
-        while entries.filter({ $0.domain == domain }).count > Self.maximumCookiesPerDomain,
-            let oldest = entries.indices.filter({ entries[$0].domain == domain }).min(by: {
-                entries[$0].creationOrder < entries[$1].creationOrder
-            })
-        {
-            entries.remove(at: oldest)
-        }
-        while entries.count > Self.maximumCookies,
-            let oldest = entries.indices.min(by: { entries[$0].creationOrder < entries[$1].creationOrder })
-        {
-            entries.remove(at: oldest)
-        }
-    }
 }
 
 private struct CookieLookup: Hashable {
@@ -759,6 +740,8 @@ private struct ParsedCookie {
         else { return nil }
         self.name = name
         value = String(first[first.index(after: equal)...]).trimmingCharacters(in: .whitespaces)
+        // RFC 6265bis §5.6 measures the name and value without the separator or attributes.
+        guard name.utf8.count + value.utf8.count <= 4096 else { return nil }
         for part in parts.dropFirst() {
             let text = part.trimmingCharacters(in: .whitespaces)
             guard !text.isEmpty else { continue }
@@ -873,15 +856,10 @@ private func parseHTTPDate(_ text: String) -> Date? {
     return nil
 }
 
-private func responseHeaders(_ response: HTTPURLResponse, streaming: Bool) throws -> [String: [String]] {
-    var remaining = streaming ? 128 * 1024 : Int.max
-    return try response.allHeaderFields.reduce(into: [:]) { headers, field in
+private func responseHeaders(_ response: HTTPURLResponse) -> [String: [String]] {
+    response.allHeaderFields.reduce(into: [:]) { headers, field in
         let name = String(describing: field.key).lowercased()
         let values = field.value as? [String] ?? [String(describing: field.value)]
-        for value in values {
-            remaining -= name.utf8.count + value.utf8.count + 4
-            guard remaining >= 0 else { throw BrowserSessionError.responseTooLarge }
-        }
         headers[name, default: []].append(contentsOf: values)
     }
 }

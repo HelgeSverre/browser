@@ -4,7 +4,6 @@ import Synchronization
 /// A tab owns this opt-in inspector. No session, request or response object is
 /// retained here. A navigation token keeps late callbacks out of a new document.
 public final class NetworkLog: Sendable {
-    static let previewLimit = 65_536
     package enum Kind: String, CaseIterable, Sendable {
         case document, styleSheet, script, image, font, fetch, other
     }
@@ -217,9 +216,6 @@ public final class NetworkLog: Sendable {
                     let now = ContinuousClock.now
                     let id = storage.nextID
                     storage.nextID &+= 1
-                    if storage.records.count == 256 {
-                        storage.bodies[storage.records.removeFirst().id] = nil
-                    }
                     storage.records.append(
                         Record(
                             id: id,
@@ -316,18 +312,16 @@ public final class NetworkLog: Sendable {
                     response.status == 200
                     ? "OK" : HTTPURLResponse.localizedString(forStatusCode: response.status)
                 record.responseHeaders = headers(response.headers)
-                record.mediaType = response.mimeType.map { bounded($0, limit: 256) }
+                record.mediaType = response.mimeType
                 record.decodedSize = decodedSize ?? response.data.count
                 if !record.fromCache && record.transferredSize == 0 {
                     record.transferredSize = record.decodedSize
                 }
                 guard let preview else { return }
-                // Copy the prefix so a slice cannot pin a much larger backing buffer.
-                let data = preview.withUnsafeBytes { Data($0.prefix(NetworkLog.previewLimit)) }
                 storage.bodies[capture.id] = Body(
-                    data: data,
+                    data: preview,
                     mediaType: record.mediaType,
-                    truncated: data.count < record.decodedSize,
+                    truncated: preview.count < record.decodedSize,
                     charset: response.charset
                 )
             }
@@ -371,23 +365,17 @@ extension NetworkLog.Timing {
     }
 }
 
-private func bounded(_ text: String, limit: Int) -> String {
-    String(decoding: text.utf8.prefix(limit), as: UTF8.self)
-}
-
 private func address(_ url: URL) -> String {
     if url.scheme?.lowercased() == "data" { return "data:…" }
     guard var components = URLComponents(url: url, resolvingAgainstBaseURL: true) else { return "" }
     components.user = nil
     components.password = nil
-    return bounded(components.string ?? "", limit: 4096)
+    return components.string ?? ""
 }
 
 private func headers(_ fields: [String: [String]]) -> [String: [String]] {
-    var remaining = 8192
     var result: [String: [String]] = [:]
     for (name, values) in fields {
-        guard name.utf8.count <= remaining else { continue }
         let key = name.lowercased()
         for value in values {
             let text: String
@@ -400,9 +388,6 @@ private func headers(_ fields: [String: [String]]) -> [String: [String]] {
             default:
                 text = value
             }
-            let size = key.utf8.count + text.utf8.count + 4
-            guard size <= remaining else { continue }
-            remaining -= size
             result[key, default: []].append(text)
         }
     }

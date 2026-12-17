@@ -152,7 +152,7 @@ struct ResourceLoadingTests {
         #expect(page.diagnostics == [.scriptPolicyRejected, .resourceLoadFailure])
     }
 
-    @Test func scriptPreparationLimitStillAllowsDocumentLoad() async throws {
+    @Test func emptyScriptSourcesDoNotPreventLaterScriptsFromLoading() async throws {
         let session = moduleSession()
         let page = Page(
             html: """
@@ -171,23 +171,21 @@ struct ResourceLoadingTests {
         )
         try await page.prepare(session: session)
         try await drainImports(on: page, session: session)
-        #expect(ModuleLoadingProtocol.paths.isEmpty)
+        #expect(ModuleLoadingProtocol.paths == ["/active.js"])
         #expect(page.title == "loaded 128")
-        #expect(page.diagnostics.contains(.scriptResourceLimit))
+        #expect(!page.diagnostics.contains(.scriptResourceLimit))
     }
 
-    @Test func scriptsInsertedAfterLoadShareTheDocumentRequestLimit() async throws {
+    @Test func scriptsInsertedAfterLoadCanFollowLargeModuleGraphs() async throws {
         let session = moduleSession()
-        let limit = 256
+        let inserted = 100
         let imports = (0..<160).map { "import './shared.js?part=\($0)';" }
-        // The parser script, static graph and dynamic import share one budget.
-        let remaining = limit - 1 - imports.count - 1
         let page = Page(
             html: """
                 <title></title><script src="/active.js"></script>
                 <script type=module>\(imports.joined())</script><script>
                 window.onload = () => import('./shared.js').then(() => {
-                  for (let i = 0; i <= \(remaining); ++i) {
+                  for (let i = 0; i < \(inserted); ++i) {
                     const script = document.createElement('script');
                     script.src = '/active.js';
                     script.onerror = () => document.title += 'E';
@@ -200,10 +198,9 @@ struct ResourceLoadingTests {
         )
         try await page.prepare(session: session)
         try await drainImports(on: page, session: session)
-        #expect(ModuleLoadingProtocol.paths.count == limit)
-        #expect(page.title.filter { $0 == "!" }.count == remaining + 1)
-        #expect(page.title.filter { $0 == "E" }.count == 1)
-        #expect(page.diagnostics == [.resourceLoadFailure])
+        #expect(page.title.filter { $0 == "!" }.count == inserted + 1)
+        #expect(!page.title.contains("E"))
+        #expect(page.diagnostics.isEmpty)
     }
 
     @Test(arguments: [false, true])
