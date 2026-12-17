@@ -12,13 +12,12 @@ package enum CSSColorFilter: Sendable {
     case sepia(Float)
 
     package static func parse(_ source: String) -> [Self]? {
-        guard !source.isEmpty, source.utf8.count <= 65_536 else { return nil }
         let input = source.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if input == "none" { return [] }
         var rest = input[...]
         var result: [Self] = []
         while !rest.isEmpty {
-            guard result.count < 32, let open = rest.firstIndex(of: "("),
+            guard let open = rest.firstIndex(of: "("),
                 let close = rest[open...].firstIndex(of: ")")
             else { return nil }
             let argument = rest[rest.index(after: open)..<close].trimmingCharacters(

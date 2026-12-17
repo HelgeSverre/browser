@@ -3,6 +3,13 @@ import Testing
 
 @Suite("DOM event dispatch")
 struct DOMEventTests {
+    @Test func clipboardFormatsRemainAvailableWhenAnotherFormatIsAdded() {
+        let store = DataTransfer()
+        for index in 0..<300 { store.setData(String(index), for: "text/x-\(index)") }
+        #expect(store.data(for: "text/x-0") == "0")
+        #expect(store.data(for: "text/x-299") == "299")
+    }
+
     @Test func captureAndBubbleFollowTheOriginalPathAfterReparenting() throws {
         let root = Node(tag: "root")
         let branch = Node(tag: "branch")

@@ -48,7 +48,9 @@ final class SelectControl {
     func indicatorCommand(in bounds: CGRect, color: Color, scale: Double) -> DrawCommand? {
         guard indicatorWidth > 0, bounds.width >= indicatorWidth, bounds.height >= 6 else { return nil }
         // Leave one point on either side of the chevron for the stroke.
-        let width = Int(ceil(min(scale, 4))) * 10
+        guard let width = Int(exactly: ceil(scale) * 10), width > 0, width <= Int.max / 4 / width else {
+            return nil
+        }
         if indicator?.width != width {
             guard
                 let context = CGContext(

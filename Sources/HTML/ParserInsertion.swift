@@ -76,8 +76,6 @@ package final class ParserInsertion {
         builder = Builder(insertion: point, ancestors: ancestors)
     }
 
-    package var pendingBytes: Int { tokenizer.pendingBytes }
-
     package func write(_ source: String, final: Bool = false) {
         var stream = tokenizer
         tokenizer = Tokenizer("", scriptingEnabled: true)

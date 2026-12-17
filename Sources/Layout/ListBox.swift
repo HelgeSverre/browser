@@ -33,7 +33,7 @@ extension Box {
                 row.lines.append(.fill(marker, row.color, radii: .zero))
             }
         }
-        return min(33_554_432, height * Double(node.listBoxSize))
+        return height * Double(node.listBoxSize)
     }
 }
 

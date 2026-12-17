@@ -16,7 +16,6 @@ extension Engine {
         // including when their inherited white-space mode preserves them.
         let items = box.flow.lazy
             .filter { !$0.isWhitespaceOnlyText }
-            .prefix(Self.gridTrackLimit)
             .sorted { $0.order < $1.order }
         let areas = gridAreas(box["grid-template-areas"])
         var columnAxis = gridAxis(
@@ -161,16 +160,21 @@ extension Engine {
 }
 
 extension Engine {
-    fileprivate static let gridTrackLimit = 4_096
-    fileprivate static let gridNestingLimit = 16
+    // CSS Grid §5.4 recommends supporting lines −10,000…10,000. Use
+    // this range for numeric expansion, where one integer can request
+    // more storage than is addressable. Explicit lists and actual items
+    // are already represented by the input and can grow beyond it.
+    private static let gridExpansionRange = 10_000
     fileprivate static let gridGrowthTolerance = 0.0001
 
     fileprivate enum GridAxis { case row, column }
 
-    fileprivate struct GridCell: Hashable {
+    fileprivate struct GridCell {
         let row: Int
         let column: Int
     }
+
+    private typealias GridOccupancy = [Int: IndexSet]
 
     fileprivate struct GridPlacement {
         var columns: Range<Int>
@@ -229,12 +233,11 @@ extension Engine {
 
         func shifted(_ range: Range<Int>?) -> Range<Int>? {
             guard let range else { return nil }
-            let start = min(Engine.gridTrackLimit - 1, max(0, range.lowerBound + offset))
-            return start..<min(Engine.gridTrackLimit, max(start + 1, range.upperBound + offset))
+            return (range.lowerBound + offset)..<(range.upperBound + offset)
         }
 
         mutating func extend(to end: Int) {
-            while tracks.count < min(end, Engine.gridTrackLimit) { tracks.append(implicit) }
+            while tracks.count < end { tracks.append(implicit) }
         }
     }
 
@@ -283,44 +286,37 @@ extension Engine {
         basis: Double,
         available: Double?,
         gap: Double,
-        fontSize: Double,
-        depth: Int = 0
+        fontSize: Double
     ) -> (tracks: [GridTrack], autoFit: Range<Int>?) {
-        guard !template.isEmpty, template != "none", depth < Self.gridNestingLimit else { return ([], nil) }
+        guard !template.isEmpty, template != "none" else { return ([], nil) }
         var tracks: [GridTrack] = []
         var autoRepeat: (range: Range<Int>, fit: Bool)?
         for token in gridTrackTokens(template) where !token.hasPrefix("[") {
             if token.hasPrefix("repeat(") && token.hasSuffix(")") {
                 let pieces = gridCommaParts(String(token.dropFirst(7).dropLast()))
                 guard pieces.count == 2 else { continue }
-                let group = gridTracks(
-                    pieces[1],
-                    basis: basis,
-                    available: available,
-                    gap: gap,
-                    fontSize: fontSize,
-                    depth: depth + 1
-                ).tracks
+                // Grid §7.2.3.1 does not allow repeat() inside another repeat().
+                let tokens = gridTrackTokens(pieces[1]).filter { !$0.hasPrefix("[") }
+                guard !tokens.contains(where: { $0.hasPrefix("repeat(") }) else { continue }
+                let group = tokens.map { gridTrack($0, basis: basis, fontSize: fontSize) }
                 guard !group.isEmpty else { continue }
                 let start = tracks.count
                 let automatic = pieces[0] == "auto-fill" || pieces[0] == "auto-fit"
-                let times = automatic ? 1 : min(Self.gridTrackLimit, max(0, Int(pieces[0]) ?? 0))
-                for _ in 0..<times {
-                    guard tracks.count < Self.gridTrackLimit else { break }
-                    tracks.append(contentsOf: group.prefix(Self.gridTrackLimit - tracks.count))
-                }
+                let times = automatic ? 1 : max(0, Int(pieces[0]) ?? 0)
+                let room = max(0, Self.gridExpansionRange - tracks.count)
+                let repetitions = min(times, max(1, room / group.count))
+                for _ in 0..<repetitions { tracks.append(contentsOf: group) }
                 if automatic, autoRepeat == nil {
                     autoRepeat = (start..<tracks.count, pieces[0] == "auto-fit")
                 }
             } else {
                 tracks.append(gridTrack(token, basis: basis, fontSize: fontSize))
             }
-            if tracks.count >= Self.gridTrackLimit { break }
         }
         guard let autoRepeat else { return (tracks, nil) }
 
         let group = Array(tracks[autoRepeat.range])
-        let maxExtra = (Self.gridTrackLimit - tracks.count) / group.count
+        let maxExtra = max(0, Self.gridExpansionRange - tracks.count) / group.count
         var surrounding = tracks
         surrounding.removeSubrange(autoRepeat.range)
         let times = gridAutoRepeatCount(
@@ -518,7 +514,7 @@ extension Engine {
             fontSize: container.fontSize
         )
         var tracks = template.tracks
-        while tracks.count < min(minimum, Self.gridTrackLimit) { tracks.append(implicit) }
+        while tracks.count < minimum { tracks.append(implicit) }
 
         // Resolve all lines against the explicit grid before growing it in either direction.
         let property = "grid-\(name)"
@@ -536,7 +532,7 @@ extension Engine {
             )
         }
         let first = placements.compactMap { $0.range?.lowerBound }.min() ?? 0
-        let offset = min(Self.gridTrackLimit - tracks.count, max(0, -first))
+        let offset = max(0, -first)
         if offset > 0 { tracks.insert(contentsOf: repeatElement(implicit, count: offset), at: 0) }
         if tracks.isEmpty { tracks.append(implicit) }
         return GridTrackList(
@@ -576,7 +572,7 @@ extension Engine {
         areas: [String: GridPlacement],
         dense: Bool
     ) -> [GridPlacement] {
-        var used: Set<GridCell> = []
+        var used: GridOccupancy = [:]
         let candidates = items.enumerated().map { index, item in
             let area = areas[item["grid-area"]]
             let column = columns.placements[index]
@@ -670,48 +666,40 @@ extension Engine {
         // Grid author-facing lines are one-based. A negative line counts back
         // from the final line of the explicit grid, before implicit tracks are
         // added by any placed item.
-        if line > 0 { return min(Self.gridTrackLimit, line - 1) }
-        return max(-Self.gridTrackLimit, explicitTrackCount + line + 1)
+        if line > 0 { return min(max(explicitTrackCount, Self.gridExpansionRange), line - 1) }
+        return max(-Self.gridExpansionRange, explicitTrackCount + line + 1)
     }
 
     fileprivate func gridSpanValue(_ value: String) -> Int? {
         let pieces = value.split(whereSeparator: \.isWhitespace)
         guard pieces.first == "span" else { return nil }
-        return pieces.dropFirst().first.flatMap { Int($0) }.map { min(Self.gridTrackLimit, max(1, $0)) }
+        return pieces.dropFirst().first.flatMap { Int($0) }.map { min(Self.gridExpansionRange, max(1, $0)) }
     }
 
-    fileprivate func gridFind(used: Set<GridCell>, rows: Range<Int>, columnSpan: Int, startColumn: Int) -> Int
-    {
-        let span = min(Self.gridTrackLimit, max(1, columnSpan))
-        var column = min(Self.gridTrackLimit - span, max(0, startColumn))
-        while column + span <= Self.gridTrackLimit {
-            let placement = GridPlacement(columns: column..<(column + span), rows: rows)
-            if !gridIntersects(used, placement) { return column }
+    private func gridFind(used: GridOccupancy, rows: Range<Int>, columnSpan: Int, startColumn: Int) -> Int {
+        var column = startColumn
+        while gridIntersects(used, GridPlacement(columns: column..<(column + columnSpan), rows: rows)) {
             column += 1
         }
-        return min(Self.gridTrackLimit - span, column)
+        return column
     }
 
-    fileprivate func gridAutoRowPlacement(
-        used: Set<GridCell>,
+    private func gridAutoRowPlacement(
+        used: GridOccupancy,
         columnCount: Int,
         columnSpan: Int,
         rowSpan: Int,
         startRow: Int,
         startColumn: Int
     ) -> GridPlacement {
-        let columns = min(Self.gridTrackLimit, max(1, max(columnCount, columnSpan)))
-        let horizontalSpan = min(columns, max(1, columnSpan))
-        let verticalSpan = min(Self.gridTrackLimit, max(1, rowSpan))
-        let lastRow = Self.gridTrackLimit - verticalSpan
-        var row = min(lastRow, max(0, startRow))
-        var column = max(0, startColumn)
+        var row = startRow
+        var column = startColumn
 
-        while row <= lastRow {
-            while column + horizontalSpan <= columns {
+        while true {
+            while column + columnSpan <= columnCount {
                 let placement = GridPlacement(
-                    columns: column..<(column + horizontalSpan),
-                    rows: row..<(row + verticalSpan)
+                    columns: column..<(column + columnSpan),
+                    rows: row..<(row + rowSpan)
                 )
                 if !gridIntersects(used, placement) { return placement }
                 column += 1
@@ -719,37 +707,24 @@ extension Engine {
             row += 1
             column = 0
         }
-
-        return GridPlacement(
-            columns: 0..<horizontalSpan,
-            rows: lastRow..<(lastRow + verticalSpan)
-        )
     }
 
-    fileprivate func gridFindRow(used: Set<GridCell>, columns: Range<Int>, rowSpan: Int, startRow: Int) -> Int
-    {
-        let span = min(Self.gridTrackLimit, max(1, rowSpan))
-        var row = min(Self.gridTrackLimit - span, max(0, startRow))
-        while row + span <= Self.gridTrackLimit,
-            (0..<span).contains(where: { offset in
-                columns.contains { used.contains(GridCell(row: row + offset, column: $0)) }
-            })
-        { row += 1 }
-        return min(Self.gridTrackLimit - span, row)
-    }
-
-    fileprivate func gridIntersects(_ used: Set<GridCell>, _ placement: GridPlacement) -> Bool {
-        for row in placement.rows {
-            for column in placement.columns where used.contains(GridCell(row: row, column: column)) {
-                return true
-            }
+    private func gridFindRow(used: GridOccupancy, columns: Range<Int>, rowSpan: Int, startRow: Int) -> Int {
+        var row = startRow
+        while gridIntersects(used, GridPlacement(columns: columns, rows: row..<(row + rowSpan))) {
+            row += 1
         }
-        return false
+        return row
     }
 
-    fileprivate func gridOccupy(_ placement: GridPlacement, used: inout Set<GridCell>) {
+    // Store occupied column intervals rather than materializing every cell of a span.
+    private func gridIntersects(_ used: GridOccupancy, _ placement: GridPlacement) -> Bool {
+        placement.rows.contains { used[$0]?.intersects(integersIn: placement.columns) == true }
+    }
+
+    private func gridOccupy(_ placement: GridPlacement, used: inout GridOccupancy) {
         for row in placement.rows {
-            for column in placement.columns { used.insert(GridCell(row: row, column: column)) }
+            used[row, default: IndexSet()].insert(integersIn: placement.columns)
         }
     }
 
@@ -805,8 +780,8 @@ extension Engine {
             !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         }
         var cells: [String: [GridCell]] = [:]
-        for (row, text) in rows.prefix(Self.gridTrackLimit).enumerated() {
-            for (column, name) in text.split(whereSeparator: \.isWhitespace).prefix(Self.gridTrackLimit)
+        for (row, text) in rows.enumerated() {
+            for (column, name) in text.split(whereSeparator: \.isWhitespace)
                 .enumerated() where name != "."
             {
                 cells[String(name), default: []].append(GridCell(row: row, column: column))

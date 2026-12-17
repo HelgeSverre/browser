@@ -1,4 +1,5 @@
 import Foundation
+import Platform
 
 /// A parsed media query evaluated against the viewport supplied by the embedding document.
 ///
@@ -104,7 +105,7 @@ private indirect enum MediaConditionExpression: Sendable {
 }
 
 private struct MediaQueryParser {
-    private static let maximumNesting = 64
+    private let stack = NativeStackLimit()
     private let source: String
 
     init(_ source: String) {
@@ -121,7 +122,7 @@ private struct MediaQueryParser {
             return parseTypeQuery(remainder, negated: true)
         }
         if source.first == "(" || isGeneralEnclosedFunction(source) {
-            return parseCondition(source, depth: 0, allowsOr: true)
+            return parseCondition(source, allowsOr: true)
         }
         return parseTypeQuery(source, negated: false)
     }
@@ -137,24 +138,24 @@ private struct MediaQueryParser {
             }
         guard !remainder.isEmpty else { return negated ? .negated(result) : result }
         guard let condition = consumingKeyword("and", from: remainder) else { return nil }
-        guard let conditionResult = parseCondition(condition, depth: 0, allowsOr: false) else { return nil }
+        guard let conditionResult = parseCondition(condition, allowsOr: false) else { return nil }
         result = .conjunction(result, conditionResult)
         return negated ? .negated(result) : result
     }
 
-    private func parseCondition(_ source: String, depth: Int, allowsOr: Bool) -> MediaConditionExpression? {
-        guard depth < Self.maximumNesting else { return nil }
+    private func parseCondition(_ source: String, allowsOr: Bool) -> MediaConditionExpression? {
+        guard stack.hasSpace else { return nil }
         let text = source.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return nil }
         if let remainder = consumingKeyword("not", from: text) {
-            return parseMediaInParens(remainder, depth: depth + 1).map(MediaConditionExpression.negated)
+            return parseMediaInParens(remainder).map(MediaConditionExpression.negated)
         }
         guard let parts = splitCondition(text), let first = parts.terms.first else { return nil }
         if parts.connectors.contains("or"), !allowsOr { return nil }
         guard Set(parts.connectors).count <= 1 else { return nil }
-        var result = parseMediaInParens(first, depth: depth + 1)
+        var result = parseMediaInParens(first)
         for (connector, term) in zip(parts.connectors, parts.terms.dropFirst()) {
-            guard let termResult = parseMediaInParens(term, depth: depth + 1), let prior = result else {
+            guard let termResult = parseMediaInParens(term), let prior = result else {
                 return nil
             }
             result = connector == "and" ? .conjunction(prior, termResult) : .disjunction(prior, termResult)
@@ -162,14 +163,14 @@ private struct MediaQueryParser {
         return result
     }
 
-    private func parseMediaInParens(_ source: String, depth: Int) -> MediaConditionExpression? {
-        guard depth < Self.maximumNesting else { return nil }
+    private func parseMediaInParens(_ source: String) -> MediaConditionExpression? {
+        guard stack.hasSpace else { return nil }
         let text = source.trimmingCharacters(in: .whitespacesAndNewlines)
         if text.first == "(", let close = matchingParen(in: text, from: text.startIndex),
             text.index(after: close) == text.endIndex
         {
             let contents = String(text[text.index(after: text.startIndex)..<close])
-            if let condition = parseCondition(contents, depth: depth + 1, allowsOr: true) {
+            if let condition = parseCondition(contents, allowsOr: true) {
                 return condition
             }
             return parseFeature(contents) ?? .constant(.unknown)

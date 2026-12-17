@@ -51,24 +51,13 @@ package final class DataTransfer {
         return first
     }
 
-    /// Replace in list order only after checking capacity. A read-only or
-    /// disconnected store ignores writes and never needs additional space.
-    package func setData(_ value: String, for format: String, byteLimit: Int) -> Bool {
-        guard writable else { return true }
+    package func setData(_ value: String, for format: String) {
+        guard writable else { return }
         let type = Self.format(format).type
         let previous = items.firstIndex { $0.type == type }
-        guard previous != nil || items.count < 256 else { return false }
-        var available = byteLimit
-        for item in items where item.type != type {
-            available -= item.type.utf8.count + item.value.utf8.count
-        }
-        guard type.utf8.count <= available, value.utf8.count <= available - type.utf8.count else {
-            return false
-        }
         if let previous { items.remove(at: previous) }
         items.append((type, value))
         revision += 1
-        return true
     }
 
     package func clearData(_ format: String?) {

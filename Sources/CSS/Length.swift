@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import Platform
 
 /// Resolves the CSS `<length-percentage>` values used during layout.
 ///
@@ -41,7 +42,7 @@ package struct CSSLength {
 
     package func resolve(_ value: String, basis: Double) -> Double? {
         switch evaluate(value, basis: basis) {
-        case .length(let length): return min(33_554_431, max(-33_554_431, length))
+        case .length(let length): return length
         case .number(0): return 0
         default: return nil
         }
@@ -50,7 +51,6 @@ package struct CSSLength {
     /// For a percentage-only property the expression must stay independent
     /// of font and viewport units. A basis of 100 preserves percentage units.
     static func calculatedPercentage(_ value: String) -> Double? {
-        guard value.utf8.count <= 65_536 else { return nil }
         var parser = LengthExpressionParser(
             fontSize: 0,
             rootFontSize: 0,
@@ -66,7 +66,7 @@ package struct CSSLength {
 
     /// Preserve a number-valued calculation for properties such as line-height.
     package func evaluate(_ value: String, basis: Double) -> Value? {
-        guard !value.isEmpty, value.utf8.count <= 65_536 else { return nil }
+        guard !value.isEmpty else { return nil }
         var parser = LengthExpressionParser(
             fontSize: fontSize,
             rootFontSize: rootFontSize,
@@ -80,7 +80,7 @@ package struct CSSLength {
 }
 
 private struct LengthExpressionParser {
-    private var depth = 0
+    private let stack = NativeStackLimit()
     typealias Value = CSSLength.Value
     private enum Token: Equatable {
         case number(Double, String)
@@ -174,9 +174,7 @@ private struct LengthExpressionParser {
         }
     }
     private mutating func primary() -> Value? {
-        guard depth < 48 else { return nil }
-        depth += 1
-        defer { depth -= 1 }
+        guard stack.hasSpace else { return nil }
         if accept("+") { return primary() }
         if accept("-") { return primary().map { map($0) { -$0 } } }
         if accept("(") {

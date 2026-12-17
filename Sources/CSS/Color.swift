@@ -1,14 +1,14 @@
 import Foundation
+import Platform
 
 /// Parses an absolute CSS color into unpremultiplied, gamma-encoded sRGB.
 /// `currentColor` intentionally remains unresolved: it is a property-level
 /// dependency and is handled by cascade/layout.
 package func parseColor(_ source: String) -> SIMD4<Float>? {
-    guard source.utf8.count <= 65_536 else { return nil }
-    return parseColor(source.trimmingCharacters(in: .cssWhitespace).lowercased(), depth: 0)
+    return parseNormalizedColor(source.trimmingCharacters(in: .cssWhitespace).lowercased())
 }
 
-private func parseColor(_ input: String, depth: Int) -> SIMD4<Float>? {
+private func parseNormalizedColor(_ input: String) -> SIMD4<Float>? {
     guard !input.isEmpty, input != "currentcolor" else { return nil }
     if input == "transparent" { return SIMD4<Float>(0, 0, 0, 0) }
     if input.first == "#" { return parseHexColor(String(input.dropFirst())) }
@@ -24,14 +24,14 @@ private func parseColor(_ input: String, depth: Int) -> SIMD4<Float>? {
     case "oklab": return parseOKLab(body)
     case "oklch": return parseOKLCH(body)
     case "color": return parseColorFunction(body)
-    case "color-mix" where depth < 16: return parseSRGBMix(body, depth: depth + 1)
+    case "color-mix" where NativeStackLimit().hasSpace: return parseSRGBMix(body)
     default: return nil
     }
 }
 
 /// CSS Color 5 §3. Omitted weights share the unused percentage. Interpolate in
 /// premultiplied sRGB, then apply any remaining transparency to alpha alone.
-private func parseSRGBMix(_ body: String, depth: Int) -> SIMD4<Float>? {
+private func parseSRGBMix(_ body: String) -> SIMD4<Float>? {
     let arguments = CSSComponentScanner.splitTopLevel(body, separator: ",", keepEmptyLast: true)
     guard arguments.count >= 2, splitWhitespace(arguments[0]) == ["in", "srgb"] else { return nil }
     var specified = SIMD4<Double>.zero
@@ -40,7 +40,7 @@ private func parseSRGBMix(_ body: String, depth: Int) -> SIMD4<Float>? {
     var total = 0.0
     var omitted = 0
     for (index, argument) in arguments.dropFirst().enumerated() {
-        guard let item = mixItem(argument, depth: depth) else { return nil }
+        guard let item = mixItem(argument) else { return nil }
         if arguments.count == 2 {
             var color = item.color
             color.w *= Float((item.percentage ?? 100) / 100)
@@ -70,17 +70,17 @@ private func parseSRGBMix(_ body: String, depth: Int) -> SIMD4<Float>? {
     return SIMD4<Float>(result)
 }
 
-private func mixItem(_ argument: String, depth: Int) -> (color: SIMD4<Float>, percentage: Double?)? {
+private func mixItem(_ argument: String) -> (color: SIMD4<Float>, percentage: Double?)? {
     let parts = splitWhitespace(argument)
     guard (1...2).contains(parts.count) else { return nil }
     if parts.count == 1 {
-        guard let color = parseColor(parts[0], depth: depth) else { return nil }
+        guard let color = parseNormalizedColor(parts[0]) else { return nil }
         return (color, nil)
     }
-    if let weight = mixPercentage(parts[1]), let color = parseColor(parts[0], depth: depth) {
+    if let weight = mixPercentage(parts[1]), let color = parseNormalizedColor(parts[0]) {
         return (color, weight)
     }
-    guard let weight = mixPercentage(parts[0]), let color = parseColor(parts[1], depth: depth)
+    guard let weight = mixPercentage(parts[0]), let color = parseNormalizedColor(parts[1])
     else { return nil }
     return (color, weight)
 }

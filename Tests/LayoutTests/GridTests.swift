@@ -42,6 +42,22 @@ struct GridTests {
         #expect(result.frames[ObjectIdentifier(later)]?.minX == 40)
     }
 
+    @Test func placesItemsBeyondTheFirstSeveralThousandTracks() {
+        let engine = makeEngine()
+        let grid = box(
+            "div",
+            style: ["display": "grid", "grid-template-columns": "repeat(4200, 1px)"],
+            engine: engine
+        )
+        let item = box("div", style: ["grid-column": "4200"], engine: engine, parent: grid)
+        grid.children = [item]
+        _ = engine.grid(grid, width: 4200, height: nil)
+        #expect(item.frame.minX == 4199)
+        grid.children = (0..<4200).map { _ in box("div", engine: engine, parent: grid) }
+        _ = engine.grid(grid, width: 4200, height: nil)
+        #expect(grid.children.last?.frame.minX == 4199)
+    }
+
     @Test("fixed and flexible columns share the available inline space")
     func sizesFlexibleTracks() {
         let engine = makeEngine()

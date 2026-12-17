@@ -3,12 +3,14 @@ import CoreText
 import DOM
 import Foundation
 import Graphics
+import Platform
 
 // Preserve fractional values until a CSS length becomes a layout distance.
 extension Double {
     func layoutUnit(_ rounding: FloatingPointRoundingRule = .towardZero, scale: Double = 1) -> Double {
         let units = 64 * scale
-        return (self * units).rounded(rounding) / units
+        let scaled = self * units
+        return scaled.isFinite ? scaled.rounded(rounding) / units : self
     }
 }
 
@@ -527,10 +529,10 @@ final class Box {
         let insets: CGSize
 
         func width(forHeight height: Double) -> Double {
-            min(33_554_431, max(0, height - insets.height) * value + insets.width)
+            min(Double.greatestFiniteMagnitude, max(0, height - insets.height) * value + insets.width)
         }
         func height(forWidth width: Double) -> Double {
-            min(33_554_431, max(0, width - insets.width) / value + insets.height)
+            min(Double.greatestFiniteMagnitude, max(0, width - insets.width) / value + insets.height)
         }
     }
     var frame = CGRect.zero
@@ -647,7 +649,7 @@ final class Box {
         let size =
             CSSLength(fontSize: parentSize, viewport: engine.viewport)
             .resolve(style["font-size"] ?? "", basis: parentSize) ?? parentSize
-        fontSize = min(max(size, 0), 4096)
+        fontSize = max(size, 0)
         rootFontSize = node.tag == "html" ? fontSize : parent?.rootFontSize ?? 16
         let lengths = CSSLength(fontSize: fontSize, viewport: engine.viewport, rootFontSize: rootFontSize)
         fontCascade = engine.fonts.cascade(
@@ -666,13 +668,13 @@ final class Box {
         fontMetrics = FontMetrics(font, scale: engine.scale)
         var computed = style
         switch lengths.evaluate(line, basis: fontSize) {
-        case .number(let factor) where factor >= 0 && factor * fontSize <= 33_554_431:
+        case .number(let factor) where factor >= 0 && (factor * fontSize).isFinite:
             // A unitless multiplier is inherited and applied to each element's own font.
             // The line box consumes the font size as a layout distance, independent of
             // CoreText's fractional point size used for shaping.
             let layoutFontSize = fontSize.layoutUnit(.toNearestOrAwayFromZero)
             lineHeight = (factor * layoutFontSize).layoutUnit(scale: engine.scale)
-        case .length(let pixels) where (0...33_554_431).contains(pixels):
+        case .length(let pixels) where pixels >= 0:
             lineHeight = pixels.layoutUnit(.toNearestOrAwayFromZero, scale: engine.scale)
             computed["line-height"] = "\(lineHeight)px"
         default:
@@ -789,6 +791,7 @@ final class Engine {
         let responsiveFont = hasViewportTypography(cascaded)
         let style = resolvedFontSize(in: cascaded, parent: parent)
         let box = Box(node: node, style: style, parent: parent, engine: self)
+        guard NativeStackLimit().hasSpace else { return box }
         if box.display == "inline", box["outline-style"].lowercased() == "solid" {
             inlineOutlines.insert(ObjectIdentifier(node))
         }
@@ -1059,6 +1062,7 @@ final class Engine {
         percentagesAreAuto: Bool = false,
         maxContent: Bool = false
     ) -> Double {
+        guard NativeStackLimit().hasSpace else { return 0 }
         prepare(box, width: width)
         if let size = box.dimension("width", width, percentagesAreAuto: percentagesAreAuto) { return size }
         return intrinsicContentWidth(
@@ -1152,6 +1156,7 @@ final class Engine {
         forcedHeightIsDefinite: Bool = true,
         parent: BlockParent? = nil
     ) {
+        guard NativeStackLimit().hasSpace else { return }
         prepare(box, width: width)
         box.overflowExtent = .zero
         box.ellipsized = nil

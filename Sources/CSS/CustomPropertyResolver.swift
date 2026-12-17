@@ -1,4 +1,5 @@
 import Foundation
+import Platform
 
 /// Resolve the winning declarations for one element. Inherited custom properties
 /// have already been computed in their parent's scope.
@@ -20,13 +21,13 @@ struct CustomPropertyResolver {
 
     mutating func resolve(_ name: String) -> String? {
         var cycleStart: Int?
-        return resolve(name, depth: 0, cycleStart: &cycleStart)
+        return resolve(name, cycleStart: &cycleStart)
     }
 
     /// A back edge keeps every member of the component pending until its
     /// earliest dependency finishes. A sibling can still point into that
     /// cycle, even after the first recursive call has returned.
-    private mutating func resolve(_ name: String, depth: Int, cycleStart: inout Int?) -> String? {
+    private mutating func resolve(_ name: String, cycleStart: inout Int?) -> String? {
         switch states[name] {
         case .computed(let value): return value
         case .evaluating(let start):
@@ -40,7 +41,7 @@ struct CustomPropertyResolver {
         pending.append(name)
 
         var root: Int?
-        let replacement = substitute(value, depth: depth, cycleStart: &root)
+        let replacement = substitute(value, cycleStart: &root)
         if let root, root < index {
             cycleStart = min(cycleStart ?? root, root)
             return nil
@@ -52,28 +53,26 @@ struct CustomPropertyResolver {
         return result
     }
 
-    private mutating func substitute(_ value: String, depth: Int, cycleStart: inout Int?) -> String? {
-        guard depth < 128, value.utf8.count <= 131_072 else { return nil }
+    private mutating func substitute(_ value: String, cycleStart: inout Int?) -> String? {
+        guard NativeStackLimit().hasSpace else { return nil }
         var cursor = value.startIndex
         var output = SerializedComponents()
         var invalid = false
-        var count = 0
         while let start = value.nextVariable(from: cursor) {
-            count += 1
             let open = value.index(start, offsetBy: 3)
-            guard count <= 128, let close = matchingParen(in: value, from: open) else { return nil }
+            guard let close = matchingParen(in: value, from: open) else { return nil }
             let arguments = value[value.index(after: open)..<close]
             let comma = arguments.firstIndex(of: ",")
             guard let name = customPropertyName(arguments[..<(comma ?? close)]) else { return nil }
 
-            var replacement = resolve(name, depth: depth + 1, cycleStart: &cycleStart)
+            var replacement = resolve(name, cycleStart: &cycleStart)
             // Only a selected fallback creates dependencies. Keep all commas
             // after the first, and distinguish an empty fallback from no fallback.
             if replacement == nil, let comma {
                 let fallback = arguments[value.index(after: comma)...].trimmingCharacters(
                     in: .cssWhitespace
                 )
-                replacement = substitute(fallback, depth: depth + 1, cycleStart: &cycleStart)
+                replacement = substitute(fallback, cycleStart: &cycleStart)
             }
             if let replacement {
                 guard output.append(value[cursor..<start]), output.append(replacement)
@@ -87,7 +86,7 @@ struct CustomPropertyResolver {
             cursor = value.index(after: close)
         }
         guard !invalid else { return nil }
-        if count == 0 { return value }
+        if cursor == value.startIndex { return value }
         guard output.append(value[cursor...]) else { return nil }
         return output.value
     }
@@ -110,10 +109,11 @@ private struct SerializedComponents {
     private var trailingComment: TrailingComment?
     private var byteCount = 0
 
-    var value: String? {
-        guard byteCount <= 131_072 else { return nil }
-        return segments.joined()
-    }
+    // CSS Variables §3.3 requires a bound on var() expansion to prevent
+    // exponential growth. It applies only to the substituted token stream.
+    private static let maximumExpandedBytes = 131_072
+
+    var value: String { segments.joined() }
 
     mutating func append<S: StringProtocol>(_ fragment: S) -> Bool where S.SubSequence == Substring {
         var incoming = String(fragment)
@@ -147,7 +147,7 @@ private struct SerializedComponents {
         } else {
             trailingComment = nil
         }
-        return byteCount <= 131_072
+        return byteCount <= Self.maximumExpandedBytes
     }
 
     private mutating func discardTrailingComment() {

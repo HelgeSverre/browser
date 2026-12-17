@@ -704,9 +704,7 @@ private struct InlineLineAccumulator {
 
     private func rebalancedLines(requiring box: Box? = nil) -> [InlineLine]? {
         let lineCount = pending.count
-        // The search compares pairs of break opportunities. Limit the
-        // text to 128 words including their intervening spaces.
-        guard lineCount > 1, pending.reduce(0, { $0 + $1.items.count + 1 }) <= 256 else { return nil }
+        guard lineCount > 1 else { return nil }
 
         var text: [InlineItem] = []
         for (index, line) in pending.enumerated() {
