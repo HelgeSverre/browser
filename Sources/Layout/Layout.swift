@@ -353,8 +353,18 @@ public final class LayoutEngine {
         renderedText().position(at: point, scroll: scroll, extendingFrom: anchor)
     }
 
-    package func textSelection(at point: CGPoint, scroll: Double) -> TextSelection? {
-        renderedText().selection(at: point, scroll: scroll)
+    package func textSelection(
+        at point: CGPoint,
+        scroll: Double,
+        granularity: TextGranularity = .character,
+        extendingFrom anchor: Int? = nil
+    ) -> TextSelection? {
+        renderedText().selection(
+            at: point,
+            scroll: scroll,
+            granularity: granularity,
+            extendingFrom: anchor
+        )
     }
 
     package func textControlPosition(in control: Node, at point: CGPoint, scroll: Double) -> Int? {
