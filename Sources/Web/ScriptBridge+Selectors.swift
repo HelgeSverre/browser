@@ -2,17 +2,46 @@ import CSS
 import DOM
 import JavaScript
 
-private final class NodeListSource {
+enum CollectionKind {
+    case html
+    case options(Node)
+    case formControls, nodeList, radioGroup
+
+    var named: Bool {
+        switch self {
+        case .html, .options, .formControls: true
+        case .nodeList, .radioGroup: false
+        }
+    }
+}
+
+final class CollectionSource {
+    let kind: CollectionKind
     let nodes: () -> [Node]
 
-    init(_ nodes: @escaping () -> [Node]) {
+    init(_ kind: CollectionKind, _ nodes: @escaping () -> [Node]) {
+        self.kind = kind
         self.nodes = nodes
     }
 
-    static func from(_ receiver: JSValue) throws -> NodeListSource {
-        guard case .object(let object) = receiver, let source = object.hostState as? NodeListSource else {
-            throw JSError.type("Expected a NodeList")
+    static func from(_ receiver: JSValue) throws -> CollectionSource {
+        guard case .object(let object) = receiver, let source = object.hostState as? CollectionSource else {
+            throw JSError.type("Expected a collection")
         }
+        return source
+    }
+
+    static func from(_ receiver: JSValue, named: Bool) throws -> CollectionSource {
+        let source = try from(receiver)
+        guard source.kind.named == named else {
+            throw JSError.type(named ? "Expected an HTMLCollection" : "Expected a NodeList")
+        }
+        return source
+    }
+
+    static func radioGroup(_ receiver: JSValue) throws -> CollectionSource {
+        let source = try from(receiver)
+        guard case .radioGroup = source.kind else { throw JSError.type("Expected a RadioNodeList") }
         return source
     }
 }
@@ -21,21 +50,68 @@ struct CollectionInterfaces {
     let nodeList: JSObject
     let htmlCollection: JSObject
     let optionsCollection: JSObject
+    let radioNodeList: JSObject
+    let formControlsCollection: JSObject
 
     init(_ bridge: ScriptBridge) {
         let context = bridge.context
-        nodeList = context.installHostInterface("NodeList") { interface in
+        func installList(_ interface: JSHostInterface, named: Bool) {
             interface.getter("length") { receiver in
-                .number(Double(try NodeListSource.from(receiver).nodes().count))
+                .number(Double(try CollectionSource.from(receiver, named: named).nodes().count))
             }
             interface.method("item", length: 1) { [weak bridge] receiver, arguments in
-                let source = try NodeListSource.from(receiver)
+                let source = try CollectionSource.from(receiver, named: named)
                 return try bridge?.collectionItem(arguments, nodes: source.nodes) ?? .null
             }
+        }
+
+        nodeList = context.installHostInterface("NodeList") { interface in
+            installList(interface, named: false)
             context.installValueIterable(on: interface.prototype)
         }
-        htmlCollection = context.installHostInterface("HTMLCollection")
+        htmlCollection = context.installHostInterface("HTMLCollection") { interface in
+            installList(interface, named: true)
+            interface.method("namedItem", length: 1) { [weak bridge] receiver, arguments in
+                let source = try CollectionSource.from(receiver, named: true)
+                guard let bridge, let name = arguments.first else { throw JSError.type("Missing name") }
+                return try bridge.wrap(
+                    ScriptBridge.namedItem(bridge.context.string(name), nodes: source.nodes())
+                )
+            }
+        }
         context.installArrayLikeIterator(on: htmlCollection)
+        radioNodeList = context.installHostInterface("RadioNodeList", inheriting: nodeList) { interface in
+            interface.accessor(
+                "value",
+                get: { receiver in
+                    let nodes = try CollectionSource.radioGroup(receiver).nodes()
+                    guard let radio = nodes.first(where: { $0.checkableType == .radio && $0.inputChecked })
+                    else { return .string("") }
+                    return .string(radio["value"] ?? "on")
+                },
+                set: { [weak bridge] receiver, value in
+                    guard let bridge else { return }
+                    let source = try CollectionSource.radioGroup(receiver)
+                    let value = try bridge.context.string(value)
+                    let radio = source.nodes().first {
+                        $0.checkableType == .radio && ($0["value"] ?? "on").utf8.elementsEqual(value.utf8)
+                    }
+                    radio?.inputChecked = true
+                }
+            )
+        }
+        formControlsCollection = context.installHostInterface(
+            "HTMLFormControlsCollection",
+            inheriting: htmlCollection
+        ) { interface in
+            interface.method("namedItem", length: 1) { [weak bridge] receiver, arguments in
+                let source = try CollectionSource.from(receiver)
+                guard let bridge, case .formControls = source.kind, let name = arguments.first else {
+                    throw JSError.type("Expected an HTMLFormControlsCollection and a name")
+                }
+                return try bridge.namedControl(bridge.context.string(name), nodes: source.nodes) ?? .null
+            }
+        }
         let options = WebInterface.webHTMLOptionsCollection
         optionsCollection = context.installHostInterface(options.rawValue, inheriting: htmlCollection) {
             bridge.installSelectionMembers(on: $0, kind: options)
@@ -71,6 +147,8 @@ extension ScriptBridge {
     func installElementCollections(on object: JSObject, scope: Node) {
         if scope.htmlInterface == .webHTMLSelectElement {
             installCollectionIndices(on: object, select: scope, nodes: { scope.options })
+        } else if scope.htmlInterface == .webHTMLFormElement {
+            installCollectionIndices(on: object, nodes: { scope.formControls })
         }
         object.defineHostFunction("getElementsByTagName") { [weak self, weak scope] arguments in
             guard let self, let scope else { return .null }
@@ -165,12 +243,12 @@ extension ScriptBridge {
 
     static func namedItem(_ key: String, nodes: [Node]) -> Node? {
         guard !key.isEmpty else { return nil }
-        return nodes.first { $0["id"] == key || ($0.namespace == .html && $0["name"] == key) }
+        return nodes.first { matchesName($0, key) }
     }
 
     private func installCollectionIndices(
         on list: JSObject,
-        named: Bool = false,
+        kind: CollectionKind = .nodeList,
         select: Node? = nil,
         nodes: @escaping () -> [Node]
     ) {
@@ -183,7 +261,7 @@ extension ScriptBridge {
             keys: { [weak list] in
                 let elements = nodes()
                 var keys = elements.indices.map(String.init)
-                guard named else { return keys }
+                guard kind.named else { return keys }
                 var seen = Set(keys)
                 for node in elements {
                     for key in [node["id"], node.namespace == .html ? node["name"] : nil].compactMap({ $0 })
@@ -201,40 +279,48 @@ extension ScriptBridge {
                     let entries = nodes()
                     return entries.indices.contains(index) ? wrap(entries[index]) : nil
                 }
-                guard named, list?.inheritsStoredProperty(key) == false else { return nil }
+                guard kind.named, list?.inheritsStoredProperty(key) == false else { return nil }
+                if case .formControls = kind { return namedControl(key, nodes: nodes) }
                 return Self.namedItem(key, nodes: nodes()).map(wrap)
             }
         )
     }
 
+    private static func matchesName(_ node: Node, _ key: String) -> Bool {
+        node["id"]?.utf8.elementsEqual(key.utf8) == true
+            || (node.namespace == .html && node["name"]?.utf8.elementsEqual(key.utf8) == true)
+    }
+
+    fileprivate func namedControl(_ key: String, nodes: @escaping () -> [Node]) -> JSValue? {
+        guard !key.isEmpty else { return nil }
+        let matches = { nodes().filter { Self.matchesName($0, key) } }
+        let entries = matches()
+        guard let first = entries.first else { return nil }
+        return entries.count == 1 ? wrap(first) : makeCollection(.radioGroup, nodes: matches)
+    }
+
     /// The caller supplies a frozen list or a query against the current document.
-    func makeCollection(named: Bool = true, optionsOf select: Node? = nil, nodes: @escaping () -> [Node])
-        -> JSValue
-    {
-        let type =
-            select != nil
-            ? collectionInterfaces.optionsCollection
-            : (named ? collectionInterfaces.htmlCollection : collectionInterfaces.nodeList)
-        let list = context.makeHostObject(prototype: type)
-        installCollectionIndices(on: list, named: named, select: select, nodes: nodes)
-        if named {
-            if select == nil { list.defineAccessor("length") { .number(Double(nodes().count)) } }
-            list.defineHostFunction("item") { [weak self] arguments in
-                try self?.collectionItem(arguments, nodes: nodes) ?? .null
-            }
-            list.defineHostFunction("namedItem") { [weak self] arguments in
-                guard let self, let name = arguments.first else { throw JSError.type("Missing name") }
-                return wrap(Self.namedItem(try context.string(name), nodes: nodes()))
-            }
-        } else {
-            list.hostState = NodeListSource(nodes)
+    func makeCollection(_ kind: CollectionKind = .html, nodes: @escaping () -> [Node]) -> JSValue {
+        let type: JSObject
+        var select: Node?
+        switch kind {
+        case .html: type = collectionInterfaces.htmlCollection
+        case .nodeList: type = collectionInterfaces.nodeList
+        case .formControls: type = collectionInterfaces.formControlsCollection
+        case .radioGroup: type = collectionInterfaces.radioNodeList
+        case .options(let owner):
+            type = collectionInterfaces.optionsCollection
+            select = owner
         }
+        let list = context.makeHostObject(prototype: type)
+        installCollectionIndices(on: list, kind: kind, select: select, nodes: nodes)
+        list.hostState = CollectionSource(kind, nodes)
         return .object(list)
     }
 
     /// Mutation records and selector results expose static NodeLists, unlike the live collections
     /// above that recompute their contents for each access.
     func makeStaticNodeList(_ nodes: [Node]) -> JSValue {
-        makeCollection(named: false) { nodes }
+        makeCollection(.nodeList) { nodes }
     }
 }

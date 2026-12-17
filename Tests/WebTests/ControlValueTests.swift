@@ -68,6 +68,99 @@ import Web
         #expect(page.title == "sync,changed,select,select")
     }
 
+    @Test func liveCollectionsFollowFormOwnershipAndTreeOrder() async throws {
+        let page = Page(
+            html: """
+                <input id=early form=a><form id=a name=first><fieldset>
+                  <input type=image><input id=inside form=b><button></button>
+                </fieldset></form><form id=b></form><textarea form=a></textarea>
+                <script>
+                const forms = document.forms, a = forms.first, b = forms.namedItem("b");
+                const controls = a.elements, set = controls[1], child = b.elements[0];
+                const log = [
+                  forms === document.forms && forms instanceof HTMLCollection && forms[0] === a,
+                  controls === a.elements && controls instanceof HTMLFormControlsCollection &&
+                    controls instanceof HTMLCollection && controls.length === a.length,
+                  Array.from(controls, el => el.localName).join("/"),
+                  set.elements === set.elements && set.elements.length === 3 && set.elements.inside === child
+                ];
+                child.removeAttribute("form");
+                log.push(controls[2] === child && b.length === 0);
+                b.appendChild(child);
+                log.push(!controls.inside && b.elements.item(0) === child);
+                a.setAttribute("id", "other");
+                log.push(controls.length, forms.a === undefined && forms.other === a);
+                document.body.removeChild(a);
+                log.push(forms.length, controls.length);
+                document.title = log.join();
+                </script>
+                """,
+            url: URL(string: "https://example.org/")!
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "true,true,input/fieldset/button/textarea,true,true,true,2,true,1,2")
+    }
+
+    @Test func explicitFormLinksUseTheFirstMatchingElementInTheirOwnTree() async throws {
+        let page = Page(
+            html: """
+                <span id=x></span><form id=x><input form=x></form><select form=x></select>
+                <script>
+                const form = document.forms[0], list = form.elements, other = document.implementation.createHTMLDocument();
+                const log = [list.length, other.forms.length];
+                document.querySelector("span").removeAttribute("id");
+                const select = list[1];
+                form.name = "f";
+                select.name = "entry";
+                log.push(list.length, select.form === form && form[1] === list.entry && document.forms.f === form);
+                const shadow = document.createElement("div");
+                document.body.appendChild(shadow);
+                shadow.attachShadow({mode: "open"}).appendChild(select);
+                log.push(list.length, select.form === null);
+                other.body.appendChild(form);
+                log.push(document.forms.length, other.forms.length, list.length);
+                document.title = log.join();
+                </script>
+                """,
+            url: URL(string: "https://example.org/")!
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "0,0,2,true,1,true,0,1,1")
+    }
+
+    @Test func repeatedControlNamesProduceLiveRadioLists() async throws {
+        let page = Page(
+            html: """
+                <form><input id=g type=checkbox checked><input name=g type=radio>
+                <input name=g type=radio value=two checked><input name=length></form>
+                <script>
+                const exposed = "HTMLFormControlsCollection" in window && "RadioNodeList" in window;
+                const controls = document.forms.item(0).elements, group = controls.namedItem("g");
+                const log = [
+                  exposed && group instanceof RadioNodeList &&
+                    group instanceof NodeList && group.length === 3,
+                  controls.g.item(1) === controls[1] && controls.namedItem("") === null,
+                  controls.namedItem("length") === controls[3] && controls.length === 4,
+                  group.value
+                ];
+                group.value = "on";
+                group.value = "missing";
+                log.push(group.value, group[1].checked && !group[2].checked);
+                controls[0].removeAttribute("id");
+                controls[2].setAttribute("name", "other");
+                log.push(group.length, group.item(0) === controls.g, controls.other === controls[2]);
+                document.title = log.join();
+                </script>
+                """,
+            url: URL(string: "https://example.org/")!
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "true,true,true,two,on,true,1,true,true")
+    }
+
     @Test func resetUsesCurrentOwnersAndDefaultsAfterCancelableListeners() async throws {
         let page = Page(
             html: """
