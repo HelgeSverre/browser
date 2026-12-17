@@ -160,6 +160,7 @@ final class GPUCompositor {
     private let device: any MTLDevice
     private let commandQueue: any MTLCommandQueue
     private let pipeline: any MTLRenderPipelineState
+    private let presentation: (any MTLRenderPipelineState)?
     private let pixelFormat: MTLPixelFormat
     private let transparentTexture: any MTLTexture
     private let groupTextureBudget = GroupTextureBudget()
@@ -168,11 +169,13 @@ final class GPUCompositor {
         device: any MTLDevice,
         commandQueue: any MTLCommandQueue,
         pipeline: any MTLRenderPipelineState,
+        presentation: (any MTLRenderPipelineState)?,
         pixelFormat: MTLPixelFormat
     ) throws {
         self.device = device
         self.commandQueue = commandQueue
         self.pipeline = pipeline
+        self.presentation = presentation
         self.pixelFormat = pixelFormat
         let transparent = [UInt8](repeating: 0, count: RenderLimits.bytesPerPixel)
         self.transparentTexture = try transparent.withUnsafeBytes { bytes in
@@ -189,17 +192,7 @@ final class GPUCompositor {
     func render(_ list: DisplayList, scale: Double) throws -> CGImage {
         let (width, height) = try rasterDimensions(size: list.size, scale: scale)
 
-        let descriptor = MTLTextureDescriptor.texture2DDescriptor(
-            pixelFormat: .rgba8Unorm,
-            width: width,
-            height: height,
-            mipmapped: false
-        )
-        descriptor.usage = [.renderTarget]
-        descriptor.storageMode = .private
-        guard let target = device.makeTexture(descriptor: descriptor) else {
-            throw RenderingError.textureCreationFailed
-        }
+        let target = try makeRenderTarget(width: width, height: height, shaderRead: presentation != nil)
         let bytesPerRow = alignedBytesPerRow(for: width)
         let readbackLength = try checkedByteCount(bytesPerRow: bytesPerRow, height: height)
         guard let readback = device.makeBuffer(length: readbackLength, options: .storageModeShared)
@@ -245,7 +238,21 @@ final class GPUCompositor {
         guard target.width == width, target.height == height, target.device === device else {
             throw RenderingError.invalidCanvasSize(list.size)
         }
-        let buffer = try draw(list, scale: scale, into: target)
+        let buffer: any MTLCommandBuffer
+        // A framebuffer-only drawable cannot be sampled. On the texture-feedback
+        // path use a readable intermediate, then present it in one render pass.
+        if let presentation, target.isFramebufferOnly || !target.usage.contains(.shaderRead) {
+            let frame = try makeRenderTarget(width: width, height: height, shaderRead: true)
+            buffer = try draw(list, scale: scale, into: frame) { buffer in
+                let encoder = try makeEncoder(target: target, commandBuffer: buffer, loadAction: .dontCare)
+                encoder.setRenderPipelineState(presentation)
+                encoder.setFragmentTexture(frame, index: 0)
+                encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+                encoder.endEncoding()
+            }
+        } else {
+            buffer = try draw(list, scale: scale, into: target)
+        }
         // CAMetalLayer.presentsWithTransaction pairs presentation with the resize.
         buffer.waitUntilScheduled()
         try checkCommandStatus(buffer)
@@ -300,6 +307,10 @@ final class GPUCompositor {
     ) throws {
         func beginPass(_ action: MTLLoadAction) throws -> EncodeContext {
             let encoder = try makeEncoder(target: target, commandBuffer: commandBuffer, loadAction: action)
+            encoder.setRenderPipelineState(pipeline)
+            if presentation != nil { encoder.setFragmentTexture(target, index: 1) }
+            var empty = SIMD4<Float>.zero
+            encoder.setFragmentBytes(&empty, length: MemoryLayout<SIMD4<Float>>.stride, index: 1)
             return EncodeContext(
                 canvas: SIMD4(Float(target.width), Float(target.height), Float(origin.x), Float(origin.y)),
                 encoder: encoder,
@@ -501,9 +512,6 @@ final class GPUCompositor {
         guard let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: pass) else {
             throw RenderingError.renderPassCreationFailed
         }
-        encoder.setRenderPipelineState(pipeline)
-        var empty = SIMD4<Float>.zero
-        encoder.setFragmentBytes(&empty, length: MemoryLayout<SIMD4<Float>>.stride, index: 1)
         return encoder
     }
 
@@ -521,13 +529,17 @@ final class GPUCompositor {
         let pixels = width * height
         try groupTextureBudget.reserve(pixels, for: bounds.size)
         groupPixels += pixels
+        return try makeRenderTarget(width: width, height: height, shaderRead: true)
+    }
+
+    private func makeRenderTarget(width: Int, height: Int, shaderRead: Bool) throws -> any MTLTexture {
         let descriptor = MTLTextureDescriptor.texture2DDescriptor(
             pixelFormat: pixelFormat,
             width: width,
             height: height,
             mipmapped: false
         )
-        descriptor.usage = [.renderTarget, .shaderRead]
+        descriptor.usage = shaderRead ? [.renderTarget, .shaderRead] : [.renderTarget]
         descriptor.storageMode = .private
         guard let texture = device.makeTexture(descriptor: descriptor) else {
             throw RenderingError.textureCreationFailed
@@ -556,6 +568,10 @@ final class GPUCompositor {
         let scissor = visible.offsetBy(dx: -context.origin.x, dy: -context.origin.y)
             .integral.intersection(CGRect(origin: .zero, size: viewport.size))
         guard !scissor.isEmpty, !scissor.isNull else { return }
+        if presentation != nil {
+            // Texture feedback reads the pixel written by earlier draws in this pass.
+            context.encoder.memoryBarrier(scope: .renderTargets, after: .fragment, before: .fragment)
+        }
         context.encoder.setScissorRect(
             MTLScissorRect(
                 x: Int(scissor.minX),
