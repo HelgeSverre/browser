@@ -153,9 +153,9 @@ extension ScriptBridge {
                 if let list = cache[object] { return list }
                 let list: JSValue
                 if name == "options" {
-                    list = makeCollection(.options(select)) { select.options }
+                    list = makeCollection(.options(select), owner: object) { select.options }
                 } else {
-                    list = makeCollection { select.options.filter(\.optionSelected) }
+                    list = makeCollection(owner: object) { select.options.filter(\.optionSelected) }
                 }
                 cache[object] = list
                 return list

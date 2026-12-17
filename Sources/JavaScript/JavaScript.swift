@@ -182,6 +182,7 @@ public final class JSContext {
     let limits: JSExecutionLimits
     let interpreter: JSInterpreter
     private var invalidated = false
+    package weak var hostObjectCache: (any JSHostObjectCache)?
 
     public init(limits: JSExecutionLimits = .init()) {
         self.limits = limits
@@ -600,7 +601,7 @@ public final class JSContext {
         guard !invalidated, interpreter.activations == 0 else {
             return JSCycleCollection(examined: 0, reclaimed: 0)
         }
-        return interpreter.realm.collectCycles()
+        return interpreter.realm.collectCycles(cache: hostObjectCache)
     }
 
     /// Installs an explicit bridge from JavaScript to the embedding application.
@@ -715,7 +716,7 @@ public final class JSContext {
         if invalidated {
             interpreter.releaseObjectGraph()
         } else if interpreter.realm.isDueForCollection {
-            interpreter.realm.collectCycles()
+            interpreter.realm.collectCycles(cache: hostObjectCache)
         }
     }
 }

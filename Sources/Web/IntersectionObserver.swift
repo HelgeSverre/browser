@@ -171,6 +171,14 @@ final class IntersectionObservers {
         }
     }
 
+    func visitActiveNodes(_ visit: (Node) -> Void) {
+        for object in active.values {
+            guard let observer = object.hostState as? IntersectionObserver else { continue }
+            for target in observer.targets { visit(target.node) }
+            for record in observer.records { visit(record.target) }
+        }
+    }
+
     func close() {
         active.removeAll()
         targetCount = 0

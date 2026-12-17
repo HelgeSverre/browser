@@ -8,6 +8,13 @@ package struct JSCycleCollection: Equatable, Sendable {
     package let reclaimed: Int
 }
 
+/// A host may keep one strong cache entry per object for identity. Report only
+/// entries that can be evicted. Any unreported reference remains a root.
+package protocol JSHostObjectCache: AnyObject {
+    func visitCachedObjects(_ graph: inout JSReferenceGraph)
+    func removeCachedObject(_ object: JSObject)
+}
+
 /// An engine type whose stored references the cycle pass can enumerate.
 package protocol JSReferenceHolder: AnyObject {
     /// Reports each strong reference stored in this instance, once per stored copy.
@@ -41,6 +48,23 @@ package struct JSReferenceGraph {
     /// Weak entries grouped by collection. Even a value outside the graph (such as a primitive)
     /// must be dropped when its key dies.
     private var weakEntries: [Int: [(key: Int, value: Int?)]] = [:]
+
+    private var cached = Set<Int>()
+    private var hostLinks: [Int: [Int]] = [:]
+
+    /// Account for one cache retain, just once even when several paths reach it.
+    package mutating func visitCached(_ object: JSObject) {
+        if let index = positions[ObjectIdentifier(object)] { cached.insert(index) }
+    }
+
+    /// A host may expose another object without holding a Swift reference to
+    /// its wrapper. These links propagate reachability without counting retains.
+    package mutating func link(_ source: some JSReferenceHolder, to target: JSObject) {
+        guard let source = positions[ObjectIdentifier(source)],
+            let destination = positions[ObjectIdentifier(target)]
+        else { return }
+        hostLinks[source, default: []].append(destination)
+    }
 
     init() {
         // A holder nothing else references measures the retains the pass itself adds.
@@ -103,7 +127,8 @@ package struct JSReferenceGraph {
     }
 
     /// Releases the references of every holder no root reaches.
-    mutating func releaseUnreachable() -> JSCycleCollection {
+    mutating func releaseUnreachable(cache: (any JSHostObjectCache)?) -> JSCycleCollection {
+        cache?.visitCachedObjects(&self)
         var position = 0
         while position < holders.count {
             firstTarget.append(targets.count)
@@ -119,6 +144,7 @@ package struct JSReferenceGraph {
         let examined = holders.count - 1
         var incoming = [Int](repeating: 0, count: holders.count)
         for target in targets { incoming[target] += 1 }
+        for target in cached { incoming[target] += 1 }
         for entries in weakEntries.values {
             for case (_, let value?) in entries { incoming[value] += 1 }
         }
@@ -144,6 +170,9 @@ package struct JSReferenceGraph {
         var waitingForKey: [Int: [Int]] = [:]
         while let position = pending.popLast() {
             for target in targets[firstTarget[position]..<firstTarget[position + 1]] { mark(target) }
+            if let links = hostLinks[position] {
+                for target in links { mark(target) }
+            }
             guard !weakEntries.isEmpty else { continue }
             for value in waitingForKey.removeValue(forKey: position) ?? [] { mark(value) }
             for entry in weakEntries[position] ?? [] {
@@ -156,6 +185,9 @@ package struct JSReferenceGraph {
             }
         }
 
+        for position in cached where !reachable[position] {
+            if let object = holders[position] as? JSObject { cache?.removeCachedObject(object) }
+        }
         var reclaimed = 0
         for (position, holder) in holders.enumerated() where !reachable[position] {
             holder.releaseReferences()

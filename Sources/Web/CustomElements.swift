@@ -41,6 +41,12 @@ final class CustomElements {
         bridge.window.defineAccessor("customElements") { .object(instance) }
     }
 
+    func forget(_ node: Node) {
+        let id = ObjectIdentifier(node)
+        attempted.remove(id)
+        upgraded[id] = nil
+    }
+
     func checkReceiver(_ receiver: JSValue) throws {
         guard case .object(let object) = receiver, object === registry else {
             throw JSError.type("Expected a CustomElementRegistry")

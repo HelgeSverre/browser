@@ -71,7 +71,7 @@ private final class AttributeView {
 private final class AttributeMap: DOMMutationObserver {
     weak var element: Node?
     weak var registration: DOMMutationRegistration?
-    private var views: [QualifiedName: JSObject] = [:]
+    private(set) var views: [QualifiedName: JSObject] = [:]
 
     init(_ element: Node) {
         self.element = element
@@ -206,6 +206,20 @@ final class AttributeInterfaces {
                 }
             }
         }
+    }
+
+    func visitCachedObjects(for node: Node, alongside owner: JSObject, in graph: inout JSReferenceGraph) {
+        guard let object = collections[ObjectIdentifier(node)], let map = object.hostState as? AttributeMap
+        else { return }
+        graph.visitCached(object, alongside: owner)
+        for attribute in map.views.values { graph.visitCached(attribute, alongside: owner) }
+    }
+
+    func forget(_ node: Node) {
+        guard let map = collections.removeValue(forKey: ObjectIdentifier(node))?.hostState as? AttributeMap,
+            let registration = map.registration
+        else { return }
+        node.removeMutationRegistration(registration)
     }
 
     func close() {
