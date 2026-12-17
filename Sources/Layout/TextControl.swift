@@ -63,12 +63,13 @@ extension Box {
 
 /// The private editing surface shares its shaped lines between paint and
 /// hit testing. It never adds runs to the page's rendered-text index.
-struct TextControlGeometry {
+final class TextControlGeometry {
     private struct Line {
         let paragraph: NSString
         let shaped: CTLine
         let paragraphOffset: Int
         let localRange: Range<Int>
+        let advance: Double
         let left: Double
         let top: Double
 
@@ -139,21 +140,16 @@ struct TextControlGeometry {
     private let lines: [Line]
     private let height: Double
     private let baseline: Double
-    private let bounds: CGRect
-    private let origin: CGPoint
     private let offsets: [Int]
     let showsPlaceholder: Bool
-    private let focused: Bool
-    private let selection: Range<Int>?
+    let overflowExtent: CGSize
 
-    init(_ box: Box, bounds: CGRect) {
+    init(_ box: Box, size: CGSize) {
         let node = box.node
-        self.bounds = bounds
         height = box.textControlLineHeight
         baseline = box.fontMetrics.baseline(lineHeight: height)
         let multiline = node.tag == "textarea"
         let value = node.controlValue
-        focused = node.userActionState.contains(.focus) && !node.isDisabledFormControl
 
         // Preserve DOM UTF-16 offsets without ever sending plaintext passwords
         // to the shaper or the display list.
@@ -176,21 +172,17 @@ struct TextControlGeometry {
                     .replacingOccurrences(of: "\n", with: "")
         }
         let wraps = multiline && node["wrap"]?.asciiLowercased != "off" && box["text-wrap-mode"] != "nowrap"
-        let firstTop = multiline ? 0 : (bounds.height - height) / 2
-        lines = Self.makeLines(display, box: box, width: bounds.width, firstTop: firstTop, wraps: wraps)
-        selection = node.textSelection?.range
-
-        var offset = CGPoint.zero
-        if focused, !showsPlaceholder, let active = node.textSelection, height > 0 {
-            let index = Self.displayOffset(
-                active.direction == .backward ? active.range.lowerBound : active.range.upperBound,
-                offsets: offsets
+        let firstTop = multiline ? 0 : (size.height - height) / 2
+        lines = Self.makeLines(display, box: box, width: size.width, firstTop: firstTop, wraps: wraps)
+        // Leave room for the insertion caret after the final glyph.
+        let width = lines.lazy.map(\.advance).max() ?? 0
+        overflowExtent =
+            showsPlaceholder
+            ? .zero
+            : CGSize(
+                width: max(0, width + 1 - size.width),
+                height: multiline ? max(0, Double(lines.count) * height - size.height) : 0
             )
-            let line = lines[Self.lineIndex(at: index, in: lines)]
-            offset.x = max(0, line.x(for: index) + 1 - bounds.width)
-            if multiline { offset.y = max(0, line.top + height - bounds.height) }
-        }
-        origin = CGPoint(x: bounds.minX - offset.x, y: bounds.minY - offset.y)
     }
 
     private static func makeLines(
@@ -239,7 +231,8 @@ struct TextControlGeometry {
                 }
                 let end = start + length
                 let line = CTTypesetterCreateLine(typesetter, CFRange(location: start, length: length))
-                let free = max(0, width - CTLineGetTypographicBounds(line, nil, nil, nil))
+                let advance = CTLineGetTypographicBounds(line, nil, nil, nil)
+                let free = max(0, width - advance)
                 let left: Double =
                     switch alignment {
                     case "center": free / 2
@@ -254,6 +247,7 @@ struct TextControlGeometry {
                         shaped: line,
                         paragraphOffset: offset,
                         localRange: start..<end,
+                        advance: advance,
                         left: left,
                         top: firstTop + Double(lines.count) * box.textControlLineHeight
                     )
@@ -284,13 +278,15 @@ struct TextControlGeometry {
         lines.lastIndex { $0.range.lowerBound <= offset } ?? 0
     }
 
-    func position(at point: CGPoint) -> Int {
+    func position(at point: CGPoint, origin: CGPoint) -> Int {
         guard !showsPlaceholder, height > 0 else { return 0 }
         let row = min(Double(lines.count - 1), max(0, floor((point.y - origin.y - lines[0].top) / height)))
         return sourceOffset(lines[Int(row)].offset(at: point.x - origin.x))
     }
 
-    func caret(from offset: Int, movingByLines delta: Int, preferredX: Double?) -> TextControlCaret {
+    func caret(from offset: Int, movingByLines delta: Int = 0, preferredX: Double? = nil, origin: CGPoint)
+        -> TextControlCaret
+    {
         let display = showsPlaceholder ? 0 : Self.displayOffset(max(0, offset), offsets: offsets)
         let index = Self.lineIndex(at: display, in: lines)
         let source = lines[index]
@@ -315,19 +311,25 @@ struct TextControlGeometry {
 
     func paint(
         box: Box,
+        bounds: CGRect,
+        origin: CGPoint,
         placeholderColor: Color,
         palette: SelectionPalette,
         scale: Double,
         commands: inout [DrawCommand]
     ) {
         guard !bounds.isEmpty else { return }
-        let selection = focused && !showsPlaceholder ? selection : nil
-        let selected = selection.map {
-            Self.displayOffset(
-                $0.lowerBound,
-                offsets: offsets
-            )..<Self.displayOffset($0.upperBound, offsets: offsets)
-        }
+        let focused = box.node.userActionState.contains(.focus) && !box.node.isDisabledFormControl
+        let selection = focused ? box.node.textSelection?.range : nil
+        let selected =
+            showsPlaceholder
+            ? nil
+            : selection.map {
+                Self.displayOffset(
+                    $0.lowerBound,
+                    offsets: offsets
+                )..<Self.displayOffset($0.upperBound, offsets: offsets)
+            }
         commands.append(.clip(bounds.snapped(to: scale), radii: .zero))
         for line in lines {
             let top = origin.y + line.top
@@ -361,10 +363,8 @@ struct TextControlGeometry {
                 }
             }
         }
-        if focused, let selected = self.selection, selected.isEmpty {
-            let caret = caret(from: selected.lowerBound, movingByLines: 0, preferredX: nil).rect.snapped(
-                to: scale
-            )
+        if let selection, selection.isEmpty {
+            let caret = caret(from: selection.lowerBound, origin: origin).rect.snapped(to: scale)
             commands.append(.fill(caret, parseColor(box["caret-color"]) ?? box.color, radii: .zero))
         }
         commands.append(.restore)

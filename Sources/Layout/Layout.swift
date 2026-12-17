@@ -358,8 +358,10 @@ public final class LayoutEngine {
     }
 
     package func textControlPosition(in control: Node, at point: CGPoint, scroll: Double) -> Int? {
-        guard point.x.isFinite, point.y.isFinite else { return nil }
-        return textControlGeometry(in: control, scroll: scroll)?.position(at: point)
+        guard point.x.isFinite, point.y.isFinite,
+            let (field, origin) = textControlGeometry(in: control, scroll: scroll)
+        else { return nil }
+        return field.position(at: point, origin: origin)
     }
 
     package func textControlPosition(
@@ -369,18 +371,15 @@ public final class LayoutEngine {
         preferredX: Double? = nil,
         scroll: Double
     ) -> TextControlCaret? {
-        textControlGeometry(in: control, scroll: scroll)?.caret(
-            from: offset,
-            movingByLines: lines,
-            preferredX: preferredX
-        )
+        guard let (field, origin) = textControlGeometry(in: control, scroll: scroll) else { return nil }
+        return field.caret(from: offset, movingByLines: lines, preferredX: preferredX, origin: origin)
     }
 
-    private func textControlGeometry(in control: Node, scroll: Double) -> TextControlGeometry? {
+    private func textControlGeometry(in control: Node, scroll: Double) -> (TextControlGeometry, CGPoint)? {
         guard let client = clientBoxes(scroll: scroll)[ObjectIdentifier(control)],
-            let box = client.textControl, let frame = client.rects.first
+            let box = client.textControl, let field = box.textGeometry, let frame = client.rects.first
         else { return nil }
-        return TextControlGeometry(box, bounds: box.contentBox(in: frame))
+        return (field, box.scrolledContent(in: frame).origin)
     }
 
     package func preventsTextSelection(at point: CGPoint, scroll: Double) -> Bool {
@@ -521,6 +520,7 @@ final class Box {
     let overflow: Overflow
     var overflowExtent = CGSize.zero
     var scrollOffset = CGPoint.zero
+    var textGeometry: TextControlGeometry?
     /// First baseline exported by a flex formatting context for inline layout.
     var firstFlexBaseline: Double?
     var margin = Edges(), padding = Edges(), border = Edges()
@@ -673,7 +673,7 @@ final class Box {
             word: resolvedSpacing("word-spacing")
         )
         self.style = computed
-        overflow = Overflow(style: computed)
+        overflow = Overflow(style: computed, node: node)
         color = parseColor(style["color"] ?? "") ?? parent?.color ?? Color(0, 0, 0, 1)
         if let source = node.imageSource { image = engine.images[source] }
         if node.tag == "canvas", node.namespace == .html, let canvas = engine.canvasProvider?(node) {
