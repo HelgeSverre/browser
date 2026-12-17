@@ -25,8 +25,8 @@ extension BookmarkController {
     /// The link a dragged tab leaves. The pages the shell draws itself have no bookmark, as with
     /// "Bookmark This Page".
     private func link(forTab id: TabID) -> Bookmark? {
-        guard let tab = window?.tabs[id], let url = tab.current, url.isWebAddress else { return nil }
-        return Bookmark(title: tab.title, url: url, added: now())
+        guard let page = window?.tabs[id]?.committedWebPage else { return nil }
+        return Bookmark(title: page.title, url: page.url, added: now())
     }
 
     /// Shows where a tab held at a point of the window would leave its link, in whichever of the
@@ -34,7 +34,7 @@ extension BookmarkController {
     @discardableResult
     func indicateDrop(ofTab id: TabID, at point: NSPoint?) -> BookmarkDrop.Target? {
         func isShown(_ view: NSView) -> Bool { view.window != nil && !view.isHiddenOrHasHiddenAncestor }
-        let held = link(forTab: id) == nil ? nil : point
+        let held = window?.tabs[id]?.committedWebPage == nil ? nil : point
         let inBar = bar.indicateDrop(at: isShown(bar) ? held.map { bar.convert($0, from: nil) } : nil)
         let inPanel = panel.indicateDrop(
             at: isShown(panel) ? held.map { panel.convert($0, from: nil) } : nil
