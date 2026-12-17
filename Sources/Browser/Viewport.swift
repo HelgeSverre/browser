@@ -27,6 +27,7 @@ struct Frame: Sendable {
     let documentViewports: [DocumentViewport]
     let documentID: ObjectIdentifier
     let hasScripts: Bool
+    let taskDeadlineChanged: Bool
     let hasTextSelection: Bool
     let focus: FocusChange?
     let height: Double
@@ -42,6 +43,9 @@ enum NavigationAction: Sendable, Equatable {
 
 /// Keep the mutable DOM, layout tree and device queue off the window's event loop.
 actor Content {
+    private let executor = DocumentExecutor.Serial()
+    nonisolated var unownedExecutor: UnownedSerialExecutor { executor.asUnownedSerialExecutor() }
+
     private let session: BrowserSession
     private var page: Page?
     private var layout: LayoutEngine?
@@ -189,6 +193,7 @@ actor Content {
     func frame(for request: FrameRequest, target: WindowTarget?) throws -> Frame? {
         try Task.checkCancellation()
         guard let page else { return nil }
+        let previousDeadline = page.nextTaskDeadline
         if page.viewportDidResize(to: request.size, scale: request.scale) {
             layout = nil
         }
@@ -241,6 +246,7 @@ actor Content {
             documentViewports: page.documentViewports(in: result),
             documentID: ObjectIdentifier(page.document),
             hasScripts: page.hasScripts,
+            taskDeadlineChanged: page.nextTaskDeadline != previousDeadline,
             hasTextSelection: textSelection.range != nil,
             focus: page.takeFocusChange(),
             height: result.contentHeight,
@@ -291,6 +297,7 @@ final class Viewport: NSView, NSMenuItemValidation {
     private(set) var pageTasks: Task<Void, Never>?
     private var wake: AsyncStream<Void>.Continuation?
     private var inputPaused = false
+    private var recheckTasks = false
     private var inputs: [ViewportInput] = []
     private var applyingKeyDefault = false
     private var revision: UInt64 = 0
@@ -451,9 +458,12 @@ final class Viewport: NSView, NSMenuItemValidation {
         wake: AsyncStream<Void>.Continuation
     ) async -> Bool {
         while !Task.isCancelled, inputs.isEmpty {
+            recheckTasks = false
             let (deadline, fetching) = await content.observeTasks(wake)
             if Task.isCancelled || !inputs.isEmpty { break }
             if let deadline, deadline <= .now { return true }
+            // A frame can be presented while the actor returns an idle snapshot.
+            if recheckTasks { continue }
             guard deadline != nil || fetching else { return false }
             let alarm = deadline.map { time in
                 Task {
@@ -906,6 +916,12 @@ final class Viewport: NSView, NSMenuItemValidation {
         CATransaction.commit()
         scroller.synchronize(in: bounds, range: scrollRange, offset: scroll)
         updatePointer(in: frame, previous: previous)
+        // Resize listeners in any document can schedule work during layout.
+        if frame.taskDeadlineChanged && !inputPaused {
+            recheckTasks = true
+            wake?.yield()
+            resumePageTasks()
+        }
     }
 
     @objc private func scrollFromControl() {
