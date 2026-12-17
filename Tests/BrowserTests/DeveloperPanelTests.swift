@@ -1045,7 +1045,7 @@ extension ViewportTests {
                 Seen(
                     identifier: "console-row.1",
                     role: .staticText,
-                    label: "Error, JS, price.toFixed is not a function, cart.js:42"
+                    label: "Error, JS, Uncaught price.toFixed is not a function, cart.js:42"
                 ),
                 Seen(identifier: "console-row.2", role: .staticText, label: "Warning, CSS, ignored, 2 times"),
                 Seen(identifier: "console-row.4", role: .staticText, label: "Debug, JS, tick"),
