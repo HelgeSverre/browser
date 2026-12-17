@@ -28,6 +28,21 @@ package enum FetchMethod: Sendable {
     case head
     case post(Data?)
 
+    package static func normalized(_ name: String) -> String? {
+        let upper = name.uppercased()
+        guard FetchHeader.isToken(name), !["CONNECT", "TRACE", "TRACK"].contains(upper) else { return nil }
+        return ["DELETE", "GET", "HEAD", "OPTIONS", "POST", "PUT"].contains(upper) ? upper : name
+    }
+
+    package init?(_ name: String, body: Data? = nil) {
+        switch name {
+        case "GET": self = .get
+        case "HEAD": self = .head
+        case "POST": self = .post(body)
+        default: return nil
+        }
+    }
+
     package var name: String {
         switch self {
         case .get: "GET"
@@ -89,13 +104,18 @@ struct ScriptRequest {
             request.setValue(origin.serialized, forHTTPHeaderField: "Origin")
             if let body {
                 request.httpBody = body
-                request.setValue("text/plain;charset=UTF-8", forHTTPHeaderField: "Content-Type")
+                if request.value(forHTTPHeaderField: "Content-Type") == nil {
+                    request.setValue(FetchHeader.textContentType, forHTTPHeaderField: "Content-Type")
+                }
             }
         }
     }
 
     mutating func redirect(status: Int) {
-        if case .post = method, [301, 302, 303].contains(status) { method = .get }
+        if case .post = method, [301, 302, 303].contains(status) {
+            method = .get
+            headers.stripBodyHeaders()
+        }
     }
 
     var sendsCredentials: Bool {

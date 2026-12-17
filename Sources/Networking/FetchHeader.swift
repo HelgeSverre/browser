@@ -3,6 +3,7 @@ import Foundation
 /// A normalized Fetch header. Web IDL performs ByteString conversion before
 /// invoking the operation, which may give a state error precedence over syntax.
 package struct FetchHeader: Sendable {
+    package static let textContentType = "text/plain;charset=UTF-8"
     package let name: String
     package let value: String
 
@@ -86,6 +87,31 @@ package struct AuthorRequestHeaders: Sendable {
 
     mutating func stripAuthorization() {
         fields.removeValue(forKey: "authorization")
+    }
+
+    mutating func stripBodyHeaders() {
+        for name in ["content-encoding", "content-language", "content-location", "content-type"] {
+            fields.removeValue(forKey: name)
+        }
+    }
+
+    /// XMLHttpRequest sends UTF-8 strings even when the author supplied a different charset.
+    package mutating func prepareTextBody() -> Bool {
+        guard let value = fields["content-type"], let charset = Response.mediaType([value]).charset,
+            charset != "utf-8"
+        else { return true }
+        let parts = FetchHeader.split(value[...], on: ";")
+        let normalized = parts.map { field -> String in
+            guard let equals = field.firstIndex(of: "="),
+                field[..<equals].trimmingCharacters(in: FetchHeader.whitespace).lowercased() == "charset"
+            else { return String(field) }
+            return "charset=UTF-8"
+        }.joined(separator: ";")
+        let extra = normalized.utf8.count - value.utf8.count
+        guard extra <= remainingBytes else { return false }
+        remainingBytes -= extra
+        fields["content-type"] = normalized
+        return true
     }
 
     func apply(to request: inout URLRequest) {
