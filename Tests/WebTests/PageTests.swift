@@ -556,6 +556,42 @@ import Web
         #expect(result.frames[ObjectIdentifier(inner)]?.size == CGSize(width: 55, height: 45))
     }
 
+    @Test func nestedShadowHostsCascadeAcrossContextsAndInheritCustomProperties() async throws {
+        let page = Page(
+            html: """
+                <style>@layer base { div { width: 60px } }</style>
+                <div style="height: 11px !important"></div><div></div>
+                <script>
+                  const outer = document.querySelector("div"), other = outer.nextElementSibling;
+                  const sheet = new CSSStyleSheet();
+                  sheet.replaceSync(`:host { --unit: 13px; height: 20px !important }
+                    :host([wide]) { --unit: 22px; width: 90px }
+                    :host > section { width: var(--unit) }`);
+                  const root = outer.attachShadow({mode:"open"});
+                  root.adoptedStyleSheets = [sheet];
+                  other.attachShadow({mode:"open"}).adoptedStyleSheets = [sheet];
+                  const inner = document.createElement("section");
+                  root.appendChild(inner);
+                  const nested = new CSSStyleSheet();
+                  nested.replaceSync(":host { width: 80px; height: var(--unit) }");
+                  inner.attachShadow({mode:"closed"}).adoptedStyleSheets = [nested];
+                  const values = [inner.offsetWidth, inner.offsetHeight];
+                  outer.setAttribute("wide", "");
+                  values.push(outer.offsetWidth, outer.offsetHeight, inner.offsetWidth, inner.offsetHeight,
+                    getComputedStyle(other).getPropertyValue("--unit"));
+                  document.title = values.join("|");
+                </script>
+                """,
+            url: origin
+        )
+        try await page.prepare(
+            session: BrowserSession(),
+            viewport: .init(size: CGSize(width: 320, height: 160))
+        )
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "13|13|60|20|22|22|13px")
+    }
+
     @Test func replacingConstructedSheetsLocksMutationsUntilResolution() async throws {
         let page = Page(
             html: """

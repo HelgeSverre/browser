@@ -177,13 +177,23 @@ private func addingSpecificity(_ lhs: Int, _ rhs: Int) -> Int {
 
 private struct MatchContext {
     let scope: Node?
+    var shadowHost: Node?
     var remaining = 8_192
+
+    // The host replaces the shadow root for child and descendant selectors,
+    // but traversal from the shadow sheet cannot continue into the outer tree.
+    func parent(of node: Node) -> Node? {
+        guard let shadowHost else { return node.parent }
+        if node === shadowHost { return nil }
+        return node.parent === shadowHost.shadowRoot ? shadowHost : node.parent
+    }
 }
 
 /// Compile selectors once. A restyle only checks the predicates and relationships
 /// against tree nodes, without reparsing pseudo-classes or attribute expressions.
 struct Selector: Sendable {
     private let components: [Compound]
+    fileprivate var canMatchHost: Bool { components.last?.canMatchHost == true }
     private var isValid: Bool { !components.isEmpty }
     let specificity: Int
     let indexKey: String
@@ -272,9 +282,9 @@ struct Selector: Sendable {
         return matchesOriginating(node, scope: scope)
     }
 
-    func matchesOriginating(_ node: Node, scope: Node? = nil) -> Bool {
+    func matchesOriginating(_ node: Node, scope: Node? = nil, shadowHost: Node? = nil) -> Bool {
         guard !components.isEmpty else { return false }
-        var context = MatchContext(scope: scope)
+        var context = MatchContext(scope: scope, shadowHost: shadowHost)
         return matches(node, index: components.count - 1, context: &context)
     }
 
@@ -284,13 +294,15 @@ struct Selector: Sendable {
         let component = components[index]
         guard component.matches(node, context: &context) else { return false }
         if index == 0 { return true }
-        guard let parent = node.parent else { return false }
+        guard let parent = context.parent(of: node) else { return false }
         switch component.relation {
         case ">":
             return matches(parent, index: index - 1, context: &context)
         case "+", "~":
-            guard let i = parent.children.firstIndex(where: { $0 === node }) else { return false }
-            for sibling in parent.children[..<i].reversed() where sibling.isElement {
+            guard let siblings = node.parent?.children,
+                let i = siblings.firstIndex(where: { $0 === node })
+            else { return false }
+            for sibling in siblings[..<i].reversed() where sibling.isElement {
                 if matches(sibling, index: index - 1, context: &context) { return true }
                 if component.relation == "+" || context.remaining == 0 { return false }
             }
@@ -298,7 +310,7 @@ struct Selector: Sendable {
             var ancestor: Node? = parent
             while let current = ancestor, context.remaining > 0 {
                 if matches(current, index: index - 1, context: &context) { return true }
-                ancestor = current.parent
+                ancestor = context.parent(of: current)
             }
         }
         return false
@@ -320,9 +332,10 @@ struct Selector: Sendable {
                 || matchesRelative(to: node, index: index + 1, context: &context)
         }
 
+        let root = anchor === context.shadowHost ? anchor.shadowRoot ?? anchor : anchor
         switch component.relation {
         case "+", "~":
-            guard let siblings = anchor.parent?.children,
+            guard let siblings = root.parent?.children,
                 let position = siblings.firstIndex(where: { $0 === anchor })
             else { return false }
             for sibling in siblings[(position + 1)...] {
@@ -332,13 +345,13 @@ struct Selector: Sendable {
                 }
             }
         case ">":
-            for child in anchor.children {
+            for child in root.children {
                 if check(child) { return true }
                 if context.remaining == 0 { break }
             }
         default:
             // Traverse only as far as needed and keep one index per ancestor.
-            var path: [(node: Node, next: Int)] = [(anchor, 0)]
+            var path: [(node: Node, next: Int)] = [(root, 0)]
             while let frame = path.last, context.remaining > 0 {
                 guard frame.next < frame.node.children.count else {
                     path.removeLast()
@@ -356,6 +369,7 @@ struct Selector: Sendable {
 
 private struct Compound: Sendable {
     let relation: Character
+    var canMatchHost = false
     var type: String?
     /// `|name` is syntactically valid, but the DOM model has no null namespace.
     var requiresNullNamespace = false
@@ -377,6 +391,7 @@ private struct Compound: Sendable {
 
     func matches(_ node: Node, context: inout MatchContext) -> Bool {
         guard node.isElement else { return false }
+        if node === context.shadowHost && !canMatchHost { return false }
         guard !requiresNullNamespace else { return false }
         if let type, type != node.tag { return false }
         if let id, id != node["id"] { return false }
@@ -416,6 +431,7 @@ extension Node {
 }
 
 private enum Condition: Sendable {
+    indirect case host(Compound?)
     case action(UserActionState)
     case attribute(String, String, String, insensitive: Bool)
     case alternatives([Selector], negated: Bool)
@@ -424,8 +440,25 @@ private enum Condition: Sendable {
     case pseudo(String)
     case never
 
+    // Selectors §3.2. Logical combinations can target a featureless host if
+    // their argument list can. :has() alone does not grant that permission.
+    var allowsHost: Bool {
+        switch self {
+        case .host: true
+        case .alternatives(let list, _): list.contains(where: \.canMatchHost)
+        default: false
+        }
+    }
+
     func matches(_ node: Node, context: inout MatchContext) -> Bool {
         switch self {
+        case .host(let argument):
+            guard node === context.shadowHost else { return false }
+            guard let argument else { return true }
+            // Evaluate the argument against the host in its own tree.
+            context.shadowHost = nil
+            defer { context.shadowHost = node }
+            return argument.matches(node, context: &context)
         case .action(let state):
             return node.userActionState.contains(state)
         case .attribute(let name, let operation, let expected, let insensitive):
@@ -542,6 +575,7 @@ private struct SelectorParser {
             if !parseTypeSelector(into: &part) {
                 return []
             }
+            let hasType = index != start
             while let char = next, ".#[:&".contains(char) {
                 guard pseudoElement == nil else { return [] }
                 index += 1
@@ -597,8 +631,12 @@ private struct SelectorParser {
                             )
                             let parts = nested.parse(relative: false)
                             guard parts.count == 1 else { return [] }
-                            // Host selectors are valid in a document stylesheet but only match in shadow trees.
-                            part.conditions.append(.never)
+                            if name == "host" {
+                                part.conditions.append(.host(parts[0]))
+                                userActions.formUnion(nested.userActions)
+                            } else {
+                                part.conditions.append(.never)
+                            }
                             part.addSpecificity(addingSpecificity(100, parts[0].specificity))
                         } else if name == "has" {
                             guard allowsHas else { return [] }
@@ -639,7 +677,7 @@ private struct SelectorParser {
                         }
                     } else {
                         switch name {
-                        case "host": part.conditions.append(.never)
+                        case "host": part.conditions.append(.host(nil))
                         case "first-child", "last-child", "first-of-type", "last-of-type":
                             part.conditions.append(
                                 .nth(0, 1, reversed: name.hasPrefix("last"), sameType: name.hasSuffix("type"))
@@ -660,6 +698,12 @@ private struct SelectorParser {
                 }
             }
             guard index > start else { return [] }
+            if !hasType, part.id == nil, part.classes.isEmpty, part.conditions.contains(where: \.allowsHost) {
+                part.canMatchHost = part.conditions.allSatisfy {
+                    if case .has = $0 { return true }
+                    return $0.allowsHost
+                }
+            }
             serialized?.append(contentsOf: input[verbatim..<index])
             parts.append(part)
             let end = index
