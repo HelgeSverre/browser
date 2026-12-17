@@ -90,7 +90,7 @@ actor Content {
     func navigate(
         to url: URL,
         action: NavigationAction = .direct,
-        viewportWidth: Double = 0,
+        viewport: LayoutViewport? = nil,
         downloadFolder: URL? = nil,
         progress: @escaping Page.ProgressHandler = { _ in }
     ) async throws -> Navigation {
@@ -114,7 +114,7 @@ actor Content {
             url,
             source: source,
             session: session,
-            viewportWidth: viewportWidth,
+            viewport: viewport,
             downloadFolder: downloadFolder,
             networkLog: networkLog,
             isolation: self,
@@ -245,7 +245,7 @@ actor Content {
         guard let page else { return nil }
         let size = request.cssSize
         let scale = request.rasterScale
-        if page.viewportDidResize(to: size.width) {
+        if page.viewportDidResize(to: size, scale: scale) {
             layout = nil
         }
         if let layout {
@@ -941,20 +941,31 @@ final class Viewport: NSView, NSMenuItemValidation {
         }
     }
 
-    private func requestFrame() {
+    /// A tab can start navigating before its window has laid out the page area.
+    var initialLayoutViewport: LayoutViewport? {
+        window?.contentView?.layoutSubtreeIfNeeded()
+        guard let request = frameRequest else { return nil }
+        return LayoutViewport(size: request.cssSize, scale: request.rasterScale)
+    }
+
+    private var frameRequest: FrameRequest? {
         let size = bounds.size
-        guard hasPage, size.width > 0, size.height > 0 else { return }
-        let palette = selectionPalette ?? ViewportSelection.palette(in: effectiveAppearance)
-        selectionPalette = palette
-        var request = FrameRequest(
+        guard size.width > 0, size.height > 0 else { return nil }
+        return FrameRequest(
             size: size,
             scale: Double(window?.backingScaleFactor ?? 1),
             scroll: scroll,
             zoom: zoom,
             revision: revision,
-            search: search,
-            selectionPalette: palette
+            search: search
         )
+    }
+
+    private func requestFrame() {
+        guard hasPage, var request = frameRequest else { return }
+        let palette = selectionPalette ?? ViewportSelection.palette(in: effectiveAppearance)
+        selectionPalette = palette
+        request.selectionPalette = palette
         request.revealSearch = request.shouldRevealSearch(after: frameData)
         if let active {
             pending = active == request ? nil : request

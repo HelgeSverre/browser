@@ -652,19 +652,21 @@ import Web
                 """,
             url: origin
         )
-        _ = page.viewportDidResize(to: 600)
-        try await page.prepare(session: BrowserSession())
+        try await page.prepare(
+            session: BrowserSession(),
+            viewport: .init(size: CGSize(width: 600, height: 200))
+        )
         #expect(page.title == "initial")
 
-        #expect(page.viewportDidResize(to: 400) == false)
+        #expect(page.viewportDidResize(to: CGSize(width: 400, height: 100)) == false)
         #expect(page.title == "initial:false:(min-width: 500px):true:true:true:true")
-        #expect(page.viewportDidResize(to: 300) == false)
+        #expect(page.viewportDidResize(to: CGSize(width: 300, height: 100)) == false)
         #expect(page.title == "initial:false:(min-width: 500px):true:true:true:true")
-        #expect(page.viewportDidResize(to: 600) == false)
+        #expect(page.viewportDidResize(to: CGSize(width: 600, height: 100)) == false)
         #expect(page.title == "initial:false:(min-width: 500px):true:true:true:true")
 
         page.close()
-        #expect(page.viewportDidResize(to: 400) == false)
+        #expect(page.viewportDidResize(to: CGSize(width: 400, height: 100)) == false)
         #expect(page.title == "initial:false:(min-width: 500px):true:true:true:true")
         #expect(page.diagnostics.isEmpty)
     }
@@ -672,20 +674,24 @@ import Web
     @Test func mediaQueryChangesReportLayoutMutations() async throws {
         let page = Page(
             html: """
-                <p id=target>before</p><script>
+                <style>body { margin:0; height:100vh }</style><p id=target>before</p><script>
                   const target = document.getElementById('target');
+                  const before = document.body.getBoundingClientRect();
                   matchMedia('(min-width: 500px)').addEventListener('change', event => {
-                    if (!event.matches) target.textContent = 'after';
+                    const current = document.body.getBoundingClientRect();
+                    if (!event.matches) target.textContent = [before.width, before.height, current.width, current.height].join();
                   });
                 </script>
                 """,
             url: origin
         )
-        _ = page.viewportDidResize(to: 600)
-        try await page.prepare(session: BrowserSession())
-        #expect(page.viewportDidResize(to: 400))
-        #expect(page.document.descendants.first { $0["id"] == "target" }?.textContent == "after")
-        #expect(page.viewportDidResize(to: 300) == false)
+        try await page.prepare(
+            session: BrowserSession(),
+            viewport: .init(size: CGSize(width: 600, height: 200))
+        )
+        #expect(page.viewportDidResize(to: CGSize(width: 400, height: 100)))
+        #expect(page.document.descendants.first { $0["id"] == "target" }?.textContent == "600,200,400,100")
+        #expect(page.viewportDidResize(to: CGSize(width: 300, height: 100)) == false)
     }
 
     @Test func selectorsUseDocumentOrderScopeAndStableNodeIdentity() async throws {

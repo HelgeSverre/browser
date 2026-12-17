@@ -45,14 +45,14 @@ enum Snapshot {
         write: @Sendable (String) -> Void,
         diagnose: @Sendable (String) -> Void
     ) async throws -> Int32 {
+        let viewport = CGSize(width: options.width, height: options.height)
+        let scrollbarStyle: ScrollbarStyle = options.classicScrollbars ? .classic : .overlay
         let page = try await Page.load(
             options.input,
             scripting: options.scripts,
-            viewportWidth: Double(options.width)
+            viewport: .init(size: viewport, scale: options.scale, scrollbarStyle: scrollbarStyle)
         )
         if options.diagnostics, let summary = page.detailedDiagnosticSummary { write(summary + "\n") }
-        let viewport = CGSize(width: options.width, height: options.height)
-        let scrollbarStyle: ScrollbarStyle = options.classicScrollbars ? .classic : .overlay
         let result: LayoutResult
         if options.fullPage {
             let layout = page.makeLayout(

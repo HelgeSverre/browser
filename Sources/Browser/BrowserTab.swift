@@ -338,13 +338,13 @@ final class BrowserTab: Hashable {
         title = "Loading…"
         addressText = url.absoluteString
         let startingAddressInteraction = addressInteraction
-        let width = viewport.cssSize.width
+        let initialViewport = viewport.initialLayoutViewport
         loading = Task { [weak self, content = viewport.content] in
             do {
                 let page = try await content.navigate(
                     to: url,
                     action: action,
-                    viewportWidth: width,
+                    viewport: initialViewport,
                     downloadFolder: folder
                 ) { [weak self] stage in
                     await self?.updateProgress(stage)

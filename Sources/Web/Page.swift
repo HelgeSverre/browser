@@ -36,7 +36,7 @@ public final class Page {
     private var composedSheet: (inputs: [SheetCacheKey], sheet: StyleSheet)?
     private var layeredSheet: (source: String, sheet: StyleSheet)?
     package private(set) var authorSheetParseCount = 0
-    package var viewportWidth: Double = 0
+    private var viewportWidth: Double = 0
     package var workerScriptLoader: WorkerScriptLoader?
     private(set) var framePolicy: ScriptPolicy?
     private(set) var permitsScripting = false
@@ -212,7 +212,7 @@ public final class Page {
         scrollbarStyle: ScrollbarStyle = .overlay
     ) -> LayoutEngine {
         synchronizeInlineFrames()
-        _ = viewportDidResize(to: viewport.width)
+        _ = viewportDidResize(to: viewport, scale: scale, scrollbarStyle: scrollbarStyle)
         let didPaint: ((CGSize, LayoutResult) -> Void)?
         if let observers = scripts?.intersectionObservers, observers.hasTargets {
             didPaint = { [weak observers] viewport, result in
@@ -296,7 +296,7 @@ public final class Page {
         source: NavigationSource = .direct,
         session: BrowserSession = BrowserSession(),
         scripting: Bool = true,
-        viewportWidth: Double = 0,
+        viewport: LayoutViewport? = nil,
         downloadFolder: URL? = nil,
         networkLog: NetworkLog? = nil,
         isolation: isolated (any Actor)? = #isolation,
@@ -316,7 +316,7 @@ public final class Page {
                 source: navigationSource,
                 session: session,
                 scripting: scripting,
-                viewportWidth: viewportWidth,
+                viewport: viewport,
                 downloadFolder: downloadFolder,
                 progress: progress,
                 navigation: attempt
@@ -353,7 +353,7 @@ public final class Page {
         source: NavigationSource,
         session: BrowserSession,
         scripting: Bool,
-        viewportWidth: Double,
+        viewport: LayoutViewport?,
         downloadFolder: URL?,
         progress: @escaping ProgressHandler,
         navigation: NetworkLog.Navigation?
@@ -394,11 +394,11 @@ public final class Page {
             scripting: scripting,
             navigationContext: response.navigationContext
         )
-        page.viewportWidth = viewportWidth
         await progress(.parsed)
         try await page.prepare(
             session: session,
             scripting: scripting,
+            viewport: viewport,
             policyHeaders: response.headerValues(for: "Content-Security-Policy"),
             referrerHeaders: response.headerValues(for: "Referrer-Policy"),
             embedderPolicy: response.headerValues(for: "Cross-Origin-Embedder-Policy").first,
@@ -412,6 +412,7 @@ public final class Page {
     public func prepare(
         session: BrowserSession,
         scripting: Bool = true,
+        viewport: LayoutViewport? = nil,
         policyHeaders: [String] = [],
         referrerHeaders: [String] = [],
         embedderPolicy: String? = nil,
@@ -422,6 +423,7 @@ public final class Page {
         try await prepare(
             session: session,
             scripting: scripting,
+            viewport: viewport,
             policyHeaders: policyHeaders,
             referrerHeaders: referrerHeaders,
             embedderPolicy: embedderPolicy,
@@ -434,6 +436,7 @@ public final class Page {
     func prepare(
         session: BrowserSession,
         scripting: Bool,
+        viewport: LayoutViewport?,
         policyHeaders: [String],
         referrerHeaders: [String],
         embedderPolicy: String?,
@@ -443,10 +446,11 @@ public final class Page {
         now: @escaping @Sendable () -> ContinuousClock.Instant = { .now }
     ) async throws {
         close()
+        viewportWidth = Double(viewport?.size.width ?? 0)
         console = network.console
         permitsScripting = scriptingEnabled && scripting
         if permitsScripting {
-            clientGeometry = ClientGeometry { [weak self] viewport in
+            clientGeometry = ClientGeometry(viewport: viewport) { [weak self] viewport in
                 self?.buildLayout(
                     viewport: viewport.size,
                     scale: viewport.scale,
@@ -491,7 +495,7 @@ public final class Page {
             try Task.checkCancellation()
             switch node.tag {
             case "style":
-                authorSheets.activate(node)
+                activateStyleSheet(node)
             case "link":
                 var externalSheet: DocumentStyleSheets.Sheet?
                 if DocumentStyleSheets.isStyleSheet(node), let path = node["href"],
@@ -510,7 +514,7 @@ public final class Page {
                         rebased: source != original
                     )
                 }
-                authorSheets.activate(node, externalSheet: externalSheet)
+                activateStyleSheet(node, externalSheet: externalSheet)
             case "meta":
                 if let bridge {
                     bridge.policy.applyParserPolicy(node)
@@ -587,6 +591,11 @@ public final class Page {
         if let bridge { bridge.modules.startPending(policy: bridge.policy, now: bridge.timers.now) }
     }
 
+    private func activateStyleSheet(_ node: Node, externalSheet: DocumentStyleSheets.Sheet? = nil) {
+        authorSheets.activate(node, externalSheet: externalSheet)
+        clientGeometry?.invalidate()
+    }
+
     private func installScripts(policy: ScriptPolicy) throws -> ScriptBridge {
         let bridge = ScriptBridge(
             document: document,
@@ -658,7 +667,13 @@ public final class Page {
 
     /// The embedding surface calls this before reflow so queries and their
     /// listeners observe the same viewport used for the following paint.
-    package func viewportDidResize(to width: Double) -> Bool {
+    package func viewportDidResize(
+        to size: CGSize,
+        scale: Double = 1,
+        scrollbarStyle: ScrollbarStyle = .overlay
+    ) -> Bool {
+        clientGeometry?.resize(to: size, scale: scale, scrollbarStyle: scrollbarStyle)
+        let width = size.width
         guard viewportWidth != width else { return false }
         viewportWidth = width
         return scripts?.viewportDidResize(to: width) ?? false
@@ -877,6 +892,7 @@ public final class Page {
         let sources = cssImages.union(nodes.compactMap(\.imageSource))
         let requested = sources.union(faces.map(\.source))
         let files = try await resources.fetch(requested) { sources.contains($0) ? .image : .font }
+        if !files.isEmpty { clientGeometry?.invalidate() }
         if files.count != requested.count { record(.resourceLoadFailure) }
         loadedFonts = faces.compactMap { rule in
             guard let file = files[rule.source] else { return nil }
@@ -932,7 +948,7 @@ public final class Page {
     private func processWritten(_ node: Node, using bridge: ScriptBridge) -> Bool {
         switch node.tag {
         case "style":
-            authorSheets.activate(node)
+            activateStyleSheet(node)
         case "meta":
             bridge.policy.applyParserPolicy(node)
         case "script":

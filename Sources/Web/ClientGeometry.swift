@@ -10,8 +10,22 @@ final class ClientGeometry {
     private var fragments: [ObjectIdentifier: [CGRect]]?
     private let rebuild: (LayoutViewport) -> LayoutEngine?
 
-    init(rebuild: @escaping (LayoutViewport) -> LayoutEngine?) {
+    init(viewport: LayoutViewport?, rebuild: @escaping (LayoutViewport) -> LayoutEngine?) {
+        self.viewport = viewport
         self.rebuild = rebuild
+    }
+
+    /// Media-query listeners may synchronously measure before the next paint.
+    func resize(to size: CGSize, scale: Double, scrollbarStyle: ScrollbarStyle) {
+        let next = LayoutViewport(
+            size: size,
+            scroll: viewport?.scroll ?? 0,
+            scale: scale,
+            scrollbarStyle: scrollbarStyle
+        )
+        guard viewport != next else { return }
+        viewport = next
+        invalidate()
     }
 
     func didPresent(_ layout: LayoutEngine, viewport: LayoutViewport) {
