@@ -2,11 +2,10 @@
 
 ## Commands
 
-- Fast loop: `swift test --skip Test262ConformanceTests`.
-- One suite: `swift test --filter <Suite>`. Suites are the folders in `Tests/`.
-- One JavaScript regression file: `swift run js --test path/to/test.js`.
-- For Flexbox, Grid, text layout or painting changes, run the affected [Layout Atlas](agent/fixtures/layout/README.md) pages before and after on the same Mac (`agent/layout-atlas F06 G04`). Run the full atlas for shared sizing or rendering changes. Report new or changed differences separately from existing ones. Check box shifts even when pixels match: clipping can hide a wrong width.
-- Before handing off: `swift test` and `swift test --filter SourceIndependenceTests`.
+- Default to the smallest relevant checks with `swift test --filter <SuiteOrTest>` or `swift run js --test path/to/test.js`. Include `SourceIndependenceTests` when touching engine code, behavior tests or target markers.
+- Agents report the tested commit and results. The integrator reuses that evidence and checks interactions and conflict resolutions. Avoid repeating suites for unchanged code.
+- Reserve `swift test` for changes with broad impact, release candidates or failures that need a whole-suite run. Coordinate one such run on the integrated revision when justified.
+- For Flexbox, Grid, text or paint changes compare the affected [Layout Atlas](agent/fixtures/layout/README.md) pages before and after on the same Mac (`agent/layout-atlas F06 G04`). Use the full atlas when shared sizing or rendering changes warrant it. Report new or changed differences separately and check geometry even when clipping hides pixel changes.
 - After changing pinned or generator inputs: `swift run SpecGen --check`, then review the generated files.
 - Format only the files you touched: `swift-format format -i <file>`.
 
