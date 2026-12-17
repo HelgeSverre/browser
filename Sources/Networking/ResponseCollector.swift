@@ -70,12 +70,20 @@ final class ResponseCollector: NSObject, URLSessionDataDelegate {
 
     private let limit: Int
     private let downloadFolder: URL?
+    private let transfers: DownloadTransfers
     private let hop: NetworkLog.Hop?
     private let streaming: Bool
     private let transfer = Mutex(Transfer())
 
-    init(limit: Int, downloadFolder: URL?, hop: NetworkLog.Hop?, streaming: Bool) {
+    init(
+        limit: Int,
+        downloadFolder: URL?,
+        transfers: DownloadTransfers,
+        hop: NetworkLog.Hop?,
+        streaming: Bool
+    ) {
         self.downloadFolder = downloadFolder
+        self.transfers = transfers
         self.hop = hop
         self.limit = limit
         self.streaming = streaming
@@ -99,11 +107,15 @@ final class ResponseCollector: NSObject, URLSessionDataDelegate {
 
     /// Only called for an allowed, final streaming response. The inspector
     /// gets the unfiltered metadata separately from the script-facing head.
-    func accept(_ response: Response, writer: DownloadWriter?) throws {
+    func accept(_ response: Response, pending: PendingDownload?) throws {
         let decision = try transfer.withLock { state -> Decision? in
             if let error = state.error { throw error }
+            if let pending {
+                guard !state.closed else { throw CancellationError() }
+                try transfers.accept(pending.download.task)
+                state.writer = pending.writer
+            }
             state.approved = response
-            state.writer = writer
             defer { state.decision = nil }
             return state.decision
         }
@@ -271,6 +283,7 @@ final class ResponseCollector: NSObject, URLSessionDataDelegate {
         }
         if var writer = completed.writer {
             writer.finish(error: completed.error)
+            transfers.finish(task)
         }
         // Publish EOF only after the corresponding inspector update. A read
         // racing that update waits here, without invoking observers under lock.

@@ -131,7 +131,10 @@ final class Browser: NSObject, NSApplicationDelegate {
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         windowSession.isTerminating = true
-        return downloads.prepareForTermination { sender.reply(toApplicationShouldTerminate: true) }
+        let pending = session.downloadTransfers.cancelForTermination {
+            sender.reply(toApplicationShouldTerminate: true)
+        }
+        return pending ? .terminateLater : .terminateNow
     }
 
     nonisolated static func initialAddress(in arguments: [String]) -> String? {
