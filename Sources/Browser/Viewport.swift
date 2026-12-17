@@ -107,7 +107,7 @@ actor Content {
     func observeTasks(_ wake: AsyncStream<Void>.Continuation)
         -> (deadline: ContinuousClock.Instant?, fetching: Bool)
     {
-        page?.observeTasks(wake) ?? (nil, false)
+        page?.observeTasks(wake, waitForPaint: true) ?? (nil, false)
     }
 
     /// The console of the document shown. Another document has another one.
@@ -127,15 +127,6 @@ actor Content {
         if taskWaiters.isEmpty { runsTask = false } else { taskWaiters.removeFirst().resume() }
     }
 
-    /// Drop the layout a task made stale, and note a change that only the layout can see.
-    private func invalidateLayout(for update: inout Page.TaskUpdate) {
-        if update.needsLayout {
-            layout = nil
-        } else if let layout, layout.updateUserActions(update.userActions) {
-            update.needsLayout = true
-        }
-    }
-
     /// Run code from the console in the document `console` belongs to. Nil when that document
     /// is no longer the one shown.
     func evaluateConsole(_ source: String, in console: PageConsole) async throws -> Page.TaskUpdate? {
@@ -146,7 +137,7 @@ actor Content {
             var update = try await current.evaluateConsole(source, in: console, session: session),
             page === current
         else { return nil }
-        invalidateLayout(for: &update)
+        update.needsLayout = update.applyLayout(to: &layout)
         return update
     }
 
@@ -187,7 +178,7 @@ actor Content {
             page === current
         else { return nil }
         try Task.checkCancellation()
-        invalidateLayout(for: &update)
+        update.needsLayout = update.applyLayout(to: &layout)
         if let selectionChange {
             textSelection.apply(selectionChange, canceled: update.canceled)
             // The viewport invalidates the rendered frame for style and selection changes.
@@ -238,11 +229,6 @@ actor Content {
             palette: request.selectionPalette
         )
         let focusTargets = page.compositedFocusTargets(in: result)
-        let focusDocuments = Dictionary(
-            uniqueKeysWithValues: focusTargets.programmatic.compactMap { target in
-                page.documentID(forFocusTarget: target.id).map { (target.id, $0) }
-            }
-        )
         let image: CGImage?
         if let target {
             let gpu = try renderer ?? MetalRenderer(displaying: target)
@@ -260,7 +246,7 @@ actor Content {
             links: result.links,
             focusTargets: focusTargets.focus,
             programmaticFocusTargets: focusTargets.programmatic,
-            focusDocuments: focusDocuments,
+            focusDocuments: focusTargets.documentOwners,
             overridesNativeFocus: result.overridesNativeFocus,
             hitRegions: result.hitRegions,
             inputRegions: page.inputRegions(in: result),

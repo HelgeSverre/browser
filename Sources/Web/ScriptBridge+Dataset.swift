@@ -25,10 +25,12 @@ extension ScriptBridge {
                     guard node.setAttribute(name, value: text) else {
                         throw JSHostException("InvalidCharacterError", "Invalid attribute name")
                     }
-                    needsLayout = true
+                    attributeDidChange(name, on: node)
                 },
                 remove: { [weak self] key in
-                    if let name = dataAttribute(key), node.removeAttribute(name) { self?.needsLayout = true }
+                    if let name = dataAttribute(key), node.removeAttribute(name) {
+                        self?.attributeDidChange(name, on: node)
+                    }
                 }
             )
             datasets[id] = dataset

@@ -4,6 +4,7 @@ import Synchronization
 /// A tab owns this opt-in inspector. No session, request or response object is
 /// retained here. A navigation token keeps late callbacks out of a new document.
 public final class NetworkLog: Sendable {
+    static let previewLimit = 65_536
     package enum Kind: String, CaseIterable, Sendable {
         case document, styleSheet, script, image, font, fetch, other
     }
@@ -225,13 +226,18 @@ public final class NetworkLog: Sendable {
             }
         }
 
-        package func finish(_ response: Response) {
+        package func finish(_ response: Response, preview: Data? = nil, decodedSize: Int? = nil) {
             let failed = response.status >= 400
             if failed { failure?(method, address(url), response.status) }
-            complete(failed ? .failed("HTTP error") : .finished, response: response)
+            complete(
+                failed ? .failed("HTTP error") : .finished,
+                response: response,
+                preview: preview ?? response.data,
+                decodedSize: decodedSize
+            )
         }
 
-        package func fail(_ error: any Error, response: Response? = nil) {
+        package func fail(_ error: any Error, response: Response? = nil, decodedSize: Int? = nil) {
             let state: State =
                 switch error {
                 case BrowserSessionError.mixedContent: .blocked("Mixed content")
@@ -249,10 +255,10 @@ public final class NetworkLog: Sendable {
                 default: .failed("Network error")
                 }
             if state != .failed("Canceled") { failure?(method, address(url), response?.status) }
-            complete(state, response: response, allowBody: false)
+            complete(state, response: response, preview: nil, decodedSize: decodedSize)
         }
 
-        private func complete(_ state: State, response: Response?, allowBody: Bool = true) {
+        private func complete(_ state: State, response: Response?, preview: Data?, decodedSize: Int?) {
             guard let capture else { return }
             capture.log.update { storage in
                 guard let index = storage.records.lastIndex(where: { $0.id == capture.id }) else { return }
@@ -267,17 +273,17 @@ public final class NetworkLog: Sendable {
                     ? "OK" : HTTPURLResponse.localizedString(forStatusCode: response.status)
                 record.responseHeaders = headers(response.headers)
                 record.mediaType = response.mimeType.map { bounded($0, limit: 256) }
-                record.decodedSize = response.data.count
+                record.decodedSize = decodedSize ?? response.data.count
                 if !record.fromCache && record.transferredSize == 0 {
-                    record.transferredSize = response.data.count
+                    record.transferredSize = record.decodedSize
                 }
-                guard allowBody else { return }
+                guard let preview else { return }
                 // Copy the prefix so a slice cannot pin a much larger backing buffer.
-                let data = response.data.withUnsafeBytes { Data($0.prefix(65_536)) }
+                let data = preview.withUnsafeBytes { Data($0.prefix(NetworkLog.previewLimit)) }
                 storage.bodies[capture.id] = Body(
                     data: data,
                     mediaType: record.mediaType,
-                    truncated: data.count < response.data.count,
+                    truncated: data.count < record.decodedSize,
                     charset: response.charset
                 )
             }

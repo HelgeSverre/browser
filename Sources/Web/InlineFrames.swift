@@ -107,12 +107,8 @@ final class InlineFrameDocument {
     }
 
     func updateAfterTask(_ update: Page.TaskUpdate) -> Bool {
-        if update.needsLayout {
-            // The current hit map belongs to the visible frame until the next paint.
-            layout = nil
-            return true
-        }
-        return layout?.updateUserActions(update.userActions) == true
+        // The current hit map belongs to the visible frame until the next paint.
+        return update.applyLayout(to: &layout)
     }
 
     func displayList(viewport: CGSize, scale: Double, scrollbarStyle: ScrollbarStyle) -> DisplayList {
@@ -120,8 +116,8 @@ final class InlineFrameDocument {
     }
 
     func paint(viewport: CGSize, scale: Double, scrollbarStyle: ScrollbarStyle) -> LayoutResult {
+        if page.viewportDidResize(to: viewport.width) { layout = nil }
         if let layout {
-            _ = page.viewportDidResize(to: viewport.width)
             layout.resize(to: viewport, scale: scale, scrollbarStyle: scrollbarStyle)
         } else {
             layout = page.makeLayout(viewport: viewport, scale: scale, scrollbarStyle: scrollbarStyle)
@@ -154,6 +150,12 @@ final class InlineFrameDocument {
     }
 
     deinit { close() }
+}
+
+private struct FocusTraversal {
+    var focus: [FocusTarget] = []
+    var programmatic: [FocusTarget] = []
+    var documentOwners: [ObjectIdentifier: ObjectIdentifier] = [:]
 }
 
 extension Page {
@@ -237,24 +239,18 @@ extension Page {
     }
 
     package func compositedFocusTargets(in result: LayoutResult) -> (
-        focus: [FocusTarget], programmatic: [FocusTarget]
+        focus: [FocusTarget], programmatic: [FocusTarget],
+        documentOwners: [ObjectIdentifier: ObjectIdentifier]
     ) {
-        let targets = focusTargets(in: result, origin: .zero)
-        let programmatic = targets.map(\.target)
-        let focus = targets.filter(\.eligible).map(\.target).sorted { lhs, rhs in
+        var targets = FocusTraversal()
+        collectFocusTargets(in: result, origin: .zero, into: &targets)
+        targets.focus.sort { lhs, rhs in
             let lhsIndex = lhs.tabIndex ?? 0
             let rhsIndex = rhs.tabIndex ?? 0
             if lhsIndex == 0 || rhsIndex == 0 { return lhsIndex > rhsIndex }
             return lhsIndex < rhsIndex
         }
-        return (focus, programmatic)
-    }
-
-    package func documentID(forFocusTarget id: ObjectIdentifier) -> ObjectIdentifier? {
-        if document.descendants.contains(where: { ObjectIdentifier($0) == id }) {
-            return ObjectIdentifier(document)
-        }
-        return inlineFrames.values.lazy.compactMap { $0.page.documentID(forFocusTarget: id) }.first
+        return (targets.focus, targets.programmatic, targets.documentOwners)
     }
 
     package func scrollInlineDocument(_ documentID: ObjectIdentifier, by delta: Double) -> Bool {
@@ -329,30 +325,33 @@ extension Page {
         }
     }
 
-    private func focusTargets(in result: LayoutResult, origin: CGPoint) -> [(
-        target: FocusTarget, eligible: Bool
-    )] {
+    private func collectFocusTargets(
+        in result: LayoutResult,
+        origin: CGPoint,
+        into targets: inout FocusTraversal
+    ) {
         let programmatic = Dictionary(
             uniqueKeysWithValues: result.programmaticFocusTargets.map { ($0.id, $0) }
         )
         let eligible = Set(result.focusTargets.map(\.id))
-        var targets: [(target: FocusTarget, eligible: Bool)] = []
+        let documentID = ObjectIdentifier(document)
         for node in document.descendants {
             let id = ObjectIdentifier(node)
             if node.tag == "iframe", let frame = inlineFrames[id], let child = frame.paintedResult,
                 let viewport = result.embeddedViewports[id]
             {
-                targets.append(
-                    contentsOf: frame.page.focusTargets(
-                        in: child,
-                        origin: viewport.origin.translated(by: origin)
-                    )
+                frame.page.collectFocusTargets(
+                    in: child,
+                    origin: viewport.origin.translated(by: origin),
+                    into: &targets
                 )
             } else if let target = programmatic[id] {
-                targets.append((translated(target, by: origin), eligible.contains(id)))
+                let positioned = translated(target, by: origin)
+                targets.programmatic.append(positioned)
+                if eligible.contains(id) { targets.focus.append(positioned) }
+                targets.documentOwners[id] = documentID
             }
         }
-        return targets
     }
 
     private func translated(_ target: FocusTarget, by origin: CGPoint) -> FocusTarget {

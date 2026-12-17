@@ -1,0 +1,112 @@
+import CSS
+import CoreGraphics
+import DOM
+import HTML
+import Layout
+
+enum DocumentBenchmarks {
+    static func make() -> [Benchmark] {
+        [
+            parse("html.parse.plain", text: "North and south."),
+            parse("html.parse.references", text: "North &#97;nd s&#111;uth."),
+            match("css.match.class", selector: "li.marked"),
+            match("css.match.nth-child", selector: "li:nth-child(even)"),
+            resize(
+                "layout.resize.grid-start",
+                layout: "display:grid;grid-template-columns:1fr;align-items:start"
+            ),
+            resize(
+                "layout.resize.grid-stretch",
+                layout: "display:grid;grid-template-columns:1fr;align-items:stretch"
+            ),
+            resize(
+                "layout.resize.flex-column",
+                layout: "display:flex;flex-direction:column;align-items:flex-start"
+            ),
+        ]
+    }
+
+    private static func parse(_ name: String, text: String) -> Benchmark {
+        let rows = 800
+        let items = (0..<rows).map { "<p data-number=\"\($0)\"><span>\(text)</span></p>" }.joined()
+        let source = "<!doctype html><main>\(items)</main>"
+        return Benchmark(name, units: source.utf8.count, unit: "bytes") {
+            Trial {
+                HTMLParser.parse(source)
+            } check: { document in
+                let paragraphs = document.descendants.filter { $0.tag == "p" }
+                return paragraphs.count == rows
+                    && paragraphs.enumerated().allSatisfy { index, paragraph in
+                        paragraph["data-number"] == String(index)
+                            && paragraph.textContent == "North and south."
+                    }
+            }
+        }
+    }
+
+    private static func match(_ name: String, selector source: String) -> Benchmark {
+        let rows = 1_024
+        return Benchmark(name, units: rows, unit: "elements") {
+            let items = (0..<rows).map { $0.isMultiple(of: 2) ? "<li></li>" : "<li class=marked></li>" }
+                .joined()
+            let document = HTMLParser.parse("<ul>\(items)</ul>")
+            guard let list = document.descendants.first(where: { $0.tag == "ul" }),
+                list.children.count == rows, let selector = ElementSelector(validating: source)
+            else { throw BenchmarkError.invalidResult(name) }
+            let candidates = list.children
+            let expected = stride(from: 1, to: rows, by: 2).map { candidates[$0] }
+
+            return Trial {
+                candidates.filter { selector.matches($0, scope: list) }
+            } check: { matches in
+                matches.elementsEqual(expected, by: { $0 === $1 })
+            }
+        }
+    }
+
+    private static func resize(_ name: String, layout declarations: String) -> Benchmark {
+        let branches = 8
+        let depth = 5
+        let rowHeight = 18
+        return Benchmark(name, unit: "resizes") {
+            let branch =
+                String(repeating: "<div class=branch>", count: depth)
+                + "<div class=leaf></div>"
+                + String(repeating: "</div>", count: depth)
+            let document = HTMLParser.parse("<main>\(String(repeating: branch, count: branches))</main>")
+            let leaves = document.descendants.filter { $0["class"] == "leaf" }.map(ObjectIdentifier.init)
+            guard leaves.count == branches else { throw BenchmarkError.invalidResult(name) }
+            let narrow = CGSize(width: 360, height: 180)
+            let wide = CGSize(width: 420, height: 180)
+            let layout = LayoutEngine(
+                document,
+                css: """
+                    body { margin: 0 }
+                    .branch { width: 100%; \(declarations) }
+                    .leaf { width: 100%; height: \(rowHeight)px }
+                    """,
+                viewport: narrow,
+                images: [:],
+                fonts: [:]
+            )
+            var nextSize = wide
+            return Trial {
+                let size = nextSize
+                nextSize = size == wide ? narrow : wide
+                layout.resize(to: size)
+                return size
+            } check: { size in
+                let frames = layout.paint(scroll: 0).frames
+                return leaves.enumerated().allSatisfy { index, leaf in
+                    frames[leaf]
+                        == CGRect(
+                            x: 0,
+                            y: CGFloat(index * rowHeight),
+                            width: size.width,
+                            height: CGFloat(rowHeight)
+                        )
+                }
+            }
+        }
+    }
+}

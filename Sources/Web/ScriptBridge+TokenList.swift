@@ -2,25 +2,35 @@ import DOM
 import JavaScript
 
 extension ScriptBridge {
+    func installClassList(on element: JSObject, node: Node) {
+        let list = tokenList(for: node, attribute: "class")
+        element.defineAccessor("classList", getter: { .object(list) }, setter: { list["value"] = $0 })
+    }
+
     /// A DOMTokenList exposes the raw attribute as its value and an ordered set
     /// for its indexed properties. Only mutating operations serialize that set.
-    func installClassList(on element: JSObject, node: Node) {
+    func tokenList(for node: Node, attribute: String, supported: Set<String>? = nil) -> JSObject {
         func tokens() -> [String] {
             var seen = Set<String>()
-            return classTokens(node["class"] ?? "").filter { seen.insert($0).inserted }
+            return classTokens(node[attribute] ?? "").filter { seen.insert($0).inserted }
         }
         let write: (String) -> Void = { [weak self] value in
-            node.setAttribute("class", value: value)
+            node.setAttribute(attribute, value: value)
             self?.needsLayout = true
         }
         func update(_ values: [String]) {
-            guard !values.isEmpty || node["class"] != nil else { return }
+            guard !values.isEmpty || node[attribute] != nil else { return }
             write(values.joined(separator: " "))
         }
-        let rawValue = { JSValue.string(node["class"] ?? "") }
+        let rawValue = { JSValue.string(node[attribute] ?? "") }
         let setValue: (JSValue) -> Void = { write($0.description) }
         let list = JSObject()
-        element.defineAccessor("classList", getter: { .object(list) }, setter: setValue)
+        if let supported {
+            list.defineHostFunction("supports") { [weak self] arguments in
+                guard let self, let input = arguments.first else { throw JSError.type("Missing token") }
+                return .boolean(try supported.contains(context.string(input).asciiLowercased))
+            }
+        }
         list.defineAccessor("value", getter: rawValue, setter: setValue)
         list.defineHostFunction("toString") { _ in rawValue() }
         list.defineAccessor("length", getter: { .number(Double(tokens().count)) })
@@ -99,6 +109,7 @@ extension ScriptBridge {
             update(values)
             return .boolean(true)
         }
+        return list
     }
 }
 

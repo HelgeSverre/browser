@@ -94,38 +94,114 @@ extension WebAssemblyModule {
     public func validate(
         limits: WebAssemblyValidationLimits = .init()
     ) throws -> WebAssemblyValidatedModule {
-        guard (0...Int(UInt32.max)).contains(limits.maximumInstructions),
-            limits.maximumNesting >= 0, limits.maximumOperands >= 0, limits.maximumSignatureValues >= 0
-        else { throw WebAssemblyBinaryError.invalidLimits }
-
-        for section in sections where section.id == .custom {
-            var reader = BinaryReader(bytes: bytes, range: section.payloadRange)
-            _ = try reader.readName(limits: self.limits)
+        var validation = ModuleValidation(limits: self.limits, budget: limits, isCancelled: { false })
+        try validation.checkLimits()
+        for section in sections {
+            try validation.consume(section, in: bytes)
         }
-        let declarations = try decodeDeclarations()
-        let segments = try decodeSegments(using: declarations)
-        let context = try ValidationContext(module: self, declarations: declarations, segments: segments)
-        let bodies = try decodeFunctionBodies(using: declarations)
-        var budget = limits
-        var functions: [WebAssemblyValidatedFunction] = []
-        functions.reserveCapacity(bodies.functions.count)
-        for (body, type) in zip(bodies.functions, declarations.definedFunctionTypeIndices) {
+        return try validation.finish(module: self)
+    }
+}
+
+/// Both buffered and streaming validation use these same per-section checks.
+/// Before code, all index spaces are known. Instructions use the declared
+/// data count until the trailing data section can be checked against it.
+struct ModuleValidation: Sendable {
+    let limits: WebAssemblyDecodingLimits
+    var budget: WebAssemblyValidationLimits
+    let isCancelled: @Sendable () -> Bool
+    private var declarations = DeclarationDecoder()
+    private var segments = SegmentDecoder()
+    private var hasTags = false
+    private var code: CodeSectionReader?
+    private var prepared: (WebAssemblyDeclarations, ValidationContext)?
+    private(set) var functions: [WebAssemblyValidatedFunction] = []
+
+    init(
+        limits: WebAssemblyDecodingLimits,
+        budget: WebAssemblyValidationLimits,
+        isCancelled: @escaping @Sendable () -> Bool
+    ) {
+        self.limits = limits
+        self.budget = budget
+        self.isCancelled = isCancelled
+    }
+
+    func checkLimits() throws {
+        guard (0...Int(UInt32.max)).contains(budget.maximumInstructions),
+            budget.maximumNesting >= 0, budget.maximumOperands >= 0, budget.maximumSignatureValues >= 0
+        else { throw WebAssemblyBinaryError.invalidLimits }
+    }
+
+    mutating func consume(_ section: WebAssemblySection, in bytes: [UInt8]) throws {
+        if isCancelled() { throw CancellationError() }
+        if section.id == .code {
+            try validateCode(section, in: bytes)
+            return
+        }
+        var reader = BinaryReader(bytes: bytes, range: section.payloadRange, isCancelled: isCancelled)
+        switch section.id {
+        case .custom: _ = try reader.readName(limits: limits)
+        case .tag: hasTags = true
+        case .type, .importSection, .function, .export:
+            try declarations.read(section.id, from: &reader, limits: limits)
+        default:
+            try segments.read(
+                section.id,
+                from: &reader,
+                limits: limits,
+                imports: declarations.imports,
+                definedFunctionCount: declarations.definedFunctionTypeIndices.count
+            )
+        }
+    }
+
+    private mutating func prepare() throws -> (WebAssemblyDeclarations, ValidationContext) {
+        if let prepared { return prepared }
+        let declarations = declarations.finish()
+        try segments.validatePrefix(using: declarations)
+        let context = try ValidationContext(
+            limits: limits,
+            hasTags: hasTags,
+            declarations: declarations,
+            segments: segments
+        )
+        prepared = (declarations, context)
+        return (declarations, context)
+    }
+
+    private mutating func validateCode(_ section: WebAssemblySection, in bytes: [UInt8]) throws {
+        let (declarations, context) = try prepare()
+        if code == nil { code = CodeSectionReader(range: section.payloadRange) }
+        while let body = try code?.nextBody(
+            in: bytes,
+            declarations: declarations,
+            limits: limits,
+            isCancelled: isCancelled
+        ) {
+            let type = declarations.definedFunctionTypeIndices[functions.count]
             for run in body.locals { try run.type.checkSupported(typeCount: context.types.count) }
             var validator = InstructionValidator(
                 context: context,
                 body: body,
                 budget: budget,
-                reader: BinaryReader(bytes: bytes, range: body.expressionRange)
+                reader: BinaryReader(bytes: bytes, range: body.expressionRange, isCancelled: isCancelled)
             )
             try validator.validate(results: declarations.functionTypes[Int(type)].results)
             budget = validator.budget
             functions.append(.init(body: body, instructions: validator.instructions))
         }
-        return .init(module: self, declarations: declarations, segments: segments, functions: functions)
+    }
+
+    mutating func finish(module: WebAssemblyModule) throws -> WebAssemblyValidatedModule {
+        let (declarations, _) = try prepare()
+        let segments = try segments.finish(using: declarations)
+        try declarations.checkFunctionCount(functions.count)
+        return .init(module: module, declarations: declarations, segments: segments, functions: functions)
     }
 }
 
-struct ValidationContext {
+struct ValidationContext: Sendable {
     let limits: WebAssemblyDecodingLimits
     let types: [WebAssemblyFunctionType]
     let functions: [UInt32]
@@ -136,23 +212,28 @@ struct ValidationContext {
     let dataCount: Int?
     let declaredFunctions: Set<UInt32>
 
-    init(module: WebAssemblyModule, declarations: WebAssemblyDeclarations, segments: WebAssemblySegments)
+    init(
+        limits: WebAssemblyDecodingLimits,
+        hasTags: Bool,
+        declarations: WebAssemblyDeclarations,
+        segments: SegmentDecoder
+    )
         throws
     {
         let spaces = declarations.indexSpaces
-        guard spaces.importedTagCount == 0, !module.sections.contains(where: { $0.id == .tag }) else {
+        guard spaces.importedTagCount == 0, !hasTags else {
             throw WebAssemblyValidationError.unsupportedTags
         }
         let memoryCount = spaces.importedMemoryCount + segments.memories.count
         guard memoryCount <= 1 else { throw WebAssemblyValidationError.unsupportedMultipleMemories }
-        limits = module.limits
+        self.limits = limits
         types = declarations.functionTypes
         functions = declarations.functionTypeIndices
         tables = declarations.importedTables + segments.tables
         globals = declarations.importedGlobals + segments.globals.map(\.type)
         hasMemory = memoryCount == 1
         elements = segments.elements
-        dataCount = module.sections.contains { $0.id == .dataCount } ? segments.data.count : nil
+        dataCount = segments.dataCount.map(Int.init)
 
         for type in types {
             for value in type.parameters { try value.checkSupported(typeCount: types.count) }

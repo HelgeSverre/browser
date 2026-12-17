@@ -259,6 +259,9 @@ struct ViewportTests {
         let second = try #require(first.focusTargets.dropFirst(2).first)
         let after = try #require(first.focusTargets.last)
         let childDocument = try #require(first.documentID(forFocusTarget: inside.id))
+        #expect(first.documentID(forFocusTarget: before.id) == first.documentID)
+        #expect(first.documentID(forFocusTarget: after.id) == first.documentID)
+        #expect(first.documentID(forFocusTarget: second.id) == childDocument)
         let childViewport = try #require(first.documentViewports.first { $0.documentID == childDocument })
         let childOrigin = childViewport.rect.origin
         #expect(first.hit(at: CGPoint(x: childOrigin.x + 90, y: childOrigin.y + 5))?.cursor == "crosshair")
@@ -296,6 +299,11 @@ struct ViewportTests {
         viewport.pausePageTasks()
         try "<a href='/replacement'>Replacement</a>".write(to: file, atomically: true, encoding: .utf8)
         _ = try await viewport.content.navigate(to: file)
+        let replacement = try #require(try await viewport.content.frame(for: first.request, target: nil))
+        let replacementLink = try #require(replacement.focusTargets.first)
+        #expect(replacementLink.href == "/replacement")
+        #expect(replacement.focusDocuments == [replacementLink.id: replacement.documentID])
+        #expect(replacement.documentID(forFocusTarget: inside.id) == nil)
         #expect(
             try await viewport.content.nextTask(
                 input: DocumentInput(documentID: childLink.documentID, action: .focus(childLink.focusID))
@@ -305,9 +313,7 @@ struct ViewportTests {
 
     func makeBrowser() -> Browser {
         _ = NSApplication.shared
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.protocolClasses = [TabPages.self]
-        return Browser(session: BrowserSession(configuration: configuration))
+        return Browser(session: TabPages.session())
     }
 
     @Test func timerMutationUpdatesAnExistingFrameAndTheOwningTab() async throws {
@@ -397,6 +403,51 @@ struct ViewportTests {
         #expect(tab.title == "TypeError")
     }
 
+    private func waitFor(_ condition: @MainActor () async -> Bool) async throws {
+        let timeout = ContinuousClock.now.advanced(by: .seconds(3))
+        while !(await condition()), ContinuousClock.now < timeout {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        try #require(await condition())
+    }
+
+    @Test(arguments: ["classic", "module"])
+    func busyWorkerRepliesSurviveOnlySameDocumentNavigation(_ type: String) async throws {
+        let session = TabPages.session()
+        let content = Content(session: session)
+        let owner = try #require(URL(string: "https://example.test/owner?\(type)"))
+        let (_, wake) = AsyncStream.makeStream(of: Void.self, bufferingPolicy: .bufferingNewest(1))
+        defer {
+            wake.finish()
+            TabPages.finishRead()
+        }
+        _ = try await content.navigate(to: owner)
+        try await waitFor { TabPages.readPending }
+        try await waitFor { await content.observeTasks(wake).deadline != nil }
+        try #require(try await content.nextTask()?.title == "batch 1")
+
+        // The owner timer requests another result. Leave the reply queued across navigation.
+        @MainActor func queueReply() async throws {
+            try #require(try await content.nextTask()?.title == "timer")
+            try await waitFor { await content.observeTasks(wake).deadline != nil }
+            try #require(TabPages.readPending)
+        }
+
+        try await queueReply()
+        let fragment = try #require(URL(string: "#section", relativeTo: owner)?.absoluteURL)
+        _ = try await content.navigate(to: fragment)
+        try #require(try await content.nextTask()?.title == "batch 2")
+
+        try await queueReply()
+        let replacement = try #require(URL(string: "/timer", relativeTo: owner)?.absoluteURL)
+        _ = try await content.navigate(to: replacement)
+        try await waitFor { !TabPages.readPending }
+        #expect(try await content.nextTask()?.title == "Updated")
+        #expect(try await content.nextTask() == nil)
+        let delivered = await session.documentCookie(for: owner)
+        #expect(delivered == "batch=2")
+    }
+
     @Test(arguments: [false, true])
     func aPendingReadAllowsTimersAndInputAndEndsOnReplacement(replace: Bool) async throws {
         let browser = makeBrowser()
@@ -405,12 +456,6 @@ struct ViewportTests {
             tab.close()
             TabPages.finishRead()
         }
-        func waitFor(_ condition: () -> Bool) async throws {
-            let timeout = ContinuousClock.now.advanced(by: .seconds(3))
-            while !condition(), ContinuousClock.now < timeout { try await Task.sleep(for: .milliseconds(5)) }
-            try #require(condition())
-        }
-
         tab.addressText = "https://example.test/pending"
         tab.go()
         await tab.loading?.value
@@ -1114,6 +1159,12 @@ final class KeyWindow: NSWindow {
 }
 
 final class TabPages: URLProtocol, @unchecked Sendable {
+    static func session() -> BrowserSession {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [TabPages.self]
+        return BrowserSession(configuration: configuration)
+    }
+
     private static let held = Mutex<(@Sendable () -> Void)?>(nil)
     static var readPending: Bool { held.withLock { $0 != nil } }
     static func finishRead() {
@@ -1260,6 +1311,34 @@ final class TabPages: URLProtocol, @unchecked Sendable {
                   });
                 </script>
                 """
+            case "/owner":
+                """
+                <script>
+                  const worker = new Worker('/work.js', {type: location.search.slice(1)});
+                  let last = 0, batch = 0;
+                  worker.onmessage = event => {
+                    if (!(event.data > last)) return;
+                    last = event.data;
+                    document.title = 'batch ' + (++batch);
+                    document.cookie = 'batch=' + batch;
+                    setTimeout(() => {
+                      document.title = 'timer';
+                      worker.postMessage(null);
+                    }, 0);
+                  };
+                </script>
+                """
+            case "/work.js":
+                """
+                fetch('/slow');
+                let total = 0, report = true;
+                self.onmessage = () => { report = true; };
+                setInterval(() => {
+                  for (let i = 1; i <= 500; i++) total += i;
+                  if (report) postMessage(total);
+                  report = false;
+                }, 0);
+                """
             case "/pending":
                 """
                 <a href="/next">Next</a>
@@ -1379,7 +1458,7 @@ final class TabPages: URLProtocol, @unchecked Sendable {
         respond(
             data: Data(body.utf8),
             status: request.url?.path == "/answer" ? 404 : 200,
-            contentType: "text/html"
+            contentType: request.url?.pathExtension == "js" ? "text/javascript" : "text/html"
         )
     }
 

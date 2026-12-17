@@ -38,6 +38,51 @@ struct MutationObserverTests {
         #expect(observer.deliveryRequests == 3)
     }
 
+    @Test func movingAChildRecordsTheOldAndNewSiblings() throws {
+        let source = Node(tag: "div")
+        let destination = Node(tag: "p")
+        let moved = Node(tag: "i")
+        let reference = Node(tag: "#text")
+        let first = Node(tag: "b")
+        source.append(moved)
+        source.append(destination)
+        destination.append(first)
+        destination.append(reference)
+        let observer = CapturingMutationObserver()
+        defer { observer.records.removeAll() }
+        _ = source.observeMutations(observer, options: .init(childList: true, subtree: true))
+
+        try destination.insertChildren([moved], before: reference)
+
+        #expect(moved.parent === destination)
+        #expect(first.nextSibling === moved && moved.nextSibling === reference)
+        try #require(observer.records.count == 2)
+        let removal = observer.records[0]
+        let insertion = observer.records[1]
+        #expect(removal.target === source && removal.removedNodes.first === moved)
+        #expect(removal.previousSibling == nil && removal.nextSibling === destination)
+        #expect(insertion.target === destination && insertion.addedNodes.first === moved)
+        #expect(insertion.previousSibling === first && insertion.nextSibling === reference)
+    }
+
+    @Test func insertingAFragmentCountsOnlyItsChildrenAgainstTheDepthLimit() throws {
+        let root = Node(tag: "root")
+        var deepest = root
+        for _ in 1..<Node.maximumTreeDepth {
+            let child = Node(tag: "branch")
+            deepest.append(child)
+            deepest = child
+        }
+        let fragment = Node.documentFragment()
+        let leaf = Node(tag: "leaf")
+        fragment.append(leaf)
+        #expect(!deepest.append(fragment))
+        #expect(fragment.children.first === leaf && leaf.parent === fragment)
+        let parent = try #require(deepest.parent)
+        #expect(parent.append(fragment))
+        #expect(parent.children.last === leaf && leaf.parent === parent && fragment.children.isEmpty)
+    }
+
     @Test func removalKeepsSubtreeObservationUntilTheNextDelivery() {
         let root = Node(tag: "root")
         let branch = Node(tag: "branch")

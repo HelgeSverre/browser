@@ -19,7 +19,7 @@ extension ScriptBridge {
             .boolean(!(node?.children.isEmpty ?? true))
         }
 
-        if node.isElement || node.tag == "#document" {
+        if node.isParentNode {
             let children = makeCollection { [weak node] in node?.elementChildren ?? [] }
             object.defineAccessor("children", getter: { children })
             relation("firstElementChild", \.firstElementChild)
@@ -34,15 +34,11 @@ extension ScriptBridge {
             relation("nextElementSibling", \.nextElementSibling)
         }
 
-        let type = node.nodeType
-        let name = nodeName(of: node)
-        object.defineAccessor("nodeType", getter: { .number(Double(type)) })
-        object.defineAccessor("nodeName", getter: { .string(name) })
         object.defineAccessor(
             "ownerDocument",
             getter: { [weak self, weak node] in
-                guard let self, node?.tag != "#document" else { return .null }
-                return self.wrap(self.document)
+                guard let self, let node, node.tag != "#document" else { return .null }
+                return self.wrap(node.inTemplateDocument ? templateDocument : document)
             }
         )
 
@@ -67,7 +63,7 @@ extension ScriptBridge {
         object.defineAccessor("length", getter: { .number(Double(node.data.utf16.count)) })
     }
 
-    private func nodeName(of node: Node) -> String {
+    func nodeName(of node: Node) -> String {
         if node.tag.hasPrefix("#") { return node.tag }
         guard node.namespace == .html else { return node.tag }
         return String(

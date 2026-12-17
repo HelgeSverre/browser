@@ -146,6 +146,7 @@ final class DocumentModuleLoader {
     func prepareExternal(
         _ source: String,
         relativeTo base: URL,
+        integrity: String,
         credentials: ScriptCredentials,
         policy: ScriptPolicy,
         resources: inout Resources
@@ -155,6 +156,7 @@ final class DocumentModuleLoader {
         }
         try await prepareDependencies(
             of: url.absoluteString,
+            integrity: integrity,
             credentials: credentials,
             policy: policy,
             resources: &resources
@@ -164,6 +166,7 @@ final class DocumentModuleLoader {
 
     func prepareDependencies(
         of identity: String,
+        integrity: String = "",
         credentials: ScriptCredentials,
         policy: ScriptPolicy,
         resources: inout Resources
@@ -181,6 +184,10 @@ final class DocumentModuleLoader {
             } catch {
                 try Task.checkCancellation()
                 result = .failure(error)
+            }
+            // Only the external entry inherits the element's integrity metadata.
+            if request.url.absoluteString == graph.entry, case .success(let response) = result {
+                try response.verifyScriptIntegrity(integrity, from: resources.base)
             }
             try map.register(result, for: request)
         }
