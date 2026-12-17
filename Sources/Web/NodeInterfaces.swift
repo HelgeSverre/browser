@@ -132,6 +132,8 @@ struct NodeInterfaces {
                 }
                 switch kind {
                 case .webHTMLAnchorElement: bridge.installAnchorPrototype(interface)
+                case .webHTMLButtonElement: bridge.installButtonPrototype(interface)
+                case .webHTMLFormElement: bridge.installFormPrototype(interface)
                 case .webHTMLInputElement, .webHTMLTextAreaElement:
                     bridge.installInputPrototype(interface, kind: kind)
                 case .webHTMLLabelElement: bridge.installLabelPrototype(interface)

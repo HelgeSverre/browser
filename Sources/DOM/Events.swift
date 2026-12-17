@@ -182,18 +182,20 @@ public class DOMEventTarget {
         // Listeners may change the tree during either traversal.
         var path: [DOMEventTarget] = [self]
         while let ancestor = path.last?.eventParent(for: event) { path.append(ancestor) }
-        var activation: Node.InputActivation?
-        var label: Node?
-        if event.type == "click", event.mouse != nil, let target = self as? Node {
-            activation = Node.InputActivation(target)
-            label = Node.activationLabel(on: path, bubbles: event.bubbles)
-        }
+        let control =
+            event.type == "click" && event.mouse != nil
+            ? Node.activationControl(on: path, bubbles: event.bubbles) : nil
+        let activation = control.flatMap(Node.InputActivation.init)
         dispatchListeners(event, path: path, targetOverride: targetOverride)
         try activation?.finish(canceled: event.defaultPrevented)
-        if !event.defaultPrevented, let control = label?.labeledControl,
-            !path.contains(where: { $0 === control })
-        {
-            try control.click(forwardedFrom: event)
+        if !event.defaultPrevented, let control {
+            if control.tag == "label" {
+                if let associated = control.labeledControl, !path.contains(where: { $0 === associated }) {
+                    try associated.click(forwardedFrom: event)
+                }
+            } else {
+                try control.activateResetButton()
+            }
         }
         return !event.defaultPrevented
     }

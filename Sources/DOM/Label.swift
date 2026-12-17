@@ -43,9 +43,15 @@ extension Node {
 
     /// Use the original event path. Interactive descendants and their children
     /// never activate an enclosing label, even if a listener moves them.
-    static func activationLabel(on path: [DOMEventTarget], bubbles: Bool) -> Node? {
+    static func activationControl(on path: [DOMEventTarget], bubbles: Bool) -> Node? {
         for case let node as Node in path {
-            if node.namespace == .html && node.tag == "label" { return node }
+            if node.namespace == .html {
+                switch node.tag {
+                case "label", "button": return node
+                case "input" where node.inputType != "hidden": return node
+                default: break
+                }
+            }
             if !bubbles || node.isInteractiveContent { return nil }
         }
         return nil

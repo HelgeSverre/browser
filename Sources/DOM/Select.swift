@@ -76,6 +76,14 @@ extension Node {
         match?.selectionDirty = true
     }
 
+    func resetOptions() {
+        for option in options {
+            option.selected = option["selected"] != nil
+            option.selectionDirty = false
+        }
+        resetSelection(preferring: options.last(where: \.selected))
+    }
+
     private func resetSelection(preferring preferred: Node? = nil) {
         guard self["multiple"] == nil else { return }
         let winner = preferred ?? options.first(where: \.selected)
