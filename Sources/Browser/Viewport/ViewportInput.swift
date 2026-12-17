@@ -9,12 +9,12 @@ import Web
 @MainActor
 struct ViewportInput {
     enum Action {
+        case key(NSEvent)
         case document(DocumentInput, ViewportSelection.Pointer?)
         case selection(ViewportSelection.Command, documentID: ObjectIdentifier)
     }
 
     let action: Action
-    var key: NSEvent?
     var disposition: Viewport.LinkDisposition?
 
     var isMove: Bool {

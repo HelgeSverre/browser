@@ -813,7 +813,10 @@ public final class Page {
         }
     }
 
-    package var hasScripts: Bool { scripts != nil }
+    /// A child document can handle input even when its embedding page has no scripts.
+    package var hasScripts: Bool {
+        scripts != nil || inlineFrames.values.contains { $0.page.hasScripts }
+    }
 
     /// After preparation the page may still need document tasks before window.load.
     package var isLoadPending: Bool { scripts?.pendingLoad != nil }

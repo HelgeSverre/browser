@@ -307,6 +307,47 @@ struct ViewportTests {
         )
     }
 
+    @Test func queuedKeysFollowFocusIntoAndOutOfAnInlineFrame() async throws {
+        let browser = makeBrowser()
+        let tab = browser.openTab()
+        defer { tab.close() }
+        await load("/frame-keys", in: tab)
+        let view = tab.viewport
+        try await waitFor { view.frameData?.focusTargets.first?.href == "#" }
+        let window = try #require(view.window)
+        try #require(window.makeFirstResponder(view))
+
+        func tabThenEnter() throws {
+            view.keyDown(with: try keyEvent("\t", code: kVK_Tab, in: window))
+            view.keyDown(with: try keyEvent("\r", code: kVK_Return, in: window))
+            view.keyUp(with: try keyEvent("\r", code: kVK_Return, type: .keyUp, in: window))
+        }
+        try tabThenEnter()
+        await settle(tab)
+        #expect(view.frameData?.focusTargets.first?.href == "#keydownclickkeyup")
+        #expect(tab.title == "Parent")
+
+        try tabThenEnter()
+        await settle(tab)
+        #expect(tab.title == "Parentkeydownkeyup")
+    }
+
+    @Test func childCanCancelPageDownWhenParentHasNoScripts() async throws {
+        let browser = makeBrowser()
+        let tab = browser.openTab()
+        defer { tab.close() }
+        await load("/frame-only", in: tab)
+        let view = tab.viewport
+        try await waitFor { view.frameData?.focusTargets.first?.href == "#" }
+        let initial = try #require(view.frameData)
+        try #require(initial.height > view.bounds.height)
+        view.keyDown(with: try keyEvent("\t", code: kVK_Tab, in: view.window))
+        view.keyDown(with: try keyEvent("", code: kVK_PageDown, in: view.window))
+        await settle(tab)
+        #expect(view.frameData?.focusTargets.first?.href == "#keydown")
+        #expect(view.frameData?.request.scroll == 0)
+    }
+
     @Test func navigationScriptsMeasureTheFirstLogicalViewport() async throws {
         let browser = makeBrowser()
         let tab = browser.openTab()
