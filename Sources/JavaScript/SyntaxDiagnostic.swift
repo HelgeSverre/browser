@@ -12,55 +12,55 @@ package struct JSSyntaxDiagnostic: Error, CustomStringConvertible {
     }
 }
 
-/// Only named scripts retain token starts. Compute positions for successful
-/// parses only when the host requests source tracking.
+/// Track line breaks and UTF-16 width changes, not the parser's lookahead.
+/// A lexical goal change can replace several tentative tokens with one literal.
 final class JSParseLocations {
-    private let start: JSSourcePosition
-    var tokenStarts: [Int] = []
+    private let lexer: JSLexer
+    private var cursor = 0
+    private var position: JSSourcePosition
+    private var afterCR = false
+    private var checkpoints: [(offset: Int, line: Int, column: Int)]
 
-    init(_ start: JSSourcePosition) { self.start = start }
-
-    /// Share the source address until the parser needs a position for a statement or call.
-    struct Positions {
-        let address: String
-        let coordinates: [(line: Int, column: Int)]
-
-        subscript(index: Int) -> JSSourcePosition {
-            let (line, column) = coordinates[index]
-            return JSSourcePosition(address: address, line: line, column: column)
-        }
+    init(_ start: JSSourcePosition, lexer: JSLexer) {
+        position = start
+        self.lexer = lexer
+        checkpoints = [(0, start.line, start.column)]
     }
 
-    func positions(in source: String) -> Positions {
-        var cursor = source.unicodeScalars.makeIterator()
-        var offset = 0
-        var position = start
-        var afterCR = false
-        let coordinates = tokenStarts.map { target in
-            while offset < target, let scalar = cursor.next() {
-                position.advance(scalar, afterCR: &afterCR)
-                offset += 1
+    subscript(index: Int) -> JSSourcePosition {
+        location(at: lexer.tokenStarts[index])
+    }
+
+    private func location(at target: Int) -> JSSourcePosition {
+        while cursor < target {
+            let scalar = lexer.scalars[cursor]
+            position.advance(scalar, afterCR: &afterCR)
+            cursor += 1
+            if JSLexer.isLineTerminator(scalar) || scalar.value > 0xFFFF {
+                checkpoints.append((cursor, position.line, position.column))
             }
-            return (position.line, position.column)
         }
-        return Positions(address: start.address, coordinates: coordinates)
+        if cursor == target { return position }
+        var lower = 0
+        var upper = checkpoints.count
+        while lower + 1 < upper {
+            let middle = (lower + upper) / 2
+            if checkpoints[middle].offset <= target { lower = middle } else { upper = middle }
+        }
+        let (base, line, column) = checkpoints[lower]
+        return JSSourcePosition(address: position.address, line: line, column: column + target - base)
     }
 
-    func diagnostic(_ failure: JSSyntaxFailure, source: String) -> JSSyntaxDiagnostic {
+    func diagnostic(_ failure: JSSyntaxFailure) -> JSSyntaxDiagnostic {
         let offset: Int?
         if let index = failure.tokenIndex {
-            offset = tokenStarts[index]
+            offset = lexer.tokenStarts[index]
         } else {
-            offset = failure.scalarOffset ?? (failure.atEndOfInput ? nil : tokenStarts.last)
+            offset = failure.scalarOffset ?? (failure.atEndOfInput ? nil : lexer.tokenStarts.last)
         }
-        var position = start
-        var afterCR = false
-        for (index, scalar) in source.unicodeScalars.enumerated() {
-            if index == offset { break }
-            position.advance(scalar, afterCR: &afterCR)
-        }
+        let position = location(at: offset ?? lexer.scalars.count)
         return JSSyntaxDiagnostic(
-            sourceName: start.address,
+            sourceName: position.address,
             line: position.line,
             column: position.column,
             message: failure.reason,

@@ -537,7 +537,7 @@ extension JSParser {
         advance()
         advance()
         var cursor = index
-        while case .identifier = tokens[cursor].kind, cursor + 1 < tokens.count,
+        while case .identifier = tokens[cursor].kind,
             tokens[cursor + 1].kind == .punctuator(":")
         {
             cursor += 2

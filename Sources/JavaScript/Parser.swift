@@ -134,17 +134,26 @@ final class JSParser {
         "=", "+=", "-=", "*=", "/=", "%=", "**=", "<<=", ">>=", ">>>=", "&=", "|=", "^=", "&&=", "||=", "??=",
     ]
 
-    let tokens: [JSToken]
-    var sourcePositions: JSParseLocations.Positions?
+    var tokens: JSLexer
+    var sourcePositions: JSParseLocations?
     var index = 0
     var state: FunctionState
     // Depth limits bound the grammar independently of the native stack.
     private var nesting: Int
-    private let maximumNesting = 32
+    private let maximumNesting = 96
     private var recursion: Int
-    private let maximumRecursion = 96
+    private let maximumRecursion = 160
     private let stackLimit: JSStackLimit
     var lastParenthesized = (start: -1, end: -1)
+    /// Nested initializers can revisit a tentative parameter list in different
+    /// grammar contexts. Cache failed attempts by source position and context.
+    struct ArrowCandidate: Hashable {
+        let offset: Int
+        let awaitReserved: Bool
+        let yieldReserved: Bool
+        let strict: Bool
+    }
+    var nonArrowStarts: Set<ArrowCandidate> = []
     /// Errors in an object literal that do not apply if the literal turns out to be an assignment pattern.
     var deferredErrors: [(index: Int, message: String)] = []
     /// Positions of spread elements followed by a comma, which an assignment pattern does not allow.
@@ -166,7 +175,7 @@ final class JSParser {
     }
 
     init(
-        tokens: [JSToken],
+        tokens: JSLexer,
         strict: Bool = false,
         goal: Goal = .script,
         sourceName: String? = nil,
@@ -189,17 +198,6 @@ final class JSParser {
         self.recursion = 0
     }
 
-    init(tokens: [JSToken], parent: JSParser) {
-        self.tokens = tokens
-        self.stackLimit = parent.stackLimit
-        self.goal = parent.goal
-        self.sourceReferrer = parent.sourceReferrer
-        self.state = parent.state
-        self.privateNames = parent.privateNames
-        self.nesting = parent.nesting
-        self.recursion = parent.recursion
-    }
-
     /// Parses a script, a module or the source given to `eval`.
     func parseProgram() throws -> JSProgramNode {
         let top = BlockState(isFunctionTop: true)
@@ -208,10 +206,12 @@ final class JSParser {
         do {
             program.body = try statementList(directives: true) { $0 == .eof }
         } catch var failure as JSSyntaxFailure {
+            try tokens.checkFailure(at: index)
             if failure.tokenIndex == nil { failure.tokenIndex = index }
             if current.kind == .eof && !failure.unsupported { failure.atEndOfInput = true }
             throw failure
         }
+        try tokens.checkFailure(at: index)
         try checkDeferredErrors()
         program.strict = state.strict
         program.varNames = state.varNames
@@ -279,24 +279,25 @@ final class JSParser {
         guard head.utf8.count + block.utf8.count <= limits.maximumSourceLength else {
             throw JSError.budgetExceeded("source is larger than maximumSourceLength")
         }
-        // A comment or literal in the parameters must not consume any part of the body.
-        var tokens = try JSLexer(source: head, maximumTokens: limits.maximumTokens).lex()
-        tokens.removeLast()  // Replace the head's EOF with the body.
-        let bodyStart = tokens.count
-        tokens += try JSLexer(source: block, maximumTokens: limits.maximumTokens - bodyStart).lex()
-        let parser = JSParser(tokens: tokens)
-        let node = try parser.function(
-            name: "anonymous",
-            isMethod: false,
-            isAsync: isAsync,
-            isGenerator: isGenerator,
-            bodyStart: bodyStart
-        )
-        guard parser.current.kind == .eof else {
-            throw JSSyntaxFailure("unexpected token after function body")
+        let parser = JSParser(tokens: JSLexer(source: head, maximumTokens: limits.maximumTokens))
+        do {
+            let node = try parser.function(
+                name: "anonymous",
+                isMethod: false,
+                isAsync: isAsync,
+                isGenerator: isGenerator,
+                dynamicBody: block
+            )
+            guard parser.current.kind == .eof else {
+                throw JSSyntaxFailure("unexpected token after function body")
+            }
+            try parser.tokens.checkFailure(at: parser.index)
+            try parser.checkDeferredErrors()
+            return node
+        } catch {
+            try parser.tokens.checkFailure(at: parser.index)
+            throw error
         }
-        try parser.checkDeferredErrors()
-        return node
     }
 
     func checkDeferredErrors() throws {
@@ -312,10 +313,10 @@ final class JSParser {
     var current: JSToken { tokens[index] }
 
     func peek(_ offset: Int = 1) -> JSToken.Kind {
-        tokens[min(index + offset, tokens.count - 1)].kind
+        tokens[index + offset].kind
     }
 
-    func advance() { if index < tokens.count - 1 { index += 1 } }
+    func advance() { if current.kind != .eof { index += 1 } }
 
     func isPunctuator(_ value: String) -> Bool { current.kind == .punctuator(value) }
     func isKeyword(_ value: String) -> Bool { current.kind == .keyword(value) }
@@ -365,21 +366,25 @@ final class JSParser {
 
     // MARK: Identifiers and declarations
 
-    func checkIdentifier(_ name: String, token: JSToken) throws {
+    func checkIdentifierSpelling(_ name: String, token: JSToken) throws {
         if token.escaped, JSLexer.keywords.contains(name) {
             throw JSSyntaxFailure("the reserved word '\(name)' cannot be spelled with an escape")
         }
         if goal == .module, name == "await" {
             throw JSSyntaxFailure("'await' is reserved in modules")
         }
+        if state.strict, JSParser.strictReservedWords.contains(name) {
+            throw JSSyntaxFailure("'\(name)' is reserved in strict mode code")
+        }
+    }
+
+    func checkIdentifier(_ name: String, token: JSToken) throws {
+        try checkIdentifierSpelling(name, token: token)
         if state.isAsync, name == "await" {
             throw JSSyntaxFailure("'await' cannot be used in an async function")
         }
         if state.isGenerator, name == "yield" {
             throw JSSyntaxFailure("'yield' is reserved in generator functions")
-        }
-        if state.strict, JSParser.strictReservedWords.contains(name) {
-            throw JSSyntaxFailure("'\(name)' is reserved in strict mode code")
         }
         if name == "await", state.isStaticBlock {
             throw JSSyntaxFailure("'await' is reserved in a class static block")

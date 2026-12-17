@@ -235,13 +235,11 @@ final class JSInterpreter {
         guard source.utf8.count <= limits.maximumSourceLength else {
             throw JSError.budgetExceeded("source is larger than maximumSourceLength")
         }
-        let locations = sourceName.map { JSParseLocations(sourceStart ?? JSSourcePosition(address: $0)) }
+        let tokens = JSLexer(source: source, maximumTokens: limits.maximumTokens, isModule: goal == .module)
+        let locations = sourceName.map {
+            JSParseLocations(sourceStart ?? JSSourcePosition(address: $0), lexer: tokens)
+        }
         do {
-            let tokens = try JSLexer(
-                source: source,
-                maximumTokens: limits.maximumTokens,
-                isModule: goal == .module
-            ).lex(recording: locations)
             let parser = JSParser(
                 tokens: tokens,
                 strict: strict,
@@ -249,13 +247,13 @@ final class JSInterpreter {
                 sourceName: sourceName,
                 context: context
             )
-            if sourceStack != nil { parser.sourcePositions = locations?.positions(in: source) }
+            if sourceStack != nil { parser.sourcePositions = locations }
             let program = try parser.parseProgram()
             program.sourceName = sourceName
             return program
         } catch let failure as JSSyntaxFailure {
             guard let locations else { throw failure }
-            throw locations.diagnostic(failure, source: source)
+            throw locations.diagnostic(failure)
         }
     }
 

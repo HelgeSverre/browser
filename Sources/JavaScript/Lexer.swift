@@ -30,11 +30,10 @@ struct JSSyntaxFailure: Error, Equatable {
     }
 }
 
-/// Raw segments stay uncooked until the parser knows whether a tag precedes
-/// the template. Substitutions are tokenized once, in the surrounding lexical goal.
-struct JSTemplateToken: Equatable {
-    var segments: [String] = []
-    var substitutions: [[JSToken]] = []
+/// An unprocessed template segment. The parser knows whether a tag permits invalid escapes.
+struct JSTemplateSegment: Equatable {
+    let raw: String
+    let isTail: Bool
 }
 
 struct JSToken: Equatable {
@@ -45,12 +44,10 @@ struct JSToken: Equatable {
         case number(Double)
         case bigInt(JSBigInt)
         case string(String)
-        case template(JSTemplateToken)
+        case template(JSTemplateSegment)
         case punctuator(String)
         /// `#name`, without the `#`.
         case privateName(String)
-        /// Only a regular expression needs two strings. Keep that pair out of every other token.
-        indirect case regularExpression(String, String)
     }
 
     var kind: Kind
@@ -77,14 +74,14 @@ final class JSLexer {
         ">", "&", "|", "^", "~",
     ].map { Array($0.unicodeScalars) }
 
-    private static let maximumTemplateNesting = 16
-
-    private let scalars: [Unicode.Scalar]
-    private let maximumTokens: Int
+    let scalars: [Unicode.Scalar]
+    let maximumTokens: Int
     private let isModule: Bool
     private var index = 0
     private var sawNewline = false
-    private var templateNesting = 0
+    private var tokens: [JSToken] = []
+    private(set) var tokenStarts: [Int] = []
+    private var failure: (any Error)?
 
     init(source: String, maximumTokens: Int, isModule: Bool = false) {
         self.scalars = Array(source.unicodeScalars)
@@ -92,40 +89,41 @@ final class JSLexer {
         self.isModule = isModule
     }
 
-    func lex(recording locations: JSParseLocations? = nil) throws -> [JSToken] {
-        if matches("#!") {
-            // A hashbang comment is only recognised at the start of the source.
-            while index < scalars.count, !JSLexer.isLineTerminator(scalars[index]) { index += 1 }
+    /// Lookahead uses InputElementDiv. Only the grammar can select the other lexical goals.
+    /// Defer a lexical error until the parser reaches it, since lookahead can be discarded.
+    subscript(position: Int) -> JSToken {
+        while position >= tokens.count {
+            if let last = tokens.last, last.kind == .eof { return last }
+            do {
+                guard tokens.count < maximumTokens else {
+                    throw JSError.budgetExceeded("token count is larger than maximumTokens")
+                }
+                try skipTrivia()
+                tokenStarts.append(index)
+                var token = try nextToken()
+                token.newlineBefore = sawNewline
+                sawNewline = false
+                tokens.append(token)
+            } catch {
+                failure = error
+                if tokenStarts.count == tokens.count { tokenStarts.append(index) }
+                tokens.append(JSToken(kind: .eof))
+            }
         }
-        return try readTokens(recording: locations, interpolation: false)
+        return tokens[position]
     }
 
-    private func readTokens(recording locations: JSParseLocations?, interpolation: Bool) throws -> [JSToken] {
-        var result: [JSToken] = []
-        var braceDepth = 0
-        while true {
-            // EOF counts too. Reject before scanning or growing either token table again.
-            guard result.count < maximumTokens else {
-                throw JSError.budgetExceeded("token count is larger than maximumTokens")
-            }
-            try skipTrivia()
-            locations?.tokenStarts.append(index)
-            var token = try nextToken(after: result)
-            if interpolation {
-                switch token.kind {
-                case .punctuator("{"): braceDepth += 1
-                case .punctuator("}") where braceDepth == 0: token.kind = .eof
-                case .punctuator("}"): braceDepth -= 1
-                case .eof:
-                    throw JSSyntaxFailure("unterminated template interpolation", atEndOfInput: true)
-                default: break
-                }
-            }
-            token.newlineBefore = sawNewline
-            sawNewline = false
-            result.append(token)
-            if token.kind == .eof { return result }
-        }
+    func checkFailure(at position: Int) throws {
+        if let failure, position >= tokens.count - 1 { throw failure }
+    }
+
+    /// A different lexical goal invalidates any lookahead beyond that token.
+    private func rewind(to position: Int) {
+        index = tokenStarts[position]
+        tokens.removeSubrange((position + 1)...)
+        tokenStarts.removeSubrange((position + 1)...)
+        failure = nil
+        sawNewline = false
     }
 
     // MARK: Character classes
@@ -178,13 +176,19 @@ final class JSLexer {
                 index += 1
             } else if JSLexer.isWhitespace(scalar) {
                 index += 1
-            } else if matches("//") {
+            } else if (scalar == "/" && peek(1) == "/")
+                || (index == 0 && scalar == "#" && peek(1) == "!")
+                || (!isModule && scalar == "<" && matches("<!--"))
+                || (!isModule && scalar == "-" && (tokens.isEmpty || sawNewline) && matches("-->"))
+            {
+                // Annex B HTML close comments require the start of a line, including
+                // a line break inside preceding block-comment trivia.
                 while index < scalars.count, !JSLexer.isLineTerminator(scalars[index]) { index += 1 }
-            } else if matches("/*") {
+            } else if scalar == "/", peek(1) == "*" {
                 index += 2
                 var closed = false
                 while index < scalars.count {
-                    if matches("*/") {
+                    if scalars[index] == "*", peek(1) == "/" {
                         index += 2
                         closed = true
                         break
@@ -201,18 +205,17 @@ final class JSLexer {
 
     // MARK: Tokens
 
-    private func nextToken(after tokens: [JSToken]) throws -> JSToken {
+    private func nextToken() throws -> JSToken {
         guard index < scalars.count else { return JSToken(kind: .eof) }
         let scalar = scalars[index]
         if scalar == "\"" || scalar == "'" { return try readString() }
-        if scalar == "`" { return try readTemplate() }
+        if scalar == "`" { return JSToken(kind: .template(try readTemplate())) }
         if JSLexer.isDecimalDigit(scalar)
             || (scalar == "." && peek(1).map(JSLexer.isDecimalDigit) == true)
         {
             return try readNumber()
         }
         if scalar == "\\" || JSLexer.isIdentifierStart(scalar) { return try readIdentifier() }
-        if scalar == "/", regularExpressionMayFollow(tokens) { return try readRegularExpression() }
         if scalar == "#" {
             index += 1
             guard index < scalars.count, scalars[index] == "\\" || JSLexer.isIdentifierStart(scalars[index])
@@ -237,19 +240,9 @@ final class JSLexer {
         throw JSSyntaxFailure("unexpected character '\(scalar)'", at: index)
     }
 
-    private func regularExpressionMayFollow(_ tokens: [JSToken]) -> Bool {
-        switch tokens.last?.kind {
-        case nil: return true
-        case .punctuator(let text): return text != ")" && text != "]" && text != "}"
-        case .keyword(let text): return !["this", "super", "true", "false", "null"].contains(text)
-        case .identifier("await") where isModule && tokens.last?.escaped == false:
-            let beforeAwait = tokens.dropLast().last?.kind
-            return beforeAwait != .punctuator(".") && beforeAwait != .punctuator("?.")
-        default: return false
-        }
-    }
-
-    private func readRegularExpression() throws -> JSToken {
+    /// InputElementRegExp starts at the slash, including the slash in a /= token.
+    func regularExpression(at position: Int) throws -> (pattern: String, flags: String) {
+        rewind(to: position)
         index += 1
         var pattern = String.UnicodeScalarView()
         var inClass = false
@@ -285,7 +278,7 @@ final class JSLexer {
         if index < scalars.count, scalars[index] == "\\" {
             throw JSSyntaxFailure("invalid regular expression flags")
         }
-        return JSToken(kind: .regularExpression(String(pattern), String(flags)))
+        return (String(pattern), String(flags))
     }
 
     private func readIdentifier() throws -> JSToken {
@@ -438,20 +431,17 @@ final class JSLexer {
 
     // MARK: Templates
 
-    private func readTemplate() throws -> JSToken {
-        guard templateNesting < JSLexer.maximumTemplateNesting else {
-            throw JSError.range("template literal nesting is too deep")
-        }
-        templateNesting += 1
-        let outerNewline = sawNewline
-        defer {
-            templateNesting -= 1
-            sawNewline = outerNewline
-        }
+    /// InputElementTemplateTail begins at the closing brace of the substitution.
+    func templateContinuation(at position: Int) throws -> JSTemplateSegment {
+        rewind(to: position)
+        return try readTemplate()
+    }
 
-        var template = JSTemplateToken()
+    /// Consumes a backtick or a substitution's closing brace and stops at the next
+    /// interpolation or closing backtick. The parser owns the intervening expression.
+    private func readTemplate() throws -> JSTemplateSegment {
         index += 1
-        var start = index
+        let start = index
         while index < scalars.count {
             let scalar = scalars[index]
             if scalar == "\\" {
@@ -459,15 +449,9 @@ final class JSLexer {
             } else if scalar == "`" || (scalar == "$" && peek(1) == "{") {
                 var raw = String.UnicodeScalarView()
                 raw.append(contentsOf: scalars[start..<index])
-                template.segments.append(String(raw))
-                if scalar == "`" {
-                    index += 1
-                    return JSToken(kind: .template(template))
-                }
-                index += 2
-                sawNewline = false
-                template.substitutions.append(try readTokens(recording: nil, interpolation: true))
-                start = index
+                let tail = scalar == "`"
+                index += tail ? 1 : 2
+                return JSTemplateSegment(raw: String(raw), isTail: tail)
             } else {
                 index += 1
             }

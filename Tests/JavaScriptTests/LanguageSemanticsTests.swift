@@ -355,6 +355,10 @@ struct LanguageSemanticsTests {
     @Test("Dynamic imports return promises and report their active referrer")
     func dynamicImports() throws {
         let noHost = JSContext()
+        try noHost.checkSyntax("import('entry', {},); new (import('entry')).constructor()")
+        for source in ["new import('entry')", "new import('entry').member", "import('entry', {}, 0)"] {
+            #expect(throws: (any Error).self) { try noHost.checkSyntax(source) }
+        }
         #expect(
             try noHost.evaluate(
                 "function later() { return import('deferred'); } 1",
