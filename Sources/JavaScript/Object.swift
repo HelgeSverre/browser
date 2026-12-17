@@ -88,30 +88,17 @@ final class JSClassElements {
 
 /// A property key: a string or a symbol.
 enum JSPropertyKey: Hashable, ExpressibleByStringLiteral, CustomStringConvertible {
-    case string(String)
+    case string(JSString)
     case symbol(JSSymbol)
+
+    static func string(_ name: String) -> Self { .string(JSString(name)) }
 
     init(stringLiteral value: String) { self = .string(value) }
 
     var description: String {
         switch self {
-        case .string(let name): name
+        case .string(let name): name.text
         case .symbol(let symbol): symbol.description
-        }
-    }
-
-    static func == (lhs: Self, rhs: Self) -> Bool {
-        switch (lhs, rhs) {
-        case (.string(let a), .string(let b)): JSName(a) == JSName(b)
-        case (.symbol(let a), .symbol(let b)): a === b
-        default: false
-        }
-    }
-
-    func hash(into hasher: inout Hasher) {
-        switch self {
-        case .string(let name): hasher.combine(JSName(name))
-        case .symbol(let symbol): hasher.combine(symbol)
         }
     }
 
@@ -126,7 +113,7 @@ enum JSPropertyKey: Hashable, ExpressibleByStringLiteral, CustomStringConvertibl
     /// The name a function takes from this key.
     var functionName: String {
         switch self {
-        case .string(let name): name
+        case .string(let name): name.text
         case .symbol(let symbol): symbol.label.map { "[\($0)]" } ?? ""
         }
     }
@@ -213,7 +200,7 @@ public final class JSObject: CustomStringConvertible {
         func setter(for key: JSPropertyKey) -> ((JSValue) throws -> Void)? {
             guard case .string(let name) = key else { return nil }
             switch self {
-            case .named(let set, _): return { try set(name, $0) }
+            case .named(let set, _): return { try set(name.text, $0) }
             case .indexed(let set):
                 guard let set, let index = JSObject.arrayIndex(name) else { return nil }
                 return { try set(index, $0) }
@@ -226,7 +213,7 @@ public final class JSObject: CustomStringConvertible {
     /// Objects created by the host inherit from the intrinsic prototype of the context that reads them.
     var usesIntrinsicPrototype = false
     var extensible = true
-    var storage: [JSName: JSProperty] = [:]
+    var storage: [JSString: JSProperty] = [:]
     /// Properties keyed by symbols. They share the creation sequence of `storage`.
     var symbolStorage: [JSSymbol: JSProperty] = [:]
     /// Private fields, methods and accessors. Methods are data properties that are not writable.
@@ -261,7 +248,7 @@ public final class JSObject: CustomStringConvertible {
     /// The function environment whose parameters a non-strict arguments object mirrors.
     var parameterScope: JSScope?
     /// Maps an index key of a non-strict arguments object to the parameter it mirrors.
-    var mappedParameters: [String: String] = [:]
+    var mappedParameters: [JSString: String] = [:]
     /// The internal slots of an Array Iterator or String Iterator.
     var iteration: JSIterationState?
     /// The internal slots of a synchronous generator iterator.
@@ -421,6 +408,10 @@ public final class JSObject: CustomStringConvertible {
     // MARK: Own properties
 
     /// Returns the index for a canonical array index string below 2^32 - 1.
+    static func arrayIndex(_ key: JSString) -> Int? {
+        key.isWellFormed ? arrayIndex(key.text) : nil
+    }
+
     package static func arrayIndex(_ key: String) -> Int? {
         let utf8 = key.utf8
         guard let first = utf8.first, first >= 48, first <= 57, utf8.count <= 10 else { return nil }
@@ -435,6 +426,10 @@ public final class JSObject: CustomStringConvertible {
 
     /// `CanonicalNumericIndexString` for integer-indexed exotic objects. A canonical numeric
     /// spelling that is not a non-negative integral index must not fall through to the prototype.
+    static func integerIndexedKey(_ key: JSString) -> JSIntegerIndexedKey? {
+        key.isWellFormed ? integerIndexedKey(key.text) : nil
+    }
+
     static func integerIndexedKey(_ key: String) -> JSIntegerIndexedKey? {
         if let index = arrayIndex(key) { return .index(index) }
         if key == "-0" { return .invalid }
@@ -447,6 +442,10 @@ public final class JSObject: CustomStringConvertible {
     }
 
     func ownProperty(_ key: String) -> JSProperty? {
+        ownProperty(JSString(key))
+    }
+
+    private func ownProperty(_ key: JSString) -> JSProperty? {
         switch kind {
         case .array:
             if let index = JSObject.arrayIndex(key) {
@@ -461,8 +460,8 @@ public final class JSObject: CustomStringConvertible {
             }
         case .string:
             guard case .string(let text) = primitive else { break }
-            if key == "length" { return .constant(.number(Double(text.utf16.count))) }
-            if let index = JSObject.arrayIndex(key), let unit = JSText.unit(text, at: index) {
+            if key == "length" { return .constant(.number(Double(text.length))) }
+            if let index = JSObject.arrayIndex(key), let unit = text.character(at: index) {
                 return JSProperty(slot: .data(.string(unit)), writable: false, configurable: false)
             }
         case .arguments:
@@ -479,7 +478,9 @@ public final class JSObject: CustomStringConvertible {
         default: break
         }
         if let stored = storage[key] { return stored }
-        guard let hostProperties, let value = hostProperties.value(key) else { return nil }
+        guard let hostProperties, key.isWellFormed, let value = hostProperties.value(key.text) else {
+            return nil
+        }
         realm?.adopt(value)
         if case .indexed(let set) = hostProperties.operations {
             let index = Self.arrayIndex(key) != nil
@@ -529,11 +530,15 @@ public final class JSObject: CustomStringConvertible {
 
     /// Every own key in specification order: indexes, names, then symbols.
     func allOwnKeys() -> [JSPropertyKey] {
-        ownKeys().map(JSPropertyKey.string) + ownSymbols().map(JSPropertyKey.symbol)
+        ownStringKeys().map(JSPropertyKey.string) + ownSymbols().map(JSPropertyKey.symbol)
     }
 
     /// Creates or replaces an own property without applying any validation.
     func defineOwn(_ key: String, _ property: JSProperty) {
+        defineOwn(JSString(key), property)
+    }
+
+    private func defineOwn(_ key: JSString, _ property: JSProperty) {
         if kind == .array, let index = JSObject.arrayIndex(key) {
             if index < elements.count {
                 if property.isPlainData, case .data(let value) = property.slot {
@@ -565,6 +570,10 @@ public final class JSObject: CustomStringConvertible {
     }
 
     func removeOwn(_ key: String) {
+        removeOwn(JSString(key))
+    }
+
+    private func removeOwn(_ key: JSString) {
         if kind == .array, let index = JSObject.arrayIndex(key), index < elements.count {
             sparsify(from: index + 1)
             elements.removeLast()
@@ -601,30 +610,34 @@ public final class JSObject: CustomStringConvertible {
     }
 
     /// Own property keys in specification order: indexes ascending, then names in creation order.
-    func ownKeys() -> [String] {
+    func ownKeys() -> [String] { ownStringKeys().map(\.text) }
+
+    func ownStringKeys() -> [JSString] {
         var indexes: [Int] = []
-        var names: [(Int, String)] = []
+        var names: [(Int, JSString)] = []
         for (key, property) in storage {
-            if let index = JSObject.arrayIndex(key.text) {
+            if let index = JSObject.arrayIndex(key) {
                 indexes.append(index)
             } else {
-                names.append((property.sequence, key.text))
+                names.append((property.sequence, key))
             }
         }
         indexes.sort()
         names.sort { $0.0 < $1.0 }
-        var result: [String] = []
+        var result: [JSString] = []
         if kind == .string, case .string(let text) = primitive {
-            result.append(contentsOf: (0..<text.utf16.count).map(String.init))
+            result.append(contentsOf: (0..<text.length).map { JSString(String($0)) })
         }
         if kind == .typedArray, let view = typedArray, !view.isDetached {
-            result.append(contentsOf: (0..<view.length).map(String.init))
+            result.append(contentsOf: (0..<view.length).map { JSString(String($0)) })
         }
-        result.append(contentsOf: (0..<elements.count).map(String.init))
+        result.append(contentsOf: (0..<elements.count).map { JSString(String($0)) })
         if let hostProperties {
-            result.append(contentsOf: hostProperties.keys().filter { storage[$0] == nil })
+            result.append(
+                contentsOf: hostProperties.keys().filter { storage[$0] == nil }.map { JSString($0) }
+            )
         }
-        result.append(contentsOf: indexes.map(String.init))
+        result.append(contentsOf: indexes.map { JSString(String($0)) })
         if kind == .array || kind == .string { result.append("length") }
         result.append(contentsOf: names.map(\.1))
         return result
@@ -681,7 +694,7 @@ final class JSScope {
     }
 
     var parent: JSScope?
-    var bindings: [JSName: Binding] = [:]
+    var bindings: [JSString: Binding] = [:]
     var resources: [JSDisposableResource] = []
     /// The binding object of an object environment record: the global object or a `with` target.
     var object: JSObject?
@@ -703,7 +716,7 @@ final class JSScope {
     /// Set for a derived constructor, whose `this` is unavailable until `super` returns.
     var awaitsSuper = false
     /// The private names of a class body, set on the scope of its class definition.
-    var privateNames: [JSName: JSPrivateName]?
+    var privateNames: [JSString: JSPrivateName]?
 
     init(parent: JSScope?) { self.parent = parent }
 
@@ -724,21 +737,6 @@ final class JSScope {
 
 /// UTF-16 views of string values. The engine stores Swift strings, so lone surrogates are not preserved.
 enum JSText {
-    static func codeUnit(_ text: String, at index: Int) -> UInt16? {
-        let units = text.utf16
-        guard index >= 0, index < units.count else { return nil }
-        return units[units.index(units.startIndex, offsetBy: index)]
-    }
-
-    static func unit(_ text: String, at index: Int) -> String? {
-        guard let unit = codeUnit(text, at: index) else { return nil }
-        return String(decoding: [unit], as: UTF16.self)
-    }
-
-    static func equal(_ left: String, _ right: String) -> Bool {
-        left.utf8.elementsEqual(right.utf8)
-    }
-
     static func precedes(_ left: String, _ right: String) -> Bool {
         left.utf16.lexicographicallyPrecedes(right.utf16)
     }

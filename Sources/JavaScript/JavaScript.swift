@@ -10,9 +10,11 @@ public enum JSValue: CustomStringConvertible {
     case boolean(Bool)
     case number(Double)
     case bigInt(JSBigInt)
-    case string(String)
+    case string(JSString)
     case object(JSObject)
     case symbol(JSSymbol)
+
+    public static func string(_ text: String) -> Self { .string(JSString(text)) }
 
     package var isTruthy: Bool { JSInterpreter.toBoolean(self) }
     package var isCallable: Bool { JSInterpreter.isCallable(self) }
@@ -24,7 +26,7 @@ public enum JSValue: CustomStringConvertible {
         case .boolean(let value): return value ? "true" : "false"
         case .number(let value): return JSNumber.string(from: value)
         case .bigInt(let value): return value.description
-        case .string(let value): return value
+        case .string(let value): return value.text
         case .object(let object): return object.description
         case .symbol(let symbol): return symbol.description
         }
@@ -362,8 +364,13 @@ public final class JSContext {
     }
 
     package func string(_ value: JSValue) throws -> String {
+        try javaScriptString(value).text
+    }
+
+    /// ToString for host operations that compare code units before converting to scalar text.
+    package func javaScriptString(_ value: JSValue) throws -> JSString {
         try requireLive()
-        return try interpreter.toString(value)
+        return try interpreter.toJSString(value)
     }
 
     /// Converts a callable value from this realm into a stable host callback.

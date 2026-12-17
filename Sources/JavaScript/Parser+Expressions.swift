@@ -598,7 +598,7 @@ extension JSParser {
         case .string(let value):
             if token.legacyOctal, state.strict { throw JSSyntaxFailure("octal escape in strict mode code") }
             advance()
-            return (.fixed(value), value)
+            return (.fixed(value.text), value.text)
         case .number(let value):
             if token.legacyOctal, state.strict { throw JSSyntaxFailure("octal literal in strict mode code") }
             advance()
@@ -618,9 +618,9 @@ extension JSParser {
     }
 
     private func templateParts(_ head: JSTemplateSegment, tagged: Bool) throws -> (
-        (strings: [String?], raw: [String]), [JSExpression]
+        (strings: [JSString?], raw: [String]), [JSExpression]
     ) {
-        var strings: [String?] = []
+        var strings: [JSString?] = []
         var raw: [String] = []
         var expressions: [JSExpression] = []
         var part = head

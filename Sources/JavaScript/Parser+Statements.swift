@@ -549,9 +549,9 @@ extension JSParser {
     private func jumpStatement() throws -> JSStatement {
         let isBreak = isKeyword("break")
         advance()
-        var label: JSName?
+        var label: JSString?
         if case .identifier(let name) = current.kind, !current.newlineBefore {
-            let key = JSName(name)
+            let key = JSString(name)
             guard let target = state.labels.last(where: { $0.name == key }) else {
                 throw JSSyntaxFailure("undefined label '\(name)'")
             }
@@ -573,7 +573,7 @@ extension JSParser {
 
     private func labeledStatement(_ name: String, position: Position) throws -> JSStatement {
         try checkIdentifier(name, token: current)
-        let key = JSName(name)
+        let key = JSString(name)
         guard !state.labels.contains(where: { $0.name == key }) else {
             throw JSSyntaxFailure("label '\(name)' has already been declared")
         }
@@ -607,7 +607,7 @@ extension JSParser {
             var names: [String] = []
             if consume("(") {
                 parameter = try bindingPattern { names.append($0) }
-                guard Set(names.lazy.map(JSName.init)).count == names.count else {
+                guard Set(names.lazy.map { JSString($0) }).count == names.count else {
                     throw JSSyntaxFailure("duplicate name in a catch parameter")
                 }
                 try expect(")")

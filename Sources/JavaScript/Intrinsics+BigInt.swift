@@ -6,7 +6,7 @@ extension JSInterpreter {
         case .boolean(let flag): return flag ? .one : .zero
         case .number(let number) where allowNumber: return try JSBigInt(number)
         case .string(let text):
-            guard let integer = try stringToBigInt(text) else { throw JSError.syntax("invalid BigInt") }
+            guard let integer = try stringToBigInt(text.text) else { throw JSError.syntax("invalid BigInt") }
             return try integer.materialized()
         default: throw JSError.type("cannot convert value to a BigInt")
         }

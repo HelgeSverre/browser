@@ -27,6 +27,15 @@ test("string positions count UTF-16 code units even inside a surrogate pair", ()
     expect(text.codePointAt(1)).toBe(0x1F600);
     expect(text.codePointAt(2)).toBe(0xDE00);
     expect(text.charCodeAt(3)).toBe(122);
+    const high = text[1], low = text.charAt(2);
+    expect(high.charCodeAt(0)).toBe(0xD83D);
+    expect(low).toBe("\uDE00");
+    expect(String.fromCharCode(0xD83D)).toBe(high);
+    expect(text.slice(2, 3)).toBe(low);
+    expect(high + low).toBe("😀");
+    expect(high.concat(low).codePointAt(0)).toBe(0x1F600);
+    expect(low === "\uFFFD").toBe(false);
+    expect(high === low).toBe(false);
     for (const position of [-Infinity, -1, 4, Infinity]) {
         expect(text.charCodeAt(position)).toBe(NaN);
         expect(text.codePointAt(position)).toBe(undefined);

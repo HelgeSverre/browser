@@ -99,11 +99,11 @@ final class JSClassNode {
 /// The strings of one tagged template in the source. Every evaluation passes the same array to the tag.
 final class JSTemplateSite {
     /// nil where the segment has an invalid escape sequence.
-    let cooked: [String?]
+    let cooked: [JSString?]
     let raw: [String]
     var object: JSObject?
 
-    init(cooked: [String?], raw: [String]) {
+    init(cooked: [JSString?], raw: [String]) {
         self.cooked = cooked
         self.raw = raw
     }
@@ -212,7 +212,7 @@ indirect enum JSExpression {
     /// `nil` elements are holes.
     case array([JSExpression?])
     case object([JSPropertyNode])
-    case template([String], [JSExpression])
+    case template([JSString], [JSExpression])
     case taggedTemplate(JSExpression, JSTemplateSite, [JSExpression])
     case conditional(JSExpression, JSExpression, JSExpression)
     case function(JSFunctionNode)
@@ -286,12 +286,12 @@ indirect enum JSStatement {
         body: JSStatement,
         iteration: JSIterationKind
     )
-    case `break`(JSName?)
-    case `continue`(JSName?)
+    case `break`(JSString?)
+    case `continue`(JSString?)
     case `throw`(JSExpression)
     case `try`(JSBlockNode, parameter: JSPattern?, handler: JSBlockNode?, finalizer: JSBlockNode?)
     case `switch`(JSExpression, [JSSwitchCase], JSDeclarations)
-    case labeled(JSName, JSStatement)
+    case labeled(JSString, JSStatement)
     case with(JSExpression, JSStatement)
     case debugger
     case empty

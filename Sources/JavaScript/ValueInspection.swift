@@ -41,8 +41,8 @@ extension JSContext {
             }
         }
 
-        var matches = Set<JSName>()
-        func collect(_ names: some Sequence<JSName>) {
+        var matches = Set<JSString>()
+        func collect(_ names: some Sequence<JSString>) {
             for name in names.prefix(512)
             where name.text.utf8.count <= 128 && name.text.utf8.starts(with: last.utf8) {
                 matches.insert(name)
@@ -53,7 +53,7 @@ extension JSContext {
         for _ in 0..<8 {
             guard let object = cursor, object.proxy == nil else { break }
             collect(object.storage.keys)
-            if object.kind == .array, "length".hasPrefix(last) { matches.insert(JSName("length")) }
+            if object.kind == .array, "length".hasPrefix(last) { matches.insert(JSString("length")) }
             cursor = object.prototype
         }
         // Inspect only the returned names. Look up each from the receiver so that
@@ -110,7 +110,7 @@ extension JSValue {
         case .boolean(let flag): .boolean(flag)
         case .number(let n): .number(n == 0 && n.sign == .minus ? "-0" : JSNumber.string(from: n))
         case .bigInt(let n): .bigInt(n.description + "n")
-        case .string(let text): .string(text)
+        case .string(let text): .string(text.text)
         case .symbol(let symbol): .symbol(symbol.label ?? "")
         case .object(let object): object.inspection
         }

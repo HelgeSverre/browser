@@ -60,7 +60,7 @@ private struct JSONParser {
                 skipWhitespace()
                 guard index < scalars.count, scalars[index] == ":" else { throw failure("expected ':'") }
                 index += 1
-                object.defineOwn(key, JSProperty(slot: .data(try parseValue(depth: depth + 1))))
+                object.defineOwn(.string(key), JSProperty(slot: .data(try parseValue(depth: depth + 1))))
                 skipWhitespace()
                 guard index < scalars.count else { throw failure("unexpected end of input") }
                 if scalars[index] == "," {
@@ -101,7 +101,7 @@ private struct JSONParser {
         }
     }
 
-    private mutating func parseString() throws -> String {
+    private mutating func parseString() throws -> JSString {
         index += 1
         var units: [UInt16] = []
         while true {
@@ -139,7 +139,7 @@ private struct JSONParser {
             default: throw failure("invalid escape")
             }
         }
-        return String(decoding: units, as: UTF16.self)
+        return JSString(utf16: units)
     }
 
     private mutating func parseNumber() throws -> Double {
@@ -193,16 +193,16 @@ extension JSInterpreter {
             switch arguments.at(1) {
             case .object(let replacer) where replacer.callable != nil: state.replacer = .object(replacer)
             case .object(let list) where try interpreter.isArray(arguments.at(1)):
-                var keys: [String] = []
+                var keys: [JSString] = []
                 for index in 0..<Int(try interpreter.lengthOfArrayLike(list)) {
                     try interpreter.step()
                     let item = try interpreter.get(list, String(index))
-                    var key: String?
+                    var key: JSString?
                     switch item {
                     case .string(let text): key = text
-                    case .number: key = try interpreter.toString(item)
+                    case .number: key = try interpreter.toJSString(item)
                     case .object(let wrapper) where wrapper.kind == .string || wrapper.kind == .number:
-                        key = try interpreter.toString(item)
+                        key = try interpreter.toJSString(item)
                     default: break
                     }
                     if let key, !keys.contains(key) { keys.append(key) }
@@ -231,22 +231,23 @@ extension JSInterpreter {
     }
 
     /// `InternalizeJSONProperty`.
-    fileprivate func internalize(_ holder: JSObject, _ name: String, reviver: JSValue, depth: Int) throws
+    fileprivate func internalize(_ holder: JSObject, _ name: JSString, reviver: JSValue, depth: Int) throws
         -> JSValue
     {
         guard depth < JSONParser.maximumDepth else { throw JSError.range("JSON nesting is too deep") }
         try step()
-        let value = try get(holder, name)
+        let value = try get(holder, .string(name))
         if case .object(let object) = value {
             let keys =
                 try isArray(value)
-                ? (0..<Int(try lengthOfArrayLike(object))).map(String.init) : try enumerableKeys(of: object)
+                ? (0..<Int(try lengthOfArrayLike(object))).map { JSString(String($0)) }
+                : try enumerableKeys(of: object)
             for key in keys {
                 let revived = try internalize(object, key, reviver: reviver, depth: depth + 1)
                 if case .undefined = revived {
-                    _ = try deleteProperty(object, key)
+                    _ = try deleteProperty(object, .string(key))
                 } else {
-                    _ = try defineOwnProperty(object, key, .data(revived))
+                    _ = try defineOwnProperty(object, .string(key), .data(revived))
                 }
             }
         }
@@ -254,11 +255,11 @@ extension JSInterpreter {
     }
 
     /// `SerializeJSONProperty`. Returns nil for values that JSON omits.
-    fileprivate func serialize(_ key: String, in holder: JSObject, _ state: inout JSONSerialization) throws
+    fileprivate func serialize(_ key: JSString, in holder: JSObject, _ state: inout JSONSerialization) throws
         -> String?
     {
         try step()
-        var value = try get(holder, key)
+        var value = try get(holder, .string(key))
         switch value {
         case .object, .bigInt:
             let toJSON = try getValue(value, "toJSON")
@@ -271,7 +272,7 @@ extension JSInterpreter {
         if case .object(let wrapper) = value {
             switch wrapper.kind {
             case .number: value = .number(try toNumber(value))
-            case .string: value = .string(try toString(value))
+            case .string: value = .string(try toJSString(value))
             case .boolean, .bigInt: value = wrapper.primitive ?? value
             default: break
             }
@@ -302,7 +303,7 @@ extension JSInterpreter {
             let isArray = try isArray(.object(object))
             if isArray {
                 for index in 0..<Int(try lengthOfArrayLike(object)) {
-                    parts.append(try serialize(String(index), in: object, &state) ?? "null")
+                    parts.append(try serialize(JSString(String(index)), in: object, &state) ?? "null")
                 }
             } else {
                 for name in try state.allowed ?? enumerableKeys(of: object) {
@@ -319,8 +320,17 @@ extension JSInterpreter {
     }
 
     /// `QuoteJSONString`.
-    static func quoteJSON(_ text: String) -> String {
+    static func quoteJSON(_ text: JSString) -> String {
         var result = "\""
+        text.forEachRun { run in
+            appendJSON(run, to: &result)
+        } unpaired: { unit in
+            result += "\\u" + String(unit, radix: 16)
+        }
+        return result + "\""
+    }
+
+    private static func appendJSON(_ text: String, to result: inout String) {
         for scalar in text.unicodeScalars {
             switch scalar {
             case "\"": result += "\\\""
@@ -338,13 +348,12 @@ extension JSInterpreter {
                 }
             }
         }
-        return result + "\""
     }
 }
 
 private struct JSONSerialization {
     var replacer: JSValue?
-    var allowed: [String]?
+    var allowed: [JSString]?
     var gap = ""
     var indent = ""
     var stack: [JSObject] = []
