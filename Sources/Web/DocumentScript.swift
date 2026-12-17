@@ -4,20 +4,40 @@ import JavaScript
 import Networking
 
 enum ScriptKind: Sendable {
-    case classic(sameOriginOnly: Bool)
+    enum ClassicMode: Sendable {
+        case noCORS
+        case cors(ScriptCredentials)
+        case sameOriginOnly
+    }
+
+    case classic(ClassicMode)
     case module(ScriptCredentials)
+
+    func corsCredentials(for url: URL) -> ScriptCredentials? {
+        guard url.isWebAddress else { return nil }
+        return switch self {
+        case .classic(.cors(let credentials)), .module(let credentials): credentials
+        case .classic(.noCORS), .classic(.sameOriginOnly): nil
+        }
+    }
 }
 
 extension Node {
     var scriptKind: ScriptKind? {
         let type = self["type"]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
-        if type == "module" {
-            return .module(self["crossorigin"]?.lowercased() == "use-credentials" ? .include : .sameOrigin)
+        // An empty or invalid setting is anonymous. Only a missing attribute
+        // selects no-CORS for a classic script.
+        let credentials: ScriptCredentials? = self["crossorigin"].map {
+            $0.asciiLowercased == "use-credentials" ? .include : .sameOrigin
         }
+        if type == "module" { return .module(credentials ?? .sameOrigin) }
         guard self["nomodule"] == nil, type.isEmpty || ScriptPolicy.javaScriptTypes.contains(type) else {
             return nil
         }
-        return .classic(sameOriginOnly: self["crossorigin"] != nil || self["integrity"] != nil)
+        // Until digests can be verified, keep integrity-bearing scripts confined to the origin.
+        if self["integrity"] != nil { return .classic(.sameOriginOnly) }
+        if let credentials { return .classic(.cors(credentials)) }
+        return .classic(.noCORS)
     }
 }
 

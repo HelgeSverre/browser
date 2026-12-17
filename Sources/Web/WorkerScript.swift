@@ -180,7 +180,7 @@ struct WorkerScript: Sendable {
                     response = try imports.load {
                         try await fetch(
                             url,
-                            kind: .classic(sameOriginOnly: false),
+                            kind: .classic(.noCORS),
                             from: base,
                             referrerPolicy: policy.referrerPolicy
                         )
