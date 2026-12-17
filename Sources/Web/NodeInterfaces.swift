@@ -75,6 +75,7 @@ struct NodeInterfaces {
         }
         document = context.installHostInterface("Document", inheriting: node) { [attributes] interface in
             bridge.installDocumentPrototype(interface)
+            bridge.installFormEventHandlers(on: interface, document: true)
             attributes.install(onDocument: interface, in: bridge)
         }
         let characterData = context.installHostInterface("CharacterData", inheriting: node)
@@ -96,6 +97,7 @@ struct NodeInterfaces {
                 return try bridge.customElements.construct(target)
             },
             configure: {
+                bridge.installFormEventHandlers(on: $0)
                 bridge.installDataset(on: $0, namespace: .html)
                 bridge.installDimensions(.offset, on: $0)
             }
