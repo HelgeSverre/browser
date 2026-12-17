@@ -104,6 +104,44 @@ extension ScriptBridge {
                 set: { _, node, value in node[keyPath: key] = value.isTruthy }
             )
         }
+        property(
+            "valueAsNumber",
+            reflectsAttribute: false,
+            get: { node in
+                switch node.inputType {
+                case "range": return .number(node.rangeValue.value)
+                case "number": return .number(Double(node.controlValue) ?? .nan)
+                default: return .number(.nan)
+                }
+            },
+            set: { context, node, value in
+                let number = try context.number(value)
+                guard !number.isInfinite else { throw JSError.type("Infinite input value") }
+                guard node.isRangeInput || node.inputType == "number" else {
+                    throw JSHostException("InvalidStateError", "This input does not support numeric values")
+                }
+                node.setControlValue(number.isNaN ? "" : try context.string(.number(number)))
+            }
+        )
+        for (name, sign) in [("stepUp", 1), ("stepDown", -1)] {
+            prototype.method(name, length: 0) { [weak self] receiver, arguments in
+                guard let self else { return .undefined }
+                let node = try input(self, receiver)
+                let count: Int
+                switch arguments.first {
+                case nil, .undefined: count = 1
+                case let value?: count = Int(try context.int32(value))
+                }
+                let range = node.rangeValue
+                guard node.isRangeInput, range.step != nil else {
+                    throw JSHostException("InvalidStateError", "This input does not support stepping")
+                }
+                if range.minimum <= range.maximum {
+                    node.setControlValue(String(range.advanced(by: count * sign)))
+                }
+                return .undefined
+            }
+        }
         boolean("defaultChecked", "checked")
         boolean("multiple", "multiple")
         for name in ["min", "max", "step"] { string(name) }

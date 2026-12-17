@@ -4,12 +4,14 @@ import JavaScript
 struct UIEventFields {
     private let view = EventAttribute("view")
     private let detail = EventAttribute("detail")
+    private let which = EventAttribute("which")
     private let relatedTarget = EventAttribute("relatedTarget")
     private let dataTransfer = EventAttribute("dataTransfer")
 
-    private func initialize(_ object: JSObject, view: JSValue, detail: Int) {
+    private func initialize(_ object: JSObject, view: JSValue, detail: Int, which: UInt32 = 0) {
         self.view.slot[object] = view
         self.detail.slot[object] = .number(Double(detail))
+        self.which.slot[object] = .number(Double(which))
     }
 
     func initializeNative(_ object: JSObject, event: DOMEvent, view: JSValue, related: JSValue) {
@@ -32,8 +34,28 @@ struct UIEventFields {
         case .object(let window) where window === context.globalObject: view = .object(window)
         default: throw JSError.type("Expected a Window")
         }
-        initialize(object, view: view, detail: detail)
-        if name == "InputEvent" {
+        try initialize(
+            object,
+            view: view,
+            detail: detail,
+            which: UInt32(bitPattern: context.int32(member("which")))
+        )
+        if name == "CompositionEvent" {
+            event.compositionData = try context.eventString(member("data"))
+        } else if name == "KeyboardEvent" {
+            let modifiers = try DOMEventModifiers(member: member)
+            let charCode = try UInt32(bitPattern: context.int32(member("charCode")))
+            let code = try context.eventString(member("code"))
+            let composing = try member("isComposing").isTruthy
+            var keyboard = try KeyboardEventDetails(key: context.eventString(member("key")), code: code)
+            keyboard.modifiers = modifiers
+            keyboard.isComposing = composing
+            keyboard.charCode = charCode
+            keyboard.keyCode = try UInt32(bitPattern: context.int32(member("keyCode")))
+            keyboard.location = try UInt32(bitPattern: context.int32(member("location")))
+            keyboard.isRepeat = try member("repeat").isTruthy
+            event.keyboard = keyboard
+        } else if name == "InputEvent" {
             let data: String?
             switch try member("data") {
             case .undefined, .null: data = nil
@@ -53,10 +75,7 @@ struct UIEventFields {
         } else if name == "MouseEvent" {
             var mouse = MouseEventDetails()
             mouse.detail = detail
-            mouse.modifiers.altKey = try member("altKey").isTruthy
-            mouse.modifiers.ctrlKey = try member("ctrlKey").isTruthy
-            mouse.modifiers.metaKey = try member("metaKey").isTruthy
-            mouse.modifiers.shiftKey = try member("shiftKey").isTruthy
+            mouse.modifiers = try DOMEventModifiers(member: member)
             mouse.button = try Int(Int16(truncatingIfNeeded: context.int32(member("button"))))
             mouse.buttons = try Int(UInt16(truncatingIfNeeded: context.int32(member("buttons"))))
             mouse.clientX = try context.eventNumber(member("clientX"))
@@ -75,6 +94,41 @@ struct UIEventFields {
     func install(on interface: JSHostInterface) {
         view.install(on: interface)
         detail.install(on: interface)
+        which.install(on: interface)
+    }
+
+    func installComposition(on interface: JSHostInterface) {
+        interface.getter("data") { receiver in
+            guard case .object(let object) = receiver,
+                let data = (object.hostState as? DOMEvent)?.compositionData
+            else { throw JSError.type("Expected a CompositionEvent") }
+            return .string(data)
+        }
+    }
+
+    func installKeyboard(on interface: JSHostInterface, in context: JSContext) {
+        func keyboard(_ receiver: JSValue) throws -> KeyboardEventDetails {
+            guard case .object(let object) = receiver,
+                let keyboard = (object.hostState as? DOMEvent)?.keyboard
+            else { throw JSError.type("Expected a KeyboardEvent") }
+            return keyboard
+        }
+        for (location, suffix) in ["STANDARD", "LEFT", "RIGHT", "NUMPAD"].enumerated() {
+            let name = "DOM_KEY_LOCATION_" + suffix
+            let value = JSValue.number(Double(location))
+            interface.prototype.defineConstant(name, value: value)
+            if case .object(let constructor) = interface.prototype["constructor"] {
+                constructor.defineConstant(name, value: value)
+            }
+        }
+        interface.getter("key") { .string(try keyboard($0).key) }
+        interface.getter("code") { .string(try keyboard($0).code) }
+        interface.getter("location") { .number(Double(try keyboard($0).location)) }
+        interface.getter("repeat") { .boolean(try keyboard($0).isRepeat) }
+        interface.getter("isComposing") { .boolean(try keyboard($0).isComposing) }
+        interface.getter("charCode") { .number(Double(try keyboard($0).charCode)) }
+        interface.getter("keyCode") { .number(Double(try keyboard($0).keyCode)) }
+        installModifiers(on: interface, in: context) { try keyboard($0).modifiers }
     }
 
     func installInput(on interface: JSHostInterface, in context: JSContext) {
@@ -93,7 +147,7 @@ struct UIEventFields {
         }
     }
 
-    func installMouse(on interface: JSHostInterface) {
+    func installMouse(on interface: JSHostInterface, in context: JSContext) {
         func mouse(_ receiver: JSValue) throws -> MouseEventDetails {
             guard case .object(let object) = receiver, let mouse = (object.hostState as? DOMEvent)?.mouse
             else { throw JSError.type("Expected a MouseEvent") }
@@ -104,9 +158,46 @@ struct UIEventFields {
         interface.getter("buttons") { .number(Double(try mouse($0).buttons)) }
         interface.getter("clientX") { .number(try mouse($0).clientX) }
         interface.getter("clientY") { .number(try mouse($0).clientY) }
-        interface.getter("metaKey") { .boolean(try mouse($0).modifiers.metaKey) }
-        interface.getter("shiftKey") { .boolean(try mouse($0).modifiers.shiftKey) }
-        interface.getter("ctrlKey") { .boolean(try mouse($0).modifiers.ctrlKey) }
-        interface.getter("altKey") { .boolean(try mouse($0).modifiers.altKey) }
+        installModifiers(on: interface, in: context) { try mouse($0).modifiers }
+    }
+
+    private func installModifiers(
+        on interface: JSHostInterface,
+        in context: JSContext,
+        modifiers: @escaping (JSValue) throws -> DOMEventModifiers
+    ) {
+        interface.getter("metaKey") { .boolean(try modifiers($0).metaKey) }
+        interface.getter("shiftKey") { .boolean(try modifiers($0).shiftKey) }
+        interface.getter("ctrlKey") { .boolean(try modifiers($0).ctrlKey) }
+        interface.getter("altKey") { .boolean(try modifiers($0).altKey) }
+        interface.method("getModifierState", length: 1) { [weak context] receiver, arguments in
+            let flags = try modifiers(receiver)
+            guard let context, let key = arguments.first else {
+                throw JSError.type("Expected a modifier key")
+            }
+            switch try context.string(key) {
+            case "Alt": return .boolean(flags.altKey)
+            case "Control": return .boolean(flags.ctrlKey)
+            case "Meta": return .boolean(flags.metaKey)
+            case "Shift": return .boolean(flags.shiftKey)
+            case let name: return .boolean(flags.additional.contains(name))
+            }
+        }
+    }
+}
+
+extension DOMEventModifiers {
+    fileprivate init(member: (String) throws -> JSValue) throws {
+        self.init()
+        altKey = try member("altKey").isTruthy
+        ctrlKey = try member("ctrlKey").isTruthy
+        metaKey = try member("metaKey").isTruthy
+        for key in [
+            "AltGraph", "CapsLock", "Fn", "FnLock", "Hyper", "NumLock", "ScrollLock", "Super", "Symbol",
+            "SymbolLock",
+        ] {
+            if try member("modifier" + key).isTruthy { additional.insert(key) }
+        }
+        shiftKey = try member("shiftKey").isTruthy
     }
 }

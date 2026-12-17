@@ -38,6 +38,7 @@ struct Frame: Sendable {
     let height: Double
     let request: FrameRequest
     let searchResults: PageSearch.Results
+    var listBoxes: [ListBoxSnapshot] = []
 }
 
 enum NavigationAction: Sendable, Equatable {
@@ -346,7 +347,8 @@ actor Content {
             focus: page.takeFocusChange(),
             height: result.contentHeight,
             request: completed,
-            searchResults: matches
+            searchResults: matches,
+            listBoxes: page.compositedListBoxes(in: result)
         )
     }
 }

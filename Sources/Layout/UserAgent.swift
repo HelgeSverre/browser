@@ -37,4 +37,9 @@ let userAgentCSS = """
     input[type=radio i] { margin:3px 3px 0 5px; padding:0; border:0; background-color:transparent }
     input[type=range i] { margin:2px; padding:0; border:0; background-color:transparent; user-select:none }
     select { padding:0; border:1px solid #767676; background-color:white; line-height:normal; text-align:left; white-space:nowrap }
+    select optgroup { font-weight:bold }
+    select option { font-weight:normal }
+    select option:checked { background-color:#0061c7; color:white }
+    select:disabled option:checked, select option:disabled:checked { background-color:#ddd }
+    select:disabled option, select:disabled optgroup, select option:disabled, select optgroup:disabled { color:#767676 }
     """
