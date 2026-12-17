@@ -198,13 +198,13 @@ struct REPL {
                 recordHistory(line)
                 source += line + "\n"
 
-                let completed = try evaluateBuffer(
+                let result = try evaluate(
                     source,
                     in: session,
                     lastResult: &lastResult,
                     lastError: &lastError
                 )
-                guard completed else { continue }
+                guard result != .incomplete else { continue }
 
                 sessionCommands.append(source.trimmingCharacters(in: .newlines))
                 source = ""
@@ -255,8 +255,6 @@ struct REPL {
         case ".clear":
             do {
                 session = try makeSession()
-                InterruptSignal.enterREPL()
-                defer { InterruptSignal.leaveREPL() }
                 session.context.setInterruptionCheck { InterruptSignal.isInterrupted }
                 source = ""
                 lastResult.reset()
@@ -275,18 +273,16 @@ struct REPL {
             let path = Self.expandTilde(argument)
             do {
                 let text = try String(contentsOf: URL(filePath: path), encoding: .utf8)
-                InterruptSignal.clearInterrupt()
-                defer { InterruptSignal.clearInterrupt() }
-                let value = try session.context.evaluate(text, sourceName: path)
-                let formatted = Self.formatValue(value, style: style)
-                if !formatted.isEmpty {
-                    write(formatted + "\n")
-                    lastResult.update(to: value, in: session.context)
+                let result = try evaluate(
+                    text,
+                    file: path,
+                    in: session,
+                    lastResult: &lastResult,
+                    lastError: &lastError
+                )
+                if result == .success {
+                    sessionCommands.append(text.trimmingCharacters(in: .newlines))
                 }
-                try session.drainJobs()
-                sessionCommands.append(text.trimmingCharacters(in: .newlines))
-            } catch JSError.budgetExceeded where InterruptSignal.isInterrupted {
-                diagnose(style.red("Interrupted\n"))
             } catch {
                 lastError.update(to: Self.errorValue(from: error), in: session.context)
                 diagnose(style.red("\(error)\n"))
@@ -321,45 +317,57 @@ struct REPL {
         }
     }
 
-    /// Returns `false` if more multiline input is needed, `true` if evaluation completed or errored.
-    private func evaluateBuffer(
+    private enum Evaluation {
+        case incomplete, success, failure
+    }
+
+    /// Each completed script gets a microtask checkpoint, even if the script threw.
+    private func evaluate(
         _ source: String,
+        file: String? = nil,
         in session: ScriptSession,
         lastResult: inout AutoBinding,
         lastError: inout AutoBinding
-    ) throws -> Bool {
+    ) throws -> Evaluation {
         InterruptSignal.clearInterrupt()
         defer { InterruptSignal.clearInterrupt() }
 
+        var result = Evaluation.success
+        func report(_ error: any Error) {
+            result = .failure
+            if case JSError.budgetExceeded = error, InterruptSignal.isInterrupted {
+                diagnose(style.red("Interrupted\n"))
+            } else {
+                lastError.update(to: Self.errorValue(from: error), in: session.context)
+                diagnose(style.red("\(error)\n"))
+            }
+        }
+
         do {
-            guard let value = try session.context.evaluateInput(source) else {
-                return false
+            let value: JSValue
+            if let file {
+                value = try session.context.evaluate(source, sourceName: file)
+            } else {
+                guard let input = try session.context.evaluateInput(source) else { return .incomplete }
+                value = input
             }
             let formatted = Self.formatValue(value, style: style)
             if !formatted.isEmpty {
                 write(formatted + "\n")
                 lastResult.update(to: value, in: session.context)
             }
-        } catch JSError.budgetExceeded where InterruptSignal.isInterrupted {
-            diagnose(style.red("Interrupted\n"))
-            return true
         } catch {
-            lastError.update(to: Self.errorValue(from: error), in: session.context)
-            diagnose(style.red("\(error)\n"))
-            return true
+            report(error)
+            if case JSError.budgetExceeded = error { return .failure }
         }
 
         do {
             try session.drainJobs()
-        } catch JSError.budgetExceeded where InterruptSignal.isInterrupted {
-            diagnose(style.red("Interrupted\n"))
-        } catch JSError.budgetExceeded(let message) {
-            throw JSError.budgetExceeded(message)
         } catch {
-            lastError.update(to: Self.errorValue(from: error), in: session.context)
-            diagnose(style.red("\(error)\n"))
+            if case JSError.budgetExceeded = error, !InterruptSignal.isInterrupted { throw error }
+            report(error)
         }
-        return true
+        return result
     }
 
     private static func errorValue(from error: any Error) -> JSValue {
