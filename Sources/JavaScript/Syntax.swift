@@ -2,6 +2,11 @@ enum JSVariableKind {
     case `var`
     case `let`
     case const
+    case using
+    case awaitUsing
+
+    var isResource: Bool { self == .using || self == .awaitUsing }
+    var isConstant: Bool { self == .const || isResource }
 }
 
 struct JSLexicalName {
@@ -28,6 +33,8 @@ final class JSFunctionNode {
     /// The constructor of a class that declares none.
     var isDefaultConstructor = false
     var name: String?
+    /// Only a default export may declare an anonymous function.
+    var declarationName: String { name ?? "*default*" }
     /// A name taken from the binding or property that an anonymous function is assigned to.
     var inferredName: String?
     /// A class field initializer or static block, where a direct `eval` may not mention `arguments`.
@@ -103,6 +110,7 @@ final class JSTemplateSite {
 }
 
 final class JSProgramNode {
+    var hasTopLevelAwait = false
     var body: [JSStatement] = []
     var sourceName: String?
     var strict = false
@@ -110,7 +118,7 @@ final class JSProgramNode {
     var declarations = JSDeclarations()
     var moduleImports: [JSImportEntry] = []
     var moduleExports: [JSExportEntry] = []
-    var moduleRequests: [String] = []
+    var moduleRequests: [JSModuleRequest] = []
 }
 
 final class JSBlockNode {
@@ -287,4 +295,12 @@ indirect enum JSStatement {
     case with(JSExpression, JSStatement)
     case debugger
     case empty
+
+    var isResourceDeclaration: Bool {
+        switch self {
+        case .located(_, let body): body.isResourceDeclaration
+        case .variable(let kind, _): kind.isResource
+        default: false
+        }
+    }
 }

@@ -33,7 +33,41 @@ test("Unicode escapes and template substitutions", () => {
     expect(`Hello, ${name}! \uD83D\uDED2`).toBe("Hello, Ada! 🛒");
 });
 
+test("a slash can start a statement after a control header but divides a call result", () => {
+    const hits = [];
+    for (const item of ["a", "b"])
+        /a/.test(item) && hits.push(item);
+    if (hits.includes("a")) /b/.test("b") && hits.push("b");
+    expect(hits.join("")).toBe("ab");
+
+    const methods = { if() { return 12; }, while() { return 8; } };
+    expect(methods.if() / (2 + 1)).toBe(4);
+    expect(methods?.while() / 2).toBe(4);
+});
+
+test("regular expressions can follow declarations while object and function expressions can be divided", () => {
+    let hits = 0;
+    function mark() { hits++; }
+    /x/.test("x") && mark();
+    if (hits) { mark(); }
+    /y/.test("y") && mark();
+    expect(hits).toBe(3);
+    expect({ valueOf() { return 8; } } / 2).toBe(4);
+    const quotient = function f() {} / 2;
+    expect(Number.isNaN(quotient)).toBe(true);
+});
+
+test("an ordinary call to async keeps the surrounding parameter grammar", () => {
+    function async(callback) { return callback(12); }
+    let handler;
+    expect(async(handler = (await) => await)).toBe(12);
+});
+
 test("template substitutions distinguish regex delimiters from division", () => {
+    const matches = (pattern = /[)]/) => pattern.test(")");
+    expect(matches()).toBe(true);
+    const select = (value = `)${/=/.test("=")}`) => value;
+    expect(select()).toBe(")true");
     const value = `value=${/"/.test("x")}`;
     expect(value).toBe("value=false");
     expect(`nested=${`${ /[}"/]{2}\/x/.test('}"/x') }`}/${12 / 3}`).toBe("nested=true/4");

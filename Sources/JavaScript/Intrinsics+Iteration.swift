@@ -71,6 +71,15 @@ extension JSInterpreter {
             symbols.iterator,
             makeBuiltin("[Symbol.iterator]", 0) { _, this, _, _ in this }
         )
+        symbolMethod(
+            iteratorPrototype,
+            symbols.dispose,
+            makeBuiltin("[Symbol.dispose]", 0) { interpreter, this, _, _ in
+                let method = try interpreter.getValue(this, "return")
+                if !Self.isNullish(method) { _ = try interpreter.call(method, this: this, []) }
+                return .undefined
+            }
+        )
 
         let generatorPrototype = makeObject(prototype: iteratorPrototype)
         generatorPrototypeObject = generatorPrototype
@@ -80,6 +89,32 @@ extension JSInterpreter {
             asyncIteratorPrototype,
             symbols.asyncIterator,
             makeBuiltin("[Symbol.asyncIterator]", 0) { _, this, _, _ in this }
+        )
+        symbolMethod(
+            asyncIteratorPrototype,
+            symbols.asyncDispose,
+            makeBuiltin("[Symbol.asyncDispose]", 0) { interpreter, this, _, _ in
+                let capability = interpreter.newPromiseCapability()
+                do {
+                    let method = try interpreter.getValue(this, "return")
+                    if Self.isNullish(method) {
+                        try interpreter.fulfillPromise(capability.promise, value: .undefined)
+                    } else {
+                        let result = try interpreter.call(method, this: this, [])
+                        let unwrap = interpreter.makeBuiltin("", 1) { _, _, _, _ in .undefined }
+                        try interpreter.performPromiseThen(
+                            interpreter.promiseResolve(result),
+                            onFulfilled: .object(unwrap),
+                            onRejected: .undefined,
+                            capability: capability
+                        )
+                    }
+                } catch {
+                    guard let reason = interpreter.catchValue(for: error) else { throw error }
+                    try interpreter.rejectPromise(capability.promise, reason: reason)
+                }
+                return .object(capability.promise)
+            }
         )
         installGenerator(
             asyncGeneratorPrototypeObject,

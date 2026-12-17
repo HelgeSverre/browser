@@ -45,7 +45,7 @@ final class EventInterfaces {
         defer { afterCallback() }
         let object = wrap(event)
         do {
-            let receiver = currentTarget(event, object)
+            let receiver = wrapTarget(event.currentTarget, of: object)
             var legacy: [JSValue]?
             if handler, event.type == "error", case .object(let target) = receiver,
                 target === context.globalObject
@@ -91,10 +91,12 @@ final class EventInterfaces {
         }
     }
 
-    private func currentTarget(_ event: DOMEvent, _ object: JSObject) -> JSValue {
-        guard let current = event.currentTarget else { return .null }
-        if current === event.target, let value = target[object] { return value }
-        return wrapNode(current)
+    private func wrapTarget(_ endpoint: DOMEventTarget?, of object: JSObject) -> JSValue {
+        guard let endpoint else { return .null }
+        if case .object(let source)? = target[object], source.eventTarget === endpoint {
+            return .object(source)
+        }
+        return wrapNode(endpoint)
     }
 
     private func bind(_ object: JSObject, to event: DOMEvent, created: ContinuousClock.Instant? = nil) {
@@ -127,8 +129,7 @@ final class EventInterfaces {
             uiFields.initializeNative(
                 object,
                 event: event,
-                view: wrapNode(window),
-                related: wrapNode(event.relatedTarget)
+                view: wrapNode(window)
             )
         }
         bind(object, to: event, created: event.created)
@@ -323,7 +324,10 @@ final class EventInterfaces {
         if ui {
             switch name {
             case "InputEvent": uiFields.installInput(on: interface, in: context)
-            case "MouseEvent": uiFields.installMouse(on: interface, in: context)
+            case "MouseEvent":
+                uiFields.installMouse(on: interface, in: context) { [weak self] in
+                    self?.wrapNode($0) ?? .null
+                }
             case "KeyboardEvent": uiFields.installKeyboard(on: interface, in: context)
             case "CompositionEvent": uiFields.installComposition(on: interface)
             default: uiFields.install(on: interface)
@@ -418,23 +422,18 @@ final class EventInterfaces {
             interface.getter(name) { [weak self] value in
                 let event = try Self.event(value)
                 guard let self, case .object(let object) = value else { return .null }
-                return target[object] ?? wrapNode(event.target)
+                return wrapTarget(event.target, of: object)
             }
         }
         interface.getter("currentTarget") { [weak self] value in
             let event = try Self.event(value)
             guard let self, case .object(let object) = value else { return .null }
-            return currentTarget(event, object)
+            return wrapTarget(event.currentTarget, of: object)
         }
         interface.method("composedPath", length: 0) { [weak self] value, _ in
             let event = try Self.event(value)
             guard let self, case .object(let object) = value else { return .undefined }
-            return try context.makeArray(
-                event.path.map { node in
-                    if node === event.target, let value = target[object] { return value }
-                    return wrapNode(node)
-                }
-            )
+            return try context.makeArray(event.composedPath().map { wrapTarget($0, of: object) })
         }
         interface.accessor(
             "cancelBubble",
@@ -468,7 +467,7 @@ final class EventInterfaces {
 }
 
 extension JSObject {
-    fileprivate var eventTarget: DOMEventTarget? {
+    var eventTarget: DOMEventTarget? {
         hostState as? DOMEventTarget ?? (hostState as? ScriptAbortSignal)?.target
     }
 }

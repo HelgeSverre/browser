@@ -21,7 +21,7 @@ extension JSParser {
                 }
                 return .yield(try assignment(allowIn: allowIn))
             }
-            if let head = try arrowHead() { return try arrowFunction(head, allowIn: allowIn) }
+            if let arrow = try arrowFunction(allowIn: allowIn) { return arrow }
             let start = index
             // Parse the first operand before entering any operator tails. Nested literals
             // and call arguments need no suspended binary or conditional parser frames.
@@ -175,11 +175,10 @@ extension JSParser {
     }
 
     func consumeAwait() -> Bool {
-        guard case .identifier("await") = current.kind, !current.escaped,
-            state.allowsAwait || (goal == .module && !state.isFunction)
-        else { return false }
-        // Finish validating module syntax before reporting that execution is unsupported.
-        if !state.allowsAwait, topLevelAwaitTokenIndex == nil { topLevelAwaitTokenIndex = index }
+        guard case .identifier("await") = current.kind, !current.escaped, state.allowsAwait else {
+            return false
+        }
+        if !state.isFunction { state.hasTopLevelAwait = true }
         advance()
         return true
     }
@@ -253,8 +252,8 @@ extension JSParser {
                     callee = .member(callee, key)
                 } else if isPunctuator("?.") {
                     throw JSSyntaxFailure("an optional chain cannot be the callee of 'new'")
-                } else if case .template(let literal) = current.kind {
-                    let (parts, expressions) = try consumeLiteral { try templateParts(literal, tagged: true) }
+                } else if case .template(let head) = current.kind {
+                    let (parts, expressions) = try templateParts(head, tagged: true)
                     callee = .taggedTemplate(
                         callee,
                         JSTemplateSite(cooked: parts.strings, raw: parts.raw),
@@ -281,7 +280,24 @@ extension JSParser {
 
     func leftHandSide() throws -> JSExpression {
         let start = index
-        let base = isKeyword("new") ? try newExpression() : try primary()
+        let base: JSExpression
+        if isKeyword("new") {
+            base = try newExpression()
+        } else if isKeyword("import"), peek() == .punctuator("(") {
+            // ImportCall is a CallExpression. A constructor target must be a MemberExpression.
+            advance()
+            advance()
+            let specifier = try assignment()
+            var options: JSExpression?
+            if consume(","), !isPunctuator(")") {
+                options = try assignment()
+                _ = consume(",")
+            }
+            try expect(")")
+            base = .dynamicImport(specifier, options)
+        } else {
+            base = try primary()
+        }
         return try memberAndCallChain(base, start: start)
     }
 
@@ -310,12 +326,11 @@ extension JSParser {
                 value = .member(value, key)
             } else if consume("(") {
                 value = .call(value, try arguments(), sourcePositions?[start])
-            } else if case .template = current.kind {
+            } else if case .template(let head) = current.kind {
                 guard !isOptionalChain else {
                     throw JSSyntaxFailure("a template cannot follow an optional chain")
                 }
-                guard case .template(let literal) = current.kind else { break }
-                let (parts, expressions) = try consumeLiteral { try templateParts(literal, tagged: true) }
+                let (parts, expressions) = try templateParts(head, tagged: true)
                 value = .taggedTemplate(
                     value,
                     JSTemplateSite(cooked: parts.strings, raw: parts.raw),
@@ -338,18 +353,12 @@ extension JSParser {
         case .keyword("super"): return try superExpression()
         case .keyword("import"):
             advance()
-            if consume("(") {
-                let specifier = try assignment()
-                var options: JSExpression?
-                if consume(","), !isPunctuator(")") { options = try assignment() }
-                try expect(")")
-                return .dynamicImport(specifier, options)
-            }
+            guard consume(".") else { throw JSSyntaxFailure("expected 'import.meta'") }
             guard goal == .module else {
                 throw JSSyntaxFailure("'import.meta' is only valid in modules")
             }
-            guard consume("."), case .identifier("meta") = current.kind, !current.escaped else {
-                throw JSSyntaxFailure.unsupported("module declarations")
+            guard case .identifier("meta") = current.kind, !current.escaped else {
+                throw JSSyntaxFailure("expected 'meta' after 'import.'")
             }
             advance()
             return .importMeta
@@ -381,7 +390,7 @@ extension JSParser {
         let isGenerator = consume("*")
         var name: String?
         if case .identifier(let value) = current.kind {
-            try checkIdentifier(value, token: current)
+            try checkIdentifierSpelling(value, token: current)
             if (isAsync && value == "await") || (isGenerator && value == "yield") {
                 throw JSSyntaxFailure("invalid function expression name")
             }
@@ -430,10 +439,19 @@ extension JSParser {
             if token.legacyOctal, state.strict { throw JSSyntaxFailure("octal escape in strict mode code") }
             advance()
             return .literal(.string(value))
-        case .template(let literal):
-            return try consumeLiteral { try template(literal) }
-        case .regularExpression(let pattern, let flags):
-            return try consumeLiteral { .regExp(pattern, try JSInterpreter.compileRegExp(pattern, flags)) }
+        case .template(let head):
+            let (parts, expressions) = try templateParts(head, tagged: false)
+            return .template(parts.strings.map { $0 ?? "" }, expressions)
+        case .punctuator("/"), .punctuator("/="):
+            let start = index
+            do {
+                let (pattern, flags) = try tokens.regularExpression(at: index)
+                advance()
+                return .regExp(pattern, try JSInterpreter.compileRegExp(pattern, flags))
+            } catch var failure as JSSyntaxFailure {
+                failure.tokenIndex = start
+                throw failure
+            }
         case .identifier(let name):
             try checkIdentifier(name, token: token)
             if name == "arguments", state.forbidsArguments {
@@ -599,41 +617,26 @@ extension JSParser {
         }
     }
 
-    /// Nested parsers work on fragments. Anchor their failures to the literal in this script,
-    /// keeping the outer cursor after the token for incomplete-input detection.
-    private func consumeLiteral<T>(_ operation: () throws -> T) throws -> T {
-        let start = index
-        advance()
-        do { return try operation() } catch var failure as JSSyntaxFailure {
-            failure.tokenIndex = start
-            throw failure
-        }
-    }
-
-    private func template(_ literal: JSTemplateToken) throws -> JSExpression {
-        let (parts, expressions) = try templateParts(literal, tagged: false)
-        return .template(parts.strings.map { $0 ?? "" }, expressions)
-    }
-
-    private func templateParts(_ literal: JSTemplateToken, tagged: Bool) throws -> (
+    private func templateParts(_ head: JSTemplateSegment, tagged: Bool) throws -> (
         (strings: [String?], raw: [String]), [JSExpression]
     ) {
-        let segments = try literal.segments.map { try JSLexer.templateSegment($0, tagged: tagged) }
-        let templateIndex = index - 1
+        var strings: [String?] = []
+        var raw: [String] = []
         var expressions: [JSExpression] = []
-        for tokens in literal.substitutions {
-            let parser = JSParser(tokens: tokens, parent: self)
-            let value = try parser.expression()
-            guard parser.current.kind == .eof else {
-                throw JSSyntaxFailure("unexpected token in a template interpolation")
+        var part = head
+        while true {
+            let segment = try JSLexer.templateSegment(part.raw, tagged: tagged)
+            strings.append(segment.cooked)
+            raw.append(segment.raw)
+            advance()
+            if part.isTail { break }
+            expressions.append(try expression())
+            guard isPunctuator("}") else {
+                throw JSSyntaxFailure("expected '}' in template interpolation")
             }
-            try parser.checkDeferredErrors()
-            if parser.topLevelAwaitTokenIndex != nil, topLevelAwaitTokenIndex == nil {
-                topLevelAwaitTokenIndex = templateIndex
-            }
-            expressions.append(value)
+            part = try tokens.templateContinuation(at: index)
         }
-        return ((segments.map(\.cooked), segments.map(\.raw)), expressions)
+        return ((strings, raw), expressions)
     }
 }
 

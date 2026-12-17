@@ -8,7 +8,7 @@ extension JSParser {
         kind: JSFunctionNode.Kind = .normal,
         isAsync: Bool = false,
         isGenerator: Bool = false,
-        bodyStart: Int? = nil
+        dynamicBody: String? = nil
     ) throws
         -> JSFunctionNode
     {
@@ -32,8 +32,18 @@ extension JSParser {
             node.dynamicImportReferrer = sourceReferrer
             try expect("(")
             try formalParameters(of: node)
-            if let bodyStart, index != bodyStart {
-                throw JSSyntaxFailure("invalid dynamic function parameters")
+            if let dynamicBody {
+                // A parameter comment or literal must never consume part of the body.
+                guard current.kind == .eof else {
+                    throw JSSyntaxFailure("invalid dynamic function parameters")
+                }
+                try tokens.checkFailure(at: index)
+                try checkDeferredErrors()
+                tokens = JSLexer(source: dynamicBody, maximumTokens: tokens.maximumTokens - index)
+                index = 0
+                spreadsBeforeComma.removeAll()
+                nonArrowStarts.removeAll()
+                lastParenthesized = (-1, -1)
             }
             inner.parameters = Set(node.parameters)
             inner.allowsAwait = isAsync
@@ -176,7 +186,9 @@ extension JSParser {
                     ["get", "set"].contains(word)
                 {
                     switch peek() {
-                    case .punctuator("("), .punctuator("="), .punctuator(";"), .punctuator("}"): break
+                    case .punctuator("("), .punctuator("="), .punctuator(";"), .punctuator("}"),
+                        .punctuator("*"):
+                        break
                     default:
                         kind = word == "get" ? .getter : .setter
                         advance()
@@ -318,97 +330,100 @@ extension JSParser {
         return node
     }
 
-    enum ArrowHead {
-        case identifier(String)
-        case list
-        case asyncIdentifier(String)
-        case asyncList
+    /// A parenthesized assignment and an arrow parameter list share a prefix.
+    /// Parse the binding grammar so a ')' inside a template or pattern is never
+    /// mistaken for the end of the list. Commit only on the following arrow.
+    private func arrowParameters(of node: JSFunctionNode) throws -> Bool {
+        let start = index
+        let candidate = ArrowCandidate(
+            offset: tokens.tokenStarts[start],
+            awaitReserved: state.isAsync,
+            yieldReserved: state.isGenerator,
+            strict: state.strict
+        )
+        guard !nonArrowStarts.contains(candidate) else { return false }
+        let previousGroup = lastParenthesized
+        let errors = deferredErrors.count
+        let spreads = spreadsBeforeComma.count
+        let uses = privateNames.frames.last?.used.count
+        advance()
+        do {
+            try formalParameters(of: node)
+            if isPunctuator("=>") { return true }
+        } catch is JSSyntaxFailure {
+            // The same prefix may still form a grouping expression or call.
+        }
+        index = start
+        nonArrowStarts.insert(candidate)
+        lastParenthesized = previousGroup
+        deferredErrors.removeSubrange(errors...)
+        spreadsBeforeComma.removeSubrange(spreads...)
+        if let uses { privateNames.frames[privateNames.frames.count - 1].used.removeSubrange(uses...) }
+        return false
     }
 
-    /// Recognises `name =>` and `(...) =>` without consuming anything.
-    func arrowHead() throws -> ArrowHead? {
-        if case .identifier("async") = current.kind, !tokens[min(index + 1, tokens.count - 1)].newlineBefore {
-            if case .identifier(let name) = peek(), peek(2) == .punctuator("=>") {
-                try checkIdentifier(name, token: tokens[index + 1])
-                return .asyncIdentifier(name)
-            }
-            if peek() == .punctuator("(") {
-                let saved = index
-                index += 1
-                defer { index = saved }
-                guard let head = try arrowHead() else { return nil }
-                if case .list = head { return .asyncList }
-            }
+    func arrowFunction(allowIn: Bool) throws -> JSExpression? {
+        let start = index
+        var isAsync = false
+        if case .identifier("async") = current.kind, !current.escaped, !tokens[index + 1].newlineBefore,
+            peek() != .punctuator("=>")
+        {
+            isAsync = true
+            advance()
         }
-        if case .identifier(let name) = current.kind, peek() == .punctuator("=>") {
+        let parameter: String?
+        switch current.kind {
+        case .identifier(let name) where peek() == .punctuator("=>"):
             try checkIdentifier(name, token: current)
-            return .identifier(name)
-        }
-        guard isPunctuator("(") else { return nil }
-        var depth = 0
-        var cursor = index
-        scan: while cursor < tokens.count {
-            switch tokens[cursor].kind {
-            case .punctuator("("), .punctuator("["), .punctuator("{"): depth += 1
-            case .punctuator(")"), .punctuator("]"), .punctuator("}"): depth -= 1
-            case .eof: return nil
-            default: break
+            parameter = name
+        case .punctuator("("):
+            switch peek() {
+            case .identifier where peek(2) == .punctuator(")") && peek(3) == .punctuator("=>"),
+                .identifier where peek(2) == .punctuator("=") || peek(2) == .punctuator(","),
+                .punctuator("{"), .punctuator("["), .punctuator("..."), .punctuator(")"):
+                parameter = nil
+            default:
+                index = start
+                return nil
             }
-            cursor += 1
-            if depth == 0 { break scan }
+        default:
+            index = start
+            return nil
         }
-        guard cursor < tokens.count, tokens[cursor].kind == .punctuator("=>") else { return nil }
-        return .list
-    }
-
-    func arrowFunction(_ head: ArrowHead, allowIn: Bool) throws -> JSExpression {
-        try nested {
+        return try nested {
             let outer = state
             let inner = FunctionState(strict: outer.strict, isFunction: true)
             inner.allowsSuperProperty = outer.allowsSuperProperty
             inner.allowsSuperCall = outer.allowsSuperCall
             inner.allowsNewTarget = outer.allowsNewTarget
             inner.forbidsArguments = outer.forbidsArguments
+            // The parameter list inherits the enclosing Yield and Await grammar
+            // parameters. The concise body starts a new function context.
+            inner.isAsync = isAsync || outer.isAsync || outer.isStaticBlock
+            inner.isGenerator = outer.isGenerator
             state = inner
-            defer {
-                state = outer
-                if inner.usesArguments { outer.usesArguments = true }
-            }
+            defer { state = outer }
             let node = JSFunctionNode()
             node.isArrow = true
             node.dynamicImportReferrer = sourceReferrer
-            let isAsync: Bool =
-                switch head {
-                case .asyncIdentifier, .asyncList: true
-                case .identifier, .list: false
-                }
             node.isAsync = isAsync
-            inner.isAsync = isAsync
-            switch head {
-            case .identifier(let name):
+            if let parameter {
                 advance()
-                node.parameters = [name]
+                node.parameters = [parameter]
                 node.length = 1
-            case .list:
-                advance()
-                try formalParameters(of: node)
-            case .asyncIdentifier(let name):
-                advance()
-                advance()
-                node.parameters = [name]
-                node.length = 1
-            case .asyncList:
-                advance()
-                guard isPunctuator("(") else { throw JSSyntaxFailure("expected async arrow parameters") }
-                advance()
-                try formalParameters(of: node)
+            } else if try !arrowParameters(of: node) {
+                index = start
+                return nil
             }
+            defer { if inner.usesArguments { outer.usesArguments = true } }
             guard isPunctuator("=>"), !current.newlineBefore else {
                 throw JSSyntaxFailure("expected '=>' after arrow parameters")
             }
             advance()
             inner.parameters = Set(node.parameters)
             for name in node.parameters { try checkBindingName(name) }
+            inner.isGenerator = false
+            inner.isAsync = isAsync
             inner.allowsAwait = isAsync
             if consume("{") {
                 try finish(node, state: inner)

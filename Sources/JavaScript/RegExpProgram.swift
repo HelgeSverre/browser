@@ -7,6 +7,7 @@ struct JSRegExpProgram: Sendable {
         case character(UInt32, ignoreCase: Bool, backward: Bool)
         case any(dotAll: Bool, backward: Bool)
         case set(Int, negated: Bool, ignoreCase: Bool, backward: Bool)
+        case strings(Int, ignoreCase: Bool, backward: Bool)
         case lineStart(multiline: Bool)
         case lineEnd(multiline: Bool)
         case wordBoundary(negated: Bool, ignoreCase: Bool)
@@ -29,6 +30,13 @@ struct JSRegExpProgram: Sendable {
         case accept
     }
 
+    /// String members share prefixes so a failed match need not try every emoji in a property.
+    private struct Prefix: Sendable {
+        var next: [UInt32: Int] = [:]
+        var accepts = false
+    }
+
+    private var prefixes: [Prefix] = []
     var instructions: [Instruction] = []
     var sets: [JSRegExpClass] = []
     var counters = 0
@@ -75,6 +83,14 @@ struct JSRegExpProgram: Sendable {
         return sets.count - 1
     }
 
+    private mutating func appendPrefix() throws -> Int {
+        guard prefixes.count < maximumInstructions else {
+            throw JSError.budgetExceeded("regular expression program is too large")
+        }
+        prefixes.append(Prefix())
+        return prefixes.count - 1
+    }
+
     private mutating func compile(_ node: JSRegExpNode, flags: JSRegExpFlags, backward: Bool) throws {
         let ignoreCase = flags.contains(.ignoreCase)
         switch node {
@@ -86,6 +102,22 @@ struct JSRegExpProgram: Sendable {
         case .set(let members, let negated):
             let index = try appendSet(members)
             try append(.set(index, negated: negated, ignoreCase: ignoreCase, backward: backward))
+        case .strings(let strings):
+            let root = try appendPrefix()
+            for string in strings where !string.isEmpty {
+                var prefix = root
+                for value in backward ? string.reversed() : string {
+                    if let next = prefixes[prefix].next[value] {
+                        prefix = next
+                    } else {
+                        let next = try appendPrefix()
+                        prefixes[prefix].next[value] = next
+                        prefix = next
+                    }
+                }
+                prefixes[prefix].accepts = true
+            }
+            try append(.strings(root, ignoreCase: ignoreCase, backward: backward))
         case .sequence(let nodes):
             for node in backward ? nodes.reversed() : nodes {
                 try compile(node, flags: flags, backward: backward)
@@ -411,6 +443,24 @@ struct JSRegExpProgram: Sendable {
                     } else {
                         matched = false
                     }
+                case .strings(let root, let ignoreCase, let isBackward):
+                    var prefix = root
+                    var cursor = position
+                    matched = false
+                    while let (value, length) = read(cursor, backward: isBackward) {
+                        try accountForWork()
+                        let key = ignoreCase ? JSRegExpProgram.canonicalize(value, unicode: true) : value
+                        guard let next = program.prefixes[prefix].next[key] else { break }
+                        prefix = next
+                        cursor += isBackward ? -length : length
+                        if program.prefixes[prefix].accepts {
+                            // Prefer the longest match and retain shorter matches for backtracking.
+                            if matched { try push(.branch(pc: pc + 1, position: position)) }
+                            matched = true
+                            position = cursor
+                        }
+                    }
+                    pc += 1
                 case .lineStart(let multiline):
                     matched = position == 0 || (multiline && Machine.isLineTerminator(input[position - 1]))
                     pc += 1

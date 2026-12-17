@@ -855,6 +855,32 @@ extension JSInterpreter {
         aggregate.prototype = base
         aggregatePrototype.defineOwn("name", .hidden(.string("AggregateError")))
         aggregatePrototype.defineOwn("message", .hidden(.string("")))
+        let suppressedPrototype = makeObject(prototype: errorPrototype)
+        nativeErrorPrototypes["SuppressedError"] = suppressedPrototype
+        let suppressed = constructor("SuppressedError", 3, prototype: suppressedPrototype) {
+            interpreter,
+            _,
+            arguments,
+            newTarget in
+            let prototype = try interpreter.prototype(forNew: newTarget, default: suppressedPrototype)
+            let message: String?
+            if case .undefined = arguments.at(2) {
+                message = nil
+            } else {
+                message = try interpreter.toString(arguments.at(2))
+            }
+            return .object(
+                interpreter.makeSuppressedError(
+                    arguments.at(0),
+                    arguments.at(1),
+                    prototype: prototype,
+                    message: message
+                )
+            )
+        }
+        suppressed.prototype = base
+        suppressedPrototype.defineOwn("name", .hidden(.string("SuppressedError")))
+        suppressedPrototype.defineOwn("message", .hidden(.string("")))
     }
 
     @discardableResult

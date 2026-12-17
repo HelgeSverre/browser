@@ -39,6 +39,8 @@ extension Array where Element == JSValue {
 struct JSWellKnownSymbols {
     let iterator = JSSymbol("Symbol.iterator")
     let asyncIterator = JSSymbol("Symbol.asyncIterator")
+    let dispose = JSSymbol("Symbol.dispose")
+    let asyncDispose = JSSymbol("Symbol.asyncDispose")
     let hasInstance = JSSymbol("Symbol.hasInstance")
     let toPrimitive = JSSymbol("Symbol.toPrimitive")
     let toStringTag = JSSymbol("Symbol.toStringTag")
@@ -80,6 +82,7 @@ final class JSInterpreter {
     var depth = EvaluationDepth()
     /// Whether the running code is strict mode code.
     var strict = false
+    var nextAsyncModuleOrder = 0
 
     let objectPrototype: JSObject
     let functionPrototype: JSObject
@@ -235,13 +238,11 @@ final class JSInterpreter {
         guard source.utf8.count <= limits.maximumSourceLength else {
             throw JSError.budgetExceeded("source is larger than maximumSourceLength")
         }
-        let locations = sourceName.map { JSParseLocations(sourceStart ?? JSSourcePosition(address: $0)) }
+        let tokens = JSLexer(source: source, maximumTokens: limits.maximumTokens, isModule: goal == .module)
+        let locations = sourceName.map {
+            JSParseLocations(sourceStart ?? JSSourcePosition(address: $0), lexer: tokens)
+        }
         do {
-            let tokens = try JSLexer(
-                source: source,
-                maximumTokens: limits.maximumTokens,
-                isModule: goal == .module
-            ).lex(recording: locations)
             let parser = JSParser(
                 tokens: tokens,
                 strict: strict,
@@ -249,13 +250,13 @@ final class JSInterpreter {
                 sourceName: sourceName,
                 context: context
             )
-            if sourceStack != nil { parser.sourcePositions = locations?.positions(in: source) }
+            if sourceStack != nil { parser.sourcePositions = locations }
             let program = try parser.parseProgram()
             program.sourceName = sourceName
             return program
         } catch let failure as JSSyntaxFailure {
             guard let locations else { throw failure }
-            throw locations.diagnostic(failure, source: source)
+            throw locations.diagnostic(failure)
         }
     }
 
@@ -271,29 +272,6 @@ final class JSInterpreter {
         globalScope.dynamicImportReferrer = .script(program.sourceName)
         try instantiateGlobalDeclarations(of: program)
         if case .normal(let value) = try executeList(program.body, in: globalScope) {
-            return value ?? .undefined
-        }
-        return .undefined
-    }
-
-    /// Evaluates an already-parsed module in its own environment record. The scope remains the
-    /// closure parent of functions created by the module, but its bindings never become globals.
-    func runModule(_ program: JSProgramNode, importMeta: JSObject) throws -> JSValue {
-        beginActivation()
-        let savedStrict = strict
-        strict = true
-        defer {
-            activations -= 1
-            strict = savedStrict
-        }
-
-        let scope = makeScope(parent: globalScope)
-        scope.isVarScope = true
-        scope.thisValue = .undefined
-        scope.importMeta = importMeta
-        scope.dynamicImportReferrer = .module(program.sourceName)
-        instantiateModuleDeclarations(of: program, in: scope)
-        if case .normal(let value) = try executeList(program.body, in: scope) {
             return value ?? .undefined
         }
         return .undefined
@@ -1425,10 +1403,8 @@ final class JSInterpreter {
             let iterator = try makeGenerator(node, function: function, scope: environments.body)
             return (.object(iterator), environments.function)
         }
-        for statement in node.body {
-            if case .returned(let value) = try execute(statement, in: environments.body) {
-                return (value, environments.function)
-            }
+        if case .returned(let value) = try executeList(node.body, in: environments.body) {
+            return (value, environments.function)
         }
         return (.undefined, environments.function)
     }
@@ -1538,8 +1514,7 @@ final class JSInterpreter {
             )
         }
         for node in declarations.functions {
-            guard let name = node.name else { continue }
-            scope.declare(name, .object(makeFunction(node, scope: scope)))
+            scope.declare(node.declarationName, .object(makeFunction(node, scope: scope)))
         }
     }
 

@@ -255,6 +255,6 @@ final class DocumentScriptLoader {
     }
 
     func evaluate(_ entry: String) throws {
-        try map.moduleGraph().evaluate(entry)
+        try map.moduleGraph().evaluateScript(entry)
     }
 }

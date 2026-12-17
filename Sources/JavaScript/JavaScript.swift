@@ -213,24 +213,19 @@ public final class JSContext {
     }
 
     /// Evaluates a standalone module with bindings isolated from the global script environment.
-    /// Module linking is not implemented yet, so import and export declarations are rejected.
+    /// Returns a Promise when the body contains top-level await.
     @discardableResult
     package func evaluateModule(_ source: String, sourceName: String, importMeta: JSObject) throws -> JSValue
     {
-        try perform {
-            guard importMeta.realm == nil || importMeta.realm === interpreter.realm else {
-                throw JSError.type("import metadata belongs to a different context")
-            }
-            interpreter.realm.adopt(.object(importMeta))
-            let program = try interpreter.parse(source, sourceName: sourceName, goal: .module)
-            guard program.moduleRequests.isEmpty, program.moduleExports.isEmpty else {
-                throw JSError.syntax("module linking is required for imports and exports")
-            }
-            return try interpreter.runModule(program, importMeta: importMeta)
+        let record = try parseModule(source, sourceName: sourceName, importMeta: importMeta)
+        guard record.requestedSpecifiers.isEmpty, record.exports.isEmpty else {
+            throw JSError.syntax("module linking is required for imports and exports")
         }
+        let graph = try makeModuleGraph(records: [sourceName: record]) { _, request in request }
+        return try graph.evaluate(sourceName)
     }
 
-    /// Parses module source without linking or evaluation. The host resolves `requestedSpecifiers`.
+    /// Parses module source without linking or evaluation. The host resolves `requestedModules`.
     package func parseModule(
         _ source: String,
         sourceName: String,
@@ -252,7 +247,6 @@ public final class JSContext {
             )
             return JSModuleRecord(
                 program: program,
-                requestedSpecifiers: program.moduleRequests,
                 imports: program.moduleImports,
                 exports: program.moduleExports,
                 importMeta: importMeta,
@@ -697,7 +691,7 @@ public final class JSContext {
         guard !invalidated else { throw JSError.host("context is invalidated") }
     }
 
-    private func requireHostPromise(_ promise: JSHostPromise) throws -> JSPromiseCapability {
+    func requireHostPromise(_ promise: JSHostPromise) throws -> JSPromiseCapability {
         guard promise.capability.promise.realm === interpreter.realm else {
             throw JSError.type("host promise belongs to a different context")
         }

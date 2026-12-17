@@ -45,6 +45,12 @@ extension JSParser {
     }
 
     private func unguardedStatement(_ position: Position) throws -> JSStatement {
+        if position == .list, case .identifier = current.kind, let kind = prepareResourceDeclaration() {
+            guard goal == .module || state.isFunction || state.blocks.count > 1 else {
+                throw JSSyntaxFailure("a resource declaration cannot appear at the top level of a script")
+            }
+            return try variableStatement(kind)
+        }
         switch current.kind {
         case .punctuator(";"):
             advance()
@@ -150,6 +156,26 @@ extension JSParser {
         return .return(value)
     }
 
+    /// Both words remain identifiers in expressions. In a for-of head, `using of`
+    /// assigns to `using`, but a classic loop can declare a variable named `of`.
+    /// Consume only the optional await, leaving the declaration keyword for the caller.
+    private func prepareResourceDeclaration(inForHead: Bool = false) -> JSVariableKind? {
+        let isAsync = current.kind == .identifier("await")
+        let offset = isAsync ? 1 : 0
+        guard peek(offset) == .identifier("using"), !tokens[index + offset].escaped,
+            case .identifier(let name) = peek(offset + 1),
+            !tokens[index + offset + 1].newlineBefore
+        else { return nil }
+        if isAsync {
+            guard !tokens[index + 1].newlineBefore, consumeAwait() else { return nil }
+            return .awaitUsing
+        }
+        if inForHead, name == "of", !tokens[index + 1].escaped, peek(2) != .punctuator("=") {
+            return nil
+        }
+        return .using
+    }
+
     func variableStatement(_ kind: JSVariableKind) throws -> JSStatement {
         advance()
         let declarators = try variableDeclarations(kind, allowIn: true)
@@ -162,11 +188,14 @@ extension JSParser {
     {
         var declarators: [JSVariableDeclarator] = []
         repeat {
+            if kind.isResource, isPunctuator("{") || isPunctuator("[") {
+                throw JSSyntaxFailure("a resource binding must be an identifier")
+            }
             let pattern = try bindingPattern { name in
                 if kind == .var {
                     try self.declareVar(name)
                 } else {
-                    try self.declareLexical(name, isConstant: kind == .const)
+                    try self.declareLexical(name, isConstant: kind.isConstant)
                 }
             }
             var name = ""
@@ -175,7 +204,7 @@ extension JSParser {
             if consume("=") {
                 initializer = try assignment(allowIn: allowIn)
                 if !name.isEmpty { initializer?.inferName(name) }
-            } else if kind == .const || name.isEmpty, !inForHead {
+            } else if kind.isConstant || name.isEmpty, !inForHead {
                 throw JSSyntaxFailure("missing initializer in a declaration")
             }
             declarators.append(
@@ -355,23 +384,31 @@ extension JSParser {
         return false
     }
 
-    func functionDeclaration(_ position: Position, isAsync: Bool = false) throws -> JSStatement {
+    func functionDeclaration(_ position: Position, isAsync: Bool = false, isDefault: Bool = false) throws
+        -> JSStatement
+    {
         advance()
         let isGenerator = consume("*")
         guard position == .list || (!isAsync && !isGenerator) else {
             throw JSSyntaxFailure("this function declaration requires a statement list")
         }
-        guard case .identifier(let name) = current.kind else {
+        let name: String?
+        if case .identifier(let identifier) = current.kind {
+            try checkIdentifier(identifier, token: current)
+            name = identifier
+            advance()
+        } else if isDefault {
+            name = nil
+        } else {
             throw JSSyntaxFailure("expected function name")
         }
-        try checkIdentifier(name, token: current)
-        advance()
         switch position {
         case .list, .labelledItem:
             guard position == .list || !state.strict else {
                 throw JSSyntaxFailure("a function declaration cannot be labelled in strict mode code")
             }
             let node = try function(name: name, isMethod: false, isAsync: isAsync, isGenerator: isGenerator)
+            if name == nil { node.inferredName = "default" }
             try declareFunction(node)
             return .function(node)
         case .ifBody:
@@ -445,13 +482,17 @@ extension JSParser {
 
         var initializer: JSStatement?
         var perIteration: [JSLexicalName] = []
+        let resource = prepareResourceDeclaration(inForHead: true)
         if !isAwait && consume(";") {
             // No initializer.
-        } else if isKeyword("var") || isKeyword("const") || isLetDeclaration() {
-            let kind: JSVariableKind = isKeyword("var") ? .var : (isKeyword("const") ? .const : .let)
+        } else if resource != nil || isKeyword("var") || isKeyword("const") || isLetDeclaration() {
+            let kind = resource ?? (isKeyword("var") ? .var : (isKeyword("const") ? .const : .let))
             advance()
             let declarators = try variableDeclarations(kind, allowIn: false, inForHead: true)
             if let iteration = try iterationKind() {
+                if iteration == .in, kind.isResource {
+                    throw JSSyntaxFailure("a for-in head cannot declare a resource")
+                }
                 guard declarators.count == 1 else {
                     throw JSSyntaxFailure("a for-in or for-of head declares exactly one binding")
                 }
@@ -466,8 +507,8 @@ extension JSParser {
                 guard hasInitializer else { return loop }
                 return .block(JSBlockNode(statements: [.variable(.var, declarators), loop]))
             }
-            if declarators.contains(where: { $0.initializer == nil && (kind == .const || $0.pattern != nil) })
-            {
+            if declarators.contains(where: { $0.initializer == nil && (kind.isConstant || $0.pattern != nil) }
+            ) {
                 throw JSSyntaxFailure("missing initializer in a declaration")
             }
             try expect(";")
@@ -537,7 +578,7 @@ extension JSParser {
         advance()
         advance()
         var cursor = index
-        while case .identifier = tokens[cursor].kind, cursor + 1 < tokens.count,
+        while case .identifier = tokens[cursor].kind,
             tokens[cursor + 1].kind == .punctuator(":")
         {
             cursor += 2
@@ -611,6 +652,9 @@ extension JSParser {
                 try expect(":")
                 let body = try statementList(directives: false) {
                     $0 == .punctuator("}") || $0 == .keyword("case") || $0 == .keyword("default")
+                }
+                guard !body.contains(where: \.isResourceDeclaration) else {
+                    throw JSSyntaxFailure("a switch clause must enclose resource declarations in a block")
                 }
                 cases.append(JSSwitchCase(test: test, body: body))
             }
