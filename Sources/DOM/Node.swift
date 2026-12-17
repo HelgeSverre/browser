@@ -240,6 +240,8 @@ public final class Node: DOMEventTarget {
 
     package private(set) var shadowRoot: Node?
     package private(set) var shadowOptions: ShadowRootOptions?
+    var slotAssignments: SlotAssignments?
+    package var signalSlotChange: ((Node) -> Void)?
     package weak var documentFragmentHost: Node?
     package static func documentFragment() -> Node { Node(tag: "#document-fragment") }
     package var isDocumentFragment: Bool { tag == "#document-fragment" }
@@ -264,6 +266,7 @@ public final class Node: DOMEventTarget {
         root.shadowOptions = options
         root.documentFragmentHost = self
         shadowRoot = root
+        nodeDocument?.selectorRevision &+= 1
         return root
     }
 
@@ -475,6 +478,7 @@ public final class Node: DOMEventTarget {
         let previous = previousSibling ?? (index == 0 ? nil : children[index - 1])
         for child in added { child.parent = self }
         children.insert(contentsOf: added, at: index)
+        slotChildrenChanged()
         updateOptions(adding: added, removing: removed)
         updateRadioGroups(adding: added, removing: removed)
         queueMutation(
@@ -506,6 +510,7 @@ public final class Node: DOMEventTarget {
         let previous = index > 0 ? children[index - 1] : nil
         let next = children.indices.contains(index + 1) ? children[index + 1] : nil
         detachChild(at: index)
+        slotChildrenChanged()
         updateOptions(adding: [], removing: [child])
         updateRadioGroups(adding: [], removing: [child])
         queueMutation(
@@ -636,6 +641,8 @@ public final class Node: DOMEventTarget {
         attributeList[name] = value
         if name.namespace == nil {
             let key = name.localName
+            if key == "slot" { parent?.shadowRoot?.assignSlots() }
+            if key == "name" && tag == "slot" { root(composed: false).assignSlots() }
             if key == "async", oldValue == nil { forceAsync = false }
             let presenceChanged = oldValue == nil || value == nil
             selectionAttributeChanged(key, presenceChanged: presenceChanged)
@@ -677,11 +684,19 @@ public final class Node: DOMEventTarget {
 
     /// Every descendant in document order, excluding this node.
     public var descendants: [Node] {
+        descendants(through: \.children)
+    }
+
+    package var flatTreeDescendants: [Node] {
+        descendants(through: \.flatTreeChildren)
+    }
+
+    private func descendants(through childrenOf: (Node) -> [Node]) -> [Node] {
         var result: [Node] = []
-        var pending = Array(children.reversed())
+        var pending = Array(childrenOf(self).reversed())
         while let node = pending.popLast() {
             result.append(node)
-            pending.append(contentsOf: node.children.reversed())
+            pending.append(contentsOf: childrenOf(node).reversed())
         }
         return result
     }
