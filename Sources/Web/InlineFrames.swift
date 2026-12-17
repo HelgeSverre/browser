@@ -36,7 +36,9 @@ final class InlineFrameDocument {
     private(set) var navigation: FrameNavigation?
 
     var isLoading: Bool { navigation != nil || inlineLoad != nil }
-    var ready: ContinuousClock.Instant? { inlineLoad ?? navigation?.ready }
+    var ready: ContinuousClock.Instant? {
+        page.isLoadPending ? nil : inlineLoad ?? navigation?.ready
+    }
 
     init?(source: InlineFrameSource, element: Node, parent: Page) {
         guard let context = parent.inlineFrameContext.descendant(embeddedBy: parent.url) else { return nil }
@@ -102,6 +104,12 @@ final class InlineFrameDocument {
             layout = nil
             painted = nil
             scroll = 0
+            // Commit the interactive page now so its timers and script replies
+            // can run. Keep the frame load queued until the child's window load.
+            if page.isLoadPending {
+                inlineLoad = page.frameClock()
+                return
+            }
         }
         try element.dispatchEvent(DOMEvent(type: "load"))
     }
@@ -197,37 +205,6 @@ extension Page {
     func startFrameNavigations(using session: BrowserSession) {
         synchronizeInlineFrames()
         for child in inlineFrames.values { child.start(parent: self, session: session) }
-    }
-
-    /// The embedding document's load event waits on its children, but an
-    /// outstanding request must not block sibling loads or removal by script.
-    func loadExternalFrames(using session: BrowserSession) async throws {
-        startFrameNavigations(using: session)
-        guard inlineFrames.values.contains(where: \.isLoading) else { return }
-        let (signals, wake) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
-        defer { wake.finish() }
-        var iterator = signals.makeAsyncIterator()
-        do {
-            while inlineFrames.values.contains(where: \.isLoading) {
-                try Task.checkCancellation()
-                let (deadline, _) = observeTasks(wake)
-                if let deadline, deadline <= frameClock() {
-                    _ = try await runDueTask(session: session)
-                    continue
-                }
-                let alarm = deadline.map { time in
-                    Task {
-                        try await Task.sleep(until: time, clock: .continuous)
-                        wake.yield()
-                    }
-                }
-                _ = await iterator.next()
-                alarm?.cancel()
-            }
-        } catch {
-            closeInlineFrames()
-            throw error
-        }
     }
 
     package func inputRegions(in result: LayoutResult) -> [DocumentHitRegion] {

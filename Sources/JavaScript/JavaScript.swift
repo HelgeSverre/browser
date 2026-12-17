@@ -9,6 +9,7 @@ public enum JSValue: CustomStringConvertible {
     case null
     case boolean(Bool)
     case number(Double)
+    case bigInt(JSBigInt)
     case string(String)
     case object(JSObject)
     case symbol(JSSymbol)
@@ -21,6 +22,7 @@ public enum JSValue: CustomStringConvertible {
         case .null: return "null"
         case .boolean(let value): return value ? "true" : "false"
         case .number(let value): return JSNumber.string(from: value)
+        case .bigInt(let value): return value.description
         case .string(let value): return value
         case .object(let object): return object.description
         case .symbol(let symbol): return symbol.description
@@ -128,7 +130,8 @@ public struct JSJobCheckpoint: Sendable, Equatable {
 /// It may only be settled through the context that created it. The handle is
 /// deliberately non-Sendable because it contains JavaScript values.
 package struct JSHostPromise {
-    fileprivate let context: JSContext
+    // The promise's realm identifies its owner without retaining the context
+    // through a capability stored on one of the realm's host objects.
     fileprivate let capability: JSPromiseCapability
 
     /// The realm-owned Promise value returned to JavaScript.
@@ -417,10 +420,21 @@ public final class JSContext {
     }
 
     /// Creates a native Promise that a host operation may settle later.
-    package func makePromise() throws -> JSHostPromise {
+    package func makePromise(handled: Bool = false) throws -> JSHostPromise {
         try perform {
-            JSHostPromise(context: self, capability: interpreter.newPromiseCapability())
+            let capability = interpreter.newPromiseCapability()
+            capability.promise.promise?.isHandled = handled
+            return JSHostPromise(capability: capability)
         }
+    }
+
+    /// Preserve an arbitrary script reason for later use with reject(_:because:).
+    package func rejectionReason(_ value: JSValue) throws -> any Error {
+        try requireLive()
+        if case .object(let object) = value, object.realm !== interpreter.realm {
+            throw JSError.type("rejection reason belongs to a different context")
+        }
+        return JSThrow(value: value)
     }
 
     /// Adopt a value or thenable using this realm's intrinsics. The reaction runs as a Promise job.
@@ -473,6 +487,9 @@ public final class JSContext {
         try perform {
             let capability = try requireHostPromise(promise)
             guard let reason = interpreter.catchValue(for: error) else { throw error }
+            if case .object(let object) = reason, object.realm !== interpreter.realm {
+                throw JSError.type("rejection reason belongs to a different context")
+            }
             _ = try interpreter.invoke(capability.reject, this: .undefined, [reason])
         }
     }
@@ -619,7 +636,7 @@ public final class JSContext {
     }
 
     private func requireHostPromise(_ promise: JSHostPromise) throws -> JSPromiseCapability {
-        guard promise.context === self, promise.capability.promise.realm === interpreter.realm else {
+        guard promise.capability.promise.realm === interpreter.realm else {
             throw JSError.type("host promise belongs to a different context")
         }
         return promise.capability

@@ -58,6 +58,23 @@ import Web
         #expect(body.children.last { $0.tag == "b" }?.textContent == "nested")
     }
 
+    @Test func currentScriptRestoresTheOuterElementThroughScriptCleanup() async throws {
+        let page = Page(
+            html: #"""
+                <title></title><script id=outer>
+                  document.write('<script id=inner>document.title += document.currentScript.id;<\/script>');
+                  document.title += '/' + document.currentScript.id;
+                  Promise.resolve().then(() => document.title += '/' + document.currentScript?.id);
+                  window.onload = () => document.title += '/' + document.currentScript;
+                </script>
+                """#,
+            url: url
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.title == "inner/outer/outer/null")
+        #expect(page.diagnostics.isEmpty)
+    }
+
     @Test func writtenExternalScriptPrecedesLaterWrittenAndOriginalScripts() async throws {
         let page = Page(
             html: #"""

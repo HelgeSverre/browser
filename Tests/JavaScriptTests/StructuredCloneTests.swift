@@ -82,7 +82,7 @@ struct StructuredCloneTests {
         let sender = JSContext()
         let receiver = JSContext()
         let value = try sender.evaluate(
-            "var child = { label: 'value', empty: undefined, none: null, enabled: true, count: 4 }; child.self = child; var source = [, child, child]; source.note = child; source"
+            "var child = { label: 'value', empty: undefined, none: null, enabled: true, count: 4, wide: 2n ** 80n }; child.self = child; var source = [, child, child]; source.note = child; source"
         )
 
         let clone = try sender.serializeStructuredClone(value)
@@ -92,7 +92,7 @@ struct StructuredCloneTests {
 
         #expect(
             try receiver.evaluate(
-                "copy.length === 3 && !copy.hasOwnProperty('0') && copy[1] === copy[2] && copy[1] === copy.note && copy[1].self === copy[1] && copy[1].label === 'value' && copy[1].empty === undefined && copy[1].none === null && copy[1].enabled === true && copy[1].count === 4"
+                "copy.length === 3 && !copy.hasOwnProperty('0') && copy[1] === copy[2] && copy[1] === copy.note && copy[1].self === copy[1] && copy[1].label === 'value' && copy[1].empty === undefined && copy[1].none === null && copy[1].enabled === true && copy[1].count === 4 && copy[1].wide === 1n << 80n"
             ).description == "true"
         )
         #expect(throws: JSError.type("structured-clone value belongs to a different context")) {

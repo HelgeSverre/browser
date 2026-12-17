@@ -9,10 +9,13 @@ enum ScriptKind: Sendable {
         case classic, module
 
         init?(typeAttribute: String?) {
-            let type = typeAttribute?.trimmingCharacters(in: .whitespacesAndNewlines).asciiLowercased ?? ""
+            let type = typeAttribute?.asciiLowercased ?? ""
+            let space = CharacterSet(charactersIn: " \t\n\u{c}\r")
             if type == "module" {
                 self = .module
-            } else if type.isEmpty || ScriptPolicy.javaScriptTypes.contains(type) {
+            } else if type.isEmpty
+                || ScriptPolicy.javaScriptTypes.contains(type.trimmingCharacters(in: space))
+            {
                 self = .classic
             } else {
                 return nil
@@ -44,8 +47,36 @@ extension Node {
         children.lazy.filter { $0.tag == "#text" }.map(\.data).joined()
     }
 
+    private var scriptLanguage: ScriptKind.Language? {
+        let language = self["language"] ?? ""
+        return ScriptKind.Language(
+            typeAttribute: self["type"] ?? (language.isEmpty ? "" : "text/" + language)
+        )
+    }
+
+    /// Preparation consumes even a disabled or nomodule script. Empty elements
+    /// and data blocks can still become scripts after a subsequent mutation.
+    func prepareScript(in document: Node, parser: Bool) -> DocumentScript? {
+        guard htmlInterface == .webHTMLScriptElement,
+            scriptState == (parser ? .parserInserted : .unprepared)
+        else { return nil }
+        // HTML preparation releases parser ownership before the empty-source
+        // and type checks. A later mutation can retry those scripts as async.
+        scriptState = .unprepared
+        if parser && self["async"] == nil { forceAsync = true }
+        guard self["src"] != nil || !scriptText.isEmpty, scriptLanguage != nil else { return nil }
+        let root = root(composed: true)
+        guard root.tag == "#document" else { return nil }
+        // Parser scripts stay parser-owned across moves. A fresh Page.prepare
+        // can replay them in a new realm without replaying dynamic scripts.
+        if parser { forceAsync = false }
+        scriptState = parser ? .parserInserted : .started
+        guard root === document, nodeDocument === document else { return nil }
+        return DocumentScript(self)
+    }
+
     var scriptKind: ScriptKind? {
-        guard let type = ScriptKind.Language(typeAttribute: self["type"]) else { return nil }
+        guard let type = scriptLanguage else { return nil }
         // An empty or invalid setting is anonymous. Only a missing attribute
         // selects no-CORS for a classic script.
         let credentials: ScriptCredentials? = self["crossorigin"].map {
@@ -53,6 +84,12 @@ extension Node {
         }
         if type == .module { return .module(credentials ?? .sameOrigin) }
         guard self["nomodule"] == nil else { return nil }
+        if let target = self["for"], let event = self["event"] {
+            let space = CharacterSet(charactersIn: " \t\n\u{c}\r")
+            guard target.trimmingCharacters(in: space).asciiLowercased == "window",
+                ["onload", "onload()"].contains(event.trimmingCharacters(in: space).asciiLowercased)
+            else { return nil }
+        }
         if let credentials { return .classic(.cors(credentials)) }
         // An opaque response cannot satisfy a nonempty integrity declaration.
         if self["integrity"]?.isEmpty == false { return .classic(.sameOriginOnly) }
@@ -72,11 +109,13 @@ struct DocumentScript {
     let sourceStart: (line: Int, column: Int)?
     let deferred: Bool
     let integrity: String
+    let referrerPolicy: ReferrerPolicy?
 
     init?(_ node: Node) {
         guard let kind = node.scriptKind else { return nil }
         self.kind = kind
         integrity = node["integrity"] ?? ""
+        referrerPolicy = ReferrerPolicy(rawValue: node["referrerpolicy"]?.asciiLowercased ?? "")
         sourceStart = node["src"] == nil ? node.sourceStart : nil
         source = node["src"].map(Source.external) ?? .inline(node.scriptText)
         switch kind {

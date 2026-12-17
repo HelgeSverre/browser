@@ -833,9 +833,14 @@ extension JSInterpreter {
         let value = try evaluate(operand, in: scope)
         switch operation {
         case "!": return .boolean(!JSInterpreter.toBoolean(value))
-        case "-": return .number(-(try toNumber(value)))
         case "+": return .number(try toNumber(value))
-        case "~": return .number(Double(~(try toInt32(value))))
+        case "-", "~":
+            let numeric = try toNumeric(value)
+            if case .bigInt(let integer) = numeric {
+                return .bigInt(operation == "-" ? -integer : try (-integer).adding(-.one))
+            }
+            if operation == "-" { return .number(-(try toNumber(numeric))) }
+            return .number(Double(~(try toInt32(numeric))))
         case "void": return .undefined
         default: throw JSError.syntax("unsupported unary operator '\(operation)'")
         }
@@ -957,33 +962,36 @@ extension JSInterpreter {
         prefix: Bool,
         in scope: JSScope
     ) throws -> JSValue {
+        func update(_ value: JSValue, store: (JSValue) throws -> Void) throws -> JSValue {
+            let old = try toNumeric(value)
+            let new: JSValue
+            if case .bigInt(let integer) = old {
+                new = .bigInt(try integer.adding(delta > 0 ? .one : -.one))
+            } else {
+                new = .number(try toNumber(old) + delta)
+            }
+            try store(new)
+            return prefix ? new : old
+        }
         switch target {
         case .identifier(let name):
             guard let holder = try lookup(name, in: scope) else {
                 throw JSError.reference("'\(name)' is not defined")
             }
-            let existing = try toNumber(try readBinding(name, in: holder))
-            try writeBinding(name, .number(existing + delta), in: holder)
-            return .number(prefix ? existing + delta : existing)
+            return try update(readBinding(name, in: holder)) { try writeBinding(name, $0, in: holder) }
         case .member(let object, let key):
             let base = try evaluate(object, in: scope)
             let keyValue = try evaluate(key, in: scope)
             let name = try propertyKey(keyValue, of: base)
-            let existing = try toNumber(try getValue(base, name))
-            try put(base, name, .number(existing + delta))
-            return .number(prefix ? existing + delta : existing)
+            return try update(getValue(base, name)) { try put(base, name, $0) }
         case .privateMember(let object, let name):
             let base = try evaluate(object, in: scope)
             let key = try privateName(name, in: scope)
-            let existing = try toNumber(try privateGet(base, key))
-            try privateSet(base, key, .number(existing + delta))
-            return .number(prefix ? existing + delta : existing)
+            return try update(privateGet(base, key)) { try privateSet(base, key, $0) }
         case .superMember(let key):
             let reference = try superReference(key, in: scope)
             let name = try toPropertyKey(reference.key)
-            let existing = try toNumber(try getSuper(reference, name))
-            try putSuper(reference, name, .number(existing + delta))
-            return .number(prefix ? existing + delta : existing)
+            return try update(getSuper(reference, name)) { try putSuper(reference, name, $0) }
         default:
             _ = try evaluate(target, in: scope)
             throw JSError.reference("invalid assignment target")
