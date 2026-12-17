@@ -4,6 +4,70 @@ import Testing
 import Web
 
 @Suite struct ControlValueTests {
+    @Test func replacementUsesNormalizedUTF16OffsetsAndPreservesSelection() async throws {
+        let page = Page(
+            html: #"""
+                <input value="A😀B"><textarea></textarea>
+                <script>
+                const field = document.querySelector('input'), area = document.querySelector('textarea');
+                const seen = [];
+                field.setSelectionRange(1, 3, "backward");
+                field.type = 'password';
+                seen.push(field.selectionDirection);
+                field.setRangeText("XY");
+                seen.push(field.value, field.selectionStart, field.selectionEnd, field.selectionDirection);
+                field.type = "email";
+                seen.push(field.selectionStart === null);
+                try { field.selectionStart = 1; } catch (error) { seen.push(error.name); }
+                try { field.setSelectionRange(0, 0); } catch (error) { seen.push(error.name); }
+                field.type = 'text';
+                seen.push(field.selectionEnd);
+                area.value = "a\r\n😀cd";
+                area.setSelectionRange(3, 5);
+                area.setRangeText("z", 2, 4, "preserve");
+                seen.push(area.value === "a\nzcd", area.selectionStart, area.selectionEnd);
+                document.title = seen.join();
+                </script>
+                """#,
+            url: URL(string: "https://example.org/")!
+        )
+        defer { page.close() }
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "backward,AXYB,1,3,none,true,InvalidStateError,InvalidStateError,0,true,2,4")
+    }
+
+    @Test func changedSelectionQueuesBubblingEventsWithoutEditing() async throws {
+        let page = Page(
+            html: """
+                <input value=ab>
+                <script>
+                const field = document.querySelector('input');
+                const seen = [];
+                document.oninput = document.onchange = () => seen.push('edit');
+                document.onselect = e => {
+                  if (e.target === field && e.isTrusted && !e.cancelable) seen.push('select');
+                  document.title = seen.join();
+                };
+                field.onselectionchange = () => { seen.push('changed'); document.title = seen.join(); };
+                field.select();
+                field.select();
+                field.selectionDirection = "backward";
+                seen.push('sync');
+                document.title = seen.join();
+                </script>
+                """,
+            url: URL(string: "https://example.org/")!
+        )
+        let session = BrowserSession()
+        defer { page.close() }
+        try await page.prepare(session: session)
+        #expect(page.title == "sync")
+        while try await page.runDueTask(session: session) != nil {}
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "sync,changed,select,select")
+    }
+
     @Test func programmaticValuesSurviveChangesToTheirDefaultsWithoutUserEvents() async throws {
         let page = Page(
             html: #"""

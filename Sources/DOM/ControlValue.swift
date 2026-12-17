@@ -78,12 +78,7 @@ extension Node {
     @discardableResult
     package func setControlValue(_ value: String) -> Bool {
         if tag == "textarea" {
-            let old = controlValue
-            valueState = ControlValue(raw: value, dirty: true)
-            if !controlValue.utf8.elementsEqual(old.utf8) {
-                moveTextCursorToEnd()
-                formControlStateChanged()
-            }
+            writeControlText(value, moveCursor: true)
             return true
         }
         let type = inputType
@@ -94,15 +89,20 @@ extension Node {
             defaultControlValue = value
             if changed { formControlStateChanged() }
         case .value:
-            let raw = sanitized(value, for: type)
-            let changed = !raw.utf8.elementsEqual(controlValue.utf8)
-            valueState = ControlValue(raw: raw, dirty: true)
-            if changed {
-                moveTextCursorToEnd()
-                formControlStateChanged()
-            }
+            writeControlText(value, moveCursor: true)
         }
         return true
+    }
+
+    /// A range replacement computes its own final selection, avoiding any
+    /// observable move to the end between the old and new ranges.
+    func writeControlText(_ value: String, moveCursor: Bool) {
+        let old = controlValue
+        let raw = tag == "textarea" ? value : sanitized(value, for: inputType)
+        valueState = ControlValue(raw: raw, dirty: true)
+        guard !controlValue.utf8.elementsEqual(old.utf8) else { return }
+        if moveCursor { moveTextCursorToEnd() }
+        formControlStateChanged()
     }
 
     func valueAttributeChanged(_ key: String, oldValue: String?) {

@@ -443,7 +443,6 @@ public final class Node: DOMEventTarget {
         let previous = index == 0 ? nil : children[index - 1]
         for child in added { child.parent = self }
         children.insert(contentsOf: added, at: index)
-        if tag == "textarea", valueState == nil { clampTextSelection() }
         updateOptions(adding: added, removing: removed)
         updateRadioGroups(adding: added, removing: removed)
         queueMutation(
@@ -464,6 +463,8 @@ public final class Node: DOMEventTarget {
         prepareToRemove(child)
         children.remove(at: index)
         child.parent = nil
+        // A replacement first removes its children. Clamp before the new text arrives.
+        if tag == "textarea", valueState == nil { clampTextSelection() }
     }
 
     /// Removes an immediate child and clears its parent pointer.
@@ -473,7 +474,6 @@ public final class Node: DOMEventTarget {
         let previous = index > 0 ? children[index - 1] : nil
         let next = children.indices.contains(index + 1) ? children[index + 1] : nil
         detachChild(at: index)
-        if tag == "textarea", valueState == nil { clampTextSelection() }
         updateOptions(adding: [], removing: [child])
         updateRadioGroups(adding: [], removing: [child])
         queueMutation(

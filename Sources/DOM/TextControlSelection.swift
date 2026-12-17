@@ -5,6 +5,10 @@ package final class TextControlSelection: Equatable, Sendable {
         case none, forward, backward
     }
 
+    package enum Mode: String, Sendable {
+        case select, start, end, preserve
+    }
+
     package let range: Range<Int>
     package let direction: Direction
 
@@ -55,6 +59,39 @@ extension Node {
         let upper = min(max(0, end), controlValue.utf16.count)
         let lower = min(max(0, start), upper)
         updateSelection(TextControlSelection(range: lower..<upper, direction: direction), explicit: true)
+    }
+
+    /// HTML setRangeText operates on the normalized API value, even if a
+    /// textarea's raw value contains carriage returns.
+    package func replaceControlText(
+        _ replacement: String,
+        in range: Range<Int>,
+        mode: TextControlSelection.Mode
+    ) {
+        guard let current = textSelection else { return }
+        var units = Array(controlValue.utf16)
+        let replaced = range.clamped(to: units.indices)
+        units.replaceSubrange(replaced, with: replacement.utf16)
+        writeControlText(String(decoding: units, as: UTF16.self), moveCursor: false)
+
+        let start = replaced.lowerBound
+        let newEnd = start + replacement.utf16.count
+        switch mode {
+        case .select: setTextSelection(start: start, end: newEnd)
+        case .start: setTextSelection(start: start, end: start)
+        case .end: setTextSelection(start: newEnd, end: newEnd)
+        case .preserve:
+            // Offsets beyond the replaced text track the length difference.
+            // An endpoint inside it snaps to the corresponding inserted edge.
+            func adjust(_ offset: Int, edge: Int) -> Int {
+                if offset > replaced.upperBound { return offset + newEnd - replaced.upperBound }
+                return offset > start ? edge : offset
+            }
+            setTextSelection(
+                start: adjust(current.range.lowerBound, edge: start),
+                end: adjust(current.range.upperBound, edge: newEnd)
+            )
+        }
     }
 
     /// A changed value assigned via the IDL setter moves the caret to the end.
