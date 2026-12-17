@@ -29,6 +29,161 @@ import Web
         #expect(page.title == "TABLE,TD,BODY,TD")
     }
 
+    @Test(arguments: [false, true])
+    func scrollPositionsUseTheCurrentViewportAndElement(quirks: Bool) async throws {
+        let page = Page(
+            html: """
+                \(quirks ? "" : "<!doctype html>")
+                <style>body{height:300px} section{width:40px;height:25px;overflow:auto}
+                  div{width:80px;height:60px}</style>
+                <section><div></div></section>
+                <script>
+                  const box = document.querySelector('section');
+                  function read() {
+                    return [scrollX, pageXOffset, scrollY, pageYOffset, document.documentElement.scrollTop,
+                      document.body.scrollTop, box.scrollLeft, box.scrollTop].join();
+                  }
+                  document.title = read();
+                </script>
+                """,
+            url: url
+        )
+        try await page.prepare(session: session, viewport: .init(size: viewport))
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "0,0,0,0,0,0,0,0")
+        let layout = page.makeLayout(viewport: viewport, scale: 2)
+        _ = layout.paint(scroll: 0)
+        let container = try #require(page.document.descendants.first { $0.tag == "section" })
+        #expect(layout.scroll(at: ObjectIdentifier(container), by: CGVector(dx: 12.5, dy: 7)) == .zero)
+        _ = layout.paint(scroll: 9.25)
+        _ = try await page.evaluateConsole(
+            """
+            const after = read();
+            box.setAttribute('style', 'width:100px');
+            const clamped = box.scrollLeft;
+            box.remove();
+            document.documentElement.style.overflow = "auto";
+            document.body.style.overflow = "auto";
+            document.title = [after, clamped, box.scrollTop, document.body.scrollTop].join();
+            """,
+            in: page.console,
+            session: session
+        )
+        let root = quirks ? "0,9.25" : "9.25,0"
+        #expect(page.title == "0,0,9.25,9.25,\(root),12.5,7,0,0,0")
+    }
+
+    @Test(arguments: ["ltr", "rtl"])
+    func scrollWritesClampToThePaddedExtentAndSurviveReflow(direction: String) async throws {
+        let dx = direction == "rtl" ? -12.5 : 12.5
+        let x = direction == "rtl" ? -10.5 : -5.5
+        let page = Page(
+            html: """
+                <!doctype html><style>
+                  body{margin:0}
+                  section{overflow:auto;width:50px;height:40px;padding:0 5px;border:2px solid;direction:\(direction)}
+                  div{width:80px;height:100px}
+                </style><section><div></div></section><script>
+                  "use strict";
+                  const box = document.querySelector("section"), child = box.firstElementChild;
+                  box.addEventListener("scroll", event => { document.title += "/" + event.target.scrollTop });
+                  box.scrollTop = box.scrollHeight;
+                  box.scrollLeft = \(dx);
+                  box.scrollTop = 60;
+                  const rect = child.getBoundingClientRect();
+                  document.title = [box.clientHeight, box.scrollHeight, box.scrollWidth, box.scrollTop,
+                    box.scrollLeft, rect.x, rect.y].join();
+                </script>
+                """,
+            url: url
+        )
+        try await page.prepare(session: session, viewport: .init(size: viewport))
+        #expect(page.diagnostics.isEmpty)
+        let initial = "40,100,90,60,\(dx),\(x),-58"
+        #expect(page.title == initial)
+        let layout = page.makeLayout(viewport: viewport, scale: 2)
+        let child = ObjectIdentifier(try #require(page.document.descendants.first { $0.tag == "div" }))
+        #expect(layout.paint(scroll: 0).frames[child]?.origin == CGPoint(x: x, y: -58))
+        layout.resize(to: CGSize(width: 150, height: 90))
+        #expect(layout.paint(scroll: 0).frames[child]?.origin == CGPoint(x: x, y: -58))
+        _ = try await page.runDueTask(session: session)
+        #expect(page.title == initial + "/60")
+        #expect(page.nextTaskDeadline == nil)
+    }
+
+    @Test func scrollWritesRepaintRetainedBoxesOnlyWhenMoved() async throws {
+        let page = Page(
+            html: """
+                <!doctype html><style>body{margin:0} section{overflow:hidden;height:30px} div{height:65px}</style>
+                <section><div></div></section>
+                """,
+            url: url
+        )
+        try await page.prepare(session: session, viewport: .init(size: viewport))
+        let layout = page.makeLayout(viewport: viewport)
+        _ = layout.paint(scroll: 0)
+        _ = try await page.evaluateConsole(
+            """
+            "use strict";
+            const box = document.querySelector("section"), child = box.firstElementChild;
+            child.scrollTop = 7;
+            document.createElement("div").scrollTop = 9;
+            box.scrollTop = Infinity;
+            box.scrollTop = -1;
+            document.title = [box.scrollTop, child.scrollTop].join();
+            """,
+            in: page.console,
+            session: session
+        )
+        #expect(page.title == "0,0")
+        #expect(page.nextTaskDeadline == nil)
+        let update = try #require(
+            try await page.evaluateConsole(
+                "box.scrollTop = 100",
+                in: page.console,
+                session: session
+            )
+        )
+        var retained: LayoutEngine? = layout
+        #expect(update.applyLayout(to: &retained))
+        #expect(retained === layout)
+        let child = ObjectIdentifier(try #require(page.document.descendants.first { $0.tag == "div" }))
+        #expect(layout.paint(scroll: 0).frames[child]?.minY == -35)
+        let changed = try #require(
+            try await page.evaluateConsole(
+                "box.dataset.state = 'open'; box.scrollTop = 15",
+                in: page.console,
+                session: session
+            )
+        )
+        #expect(changed.applyLayout(to: &retained))
+        let next = retained ?? page.makeLayout(viewport: viewport)
+        #expect(next.paint(scroll: 0).frames[child]?.minY == -15)
+    }
+
+    @Test(arguments: [false, true])
+    func scrollWritesToTheViewportReachTheNextFrame(quirks: Bool) async throws {
+        let page = Page(
+            html: """
+                \(quirks ? "" : "<!doctype html>")
+                <style>body{margin:0;height:180px}</style><body><script>
+                  "use strict";
+                  const root = \(quirks ? "document.body" : "document.documentElement");
+                  window.onscroll = event => { if (event.target === document) document.title += "/event" };
+                  root.scrollTop = root.scrollHeight;
+                  document.title = [scrollY, root.scrollTop, root.scrollHeight].join();
+                </script>
+                """,
+            url: url
+        )
+        try await page.prepare(session: session, viewport: .init(size: viewport))
+        #expect(page.title == "80,80,180")
+        let body = ObjectIdentifier(try #require(page.document.descendants.first { $0.tag == "body" }))
+        #expect(page.layout(viewport: viewport).frames[body]?.minY == -80)
+        _ = try await page.runDueTask(session: session)
+        #expect(page.title == "80,80,180/event")
+    }
+
     @Test func offsetParentWalkUsesUnscrolledPaddingEdges() async throws {
         let page = Page(
             html: """

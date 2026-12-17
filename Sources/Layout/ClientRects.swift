@@ -8,6 +8,9 @@ public struct LayoutViewport: Sendable, Equatable {
     public let scale: Double
     public let scrollbarStyle: ScrollbarStyle
 
+    /// The document viewport scrolls vertically. Element boxes can scroll on both axes.
+    package var scrollOffset: CGPoint { CGPoint(x: 0, y: scroll) }
+
     public init(
         size: CGSize,
         scroll: Double = 0,
@@ -26,6 +29,10 @@ package struct ClientBox {
     package var size: CGSize = .zero
     package var offsetParent: Node?
     package var offset: CGPoint = .zero
+    package var scrollOffset: CGPoint = .zero
+    package var scrollSize: CGSize = .zero
+    package var scrollsViewport = false
+    weak var scrollContainer: Box?
 }
 
 /// CSSOM View offsets use the first border edge before scrolling and transforms.
@@ -110,6 +117,8 @@ extension Box {
     func clientBoxes(scroll: Double, scale: Double, viewport: CGSize) -> [ObjectIdentifier: ClientBox] {
         var boxes: [ObjectIdentifier: ClientBox] = [:]
         let root = node.nodeDocument?.firstElementChild
+        let initial = OffsetContext(scroll: scroll)
+        var rootScrollable = false
         let viewportElement =
             node.nodeDocument?.quirksMode == true
             ? root?.children.first { $0.namespace == .html && $0.tag == "body" } : root
@@ -137,9 +146,29 @@ extension Box {
                     boxes[id, default: ClientBox()].rects.append(space.map(local))
                     if !box.isInlineContainer {
                         // CSSOM View measures the padding edge before transforms.
-                        boxes[id]?.size =
-                            box.node === viewportElement ? viewport : local.inset(by: box.border).size
+                        let padding = local.inset(by: box.border).size
+                        boxes[id]?.size = box.node === viewportElement ? viewport : padding
+                        boxes[id]?.scrollSize = CGSize(
+                            width: padding.width + box.overflowExtent.width,
+                            height: padding.height + box.overflowExtent.height
+                        )
                     }
+                }
+                // In quirks mode the body exposes the viewport's scroll position
+                // unless both it and its parent have scrollable overflow.
+                if box.node === root { rootScrollable = box.overflow.scrollable }
+                if box.node === viewportElement,
+                    box.node === root || !(rootScrollable && box.overflow.scrollable)
+                {
+                    boxes[id]?.scrollsViewport = true
+                    boxes[id]?.scrollOffset = initial.scroll
+                    boxes[id]?.scrollSize = CGSize(
+                        width: max(viewport.width, frame.width + overflowExtent.width),
+                        height: max(viewport.height, frame.height + overflowExtent.height)
+                    )
+                } else if box.node !== root, box.isScrollContainer {
+                    boxes[id]?.scrollOffset = box.scrollOffset
+                    boxes[id]?.scrollContainer = box
                 }
                 offsets.enter(
                     box,
@@ -177,7 +206,7 @@ extension Box {
             at: CGPoint(x: 0, y: -scroll),
             in: viewportSpace,
             parentSize: viewport,
-            offsets: OffsetContext(scroll: scroll)
+            offsets: initial
         )
         return boxes
     }
