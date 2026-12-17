@@ -547,6 +547,7 @@ final class ScriptBridge {
         case .other: break
         }
         for (key, attribute) in [("id", "id"), ("className", "class")] {
+            if node.namespace == .svg && key == "className" { continue }
             object.defineAccessor(
                 key,
                 getter: { .string(node[attribute] ?? "") },
