@@ -359,6 +359,30 @@ final class Viewport: NSView, NSMenuItemValidation {
         requestFrame()
     }
 
+    private var screenMetrics: ScreenMetrics?
+    var initialScreenMetrics: ScreenMetrics? { screenMetrics ?? NSScreen.main?.webMetrics }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        let center = NotificationCenter.default
+        let changed = NSWindow.didChangeScreenNotification
+        let configured = NSApplication.didChangeScreenParametersNotification
+        center.removeObserver(self, name: changed, object: nil)
+        center.removeObserver(self, name: configured, object: nil)
+        guard let window else {
+            screenMetrics = nil
+            return
+        }
+        center.addObserver(self, selector: #selector(displayChanged), name: changed, object: window)
+        center.addObserver(self, selector: #selector(displayChanged), name: configured, object: nil)
+        displayChanged()
+    }
+
+    @objc private func displayChanged() {
+        screenMetrics = window?.screen?.webMetrics
+        requestFrame()
+    }
+
     override func viewDidChangeBackingProperties() {
         super.viewDidChangeBackingProperties()
         requestFrame()
@@ -794,6 +818,7 @@ final class Viewport: NSView, NSMenuItemValidation {
             size: size,
             scale: Double(window?.backingScaleFactor ?? 1),
             scroll: scroll,
+            screen: screenMetrics,
             zoom: zoom,
             revision: revision,
             search: search
@@ -979,5 +1004,19 @@ final class Viewport: NSView, NSMenuItemValidation {
         focusOverlay.path = path
         focusOverlay.frame = bounds
         focusOverlay.isHidden = path.isEmpty
+    }
+}
+
+extension NSScreen {
+    fileprivate var webMetrics: ScreenMetrics {
+        let display = deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID
+        let bits = depth.bitsPerSample
+        return ScreenMetrics(
+            size: frame.size,
+            availableSize: visibleFrame.size,
+            colorDepth: 3 * (bits > 0 ? bits : UInt8.bitWidth),
+            // Core Graphics reports the physical rotation clockwise.
+            angle: -Int(display.map(CGDisplayRotation) ?? 0)
+        )
     }
 }
