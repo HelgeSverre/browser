@@ -81,12 +81,19 @@ enum JSTime {
         guard year.isFinite, month.isFinite, date.isFinite else { return .nan }
         let wholeMonth = JSNumber.toIntegerOrInfinity(month)
         let adjustedYear = JSNumber.toIntegerOrInfinity(year) + (wholeMonth / 12).rounded(.down)
-        // Far outside the range of a time value. The day arithmetic stays exact below this bound.
-        guard abs(adjustedYear) <= 1_000_000 else { return .nan }
+        guard adjustedYear.isFinite else { return .nan }
         var monthInYear = wholeMonth.truncatingRemainder(dividingBy: 12)
         if monthInYear < 0 { monthInYear += 12 }
-        return days(year: adjustedYear, month: monthInYear + 1, date: 1) + JSNumber.toIntegerOrInfinity(date)
-            - 1
+        let first = days(year: adjustedYear, month: monthInYear + 1, date: 1)
+        let midnight = first * msPerDay
+        guard midnight.isFinite else { return .nan }
+        // MakeDay can balance an outlying month back into range. For dates beyond
+        // TimeClip's exact millisecond range verify that its first day is representable.
+        if abs(midnight) > maximum {
+            let start = components(midnight)
+            guard start.year == adjustedYear, start.month == monthInYear, start.date == 1 else { return .nan }
+        }
+        return first + JSNumber.toIntegerOrInfinity(date) - 1
     }
 
     static func makeDate(_ day: Double, _ time: Double) -> Double {
