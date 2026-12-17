@@ -46,7 +46,7 @@ struct JSRegExpProgram: Sendable {
     let flags: JSRegExpFlags
     private let maximumInstructions: Int
 
-    init(source: String, flags: JSRegExpFlags, limits: JSExecutionLimits = JSExecutionLimits()) throws {
+    init(source: JSString, flags: JSRegExpFlags, limits: JSExecutionLimits = JSExecutionLimits()) throws {
         let maximumSourceLength = min(max(0, limits.maximumSourceLength), 1_000_000)
         let maximumTokens = min(max(0, limits.maximumTokens), 1_000_000)
         let maximumGroups = min(65_536, maximumSourceLength / 2, maximumTokens)

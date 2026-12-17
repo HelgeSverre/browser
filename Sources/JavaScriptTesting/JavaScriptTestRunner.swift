@@ -46,14 +46,14 @@ package enum JavaScriptTestRunner {
         let session = ScriptSession()
         let context = session.context
         var cases: [TestCase] = []
-        var names = Set<String>()
+        var names = Set<JSString>()
         var registering = true
         context.setHostFunction("__registerTest") { [weak context] arguments in
             guard registering, let context, arguments.count == 2, case .string(let name) = arguments[0] else {
                 throw JSError.host("invalid test registration")
             }
             guard names.insert(name).inserted else { throw JSError.host("duplicate test '\(name)'") }
-            cases.append(TestCase(name: name, body: try context.callback(from: arguments[1])))
+            cases.append(TestCase(name: name.text, body: try context.callback(from: arguments[1])))
             return .undefined
         }
         try context.evaluate(harness.get())

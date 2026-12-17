@@ -362,8 +362,8 @@ extension JSInterpreter {
     }
 
     /// The own string keys of an object, in property order.
-    func ownStringKeys(_ object: JSObject) throws -> [String] {
-        guard object.proxy != nil else { return object.ownKeys() }
+    func ownStringKeys(_ object: JSObject) throws -> [JSString] {
+        guard object.proxy != nil else { return object.ownStringKeys() }
         return try ownPropertyKeys(object).compactMap {
             if case .string(let name) = $0 { return name }
             return nil
@@ -477,7 +477,7 @@ extension JSContext {
             guard case .object(let array) = args[0] else { return .boolean(false) }
             let key = try vm.toPropertyKey(args[1])
             if case .string(let name) = key, name == "length" || JSObject.arrayIndex(name) != nil {
-                return .boolean(try write(vm, array, name, args[2]))
+                return .boolean(try write(vm, array, name.text, args[2]))
             }
             return .boolean(try vm.set(array, key, args[2], receiver: args[3]))
         }
@@ -491,7 +491,7 @@ extension JSContext {
                     descriptor.enumerable != length, descriptor.writable != false
                 else { return .boolean(false) }
                 guard let value = descriptor.value else { return .boolean(true) }
-                return .boolean(try write(vm, array, name, value))
+                return .boolean(try write(vm, array, name.text, value))
             }
             return .boolean(try vm.defineOwnProperty(array, key, descriptor))
         }

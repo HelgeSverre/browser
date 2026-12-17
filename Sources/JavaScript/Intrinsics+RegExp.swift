@@ -2,10 +2,10 @@ import Foundation
 
 /// The internal slots of a regular expression object.
 final class JSRegExpState {
-    var source: String
+    var source: JSString
     var program: JSRegExpProgram
 
-    init(source: String, program: JSRegExpProgram) {
+    init(source: JSString, program: JSRegExpProgram) {
         self.source = source
         self.program = program
     }
@@ -14,12 +14,12 @@ final class JSRegExpState {
 /// The state of a `RegExp String Iterator`.
 final class JSRegExpIteration {
     let matcher: JSObject
-    let text: String
+    let text: JSString
     let isGlobal: Bool
     let isUnicode: Bool
     var isDone = false
 
-    init(matcher: JSObject, text: String, isGlobal: Bool, isUnicode: Bool) {
+    init(matcher: JSObject, text: JSString, isGlobal: Bool, isUnicode: Bool) {
         self.matcher = matcher
         self.text = text
         self.isGlobal = isGlobal
@@ -35,7 +35,7 @@ extension JSInterpreter {
     // MARK: Abstract operations
 
     static func compileRegExp(
-        _ source: String,
+        _ source: JSString,
         _ flagText: String,
         limits: JSExecutionLimits = JSExecutionLimits()
     ) throws -> JSRegExpProgram {
@@ -47,8 +47,8 @@ extension JSInterpreter {
 
     /// `RegExpInitialize`.
     private func initializeRegExp(_ object: JSObject, _ pattern: JSValue, _ flags: JSValue) throws {
-        var source = ""
-        if case .undefined = pattern {} else { source = try toString(pattern) }
+        var source: JSString = ""
+        if case .undefined = pattern {} else { source = try toJSString(pattern) }
         var flagText = ""
         if case .undefined = flags {} else { flagText = try toString(flags) }
         do {
@@ -77,7 +77,7 @@ extension JSInterpreter {
         return object
     }
 
-    func makeRegExp(source: String, program: JSRegExpProgram) -> JSObject {
+    func makeRegExp(source: JSString, program: JSRegExpProgram) -> JSObject {
         let object = allocateRegExp(prototype: regExpPrototype)
         object.regExp = JSRegExpState(source: source, program: program)
         return object
@@ -129,14 +129,14 @@ extension JSInterpreter {
     }
 
     /// `RegExpBuiltinExec`.
-    private func builtinExec(_ object: JSObject, _ state: JSRegExpState, _ text: String) throws -> JSValue {
+    private func builtinExec(_ object: JSObject, _ state: JSRegExpState, _ text: JSString) throws -> JSValue {
         var index = try lastIndex(of: object)
         let program = state.program
         let flags = program.flags
         let isGlobal = flags.contains(.global)
         let isSticky = flags.contains(.sticky)
         if !isGlobal, !isSticky { index = 0 }
-        let units = Array(text.utf16)
+        let units = text.utf16
         let captures = try program.firstMatch(in: units, from: index) { [unowned self] in try step() }
         guard let captures else {
             if isGlobal || isSticky { try setOrThrow(object, "lastIndex", .number(0)) }
@@ -152,7 +152,7 @@ extension JSInterpreter {
         var pairs: [JSValue] = []
         for group in 0...program.groupCount {
             if let range = range(group) {
-                values.append(.string(String(decoding: units[range], as: UTF16.self)))
+                values.append(.string(JSString(utf16: units[range])))
                 if flags.contains(.hasIndices) {
                     pairs.append(
                         .object(
@@ -193,7 +193,7 @@ extension JSInterpreter {
     }
 
     /// `RegExpExec`.
-    func regExpExec(_ object: JSObject, _ text: String) throws -> JSValue {
+    func regExpExec(_ object: JSObject, _ text: JSString) throws -> JSValue {
         let exec = try get(object, "exec")
         if JSInterpreter.isCallable(exec) {
             let result = try call(exec, this: .object(object), [.string(text)])
@@ -255,7 +255,7 @@ extension JSInterpreter {
                     index += 1
                     continue
                 }
-                if case .string(let capture) = captures[number - 1] { result += Array(capture.utf16) }
+                if case .string(let capture) = captures[number - 1] { result += capture.utf16 }
                 index += 1 + digits
             case 0x3C:
                 guard case .object(let groups) = namedCaptures,
@@ -265,9 +265,9 @@ extension JSInterpreter {
                     index += 1
                     continue
                 }
-                let name = String(decoding: template[(index + 2)..<close], as: UTF16.self)
-                let capture = try get(groups, name)
-                if case .undefined = capture {} else { result += Array(try toString(capture).utf16) }
+                let name = JSString(utf16: template[(index + 2)..<close])
+                let capture = try get(groups, .string(name))
+                if case .undefined = capture {} else { result += try toJSString(capture).utf16 }
                 index = close + 1
             default:
                 result.append(unit)
@@ -346,18 +346,19 @@ extension JSInterpreter {
             guard case .object(let object) = this, let state = object.regExp else {
                 throw JSError.type("RegExp.prototype.exec requires a regular expression")
             }
-            return try interpreter.builtinExec(object, state, try interpreter.toString(arguments.at(0)))
+            return try interpreter.builtinExec(object, state, try interpreter.toJSString(arguments.at(0)))
         }
         method(prototype, "test", 1) { interpreter, this, arguments, _ in
             let object = try regExp(this, "test")
-            let result = try interpreter.regExpExec(object, try interpreter.toString(arguments.at(0)))
+            let result = try interpreter.regExpExec(object, try interpreter.toJSString(arguments.at(0)))
             if case .null = result { return .boolean(false) }
             return .boolean(true)
         }
         method(prototype, "toString", 0) { interpreter, this, _, _ in
             let object = try regExp(this, "toString")
-            let source = try interpreter.toString(try interpreter.get(object, "source"))
-            return .string("/\(source)/\(try interpreter.toString(try interpreter.get(object, "flags")))")
+            let source = try interpreter.toJSString(try interpreter.get(object, "source"))
+            let flags = try interpreter.toJSString(try interpreter.get(object, "flags"))
+            return .string("/" + source + "/" + flags)
         }
         method(prototype, "compile", 2) { interpreter, this, arguments, _ in
             guard case .object(let object) = this, object.regExp != nil else {
@@ -411,16 +412,16 @@ extension JSInterpreter {
 
         symbolMethod(symbols.match, "match", 1) { interpreter, this, arguments, _ in
             let object = try regExp(this, "[Symbol.match]")
-            let text = try interpreter.toString(arguments.at(0))
+            let text = try interpreter.toJSString(arguments.at(0))
             let flags = try interpreter.toString(try interpreter.get(object, "flags"))
             guard flags.contains("g") else { return try interpreter.regExpExec(object, text) }
             let isUnicode = flags.contains("u") || flags.contains("v")
             try interpreter.setOrThrow(object, "lastIndex", .number(0))
-            let units = Array(text.utf16)
+            let units = text.utf16
             var matches: [JSValue] = []
             while case .object(let result) = try interpreter.regExpExec(object, text) {
                 try interpreter.step()
-                let matched = try interpreter.toString(try interpreter.get(result, "0"))
+                let matched = try interpreter.toJSString(try interpreter.get(result, "0"))
                 matches.append(.string(matched))
                 if matched.isEmpty {
                     try interpreter.advanceLastIndex(of: object, in: units, unicode: isUnicode)
@@ -445,10 +446,10 @@ extension JSInterpreter {
                 state.isDone = true
                 return interpreter.iteratorResult(.object(result), done: false)
             }
-            if try interpreter.toString(try interpreter.get(result, "0")).isEmpty {
+            if try interpreter.toJSString(try interpreter.get(result, "0")).isEmpty {
                 try interpreter.advanceLastIndex(
                     of: state.matcher,
-                    in: Array(state.text.utf16),
+                    in: state.text.utf16,
                     unicode: state.isUnicode
                 )
             }
@@ -458,7 +459,7 @@ extension JSInterpreter {
 
         symbolMethod(symbols.matchAll, "matchAll", 1) { interpreter, this, arguments, _ in
             let object = try regExp(this, "[Symbol.matchAll]")
-            let text = try interpreter.toString(arguments.at(0))
+            let text = try interpreter.toJSString(arguments.at(0))
             let species = try interpreter.speciesConstructor(object, default: constructor)
             let flags = try interpreter.toString(try interpreter.get(object, "flags"))
             guard case .object(let matcher) = try interpreter.construct(species, [this, .string(flags)])
@@ -479,11 +480,11 @@ extension JSInterpreter {
 
         symbolMethod(symbols.replace, "replace", 2) { interpreter, this, arguments, _ in
             let object = try regExp(this, "[Symbol.replace]")
-            let text = try interpreter.toString(arguments.at(0))
-            let units = Array(text.utf16)
+            let text = try interpreter.toJSString(arguments.at(0))
+            let units = text.utf16
             var replaceValue = arguments.at(1)
             let isFunctional = JSInterpreter.isCallable(replaceValue)
-            if !isFunctional { replaceValue = .string(try interpreter.toString(replaceValue)) }
+            if !isFunctional { replaceValue = .string(try interpreter.toJSString(replaceValue)) }
             let flags = try interpreter.toString(try interpreter.get(object, "flags"))
             let isGlobal = flags.contains("g")
             let isUnicode = flags.contains("u") || flags.contains("v")
@@ -493,7 +494,7 @@ extension JSInterpreter {
                 try interpreter.step()
                 results.append(result)
                 guard isGlobal else { break }
-                if try interpreter.toString(try interpreter.get(result, "0")).isEmpty {
+                if try interpreter.toJSString(try interpreter.get(result, "0")).isEmpty {
                     try interpreter.advanceLastIndex(of: object, in: units, unicode: isUnicode)
                 }
             }
@@ -501,7 +502,7 @@ extension JSInterpreter {
             var nextPosition = 0
             for result in results {
                 let count = max(try interpreter.lengthOfArrayLike(result) - 1, 0)
-                let matched = Array(try interpreter.toString(try interpreter.get(result, "0")).utf16)
+                let matched = try interpreter.toJSString(try interpreter.get(result, "0")).utf16
                 let rawPosition = try interpreter.toIntegerOrInfinity(try interpreter.get(result, "index"))
                 let position = Int(max(min(rawPosition, Double(units.count)), 0))
                 var captures: [JSValue] = []
@@ -511,17 +512,17 @@ extension JSInterpreter {
                     if case .undefined = capture {
                         captures.append(.undefined)
                     } else {
-                        captures.append(.string(try interpreter.toString(capture)))
+                        captures.append(.string(try interpreter.toJSString(capture)))
                     }
                 }
                 var namedCaptures = try interpreter.get(result, "groups")
                 let replacement: [UInt16]
                 if isFunctional {
-                    var callArguments = [JSValue.string(String(decoding: matched, as: UTF16.self))] + captures
+                    var callArguments = [JSValue.string(JSString(utf16: matched))] + captures
                     callArguments += [.number(Double(position)), .string(text)]
                     if case .undefined = namedCaptures {} else { callArguments.append(namedCaptures) }
                     let value = try interpreter.call(replaceValue, this: .undefined, callArguments)
-                    replacement = Array(try interpreter.toString(value).utf16)
+                    replacement = try interpreter.toJSString(value).utf16
                 } else {
                     if case .undefined = namedCaptures {
                     } else {
@@ -534,7 +535,7 @@ extension JSInterpreter {
                         position: position,
                         captures: captures,
                         namedCaptures: namedCaptures,
-                        template: Array(template.utf16)
+                        template: template.utf16
                     )
                 }
                 if position >= nextPosition {
@@ -544,12 +545,12 @@ extension JSInterpreter {
                 }
             }
             if nextPosition < units.count { accumulated += units[nextPosition...] }
-            return .string(String(decoding: accumulated, as: UTF16.self))
+            return .string(JSString(utf16: accumulated))
         }
 
         symbolMethod(symbols.search, "search", 1) { interpreter, this, arguments, _ in
             let object = try regExp(this, "[Symbol.search]")
-            let text = try interpreter.toString(arguments.at(0))
+            let text = try interpreter.toJSString(arguments.at(0))
             let previous = try interpreter.get(object, "lastIndex")
             if !JSInterpreter.sameValue(previous, .number(0)) {
                 try interpreter.setOrThrow(object, "lastIndex", .number(0))
@@ -565,8 +566,8 @@ extension JSInterpreter {
 
         symbolMethod(symbols.split, "split", 2) { interpreter, this, arguments, _ in
             let object = try regExp(this, "[Symbol.split]")
-            let text = try interpreter.toString(arguments.at(0))
-            let units = Array(text.utf16)
+            let text = try interpreter.toJSString(arguments.at(0))
+            let units = text.utf16
             let species = try interpreter.speciesConstructor(object, default: constructor)
             let flags = try interpreter.toString(try interpreter.get(object, "flags"))
             let isUnicode = flags.contains("u") || flags.contains("v")
@@ -600,7 +601,7 @@ extension JSInterpreter {
                     cursor = JSInterpreter.advanceStringIndex(units, cursor, unicode: isUnicode)
                     continue
                 }
-                parts.append(.string(String(decoding: units[start..<cursor], as: UTF16.self)))
+                parts.append(.string(JSString(utf16: units[start..<cursor])))
                 if Double(parts.count) == limit { return .object(interpreter.makeArray(parts)) }
                 start = end
                 let count = max(try interpreter.lengthOfArrayLike(match) - 1, 0)
@@ -610,7 +611,7 @@ extension JSInterpreter {
                 }
                 cursor = start
             }
-            parts.append(.string(String(decoding: units[start...], as: UTF16.self)))
+            parts.append(.string(JSString(utf16: units[start...])))
             return .object(interpreter.makeArray(parts))
         }
 
@@ -618,42 +619,32 @@ extension JSInterpreter {
     }
 
     /// `EscapeRegExpPattern`: a source that reads back as the same pattern between slashes.
-    static func escapedSource(_ source: String) -> String {
+    static func escapedSource(_ source: JSString) -> JSString {
         guard !source.isEmpty else { return "(?:)" }
-        var result = ""
+        var result: [UInt16] = []
         var inClass = false
         var isEscaped = false
-        for scalar in source.unicodeScalars {
-            if isEscaped {
-                isEscaped = false
-                switch scalar {
-                case "\n": result += "n"
-                case "\r": result += "r"
-                case "\u{2028}": result += "u2028"
-                case "\u{2029}": result += "u2029"
-                default: result.unicodeScalars.append(scalar)
+        for unit in source.utf16 {
+            switch unit {
+            case 0x0A, 0x0D, 0x2028, 0x2029:
+                if !isEscaped { result.append(0x5C) }
+                switch unit {
+                case 0x0A: result.append(0x6E)
+                case 0x0D: result.append(0x72)
+                case 0x2028: result.append(contentsOf: "u2028".utf16)
+                default: result.append(contentsOf: "u2029".utf16)
                 }
-                continue
+            default:
+                if !isEscaped {
+                    if unit == 0x5B { inClass = true }
+                    if unit == 0x5D { inClass = false }
+                    if unit == 0x2F && !inClass { result.append(0x5C) }
+                }
+                result.append(unit)
             }
-            switch scalar {
-            case "\\":
-                isEscaped = true
-                result += "\\"
-            case "[":
-                inClass = true
-                result += "["
-            case "]":
-                inClass = false
-                result += "]"
-            case "/": result += inClass ? "/" : "\\/"
-            case "\n": result += "\\n"
-            case "\r": result += "\\r"
-            case "\u{2028}": result += "\\u2028"
-            case "\u{2029}": result += "\\u2029"
-            default: result.unicodeScalars.append(scalar)
-            }
+            isEscaped = unit == 0x5C && !isEscaped
         }
-        return result
+        return JSString(utf16: result)
     }
 
     // MARK: String methods that take a pattern
@@ -696,7 +687,7 @@ extension JSInterpreter {
             if let matcher = try patternMethod(arguments.at(0), interpreter.symbols.match) {
                 return try interpreter.call(matcher, this: arguments.at(0), [this])
             }
-            let text = try interpreter.toString(this)
+            let text = try interpreter.toJSString(this)
             let pattern = try interpreter.makeRegExp(arguments.at(0), .undefined)
             return try invoke(pattern, interpreter.symbols.match, [.string(text)])
         }
@@ -708,7 +699,7 @@ extension JSInterpreter {
                     return try interpreter.call(matcher, this: arguments.at(0), [this])
                 }
             }
-            let text = try interpreter.toString(this)
+            let text = try interpreter.toJSString(this)
             let pattern = try interpreter.makeRegExp(arguments.at(0), .string("g"))
             return try invoke(pattern, interpreter.symbols.matchAll, [.string(text)])
         }
@@ -717,7 +708,7 @@ extension JSInterpreter {
             if let searcher = try patternMethod(arguments.at(0), interpreter.symbols.search) {
                 return try interpreter.call(searcher, this: arguments.at(0), [this])
             }
-            let text = try interpreter.toString(this)
+            let text = try interpreter.toJSString(this)
             let pattern = try interpreter.makeRegExp(arguments.at(0), .undefined)
             return try invoke(pattern, interpreter.symbols.search, [.string(text)])
         }
@@ -733,11 +724,11 @@ extension JSInterpreter {
                         return try interpreter.call(replacer, this: searchValue, [this, replaceValue])
                     }
                 }
-                let text = try interpreter.toString(this)
-                let units = Array(text.utf16)
-                let search = Array(try interpreter.toString(searchValue).utf16)
+                let text = try interpreter.toJSString(this)
+                let units = text.utf16
+                let search = try interpreter.toJSString(searchValue).utf16
                 let isFunctional = JSInterpreter.isCallable(replaceValue)
-                if !isFunctional { replaceValue = .string(try interpreter.toString(replaceValue)) }
+                if !isFunctional { replaceValue = .string(try interpreter.toJSString(replaceValue)) }
                 var positions: [Int] = []
                 var from = 0
                 while let found = JSInterpreter.firstIndex(of: search, in: units, from: from) {
@@ -755,11 +746,11 @@ extension JSInterpreter {
                             replaceValue,
                             this: .undefined,
                             [
-                                .string(String(decoding: search, as: UTF16.self)), .number(Double(position)),
+                                .string(JSString(utf16: search)), .number(Double(position)),
                                 .string(text),
                             ]
                         )
-                        replacement = Array(try interpreter.toString(value).utf16)
+                        replacement = try interpreter.toJSString(value).utf16
                     } else {
                         guard case .string(let template) = replaceValue else { continue }
                         replacement = try interpreter.substitution(
@@ -768,7 +759,7 @@ extension JSInterpreter {
                             position: position,
                             captures: [],
                             namedCaptures: .undefined,
-                            template: Array(template.utf16)
+                            template: template.utf16
                         )
                     }
                     result += units[end..<position]
@@ -776,7 +767,7 @@ extension JSInterpreter {
                     end = position + search.count
                 }
                 result += units[end...]
-                return .string(String(decoding: result, as: UTF16.self))
+                return .string(JSString(utf16: result))
             }
         }
         replace("replace", all: false)
@@ -787,32 +778,32 @@ extension JSInterpreter {
             if let splitter = try patternMethod(arguments.at(0), interpreter.symbols.split) {
                 return try interpreter.call(splitter, this: arguments.at(0), [this, arguments.at(1)])
             }
-            let text = try interpreter.toString(this)
+            let text = try interpreter.toJSString(this)
             var limit = 4_294_967_295.0
             if case .undefined = arguments.at(1) {
             } else {
                 limit = Double(try interpreter.toUint32(arguments.at(1)))
             }
-            let separator = Array(try interpreter.toString(arguments.at(0)).utf16)
+            let separator = try interpreter.toJSString(arguments.at(0)).utf16
             if limit == 0 { return .object(interpreter.makeArray()) }
             if case .undefined = arguments.at(0) { return .object(interpreter.makeArray([.string(text)])) }
-            let units = Array(text.utf16)
+            let units = text.utf16
             var parts: [JSValue] = []
             if separator.isEmpty {
                 for unit in units.prefix(Int(min(limit, Double(units.count)))) {
                     try interpreter.step()
-                    parts.append(.string(String(decoding: [unit], as: UTF16.self)))
+                    parts.append(.string(JSString(utf16: [unit])))
                 }
                 return .object(interpreter.makeArray(parts))
             }
             var start = 0
             while let match = JSInterpreter.firstIndex(of: separator, in: units, from: start) {
                 try interpreter.step()
-                parts.append(.string(String(decoding: units[start..<match], as: UTF16.self)))
+                parts.append(.string(JSString(utf16: units[start..<match])))
                 if Double(parts.count) >= limit { return .object(interpreter.makeArray(parts)) }
                 start = match + separator.count
             }
-            parts.append(.string(String(decoding: units[start...], as: UTF16.self)))
+            parts.append(.string(JSString(utf16: units[start...])))
             return .object(interpreter.makeArray(parts))
         }
     }

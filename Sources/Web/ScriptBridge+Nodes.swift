@@ -178,7 +178,7 @@ extension ScriptBridge {
         if let child, child.parent == nil { return [] }
         return try converted.map { value in
             if case .string(let data) = value {
-                let text = Node(tag: "#text", data: data)
+                let text = Node(tag: "#text", data: data.text)
                 _ = try wrapNewNode(text)
                 return text
             }

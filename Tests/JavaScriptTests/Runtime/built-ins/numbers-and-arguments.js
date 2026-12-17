@@ -97,6 +97,8 @@ describe("coercion and numeric formatting", () => {
     });
 
     test("legacy escapes use UTF-16 units and resume after malformed sequences", () => {
+        expect(escape(unescape("%uD800"))).toBe("%uD800");
+        expect(() => encodeURIComponent(unescape("%uD800"))).toThrow(URIError);
         expect(escape("@+~ÿĀ🚲")).toBe("@+%7E%FF%u0100%uD83D%uDEB2");
         expect(unescape("%u0%ff%uD83D%udeb2%U0041%")).toBe("%u0ÿ🚲%U0041%");
     });

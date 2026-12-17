@@ -129,7 +129,7 @@ extension JSInterpreter {
 
     private func dateTimeFormatLocales(_ value: JSValue) throws -> [String] {
         if case .undefined = value { return [] }
-        if case .string(let locale) = value { return [locale] }
+        if case .string(let locale) = value { return [locale.text] }
         let object = try toObject(value)
         let length = try lengthOfArrayLike(object)
         var locales: [String] = []

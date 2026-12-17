@@ -13,7 +13,7 @@ private struct ValueInspector {
 
     mutating func render(_ value: JSValue) -> String {
         switch value {
-        case .string(let text) where !path.isEmpty: return quoted(text)
+        case .string(let text) where !path.isEmpty: return quoted(text.text)
         case .bigInt(let number): return number.description + "n"
         case .number(let number) where number == 0 && number.sign == .minus: return "-0"
         case .object(let object):
@@ -98,6 +98,6 @@ private struct ValueInspector {
 extension JSObject {
     func dataString(_ name: String) -> String? {
         guard case .data(.string(let text)) = storage[name]?.slot else { return nil }
-        return text
+        return text.text
     }
 }
