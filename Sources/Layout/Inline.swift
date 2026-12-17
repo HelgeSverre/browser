@@ -97,10 +97,10 @@ extension Engine {
         func width(_ text: String) -> Double {
             textWidth(text, box: box, spacing: TextSpacing())
         }
-        let space = width(" ")
+        let pairs = box.fontCascade.spaceKerning
         var kern = 0.0
-        if let left { kern += width("\(left) ") - width(String(left)) - space }
-        if let right { kern += width(" \(right)") - width(String(right)) - space }
+        if let left { kern += pairs.adjustment(left, side: .before, width: width) }
+        if let right { kern += pairs.adjustment(right, side: .after, width: width) }
         return TextSpacing(letter: box.spacing.letter, word: box.spacing.word + kern)
     }
 
