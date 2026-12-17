@@ -275,6 +275,7 @@ final class JSParser {
         parameters: String,
         body: String,
         isAsync: Bool,
+        isGenerator: Bool,
         limits: JSExecutionLimits
     ) throws -> JSFunctionNode {
         let head = "(\(parameters)\n)"
@@ -292,6 +293,7 @@ final class JSParser {
             name: "anonymous",
             isMethod: false,
             isAsync: isAsync,
+            isGenerator: isGenerator,
             bodyStart: bodyStart
         )
         guard parser.current.kind == .eof else {

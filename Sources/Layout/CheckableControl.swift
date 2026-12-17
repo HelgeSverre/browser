@@ -1,0 +1,69 @@
+import CSS
+import CoreGraphics
+import DOM
+import Foundation
+import Graphics
+
+extension Box {
+    // Author sizing on one axis does not establish an aspect ratio for the other.
+    var nativeCheckable: Node.CheckableType? {
+        guard let type = node.checkableType, self["appearance"] != "none",
+            self["-webkit-appearance"] != "none"
+        else { return nil }
+        return type
+    }
+
+    func paintCheckable(_ type: Node.CheckableType, in bounds: CGRect, commands: inout [DrawCommand]) {
+        let side = min(bounds.width, bounds.height)
+        guard side > 0 else { return }
+        let radius = side / 2
+        let rect = CGRect(x: bounds.midX - radius, y: bounds.midY - radius, width: side, height: side)
+        let mixed = type == .checkbox && node.inputIndeterminate
+        let marked = node.inputChecked || mixed
+        let ink =
+            node.isDisabledFormControl
+            ? Color(0.75, 0.75, 0.75, 1)
+            : marked ? controlAccent : Color(0.46, 0.46, 0.46, 1)
+        let paper = Color(repeating: 1)
+        let corner = type == .radio ? radius : side / 5
+        if type == .checkbox, marked {
+            commands.append(.fill(rect, ink, radius: corner))
+            if mixed {
+                let bar = rect.insetBy(dx: side / 5, dy: side * 0.42)
+                commands.append(.fill(bar, paper, radius: bar.height / 2))
+            } else if let mark = Self.checkmark {
+                commands.append(.image(mark, rect))
+            }
+            return
+        }
+        commands.append(.fill(rect, paper, radius: corner))
+        commands.append(.stroke(rect, ink, width: min(1, radius), radius: corner))
+        if marked {
+            let dot = rect.insetBy(dx: radius / 2, dy: radius / 2)
+            commands.append(.fill(dot, ink, radius: radius / 2))
+        }
+    }
+
+    private static let checkmark: CGImage? = {
+        guard
+            let context = CGContext(
+                data: nil,
+                width: 64,
+                height: 64,
+                bitsPerComponent: 8,
+                bytesPerRow: 0,
+                space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            )
+        else { return nil }
+        context.setStrokeColor(gray: 1, alpha: 1)
+        context.setLineCap(.round)
+        context.setLineJoin(.round)
+        context.setLineWidth(9)
+        context.move(to: CGPoint(x: 14, y: 32))
+        context.addLine(to: CGPoint(x: 27, y: 18))
+        context.addLine(to: CGPoint(x: 50, y: 46))
+        context.strokePath()
+        return context.makeImage()
+    }()
+}

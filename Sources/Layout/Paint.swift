@@ -208,8 +208,8 @@ extension Engine {
                         scale: scale,
                         commands: &result.displayList.commands
                     )
-                    if box.radioDiameter != nil {
-                        box.paintRadio(in: bounds, commands: &result.displayList.commands)
+                    if let type = box.nativeCheckable {
+                        box.paintCheckable(type, in: bounds, commands: &result.displayList.commands)
                     }
                 }
             }
@@ -269,7 +269,8 @@ extension Engine {
                             box.node,
                             size: size,
                             currentColor: box.color,
-                            sheet: sheet
+                            sheet: sheet,
+                            rootStyle: box.style
                         ).map(DecodedImage.init)
                     }
                 }

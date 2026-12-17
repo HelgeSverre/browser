@@ -62,7 +62,9 @@ final class Viewport: NSView, NSMenuItemValidation {
     private var pauses = 0
     private var recheckTasks = false
     private var inputs: [ViewportInput] = []
-    private var applyingKeyDefault = false
+    private var applyingDefault = false
+    private var activeMenu: SelectMenu?
+    var showSelectMenu: (SelectMenu, CGRect, NSView) -> Void = { $0.show(at: $1, in: $2) }
     private var revision: UInt64 = 0
     private var pending: FrameRequest?
     private var active: FrameRequest?
@@ -160,6 +162,7 @@ final class Viewport: NSView, NSMenuItemValidation {
 
     func pausePageTasks() {
         inputPaused = true
+        activeMenu?.menu.cancelTracking()
         pauses += 1
         inputs.removeAll()
         wake?.finish()
@@ -209,22 +212,59 @@ final class Viewport: NSView, NSMenuItemValidation {
                     guard let update else { continue }
                     apply(update, documentID: input?.documentID)
                     guard !Task.isCancelled, update.navigation == nil else { continue }
-                    if let link = update.link {
+                    if let picker = update.selectPicker, let input {
+                        await drawing?.value
+                        guard !Task.isCancelled else { return }
+                        present(picker, for: input)
+                    } else if let link = update.link {
                         followLink(link, disposition: event?.disposition)
                     } else if case .key(let key) = event?.action, key.type == .keyDown,
                         !update.canceled, !update.handledKeyboardActivation
                     {
                         if update.needsLayout { await drawing?.value }
                         guard !Task.isCancelled else { return }
-                        applyingKeyDefault = true
+                        applyingDefault = true
                         performKeyDefault(key)
-                        applyingKeyDefault = false
+                        applyingDefault = false
                     }
                 }
             } catch {
                 if !Task.isCancelled { self?.onError(error) }
             }
         }
+    }
+
+    private func present(_ picker: SelectPicker, for input: DocumentInput) {
+        let documentID = input.documentID
+        var choice: Int?
+        if window?.firstResponder === self, focusedTargetID == picker.selectID,
+            let rect = frameData?.pickerBounds(for: picker.selectID, in: documentID)
+        {
+            let menu = SelectMenu(picker)
+            activeMenu = menu
+            showSelectMenu(menu, rect, self)
+            activeMenu = nil
+            guard !Task.isCancelled else { return }
+            choice = menu.choice
+        }
+
+        // Tracking can consume mouse-up. Restore the release only when the
+        // viewport has not already received and queued it.
+        if case .pointer(.down, let target, let focus, var mouse) = input.action,
+            pressedDocumentID == documentID
+        {
+            pressedDocumentID = nil
+            pressedViewportOrigin = .zero
+            mouse.buttons = 0
+            enqueue(
+                .pointer(choice == nil ? .cancel : .up, target: target, focus: focus, mouse: mouse),
+                documentID: documentID,
+                selection: .cancel
+            )
+        }
+        applyingDefault = true
+        enqueue(.select(picker.id, index: choice), documentID: documentID)
+        applyingDefault = false
     }
 
     /// Show what a task of the document changed, and tell the tab.
@@ -387,9 +427,8 @@ final class Viewport: NSView, NSMenuItemValidation {
 
     private func enqueue(_ event: ViewportInput) {
         guard hasPage, !inputPaused else { return }
-        if applyingKeyDefault {
-            // The default action belongs to the keydown that just finished,
-            // even if keyup or another Tab is already waiting.
+        if applyingDefault {
+            // Finish this default action before a queued key or pointer release.
             inputs.insert(event, at: 0)
         } else if event.isMove, inputs.last?.isMove == true {
             inputs[inputs.count - 1] = event
@@ -405,6 +444,7 @@ final class Viewport: NSView, NSMenuItemValidation {
     override func mouseDragged(with event: NSEvent) { track(event, phase: .move) }
 
     func windowDidResignKey() {
+        activeMenu?.menu.cancelTracking()
         focusOverlay.isHidden = true
         scroller.trackEdge(at: nil)
         var mouse = pointer ?? MouseEventDetails()
@@ -600,6 +640,7 @@ final class Viewport: NSView, NSMenuItemValidation {
     private func handlesKeyboardActivation(_ event: NSEvent) -> Bool {
         switch event.keyDetails.code {
         case "Enter", "NumpadEnter", "Space": return true
+        case "ArrowUp", "ArrowDown": return focusedTargetID != nil
         default: return false
         }
     }
