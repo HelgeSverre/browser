@@ -303,21 +303,18 @@ extension JSParser {
 
     private func unguardedPattern(_ expression: JSExpression) throws -> JSPattern {
         switch expression {
-        case .identifier, .member, .privateMember:
+        case .identifier, .member, .superMember, .privateMember:
             try checkTarget(expression, operation: "=")
             return .target(expression)
         case .array(let values):
             var elements: [JSPatternElement?] = []
             var rest: JSPattern?
-            for (position, value) in values.enumerated() {
+            for value in values {
                 guard let value else {
                     elements.append(nil)
                     continue
                 }
                 if case .spread(let inner) = value {
-                    guard position == values.count - 1 else {
-                        throw JSSyntaxFailure("a rest element must be last")
-                    }
                     rest = try toPattern(inner)
                 } else {
                     elements.append(try toPatternElement(value))
@@ -327,7 +324,7 @@ extension JSParser {
         case .object(let properties):
             var members: [JSPatternProperty] = []
             var rest: JSPattern?
-            for (position, property) in properties.enumerated() {
+            for property in properties {
                 switch property.kind {
                 case .value, .prototype:
                     if case .function(let node) = property.value, node.isMethod {
@@ -337,13 +334,9 @@ extension JSParser {
                         JSPatternProperty(key: property.key, element: try toPatternElement(property.value))
                     )
                 case .spread:
-                    guard position == properties.count - 1 else {
-                        throw JSSyntaxFailure("a rest element must be last")
-                    }
-                    switch property.value {
-                    case .identifier, .member, .privateMember: rest = try toPattern(property.value)
-                    default: throw JSSyntaxFailure("invalid rest target")
-                    }
+                    let target = try toPattern(property.value)
+                    guard case .target = target else { throw JSSyntaxFailure("invalid rest target") }
+                    rest = target
                 case .getter, .setter: throw JSSyntaxFailure("invalid assignment target")
                 }
             }
@@ -367,12 +360,8 @@ extension JSParser {
         switch expression {
         case .array, .object:
             guard !isParenthesized(from: start) else { throw JSSyntaxFailure("invalid assignment target") }
-            let pattern = try toPattern(expression)
-            guard !spreadsBeforeComma.contains(where: { $0 >= start && $0 < index }) else {
-                throw JSSyntaxFailure("a rest element must be last")
-            }
-            deferredErrors.removeAll { $0.index >= start && $0.index < index }
-            return pattern
+            if let error = takeLiteralErrors(from: start)?.pattern { throw JSSyntaxFailure(error) }
+            return try toPattern(expression)
         default:
             try checkTarget(expression, operation: "=")
             return .target(expression)

@@ -41,7 +41,7 @@ extension JSParser {
                 try checkDeferredErrors()
                 tokens = JSLexer(source: dynamicBody, maximumTokens: tokens.maximumTokens - index)
                 index = 0
-                spreadsBeforeComma.removeAll()
+                deferredErrors.removeAll()
                 nonArrowStarts.removeAll()
                 lastParenthesized = (-1, -1)
             }
@@ -346,7 +346,6 @@ extension JSParser {
         guard !nonArrowStarts.contains(candidate) else { return false }
         let previousGroup = lastParenthesized
         let errors = deferredErrors.count
-        let spreads = spreadsBeforeComma.count
         let uses = privateNames.frames.last?.used.count
         advance()
         do {
@@ -359,7 +358,6 @@ extension JSParser {
         nonArrowStarts.insert(candidate)
         lastParenthesized = previousGroup
         deferredErrors.removeSubrange(errors...)
-        spreadsBeforeComma.removeSubrange(spreads...)
         if let uses { privateNames.frames[privateNames.frames.count - 1].used.removeSubrange(uses...) }
         return false
     }
