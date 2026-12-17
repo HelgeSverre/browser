@@ -39,6 +39,23 @@ struct HTMLParserTests {
         #expect(text.descendants.first { $0.tag == "body" }?.textContent == "\u{a0}z")
     }
 
+    @Test("template parsing cannot close surrounding elements or start a body")
+    func templateInsertionScope() throws {
+        let document = HTMLParser.parse(
+            """
+            <head><template><div>inert</div><body id=bad></template><title>next</title></head>
+            <body id=ok><p><template></p><div>inside</div></template>after</p>
+            """
+        )
+        let head = try #require(document.descendants.first { $0.tag == "head" })
+        let body = try #require(document.descendants.first { $0.tag == "body" })
+        #expect(head.elementChildren.map(\.tag) == ["template", "title"])
+        #expect(head.textContent == "next")
+        #expect(body["id"] == "ok")
+        #expect(body.firstElementChild?.textContent == "after")
+        #expect(document.descendants.allSatisfy { $0.tag != "div" })
+    }
+
     @Test("decodes named and numeric character references")
     func decodesCharacterReferences() throws {
         let document = HTMLParser.parse(
@@ -128,6 +145,11 @@ struct HTMLParserTests {
 
         #expect(greatestDepth <= 128)
         #expect(document.descendants.count == 3_003)
+        let deep = HTMLParser.parse(
+            String(repeating: "<div>", count: 150)
+                + "<template><template></template><script>hidden</script></template>visible"
+        )
+        #expect(deep.textContent == "visible")
     }
 
     @Test("noscript parsing follows the scripting flag")

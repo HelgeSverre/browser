@@ -1352,6 +1352,122 @@ import Web
         #expect(page.diagnostics.isEmpty)
     }
 
+    @Test func animationFramesRunOneOrderedBatchBeforeLayout() async throws {
+        let session = BrowserSession()
+        let clock = Mutex(ContinuousClock.now)
+        let page = Page(
+            html: """
+                <title>start</title><p>old</p><script>
+                  setTimeout(() => document.title += "T", 0);
+                  let first;
+                  window.requestAnimationFrame(function (now) {
+                    "use strict";
+                    if (this === undefined && now >= 100 && now < 200) first = now;
+                    document.title += "A";
+                    cancelAnimationFrame(later);
+                    queueMicrotask(() => { document.title += "M"; cancelAnimationFrame(other); });
+                    requestAnimationFrame(next => {
+                      if (next > first) document.title += "C";
+                      requestAnimationFrame(unexpected);
+                    });
+                    throw new Error("sample");
+                  });
+                  function unexpected() { document.title = "unexpected"; }
+                  const later = requestAnimationFrame(unexpected);
+                  const other = requestAnimationFrame(unexpected);
+                  requestAnimationFrame(now => {
+                    if (now === first && document.title === "startTAM") document.title += "B";
+                    document.querySelector("p").textContent = "new";
+                  });
+                </script>
+                """,
+            url: origin
+        )
+        try await page.prepare(session: session, now: { clock.withLock { $0 } })
+        #expect(try await page.runDueTask(session: session)?.title == "startT")
+        #expect(try await page.runDueTask(session: session) == nil)
+        let frame = try #require(page.nextTaskDeadline)
+        clock.withLock { $0 = frame + .milliseconds(100) }
+        let update = try #require(try await page.runDueTask(session: session))
+        #expect(update.needsLayout)
+        #expect(update.title == "startTAMB")
+        #expect(page.document.descendants.first { $0.tag == "p" }?.textContent == "new")
+        #expect(page.diagnostics == [.scriptRuntimeFailure])
+        #expect(try await page.runDueTask(session: session) == nil)
+        let next = try #require(page.nextTaskDeadline)
+        clock.withLock { $0 = next }
+        #expect(try await page.runDueTask(session: session)?.title == "startTAMBC")
+        #expect(page.nextTaskDeadline != nil)
+        page.close()
+        clock.withLock { $0 += .seconds(1) }
+        #expect(page.nextTaskDeadline == nil)
+        #expect(try await page.runDueTask(session: session) == nil)
+    }
+
+    @Test func cancellingTheLastAnimationFrameLeavesNoDeadline() async throws {
+        let page = Page(
+            html: """
+                <script>
+                  const errors = [];
+                  try { requestAnimationFrame({}); } catch (e) { errors.push(e.name); }
+                  try { cancelAnimationFrame(); } catch (e) { errors.push(e.name); }
+                  const id = requestAnimationFrame(() => {});
+                  cancelAnimationFrame(String(id));
+                  cancelAnimationFrame(id);
+                  if (Number.isInteger(id)) document.title = errors.join();
+                </script>
+                """,
+            url: origin
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.title == "TypeError,TypeError")
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.nextTaskDeadline == nil)
+    }
+
+    @Test func overdueRenderingCanProceedBetweenPostedMessages() async throws {
+        let start = ContinuousClock.now
+        let clock = Mutex(start)
+        let session = BrowserSession()
+        let page = Page(
+            html: """
+                <title>start</title><script>
+                  window.addEventListener("message", e => {
+                    document.title += e.data;
+                    if (e.data === "A") postMessage("B", "*");
+                  });
+                  postMessage("A", "*");
+                  requestAnimationFrame(() => document.title += "F");
+                </script>
+                """,
+            url: origin
+        )
+        try await page.prepare(session: session, now: { clock.withLock { $0 } })
+        #expect(try await page.runDueTask(session: session)?.title == "startA")
+        clock.withLock { $0 += .milliseconds(50) }
+        #expect(try await page.runDueTask(session: session)?.title == "startAF")
+        #expect(try await page.runDueTask(session: session)?.title == "startAFB")
+        #expect(page.nextTaskDeadline == nil)
+    }
+
+    @Test func animationFramesBoundOnlyOutstandingRequests() async throws {
+        let page = Page(
+            html: """
+                <script>
+                  function tick() {}
+                  for (let i = 0; i < 1100; ++i) cancelAnimationFrame(requestAnimationFrame(tick));
+                  document.title = "bounded";
+                  for (let i = 0; i < 1100; ++i) requestAnimationFrame(tick);
+                  document.title = "unbounded";
+                </script>
+                """,
+            url: origin
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.title == "bounded")
+        #expect(page.diagnostics == [.scriptResourceLimit])
+    }
+
     @Test func timersShareIDsAndRespectDeadlinesCancellationAndDocumentLifetime() async throws {
         let session = BrowserSession()
         let time = Mutex(ContinuousClock.now)
