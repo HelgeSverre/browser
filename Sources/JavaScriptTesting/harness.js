@@ -49,6 +49,7 @@
 
     function format(value) {
         if (Object.is(value, -0)) return "-0";
+        if (typeof value === "bigint") return String(value) + "n";
         if (typeof value === "string" || (value !== null && typeof value === "object")) {
             try { return JSON.stringify(value); } catch {}
         }

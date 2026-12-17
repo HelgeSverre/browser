@@ -9,6 +9,7 @@ public enum JSValue: CustomStringConvertible {
     case null
     case boolean(Bool)
     case number(Double)
+    case bigInt(JSBigInt)
     case string(String)
     case object(JSObject)
     case symbol(JSSymbol)
@@ -21,6 +22,7 @@ public enum JSValue: CustomStringConvertible {
         case .null: return "null"
         case .boolean(let value): return value ? "true" : "false"
         case .number(let value): return JSNumber.string(from: value)
+        case .bigInt(let value): return value.description
         case .string(let value): return value
         case .object(let object): return object.description
         case .symbol(let symbol): return symbol.description

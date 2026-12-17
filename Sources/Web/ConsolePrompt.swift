@@ -106,6 +106,7 @@ final class ConsolePrompt {
         case .null: return (.null, "null")
         case .boolean(let flag): return (.boolean, flag ? "true" : "false")
         case .number(let text): return (.number, text)
+        case .bigInt(let text): return (.bigint, jsDisplayText(text, limit: 512))
         case .string(let text): return (.string, jsDisplayText(text, limit: 512))
         case .symbol(let name): return (.symbol, "Symbol(\(jsDisplayText(name, limit: 128)))")
         case .function(let name): return (.function, "ƒ \(jsDisplayText(name, limit: 128))()")

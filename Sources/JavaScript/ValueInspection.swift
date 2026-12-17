@@ -68,6 +68,7 @@ extension JSValue {
         case undefined, null
         case boolean(Bool)
         case number(String)
+        case bigInt(String)
         case string(String)
         case symbol(String)
         case function(String)
@@ -83,6 +84,7 @@ extension JSValue {
         case .null: .null
         case .boolean(let flag): .boolean(flag)
         case .number(let n): .number(n == 0 && n.sign == .minus ? "-0" : JSNumber.string(from: n))
+        case .bigInt(let n): .bigInt(n.description + "n")
         case .string(let text): .string(text)
         case .symbol(let symbol): .symbol(symbol.label ?? "")
         case .object(let object): object.inspection
@@ -121,6 +123,7 @@ extension JSObject {
             return .object("Object")
         case .boolean: return .object("Boolean")
         case .number: return .object("Number")
+        case .bigInt: return .object("BigInt")
         case .string: return .object("String")
         case .arguments: return .object("Arguments")
         case .symbol: return .object("Symbol")
