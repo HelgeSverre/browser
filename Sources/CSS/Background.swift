@@ -140,7 +140,8 @@ private func isColorToken(_ token: String) -> Bool {
     }
     if let start = token.firstIndex(of: "("), token.last == ")" {
         switch token[..<start] {
-        case "rgb", "rgba", "hsl", "hsla", "hwb", "lab", "lch", "oklab", "oklch", "color", "color-mix":
+        case "color-mix": return parseColor(token) != nil
+        case "rgb", "rgba", "hsl", "hsla", "hwb", "lab", "lch", "oklab", "oklch", "color":
             return true
         default:
             return false
