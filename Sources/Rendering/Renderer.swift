@@ -276,19 +276,28 @@ public final class MetalRenderer {
         guard let device = MTLCreateSystemDefaultDevice() else {
             throw RenderingError.metalUnavailable
         }
-        try self.init(device: device, format: .rgba8Unorm)
+        try self.init(device: device, format: .rgba8Unorm, backdrop: .preferred(on: device))
     }
 
     public convenience init(displaying target: WindowTarget) throws {
-        try self.init(device: target.texture.device, format: target.texture.pixelFormat)
+        let device = target.texture.device
+        try self.init(device: device, format: target.texture.pixelFormat, backdrop: .preferred(on: device))
     }
 
-    private init(device: any MTLDevice, format: MTLPixelFormat) throws {
+    enum Backdrop {
+        case framebuffer, textureBarrier, copy
+
+        static func preferred(on device: any MTLDevice) -> Self {
+            if device.supportsFamily(.apple2) { return .framebuffer }
+            return device.supportsFamily(.mac2) ? .textureBarrier : .copy
+        }
+    }
+
+    init(device: any MTLDevice, format: MTLPixelFormat, backdrop: Backdrop) throws {
         guard let commandQueue = device.makeCommandQueue() else {
             throw RenderingError.commandQueueCreationFailed
         }
-        let framebufferFetch = device.supportsFamily(.apple2)
-        guard framebufferFetch || device.supportsFamily(.mac2) else { throw RenderingError.metalUnavailable }
+        let framebufferFetch = backdrop == .framebuffer
         let library: any MTLLibrary
         do {
             let options = MTLCompileOptions()
@@ -337,6 +346,7 @@ public final class MetalRenderer {
             commandQueue: commandQueue,
             pipeline: pipeline,
             presentation: presentation,
+            backdrop: backdrop,
             pixelFormat: format
         )
     }
