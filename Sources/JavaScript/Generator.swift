@@ -34,8 +34,7 @@ final class JSGeneratorExecution: JSReferenceHolder {
 
     func visitReferences(_ graph: inout JSReferenceGraph) {
         switch state {
-        case .suspended(let frame, _):
-            frame.visitGeneratorScopes(&graph)
+        case .suspended(let frame, _): graph.visit(record: frame)
         case .executing, .completed: break
         }
     }
