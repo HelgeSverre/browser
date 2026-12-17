@@ -335,6 +335,7 @@ struct WorkerLoadingTests {
             x.onloadend = () => document.title = seen.join("/");
             document.cookie = "color=red; Path=/";
             x.open("get", "held.txt#part");
+            x.timeout = 60_000;
             x.send("ignored");
             """
         )
@@ -346,6 +347,7 @@ struct WorkerLoadingTests {
         #expect(stream.request.value(forHTTPHeaderField: "Cookie") == "color=red")
         if ending == .closed {
             page.close()
+            #expect(page.nextTaskDeadline == nil)
             try await waitForCancellation()
             return
         }
@@ -357,6 +359,128 @@ struct WorkerLoadingTests {
         stream.client?.urlProtocol(stream, didLoad: Data("sing".utf8))
         stream.client?.urlProtocolDidFinishLoading(stream)
         try await waitForTitle(page, "1/2/3/4/200/missing")
+    }
+
+    @Test func requestTimeoutChangesUseTheOriginalStartAndAllowReuse() async throws {
+        let start = ContinuousClock.now
+        let clock = Mutex(start)
+        let page = Page(
+            html: """
+                <script>
+                  const x = new XMLHttpRequest(), seen = [];
+                  x.timeout = 20.9;
+                  x.open("GET", "held.txt");
+                  x.onreadystatechange = () => { if (x.readyState === 4) seen.push("done"); };
+                  x.onprogress = e => { if (e.loaded === 3) document.title = "reading"; };
+                  x.addEventListener("timeout", e => {
+                    if (e instanceof ProgressEvent && e.isTrusted && !e.lengthComputable && !e.loaded && !e.total &&
+                        !x.status && !x.responseText && !x.responseURL && !x.getAllResponseHeaders())
+                      seen.push(e.type);
+                  });
+                  x.ontimeout = () => {
+                    x.open("HEAD", "detail");
+                    x.send();
+                  };
+                  x.onerror = x.onabort = e => seen.push(e.type);
+                  x.onload = () => seen.push(x.status);
+                  x.onloadend = () => { seen.push("end"); document.title = seen.join("/"); };
+                  x.send();
+                </script>
+                """,
+            url: document
+        )
+        defer {
+            page.close()
+            WorkerTransport.held.withLock { $0 = nil }
+        }
+        try await page.prepare(session: session, now: { clock.withLock { $0 } })
+        try await waitForTitle(page, "reading")
+        #expect(page.nextTaskDeadline == start + .milliseconds(20))
+        clock.withLock { $0 = start + .milliseconds(10) }
+        _ = try await page.evaluateConsole("x.timeout = 40", in: page.console, session: session)
+        #expect(page.nextTaskDeadline == start + .milliseconds(40))
+        clock.withLock { $0 = start + .milliseconds(30) }
+        #expect(try await page.runDueTask(session: session) == nil)
+        _ = try await page.evaluateConsole("x.timeout = 0", in: page.console, session: session)
+        #expect(page.nextTaskDeadline == nil)
+        _ = try await page.evaluateConsole("x.timeout = 15; x.timeout", in: page.console, session: session)
+        #expect(page.console.snapshot.last?.text == "15")
+        #expect(page.title == "reading")
+        #expect(try await page.runDueTask(session: session)?.title == "done/timeout/end")
+        try await waitForCancellation()
+        try await waitForTitle(page, "done/timeout/end/done/404/end")
+        clock.withLock { $0 += .seconds(1) }
+        #expect(try await page.runDueTask(session: session) == nil)
+        #expect(page.nextTaskDeadline == nil)
+    }
+
+    @Test func requestTimeoutIncludesTimeWaitingForAFetchSlot() async throws {
+        let start = ContinuousClock.now
+        let clock = Mutex(start)
+        let page = Page(
+            html: """
+                <script>
+                  for (let i = 0; i < 6; ++i) fetch("pending.js");
+                  const x = new XMLHttpRequest();
+                  x.open("GET", "empty");
+                  x.timeout = 30;
+                  x.ontimeout = () => document.title += "/timeout";
+                  x.send();
+                  setTimeout(() => document.title = "timer", 10);
+                </script>
+                """,
+            url: document
+        )
+        defer { page.close() }
+        try await page.prepare(session: session, now: { clock.withLock { $0 } })
+        clock.withLock { $0 += .milliseconds(40) }
+        #expect(try await page.runDueTask(session: session)?.title == "timer")
+        #expect(try await page.runDueTask(session: session)?.title == "timer/timeout")
+        #expect(page.nextTaskDeadline == nil)
+        #expect(!WorkerTransport.requests.withLock { $0.contains { $0.url?.path == "/dir/empty" } })
+    }
+
+    @Test(arguments: [true, false])
+    func requestCompletionCompetesWithTimeoutByArrivalTime(early: Bool) async throws {
+        let start = ContinuousClock.now
+        let clock = Mutex(start)
+        let page = Page(
+            html: """
+                <script>
+                  const x = new XMLHttpRequest();
+                  x.open("GET", "held.txt");
+                  x.timeout = 100;
+                  x.onprogress = () => document.title = x.responseText;
+                  x.onload = x.ontimeout = e => document.title = e.type;
+                  x.onloadend = () => document.title += "/end";
+                  x.send();
+                </script>
+                """,
+            url: document
+        )
+        defer {
+            page.close()
+            WorkerTransport.held.withLock { $0 = nil }
+        }
+        try await page.prepare(session: session, now: { clock.withLock { $0 } })
+        try await waitForTitle(page, "mis")
+        let stream = try #require(WorkerTransport.held.withLock { $0?.transport })
+        clock.withLock { $0 = start + .milliseconds(55) }
+        stream.client?.urlProtocol(stream, didLoad: Data("sing".utf8))
+        try await waitForTitle(page, "missing")
+
+        // Wait for EOF to enter the inbox, then let the script task run late.
+        let wake = AsyncStream<Void>.makeStream()
+        defer { wake.continuation.finish() }
+        let pending = page.observeTasks(wake.continuation)
+        #expect(pending.fetching)
+        clock.withLock { $0 = start + .milliseconds(early ? 99 : 101) }
+        stream.client?.urlProtocolDidFinishLoading(stream)
+        var iterator = wake.stream.makeAsyncIterator()
+        _ = await iterator.next()
+        clock.withLock { $0 = start + .milliseconds(150) }
+        try await waitForTitle(page, early ? "load/end" : "timeout/end")
+        #expect(page.nextTaskDeadline == nil)
     }
 
     @Test func requestAbortCanReopenForHeadWithoutOldReplies() async throws {
@@ -374,6 +498,7 @@ struct WorkerLoadingTests {
             x.onload = () => events.push("load", x.status, x.responseText);
             x.onloadend = () => { events.push("end"); document.title = events.join("/"); };
             x.open("GET", "held.txt");
+            x.timeout = 60_000;
             x.send();
             """
         )

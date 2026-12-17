@@ -16,7 +16,10 @@ final class ScriptXMLHttpRequest {
     private var withCredentials = false
     private var responseType = ""
     private var sending = false
-    private var transfer: Int?
+    private var transfer: (id: Int, start: ContinuousClock.Instant)?
+    private var timeout: UInt32 = 0 {
+        didSet { updateDeadline() }
+    }
     private var generation = 0
     private var head: Response?
     private var decoder = TextEncodingInstaller.DecoderState(fatal: false, ignoreBOM: false)
@@ -46,7 +49,9 @@ final class ScriptXMLHttpRequest {
             slot[object] = .object(storage)
             let target = DOMEventTarget()
             object.hostState = target
-            for type in ["readystatechange", "loadstart", "progress", "abort", "error", "load", "loadend"] {
+            for type in [
+                "readystatechange", "loadstart", "progress", "abort", "error", "timeout", "load", "loadend",
+            ] {
                 bridge.eventListeners.installHandler(type, on: object, target: target)
             }
         }
@@ -110,15 +115,11 @@ final class ScriptXMLHttpRequest {
         )
         interface.accessor(
             "timeout",
-            get: {
-                _ = try request($0)
-                return .number(0)
-            },
+            get: { .number(Double(try request($0).timeout)) },
             set: { [weak context] receiver, value in
-                _ = try request(receiver)
-                guard try context?.int32(value) == 0 else {
-                    throw JSHostException("NotSupportedError", "Request timeout unavailable")
-                }
+                let xhr = try request(receiver)
+                guard let context else { return }
+                xhr.timeout = UInt32(bitPattern: try context.int32(value))
             }
         )
         interface.method("open", length: 2) { receiver, arguments in
@@ -196,7 +197,7 @@ final class ScriptXMLHttpRequest {
         guard generation == current, sending else { return }
         let client = bridge.location.url
         do {
-            transfer = try bridge.fetches.enqueue(
+            let id = try bridge.fetches.enqueue(
                 .stream { [object] update in
                     try withExtendedLifetime(object) { try self.receive(update, generation: current) }
                 },
@@ -209,15 +210,23 @@ final class ScriptXMLHttpRequest {
                 now: bridge.timers.now,
                 context: bridge.context
             )
+            transfer = (id, bridge.timers.now())
+            updateDeadline()
         } catch {
             sending = false
             throw error
         }
     }
 
+    private func updateDeadline() {
+        guard let transfer, let bridge else { return }
+        let deadline = timeout == 0 ? nil : transfer.start + .milliseconds(Int64(timeout))
+        bridge.fetches.setDeadline(deadline, for: transfer.id, now: bridge.timers.now())
+    }
+
     private func cancelTransfer() {
         generation &+= 1
-        if let transfer { bridge?.fetches.cancel(transfer) }
+        if let transfer { bridge?.fetches.cancel(transfer.id) }
         transfer = nil
         sending = false
     }
@@ -293,6 +302,8 @@ final class ScriptXMLHttpRequest {
             if generation == current, sending { try finish("load") }
         case .failure:
             try finish("error")
+        case .timeout:
+            try finish("timeout")
         }
     }
 }
