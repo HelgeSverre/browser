@@ -556,12 +556,10 @@ private struct Cookie: Sendable {
 }
 
 private struct CookieStore: Sendable {
-    // Cache eviction only causes a lookup to be recomputed. Cookies stay in the store.
-    private static let maximumCachedLookups = 256
-    private static let maximumBytesPerLookup = 8_192
     private var entries: [Cookie] = []
     private var nextCreationOrder: UInt64 = 0
-    private var lookups: [CookieLookup: CachedCookieValue] = [:]
+    // Reuse repeated document reads without retaining the path of every visited resource.
+    private var lastLookup: CachedCookieValue?
 
     mutating func receive(_ fields: [String], for url: URL, context: CookieContext) {
         for field in fields {
@@ -570,7 +568,7 @@ private struct CookieStore: Sendable {
     }
 
     mutating func set(_ raw: String, for url: URL, from source: CookieSource) {
-        if removeExpired() { invalidateLookups() }
+        if removeExpired() { lastLookup = nil }
         guard url.isHTTP, let parsed = ParsedCookie(raw), let host = url.host?.lowercased()
         else { return }
         let domain: String
@@ -623,7 +621,7 @@ private struct CookieStore: Sendable {
         let expiry =
             parsed.maxAge.map { $0 <= 0 ? Date.distantPast : Date.now.addingTimeInterval(TimeInterval($0)) }
             ?? parsed.expires
-        invalidateLookups()
+        lastLookup = nil
         if expiry.map({ $0 <= .now }) == true {
             if let existing { entries.remove(at: existing) }
             return
@@ -664,8 +662,8 @@ private struct CookieStore: Sendable {
     private mutating func lookup(for url: URL, source: CookieSource) -> String {
         guard !entries.isEmpty, let key = CookieLookup(url: url, source: source) else { return "" }
         let now = Date.now
-        if let cached = lookups[key], cached.isValid(at: now) { return cached.value }
-        if removeExpired(now) { invalidateLookups() }
+        if let lastLookup, lastLookup.key == key, lastLookup.isValid(at: now) { return lastLookup.value }
+        if removeExpired(now) { lastLookup = nil }
         let applicable = entries.filter { $0.matches(key) }.sorted {
             if source == .script || $0.path.count == $1.path.count {
                 return $0.creationOrder < $1.creationOrder
@@ -673,10 +671,11 @@ private struct CookieStore: Sendable {
             return $0.path.count > $1.path.count
         }
         let value = applicable.map { "\($0.name)=\($0.value)" }.joined(separator: "; ")
-        guard key.host.utf8.count + key.path.utf8.count + value.utf8.count <= Self.maximumBytesPerLookup
-        else { return value }
-        if lookups.count >= Self.maximumCachedLookups { invalidateLookups() }
-        lookups[key] = CachedCookieValue(value: value, expires: applicable.lazy.compactMap(\.expires).min())
+        lastLookup = CachedCookieValue(
+            key: key,
+            value: value,
+            expires: applicable.lazy.compactMap(\.expires).min()
+        )
         return value
     }
 
@@ -685,11 +684,9 @@ private struct CookieStore: Sendable {
         entries.removeAll { $0.expired(now: now) }
         return entries.count != oldCount
     }
-
-    private mutating func invalidateLookups() { lookups.removeAll(keepingCapacity: true) }
 }
 
-private struct CookieLookup: Hashable {
+private struct CookieLookup: Equatable, Sendable {
     let secure: Bool
     let host: String
     let path: String
@@ -706,6 +703,7 @@ private struct CookieLookup: Hashable {
 }
 
 private struct CachedCookieValue: Sendable {
+    let key: CookieLookup
     let value: String
     let expires: Date?
 
