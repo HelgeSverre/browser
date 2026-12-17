@@ -16,7 +16,7 @@ final class JSAsyncExecution: JSReferenceHolder {
     private enum Held {
         case value(JSValue?)
         case reference(AssignmentReference)
-        case iterator(JSIteratorRecord)
+        case iterator(JSIterationSource)
         case binding(JSDestructuring)
         case completion(JSCompletion)
         /// A thrown value, or the value of a generator's `return()`, held apart from its error.
@@ -95,7 +95,8 @@ final class JSAsyncExecution: JSReferenceHolder {
                 .reference(.property(let value, _)):
                 graph.visit(value)
             case .reference(.binding(_, let scope)): graph.visit(scope)
-            case .iterator(let record): graph.visit(record: record)
+            case .iterator(.values(let record)): graph.visit(record: record)
+            case .iterator(.keys(let keys)): graph.visit(record: keys)
             case .binding(let binding): graph.visit(record: binding)
             case .failure: break
             }
@@ -169,7 +170,7 @@ final class JSAsyncExecution: JSReferenceHolder {
         return reference
     }
 
-    private func iterator(at depth: Int) -> JSIteratorRecord {
+    private func iterator(at depth: Int) -> JSIterationSource {
         guard case .iterator(let record) = held[depth] else {
             preconditionFailure("the held entry is not an iterator")
         }
@@ -281,9 +282,10 @@ final class JSAsyncExecution: JSReferenceHolder {
                 labels: labels,
                 completion: completion
             )
-        case .forIn(let kind, let target, let subject, let body, true):
-            executeForOf(
+        case .forIn(let kind, let target, let subject, let body, let isOf):
+            executeIteration(
                 JSIterationBinding(kind, target),
+                isOf: isOf,
                 subject: subject,
                 body: body,
                 labels: labels,
@@ -575,8 +577,9 @@ final class JSAsyncExecution: JSReferenceHolder {
         drive()
     }
 
-    private func executeForOf(
+    private func executeIteration(
         _ binding: JSIterationBinding,
+        isOf: Bool,
         subject: JSExpression,
         body: JSStatement,
         labels: [String],
@@ -584,11 +587,13 @@ final class JSAsyncExecution: JSReferenceHolder {
     ) {
         let head = nestedExecution(in: binding.makeScope(interpreter, in: scope))
         head.evaluate(subject) { [unowned self] result in
-            let iterator = self.strictResult { try self.interpreter.getIterator(result.get()) }
+            let iterator = self.strictResult {
+                try JSIterationSource(result.get(), isOf: isOf, using: self.interpreter)
+            }
             switch iterator {
             case .failure(let error): completion(.failure(error))
             case .success(let record):
-                self.executeForOfBody(
+                self.executeIterationBody(
                     record,
                     binding: binding,
                     body: body,
@@ -599,8 +604,8 @@ final class JSAsyncExecution: JSReferenceHolder {
         }
     }
 
-    private func executeForOfBody(
-        _ iterator: JSIteratorRecord,
+    private func executeIterationBody(
+        _ iterator: JSIterationSource,
         binding: JSIterationBinding,
         body: JSStatement,
         labels: [String],
@@ -628,14 +633,14 @@ final class JSAsyncExecution: JSReferenceHolder {
                 while true {
                     if let result {
                         var value = frame.value(at: depth + 1)
-                        let exit = try interpreter.forOfExit(result, record, labels, &value)
+                        let exit = try interpreter.iterationExit(result, record, labels, &value)
                         frame.place(.value(value), at: depth + 1)
                         if let exit {
                             finish(.success(exit))
                             return
                         }
                     }
-                    guard let item = try interpreter.iteratorStep(record) else {
+                    guard let item = try record.next(using: interpreter) else {
                         finish(.success(.normal(frame.value(at: depth + 1))))
                         return
                     }
@@ -1702,8 +1707,8 @@ final class JSAsyncExecution: JSReferenceHolder {
         case .for(let initializer, let test, let update, let body, _):
             return initializer.map(containsAwait) == true || test.map(containsAwait) == true
                 || update.map(containsAwait) == true || containsAwait(body)
-        case .forIn(_, let target, let object, let body, let isOf):
-            return containsAwait(object) || (isOf && containsAwait(target)) || containsAwait(body)
+        case .forIn(_, let target, let object, let body, _):
+            return containsAwait(object) || containsAwait(target) || containsAwait(body)
         case .try(let block, let parameter, let handler, let finalizer):
             return block.statements.contains(where: containsAwait) || parameter.map(containsAwait) == true
                 || handler?.statements.contains(where: containsAwait) == true

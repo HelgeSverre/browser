@@ -40,6 +40,57 @@ struct JSSwitchSearch {
     }
 }
 
+/// A for-in loop enumerates one prototype at a time. Snapshot each holder's keys
+/// when it is reached, then check existence and enumerability at each step.
+final class JSPropertyEnumeration: JSReferenceHolder {
+    private var holder: JSObject?
+    private var keys: ArraySlice<String> = []
+    private var visited: Set<String> = []
+
+    init(_ subject: JSValue, using interpreter: JSInterpreter) throws {
+        guard !JSInterpreter.isNullish(subject) else { return }
+        holder = try interpreter.toObject(subject)
+        if let holder { keys = try interpreter.ownStringKeys(holder)[...] }
+    }
+
+    func visitReferences(_ graph: inout JSReferenceGraph) { graph.visit(holder) }
+
+    func next(using interpreter: JSInterpreter) throws -> JSValue? {
+        while let current = holder {
+            while let key = keys.popFirst() {
+                try interpreter.step()
+                guard let property = try interpreter.getOwnProperty(current, .string(key)),
+                    visited.insert(key).inserted, property.enumerable
+                else { continue }
+                return .string(key)
+            }
+            holder = try interpreter.getPrototypeOf(current)
+            if let holder { keys = try interpreter.ownStringKeys(holder)[...] }
+        }
+        return nil
+    }
+}
+
+enum JSIterationSource {
+    case keys(JSPropertyEnumeration)
+    case values(JSIteratorRecord)
+
+    init(_ subject: JSValue, isOf: Bool, using interpreter: JSInterpreter) throws {
+        if isOf {
+            self = .values(try interpreter.getIterator(subject))
+        } else {
+            self = .keys(try JSPropertyEnumeration(subject, using: interpreter))
+        }
+    }
+
+    func next(using interpreter: JSInterpreter) throws -> JSValue? {
+        switch self {
+        case .keys(let keys): return try keys.next(using: interpreter)
+        case .values(let record): return try interpreter.iteratorStep(record)
+        }
+    }
+}
+
 /// The right-hand side of a for-in/of loop sees uninitialized lexical names.
 /// Each iteration binds the same pattern in a fresh environment.
 struct JSIterationBinding {
@@ -345,42 +396,26 @@ extension JSInterpreter {
             try execute(body, in: binding.bind(item, using: self, in: scope))
         }
 
-        if isOf {
-            let record = try getIterator(subject)
-            while let item = try iteratorStep(record) {
-                let result = Result { try iteration(item) }
-                if let exit = try forOfExit(result, record, labels, &value) { return exit }
-            }
-            return .normal(value)
-        }
-
-        if JSInterpreter.isNullish(subject) { return .normal(.undefined) }
-        var visited: Set<String> = []
-        var current: JSObject? = try toObject(subject)
-        while let holder = current {
-            for key in try ownStringKeys(holder) {
-                try step()
-                // A key is visited once, and only if it still exists when its turn comes.
-                guard let property = try getOwnProperty(holder, .string(key)),
-                    visited.insert(key).inserted, property.enumerable
-                else { continue }
-                if case .exit(let exit) = loopStep(try iteration(.string(key)), labels, &value) {
-                    return exit
-                }
-            }
-            current = try getPrototypeOf(holder)
+        let source = try JSIterationSource(subject, isOf: isOf, using: self)
+        while let item = try source.next(using: self) {
+            let result = Result { try iteration(item) }
+            if let exit = try iterationExit(result, source, labels, &value) { return exit }
         }
         return .normal(value)
     }
 
     /// A normal completion or matching continue advances the iterator. All script
     /// exits close it, with an original throw taking precedence over a close error.
-    func forOfExit(
+    func iterationExit(
         _ result: Result<JSCompletion, Error>,
-        _ record: JSIteratorRecord,
+        _ source: JSIterationSource,
         _ labels: [String],
         _ value: inout JSValue
     ) throws -> JSCompletion? {
+        guard case .values(let record) = source else {
+            if case .exit(let exit) = loopStep(try result.get(), labels, &value) { return exit }
+            return nil
+        }
         if case .failure(let abrupt as JSGeneratorReturn) = result {
             try iteratorClose(record)
             throw abrupt

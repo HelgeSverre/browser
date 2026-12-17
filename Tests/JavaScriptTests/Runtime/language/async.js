@@ -157,6 +157,17 @@ describe("async functions", () => {
         expect([first.value, second.value]).toEqual([7, undefined]);
     });
 
+    test("for-in resumes pattern defaults without revisiting deleted or inherited keys", async () => {
+        const source = { __proto__: { a: 3, c: 4 }, a: 1, b: 2 };
+        const entries = [];
+        for (const key in source) {
+            const [value = await key] = key === "a" ? [7] : [];
+            delete source.b;
+            entries.push([key, value]);
+        }
+        expect(entries).toEqual([["a", 7], ["c", "c"]]);
+    });
+
     test("rejection skips binding and a throwing default closes the iterator before rejecting", () => {
         const trace = [];
         const items = {

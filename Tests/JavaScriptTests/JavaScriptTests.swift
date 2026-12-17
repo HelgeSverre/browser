@@ -970,6 +970,7 @@ struct JavaScriptTests {
             "label: while (true) { if (await never) break label }",
             "do {} while (await never)",
             "for (const item of [local]) await item.never",
+            "for (const key in local) { const [item = await never] = [] }",
             "for (const item of await never) {}",
             "for (let item = local; ; ) await never",
             "for (let item = local; await never; ) {}",
