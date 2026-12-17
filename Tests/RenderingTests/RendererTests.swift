@@ -1205,7 +1205,13 @@ final class RendererTests: XCTestCase {
         )
         let software = try SoftwareRenderer.render(list)
         XCTAssertEqual(pixel(software, x: 0, y: 0), [58, 170, 117, 255])
-        XCTAssertEqual(rgbaBytes(try MetalRenderer().render(list)), rgbaBytes(software))
+        let device = try XCTUnwrap(MTLCreateSystemDefaultDevice())
+        let preferred = MetalRenderer.Backdrop.preferred(on: device)
+        // Also exercise compositing without attachment reads on hosts that support them.
+        for mode in preferred == .copy ? [.copy] : [preferred, .copy] {
+            let renderer = try MetalRenderer(device: device, format: .rgba8Unorm, backdrop: mode)
+            XCTAssertEqual(rgbaBytes(try renderer.render(list)), rgbaBytes(software))
+        }
     }
 
     private func requireMetal() throws {
