@@ -51,6 +51,8 @@ public struct GroupEffects: Sendable {
 /// Sampling for a raster image as it is painted into its destination rectangle.
 public enum BitmapSampling: Sendable {
     case auto
+    /// Automatic sampling of a fractional rectangle in source pixel coordinates.
+    case cropped(CGRect)
     case crispEdges
     case pixelated
 }

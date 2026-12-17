@@ -86,6 +86,38 @@ final class RendererTests: XCTestCase {
         check(try MetalRenderer().render(result.displayList))
     }
 
+    func testCoverReducesTheSourceCropIndependentlyOfAncestorClips() throws {
+        let stripe: [UInt8] = (0..<32).flatMap { [0, UInt8($0 / 2 % 2) * 224, 0, 255] }
+        let source = try rgbaImage(
+            width: 32,
+            height: 12,
+            pixels: Array(repeating: stripe, count: 12).flatMap { $0 }
+        )
+        let layout = LayoutEngine.render(
+            HTMLParser.parse("<img src=a><div><img src=a></div><img src=a class=left>"),
+            css: """
+                body { margin: 0 }
+                img { display: block; width: 7px; height: 4px; object-fit: cover }
+                div { width: 2px; overflow: hidden }
+                .left { object-position: left }
+                """,
+            viewport: CGSize(width: 8, height: 12),
+            images: ["a": source]
+        )
+        func check(_ image: CGImage) {
+            // The centered crop encloses columns 5…26. Each adjacent pair
+            // contains one green and one black sample, regardless of outer clipping.
+            for x in 0..<7 {
+                XCTAssertEqual(pixel(image, x: x, y: 0), [0, 112, 0, 255])
+                XCTAssertEqual(pixel(image, x: x, y: 4), x < 2 ? [0, 112, 0, 255] : [255, 255, 255, 255])
+            }
+            XCTAssertEqual(pixel(image, x: 0, y: 8), [0, 56, 0, 255])
+        }
+        check(try SoftwareRenderer.render(layout.displayList))
+        try requireMetal()
+        check(try MetalRenderer().render(layout.displayList))
+    }
+
     func testImageRenderingScalesCanvasBeforeClippingItsPixels() throws {
         let canvas = try XCTUnwrap(CanvasBitmap(width: 2, height: 1, availableBytes: 8))
         let colors: [UInt8] = [255, 0, 0, 255, 0, 0, 255, 255]

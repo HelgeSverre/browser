@@ -17,15 +17,15 @@ enum ImageSampling {
 
     enum Preparation: Hashable {
         case original
-        case reduce(width: Int, height: Int)
+        case reduce(width: Int, height: Int, crop: CGRect? = nil)
         case replicate(width: Int, height: Int)
 
         func raster(from source: CGImage) -> Raster? {
             switch self {
             case .original:
                 return nil
-            case .reduce(let width, let height):
-                return ImageSampling.resize(source, width: width, height: height)
+            case .reduce(let width, let height, let crop):
+                return ImageSampling.resize(source, width: width, height: height, crop: crop)
             case .replicate(let width, let height):
                 return Bitmap(source)?.replicated(width: width, height: height).raster
             }
@@ -41,6 +41,15 @@ enum ImageSampling {
                 return (.reduce(width: Int(reduced.width), height: Int(reduced.height)), .automatic)
             }
             return (.original, .automatic)
+        case .cropped(let crop):
+            // A display list can be replayed at a different scale. Its crop
+            // remains part of the image even when it no longer needs mips.
+            let width = size.width.rounded()
+            let height = size.height.rounded()
+            guard width > 0, height > 0, width * height <= Double(maximumPixels) else {
+                return (.original, .automatic)
+            }
+            return (.reduce(width: Int(width), height: Int(height), crop: crop), .automatic)
         case .crispEdges:
             return (.original, .nearest)
         case .pixelated:
@@ -82,27 +91,43 @@ enum ImageSampling {
         return bitmap.raster
     }
 
-    static func resize(_ source: CGImage, width: Int, height: Int) -> Raster? {
+    static func resize(_ source: CGImage, width: Int, height: Int, crop: CGRect? = nil) -> Raster? {
+        let bounds = CGRect(x: 0, y: 0, width: source.width, height: source.height)
+        let region = crop ?? bounds
+        let subset = region.integral.intersection(bounds)
         guard width > 0, height > 0, width <= maximumPixels / height,
             source.width > 0, source.height > 0, source.width <= maximumPixels / source.height,
-            var bitmap = Bitmap(source)
+            region.width >= 1, region.height >= 1, !subset.isEmpty,
+            var bitmap = Bitmap(source, subset: subset)
         else { return nil }
         // A prepared image covers whole source blocks, including the partial
         // block on an odd edge. Intermediate box mips themselves round down.
         var divisor = 1
-        while source.width / (divisor * 2) >= width, source.height / (divisor * 2) >= height {
+        while min(region.width, subset.width) >= CGFloat(width * divisor * 2),
+            min(region.height, subset.height) >= CGFloat(height * divisor * 2)
+        {
             divisor *= 2
         }
-        let levelWidth = (source.width + divisor - 1) / divisor
-        let levelHeight = (source.height + divisor - 1) / divisor
+        let levelWidth = (bitmap.width + divisor - 1) / divisor
+        let levelHeight = (bitmap.height + divisor - 1) / divisor
         while bitmap.width / 2 >= levelWidth, bitmap.height / 2 >= levelHeight {
             bitmap = bitmap.halfSize()
         }
         if bitmap.width != levelWidth || bitmap.height != levelHeight {
             bitmap = bitmap.interpolated(width: levelWidth, height: levelHeight, pass: .preparation)
         }
-        if width != bitmap.width || height != bitmap.height {
-            bitmap = bitmap.interpolated(width: width, height: height, pass: .destination)
+        if width != bitmap.width || height != bitmap.height || region != subset {
+            // Retain the fractional edges within the integer source subset when
+            // mapping the centers of the output pixels into the prepared level.
+            let scaleX = CGFloat(width) / region.width
+            let scaleY = CGFloat(height) / region.height
+            let target = CGRect(
+                x: (subset.minX - region.minX) * scaleX,
+                y: (subset.minY - region.minY) * scaleY,
+                width: subset.width * scaleX,
+                height: subset.height * scaleY
+            )
+            bitmap = bitmap.interpolated(width: width, height: height, pass: .destination, target: target)
         }
         return bitmap.raster
     }
@@ -122,9 +147,16 @@ enum ImageSampling {
             pixels = Array(repeating: .zero, count: width * height)
         }
 
-        init?(_ source: CGImage) {
-            self.init(width: source.width, height: source.height)
-            let bounds = CGRect(x: 0, y: 0, width: width, height: height)
+        init?(_ source: CGImage, subset: CGRect? = nil) {
+            let portion = subset ?? CGRect(x: 0, y: 0, width: source.width, height: source.height)
+            self.init(width: Int(portion.width), height: Int(portion.height))
+            // Quartz draws bottom-up. The subset is measured from the top.
+            let bounds = CGRect(
+                x: -portion.minX,
+                y: portion.maxY - CGFloat(source.height),
+                width: CGFloat(source.width),
+                height: CGFloat(source.height)
+            )
             let success = pixels.withUnsafeMutableBytes { storage in
                 guard
                     let context = CGContext(
@@ -170,7 +202,8 @@ enum ImageSampling {
             case destination
         }
 
-        func interpolated(width: Int, height: Int, pass: Pass) -> Bitmap {
+        func interpolated(width: Int, height: Int, pass: Pass, target: CGRect? = nil) -> Bitmap {
+            let rect = target ?? CGRect(x: 0, y: 0, width: width, height: height)
             // Leave eight bits for the channel. Preparation uses the remaining
             // twelve bits per axis. The final scanline pass truncates to four.
             let preparing = pass == .preparation
@@ -188,14 +221,16 @@ enum ImageSampling {
             }
             let dx =
                 preparing
-                ? Double(self.width) / Double(width) : Double(1 / (Float(width) / Float(self.width)))
-            let scaleY = Float(height) / Float(self.height)
-            let horizontal = (0..<width).map { sample((Double($0) + 0.5) * dx, limit: self.width) }
+                ? Double(self.width) / Double(width) : Double(1 / (Float(rect.width) / Float(self.width)))
+            let scaleY = Float(rect.height) / Float(self.height)
+            let horizontal = (0..<width).map {
+                sample((Double($0) + 0.5 - rect.minX) * dx, limit: self.width)
+            }
             for y in 0..<height {
                 let center =
                     preparing
                     ? (Double(y) + 0.5) * Double(self.height) / Double(height)
-                    : Double((Float(y) + 0.5) / scaleY)
+                    : Double((Float(y) + 0.5 - Float(rect.minY)) / scaleY)
                 let v = sample(center, limit: self.height)
                 let top = v.lower * self.width
                 let bottom = v.upper * self.width
