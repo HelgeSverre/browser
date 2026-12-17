@@ -40,7 +40,7 @@ final class EventInterfaces {
     private(set) lazy var targetPrototype = installTarget()
     private(set) lazy var signalPrototype = ScriptAbortSignal.install(in: context, events: self)
     private(set) lazy var listeners = ScriptEventListeners(context: context) {
-        [weak self] callback, event, handler in
+        [weak self] listener, event, handler in
         guard let self else { return }
         defer { afterCallback() }
         let object = wrap(event)
@@ -53,7 +53,14 @@ final class EventInterfaces {
                 legacy = errorFields.handlerArguments(for: object)
             }
             let result = try context.reportingExceptions(to: reportThrownValue) {
-                try context.invoke(callback, this: receiver, arguments: legacy ?? [.object(object)])
+                if !handler, !listener.isCallable {
+                    return try context.invokeMethod("handleEvent", on: listener, arguments: [.object(object)])
+                }
+                return try context.invoke(
+                    context.callback(from: listener),
+                    this: receiver,
+                    arguments: legacy ?? [.object(object)]
+                )
             }
             if handler, case .boolean(let flag) = result, flag == (legacy != nil) {
                 event.preventDefault()

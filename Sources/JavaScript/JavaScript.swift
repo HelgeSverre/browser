@@ -15,6 +15,7 @@ public enum JSValue: CustomStringConvertible {
     case symbol(JSSymbol)
 
     package var isTruthy: Bool { JSInterpreter.toBoolean(self) }
+    package var isCallable: Bool { JSInterpreter.isCallable(self) }
 
     public var description: String {
         switch self {
@@ -385,6 +386,17 @@ public final class JSContext {
         arguments: [JSValue] = []
     ) throws -> JSValue {
         try perform { try invokeCallback(callback, this: receiver, arguments: arguments) }
+    }
+
+    /// Property access can itself run script. Keep lookup and invocation in
+    /// the same activation and report a thrown getter like a thrown method.
+    package func invokeMethod(_ name: String, on receiver: JSValue, arguments: [JSValue]) throws -> JSValue {
+        try perform {
+            try interpreter.withActivation {
+                let method = try property(name, of: receiver)
+                return try invokeCallback(callback(from: method), this: receiver, arguments: arguments)
+            }
+        }
     }
 
     /// A host method returning to script must propagate the original thrown value.
