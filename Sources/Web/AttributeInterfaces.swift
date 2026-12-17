@@ -14,6 +14,7 @@ private final class AttributeView {
         self.owner = owner
     }
 
+    var document: Node? { owner?.ownerDocument ?? detachedDocument }
     var value: String { owner?.attributeList[name] ?? detachedValue }
 
     static func from(_ receiver: JSValue?) throws -> AttributeView {
@@ -47,7 +48,7 @@ private final class AttributeView {
         interface.getter("ownerDocument") { [weak bridge] receiver in
             let attribute = try from(receiver)
             guard let bridge else { return .null }
-            return bridge.wrap(attribute.owner?.ownerDocument ?? attribute.detachedDocument)
+            return bridge.wrap(attribute.document)
         }
         for key in ["value", "nodeValue", "textContent"] {
             interface.accessor(
@@ -160,6 +161,10 @@ final class AttributeInterfaces {
     private let attrPrototype: JSObject
     private let mapPrototype: JSObject
     private var collections: [ObjectIdentifier: JSObject] = [:]
+
+    static func ownerDocument(of receiver: JSValue) throws -> Node? {
+        try AttributeView.from(receiver).document
+    }
 
     static func isAttribute(_ receiver: JSValue) -> Bool {
         guard case .object(let object) = receiver else { return false }

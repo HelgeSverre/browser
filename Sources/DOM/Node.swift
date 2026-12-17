@@ -44,6 +44,18 @@ public final class Node: DOMEventTarget {
             if let parent { ownerDocument = parent.nodeDocument }
         }
     }
+    /// A parsed document's mode is fixed even if script removes or replaces its doctype.
+    package var quirksMode = false
+    package final class DoctypeIdentifiers {
+        package let publicID: String
+        package let systemID: String
+
+        package init(publicID: String, systemID: String) {
+            self.publicID = publicID
+            self.systemID = systemID
+        }
+    }
+    package var doctypeIdentifiers: DoctypeIdentifiers?
     package private(set) var templateContents: Node?
     package var nodeDocument: Node? { tag == "#document" ? self : ownerDocument }
 

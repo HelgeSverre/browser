@@ -111,7 +111,7 @@ private func parseCases(_ contents: String) -> [TreeCase] {
         while index < lines.count, !lines[index].isEmpty, lines[index] != "#data" {
             if lines[index].hasPrefix("| ") {
                 let line = String(lines[index].dropFirst(2))
-                if line != "<!DOCTYPE html>" { expected.append(line) }
+                expected.append(line)
             } else if !expected.isEmpty {
                 // WPT's tree format carries literal newlines in text/comment
                 // data as continuation lines without another `| ` prefix.
@@ -140,6 +140,8 @@ private func serialize(_ document: Node) -> [String] {
 
 private func serialize(_ node: Node, indent: String, into result: inout [String]) {
     switch node.tag {
+    case "#doctype":
+        result.append("\(indent)<!DOCTYPE \(node.data)>")
     case "#text":
         result.append("\(indent)\"\(node.data)\"")
     case "#comment":

@@ -34,6 +34,12 @@ extension ScriptBridge {
     }
 
     func installNodePrototype(on prototype: JSHostInterface) {
+        prototype.getter("baseURI") { [weak self] receiver in
+            guard let self else { return .undefined }
+            let owner =
+                try treeNode(from: receiver)?.nodeDocument ?? AttributeInterfaces.ownerDocument(of: receiver)
+            return .string(baseURL(for: owner)?.href ?? "")
+        }
         prototype.getter("parentElement") { [weak self] receiver in
             guard let self else { return .undefined }
             guard let parent = try treeNode(from: receiver)?.parent, parent.isElement else { return .null }
