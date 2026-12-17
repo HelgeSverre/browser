@@ -286,12 +286,12 @@ indirect enum JSStatement {
         body: JSStatement,
         iteration: JSIterationKind
     )
-    case `break`(String?)
-    case `continue`(String?)
+    case `break`(JSName?)
+    case `continue`(JSName?)
     case `throw`(JSExpression)
     case `try`(JSBlockNode, parameter: JSPattern?, handler: JSBlockNode?, finalizer: JSBlockNode?)
     case `switch`(JSExpression, [JSSwitchCase], JSDeclarations)
-    case labeled(String, JSStatement)
+    case labeled(JSName, JSStatement)
     case with(JSExpression, JSStatement)
     case debugger
     case empty

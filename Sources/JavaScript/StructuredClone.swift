@@ -446,9 +446,11 @@ struct JSStructuredCloneReconstructor {
                 length = nil
                 properties = values
             }
-            var names: Set<String> = []
+            var names: Set<JSName> = []
             for property in properties {
-                guard names.insert(property.name).inserted else { throw JSStructuredCloneError.invalidGraph }
+                guard names.insert(JSName(property.name)).inserted else {
+                    throw JSStructuredCloneError.invalidGraph
+                }
                 if let length,
                     property.name == "length" || (JSObject.arrayIndex(property.name) ?? -1) >= length
                 {

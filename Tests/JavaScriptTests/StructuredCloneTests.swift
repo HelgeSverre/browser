@@ -107,6 +107,8 @@ struct StructuredCloneTests {
             """
             var reads = [];
             var source = [1, 2, 3];
+            source.K = 7;
+            source.K = 2;
             Object.defineProperty(source, "0", {
                 get() {
                     reads.push("first");
@@ -128,6 +130,7 @@ struct StructuredCloneTests {
 
         let receiver = JSContext()
         receiver.setGlobal("copy", value: try receiver.reconstructStructuredClone(clone))
+        #expect(try receiver.evaluate("copy.K - copy.K").description == "5")
         #expect(
             try receiver.evaluate(
                 "copy.length === 3 && copy[0] === 1 && copy[1] === 2 && !(2 in copy) && !('hidden' in copy)"
