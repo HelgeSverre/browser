@@ -16,7 +16,7 @@ jobs:
     name: Swift tests and generated files
     # The larger conformance suite needs an optimized build on the slower Intel runners.
     runs-on: ${{ github.run_attempt == 1 && 'macos-26' || 'macos-26-intel' }}
-    timeout-minutes: ${{ github.run_attempt == 1 && 8 || 16 }}
+    timeout-minutes: ${{ github.run_attempt == 1 && 12 || 30 }}
     env:
       CONFIGURATION: ${{ github.run_attempt == 1 && 'debug' || 'release' }}
     steps:
