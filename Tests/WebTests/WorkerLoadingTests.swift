@@ -2,7 +2,8 @@ import Foundation
 import Networking
 import Synchronization
 import Testing
-import Web
+
+@testable import Web
 
 @Suite("Worker script loading", .serialized)
 struct WorkerLoadingTests {
@@ -17,6 +18,10 @@ struct WorkerLoadingTests {
 
     private func drain(_ page: Page, until expected: String) async throws {
         defer { page.close() }
+        try await waitForTitle(page, expected)
+    }
+
+    private func waitForTitle(_ page: Page, _ expected: String) async throws {
         let deadline = ContinuousClock.now + .seconds(2)
         while page.title != expected, ContinuousClock.now < deadline, page.diagnostics.isEmpty {
             if try await page.runDueTask(session: session) == nil {
@@ -208,6 +213,182 @@ struct WorkerLoadingTests {
         #expect(bytes.value(forHTTPHeaderField: "Referer") == nil)
     }
 
+    private func runChecks(_ checks: String, worker: String?) async throws {
+        let script =
+            worker.map {
+                "const w = new Worker('\($0)'); w.onmessage = e => document.title = e.data;"
+            } ?? checks
+        let page = try await load(script)
+        try await drain(page, until: "passed")
+    }
+
+    @Test(arguments: [false, true])
+    func responseMethodsConsumeOnlyTheirReceiver(inWorker: Bool) async throws {
+        try await runChecks(WorkerTransport.bodyChecks, worker: inWorker ? "bodies.js" : nil)
+    }
+
+    @Test(arguments: [false, true])
+    func constructedResponsesSnapshotTheirBodyAndOwnTheirHeaders(inWorker: Bool) async throws {
+        try await runChecks(WorkerTransport.constructorChecks, worker: inWorker ? "response.js" : nil)
+    }
+
+    @Test func responseInitializationConvertsArgumentsAndRejectsInvalidFields() async throws {
+        let page = try await load(
+            #"""
+            function rejects(error, operation) {
+              try { operation(); } catch (e) { return e instanceof error; }
+              return false;
+            }
+            const bytes = new Uint8Array([65]);
+            const response = new Response(bytes, {
+              get headers() { bytes[0] = 66; return {x: " y "}; },
+              status: 65536 + 404, statusText: "Missing"
+            });
+            bytes[0] = 67;
+            const invalid = [{statusText: "\n"}, {statusText: "\u0100"}, {headers: [["x"]]}, {headers: [null]},
+              {headers: {"bad name": "a"}}, {headers: {x: "a\r\nb"}}, {headers: {x: "\0"}},
+              {headers: {x: "\u0100"}}, {headers: {"set-cookie": "a\nb"}}, {headers: 1}];
+            const token = {};
+            let same = false;
+            try { new Response(null, {headers: {get [Symbol.iterator]() { throw token; }}}); }
+            catch (e) { same = e === token; }
+            const checks = [
+              same,
+              rejects(TypeError, () => Response()),
+              [199, 600].every(status => rejects(RangeError, () => new Response(null, {status}))),
+              [204, 205, 304].every(status => rejects(TypeError, () => new Response("", {status}))),
+              invalid.every(init => rejects(TypeError, () => new Response(null, init))),
+              rejects(TypeError, () => response.headers.get("bad name")),
+              rejects(TypeError, () => response.headers.set("x", "bad\nvalue")),
+              rejects(TypeError, () => response.headers.has.call({}, "x")),
+              response.status === 404 && !response.ok && response.headers.get("x") === "y"
+            ];
+            response.text().then(text => document.title = checks.every(Boolean) ? text : checks.join());
+            """#
+        )
+        try await drain(page, until: "B")
+    }
+
+    @Test(arguments: [false, true])
+    func webAssemblyConsumesFetchResponsesInTheCallingRealm(inWorker: Bool) async throws {
+        try await runChecks(WorkerTransport.wasmChecks, worker: inWorker ? "wasm.js" : nil)
+    }
+
+    enum Ending { case complete, invalid, disconnected, closed }
+
+    @Test(arguments: [false, true], [Ending.complete, .invalid, .disconnected, .closed])
+    func streamedCompilationWaitsForTheFinalChunk(inWorker: Bool, ending: Ending) async throws {
+        let page = try await load(
+            inWorker
+                ? "const w = new Worker('stream.js'); w.onmessage = e => document.title = e.data;"
+                : WorkerTransport.streamChecks
+        )
+        defer { page.close() }
+        try await waitForTitle(page, "reading")
+        if !inWorker {
+            let bridge = try #require(page.scripts)
+            let compilation = try #require(bridge.fetches.readers.values.first?.compilation)
+            let deadline = ContinuousClock.now + .seconds(2)
+            while compilation.validatedFunctionCount == 0 && ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(1))
+            }
+            #expect(compilation.validatedFunctionCount == 1)
+        }
+        let stream = try #require(WorkerTransport.held.withLock { $0?.transport })
+        defer { WorkerTransport.held.withLock { $0 = nil } }
+        if ending == .closed {
+            page.close()
+            let deadline = ContinuousClock.now + .seconds(2)
+            while !WorkerTransport.cancelled.withLock({ $0 }), ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(1))
+            }
+            #expect(WorkerTransport.cancelled.withLock { $0 })
+            return
+        }
+        // A malformed section is a compile error only if the transfer succeeds.
+        stream.client?.urlProtocol(stream, didLoad: ending == .complete ? Data([0, 2, 1, 97]) : Data([255]))
+        if ending == .disconnected {
+            stream.client?.urlProtocol(stream, didFailWithError: URLError(.networkConnectionLost))
+            try await waitForTitle(page, "readingTypeError")
+            return
+        }
+        stream.client?.urlProtocolDidFinishLoading(stream)
+        try await waitForTitle(page, ending == .complete ? "reading/import/9" : "readingCompileError")
+    }
+
+    @Test func ordinaryBodyReadRejectsWhenTheConnectionClosesAfterHeaders() async throws {
+        let page = try await load(
+            """
+            fetch("held.wasm").then(r => {
+              const read = r.text();
+              document.title = r.bodyUsed ? "reading" : "unused";
+              return read;
+            }).then(() => document.title = "unexpected", e => document.title = e.name);
+            """
+        )
+        defer { page.close() }
+        try await waitForTitle(page, "reading")
+        let stream = try #require(WorkerTransport.held.withLock { $0?.transport })
+        defer { WorkerTransport.held.withLock { $0 = nil } }
+        stream.client?.urlProtocol(stream, didFailWithError: URLError(.networkConnectionLost))
+        try await waitForTitle(page, "TypeError")
+    }
+
+    @Test func invalidModulesStillCountTowardsTheCumulativeByteLimit() async throws {
+        let page = try await load(
+            """
+            const read = () => WebAssembly.compileStreaming(fetch("large.wasm")).catch(e => e.name);
+            Promise.all([read(), read()]).then(errors =>
+              fetch("empty").catch(e => document.title = errors.join("/") + "/" + e.name)
+            );
+            """
+        )
+        try await drain(page, until: "CompileError/CompileError/TypeError")
+        #expect(!WorkerTransport.requests.withLock { $0.contains { $0.url?.path == "/dir/empty" } })
+    }
+
+    @Test func openResponseBodiesRetainTheirFetchCapacity() async throws {
+        let page = try await load(
+            """
+            let opened = 0;
+            for (let i = 0; i < 32; i++) {
+              fetch("open").then(() => {
+                document.title = String(++opened);
+                if (opened === 6) fetch("empty").catch(e => document.title = e.name);
+              });
+            }
+            """
+        )
+        try await drain(page, until: "TypeError")
+        #expect(WorkerTransport.requests.withLock { $0.count } == 6)
+    }
+
+    @Test func nativeBodyReadsUseOriginalMetadataAndConsumeTheScriptBody() async throws {
+        let page = try await load(
+            """
+            fetch("detail").then(response => {
+              response.headers.get = () => "overridden";
+              Object.defineProperty(response, "status", { value: 200 });
+              readBody(response);
+              return response.text().catch(e => { document.title = e.name + "/" + response.bodyUsed; });
+            });
+            """
+        )
+        let bridge = try #require(page.scripts)
+        bridge.context.setHostFunction("readBody") { [weak bridge] args in
+            let state = try ScriptResponse.require(args[0])
+            #expect(state.status == 404 && !state.ok)
+            #expect(state.type == "basic")
+            #expect(state.contentType == "text/plain; charset=utf-8")
+            try state.consume { result in
+                #expect(try result.get() == Data("missing".utf8))
+                _ = try bridge?.context.evaluate("document.title += '/read'")
+            }
+            return .undefined
+        }
+        try await drain(page, until: "TypeError/true/read")
+    }
+
     @Test func workerTimersCheckpointMicrotasksAndRespectCancellation() async throws {
         let page = try await load(
             """
@@ -219,7 +400,9 @@ struct WorkerLoadingTests {
         try await drain(page, until: "first/job/tick/tick")
     }
 
-    @Test(arguments: ["pending.js", "wait.js", "wait-module.js", "wait-dynamic.js", "wait-fetch.js"])
+    @Test(arguments: [
+        "pending.js", "wait.js", "wait-module.js", "wait-dynamic.js", "wait-fetch.js", "burst.js",
+    ])
     func ownerShutdownCancelsNetworkRequests(_ entry: String) async throws {
         let page = try await load(
             """
@@ -234,7 +417,13 @@ struct WorkerLoadingTests {
         {
             try await Task.sleep(for: .milliseconds(1))
         }
-        if entry == "wait-dynamic.js" || entry == "wait-fetch.js" {
+        if entry == "burst.js" {
+            let workers = try #require(page.scripts?.workers)
+            while !workers.hasBlockedWorker, ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(1))
+            }
+            #expect(workers.hasBlockedWorker)
+        } else if entry == "wait-dynamic.js" || entry == "wait-fetch.js" {
             while page.title != "responsive", ContinuousClock.now < deadline {
                 if try await page.runDueTask(session: session) == nil {
                     try await Task.sleep(for: .milliseconds(1))
@@ -251,9 +440,136 @@ struct WorkerLoadingTests {
 }
 
 private final class WorkerTransport: URLProtocol, @unchecked Sendable {
+    // Once published, only the test drives further protocol callbacks.
+    struct Held: @unchecked Sendable { let transport: WorkerTransport }
+    static let held = Mutex<Held?>(nil)
+    static let streamChecks = """
+        let log = "";
+        const report = value => {
+          log += value;
+          if (typeof document === "undefined") postMessage(log);
+          else document.title = log;
+        };
+        fetch("held.wasm").then(response => {
+          const job = WebAssembly.instantiateStreaming(response, {
+            get e() { report("/import"); return {f: n => n * 2}; }
+          });
+          setTimeout(() => report(response.bodyUsed ? "reading" : "unread"), 0);
+          return job;
+        }).then(pair => report("/" + pair.instance.exports.g(4)), e => report(e.name));
+        """
+    private static func reporting(_ checks: String) -> String {
+        """
+        async function check() {
+          \(checks)
+        }
+        const report = result => typeof document === "undefined" ? postMessage(result) : document.title = result;
+        check().then(report, e => report(String(e)));
+        """
+    }
+
+    static let constructorChecks = reporting(
+        """
+          const r = new Response("hé", {status: 201, statusText: "Created", headers: [
+            ["X-Test", " one "], ["x-test", "two"], ["Set-Cookie", "a=b"]
+          ]});
+          if (r.status !== 201 || r.statusText !== "Created" || !r.ok || r.type !== "default" ||
+              r.url !== "" || r.redirected || r.bodyUsed) return "metadata";
+          if (r.headers !== r.headers || r.headers.has("set-cookie") || r.headers.get("X-TEST") !== "one, two" ||
+              r.headers.get("content-type") !== "text/plain;charset=UTF-8") return "headers";
+          if (await r.text() !== "hé" || !r.bodyUsed || await r.text().catch(e => e.name) !== "TypeError") return "text";
+          const bytes = new Uint8Array([88,65,66,89]);
+          const view = new Response(new DataView(bytes.buffer, 1, 2));
+          const copy = new Response(bytes.buffer, {headers: {"Content-Type":"text/plain"}});
+          bytes[1] = 0;
+          if (view.headers.has("content-type") || await view.text() !== "AB" || await copy.text() !== "XABY") return "copy";
+          for (const empty of [new Response(), new Response(null, {status: 204})]) {
+            if (await empty.text() !== "" || (await empty.arrayBuffer()).byteLength || empty.bodyUsed) return "null";
+          }
+          const emptyBytes = new Response(new Uint8Array([]));
+          await emptyBytes.text();
+          if (!emptyBytes.bodyUsed) return "empty";
+          const detached = new Response(bytes, {
+            get status() { structuredClone(bytes.buffer, {transfer: [bytes.buffer]}); return 200; }
+          });
+          if ((await detached.bytes()).length !== 0 || !detached.bodyUsed) return "detached";
+          const network = await fetch("detail");
+          try { network.headers.delete("content-type"); return "immutable"; }
+          catch (e) { if (!(e instanceof TypeError)) return "guard"; }
+          const h = new Response(null, {headers: network.headers}).headers;
+          if (!h.has("content-type")) return "copy headers";
+          h.delete("content-type");
+          h.set("x", "a");
+          h.append("x", "b");
+          h.set("set-cookie2", "a=b");
+          if (h.get("x") !== "a, b" || h.has("set-cookie2") || !network.headers.has("content-type")) return "edit";
+          const query = new Response(new URLSearchParams({q: "a b"}));
+          if (query.headers.get("Content-Type") !== "application/x-www-form-urlencoded;charset=UTF-8") return "form type";
+          return await query.text() === "q=a+b" ? "passed" : "query";
+        """
+    )
+
+    static let wasmChecks = reporting(
+        """
+          const W = WebAssembly, type = e => e instanceof TypeError;
+          const response = await fetch("callback.wasm");
+          response.arrayBuffer = () => { throw 1; };
+          response.headers.get = () => "text/plain";
+          if (await W.instantiateStreaming(response, null).catch(type) !== true || response.bodyUsed) return "imports";
+          const pending = W.compileStreaming(response);
+          if (response.bodyUsed || !(await pending instanceof W.Module) || !response.bodyUsed) return "compile";
+          if (await response.text().catch(type) !== true) return "second read";
+          const local = new Response(new Uint8Array([0,97,115,109,1,0,0,0]));
+          local.headers.set("Content-Type", "application/wasm");
+          if (!(await W.compileStreaming(local) instanceof W.Module) || !local.bodyUsed) return "local";
+          const imports = {e: {f: n => n * 2}};
+          const pair = await W.instantiateStreaming(fetch("https://other.example.test/dir/callback.wasm"), imports);
+          if (!(pair.module instanceof W.Module) || !(pair.instance instanceof W.Instance) ||
+              pair.instance.exports.g(4) !== 9) return "instantiate";
+          for (const path of ["wrong.js", "untyped", "parameters", "semicolon", "unavailable"]) {
+            const r = await fetch(path);
+            r.headers.get = () => "application/wasm";
+            Object.defineProperty(r, "ok", {value: true});
+            if (await W.compileStreaming(r).catch(type) !== true || r.bodyUsed) return path;
+          }
+          const used = await fetch("callback.wasm");
+          await used.arrayBuffer();
+          if (await W.instantiateStreaming(used, imports).catch(type) !== true) return "used";
+          const invalid = await fetch("invalid.wasm"), token = {};
+          const throwing = {get e() { throw token; }};
+          const bad = await W.instantiateStreaming(invalid, throwing).catch(e => e);
+          if (!(bad instanceof W.CompileError) || !invalid.bodyUsed) return "bytes";
+          const reason = await W.instantiateStreaming(fetch("callback.wasm"), throwing).catch(e => e);
+          if (reason !== token) return "getter";
+          const link = await W.instantiateStreaming(fetch("callback.wasm"), {e: {f: 2}}).catch(e => e);
+          if (!(link instanceof W.LinkError)) return "link";
+          const trap = await W.instantiateStreaming(fetch("trap.wasm")).catch(e => e);
+          return trap instanceof W.RuntimeError ? "passed" : "start";
+        """
+    )
+
+    static let bodyChecks = reporting(
+        """
+          const empty = await fetch("empty"), data = await fetch("/api/data"), none = await fetch("none");
+          if (await empty.text() !== "" || !empty.bodyUsed) return "empty";
+          const rejected = error => error instanceof TypeError;
+          if (await empty.arrayBuffer().catch(rejected) !== true) return "second read";
+          const read = empty.json.call(data), retry = data.text().catch(rejected);
+          if (!data.bodyUsed || (await read).number !== 7 || await retry !== true) return "borrow";
+          if (await none.text() !== "" || (await none.arrayBuffer()).byteLength !== 0 || none.bodyUsed) return "null";
+          const fake = Object.create(Response.prototype);
+          if (await Response.prototype.text.call(fake).catch(rejected) !== true) return "forged";
+          const get = Object.getOwnPropertyDescriptor(Response.prototype, "status").get;
+          if (get.call(none) !== 204) return "status";
+          try { get.call(fake); } catch (e) { if (e instanceof TypeError) return "passed"; }
+          return "forged status";
+        """
+    )
+
     static let requests = Mutex<[URLRequest]>([])
     static let cancelled = Mutex(false)
     static func session() -> BrowserSession {
+        held.withLock { $0 = nil }
         requests.withLock { $0.removeAll() }
         cancelled.withLock { $0 = false }
         let configuration = URLSessionConfiguration.ephemeral
@@ -263,7 +579,9 @@ private final class WorkerTransport: URLProtocol, @unchecked Sendable {
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func stopLoading() {
-        if request.url?.path == "/dir/pending.js" { Self.cancelled.withLock { $0 = true } }
+        if request.url?.path == "/dir/pending.js" || request.url?.path == "/dir/held.wasm" {
+            Self.cancelled.withLock { $0 = true }
+        }
     }
 
     override func startLoading() {
@@ -272,7 +590,40 @@ private final class WorkerTransport: URLProtocol, @unchecked Sendable {
         var status = 200
         var headers = ["Content-Type": "text/javascript"]
         var body = ""
+        var binary: Data?
         switch url.path {
+        case "/dir/stream.js": body = Self.streamChecks
+        case "/dir/open": body = "a"
+        case "/dir/held.wasm":
+            headers["Content-Type"] = "application/wasm"
+            binary = Data(ScriptWebAssemblyTests.callbackBytes)
+        case "/dir/large.wasm":
+            headers["Content-Type"] = "application/wasm"
+            binary = Data(repeating: 0, count: 16 * 1024 * 1024)
+        case "/dir/response.js": body = Self.constructorChecks
+        case "/dir/wasm.js": body = Self.wasmChecks
+        case "/dir/callback.wasm", "/dir/unavailable":
+            headers["Content-Type"] = " \tApplication/WASM\t "
+            headers["Access-Control-Allow-Origin"] = "*"
+            if url.path == "/dir/unavailable" { status = 503 }
+            binary = Data(ScriptWebAssemblyTests.callbackBytes)
+        case "/dir/invalid.wasm": headers["Content-Type"] = "application/wasm"
+        case "/dir/trap.wasm":
+            headers["Content-Type"] = "application/wasm"
+            // The start function executes unreachable.
+            binary = Data([
+                0, 97, 115, 109, 1, 0, 0, 0, 1, 4, 1, 96, 0, 0, 3, 2, 1, 0, 8, 1, 0, 10, 5, 1, 3, 0, 0, 11,
+            ])
+        case "/dir/untyped": headers = [:]
+        case "/dir/parameters": headers["Content-Type"] = "application/wasm; charset=utf-8"
+        case "/dir/semicolon": headers["Content-Type"] = "application/wasm;"
+        case "/dir/bodies.js": body = Self.bodyChecks
+        case "/dir/empty": break
+        case "/dir/none": status = 204
+        case "/dir/detail":
+            status = 404
+            headers["Content-Type"] = "text/plain; charset=utf-8"
+            body = "missing"
         case "/dir/fetch.js":
             status = 302
             headers["Location"] = "/api/main.js"
@@ -305,6 +656,13 @@ private final class WorkerTransport: URLProtocol, @unchecked Sendable {
                     setTimeout(() => postMessage(log.join('/')), 5);
                   }
                 }, 1);
+                """
+        case "/dir/burst.js":
+            body = """
+                fetch('pending.js');
+                setTimeout(() => {
+                  for (let i = 0; i < 200; ++i) postMessage(i);
+                }, 0);
                 """
         case "/dir/wait-fetch.js":
             body = "fetch('pending.js'); onmessage = () => setTimeout(() => postMessage('responsive'), 0)"
@@ -385,7 +743,12 @@ private final class WorkerTransport: URLProtocol, @unchecked Sendable {
         }
         let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: headers)!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-        client?.urlProtocol(self, didLoad: Data(body.utf8))
+        client?.urlProtocol(self, didLoad: binary ?? Data(body.utf8))
+        if url.path == "/dir/open" { return }
+        if url.path == "/dir/held.wasm" {
+            Self.held.withLock { $0 = Held(transport: self) }
+            return
+        }
         client?.urlProtocolDidFinishLoading(self)
     }
 }

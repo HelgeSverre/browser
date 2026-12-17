@@ -75,12 +75,12 @@ let package = Package(
             name: "WebAssemblyBindingsTests",
             dependencies: ["WebAssemblyBindings", "WebAssembly", "JavaScript"]
         ),
-        .testTarget(name: "NetworkingTests", dependencies: ["Networking"]),
+        .testTarget(name: "NetworkingTests", dependencies: ["Networking", "ConformanceSupport"]),
         .testTarget(name: "RenderingTests", dependencies: ["Rendering", "Graphics", "Layout", "HTML"]),
         .testTarget(name: "LayoutTests", dependencies: ["Layout", "Graphics", "CSS", "HTML", "DOM"]),
         .testTarget(
             name: "WebTests",
-            dependencies: ["Web", "Layout", "Graphics", "HTML", "DOM", "Networking"]
+            dependencies: ["Web", "Layout", "Graphics", "HTML", "DOM", "Networking", "ConformanceSupport"]
         ),
         .testTarget(name: "PixelTestTests", dependencies: ["PixelTest"]),
         .testTarget(name: "BrowserTests", dependencies: ["Browser", "DOM", "Layout", "Networking"]),

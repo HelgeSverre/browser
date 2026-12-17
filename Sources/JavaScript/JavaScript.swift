@@ -423,6 +423,37 @@ public final class JSContext {
         }
     }
 
+    /// Adopt a value or thenable using this realm's intrinsics. The reaction runs as a Promise job.
+    /// Forward failures with `reject(_:because:)` to retain the original JavaScript rejection value.
+    /// Errors thrown by the reaction itself are reported at the microtask checkpoint.
+    package func observePromise(
+        _ value: JSValue,
+        _ reaction: @escaping (Result<JSValue, any Error>) throws -> Void
+    ) throws {
+        try perform {
+            if case .object(let object) = value, let realm = object.realm, realm !== interpreter.realm {
+                throw JSError.type("promise input belongs to a different context")
+            }
+            try interpreter.withActivation {
+                let promise = try interpreter.promiseResolve(interpreter.realm.adopt(value))
+                let fulfilled = interpreter.makeBuiltin("", 1) { _, _, arguments, _ in
+                    try reaction(.success(arguments.at(0)))
+                    return .undefined
+                }
+                let rejected = interpreter.makeBuiltin("", 1) { _, _, arguments, _ in
+                    try reaction(.failure(JSThrow(value: arguments.at(0))))
+                    return .undefined
+                }
+                try interpreter.performPromiseThen(
+                    promise,
+                    onFulfilled: .object(fulfilled),
+                    onRejected: .object(rejected),
+                    capability: nil
+                )
+            }
+        }
+    }
+
     /// Resolves a host Promise with a realm-owned JavaScript value.
     package func resolve(_ promise: JSHostPromise, with value: JSValue) throws {
         try perform {
@@ -451,12 +482,16 @@ public final class JSContext {
     package func resolve(_ promise: JSHostPromise, json text: String) throws {
         try perform {
             let capability = try requireHostPromise(promise)
-            do {
-                let value = try interpreter.parseJSON(text)
-                _ = try interpreter.invoke(capability.resolve, this: .undefined, [value])
-            } catch {
-                guard let reason = interpreter.catchValue(for: error) else { throw error }
-                _ = try interpreter.invoke(capability.reject, this: .undefined, [reason])
+            // The parser charges steps before invoking the resolver. The host
+            // can enter here on a different thread from the previous script.
+            try interpreter.withActivation {
+                do {
+                    let value = try interpreter.parseJSON(text)
+                    _ = try interpreter.invoke(capability.resolve, this: .undefined, [value])
+                } catch {
+                    guard let reason = interpreter.catchValue(for: error) else { throw error }
+                    _ = try interpreter.invoke(capability.reject, this: .undefined, [reason])
+                }
             }
         }
     }

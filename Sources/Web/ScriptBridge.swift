@@ -119,7 +119,7 @@ final class ScriptBridge {
         datasetPrototype = context.installHostInterface("DOMStringMap")
         ruleInterfaces = RuleInterfaces(context)
         textEncoding = TextEncodingInstaller(context: context)
-        webAssembly = WebAssemblyHost(context: context)
+        webAssembly = WebAssemblyHost(context: context, consumeResponse: ScriptResponse.consumeWebAssembly)
         messages = ScriptMessageQueue()
         events = EventInterfaces(context: context)
         events.wrapNode = { [weak self] in self?.wrap($0) ?? .null }
