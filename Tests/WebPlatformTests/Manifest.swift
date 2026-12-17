@@ -49,12 +49,19 @@ struct Manifest: Decodable, Sendable {
                     throw InvalidManifest("Duplicate path or modified WPT input \(path)")
                 }
                 if kind == .support { continue }
-                if let window = entry.window {
-                    guard kind == .testharness, files.updateValue(window.page, forKey: window.path) == nil
-                    else {
-                        throw InvalidManifest("Invalid or duplicate window variant for \(path)")
+                if let script = entry.script {
+                    guard kind == .testharness else { throw InvalidManifest(path) }
+                    if let worker = script.worker,
+                        files.updateValue(worker.data, forKey: worker.path) != nil
+                    {
+                        throw InvalidManifest("Duplicate worker script \(worker.path)")
                     }
-                    tests.append(Test(path: window.path, reference: nil))
+                    for (url, page) in script.pages {
+                        guard files.updateValue(page, forKey: url) == nil else {
+                            throw InvalidManifest("Duplicate variant \(url)")
+                        }
+                        tests.append(Test(path: url, reference: nil))
+                    }
                     continue
                 }
                 guard (kind == .reftest) == (entry.reference != nil) else { throw InvalidManifest(path) }
@@ -82,7 +89,7 @@ struct Manifest: Decodable, Sendable {
         struct Entry {
             let hash: String
             let reference: String?
-            var window: AnyWindow?
+            var script: AnyScript?
         }
         var entries: [String: Entry] = [:]
 
@@ -91,8 +98,8 @@ struct Manifest: Decodable, Sendable {
                 let path = decoder.codingPath.map(\.stringValue).dropFirst(2).map { "/" + $0 }.joined()
                 let hash = try file.decode(String.self)
                 if path.hasSuffix(".any.js") {
-                    let window = try AnyWindow(source: path, variants: &file)
-                    entries[path] = Entry(hash: hash, reference: nil, window: window)
+                    let script = try AnyScript(source: path, variants: &file)
+                    entries[path] = Entry(hash: hash, reference: nil, script: script)
                     return
                 }
                 var item = try file.nestedUnkeyedContainer()
