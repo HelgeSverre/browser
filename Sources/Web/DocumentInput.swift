@@ -180,11 +180,24 @@ final class DocumentInteraction {
             let focused = focus.focused
             let target = focused ?? focus.activeElement ?? document
             let event = DOMEvent(type: down ? "keydown" : "keyup", bubbles: true, cancelable: true)
+            event.composed = true
             event.keyboard = details
             result.canceled = try !target.dispatchEvent(event)
             let pressed = keyboardPress.first
             if !down, details.code == "Space" { releaseKeyboardPress() }
             guard !result.canceled else { break }
+            if down, let focused,
+                try focus.textEditing.handle(
+                    details,
+                    in: focused,
+                    focused: {
+                        self.focus.focused === focused && self.focus.accepts(focused)
+                    }
+                )
+            {
+                result.handledKeyboardActivation = true
+                break
+            }
             if down, !details.modifiers.metaKey, !details.modifiers.ctrlKey,
                 ["Space", "Enter", "NumpadEnter", "ArrowUp", "ArrowDown"].contains(details.code),
                 let focused, canPick(focused)
@@ -204,6 +217,9 @@ final class DocumentInteraction {
             switch phase {
             case .move:
                 if let target { try send("mousemove", to: target, mouse: mouse) }
+                if mouse.buttons & 1 != 0, let focused = focus.focused {
+                    focus.textEditing.point(mouse, in: focused, dragging: true)
+                }
             case .boundary:
                 break
             case .down:
@@ -217,7 +233,11 @@ final class DocumentInteraction {
                 let allowed = try target.map { try send("mousedown", to: $0, mouse: mouse) } ?? true
                 result.canceled = !allowed
                 if allowed, mouse.button == 0 {
-                    focus.focusFromPointer(element(focusID))
+                    let field = element(focusID)
+                    focus.focusFromPointer(field)
+                    if let field, field === focus.focused {
+                        focus.textEditing.point(mouse, in: field, dragging: false)
+                    }
                     if let target, canPick(target) { result.selectPicker = openPicker(target) }
                 }
             case .up:
@@ -274,6 +294,7 @@ final class DocumentInteraction {
     }
 
     private func releasePress() {
+        focus.textEditing.endDrag()
         if let press, press.button == 0 { set(.active, from: press.path, to: []) }
         press = nil
     }

@@ -4,6 +4,7 @@ import Foundation
 /// A document keeps positions across layout tree replacements without retaining removed nodes.
 package final class ElementScrollOffsets {
     package var didScroll: ((Node) -> Void)?
+    package weak var caretToReveal: Node?
     private let positions = NSMapTable<Node, NSValue>(
         keyOptions: [.weakMemory, .objectPointerPersonality],
         valueOptions: .strongMemory
@@ -31,15 +32,18 @@ struct Overflow {
     let allowsWheelX: Bool
     let allowsWheelY: Bool
 
-    init(style: [String: String]) {
+    init(style: [String: String], node: Node) {
         let x = style["overflow-x"] ?? "visible"
         let y = style["overflow-y"] ?? "visible"
-        clipsX = x != "visible"
-        clipsY = y != "visible"
-        allowsWheelX = x == "auto" || x == "scroll"
-        allowsWheelY = y == "auto" || y == "scroll"
+        // The private editor clips and scrolls even with visible outer overflow.
+        let editor = node.isTextEntryControl
+        let multiline = editor && node.tag == "textarea"
+        clipsX = editor || x != "visible"
+        clipsY = editor || y != "visible"
+        allowsWheelX = x == "auto" || x == "scroll" || multiline && x == "visible"
+        allowsWheelY = y == "auto" || y == "scroll" || multiline && y == "visible"
         // The cascade computes both axes as scrollable when either one is.
-        scrollable = allowsWheelX || allowsWheelY || x == "hidden" || y == "hidden"
+        scrollable = editor || allowsWheelX || allowsWheelY || x == "hidden" || y == "hidden"
     }
 
     func clip(_ padding: CGRect) -> CGRect {
@@ -76,8 +80,21 @@ extension Box {
             overflowExtent.height = max(overflowExtent.height, child.frame.maxY + below - used.height)
         }
         guard isScrollContainer else { return }
+        if usesTextControl {
+            let field = TextControlGeometry(self, size: used)
+            textGeometry = field
+            overflowExtent = field.overflowExtent
+        }
         let previous = offsets[node]
         scrollOffset = clampedOffset(previous)
+        if offsets.caretToReveal === node, let field = textGeometry, let selection = node.textSelection {
+            offsets.caretToReveal = nil
+            let active =
+                selection.direction == .backward ? selection.range.lowerBound : selection.range.upperBound
+            let caret = field.caret(from: active, origin: scrolledContent(in: frame).origin)
+            let delta = caret.rect.revealOffset(in: contentBox(in: frame))
+            scrollOffset = clampedOffset(CGPoint(x: scrollOffset.x + delta.dx, y: scrollOffset.y + delta.dy))
+        }
         if scrollOffset != previous { offsets[node] = scrollOffset }
     }
 

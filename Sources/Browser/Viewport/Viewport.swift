@@ -637,11 +637,17 @@ final class Viewport: NSView, NSMenuItemValidation {
         enqueue(ViewportInput(action: .key(event)))
     }
 
+    private var focusedTextControl: FocusTarget? {
+        guard let focusedTargetID else { return nil }
+        return frameData?.programmaticFocusTargets.first { $0.id == focusedTargetID && $0.acceptsTextInput }
+    }
+
     private func handlesKeyboardActivation(_ event: NSEvent) -> Bool {
         switch event.keyDetails.code {
         case "Enter", "NumpadEnter", "Space": return true
         case "ArrowUp", "ArrowDown": return focusedTargetID != nil
-        default: return false
+        case "Tab": return false
+        default: return focusedTextControl != nil
         }
     }
 

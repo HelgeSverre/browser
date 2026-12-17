@@ -96,13 +96,15 @@ extension Node {
 
     /// A range replacement computes its own final selection, avoiding any
     /// observable move to the end between the old and new ranges.
-    func writeControlText(_ value: String, moveCursor: Bool) {
+    @discardableResult
+    func writeControlText(_ value: String, moveCursor: Bool) -> Bool {
         let old = controlValue
         let raw = tag == "textarea" ? value : sanitized(value, for: inputType)
         valueState = ControlValue(raw: raw, dirty: true)
-        guard !controlValue.utf8.elementsEqual(old.utf8) else { return }
+        guard !controlValue.utf8.elementsEqual(old.utf8) else { return false }
         if moveCursor { moveTextCursorToEnd() }
         formControlStateChanged()
+        return true
     }
 
     func valueAttributeChanged(_ key: String, oldValue: String?) {
@@ -121,7 +123,13 @@ extension Node {
             } else if oldMode == .value, newMode == .value, wasDirty {
                 valueState = ControlValue(raw: sanitized(prior, for: type), dirty: true)
             }
-            clampTextSelection()
+            // Switching to a type that supports setRangeText starts with the
+            // caret at zero, even when the previous type had a native editor.
+            if !Self.supportsTextSelection(oldType), Self.supportsTextSelection(type) {
+                textSelection = nil
+            } else {
+                clampTextSelection()
+            }
         } else if key == "value", valueState?.dirty != true {
             valueState = nil
             clampTextSelection()
@@ -130,6 +138,7 @@ extension Node {
             valueState = ControlValue(raw: sanitized(initial, for: type), dirty: valueState?.dirty == true)
         } else if type == "email", key == "multiple", let state = valueState {
             valueState = ControlValue(raw: sanitized(state.raw, for: type), dirty: state.dirty)
+            clampTextSelection()
         }
     }
 

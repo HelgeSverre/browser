@@ -31,6 +31,8 @@ let userAgentCSS = """
     iframe { border:2px inset }
     button,meter,progress,select { user-select:none }
     button,input,select,textarea { display:inline-block; box-sizing:border-box; font:13.3333px Arial; color:black; background-color:#efefef; border:2px solid #767676; padding:1px 6px; text-align:center }
+    input:not(:is([type=hidden i],[type=date i],[type=month i],[type=week i],[type=time i],[type=datetime-local i],[type=number i],[type=range i],[type=color i],[type=checkbox i],[type=radio i],[type=file i],[type=submit i],[type=image i],[type=reset i],[type=button i])),textarea { box-sizing:content-box; background-color:white; padding:1px 2px; text-align:start; cursor:text }
+    textarea { font-family:monospace; border-width:1px; padding:2px; white-space:pre-wrap }
     input[type=checkbox i] { margin:3px 3px 3px 4px; padding:0; border:0; background-color:transparent }
     input[type=radio i] { margin:3px 3px 0 5px; padding:0; border:0; background-color:transparent }
     input[type=range i] { margin:2px; padding:0; border:0; background-color:transparent; user-select:none }

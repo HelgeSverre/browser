@@ -400,7 +400,8 @@ extension Page {
                     visit
                 )
             } else if let clip {
-                var child = translated(target, by: origin)
+                var child = target
+                child.rects = target.rects.map { $0.offsetBy(dx: origin.x, dy: origin.y) }
                 let local = target.scrollClip?.offsetBy(dx: origin.x, dy: origin.y)
                 child.scrollClip = local?.intersection(clip) ?? clip
                 visit(child, documentID)
@@ -410,15 +411,6 @@ extension Page {
         }
     }
 
-    private func translated(_ target: FocusTarget, by origin: CGPoint) -> FocusTarget {
-        FocusTarget(
-            id: target.id,
-            href: target.href,
-            target: target.target,
-            rects: target.rects.map { $0.offsetBy(dx: origin.x, dy: origin.y) },
-            tabIndex: target.tabIndex
-        )
-    }
 }
 
 extension InlineFrameDocument {

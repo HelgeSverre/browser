@@ -577,7 +577,8 @@ public final class Page {
                 guard let tokens = cspDirectives(in: $0)["sandbox"] else { return false }
                 return !tokens.contains { $0.lowercased() == "allow-same-origin" }
             }
-        if permitsScripting {
+        let elements = document.descendants
+        if permitsScripting || elements.contains(where: \.isTextEntryControl) {
             clientGeometry = ClientGeometry(viewport: viewport) { [weak self] viewport in
                 self?.buildLayout(
                     viewport: viewport.size,
@@ -585,12 +586,13 @@ public final class Page {
                     scrollbarStyle: viewport.scrollbarStyle
                 )
             }
+            interaction.focus.textEditing.geometry = clientGeometry
+            interaction.focus.textEditing.scrollOffsets = scrollOffsets
             scrollOffsets.didScroll = { [weak clientGeometry] node in clientGeometry?.elementDidScroll(node) }
         }
         frameClock = now
         self.timeOrigin = timeOrigin ?? now()
         var resources = Resources(base: url, session: session, network: network)
-        let elements = document.descendants
         // A fresh console must see warnings even when preparing the same DOM again.
         parsedAuthorSheets.removeAll()
         authorSheets.begin(elements)

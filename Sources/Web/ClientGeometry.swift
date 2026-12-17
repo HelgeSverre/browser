@@ -69,6 +69,11 @@ final class ClientGeometry {
         return measurement
     }
 
+    func measureText<Result>(_ measure: (LayoutEngine, Double) -> Result?) -> Result? {
+        guard let viewport, let current = layout ?? rebuild(viewport) else { return nil }
+        return measure(current, viewport.scroll)
+    }
+
     func box(for node: Node) -> ClientBox? {
         guard let viewport, let layout = currentLayout() else { return nil }
         if boxes == nil {
