@@ -49,7 +49,7 @@ final class ScriptRequest: JSReferenceHolder {
         return bytes
     }
 
-    private static func parse(_ address: String, base: URLRecord?) throws -> URLRecord {
+    static func parse(_ address: String, base: URLRecord?) throws -> URLRecord {
         guard address.utf8.count <= 65_536, let record = URLRecord.parse(address, base: base),
             record.href.utf8.count <= 65_536
         else { throw JSError.type("Invalid request URL") }
@@ -168,13 +168,10 @@ final class ScriptRequest: JSReferenceHolder {
             }
         }
         if let method {
-            let upper = method.uppercased()
-            guard FetchHeader.isToken(method), !["CONNECT", "TRACE", "TRACK"].contains(upper) else {
+            guard let normalized = FetchMethod.normalized(method) else {
                 throw JSError.type("Invalid method")
             }
-            options.method =
-                ["DELETE", "GET", "HEAD", "OPTIONS", "POST", "PUT"].contains(upper)
-                ? upper : method
+            options.method = normalized
         }
         guard options.mode != "navigate",
             options.cache != "only-if-cached" || options.mode == "same-origin",
@@ -189,10 +186,11 @@ final class ScriptRequest: JSReferenceHolder {
             throw JSError.type("GET and HEAD requests cannot have a body")
         }
         if let body {
-            bytes = try body.extract(in: context, headers: headers)
-            guard (bytes?.count ?? 0) <= context.maximumBufferSourceByteLength else {
-                throw JSError.type("Request body too large")
-            }
+            bytes = try body.extract(
+                in: context,
+                headers: headers,
+                byteLimit: context.maximumBufferSourceByteLength
+            )
         } else {
             try source?.checkBody()
             bytes = source?.bytes
@@ -294,20 +292,12 @@ final class ScriptRequest: JSReferenceHolder {
 
         // The transport can send a UTF-8 text POST to the same origin.
         // Never silently turn other requests into a GET or change their content type.
-        let method: FetchMethod
-        switch options.method {
-        case "GET": method = .get
-        case "HEAD": method = .head
-        case "POST":
-            guard bytes == nil || headers.get("content-type") == "text/plain;charset=UTF-8" else {
-                throw JSError.type("Unsupported POST content type")
-            }
-            method = .post(bytes)
-        default: throw JSError.type("Unsupported fetch method")
+        guard let method = FetchMethod(options.method, body: bytes) else {
+            throw JSError.type("Unsupported fetch method")
         }
-        // The transport owns this field for a text POST and drops it when a
-        // redirect rewrites the method to GET.
-        let fields = try bytes == nil ? headers.author : headers.authorExcluding("content-type")
+        guard bytes == nil || headers.get("content-type") == FetchHeader.textContentType else {
+            throw JSError.type("Unsupported POST content type")
+        }
         let client = settings.client
         let referrer: RequestReferrer?
         switch options.referrer {
@@ -329,10 +319,10 @@ final class ScriptRequest: JSReferenceHolder {
             client: client,
             referrer: referrer,
             method: method,
-            headers: fields,
+            headers: headers.author,
             credentials: options.credentials,
             policy: settings.policy,
-            sameOriginOnly: options.mode == "same-origin" || options.method == "POST",
+            sameOriginOnly: options.mode == "same-origin",
             context: context
         )
         try fetches.observeAbort(self.signal, for: id, in: context)

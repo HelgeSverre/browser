@@ -1,5 +1,6 @@
 import Foundation
 import JavaScript
+import Networking
 
 /// Convert the BodyInit union before processing the remaining init members. The byte snapshot
 /// happens after the dictionary getters, which can mutate or detach the buffer.
@@ -26,19 +27,24 @@ enum ScriptBodyInit {
         self = .text(try context.string(value))
     }
 
-    func extract(in context: JSContext, headers: ScriptHeaders) throws -> Data {
+    func extract(in context: JSContext, headers: ScriptHeaders, byteLimit: Int = .max) throws -> Data {
         switch self {
         case .buffer(let value):
-            return Data(
-                try context.bufferSourceBytes(value, operation: "Body", detachedAsEmpty: true)
-            )
+            let bytes = try context.bufferSourceBytes(value, operation: "Body", detachedAsEmpty: true)
+            guard bytes.count <= byteLimit else { throw JSError.type("Request body too large") }
+            return Data(bytes)
         case .query(let query):
             try headers.defaultContentType("application/x-www-form-urlencoded;charset=UTF-8")
-            return Data(query.serialized.utf8)
+            return try Self.encode(query.serialized, byteLimit: byteLimit)
         case .text(let text):
-            try headers.defaultContentType("text/plain;charset=UTF-8")
-            return Data(text.utf8)
+            try headers.defaultContentType(FetchHeader.textContentType)
+            return try Self.encode(text, byteLimit: byteLimit)
         }
+    }
+
+    static func encode(_ text: String, byteLimit: Int) throws -> Data {
+        guard text.utf8.count <= byteLimit else { throw JSError.type("Request body too large") }
+        return Data(text.utf8)
     }
 
     static func installReaders(

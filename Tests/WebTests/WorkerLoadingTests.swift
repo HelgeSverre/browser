@@ -387,8 +387,9 @@ struct WorkerLoadingTests {
         try await waitForTitle(page, ending == .complete ? "reading/import/9" : "readingCompileError")
     }
 
-    @Test(arguments: [Ending.complete, .disconnected, .closed])
-    func requestStreamsBeforeCompletionAndFiltersResponseHeaders(ending: Ending) async throws {
+    @Test(arguments: [Ending.complete, .disconnected, .closed], ["GET", "POST"])
+    func requestStreamsBeforeCompletionAndFiltersResponseHeaders(ending: Ending, method: String) async throws
+    {
         let page = try await load(
             """
             const x = new XMLHttpRequest(), seen = [];
@@ -409,16 +410,22 @@ struct WorkerLoadingTests {
             x.onerror = e => seen.push("error", x.status, e.loaded, x.responseText);
             x.onloadend = () => document.title = seen.join("/");
             document.cookie = "color=red; Path=/";
-            x.open("get", "held.txt#part");
+            x.open("\(method.lowercased())", "held.txt#part");
             x.timeout = 60_000;
-            x.send("ignored");
+            x.send("sample");
             """
         )
         defer { page.close() }
         try await waitForTitle(page, "mis")
         let stream = try #require(WorkerTransport.held.withLock { $0?.transport })
         defer { WorkerTransport.held.withLock { $0 = nil } }
-        #expect(stream.request.httpBody == nil)
+        #expect(stream.request.httpMethod == method)
+        if method == "GET" {
+            #expect(stream.request.httpBody == nil)
+        } else {
+            #expect(stream.request.value(forHTTPHeaderField: "Content-Type") == "text/plain;charset=UTF-8")
+            #expect(stream.request.value(forHTTPHeaderField: "Origin") == "https://scripts.example.test")
+        }
         #expect(stream.request.value(forHTTPHeaderField: "Cookie") == "color=red")
         if ending == .closed {
             page.close()
@@ -444,7 +451,7 @@ struct WorkerLoadingTests {
                 <script>
                   const x = new XMLHttpRequest(), seen = [];
                   x.timeout = 20.9;
-                  x.open("GET", "held.txt");
+                  x.open("POST", "held.txt");
                   x.onreadystatechange = () => { if (x.readyState === 4) seen.push("done"); };
                   x.onprogress = e => { if (e.loaded === 3) document.title = "reading"; };
                   x.addEventListener("timeout", e => {
@@ -459,7 +466,7 @@ struct WorkerLoadingTests {
                   x.onerror = x.onabort = e => seen.push(e.type);
                   x.onload = () => seen.push(x.status);
                   x.onloadend = () => { seen.push("end"); document.title = seen.join("/"); };
-                  x.send();
+                  x.send("first");
                 </script>
                 """,
             url: document
@@ -608,6 +615,70 @@ struct WorkerLoadingTests {
         #expect(WorkerTransport.requests.withLock { $0.count } == (policy == "connect-src *" ? 1 : 0))
     }
 
+    @Test(arguments: ["empty", "leave", "preserve", "https://other.example.test/dir/public.txt"])
+    func textPostChecksOriginAndPolicyOnEachHop(_ destination: String) async throws {
+        let page = try await load(
+            """
+            const x = new XMLHttpRequest(), events = [];
+            x.open("POST", "\(destination)");
+            x.withCredentials = true;
+            x.onloadstart = x.onerror = x.onloadend = e => {
+              events.push(e.type, x.readyState);
+              document.title = events.join("/");
+            };
+            x.send("sample");
+            """,
+            policy: [destination == "empty" ? "connect-src 'none'" : "connect-src *"]
+        )
+        try await drain(page, until: "loadstart/1/error/4/loadend/4")
+        let paths = WorkerTransport.requests.withLock { $0.compactMap { $0.url?.path } }
+        #expect(paths == (["leave", "preserve"].contains(destination) ? ["/dir/" + destination] : []))
+    }
+
+    @Test func textPostDistinguishesAnEmptyStringFromNoBodyAndResetsHeaders() async throws {
+        let page = try await load(
+            """
+            const x = new XMLHttpRequest();
+            const bodies = ["", null, "{}", undefined];
+            function next() {
+              if (!bodies.length) { document.title = "done"; return; }
+              const body = bodies.shift();
+              x.open("POST", "empty");
+              if (body === "{}") x.setRequestHeader("Content-Type", "application/json");
+              x.send(body);
+            }
+            x.onload = next;
+            next();
+            """
+        )
+        try await drain(page, until: "done")
+        let types = WorkerTransport.requests.withLock {
+            $0.map { $0.value(forHTTPHeaderField: "Content-Type") }
+        }
+        #expect(types == ["text/plain;charset=UTF-8", nil, "application/json", nil])
+    }
+
+    @Test func textPostConvertsBeforeDispatchAndRechecksState() async throws {
+        let page = try await load(
+            """
+            const x = new XMLHttpRequest(), errors = [];
+            x.open("POST", "empty");
+            for (const body of [new Uint8Array(1), new URLSearchParams(), document, Symbol()]) {
+              try { x.send(body); } catch (e) { errors.push(e.name); }
+            }
+            x.onload = () => document.title = errors.join("/");
+            try {
+              x.send({ toString() { x.open("HEAD", "detail"); x.send("ignored"); return "stale"; } });
+            } catch (e) { errors.push(e.name); }
+            """
+        )
+        try await drain(
+            page,
+            until: "NotSupportedError/NotSupportedError/NotSupportedError/TypeError/InvalidStateError"
+        )
+        #expect(WorkerTransport.requests.withLock { $0.map(\.httpMethod) } == ["HEAD"])
+    }
+
     @Test func requestHeadersConvertValidateCombineAndReset() async throws {
         let page = try await load(
             #"""
@@ -737,23 +808,25 @@ struct WorkerLoadingTests {
             """
             const x = new XMLHttpRequest(), errors = [];
             for (const run of [() => x.send(), () => x.open("GET", "detail", false),
-                () => x.open("POST", "detail"), () => x.open("TRACE", "detail"),
+                () => x.open("PUT", "detail"), () => x.open("POST", "detail", true, "user"),
+                () => x.open("TRACE", "detail"),
                 () => x.open("G ET", "detail"), () => x.open("GET", "https://[")]) {
               try { run(); } catch (e) { errors.push(e.name); }
             }
-            x.open("GET", "detail");
+            x.open("POST", "detail");
             x.onloadstart = () => {
               try { x.send(); } catch (e) { errors.push(e.name); }
               x.abort();
             };
-            x.send();
+            x.send("cancelled");
             document.title = errors.join("/") + "/" + x.readyState;
             """
         )
         defer { page.close() }
         #expect(
             page.title
-                == "InvalidStateError/InvalidAccessError/NotSupportedError/SecurityError/SyntaxError/SyntaxError/InvalidStateError/0"
+                == "InvalidStateError/InvalidAccessError/NotSupportedError/NotSupportedError/"
+                + "SecurityError/SyntaxError/SyntaxError/InvalidStateError/0"
         )
         #expect(WorkerTransport.requests.withLock { $0.isEmpty })
     }
@@ -1125,8 +1198,8 @@ private final class WorkerTransport: URLProtocol, @unchecked Sendable {
         case "/dir/semicolon": headers["Content-Type"] = "application/wasm;"
         case "/dir/bodies.js": body = Self.bodyChecks
         case "/dir/empty": break
-        case "/dir/leave":
-            status = 302
+        case "/dir/leave", "/dir/preserve":
+            status = url.path == "/dir/leave" ? 302 : 307
             headers["Location"] = "https://other.example.test/dir/public.txt"
         case "/dir/public.txt":
             headers = [
