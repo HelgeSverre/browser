@@ -41,7 +41,7 @@ final class CustomElements {
         bridge.window.defineAccessor("customElements") { .object(instance) }
     }
 
-    private func checkReceiver(_ receiver: JSValue) throws {
+    func checkReceiver(_ receiver: JSValue) throws {
         guard case .object(let object) = receiver, object === registry else {
             throw JSError.type("Expected a CustomElementRegistry")
         }

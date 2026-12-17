@@ -164,6 +164,55 @@ import Testing
             check(content.ownerDocument !== doc && content.ownerDocument !== template.content.ownerDocument &&
               content.firstChild.ownerDocument === content.ownerDocument &&
               content.firstChild.textContent === "text", "inert owner");
+            const imported = doc.importNode(root, true);
+            check(imported.ownerDocument === doc && imported.shadowRoot.firstChild.ownerDocument === doc &&
+              imported.firstChild.content.ownerDocument === content.ownerDocument, "imported hosted trees");
+            """
+        )
+    }
+
+    @Test func importingTemplateContentsCreatesIndependentNodesInTheReceivingDocument() async throws {
+        try await check(
+            "<template><x-item>one</x-item></template>",
+            """
+            const source = root.firstChild.content, item = source.firstChild;
+            class Item extends HTMLElement {}
+            customElements.define("x-item", Item);
+            item.setAttributeNS("urn:a", "p:key", "a");
+            const attr = item.attributes[0];
+            let calls = 0;
+            item.addEventListener("ping", () => calls++);
+            const copy = document.importNode(source, true), imported = copy.firstChild;
+            check(copy.ownerDocument === document && imported instanceof Item &&
+              imported.firstChild.ownerDocument === document && !copy.parentNode, "destination");
+            imported.dispatchEvent(new Event("ping"));
+            imported.firstChild.data = "two";
+            root.append(copy);
+            check(!calls && source.firstChild === item && item.textContent === "one" &&
+              root.lastChild === imported && imported.attributes[0].isEqualNode(attr), "independence");
+            const detached = document.importNode(attr);
+            check(detached.ownerDocument === document && !detached.ownerElement &&
+              detached.isEqualNode(attr) && attr.ownerElement === item, "attribute");
+            """
+        )
+    }
+
+    @Test func importOptionsAndSourceRestrictions() async throws {
+        try await check(
+            "<i>text</i>",
+            """
+            const method = Document.prototype.importNode, other = document.implementation.createHTMLDocument();
+            check(method.length === 1 && rejects("TypeError", () => method.call(root, root)) &&
+              rejects("TypeError", () => document.importNode()) &&
+              rejects("TypeError", () => document.importNode(Object.create(Node.prototype))), "arguments");
+            check(!other.importNode(root).firstChild && !other.importNode(root, {selfOnly:true}).firstChild &&
+              other.importNode(root, {}).firstChild.ownerDocument === other, "depth");
+            const shadow = root.attachShadow({mode:"closed"});
+            check(rejects("NotSupportedError", () => document.importNode(shadow)) &&
+              rejects("NotSupportedError", () => document.importNode(other)) &&
+              rejects("TypeError", () => document.importNode(root, {customElementRegistry:{}})) &&
+              rejects("NotSupportedError", () => other.importNode(root, {customElementRegistry:customElements})),
+              "unsupported sources and registry");
             """
         )
     }
