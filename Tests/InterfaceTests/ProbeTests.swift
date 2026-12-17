@@ -135,12 +135,10 @@ struct ProbeTests {
         on.frame = NSRect(x: 10, y: 20, width: 36, height: 22)
         let off = Switch(label: "Off")
         off.frame = NSRect(x: 60, y: 20, width: 36, height: 22)
-        let checked = Checkbox("Checked", isChecked: true)
-        checked.frame = NSRect(x: 110, y: 22, width: 18, height: 18)
-        let unchecked = Checkbox("Unchecked")
-        unchecked.frame = NSRect(x: 140, y: 22, width: 18, height: 18)
-        let radio = Radio("Selected", isSelected: true)
-        radio.frame = NSRect(x: 170, y: 22, width: 18, height: 18)
+        let checked = CompactCheckbox("Checked", isChecked: true)
+        checked.frame = NSRect(x: 110, y: 19, width: 40, height: 24)
+        let unchecked = CompactCheckbox("Unchecked")
+        unchecked.frame = NSRect(x: 150, y: 19, width: 40, height: 24)
         let slider = Slider(label: "Zoom", value: 0.5)
         slider.frame = NSRect(x: 200, y: 22, width: 180, height: 18)
         let field = TextField("example.org", label: "Address")
@@ -149,7 +147,7 @@ struct ProbeTests {
         let focused = Switch(label: "Focused")
         focused.interactionOverride = .focused
         focused.frame = NSRect(x: 570, y: 20, width: 36, height: 22)
-        let views: [NSView] = [on, off, checked, unchecked, radio, slider, field, focused]
+        let views: [NSView] = [on, off, checked, unchecked, slider, field, focused]
         for case let control as KitControl in views where control !== focused {
             control.interactionOverride = []
         }
@@ -160,11 +158,10 @@ struct ProbeTests {
         expectClose(try pixel(bitmap, in: on, x: 25, y: 11), palette.onAccent, "knob on")
         expectClose(try pixel(bitmap, in: off, x: 30, y: 11), palette.track, "switch off")
         expectClose(try pixel(bitmap, in: off, x: 11, y: 11), .white, "knob off")
-        expectClose(try pixel(bitmap, in: checked, x: 3, y: 4), palette.accent, "checked box")
-        expectClose(try pixel(bitmap, in: unchecked, x: 9, y: 9), palette.field, "unchecked box")
-        expectClose(try pixel(bitmap, in: unchecked, x: 0, y: 9), palette.text3, "unchecked ring")
-        expectClose(try pixel(bitmap, in: radio, x: 3, y: 9), palette.accent, "radio")
-        expectClose(try pixel(bitmap, in: radio, x: 9, y: 9), palette.onAccent, "radio dot")
+        // The box is 14 square, 6 in and centred; two points inside its corner are clear of the mark.
+        expectClose(try pixel(bitmap, in: checked, x: 8, y: 7), palette.accent, "checked box")
+        expectClose(try pixel(bitmap, in: unchecked, x: 13, y: 12), palette.window, "unchecked box")
+        expectClose(try pixel(bitmap, in: unchecked, x: 6, y: 12), palette.text3, "unchecked ring")
         // Before the thumb the track is the accent; after it, the track colour; the thumb is white.
         expectClose(try pixel(bitmap, in: slider, x: 30, y: 9), palette.accent, "slider fill")
         expectClose(try pixel(bitmap, in: slider, x: 150, y: 9), palette.track, "slider track")
@@ -181,7 +178,7 @@ struct ProbeTests {
     }
 
     @Test(arguments: Scheme.allCases)
-    func listCardTileAndSwatchFills(scheme: Scheme) throws {
+    func listCardFavoriteAndSwatchFills(scheme: Scheme) throws {
         let list = ListPanel(
             [
                 .row(ListRow(id: 0, title: "Top", check: .on)),
@@ -205,9 +202,9 @@ struct ProbeTests {
         let toggle = Switch(label: "Compact tabs", isOn: true)
         let card = Card(rows: [SettingsRow("Compact tabs", accessory: toggle), SettingsRow("Pinned tabs")])
         card.frame = NSRect(x: 410, y: 20, width: 260, height: 121)
-        let tile = Tile("Docs", leading: .letter("Docs", .green))
-        tile.interactionOverride = []
-        tile.frame = NSRect(x: 10, y: 4, width: 120, height: 64)
+        let tile = FavoriteTile("Docs", address: "https://example.org/", hue: .green)
+        tile.interactionOverride = .hovered
+        tile.frame = NSRect(x: 10, y: 4, width: 66, height: StartPageStyle.tileHeight)
         let picker = SwatchPicker(label: "Accent", selected: .orange)
         picker.frame = NSRect(x: 160, y: 30, width: 180, height: 20)
         let (bitmap, theme) = try render(
@@ -226,7 +223,12 @@ struct ProbeTests {
         expectClose(try pixel(bitmap, in: card, x: 0, y: 20), palette.border, "card ring")
         // The rule between two rows of 60.
         expectClose(try pixel(bitmap, in: card, x: 100, y: 60), palette.border, "card rule")
-        expectClose(try pixel(bitmap, in: tile, x: 6, y: 32), palette.tile, "tile")
+        expectClose(try pixel(bitmap, in: tile, x: 3, y: 40), palette.hover, "favorite under the pointer")
+        expectClose(
+            try pixel(bitmap, in: tile, x: 33, y: StartPageStyle.tilePadding + 6),
+            StartPageStyle.letter(.green, theme).fill,
+            "favorite letter"
+        )
         // Swatches are 32 apart. The chosen one has a ring 2 out and 2 wide in its own colour.
         expectClose(try pixel(bitmap, in: picker, x: 10, y: 10), palette.accent, "blue swatch")
         expectClose(try pixel(bitmap, in: picker, x: 42, y: 10), theme.hue(.orange).solid, "orange swatch")

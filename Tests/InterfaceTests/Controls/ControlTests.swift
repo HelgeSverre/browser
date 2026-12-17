@@ -20,36 +20,7 @@ struct ControlTests {
         #expect(seen == [true, false])
         #expect(toggle.state == ToggleState(isOn: false, interaction: .disabled))
 
-        let box = Checkbox("Open links in a new tab")
-        var checks: [Bool] = []
-        box.onChange = { checks.append($0) }
-        box.performPress()
-        box.performPress()
-        #expect(checks == [true, false])
-        #expect(box.accessibilityValue() as? Int == 0)
-
-        // A radio button is selected by a press and stays selected.
-        let radio = Radio("In the same group")
-        var selections = 0
-        radio.onSelect = { selections += 1 }
-        radio.performPress()
-        radio.performPress()
-        #expect(radio.isSelected)
-        #expect(selections == 1)
-        #expect(radio.accessibilityValue() as? Int == 1)
-    }
-
-    @Test func aTitleWidensACheckboxByItsTextAndTheGap() {
-        let bare = Checkbox("Open links in a new tab")
-        let titled = Checkbox("Open links in a new tab", showsTitle: true)
-        let text = ceil(
-            NSAttributedString(string: "Open links in a new tab", attributes: [.font: TextStyle.body.font])
-                .size().width
-        )
-        #expect(bare.fittingSize == NSSize(width: 18, height: 18))
-        #expect(titled.fittingSize == NSSize(width: 18 + 8 + text, height: 18))
         #expect(Switch(label: "x").fittingSize == NSSize(width: 36, height: 22))
-        #expect(Radio("x").fittingSize == NSSize(width: 18, height: 18))
     }
 
     @Test func applySetsLayerPropertiesWithoutADisplayPass() throws {
@@ -91,10 +62,11 @@ struct ControlTests {
         let margins = PanelSurface.shadowMargins(Elevation.popover(theme))
         #expect((margins.top, margins.left, margins.bottom, margins.right) == (20, 32, 44, 32))
 
-        let tile = Tile("Docs", leading: .letter("Docs", .blue))
-        root.addSubview(tile)
-        tile.refresh()
-        #expect(tile.layer?.backgroundColor == theme.palette.tile.cgColor)
+        let chip = GroupChip("Reading", count: 3, hue: .teal)
+        root.addSubview(chip)
+        chip.refresh()
+        #expect(chip.layer?.backgroundColor == StartPageStyle.chip(.teal, [], theme).fill.cgColor)
+        #expect(chip.layer?.cornerRadius == StartPageStyle.chipRadius)
     }
 
     @Test func segmentedControlSelectsAndSizesItsSegments() {
@@ -714,35 +686,22 @@ struct ControlTests {
         #expect(picker.selected == .teal)
     }
 
-    @Test func emptyStateWrapsItsMessageAndRunsItsAction() throws {
-        let empty = EmptyState(
-            title: "No favorites yet",
-            message:
-                "Pages you open often show up here. To pin one yourself, use the star in the address field.",
-            action: "Import bookmarks"
-        )
-        var presses = 0
-        empty.onAction = { presses += 1 }
-        let button = try #require(empty.button)
-        button.performPress()
-        #expect(presses == 1)
-        // The message wraps at 340, so a wider block is no shorter than the fitting one.
-        #expect(empty.fittingSize.width == 388)
-        #expect(empty.height(forWidth: 560) == empty.fittingSize.height)
+    @Test func startEmptyStateWrapsItsMessageAndCentresItsButton() {
+        let empty = StartEmptyState()
+        // The message wraps at 340, so a narrower block is taller and a wider one is not.
         #expect(empty.height(forWidth: 240) > empty.height(forWidth: 560))
+        #expect(empty.height(forWidth: 800) == empty.height(forWidth: 560))
         empty.frame = NSRect(x: 0, y: 0, width: 560, height: empty.height(forWidth: 560))
         empty.layoutSubtreeIfNeeded()
-        #expect(button.frame.minY == 32)
-        #expect(button.frame.midX == 280)
-        #expect(empty.accessibilityHelp()?.hasPrefix("Pages you open") == true)
-        #expect((empty.accessibilityChildren() as? [NSView])?.first === button)
-
-        let bare = EmptyState(title: "Nothing here", message: "Add something.")
-        #expect(bare.button == nil)
-        #expect(bare.height(forWidth: 400) < empty.height(forWidth: 400))
+        #expect(empty.message.frame.width <= StartPageStyle.messageWidth + 2 * Label.inset)
+        #expect(abs(empty.message.frame.midX - 280) <= 0.5)
+        #expect(abs(empty.importButton.frame.midX - 280) <= 0.5)
+        #expect(empty.importButton.frame.minY == empty.message.frame.maxY + StartPageStyle.messageGap)
+        #expect(empty.importButton.frame.maxY == empty.bounds.maxY)
+        #expect((empty.accessibilityChildren() as? [NSView])?.first === empty.importButton)
     }
 
-    @Test func sectionHeaderTileDropdownAndTooltipSizes() {
+    @Test func sectionHeaderDropdownAndTooltipSizes() {
         let header = SectionHeader("Bookmarks")
         let add = IconButton(.plus, label: "Add folder", size: .small)
         let withButton = SectionHeader("Bookmarks", accessory: add)
@@ -752,8 +711,6 @@ struct ControlTests {
         withButton.layoutSubtreeIfNeeded()
         #expect(add.frame == NSRect(x: 178, y: 0, width: 22, height: 22))
         #expect((withButton.accessibilityChildren() as? [NSView])?.first === add)
-
-        #expect(Tile("Docs", leading: .letter("Docs", .blue)).fittingSize == NSSize(width: 131, height: 84))
 
         let dropdown = Dropdown(["Top", "Bottom"], label: "Bookmarks position", selectedIndex: 1)
         #expect(dropdown.fittingSize == NSSize(width: 180, height: 30))

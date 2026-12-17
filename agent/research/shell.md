@@ -440,8 +440,8 @@ public enum Elevation { static func popover(_: Theme) -> Shadow; static func too
 
 | Kind | Components | Consequence |
 |---|---|---|
-| `NSControl` subclass, no cell drawing | `Button`, `IconButton`, `Switch`, `Checkbox`, `Radio`, `SegmentedControl`, `Slider`, `ItemButton`, `Tile` | Inherits target-action, `isEnabled`, key-loop membership. Title, image, focus ring and pressed state are drawn by the kit. Accessibility role, label and value are set explicitly. |
-| Plain `NSView` | `TabItem`, `Pill`, `GroupLine`, `LetterTile`, `Spinner`, `Card`, `SettingsRow`, `SectionHeader`, `EmptyState`, `Separator`, `FieldChrome`, `ListPanel` rows, `TreeView` rows, `SwatchPicker` | Implements `NSAccessibilityButton`, `NSAccessibilityRow` or similar by hand, with `accessibilityPerformPress`. Mouse and key handling are local. |
+| `NSControl` subclass, no cell drawing | `Button`, `IconButton`, `Switch`, `CompactCheckbox`, `SegmentedControl`, `Slider`, `ItemButton`, `StartSearchField`, `FavoriteTile`, `GroupChip`, `StartCustomizeButton` | Inherits target-action, `isEnabled`, key-loop membership. Title, image, focus ring and pressed state are drawn by the kit. Accessibility role, label and value are set explicitly. |
+| Plain `NSView` | `TabItem`, `Pill`, `GroupLine`, `LetterTile`, `Spinner`, `Card`, `SettingsRow`, `SectionHeader`, `SettingsColumn`, `StartEmptyState`, `Separator`, `FieldChrome`, `ListPanel` rows, `TreeView` rows, `SwatchPicker` | Implements `NSAccessibilityButton`, `NSAccessibilityRow` or similar by hand, with `accessibilityPerformPress`. Mouse and key handling are local. |
 
 - Labels are non-editable `NSTextField`s with the kit font and a fixed frame from the style. A CoreText layer is used only if the M5 probe shows the 12.5 pt, 1.3 line-height metrics cannot be met, and then it sets its accessibility text and truncation itself.
 - `enum Icon` holds one `CGPath` builder per glyph in a 24-unit box, stroked at 1.75 by a `CAShapeLayer`. SF Symbols do not match the kit.
@@ -454,9 +454,10 @@ public enum Elevation { static func popover(_: Theme) -> Shadow; static func too
 | Buttons | `Button` (primary, secondary, quiet, destructive; 32, 28, 24), `IconButton` (rest, hover, on, disabled), `Tooltip` |
 | Fields | `FieldChrome` (fill, ring, focus ring, invalid), `TextField`, `SuggestionField` |
 | Panels | `PopoverPanel` (passive and interactive), `ListPanel` (accent or hover highlight; rows with icon, title, detail, trailing text, check slot, separator), `Dropdown`, `MenuView` (M17) |
-| Toggles | `Switch`, `Checkbox`, `Radio`, `SegmentedControl`, `Slider` |
+| Toggles | `Switch`, `CompactCheckbox`, `SegmentedControl`, `Slider` |
 | Strip | `TabItem`, `Pill` (group chip), `GroupLine`, `LetterTile`, `Spinner` |
-| Lists and pages | `ItemButton` (bookmark item), `TreeView`, `SectionHeader`, `Card`, `SettingsRow`, `Tile`, `EmptyState`, `SwatchPicker`, `Separator` |
+| Lists and pages | `ItemButton` (bookmark item), `TreeView`, `SectionHeader`, `Card`, `SettingsRow`, `SettingsColumn`, `SwatchPicker`, `Separator` |
+| Start page | `StartSearchField`, `FavoriteTile`, `GroupChip`, `StartCustomizeButton`, `StartEmptyState` |
 
 - Inputs are `String`, `Icon` or `NSImage`, `Hue`, `AnyHashable` ids and closures. The import scan enforces the rest.
 - No coloured left-border accents anywhere; the kit draws none.
@@ -557,8 +558,8 @@ public enum Elevation { static func popover(_: Theme) -> Shadow; static func too
 - A late `onDocumentUpdate` or `onError` is ignored while `page != nil`.
 - **Start page:** 560 column in an `NSScrollView`.
   - The search box forwards focus to the address field, as its ⌘L hint implies.
-  - 4-column `Tile` grid from `favorites.tiles(limit: 8)`; 3-column group cards from the window's strip.
-  - `EmptyState` with Import on a fresh profile.
+  - One row of eight `FavoriteTile`s, from the revised start page design; `GroupChip`s from the window's strip.
+  - `StartEmptyState` with Import on a fresh profile.
   - `LetterTile` hue comes from a stable hash of the host (not `Hasher`, which is seeded per process).
 - **Settings:** opens as a tab; Cmd-comma selects an existing one. Nav fixed at 200 wide, content up to 720. Only Appearance, Tabs and Bookmarks are built, since those are the rows the kit draws. The bookmarks position control offers "side" only from M12.
 - **Cost:** page zoom and find do not apply to internal pages.

@@ -14,24 +14,22 @@ public enum LetterTileStyle {
 /// A rounded square with one letter: the stand-in for an image that is missing.
 public final class LetterTile: KitView {
     public enum Size: Sendable, CaseIterable {
-        case small, compact, regular, large
+        case small, compact, regular
 
         public var side: CGFloat {
             switch self {
             case .small: 14
             case .compact: 15
             case .regular: 16
-            case .large: 32
             }
         }
 
-        public var radius: CGFloat { self == .large ? Radius.field : Radius.glyph }
+        public var radius: CGFloat { Radius.glyph }
 
         public var fontSize: CGFloat {
             switch self {
             case .small, .compact: 9
             case .regular: 10
-            case .large: 15
             }
         }
     }

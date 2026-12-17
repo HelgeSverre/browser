@@ -11,8 +11,9 @@ enum ControlAction: Sendable {
 /// Every kit component that is an accessibility element, so that one test can cover each of them.
 enum Control: String, CaseIterable, Sendable {
     case button, iconButton, tabItem, pill, itemButton, spinner
-    case textField, toggle, checkbox, radio, segmentedControl, slider, dropdown, tile, swatchPicker
-    case listPanel, menuPanel, treeView, panelSurface, card, settingsRow, sectionHeader, emptyState, tooltip
+    case textField, toggle, compactCheckbox, segmentedControl, slider, dropdown, swatchPicker
+    case listPanel, menuPanel, treeView, panelSurface, card, settingsRow, sectionHeader, tooltip
+    case startSearchField, favoriteTile, groupChip, startCustomizeButton, startEmptyState
 
     @MainActor func make() -> NSView {
         switch self {
@@ -24,12 +25,10 @@ enum Control: String, CaseIterable, Sendable {
         case .spinner: Spinner()
         case .textField: TextField("example.org", label: "Home page")
         case .toggle: Switch(label: "Compact tabs", isOn: true)
-        case .checkbox: Checkbox("Open links in a new tab", isChecked: true)
-        case .radio: Radio("In the same group", isSelected: true)
+        case .compactCheckbox: CompactCheckbox("Keep on navigation", isChecked: true)
         case .segmentedControl: SegmentedControl(["Light", "Dark"], label: "Colour mode")
         case .slider: Slider(label: "Page zoom", value: 0.5)
         case .dropdown: Dropdown(["Top", "Bottom"], label: "Bookmarks position")
-        case .tile: Tile("Docs", leading: .letter("Docs", .blue))
         case .swatchPicker: SwatchPicker(label: "Accent colour")
         case .listPanel: ListPanel([.row(ListRow(id: 0, title: "Top"))], label: "Bookmarks position")
         case .menuPanel:
@@ -39,8 +38,12 @@ enum Control: String, CaseIterable, Sendable {
         case .card: Self.card()
         case .settingsRow: SettingsRow("Compact tabs", help: "Shrink tabs to their icon.")
         case .sectionHeader: SectionHeader("Favorites")
-        case .emptyState: EmptyState(title: "No favorites yet", message: "Pages you open often show up here.")
         case .tooltip: TooltipView("Reload", shortcut: "⌘R")
+        case .startSearchField: StartSearchField()
+        case .favoriteTile: FavoriteTile("Docs", address: "https://example.org/", hue: .blue)
+        case .groupChip: GroupChip("Reading", count: 3, hue: .teal)
+        case .startCustomizeButton: StartCustomizeButton()
+        case .startEmptyState: StartEmptyState()
         }
     }
 
@@ -58,18 +61,19 @@ enum Control: String, CaseIterable, Sendable {
 
     var role: NSAccessibility.Role {
         switch self {
-        case .button, .iconButton, .pill, .itemButton, .tile: .button
-        case .tabItem, .radio: .radioButton
+        case .button, .iconButton, .pill, .itemButton: .button
+        case .startSearchField, .favoriteTile, .groupChip, .startCustomizeButton: .button
+        case .tabItem: .radioButton
         case .spinner: .progressIndicator
         case .textField: .textField
-        case .toggle, .checkbox: .checkBox
+        case .toggle, .compactCheckbox: .checkBox
         case .segmentedControl, .swatchPicker: .radioGroup
         case .slider: .slider
         case .dropdown: .popUpButton
         case .listPanel: .list
         case .menuPanel: .menu
         case .treeView: .outline
-        case .panelSurface, .card, .settingsRow, .emptyState: .group
+        case .panelSurface, .card, .settingsRow, .startEmptyState: .group
         case .sectionHeader, .tooltip: .staticText
         }
     }
@@ -77,8 +81,8 @@ enum Control: String, CaseIterable, Sendable {
     /// Whether the component reports a value.
     var hasValue: Bool {
         switch self {
-        case .iconButton, .tabItem, .textField, .toggle, .checkbox, .radio, .segmentedControl, .slider,
-            .dropdown, .swatchPicker, .sectionHeader, .tooltip:
+        case .iconButton, .tabItem, .textField, .toggle, .compactCheckbox, .segmentedControl, .slider,
+            .dropdown, .swatchPicker, .sectionHeader, .tooltip, .favoriteTile, .groupChip:
             true
         default: false
         }
@@ -86,7 +90,8 @@ enum Control: String, CaseIterable, Sendable {
 
     var action: ControlAction {
         switch self {
-        case .button, .iconButton, .tabItem, .pill, .itemButton, .toggle, .checkbox, .radio, .dropdown, .tile:
+        case .button, .iconButton, .tabItem, .pill, .itemButton, .toggle, .compactCheckbox, .dropdown,
+            .startSearchField, .favoriteTile, .groupChip, .startCustomizeButton:
             .press
         case .slider: .increment
         default: .none
@@ -100,10 +105,11 @@ enum Control: String, CaseIterable, Sendable {
         case .iconButton, .segmentedControl, .dropdown: 30
         case .tabItem: 28
         case .pill, .toggle: 22
-        case .itemButton: 24
+        case .groupChip: 26
+        case .startCustomizeButton: 28
+        case .itemButton, .compactCheckbox: 24
         case .spinner: 12
-        case .checkbox, .radio, .slider: 18
-        case .tile: 84
+        case .slider: 18
         case .swatchPicker: 20
         case .settingsRow: 60
         default: nil
@@ -191,7 +197,7 @@ struct ComponentTests {
         )
         #expect(
             LetterTile.Size.allCases.map { LetterTile("a", hue: .blue, size: $0).fittingSize.width } == [
-                14, 15, 16, 32,
+                14, 15, 16,
             ]
         )
 
@@ -263,11 +269,11 @@ struct ComponentTests {
         line.refresh()
         #expect(line.layer?.backgroundColor == theme.hue(.orange).line.cgColor)
 
-        let tile = LetterTile("docs", hue: .teal, size: .large)
+        let tile = LetterTile("docs", hue: .teal, size: .regular)
         root.addSubview(tile)
         tile.refresh()
         #expect(tile.layer?.backgroundColor == RGBA(0x0F7480).cgColor)
-        #expect(tile.layer?.cornerRadius == 9)
+        #expect(tile.layer?.cornerRadius == Radius.glyph)
         #expect(tile.subviews.compactMap { $0 as? Label }.first?.text == "D")
     }
 

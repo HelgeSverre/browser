@@ -29,7 +29,7 @@ default:
     swift run -c release Snapshot "$1" agent/output/screenshot.png 1280 800 --full-page --scripts "${@:2}"
     open "$PWD/agent/output/screenshot.png"
 
-# Open the interface gallery on a board: tokens, buttons, tabs, controls, menus, settings, pages, console or network.
+# Open the interface gallery on a board: tokens, buttons, tabs, controls, menus, settings, start, bookmarks, console or network.
 [group('run')]
 @gallery board="tokens":
     swift run Gallery --board "$1"

@@ -75,7 +75,7 @@ extension Board {
             $0.palette.field
         }
 
-        canvas.section("Switch, checkbox, radio, slider")
+        canvas.section("Switch, the small checkbox, slider")
         func rule() -> Separator {
             let rule = Separator(.vertical)
             rule.setFrameSize(NSSize(width: 1, height: 20))
@@ -83,14 +83,12 @@ extension Board {
         }
         let on = Switch(label: "Switch, on", isOn: true)
         let off = Switch(label: "Switch, off")
-        let checked = Checkbox("Checkbox, checked", isChecked: true)
-        let unchecked = Checkbox("Checkbox, unchecked")
-        let selected = Radio("Radio, selected", isSelected: true)
-        let unselected = Radio("Radio, not selected")
+        let checked = CompactCheckbox("Keep on navigation", isChecked: true)
+        let unchecked = CompactCheckbox("Keep on navigation")
         let slider = Slider(label: "Page zoom", value: 0.6)
         canvas.row(
             [
-                on, off, rule(), checked, unchecked, rule(), selected, unselected, rule(), slider,
+                on, off, rule(), checked, unchecked, rule(), slider,
                 Label("Page zoom 110%", style: .label, tone: .secondary),
             ],
             gap: 14
@@ -101,13 +99,9 @@ extension Board {
         }
         canvas.probe("switch.off", off, at: NSPoint(x: 30, y: 11)) { $0.palette.track }
         canvas.probe("switch.off.knob", off, at: NSPoint(x: 11, y: 11), measuresSize: false) { _ in .white }
-        canvas.probe("checkbox.checked", checked, at: NSPoint(x: 3, y: 4)) { $0.palette.accent }
-        canvas.probe("checkbox.unchecked", unchecked, at: NSPoint(x: 9, y: 9)) { $0.palette.field }
-        canvas.probe("radio.selected", selected, at: NSPoint(x: 3, y: 9)) { $0.palette.accent }
-        canvas.probe("radio.selected.dot", selected, at: NSPoint(x: 9, y: 9), measuresSize: false) {
-            $0.palette.onAccent
-        }
-        canvas.probe("radio.unselected", unselected, at: NSPoint(x: 9, y: 9)) { $0.palette.field }
+        // Two points inside the box's corner, clear of the mark.
+        let corner = NSPoint(x: CompactCheckboxStyle.padding + 2, y: 7)
+        canvas.probe("checkbox.checked", checked, at: corner, measuresSize: false) { $0.palette.accent }
         canvas.probe("slider.fill", slider, at: NSPoint(x: 30, y: 9), measuresSize: false) {
             $0.palette.accent
         }
@@ -116,12 +110,11 @@ extension Board {
         }
         canvas.probe("slider.thumb", slider, at: NSPoint(x: 106, y: 9), measuresSize: false) { _ in .white }
 
-        canvas.section("Toggle states: hover, focused, disabled; with a title")
+        canvas.section("Toggle states: hover, focused, disabled")
         func toggles(_ interaction: InteractionOverride) -> [NSView] {
             let views: [KitControl] = [
                 Switch(label: "Switch", isOn: true), Switch(label: "Switch"),
-                Checkbox("Checkbox", isChecked: true), Checkbox("Checkbox"),
-                Radio("Radio", isSelected: true), Radio("Radio"),
+                CompactCheckbox("Checkbox", isChecked: true), CompactCheckbox("Checkbox"),
             ]
             for view in views { view.interactionOverride = interaction }
             return views
@@ -130,11 +123,7 @@ extension Board {
         low.interactionOverride = .disabled
         low.setFrameSize(NSSize(width: 100, height: 18))
         canvas.row(toggles(.hovered) + [rule()] + toggles(.focused), gap: 12, below: 14)
-        canvas.row(toggles(.disabled) + [rule(), low], gap: 12, below: 14)
-        let titled = Checkbox("Open links in a new tab", isChecked: true, showsTitle: true)
-        let first = Radio("In the same group", isSelected: true, showsTitle: true)
-        let second = Radio("At the end of the strip", showsTitle: true)
-        canvas.row([titled, rule(), first, second], gap: 16)
+        canvas.row(toggles(.disabled) + [rule(), low], gap: 12)
 
         canvas.section("Dropdown: rest, open, disabled")
         let positions = ["Top", "Side panel", "Bottom", "Hidden"]
@@ -590,9 +579,8 @@ extension Board {
         backdrop.setFrameSize(NSSize(width: canvas.bounds.width, height: canvas.cursor + Canvas.margin + 400))
     }
 
-    /// A tree with folders, a grid of tiles and the block shown when a list is empty. The start page has
-    /// its own favorites and empty state, on the start board.
-    static func pages(_ canvas: Canvas) {
+    /// The bookmarks tree: an open folder, the selected row, closed folders and links.
+    static func bookmarks(_ canvas: Canvas) {
         canvas.title(canvas.interfaceTheme.scheme == .dark ? "Dark" : "Light")
 
         canvas.section("Tree: an open folder, the selected row, closed folders, links")
@@ -628,30 +616,6 @@ extension Board {
         canvas.probe("tree.selected", tree, at: NSPoint(x: 5, y: 2 * 30 + 14), measuresSize: false) {
             $0.palette.hover
         }
-        canvas.space(tree.frame.height + 24)
-
-        canvas.section("Tiles: rest, hover, focused")
-        let names: [(String, Hue, InteractionOverride)] = [
-            ("Docs", .blue, []), ("Mail", .orange, .hovered), ("Calendar", .green, .focused),
-            ("Code", .purple, []),
-        ]
-        let tiles = names.map { name, hue, interaction in
-            let tile = Tile(name, leading: .letter(name, hue))
-            tile.interactionOverride = interaction
-            return tile
-        }
-        canvas.row(tiles, gap: 12)
-        canvas.probe("tile.rest", tiles[0], at: NSPoint(x: 8, y: 42)) { $0.palette.tile }
-        canvas.probe("tile.hover", tiles[1], at: NSPoint(x: 8, y: 42)) { $0.palette.hover }
-
-        canvas.section("Empty state")
-        let empty = EmptyState(
-            title: "No favorites yet",
-            message:
-                "Pages you open often show up here. To pin one yourself, use the star in the address field.",
-            action: "Import bookmarks"
-        )
-        empty.setFrameSize(NSSize(width: 560, height: empty.height(forWidth: 560)))
-        canvas.row([empty])
+        canvas.space(tree.frame.height + Canvas.margin)
     }
 }

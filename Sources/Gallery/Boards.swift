@@ -290,7 +290,7 @@ extension Board {
         var marks: [NSView] = []
         for (hue, size) in zip(
             Hue.allCases,
-            [LetterTile.Size.small, .compact, .regular, .large, .regular, .small]
+            [LetterTile.Size.small, .compact, .regular, .regular, .compact, .small]
         ) {
             let tile = LetterTile("\(hue)", hue: hue, size: size)
             canvas.probe("tile.\(hue)", tile, at: NSPoint(x: 3, y: 3)) { _ in hue.colors(in: .light).solid }

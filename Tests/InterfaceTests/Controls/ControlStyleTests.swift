@@ -70,54 +70,6 @@ struct ControlStyleTests {
     }
 
     @Test(arguments: themes)
-    func checkboxAndRadioStates(theme: Theme) {
-        let palette = theme.palette
-        let styles: [(ToggleState, Theme) -> MarkAppearance] = [CheckboxStyle.resolve, RadioStyle.resolve]
-        for resolve in styles {
-            func look(_ isOn: Bool, _ interaction: InteractionOverride = []) -> MarkAppearance {
-                resolve(ToggleState(isOn: isOn, interaction: interaction), theme)
-            }
-            #expect(
-                look(true)
-                    == MarkAppearance(
-                        fill: palette.accent,
-                        mark: palette.onAccent,
-                        ink: palette.text,
-                        outline: nil,
-                        glow: nil
-                    )
-            )
-            #expect(
-                look(false)
-                    == MarkAppearance(
-                        fill: palette.field,
-                        mark: .clear,
-                        ink: palette.text,
-                        outline: palette.text3,
-                        glow: nil
-                    )
-            )
-            #expect(look(true, .hovered).fill != look(true).fill)
-            #expect(look(true, .pressed).fill != look(true, .hovered).fill)
-            #expect(look(false, .hovered).fill == palette.hover)
-            #expect(look(false, .hovered).outline == palette.text2)
-            for isOn in [true, false] {
-                #expect(look(isOn, .focused).glow == palette.glow)
-                #expect(look(isOn, .focused).fill == look(isOn).fill)
-                #expect(look(isOn, [.disabled, .hovered, .focused]) == look(isOn, .disabled))
-                #expect(look(isOn, .disabled).ink == palette.disabled)
-                #expect(look(isOn, .disabled).glow == nil)
-            }
-            // A disabled box that is off keeps a ring; one that is on is filled.
-            #expect(look(false, .disabled).outline == palette.disabled)
-            #expect(look(true, .disabled).fill == palette.disabled)
-        }
-        #expect(CheckboxStyle.side == 18)
-        #expect(CheckboxStyle.radius == 5)
-        #expect(RadioStyle.dot == 7)
-    }
-
-    @Test(arguments: themes)
     func segmentStates(theme: Theme) {
         let palette = theme.palette
         func look(_ selected: Bool, _ interaction: InteractionOverride = []) -> SegmentAppearance {
@@ -256,25 +208,6 @@ struct ControlStyleTests {
     }
 
     @Test(arguments: themes)
-    func tileStates(theme: Theme) {
-        let palette = theme.palette
-        #expect(
-            TileStyle.resolve([], theme) == TileAppearance(fill: palette.tile, ink: palette.text2, glow: nil)
-        )
-        #expect(
-            TileStyle.resolve(.hovered, theme)
-                == TileAppearance(fill: palette.hover, ink: palette.text, glow: nil)
-        )
-        #expect(TileStyle.resolve(.pressed, theme).fill != palette.hover)
-        #expect(TileStyle.resolve([.hovered, .pressed], theme) == TileStyle.resolve(.pressed, theme))
-        #expect(TileStyle.resolve(.focused, theme).glow == palette.glow)
-        #expect(
-            TileStyle.resolve([.disabled, .hovered, .focused], theme)
-                == TileAppearance(fill: palette.tile, ink: palette.disabled, glow: nil)
-        )
-    }
-
-    @Test(arguments: themes)
     func swatchStates(theme: Theme) {
         for hue in Hue.allCases {
             func look(
@@ -323,10 +256,6 @@ struct ControlStyleTests {
         #expect(
             SettingsRowStyle.resolve(theme) == SettingsRowAppearance(ink: palette.text, help: palette.text2)
         )
-        #expect(
-            EmptyStateStyle.resolve(theme)
-                == EmptyStateAppearance(outline: palette.border, ink: palette.text, message: palette.text2)
-        )
         #expect(SectionHeaderStyle.resolve(theme) == palette.text3)
         #expect(TooltipStyle.resolve(theme) == palette.text)
     }
@@ -349,8 +278,10 @@ struct ControlStyleTests {
         #expect(
             SegmentedControlStyle.resolve(SegmentState(), theme).ink.contrast(against: palette.field) >= 4.5
         )
-        let tile = TileStyle.resolve([], theme)
-        #expect(tile.ink.contrast(against: tile.fill) >= 4.5)
+        // A favorite has no fill at rest, so its title sits on the page.
+        #expect(StartPageStyle.favorite([], theme).ink.contrast(against: StartPageStyle.page(theme)) >= 4.5)
+        let chip = StartPageStyle.chip(.blue, [], theme)
+        #expect(chip.ink.contrast(against: chip.fill.composited(over: StartPageStyle.page(theme))) >= 4.5)
         let settings = SettingsRowStyle.resolve(theme)
         #expect(settings.help.contrast(against: palette.card) >= 4.5)
         let selected = TreeViewStyle.resolve(TreeRowState(isSelected: true), theme)

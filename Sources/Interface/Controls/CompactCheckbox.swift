@@ -1,5 +1,13 @@
 import AppKit
 
+/// The look of a checkbox: the box, its mark and the title beside it.
+public struct MarkAppearance: Hashable, Sendable {
+    public let fill, mark, ink: RGBA
+    /// A ring inside the edge of the box, one point wide.
+    public let outline: RGBA?
+    public let glow: RGBA?
+}
+
 public enum CompactCheckboxStyle {
     public static let height = Height.barItem
     public static let padding = Space.x6
