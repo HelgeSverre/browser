@@ -21,8 +21,6 @@ final class CustomElements {
     private unowned let bridge: ScriptBridge
     private var context: JSContext { bridge.context }
     private let htmlConstructor: JSObject
-    private let htmlPrototype: JSObject
-    private let failedPrototype: JSObject
     private var registry: JSObject?
     private var definitions: [String: Definition] = [:]
     private var constructors: [ObjectIdentifier: Definition] = [:]
@@ -33,12 +31,10 @@ final class CustomElements {
 
     init(_ bridge: ScriptBridge) {
         self.bridge = bridge
-        guard case .object(let constructor) = bridge.window["HTMLElement"],
-            case .object(let prototype) = constructor["prototype"]
-        else { preconditionFailure("HTMLElement must be installed before its registry") }
+        guard case .object(let constructor) = bridge.nodeInterfaces.html["constructor"] else {
+            preconditionFailure("HTMLElement must be installed before its registry")
+        }
         htmlConstructor = constructor
-        htmlPrototype = prototype
-        failedPrototype = bridge.context.installHostInterface("HTMLUnknownElement", inheriting: prototype)
         let type = context.installHostInterface("CustomElementRegistry", configure: install)
         let instance = context.makeHostObject(prototype: type)
         registry = instance
@@ -202,7 +198,7 @@ final class CustomElements {
         if case .object(let object) = try context.property("prototype", of: .object(target)) {
             prototype = object
         } else {
-            prototype = htmlPrototype
+            prototype = bridge.nodeInterfaces.html
         }
         if let index = definition.constructionStack.indices.last {
             guard let instance = definition.constructionStack[index] else {
@@ -241,7 +237,7 @@ final class CustomElements {
             // partially initialized object the constructor may have exposed.
             let failed = try bridge.wrapNewNode(
                 node,
-                using: context.makeHostObject(prototype: failedPrototype)
+                using: context.makeHostObject(prototype: bridge.nodeInterfaces.unknownHTML)
             )
             attempted.insert(ObjectIdentifier(node))
             return failed
