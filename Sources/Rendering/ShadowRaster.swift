@@ -74,7 +74,8 @@ struct ShadowRaster {
     private static func mask(_ shape: CGRect, radii: CornerRadii, in bounds: CGRect) throws -> [UInt8] {
         let width = Int(bounds.width)
         let height = Int(bounds.height)
-        var result = [UInt8](repeating: 0, count: width * height)
+        let count = try checkedByteCount(bytesPerRow: width, height: height)
+        var result = [UInt8](repeating: 0, count: count)
         guard !shape.isEmpty, shape.intersects(bounds) else { return result }
         try result.withUnsafeMutableBytes { buffer in
             guard
@@ -129,9 +130,10 @@ struct ShadowRaster {
         blur: Double,
         in bounds: CGRect
     ) throws -> [UInt8] {
-        // Limit the filter halo independently of the document and visible canvas.
-        let maximumDiameter = 512.0
-        let diameter = max(1, Int(min(maximumDiameter, (blur * 3 * sqrt(2 * .pi) / 8).rounded())))
+        // Each pass sums 8-bit coverage. Leave room to round the final weighted sum.
+        guard let diameter = Int(exactly: max(1, (blur * 3 * sqrt(2 * .pi) / 8).rounded())),
+            diameter <= (Int.max / 256) / diameter / (diameter | 1)
+        else { throw RenderingError.invalidCanvasSize(bounds.size) }
         let widths = [diameter, diameter, diameter | 1]
         let pad = widths.reduce(0) { $0 + $1 - 1 } / 2
         let width = Int(bounds.width)
@@ -139,9 +141,6 @@ struct ShadowRaster {
         let stride = width + 2 * pad
         let rows = height + 2 * pad
         let area = bounds.insetBy(dx: -Double(pad), dy: -Double(pad))
-        guard stride * rows <= RenderLimits.maximumPixels else {
-            throw RenderingError.invalidCanvasSize(area.size)
-        }
         var mask = try mask(shape, radii: radii, in: area)
         let divisor = widths.reduce(1, *)
         var line = [Int](repeating: 0, count: max(stride, rows))

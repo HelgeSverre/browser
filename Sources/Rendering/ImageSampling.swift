@@ -7,7 +7,6 @@ import Graphics
 enum ImageSampling {
     private typealias Pixel = SIMD4<UInt8>
     private typealias Sum = SIMD4<UInt32>
-    private static let maximumPixels = 16_777_216
 
     enum Filter {
         case automatic
@@ -23,7 +22,7 @@ enum ImageSampling {
         func raster(from source: CGImage) -> Raster? {
             switch self {
             case .original:
-                guard source.height > 0, source.width <= maximumPixels / source.height,
+                guard DecodedImage.canRepresentRGBA(width: source.width, height: source.height),
                     let curve = ImageToneCurve(source)
                 else { return nil }
                 return Bitmap(source, curve: curve)?.raster
@@ -42,7 +41,9 @@ enum ImageSampling {
         case .auto, .cropped:
             let width = size.width.rounded()
             let height = size.height.rounded()
-            guard width > 0, height > 0, width * height <= Double(maximumPixels) else {
+            guard width > 0, height > 0, width <= RenderLimits.maximumDimension,
+                height <= RenderLimits.maximumDimension
+            else {
                 return (.original, .automatic)
             }
             // A display list can be replayed at a different scale. Its crop
@@ -75,8 +76,7 @@ enum ImageSampling {
                 return (.original, .linear)
             }
             guard intermediateWidth <= RenderLimits.maximumDimension,
-                intermediateHeight <= RenderLimits.maximumDimension,
-                intermediateWidth * intermediateHeight <= Double(maximumPixels)
+                intermediateHeight <= RenderLimits.maximumDimension
             else { return (.original, .nearest) }
             return (.replicate(width: Int(intermediateWidth), height: Int(intermediateHeight)), .linear)
         }
@@ -94,8 +94,9 @@ enum ImageSampling {
         let bounds = CGRect(x: 0, y: 0, width: source.width, height: source.height)
         let region = crop ?? bounds
         let subset = region.integral.intersection(bounds)
-        guard width > 0, height > 0, width <= maximumPixels / height,
-            source.width > 0, source.height > 0, source.width <= maximumPixels / source.height,
+        guard width > 0, height > 0, width <= DecodedImage.maximumTextureDimension,
+            height <= DecodedImage.maximumTextureDimension,
+            DecodedImage.canRepresentRGBA(width: source.width, height: source.height),
             region.width >= 1, region.height >= 1, !subset.isEmpty
         else { return nil }
         // A prepared image covers whole source blocks, including the partial
@@ -283,11 +284,7 @@ final class ImageResourceCache<Resource> {
         let resource: Resource
     }
 
-    private let cache: ResourceCache<Key, Entry>
-
-    init(byteLimit: Int = 32 * 1024 * 1024) {
-        cache = ResourceCache(countLimit: 32, byteLimit: byteLimit)
-    }
+    private let cache = ResourceCache<Key, Entry>()
 
     func resource(for source: CGImage, size: CGSize, make: (Raster?) throws -> Resource) rethrows -> Resource
     {

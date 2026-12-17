@@ -11,9 +11,10 @@ package final class CanvasBitmap {
 
     package var byteCount: Int { pixels.count }
 
-    package init?(width: Int, height: Int, availableBytes: Int) {
+    package init?(width: Int, height: Int, availableBytes: Int = .max) {
         // Match the maximum texture dimension accepted by the renderers.
-        guard (1...16_384).contains(width), (1...16_384).contains(height),
+        let sides = 1...DecodedImage.maximumTextureDimension
+        guard sides.contains(width), sides.contains(height),
             width * height <= availableBytes / 4
         else { return nil }
         self.width = width

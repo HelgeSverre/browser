@@ -40,7 +40,7 @@ public enum RenderingError: Error, LocalizedError, Sendable {
         case .commandBufferCreationFailed: "Unable to create a Metal command buffer."
         case .renderPassCreationFailed: "Unable to configure a Metal render pass."
         case .groupLimitExceeded(let size):
-            "The visible compositing groups exceed the surface budget. Got \(size)."
+            "The compositing group exceeds the texture dimensions. Got \(size)."
         case .commandFailed(let message): "Metal command execution failed. \(message)"
         }
     }
@@ -55,7 +55,7 @@ public enum SoftwareRenderer {
     }
 
     static func rasterize(_ list: DisplayList, scale: Double) throws -> Raster {
-        let (width, height) = try rasterDimensions(size: list.size, scale: scale)
+        let (width, height) = try rasterDimensions(size: list.size, scale: scale, requiresTexture: false)
         let bounds = CGRect(x: 0, y: 0, width: width, height: height)
         return try SoftwarePass(scale: scale).rasterize(list.commands, in: bounds)
     }
@@ -95,7 +95,6 @@ private final class SoftwarePass {
     let scale: Double
     private var glyphMask = GlyphMask()
     private let images = ImageResourceCache<CGImage>()
-    private var remainingGroupPixels = RenderLimits.maximumGroupPixels
 
     init(scale: Double) { self.scale = scale }
 
@@ -250,16 +249,8 @@ private final class SoftwarePass {
                 guard effects.opacity > 0, !visible.isEmpty, !visible.isNull else { continue }
                 // The outer clip applies fractional coverage once, at composite time.
                 let allocation = pixelRect(visible, scale: scale).integral
-                let area = allocation.width * allocation.height
-                guard area <= CGFloat(remainingGroupPixels) else {
-                    throw RenderingError.groupLimitExceeded(allocation.size)
-                }
-                remainingGroupPixels -= Int(area)
                 context.saveGState()
-                defer {
-                    context.restoreGState()
-                    remainingGroupPixels += Int(area)
-                }
+                defer { context.restoreGState() }
                 let rect = pixelRect(allocation, scale: 1 / scale)
                 context.setAlpha(effects.opacity)
                 if effects.filters.isEmpty {
@@ -379,7 +370,7 @@ public final class MetalRenderer {
         )
     }
 
-    /// Renders into an off-screen RGBA8 Metal texture and synchronously reads it back.
+    /// Renders an off-screen RGBA8 image, tiling when it exceeds one texture.
     public func render(_ list: DisplayList, scale: Double = 1) throws -> CGImage {
         guard format == .rgba8Unorm else { throw RenderingError.textureCreationFailed }
         return try compositor.render(list, scale: scale)
@@ -410,10 +401,13 @@ public final class MetalRenderer {
             float4 rect;
             float4 visible;
             float4 color;
-            float4 style;
             float4 canvas;
             CornerRadii radii;
-            ClipRegion clips[4];
+            float lineWidth;
+            float aspectRatio;
+            int kind;
+            uint parameterCount;
+            uint clipCount;
         };
 
         struct VertexOutput {
@@ -482,14 +476,14 @@ public final class MetalRenderer {
             return sampledShapeCoverage(point, rect, radii);
         }
 
-        float clipCoverage(float2 point, constant DrawUniforms& uniforms) {
+        float clipCoverage(float2 point, constant DrawUniforms& uniforms,
+                           const device ClipRegion* clips) {
             // Intersect straight clips before measuring pixel coverage. A repeated
             // boundary must not multiply its own fractional coverage.
             float2 span = min(point + 0.5, uniforms.visible.zw) - max(point - 0.5, uniforms.visible.xy);
             float result = floor(saturate(span.x) * saturate(span.y) * 255.0) / 255.0;
-            for (int i = 0; i < 4; ++i) {
-                constant ClipRegion& clip = uniforms.clips[i];
-                if (clip.rect.z == 0.0) break;
+            for (uint i = 0; i < uniforms.clipCount; ++i) {
+                const device ClipRegion& clip = clips[i];
                 float area = shapeCoverage(point, clip.rect, clip.radii);
                 result = min(result, clip.exclude ? 1.0 - area : area);
             }
@@ -511,24 +505,24 @@ public final class MetalRenderer {
         }
 
         float4 layerColor(float2 local, constant DrawUniforms& uniforms,
-                          constant float4* stops, texture2d<float> source) {
-            if (int(uniforms.style.z) == \(RenderKind.tile.rawValue)) {
+                          const device float4* stops, texture2d<float> source) {
+            if (uniforms.kind == \(RenderKind.tile.rawValue)) {
                 constexpr sampler nearest(coord::normalized, address::clamp_to_edge, filter::nearest);
                 return source.sample(nearest, local / uniforms.color.xy);
             }
-            int count = int(uniforms.style.x);
+            uint count = uniforms.parameterCount;
             stops += 1;
             local -= uniforms.color.xy;
             float2 axis = uniforms.color.zw;
-            local.y *= uniforms.style.w;
+            local.y *= uniforms.aspectRatio;
             float d = all(axis == float2(0)) ? length(local) : dot(local, axis);
             float start = stops[0].x;
             float period = stops[(count - 1) * 2].x - start;
-            if (uniforms.style.y > 0.0 && period > 0.0) {
+            if (uniforms.lineWidth > 0.0 && period > 0.0) {
                 d -= floor((d - start) / period) * period;
             }
             float4 color = stops[1];
-            for (int i = 1; i < count; ++i) {
+            for (uint i = 1; i < count; ++i) {
                 float end = stops[i * 2].x;
                 float4 next = stops[i * 2 + 1];
                 if (d < end) {
@@ -542,7 +536,7 @@ public final class MetalRenderer {
         }
 
         float4 patternColor(float2 local, float4 pattern, constant DrawUniforms& uniforms,
-                            constant float4* stops, texture2d<float> source) {
+                            const device float4* stops, texture2d<float> source) {
             float2 step = pattern.zw;
             if (step.x <= 0.0) return layerColor(local, uniforms, stops, source);
             local -= floor(local / step) * step;
@@ -571,7 +565,8 @@ public final class MetalRenderer {
         }
 
         float4 itemColor(VertexOutput input, constant DrawUniforms& uniforms,
-                         constant float4* parameters, texture2d<float> source) {
+                         const device float4* parameters, const device ClipRegion* clips,
+                         texture2d<float> source) {
             constexpr int kindFill = \(RenderKind.fill.rawValue);
             constexpr int kindStroke = \(RenderKind.stroke.rawValue);
             constexpr int kindImageTexture = \(RenderKind.imageTexture.rawValue);
@@ -579,18 +574,18 @@ public final class MetalRenderer {
             constexpr int kindTile = \(RenderKind.tile.rawValue);
 
             float2 point = input.position.xy + uniforms.canvas.zw;
-            float coverage = clipCoverage(point, uniforms);
+            float coverage = clipCoverage(point, uniforms, clips);
             if (coverage <= 0.0) discard_fragment();
-            int kind = int(uniforms.style.z);
+            int kind = uniforms.kind;
             if (kind == kindFill || kind == kindStroke) {
                 if (any(uniforms.radii.x > 0.0)) {
                     coverage = min(coverage, shapeCoverage(point, uniforms.rect, uniforms.radii));
                 }
                 if (kind == kindStroke) {
-                    float width = uniforms.style.y;
+                    float width = uniforms.lineWidth;
                     float4 inner = uniforms.rect + float4(width, width, -2.0 * width, -2.0 * width);
                     if (all(inner.zw > 0.0)) {
-                        if (uniforms.style.x > 0.0) {
+                        if (uniforms.parameterCount > 0) {
                             CornerRadii inset = {parameters[0], parameters[1]};
                             coverage *= 1.0 - shapeCoverage(point, inner, inset);
                         } else {
@@ -609,11 +604,11 @@ public final class MetalRenderer {
             }
             float4 sampled = kind == kindImageTexture ? source.sample(linearSampler, input.local) : source.sample(nearestSampler, input.local);
             if (kind == \(RenderKind.groupTexture.rawValue)) {
-                if (uniforms.style.x > 0.0) {
+                if (uniforms.parameterCount > 0) {
                     // Preserve the texture's exact byte values until the final blend.
                     float4 filtered = round(sampled * 255.0);
-                    for (int i = 0; i < int(uniforms.style.x); ++i) {
-                        constant float4* columns = parameters + 4 * i;
+                    for (uint i = 0; i < uniforms.parameterCount; ++i) {
+                        const device float4* columns = parameters + 4 * i;
                         float4x4 transform(columns[0], columns[1], columns[2], columns[3]);
                         float4 result = transform * filtered;
                         filtered = clamp(result, 0.0, result.a);
@@ -639,14 +634,15 @@ public final class MetalRenderer {
             texture2d<float, access::read> backdrop [[texture(1)]],
           #endif
             constant DrawUniforms& uniforms [[buffer(0)]],
-            constant float4* parameters [[buffer(1)]],
+            const device float4* parameters [[buffer(1)]],
+            const device ClipRegion* clips [[buffer(2)]],
             texture2d<float> source [[texture(0)]]
         ) {
-            float4 src = itemColor(input, uniforms, parameters, source);
+            float4 src = itemColor(input, uniforms, parameters, clips, source);
           #if !FRAMEBUFFER_FETCH
             float4 destination = backdrop.read(uint2(input.position.xy));
           #endif
-            if (int(uniforms.style.z) == \(RenderKind.glyphMask.rawValue) && destination.a == 1.0) {
+            if (uniforms.kind == \(RenderKind.glyphMask.rawValue) && destination.a == 1.0) {
                 // The alpha of the text texture is coverage. Scale the straight ink
                 // and opaque backdrop separately before adding the two byte values.
                 uint a = uint(round(src.a * 255.0));
@@ -654,12 +650,12 @@ public final class MetalRenderer {
                 uint4 bg = uint4(round(destination * 255.0));
                 return float4(((ink * (a + 1u)) >> 8u) + ((bg * (256u - a)) >> 8u)) / 255.0;
             }
-            if (int(uniforms.style.z) == \(RenderKind.maskTexture.rawValue)) {
+            if (uniforms.kind == \(RenderKind.maskTexture.rawValue)) {
                 uint4 fg = uint4(round(src * 255.0));
                 uint4 bg = uint4(round(destination * 255.0));
                 return float4(fg + ((bg * (256u - fg.a)) >> 8u)) / 255.0;
             }
-            if (int(uniforms.style.z) == \(RenderKind.groupTexture.rawValue) && uniforms.style.x == 0.0) {
+            if (uniforms.kind == \(RenderKind.groupTexture.rawValue) && uniforms.parameterCount == 0) {
                 uint4 fg = uint4(round(src * 255.0));
                 uint4 bg = uint4(round(destination * 255.0));
                 return float4(fg + ((bg * (255u - fg.a) + 127u) / 255u)) / 255.0;
@@ -684,10 +680,7 @@ public final class MetalRenderer {
 }
 
 public enum RenderLimits {
-    public static let maximumDimension = 16_384.0
-    public static let maximumPixels = 67_108_864
-    /// All in-flight group surfaces on the same compositor share this cap.
-    public static let maximumGroupPixels = 16_777_216
+    public static let maximumDimension = Double(DecodedImage.maximumTextureDimension)
     static let bytesPerPixel = 4
     static let bitsPerComponent = 8
     static let bitsPerPixel = 32
@@ -755,8 +748,10 @@ func checkedByteCount(width: Int, height: Int) throws -> Int {
     return try checkedByteCount(bytesPerRow: bytesPerRow, height: height)
 }
 
-/// Keeps public rendering APIs from allocating unbounded CPU bitmaps or GPU readback buffers.
-func rasterDimensions(size: CGSize, scale: Double) throws -> (width: Int, height: Int) {
+/// A software image does not have to fit into a single Metal texture.
+package func rasterDimensions(size: CGSize, scale: Double, requiresTexture: Bool = true) throws -> (
+    width: Int, height: Int
+) {
     guard scale.isFinite, scale > 0 else {
         throw RenderingError.invalidScale(scale)
     }
@@ -772,15 +767,11 @@ func rasterDimensions(size: CGSize, scale: Double) throws -> (width: Int, height
     }
     let scaledWidth = scaled(size.width)
     let scaledHeight = scaled(size.height)
-    guard scaledWidth.isFinite, scaledHeight.isFinite, scaledWidth > 0, scaledHeight > 0,
-        scaledWidth <= RenderLimits.maximumDimension, scaledHeight <= RenderLimits.maximumDimension
+    guard let width = Int(exactly: scaledWidth.rounded(.up)),
+        let height = Int(exactly: scaledHeight.rounded(.up)),
+        DecodedImage.canRepresentRGBA(width: width, height: height),
+        !requiresTexture || max(width, height) <= DecodedImage.maximumTextureDimension
     else {
-        throw RenderingError.invalidCanvasSize(size)
-    }
-    let width = Int(scaledWidth.rounded(.up))
-    let height = Int(scaledHeight.rounded(.up))
-    let (area, overflow) = width.multipliedReportingOverflow(by: height)
-    guard !overflow, area <= RenderLimits.maximumPixels else {
         throw RenderingError.invalidCanvasSize(size)
     }
     return (width, height)
