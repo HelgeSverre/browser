@@ -315,6 +315,33 @@ final class TabPages: URLProtocol, @unchecked Sendable {
                 </script>
                 <style>body { height:100vh }</style>
                 """
+            case "/frame-keys":
+                """
+                <title>Parent</title>
+                <iframe src="/key-target"></iframe>
+                <button>Outside</button>
+                <script>
+                  function record(event) { if (event.key === "Enter") document.title += event.type; }
+                  document.addEventListener("keydown", record);
+                  document.addEventListener("keyup", record);
+                </script>
+                """
+            case "/frame-only":
+                "<iframe src='/key-target'></iframe><div style='height:4000px'></div>"
+            case "/key-target":
+                """
+                <a href="#">Child</a><script>
+                  const link = document.querySelector("a");
+                  function record(event) {
+                    if (event.key === "Tab") return;
+                    link.setAttribute("href", link.getAttribute("href") + event.type);
+                    if (event.type === "click" || event.key === "PageDown") event.preventDefault();
+                  }
+                  link.addEventListener("keydown", record);
+                  link.addEventListener("keyup", record);
+                  link.addEventListener("click", record);
+                </script>
+                """
             case "/embed":
                 """
                 <style>body{margin:0} iframe{display:block;width:100%;height:60px;border:0}</style>

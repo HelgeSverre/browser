@@ -188,6 +188,14 @@ final class Viewport: NSView, NSMenuItemValidation {
                     let input: DocumentInput?
                     let selection: ViewportSelection.Pointer?
                     switch event?.action {
+                    case .key(let key):
+                        // A preceding Tab or pointer event can move focus while this key waits.
+                        guard let frame = frameData else { continue }
+                        input = DocumentInput(
+                            documentID: focusedDocumentID ?? frame.documentID,
+                            action: .key(key.keyDetails, down: key.type == .keyDown)
+                        )
+                        selection = nil
                     case .selection(let command, let documentID):
                         await performSelectionCommand(command, in: documentID)
                         continue
@@ -203,7 +211,9 @@ final class Viewport: NSView, NSMenuItemValidation {
                     guard !Task.isCancelled, update.navigation == nil else { continue }
                     if let link = update.link {
                         followLink(link, disposition: event?.disposition)
-                    } else if let key = event?.key, !update.canceled, !update.handledKeyboardActivation {
+                    } else if case .key(let key) = event?.action, key.type == .keyDown,
+                        !update.canceled, !update.handledKeyboardActivation
+                    {
                         if update.needsLayout { await drawing?.value }
                         guard !Task.isCancelled else { return }
                         applyingKeyDefault = true
@@ -360,24 +370,23 @@ final class Viewport: NSView, NSMenuItemValidation {
     private func enqueue(
         _ action: DocumentInput.Action,
         documentID: ObjectIdentifier? = nil,
-        key: NSEvent? = nil,
         disposition: LinkDisposition? = nil,
         selection: ViewportSelection.Pointer? = nil
     ) {
-        guard hasPage, !inputPaused, let frame = frameData else { return }
+        guard let frame = frameData else { return }
         enqueue(
             ViewportInput(
                 action: .document(
                     DocumentInput(documentID: documentID ?? frame.documentID, action: action),
                     selection
                 ),
-                key: key,
                 disposition: disposition
             )
         )
     }
 
     private func enqueue(_ event: ViewportInput) {
+        guard hasPage, !inputPaused else { return }
         if applyingKeyDefault {
             // The default action belongs to the keydown that just finished,
             // even if keyup or another Tab is already waiting.
@@ -577,7 +586,7 @@ final class Viewport: NSView, NSMenuItemValidation {
             performKeyDefault(event)
             return
         }
-        enqueue(.key(event.keyDetails, down: true), key: event)
+        enqueue(ViewportInput(action: .key(event)))
     }
 
     override func keyUp(with event: NSEvent) {
@@ -585,7 +594,7 @@ final class Viewport: NSView, NSMenuItemValidation {
             super.keyUp(with: event)
             return
         }
-        enqueue(.key(event.keyDetails, down: false))
+        enqueue(ViewportInput(action: .key(event)))
     }
 
     private func handlesKeyboardActivation(_ event: NSEvent) -> Bool {
@@ -792,7 +801,7 @@ final class Viewport: NSView, NSMenuItemValidation {
 
     private func applyFocus(_ change: FocusChange, documentID: ObjectIdentifier? = nil) {
         focusedTargetID = change.id
-        focusedDocumentID = documentID
+        focusedDocumentID = change.id.flatMap { documentID ?? frameData?.documentID(forFocusTarget: $0) }
         focusVisible = change.visible
         revealFocus = !change.preventScroll
     }
