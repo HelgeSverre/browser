@@ -11,6 +11,29 @@ describe("destructuring and iteration", () => {
             .toEqual([1, 3, 2, 1, 7, "p,q", 9, 4]);
     });
 
+    test("pattern defaults and computed keys use ordinary literal rules", () => {
+        let x, y, z;
+        [x = [...[1], 2]] = [];
+        ({y = {...{a: 3}, b: 4}} = {});
+        for ({[[...[], "k"]]: {z = 5}} of [{k: {}}]) {}
+        expect([x, y, z]).toEqual([[1, 2], {a: 3, b: 4}, 5]);
+        [{__proto__: (x), __proto__: y}] = [{["__proto__"]: 6}];
+        expect([x, y]).toEqual([6, 6]);
+    });
+
+    test("a super property can receive an element or object rest", () => {
+        const receiver = {
+            *assign() {
+                [super.first] = [1];
+                ({...super[yield "key"]} = {next: 2});
+            },
+        };
+        const assignment = receiver.assign();
+        expect(assignment.next().value).toBe("key");
+        expect(assignment.next("rest").done).toBe(true);
+        expect([receiver.first, receiver.rest.next]).toEqual([1, 2]);
+    });
+
     test("parameter patterns, spread, and iterators preserve values", () => {
         function pair({ a }, [b]) { return a + b; }
         function defaults(a, b = a + 1, ...more) { return [a, b, more.length, defaults.length]; }

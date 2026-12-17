@@ -478,9 +478,27 @@ extension JSParser {
         }
     }
 
-    // Like call arguments, literal elements and property values recurse through
-    // assignment(), which checks the recursion and native stack limits on entry.
+    /// Only a direct element or property value can become a nested pattern.
+    /// Computed keys, initializers and member bases keep their expression errors.
+    private func literalElement(_ errors: inout LiteralErrors, spread: Bool = false) throws -> JSExpression {
+        let start = index
+        let value = try assignment()
+        switch value {
+        case .array, .object, .assignment, .destructure:
+            if isParenthesized(from: start) {
+                errors.pattern = errors.pattern ?? "invalid assignment target"
+            } else if let inner = takeLiteralErrors(from: start) {
+                errors.expression = errors.expression ?? inner.expression
+                errors.pattern = errors.pattern ?? inner.pattern
+            }
+        default: break
+        }
+        if spread, isPunctuator(","), errors.pattern == nil { errors.pattern = "a rest element must be last" }
+        return value
+    }
+
     private func arrayLiteral() throws -> JSExpression {
+        var errors = LiteralErrors(start: index - 1)
         var values: [JSExpression?] = []
         while !consume("]") {
             if consume(",") {
@@ -488,23 +506,24 @@ extension JSParser {
                 continue
             }
             if consume("...") {
-                values.append(.spread(try assignment()))
-                if isPunctuator(",") { spreadsBeforeComma.append(index) }
+                values.append(.spread(try literalElement(&errors, spread: true)))
             } else {
-                values.append(try assignment())
+                values.append(try literalElement(&errors))
             }
             if !isPunctuator("]") { try expect(",") }
         }
+        deferErrors(errors)
         return .array(values)
     }
 
     private func objectLiteral() throws -> JSExpression {
+        var errors = LiteralErrors(start: index - 1)
         var properties: [JSPropertyNode] = []
         var hasPrototype = false
         while !consume("}") {
             if consume("...") {
-                properties.append(JSPropertyNode(key: .fixed(""), kind: .spread, value: try assignment()))
-                if isPunctuator(",") { spreadsBeforeComma.append(index) }
+                let value = try literalElement(&errors, spread: true)
+                properties.append(JSPropertyNode(key: .fixed(""), kind: .spread, value: value))
                 if !isPunctuator("}") { try expect(",") }
                 continue
             }
@@ -541,9 +560,11 @@ extension JSParser {
                 node.inferredName = fixedName
                 properties.append(JSPropertyNode(key: key, kind: .value, value: .function(node)))
             } else if consume(":") {
-                let value = try assignment()
+                let value = try literalElement(&errors)
                 if case .fixed("__proto__") = key {
-                    if hasPrototype { deferredErrors.append((index - 1, "duplicate __proto__ property")) }
+                    if hasPrototype, errors.expression == nil {
+                        errors.expression = (index - 1, "duplicate __proto__ property")
+                    }
                     hasPrototype = true
                     properties.append(JSPropertyNode(key: key, kind: .prototype, value: value))
                 } else {
@@ -559,7 +580,9 @@ extension JSParser {
                 var value = JSExpression.identifier(name)
                 if isPunctuator("=") {
                     // Only valid if the literal is reinterpreted as an assignment pattern.
-                    deferredErrors.append((index, "invalid shorthand property initializer"))
+                    if errors.expression == nil {
+                        errors.expression = (index, "invalid shorthand property initializer")
+                    }
                     advance()
                     let initializer = try assignment()
                     initializer.inferName(name)
@@ -569,6 +592,7 @@ extension JSParser {
             }
             if !isPunctuator("}") { try expect(",") }
         }
+        deferErrors(errors)
         return .object(properties)
     }
 

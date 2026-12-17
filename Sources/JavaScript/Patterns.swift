@@ -433,7 +433,13 @@ final class JSDestructuring: JSReferenceHolder {
             }
             return .ready(.property(base, operand))
         case .superMember(let key):
-            return .ready(.superProperty(try interpreter.superReference(key, in: scope)))
+            guard let receiver = memberBase, let operand else {
+                memberBase = try interpreter.thisValue(in: scope)
+                return .evaluate(key)
+            }
+            memberBase = nil
+            let reference = try interpreter.superReference(receiver: receiver, key: operand, in: scope)
+            return .ready(.superProperty(reference))
         case .privateMember(let object, let name):
             guard let base = operand else { return .evaluate(object) }
             return .ready(.privateProperty(base, try interpreter.privateName(name, in: scope)))
