@@ -29,6 +29,50 @@ import Web
         #expect(page.title == "TABLE,TD,BODY,TD")
     }
 
+    @Test(arguments: [false, true])
+    func scrollPositionsUseTheCurrentViewportAndElement(quirks: Bool) async throws {
+        let page = Page(
+            html: """
+                \(quirks ? "" : "<!doctype html>")
+                <style>body{height:300px} section{width:40px;height:25px;overflow:auto}
+                  div{width:80px;height:60px}</style>
+                <section><div></div></section>
+                <script>
+                  const box = document.querySelector('section');
+                  function read() {
+                    return [scrollX, pageXOffset, scrollY, pageYOffset, document.documentElement.scrollTop,
+                      document.body.scrollTop, box.scrollLeft, box.scrollTop].join();
+                  }
+                  document.title = read();
+                </script>
+                """,
+            url: url
+        )
+        try await page.prepare(session: session, viewport: .init(size: viewport))
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "0,0,0,0,0,0,0,0")
+        let layout = page.makeLayout(viewport: viewport, scale: 2)
+        _ = layout.paint(scroll: 0)
+        let container = try #require(page.document.descendants.first { $0.tag == "section" })
+        #expect(layout.scroll(at: ObjectIdentifier(container), by: CGVector(dx: 12.5, dy: 7)) == .zero)
+        _ = layout.paint(scroll: 9.25)
+        _ = try await page.evaluateConsole(
+            """
+            const after = read();
+            box.setAttribute('style', 'width:100px');
+            const clamped = box.scrollLeft;
+            box.remove();
+            document.documentElement.style.overflow = "auto";
+            document.body.style.overflow = "auto";
+            document.title = [after, clamped, box.scrollTop, document.body.scrollTop].join();
+            """,
+            in: page.console,
+            session: session
+        )
+        let root = quirks ? "0,9.25" : "9.25,0"
+        #expect(page.title == "0,0,9.25,9.25,\(root),12.5,7,0,0,0")
+    }
+
     @Test func offsetParentWalkUsesUnscrolledPaddingEdges() async throws {
         let page = Page(
             html: """

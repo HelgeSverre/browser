@@ -205,15 +205,7 @@ final class ScriptBridge {
         }
         eventListeners.installHandler("load", on: window, target: windowTarget)
         eventListeners.installHandler("resize", on: window, target: windowTarget)
-        for (name, axis) in [("innerWidth", \CGSize.width), ("innerHeight", \CGSize.height)] {
-            window.defineThrowingAccessor(
-                name,
-                getter: { [weak clientGeometry] in
-                    .number(Double(clientGeometry?.viewport?.size[keyPath: axis] ?? 0).rounded())
-                },
-                setter: { [weak context] value in context?.setGlobal(name, value: value) }
-            )
-        }
+        installViewportMetrics()
         installMediaQueries()
         installComputedStyle()
         timers.install(in: context)

@@ -207,6 +207,36 @@ struct FramePolicyTests {
         #expect(page.diagnostics.isEmpty)
     }
 
+    @Test func viewportAliasesTrackEachFrameIndependently() async throws {
+        FramePolicyProtocol.reset()
+        let session = BrowserSession(configuration: FramePolicyProtocol.configuration())
+        let page = Page(
+            html: """
+                <style>body{height:200px}iframe{height:8px}</style>
+                <iframe src="https://child.example.test/document"></iframe>
+                <script>document.title = [pageXOffset, pageYOffset].join();</script>
+                """,
+            url: embedder
+        )
+        try await page.prepare(session: session)
+        #expect(page.title == "0,0")
+        let size = CGSize(width: 150, height: 80)
+        let layout = page.makeLayout(viewport: size, scale: 2)
+        _ = layout.paint(scroll: 7)
+        let frame = try #require(page.inlineFrames.values.first)
+        #expect(frame.scroll(by: 11))
+        _ = layout.paint(scroll: 7)
+        for document in [page, frame.page] {
+            _ = try await document.evaluateConsole(
+                "document.title = [window.scrollY, pageYOffset].join()",
+                in: document.console,
+                session: session
+            )
+        }
+        #expect(page.title == "7,7")
+        #expect(frame.page.title == "11,11")
+    }
+
     @Test("Frames inserted by a timer load independently and removal cancels an outstanding request")
     func navigatesAfterParentLoadAndCancelsRemovedFrames() async throws {
         FramePolicyProtocol.reset()
