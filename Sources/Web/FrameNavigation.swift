@@ -62,12 +62,13 @@ final class InlineFrameBudget: Sendable {
 struct InlineFrameContext: Sendable {
     let budget: InlineFrameBudget
     let ancestorURLs: [URL]
+    let sandboxedOrigin: Bool
 
-    static var root: Self { Self(budget: InlineFrameBudget(), ancestorURLs: []) }
+    static var root: Self { Self(budget: InlineFrameBudget(), ancestorURLs: [], sandboxedOrigin: false) }
 
-    func descendant(embeddedBy url: URL) -> Self? {
+    func descendant(embeddedBy url: URL, sandboxedOrigin: Bool) -> Self? {
         guard ancestorURLs.count < InlineFrameBudget.maximumDepth else { return nil }
-        return Self(budget: budget, ancestorURLs: [url] + ancestorURLs)
+        return Self(budget: budget, ancestorURLs: [url] + ancestorURLs, sandboxedOrigin: sandboxedOrigin)
     }
 }
 

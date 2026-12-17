@@ -41,6 +41,7 @@ public final class Page {
     package var workerScriptLoader: WorkerScriptLoader?
     private(set) var framePolicy: ScriptPolicy?
     private(set) var permitsScripting = false
+    private(set) var sandboxedOrigin = false
     private(set) var frameClock: @Sendable () -> ContinuousClock.Instant = { .now }
     private var timeOrigin: ContinuousClock.Instant?
     let inlineFrameContext: InlineFrameContext
@@ -449,6 +450,12 @@ public final class Page {
         viewportWidth = Double(viewport?.size.width ?? 0)
         console = network.console
         permitsScripting = scriptingEnabled && scripting
+        sandboxedOrigin =
+            inlineFrameContext.sandboxedOrigin
+            || policyHeaders.flatMap(splitCSPPolicies).contains {
+                guard let tokens = cspDirectives(in: $0)["sandbox"] else { return false }
+                return !tokens.contains { $0.lowercased() == "allow-same-origin" }
+            }
         if permitsScripting {
             clientGeometry = ClientGeometry(viewport: viewport) { [weak self] viewport in
                 self?.buildLayout(
@@ -486,7 +493,7 @@ public final class Page {
         )
         policy.network = network
         if let referrer = ReferrerPolicy.last(in: referrerHeaders) { policy.referrerPolicy = referrer }
-        let bridge = needsScripts ? try installScripts(policy: policy) : nil
+        let bridge = needsScripts ? try installScripts(policy: policy, session: session) : nil
         var deferred: [(Node, DocumentScript, ScriptPolicy)] = []
         var original = elements.makeIterator()
         var inserted: [Node] = []
@@ -616,7 +623,7 @@ public final class Page {
         clientGeometry?.invalidate()
     }
 
-    private func installScripts(policy: ScriptPolicy) throws -> ScriptBridge {
+    private func installScripts(policy: ScriptPolicy, session: BrowserSession) throws -> ScriptBridge {
         let bridge = ScriptBridge(
             document: document,
             windowTarget: windowTarget,
@@ -631,6 +638,10 @@ public final class Page {
             computedStyle: { [weak self] node in self?.computedStyle(for: node) ?? [:] },
             workerScriptLoader: workerScriptLoader
         )
+        bridge.installLocalStorage(
+            sandboxedOrigin
+                ? nil : session.localStorage.area(for: url, ancestors: inlineFrameContext.ancestorURLs)
+        )
         try console.install(in: bridge.context)
         bridge.reportException = { [weak self] in self?.recordRuntimeFailure($0) }
         scripts = bridge
@@ -644,7 +655,7 @@ public final class Page {
         guard self.console === console else { return nil }
         if let scripts { return scripts }
         guard let resources = promptResources, let framePolicy else { return nil }
-        let bridge = try installScripts(policy: framePolicy)
+        let bridge = try installScripts(policy: framePolicy, session: resources.session)
         bridge.readyState = .complete
         bridge.scriptLoader.resources = resources
         promptResources = nil

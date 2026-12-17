@@ -158,6 +158,29 @@ struct FramePolicyTests {
         #expect(FramePolicyProtocol.requests.withLock { $0 } == ["child.example.test/document"])
     }
 
+    @Test func embeddedStorageIsPartitionedByTheOutermostOriginAndInheritsSandboxing() async throws {
+        FramePolicyProtocol.reset()
+        let session = BrowserSession(configuration: FramePolicyProtocol.configuration())
+        let child = URL(string: "https://child.example.test/start")!
+        let first = Page(html: "<script>localStorage.value = 'private'</script>", url: child)
+        try await first.prepare(session: session)
+
+        func embedded(_ url: URL, headers: [String] = []) async throws -> String {
+            let page = Page(
+                html: "<iframe src='https://child.example.test/storage'></iframe>",
+                url: url
+            )
+            try await page.prepare(session: session, policyHeaders: headers)
+            return try #require(page.inlineFrames.values.first).page.title
+        }
+
+        #expect(try await embedded(embedder) == "empty")
+        #expect(try await embedded(embedder) == "seen")
+        #expect(try await embedded(URL(string: "https://other.test/")!) == "empty")
+        #expect(try await embedded(child, headers: ["sandbox allow-scripts"]) == "SecurityError")
+        #expect(try await embedded(child, headers: ["sandbox allow-scripts allow-same-origin"]) == "private")
+    }
+
     @Test(arguments: [0, 120])
     func childWindowUsesItsOwnContentBoxBeforeFirstPaintAndOnResize(offset: Int) async throws {
         FramePolicyProtocol.reset()
@@ -418,6 +441,17 @@ private final class FramePolicyProtocol: URLProtocol, @unchecked Sendable {
                     history.pushState(1, '', '/child-state');
                     document.title = 'timer';
                   }, 0);
+                </script>
+                """
+            client?.urlProtocol(self, didLoad: Data(html.utf8))
+        }
+        if url.path == "/storage" {
+            let html = """
+                <script>
+                  try {
+                    document.title = localStorage.value || "empty";
+                    localStorage.value = "seen";
+                  } catch (e) { document.title = e.name; }
                 </script>
                 """
             client?.urlProtocol(self, didLoad: Data(html.utf8))

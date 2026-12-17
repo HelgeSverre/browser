@@ -41,7 +41,13 @@ final class InlineFrameDocument {
     }
 
     init?(source: InlineFrameSource, element: Node, parent: Page) {
-        guard let context = parent.inlineFrameContext.descendant(embeddedBy: parent.url) else { return nil }
+        let sandbox = FrameSandbox.parse(element["sandbox"])
+        guard
+            let context = parent.inlineFrameContext.descendant(
+                embeddedBy: parent.url,
+                sandboxedOrigin: parent.sandboxedOrigin || sandbox?.preservesOrigin != true
+            )
+        else { return nil }
         let markup = if case .srcdoc(let value, _) = source { value } else { "" }
         guard let reservation = context.budget.reserve(documents: 1, bytes: markup.utf8.count)
         else { return nil }
