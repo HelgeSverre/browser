@@ -65,6 +65,12 @@ private struct Generator {
             "56030c8bb725c6009e17ca85ef729aa4cecb9f51926a9ef870f36c5ecb37dfd0",
         "agent/specs/unicode/DerivedCoreProperties-17.0.0.txt":
             "24c7fed1195c482faaefd5c1e7eb821c5ee1fb6de07ecdbaa64b56a99da22c08",
+        "agent/specs/unicode/PropertyValueAliases-17.0.0.txt":
+            "64e9a5f76f7a1e8b5a47d6a1f9a26522a251208f5276bdfa1559dac7cf2e827a",
+        "agent/specs/unicode/Scripts-17.0.0.txt":
+            "9f5e50d3abaee7d6ce09480f325c706f485ae3240912527e651954d2d6b035bf",
+        "agent/specs/unicode/ScriptExtensions-17.0.0.txt":
+            "ec2107e58825a1586acee8e0911ce18260394ac8b87e535ca325f1ccbeb06bc6",
     ]
 
     init(repositoryRoot: URL) throws {
@@ -92,9 +98,14 @@ private struct Generator {
         let interfaces = try decodeInterfaces(at: [
             "agent/specs/webref/dom.idl", "agent/specs/webref/html.idl",
         ])
-        let identifierProperties = try decodeUnicodeIdentifierProperties(
-            at: "agent/specs/unicode/DerivedCoreProperties-17.0.0.txt"
+        let unicode = UnicodeProperties(directory: repositoryRoot.appending(path: "agent/specs/unicode"))
+        let identifiers = try unicode.ranges(
+            in: "DerivedCoreProperties",
+            including: ["ID_Start", "ID_Continue"]
         )
+        guard let start = identifiers["ID_Start"], let continuation = identifiers["ID_Continue"] else {
+            throw SpecGenError.missingUnicodeIdentifierProperties
+        }
 
         return [
             "Sources/CSS/NamedColors.swift": try NamedColorsGenerator.render(
@@ -106,8 +117,9 @@ private struct Generator {
             "Sources/DOM/HTMLTag.swift": try renderHTMLTags(tags, interfaces: interfaces).utf8Data(),
             "Sources/DOM/WebInterface.swift": try renderInterfaces(interfaces).utf8Data(),
             "Sources/JavaScript/UnicodeIdentifierProperties.swift": renderUnicodeIdentifierProperties(
-                identifierProperties
+                UnicodeIdentifierProperties(start: start, continuation: continuation)
             ).utf8Data(),
+            "Sources/JavaScript/UnicodeScriptData.swift": try unicode.renderScripts().utf8Data(),
         ]
     }
 
@@ -249,44 +261,6 @@ private struct Generator {
                 hasPartialDefinition: candidates.contains(where: \.hasPartialDefinition)
             )
         }
-    }
-
-    private func decodeUnicodeIdentifierProperties(at path: String) throws -> UnicodeIdentifierProperties {
-        let source = try String(contentsOf: repositoryRoot.appending(path: path), encoding: .utf8)
-        guard source.hasPrefix("# DerivedCoreProperties-17.0.0.txt\n") else {
-            throw SpecGenError.unexpectedUnicodeDataVersion
-        }
-        var properties: [String: [ClosedRange<UInt32>]] = [:]
-        for rawLine in source.split(whereSeparator: \.isNewline) {
-            let fields = rawLine.prefix { $0 != "#" }.split(separator: ";", maxSplits: 1)
-            guard fields.count == 2 else { continue }
-            let property = fields[1].trimmingCharacters(in: .whitespaces)
-            guard property == "ID_Start" || property == "ID_Continue" else { continue }
-
-            let value = fields[0].trimmingCharacters(in: .whitespaces)
-            let bounds = value.components(separatedBy: "..")
-            guard bounds.count <= 2, let first = UInt32(bounds[0], radix: 16),
-                let last = UInt32(bounds[bounds.count - 1], radix: 16), first <= last, last <= 0x10FFFF
-            else { throw SpecGenError.invalidUnicodeRange(value) }
-
-            // UCD lines separate categories even when adjacent scalars share this property.
-            var range = first...last
-            if let previous = properties[property]?.last {
-                guard previous.upperBound < first else {
-                    throw SpecGenError.overlappingUnicodeRanges(property)
-                }
-                if previous.upperBound + 1 == first {
-                    range = previous.lowerBound...last
-                    properties[property]?.removeLast()
-                }
-            }
-            properties[property, default: []].append(range)
-        }
-
-        guard let start = properties["ID_Start"], let continuation = properties["ID_Continue"] else {
-            throw SpecGenError.missingUnicodeIdentifierProperties
-        }
-        return UnicodeIdentifierProperties(start: start, continuation: continuation)
     }
 
     private func capture(_ match: NSTextCheckingResult, in source: String, at index: Int) -> String {
@@ -521,7 +495,7 @@ private struct UnicodeIdentifierProperties {
     let continuation: [ClosedRange<UInt32>]
 }
 
-private enum SpecGenError: LocalizedError {
+enum SpecGenError: LocalizedError {
     case invalidArguments(String)
     case repositoryRootNotFound(String)
     case inputChecksumMismatch(path: String, expected: String, actual: String)
@@ -535,7 +509,7 @@ private enum SpecGenError: LocalizedError {
     case conflictingInterfaceKinds(String)
     case unknownElementInterface(tag: String, interface: String)
     case enumCaseCollision(String)
-    case unexpectedUnicodeDataVersion
+    case invalidUnicodeData(String)
     case invalidUnicodeRange(String)
     case overlappingUnicodeRanges(String)
     case missingUnicodeIdentifierProperties
@@ -558,7 +532,7 @@ private enum SpecGenError: LocalizedError {
         case .unknownElementInterface(let tag, let interface):
             "HTML tag \(tag) references unknown interface \(interface)"
         case .enumCaseCollision(let name): "generated Swift enum case collision: \(name)"
-        case .unexpectedUnicodeDataVersion: "Unicode data is not the pinned 17.0.0 DerivedCoreProperties file"
+        case .invalidUnicodeData(let name): "invalid Unicode 17.0.0 data in \(name)"
         case .invalidUnicodeRange(let range): "invalid Unicode scalar range: \(range)"
         case .overlappingUnicodeRanges(let property): "overlapping \(property) ranges in Unicode data"
         case .missingUnicodeIdentifierProperties: "Unicode data contains no ID_Start or ID_Continue ranges"

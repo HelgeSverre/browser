@@ -8,6 +8,29 @@ import Testing
 @Suite struct EventInterfaceTests {
     private let url = URL(string: "https://example.org/")!
 
+    @Test func messageAndErrorEventsExposeReadOnlyFieldsFromTheirInitializers() async {
+        let worker = DedicatedWorkerRuntime()
+        let result = await worker.run(
+            """
+            const blank = new MessageEvent("message");
+            const payload = {};
+            const msg = new MessageEvent("message", {data: payload, lastEventId: 7, origin: "here"});
+            const failure = new ErrorEvent("error", {error: payload, lineno: -1, message: "bad"});
+            const legacy = new MessageEvent("first", {origin: "other"});
+            legacy.initMessageEvent("next", true, false, payload);
+            msg.data = null;
+            failure.message = "changed";
+            blank.data === null && blank.source === null && blank.origin === "" && blank.lastEventId === "" &&
+              Array.isArray(blank.ports) && Object.isFrozen(blank.ports) && blank.ports === blank.ports &&
+              msg instanceof Event && msg.data === payload && msg.lastEventId === "7" && msg.origin === "here" &&
+              legacy.type === "next" && legacy.bubbles && legacy.data === payload && legacy.origin === "" &&
+              failure instanceof Event && failure.message === "bad" && failure.error === payload &&
+              failure.filename === "" && failure.lineno === 4294967295 && failure.colno === 0
+            """
+        )
+        #expect(result == .value("true"))
+    }
+
     @Test func nativeEventsKeepTheirPropertiesAndLoseTrustOnlyOnSuccessfulRedispatch() async throws {
         let page = Page(
             html: """
@@ -87,12 +110,15 @@ import Testing
             const payload = {};
             const event = new CustomEvent("note", { detail: payload, composed: true });
             let seen = false;
+            let caught = false;
+            self.onerror = (message, file, line, column, error) => { caught = error === payload; return true };
             self.addEventListener("note", e => {
               seen = e === event && e.detail === payload && e.composed && e.currentTarget === self;
               e.stopImmediatePropagation();
+              throw payload;
             });
             self.addEventListener("note", () => { seen = false });
-            dispatchEvent(event) && self instanceof EventTarget && seen
+            dispatchEvent(event) && self instanceof EventTarget && seen && caught
             """
         )
         #expect(result == .value("true"))
