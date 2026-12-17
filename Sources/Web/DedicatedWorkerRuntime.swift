@@ -371,7 +371,7 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
         )
     }
 
-    private func resumeImport(_ reply: WorkerModuleLoader.Reply?) {
+    private func resumeImport(_ reply: ModuleMap.Reply?) {
         let work = event(
             .evaluate { [realm] _ in
                 try realm.modules?.advance(reply)

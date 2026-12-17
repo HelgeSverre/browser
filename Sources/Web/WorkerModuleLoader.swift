@@ -4,15 +4,10 @@ import Networking
 /// Graphs, promises and their shared module map belong to the worker queue.
 /// Only a single fetch is active, so overlapping imports can reuse its record.
 final class WorkerModuleLoader {
-    struct Reply: Sendable {
-        let request: ModuleMap.Request
-        let response: Result<Response, Error>
-    }
-
     private let map: ModuleMap
     private let script: WorkerScript
-    private let schedule: @Sendable (Reply?) -> Void
-    private var pending: [(ModuleMap.Graph, JSHostPromise)] = []
+    private let schedule: @Sendable (ModuleMap.Reply?) -> Void
+    private var pending: [ModuleMap.DynamicImport] = []
     private var active: Task<Void, Never>?
     private var mutedScripts: Set<String> = []
 
@@ -20,7 +15,7 @@ final class WorkerModuleLoader {
         context: JSContext,
         script: WorkerScript,
         capacity: Int,
-        schedule: @escaping @Sendable (Reply?) -> Void
+        schedule: @escaping @Sendable (ModuleMap.Reply?) -> Void
     ) {
         map = ModuleMap(context: context)
         self.script = script
@@ -29,11 +24,10 @@ final class WorkerModuleLoader {
             guard let self, pending.count < capacity else {
                 throw JSError.type("Worker import queue is unavailable")
             }
-            let graph = try map.graph(for: request, policy: script.policy.referrerPolicy)
-            let promise = try map.context.makePromise()
-            pending.append((graph, promise))
+            let job = try map.beginImport(request, policy: script.policy.referrerPolicy)
+            pending.append(job)
             if pending.count == 1 { schedule(nil) }
-            return promise.value
+            return job.value
         }
     }
 
@@ -57,8 +51,8 @@ final class WorkerModuleLoader {
 
     /// Each network reply resumes the walk as a new task. A cache hit also
     /// runs here, after the initiating task and its microtask checkpoint.
-    func advance(_ reply: Reply?) throws {
-        guard let (graph, promise) = pending.first else { return }
+    func advance(_ reply: ModuleMap.Reply?) throws {
+        guard let job = pending.first else { return }
         active = nil
         defer {
             if active == nil {
@@ -66,30 +60,16 @@ final class WorkerModuleLoader {
                 if !pending.isEmpty { schedule(nil) }
             }
         }
-        do {
-            if let reply { try map.register(reply.response, for: reply.request) }
-            if let request = try map.nextRequest(in: graph) {
-                active = Task { [script, schedule] in
-                    let response: Result<Response, Error>
-                    do {
-                        response = .success(try await script.fetchModule(request.url, from: request.referrer))
-                    } catch {
-                        response = .failure(error)
-                    }
-                    guard !Task.isCancelled else { return }
-                    schedule(Reply(request: request, response: response))
-                }
-                return
+        guard let request = try map.advance(job, with: reply) else { return }
+        active = Task { [script, schedule] in
+            let response: Result<Response, Error>
+            do {
+                response = .success(try await script.fetchModule(request.url, from: request.referrer))
+            } catch {
+                response = .failure(error)
             }
-            try map.moduleGraph().evaluate(graph.entry, resolving: promise)
-        } catch {
-            let reason: JSError
-            switch error {
-            case let diagnostic as JSSyntaxDiagnostic: reason = .syntax(diagnostic.message)
-            case let failure as JSError: reason = failure
-            default: reason = .type("Failed to fetch module")
-            }
-            try map.context.reject(promise, because: reason)
+            guard !Task.isCancelled else { return }
+            schedule(ModuleMap.Reply(request: request, response: response))
         }
     }
 }

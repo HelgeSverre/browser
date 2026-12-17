@@ -20,7 +20,7 @@ final class DocumentScriptLoader {
     private let map: ModuleMap
     private let referrerPolicy: () -> ReferrerPolicy
     private var nextInlineIdentity = 0
-    private var dynamicImports: [(promise: JSHostPromise, graph: ModuleMap.Graph)] = []
+    private var dynamicImports: [ModuleMap.DynamicImport] = []
     private var importReady: ContinuousClock.Instant?
     private var inbox = DocumentInbox<Reply>()
     private var active: [ObjectIdentifier: Task<Void, Never>] = [:]
@@ -35,7 +35,9 @@ final class DocumentScriptLoader {
         self.referrerPolicy = referrerPolicy
         context.setDynamicImportHandler { [weak self] request in
             guard let self else { throw JSError.type("Document module loader is closed") }
-            return try self.enqueueDynamicImport(request)
+            let job = try self.map.beginImport(request, policy: self.referrerPolicy())
+            self.dynamicImports.append(job)
+            return job.value
         }
     }
 
@@ -139,10 +141,13 @@ final class DocumentScriptLoader {
         } else {
             entry = ordered.first.flatMap { waiting.removeValue(forKey: $0) } ?? inbox.take(before: timer)
         }
+        let moduleReply: ModuleMap.Reply?
         if let entry {
             let reply = entry.message
             active.removeValue(forKey: reply.id)
-            if reply.module == nil {
+            if let module = reply.module {
+                moduleReply = ModuleMap.Reply(request: module, response: reply.response)
+            } else {
                 if ordered.first == reply.id {
                     ordered.removeFirst()
                 } else if ordered.contains(reply.id) {
@@ -153,29 +158,13 @@ final class DocumentScriptLoader {
                 if let node = elements.removeValue(forKey: reply.id) { try execute(node, reply.response) }
                 return true
             }
+        } else {
+            moduleReply = nil
         }
-        guard let request = dynamicImports.first else { return false }
-        let graph = request.graph
+        guard let job = dynamicImports.first else { return false }
         var completed = true
         defer { if completed { dynamicImports.removeFirst() } }
-        do {
-            if let reply = entry?.message, let module = reply.module {
-                try map.register(reply.response, for: module)
-            }
-            if try map.nextRequest(in: graph) != nil {
-                completed = false
-                return true
-            }
-            try map.moduleGraph().evaluate(graph.entry, resolving: request.promise)
-        } catch {
-            let reason: JSError
-            switch error {
-            case let diagnostic as JSSyntaxDiagnostic: reason = .syntax(diagnostic.message)
-            case let failure as JSError: reason = failure
-            default: reason = .type("Failed to fetch module")
-            }
-            try map.context.reject(request.promise, because: reason)
-        }
+        completed = try map.advance(job, with: moduleReply) == nil
         return true
     }
 
@@ -190,13 +179,6 @@ final class DocumentScriptLoader {
         inbox = DocumentInbox()
         dynamicImports.removeAll()
         importReady = nil
-    }
-
-    private func enqueueDynamicImport(_ request: JSDynamicImportRequest) throws -> JSValue {
-        let graph = try map.graph(for: request, policy: referrerPolicy())
-        let promise = try map.context.makePromise()
-        dynamicImports.append((promise, graph))
-        return promise.value
     }
 
     func prepareInline(

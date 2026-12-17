@@ -16,6 +16,18 @@ final class ModuleMap {
         let referrer: Referrer
     }
 
+    struct Reply: Sendable {
+        let request: Request
+        let response: Result<Response, Error>
+    }
+
+    struct DynamicImport {
+        let graph: Graph
+        fileprivate let promise: JSHostPromise
+
+        var value: JSValue { promise.value }
+    }
+
     /// Keep traversal state across suspensions without sharing realm objects with the transport.
     final class Graph {
         let entry: String
@@ -71,7 +83,7 @@ final class ModuleMap {
         }
     }
 
-    func graph(for request: JSDynamicImportRequest, policy: ReferrerPolicy) throws -> Graph {
+    func beginImport(_ request: JSDynamicImportRequest, policy: ReferrerPolicy) throws -> DynamicImport {
         let parent: Referrer
         switch request.referrer {
         case .script(let name):
@@ -86,7 +98,29 @@ final class ModuleMap {
             parent = source
         }
         let url = try resolveModuleSpecifier(request.specifier, relativeTo: parent.base)
-        return Graph(url.absoluteString, from: parent)
+        return DynamicImport(
+            graph: Graph(url.absoluteString, from: parent),
+            promise: try context.makePromise()
+        )
+    }
+
+    /// The host schedules each step in its own event loop. Once the graph is complete
+    /// or fails, settle the original promise and stop requesting dependencies.
+    func advance(_ pending: DynamicImport, with reply: Reply?) throws -> Request? {
+        do {
+            if let reply { try register(reply.response, for: reply.request) }
+            if let request = try nextRequest(in: pending.graph) { return request }
+            try moduleGraph().evaluate(pending.graph.entry, resolving: pending.promise)
+        } catch {
+            let reason: JSError
+            switch error {
+            case let diagnostic as JSSyntaxDiagnostic: reason = .syntax(diagnostic.message)
+            case let failure as JSError: reason = failure
+            default: reason = .type("Failed to fetch module")
+            }
+            try context.reject(pending.promise, because: reason)
+        }
+        return nil
     }
 
     func pendingFetch(in graph: Graph) -> Request? {
