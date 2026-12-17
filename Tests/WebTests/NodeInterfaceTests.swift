@@ -6,6 +6,53 @@ import Web
 @Suite struct NodeInterfaceTests {
     private let url = URL(string: "https://example.org/")!
 
+    @Test func customElementConstructorFailuresAreReportedWithoutRetryingUpgrade() async throws {
+        let page = Page(
+            html: """
+                <x-fail></x-fail><script>
+                  let calls = 0;
+                  class Failed extends HTMLElement {
+                    constructor() { super(); ++calls; throw new Error("failed"); }
+                  }
+                  customElements.define("x-fail", Failed);
+                  const fallback = document.createElement("x-fail");
+                  document.body.append(fallback);
+                  customElements.upgrade(document);
+                  if (calls === 2 && fallback instanceof HTMLUnknownElement &&
+                      fallback.localName === "x-fail") document.title = "failed once";
+                </script>
+                """,
+            url: url
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics == [.scriptRuntimeFailure])
+        #expect(page.title == "failed once")
+    }
+
+    @Test func customRegistrySharesPendingPromisesAndRejectsInvalidNames() async throws {
+        let page = Page(
+            html: """
+                <script>
+                  class Field extends HTMLElement {}
+                  const pending = customElements.whenDefined("x-field");
+                  const same = pending === customElements.whenDefined("x-field");
+                  const rejected = customElements.whenDefined("invalid").catch(e =>
+                    e instanceof DOMException && e.name === "SyntaxError");
+                  customElements.define("x-field", Field);
+                  const resolved = customElements.whenDefined("x-field");
+                  Promise.all([pending, resolved, rejected]).then(([a, b, valid]) => {
+                    if (same && pending !== resolved && a === Field && b === Field && valid)
+                      document.title = "resolved";
+                  });
+                </script>
+                """,
+            url: url
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "resolved")
+    }
+
     @Test func attributesExposeOrderedLiveNodesWithoutShadowingMapMembers() async throws {
         let page = Page(
             html: """

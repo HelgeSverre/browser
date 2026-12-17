@@ -191,6 +191,73 @@ import Web
         )
     }
 
+    @Test func customElementUpgradesKeepIdentityAndInitializeFieldsOnce() async throws {
+        try await check(
+            "<x-item data-v=1></x-item>",
+            """
+            const parsed = root.firstChild, loose = document.createElement("x-item");
+            const shadow = root.attachShadow({mode: "closed"});
+            const inside = document.createElement("x-item");
+            shadow.append(inside);
+            let log = [];
+            class Item extends HTMLElement {
+              #value = 7;
+              constructor() { super(); log.push(this); }
+              read() { return this.#value; }
+              static get observedAttributes() { return ["data-v"]; }
+              attributeChangedCallback(name, before, after) { log.push(name, before, after); }
+              disconnectedCallback() { log.push("disconnected"); }
+              connectedCallback() { log.push("connected"); }
+            }
+            check(window.customElements instanceof CustomElementRegistry &&
+              customElements.get("x-item") === undefined, "empty registry");
+            customElements.define("x-item", Item);
+            check(customElements.get("x-item") === Item && customElements.getName(Item) === "x-item" &&
+              parsed === root.firstChild && parsed instanceof Item && parsed instanceof HTMLElement &&
+              parsed.read() === 7 && inside === log[0] && log[1] === "connected" && log[2] === parsed &&
+              log.slice(3).join() === "data-v,,1,connected", "upgrade order");
+            check(!(loose instanceof Item), "detached");
+            customElements.upgrade(loose);
+            customElements.upgrade(loose);
+            check(log.length === 8 && loose.read() === 7 && log[7] === loose, "explicit upgrade");
+            const created = document.createElement("X-Item"), direct = new Item();
+            check(created instanceof Item && created.read() === 7 && created.ownerDocument === document &&
+              created.localName === "x-item" && direct.tagName === "X-ITEM" &&
+              direct.constructor === Item && direct !== created, "construction");
+            root.append(created);
+            created.remove();
+            check(log[10] === "connected" && log[11] === "disconnected", "insertion and removal");
+            """
+        )
+    }
+
+    @Test func customRegistryRejectsInvalidNamesAndDuplicateDefinitions() async throws {
+        try await check(
+            "",
+            """
+            class Item extends HTMLElement {}
+            check(rejects("TypeError", () => new HTMLElement()) &&
+              rejects("TypeError", () => new Item()) &&
+              rejects("TypeError", () => customElements.define("x-test", () => {})) &&
+              rejects("TypeError", () => customElements.get.call({}, "x-test")), "constructors");
+            for (const name of ["item", "Upper-name", "font-face", "1-b", "a- b"])
+              check(rejects("SyntaxError", () => customElements.define(name, Item)), name);
+            class Unrelated {}
+            customElements.define("x-plain", Unrelated);
+            const plain = Reflect.construct(HTMLElement, [], Unrelated);
+            check(plain instanceof Unrelated && plain.nodeName === undefined &&
+              plain.localName === undefined, "prototype selection");
+            class Invalid extends HTMLElement { get connectedCallback() { return 1; } }
+            check(rejects("TypeError", () => customElements.define("x-test", Invalid)), "bad callback");
+            customElements.define("x-test", Item);
+            check(rejects("NotSupportedError", () => customElements.define("x-test", class {})) &&
+              rejects("NotSupportedError", () => customElements.define("x-other", Item)) &&
+              customElements.get("x-test") === Item && customElements.get("x-other") === undefined,
+              "duplicate");
+            """
+        )
+    }
+
     @Test func shadowRootAccessReflectsHostEligibilityAndMode() async throws {
         try await check(
             "<input><svg><foreignObject></foreignObject></svg>",

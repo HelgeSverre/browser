@@ -67,9 +67,15 @@ struct NodeInterfaces {
                 attributes.install(onElement: interface, in: bridge)
             }
         )
-        html = context.installHostInterface("HTMLElement", inheriting: element) {
-            bridge.installDataset(on: $0, namespace: .html)
-        }
+        html = context.installHostInterface(
+            "HTMLElement",
+            inheriting: element,
+            constructWithTarget: { [weak bridge] target in
+                guard let bridge else { throw JSError.type("Inactive document") }
+                return try bridge.customElements.construct(target)
+            },
+            configure: { bridge.installDataset(on: $0, namespace: .html) }
+        )
         svg = context.installHostInterface("SVGElement", inheriting: element) {
             bridge.installDataset(on: $0, namespace: .svg)
         }
