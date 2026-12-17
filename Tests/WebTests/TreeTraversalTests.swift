@@ -873,20 +873,22 @@ import Testing
                   other.setAttribute("name", "visible");
                   root.append(other);
                   const item = host.firstChild;
-                  let calls = 0;
+                  document.title = "";
                   root.addEventListener("slotchange", e => {
-                    if (e.bubbles && e.target === slot) document.title = String(++calls);
+                    if (e.bubbles) document.title += e.target === slot ? "D" : "N";
                   });
+                  new MutationObserver(() => { document.title += "M" }).observe(item, {attributes:true});
                   item.setAttribute("slot", "absent");
                   item.setAttribute("slot", "visible");
                   item.focus();
+                  if (document.activeElement === item) document.title += "F";
                 </script>
                 """,
             url: URL(string: "https://example.org/")!
         )
         try await page.prepare(session: BrowserSession())
         let layout = page.layout(viewport: CGSize(width: 300, height: 100))
-        #expect(page.title == "1")
+        #expect(page.title == "FMDN")
         #expect(layout.focusTargets.compactMap(\.href) == ["fallback", "first"])
         #expect(layout.links.map(\.href) == ["fallback", "first"])
     }
