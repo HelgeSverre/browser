@@ -3,6 +3,7 @@ import Interface
 import Testing
 
 @testable import Browser
+@testable import Web
 
 @Suite("Link addresses")
 struct LinkAddressTests {
@@ -36,7 +37,7 @@ struct LinkAddressTests {
     )
     func splitsTheResolvedAddress(href: String, scheme: String, host: String, rest: String) throws {
         let base = try #require(URL(string: "https://example.org/guides/start?page=2#top"))
-        let url = try #require(BrowserTab.destination(of: href, from: base))
+        let url = try #require(DocumentLink(href: href, target: nil, base: base).destination)
         #expect(LinkAddress(url) == LinkAddress(scheme: scheme, host: host, rest: rest))
     }
 }
@@ -57,19 +58,16 @@ extension ViewportTests {
         var viewport: Viewport { tab.viewport }
     }
 
-    /// A window showing a page with a short link at the top, a gap under it and a link filling the
-    /// rest of the page.
-    private func hoverPage() async throws -> HoverPage {
+    private func hoverPage(path: String = "/hover") async throws -> HoverPage {
         let browser = makeBrowser()
         let tab = browser.openTab()
         let window = try #require(tab.host as? BrowserWindow)
         let delays = ManualDelays()
         window.linkStatus.scheduler = delays
-        tab.addressText = "https://example.test/hover"
+        tab.addressText = "https://example.test" + path
         tab.go()
         await tab.loading?.value
         await tab.viewport.drawing?.value
-        try #require(tab.viewport.frameData?.links.count == 2)
         return HoverPage(browser: browser, tab: tab, window: window, delays: delays)
     }
 
@@ -87,6 +85,30 @@ extension ViewportTests {
 
     /// A point between the two links, over neither.
     private var gap: CGPoint { CGPoint(x: 20, y: 60) }
+
+    @Test func aFrameShowsTheAddressItsLinkOpensAndHidesTheEmbeddingLink() async throws {
+        let page = try await hoverPage(path: "/frame")
+        defer { for tab in page.browser.tabs { tab.close() } }
+        let viewport = page.viewport
+        try await waitFor { viewport.frameData?.focusTargets.contains { $0.href == "next" } == true }
+
+        let next = CGPoint(x: 10, y: 10)
+        try move(viewport, to: next)
+        let address = "https://child.test/docs/guides/next"
+        #expect(page.status.address?.text == address)
+        try move(viewport, to: CGPoint(x: 10, y: 30))
+        #expect(page.status.address?.text == "javascript:")
+        // The empty area in the child still covers the link wrapping the frame.
+        try move(viewport, to: CGPoint(x: 10, y: 50))
+        #expect(page.status.phase == .leaving)
+
+        try click(viewport, at: CGRect(origin: next, size: .zero))
+        await viewport.pageTasks?.value
+        let opened = try #require(page.browser.tabs.first { $0 !== page.tab })
+        await opened.loading?.value
+        #expect(opened.current?.absoluteString == address)
+        #expect(page.pill.isHidden)
+    }
 
     @Test func hoveringALinkShowsTheAddressItOpensAtTheBottomOfThePage() async throws {
         let page = try await hoverPage()
@@ -124,6 +146,13 @@ extension ViewportTests {
         let bar = page.window.bookmarks.bar
         #expect(!bar.isHidden)
         #expect(pill.convert(pill.bounds, to: nil).minY >= bar.convert(bar.bounds, to: nil).maxY + 6)
+
+        // A same-document URL change can change a relative link without changing its layout.
+        let evaluate = try #require(page.tab.console?.evaluate)
+        await evaluate("history.replaceState(null, '', '/chapter/start')")
+        await page.viewport.drawing?.value
+        try move(page.viewport, to: try guideLink(page))
+        #expect(page.status.address?.text == "https://example.test/chapter/guide/layout?view=single#top")
     }
 
     @Test func leavingALinkHidesTheAddressAfterAMoment() async throws {

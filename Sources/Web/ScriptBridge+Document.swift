@@ -200,11 +200,13 @@ extension ScriptBridge {
     func baseURL(for owner: Node?) -> URLRecord? {
         guard let metadata = documentMetadata(for: owner) else { return nil }
         let fallback = URLRecord.parse(metadata.address)
-        guard
-            let href = owner?.descendants.first(where: {
-                $0.namespace == .html && $0.tag == "base" && $0["href"] != nil
-            })?["href"]
-        else { return fallback }
+        guard let href = owner?.descendants.firstBaseHref else { return fallback }
         return URLRecord.parse(href, base: fallback) ?? fallback
+    }
+}
+
+extension Array where Element == Node {
+    var firstBaseHref: String? {
+        first { $0.namespace == .html && $0.tag == "base" && $0["href"] != nil }?["href"]
     }
 }

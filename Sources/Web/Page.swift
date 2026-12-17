@@ -13,6 +13,18 @@ public final class Page {
     public let document: Node
     private let location: DocumentLocation
     public var url: URL { location.url }
+    private let inheritedBaseURL: URL?
+    var baseHref: String?
+
+    var linkBaseURL: URL {
+        let fallback = inheritedBaseURL ?? url
+        guard let href = baseHref,
+            let record = URLRecord.parse(href, base: URLRecord.parse(fallback.absoluteString)),
+            let base = URL(string: record.href), base.scheme != "javascript", base.scheme != "data"
+        else { return fallback }
+        return base
+    }
+
     package var history: NavigationHistory { location.history }
     public let navigationContext: NavigationContext
     private let scriptingEnabled: Bool
@@ -188,7 +200,8 @@ public final class Page {
         url: URL,
         scripting: Bool,
         navigationContext: NavigationContext,
-        inlineFrameContext: InlineFrameContext
+        inlineFrameContext: InlineFrameContext,
+        inheritedBaseURL: URL? = nil
     ) {
         self.document = HTMLParser.parse(html, scriptingEnabled: scripting)
         authorSheets = DocumentStyleSheets(document: document)
@@ -197,6 +210,7 @@ public final class Page {
         location = DocumentLocation(url: url)
         self.navigationContext = navigationContext
         self.inlineFrameContext = inlineFrameContext
+        self.inheritedBaseURL = inheritedBaseURL
         interaction.focus.isRendered = { [weak self] in self?.isRendered($0) == true }
     }
 
@@ -773,7 +787,7 @@ public final class Page {
         package let handledKeyboardActivation: Bool
         package let title: String?
         package let navigation: DocumentNavigation?
-        package let link: (href: String, target: String?)?
+        package let link: DocumentLink?
         package var sourceEntry: NavigationHistory.Entry?
         package var history: NavigationHistory?
         package var scrollToFragment: String?
@@ -784,17 +798,19 @@ public final class Page {
                 layout = nil
                 return true
             }
-            guard let current = layout else { return dataAttributesChanged }
+            // History can rebase the painted links without invalidating the layout.
+            let addressChanged = history.map { $0.current?.url != sourceEntry?.url } ?? false
+            guard let current = layout else { return dataAttributesChanged || addressChanged }
             if dataAttributesChanged {
                 switch current.updateAttributeStyles() {
-                case .unchanged: return false
+                case .unchanged: return addressChanged
                 case .paint: return true
                 case .rebuild:
                     layout = nil
                     return true
                 }
             }
-            return current.updateUserActions(userActions)
+            return current.updateUserActions(userActions) || addressChanged
         }
     }
 
@@ -1051,7 +1067,7 @@ public final class Page {
             handledKeyboardActivation: outcome.handledKeyboardActivation,
             title: scripts?.titleChanged == true ? title : nil,
             navigation: location.takeRequest(),
-            link: outcome.link,
+            link: outcome.link.map { DocumentLink(href: $0.href, target: $0.target, base: linkBaseURL) },
             sourceEntry: sourceEntry,
             history: revision == history.revision ? nil : history,
             scrollToFragment: location.scrollToFragment

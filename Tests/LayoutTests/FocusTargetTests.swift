@@ -314,7 +314,7 @@ struct FocusTargetTests {
         let wrapped = result.hitRegions.filter { $0.nodeID == ObjectIdentifier(descendant) }
 
         #expect(wrapped.count > 1)
-        #expect(wrapped.allSatisfy { $0.linkID == ObjectIdentifier(link) })
+        #expect(wrapped.allSatisfy { $0.linkHref == "/next" })
         #expect(wrapped.allSatisfy { $0.cursor == "pointer" })
         #expect(result.focusTargets.map(\.id) == [ObjectIdentifier(link)])
         #expect(

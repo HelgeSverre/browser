@@ -1,6 +1,25 @@
 import CoreGraphics
 import DOM
+import Foundation
 import Layout
+
+/// A link keeps its owning document's base even after passing through enclosing frames.
+package struct DocumentLink: Sendable {
+    package let href: String
+    package let target: String?
+    let base: URL
+
+    /// Resolve only the selected hit or activated link. An empty href removes the fragment.
+    package var destination: URL? {
+        let trimmed = href.trimmingCharacters(in: CharacterSet(charactersIn: "\u{0}"..."\u{20}"))
+        guard !trimmed.isEmpty else {
+            var components = URLComponents(url: base, resolvingAgainstBaseURL: true)
+            components?.fragment = nil
+            return components?.url
+        }
+        return URL(string: trimmed, relativeTo: base)?.absoluteURL
+    }
+}
 
 /// Only identities and input data cross the window/document actor boundary.
 package struct DocumentInput: Sendable {
@@ -47,11 +66,17 @@ package struct DocumentHitRegion: Sendable {
     package let focusID: ObjectIdentifier?
     package let rect: CGRect
     package let viewportOrigin: CGPoint
+    let linkBase: URL?
     let boundary: Boundary?
     let containingFrameBoundaries: [Boundary]
 
     package var cursor: String { boundary?.region.cursor ?? "auto" }
     package var hasWheelTarget: Bool { boundary?.region.hasWheelTarget == true }
+
+    package var linkDestination: URL? {
+        guard let href = boundary?.region.linkHref, let linkBase else { return nil }
+        return DocumentLink(href: href, target: nil, base: linkBase).destination
+    }
 
     package func contains(_ point: CGPoint) -> Bool {
         rect.contains(point)
