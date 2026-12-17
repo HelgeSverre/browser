@@ -474,6 +474,24 @@ struct InlineTests {
         #expect(try !lastWordsShareLine("amber violet<br>cobalt", wrapping: "pretty"))
     }
 
+    @Test func selectPaintsLiveSelectionIncludingNoSelection() throws {
+        let document = HTMLParser.parse(
+            "<select><option selected>A</option><option label=B>C</option></select>"
+        )
+        let select = try #require(document.descendants.first { $0.tag == "select" })
+        func labels() -> [String] {
+            let result = LayoutEngine.render(document, css: "", viewport: CGSize(width: 200, height: 80))
+            return result.displayList.commands.compactMap { command in
+                guard case .text(let text, _, _, _, _) = command else { return nil }
+                return text
+            }
+        }
+        select.selectValue = "C"
+        #expect(labels() == ["B"])
+        select.selectedIndex = -1
+        #expect(labels().isEmpty)
+    }
+
     @Test func singleSelectUsesOptionLabelsAndReservesSpaceForTheIndicator() throws {
         // Character references keep CR and LF distinct through HTML input preprocessing.
         let multiline = render("<select><option>a&#13;&#10;b</option></select>")
