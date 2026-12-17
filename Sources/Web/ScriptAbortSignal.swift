@@ -10,6 +10,12 @@ final class ScriptAbortSignal: JSReferenceHolder {
     let target = DOMEventTarget()
     let listeners: ScriptEventListeners
     private weak var realm: JSContext?
+    private struct Dependent {
+        weak var object: JSObject?
+    }
+
+    private weak var source: ScriptAbortSignal?
+    private var dependents: [Dependent] = []
     private var algorithms: [any AbortAlgorithm] = []
     private(set) var reason: JSValue = .undefined
     var aborted: Bool {
@@ -56,6 +62,56 @@ final class ScriptAbortSignal: JSReferenceHolder {
             )
         } else {
             reason = value
+        }
+    }
+
+    /// Follow the original controller directly so dropping or cloning an
+    /// intermediate request cannot interrupt propagation or grow the call stack.
+    static func dependent(
+        on parent: ScriptAbortSignal?,
+        in context: JSContext,
+        events: EventInterfaces
+    ) throws -> JSValue {
+        let object = context.makeHostObject(prototype: events.signalPrototype)
+        let signal = ScriptAbortSignal(in: context, events: events)
+        object.hostState = signal
+        if let parent {
+            if parent.aborted {
+                signal.reason = parent.reason
+            } else {
+                let source = parent.source ?? parent
+                if source.dependents.count >= 4096 {
+                    source.dependents.removeAll { $0.object == nil }
+                    guard source.dependents.count < 4096 else {
+                        throw JSError.budgetExceeded("Too many dependent abort signals")
+                    }
+                }
+                source.dependents.append(Dependent(object: object))
+                signal.source = source
+            }
+        }
+        return .object(object)
+    }
+
+    private func notify(_ object: JSObject, events: EventInterfaces) throws {
+        let pending = algorithms
+        algorithms.removeAll()
+        for algorithm in pending { try algorithm.abort(reason: reason) }
+        try events.dispatch(DOMEvent(type: "abort"), on: object)
+    }
+
+    private func abort(_ value: JSValue, object: JSObject, in context: JSContext, events: EventInterfaces)
+        throws
+    {
+        guard !aborted else { return }
+        try setReason(value, in: context)
+        // Set all reasons before any abort handler can inspect a dependent.
+        let targets = dependents.compactMap(\.object)
+        dependents.removeAll()
+        for target in targets { try Self.require(.object(target), in: context).reason = reason }
+        try notify(object, events: events)
+        for target in targets {
+            try Self.require(.object(target), in: context).notify(target, events: events)
         }
     }
 
@@ -117,12 +173,7 @@ final class ScriptAbortSignal: JSReferenceHolder {
             guard let context, let events else { throw JSError.host("Signal realm closed") }
             let object = try ownedSignal(receiver)
             let signal = try require(.object(object), in: context)
-            guard !signal.aborted else { return .undefined }
-            try signal.setReason(arguments.first ?? .undefined, in: context)
-            let pending = signal.algorithms
-            signal.algorithms.removeAll()
-            for algorithm in pending { try algorithm.abort(reason: signal.reason) }
-            try events.dispatch(DOMEvent(type: "abort"), on: object)
+            try signal.abort(arguments.first ?? .undefined, object: object, in: context, events: events)
             return .undefined
         }
         return prototype

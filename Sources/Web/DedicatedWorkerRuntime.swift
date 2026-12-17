@@ -185,7 +185,8 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
         func installFetch(for script: WorkerScript, in context: JSContext) {
             session = script.session
             fetches.install(in: context, referrerPolicy: script.policy.referrerPolicy) {
-                [base = script.base, policy = script.policy] in (base, policy)
+                [base = script.base, policy = script.policy] in
+                (base, { URLRecord.parse(base.absoluteString) }, policy)
             }
         }
 
@@ -262,7 +263,7 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
             context.installGlobalInterface("DedicatedWorkerGlobalScope", inheriting: scope)
             Navigator.worker.install(in: context)
             URLBindings.install(in: context)
-            ScriptStreams.install(in: context)
+            fetches.installStreams(in: context, events: interfaces)
             timers.install(in: context)
             events = WorkerEvents(object: context.globalObject, events: interfaces)
             context.setGlobal("self", value: .object(context.globalObject))

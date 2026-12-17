@@ -33,7 +33,7 @@ final class EventInterfaces {
     private lazy var customPrototype = installEvent("CustomEvent")
     private lazy var progressPrototype = installEvent("ProgressEvent")
     private(set) lazy var targetPrototype = installTarget()
-    private lazy var signalPrototype = ScriptAbortSignal.install(in: context, events: self)
+    private(set) lazy var signalPrototype = ScriptAbortSignal.install(in: context, events: self)
     private(set) lazy var listeners = ScriptEventListeners(context: context) {
         [weak self] callback, event, handler in
         guard let self else { return }
