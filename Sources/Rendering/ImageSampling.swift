@@ -284,11 +284,7 @@ final class ImageResourceCache<Resource> {
         let resource: Resource
     }
 
-    private let cache: ResourceCache<Key, Entry>
-
-    init(byteLimit: Int = 32 * 1024 * 1024) {
-        cache = ResourceCache(countLimit: 32, byteLimit: byteLimit)
-    }
+    private let cache = ResourceCache<Key, Entry>()
 
     func resource(for source: CGImage, size: CGSize, make: (Raster?) throws -> Resource) rethrows -> Resource
     {

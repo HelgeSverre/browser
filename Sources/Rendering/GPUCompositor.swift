@@ -5,7 +5,6 @@ import Graphics
 import Metal
 
 private enum CompositorConstants {
-    static let maxClipRegions = 4
     static let quadVertexCount = 6
 }
 
@@ -20,56 +19,24 @@ extension TilePattern {
     }
 }
 
-/// Matches the Metal `DrawUniforms` declaration exactly. Every field is 16-byte aligned.
+/// Mirrors the Metal DrawUniforms layout, including the alignment of the SIMD fields.
 private struct DrawUniforms {
     var rect: SIMD4<Float>
     var visible: SIMD4<Float>
     var color: SIMD4<Float>
-    var style: SIMD4<Float>
     var canvas: SIMD4<Float>
     var radii: CornerRadii
-    var clip0: ClipRegion
-    var clip1: ClipRegion
-    var clip2: ClipRegion
-    var clip3: ClipRegion
-
-    init(
-        rect: SIMD4<Float>,
-        visible: CGRect,
-        color: Color,
-        style: SIMD4<Float>,
-        canvas: SIMD4<Float>,
-        radii: CornerRadii,
-        clips: [ClipRegion]
-    ) {
-        self.rect = rect
-        self.visible = SIMD4(
-            Float(visible.minX),
-            Float(visible.minY),
-            Float(visible.maxX),
-            Float(visible.maxY)
-        )
-        self.color = color
-        self.style = style
-        self.canvas = canvas
-        self.radii = radii
-        let latest = clips.lazy.filter { $0.radii != .zero || $0.exclude != 0 }.suffix(
-            CompositorConstants.maxClipRegions
-        )
-        var iterator = latest.makeIterator()
-        clip0 = iterator.next() ?? .empty
-        clip1 = iterator.next() ?? .empty
-        clip2 = iterator.next() ?? .empty
-        clip3 = iterator.next() ?? .empty
-    }
+    var lineWidth: Float
+    var aspectRatio: Float
+    var kind: Int32
+    var parameterCount: UInt32
+    var clipCount: UInt32
 }
 
 private struct ClipRegion {
     let rect: SIMD4<Float>
     let radii: CornerRadii
     let exclude: UInt32
-
-    static let empty = ClipRegion(rect: .zero, radii: .zero, scale: 1)
 
     init(rect: CGRect, radii: CornerRadii, scale: Double, exclude: Bool = false) {
         self.exclude = exclude ? 1 : 0
@@ -159,7 +126,7 @@ private final class EncodeContext {
 
 final class GPUCompositor {
     private let images = ImageResourceCache<any MTLTexture>()
-    private let text = ResourceCache<TextTextureKey, TextTexture>(countLimit: 512)
+    private let text = ResourceCache<TextTextureKey, TextTexture>()
     private let device: any MTLDevice
     private let commandQueue: any MTLCommandQueue
     private let pipeline: any MTLRenderPipelineState
@@ -195,8 +162,48 @@ final class GPUCompositor {
     }
 
     func render(_ list: DisplayList, scale: Double) throws -> CGImage {
-        let (width, height) = try rasterDimensions(size: list.size, scale: scale)
+        let (width, height) = try rasterDimensions(size: list.size, scale: scale, requiresTexture: false)
+        let tileWidth = min(width, DecodedImage.maximumTextureDimension)
+        let tileHeight = min(
+            height,
+            DecodedImage.maximumTextureDimension,
+            device.maxBufferLength / alignedBytesPerRow(for: tileWidth)
+        )
+        guard tileHeight > 0 else { throw RenderingError.bufferCreationFailed }
 
+        // Keep every draw in page coordinates so clipping, groups and gradients line up at tile edges.
+        let rowBytes = width * RenderLimits.bytesPerPixel
+        var pixels = Data(count: try checkedByteCount(bytesPerRow: rowBytes, height: height))
+        try pixels.withUnsafeMutableBytes { (output: UnsafeMutableRawBufferPointer) in
+            for y in stride(from: 0, to: height, by: tileHeight) {
+                for x in stride(from: 0, to: width, by: tileWidth) {
+                    try autoreleasepool {
+                        let offset = y * rowBytes + x * RenderLimits.bytesPerPixel
+                        try renderTile(
+                            list,
+                            scale: scale,
+                            origin: CGPoint(x: x, y: y),
+                            width: min(width - x, tileWidth),
+                            height: min(height - y, tileHeight),
+                            into: output.baseAddress!.advanced(by: offset),
+                            rowStride: rowBytes
+                        )
+                    }
+                }
+            }
+        }
+        return try image(width: width, height: height, pixels: pixels)
+    }
+
+    private func renderTile(
+        _ list: DisplayList,
+        scale: Double,
+        origin: CGPoint,
+        width: Int,
+        height: Int,
+        into output: UnsafeMutableRawPointer,
+        rowStride: Int
+    ) throws {
         let target = try makeRenderTarget(width: width, height: height, shaderRead: presentation != nil)
         let bytesPerRow = alignedBytesPerRow(for: width)
         let readbackLength = try checkedByteCount(bytesPerRow: bytesPerRow, height: height)
@@ -205,7 +212,7 @@ final class GPUCompositor {
         else {
             throw RenderingError.bufferCreationFailed
         }
-        let commandBuffer = try draw(list, scale: scale, into: target) { buffer in
+        let commandBuffer = try draw(list, scale: scale, into: target, origin: origin) { buffer in
             guard let blit = buffer.makeBlitCommandEncoder() else {
                 throw RenderingError.commandBufferCreationFailed
             }
@@ -224,19 +231,15 @@ final class GPUCompositor {
         }
         commandBuffer.waitUntilCompleted()
         try checkCommandStatus(commandBuffer)
-        defer { withExtendedLifetime(readback) {} }
-        let rowBytes = width * RenderLimits.bytesPerPixel
-        let padded = Data(bytesNoCopy: readback.contents(), count: readbackLength, deallocator: .none)
-        var compact = Data(capacity: rowBytes * height)
-        padded.withUnsafeBytes { source in
+        withExtendedLifetime(readback) {
+            let source = readback.contents()
             for row in 0..<height {
-                compact.append(
-                    source.baseAddress!.advanced(by: row * bytesPerRow).assumingMemoryBound(to: UInt8.self),
-                    count: rowBytes
+                output.advanced(by: row * rowStride).copyMemory(
+                    from: source.advanced(by: row * bytesPerRow),
+                    byteCount: width * RenderLimits.bytesPerPixel
                 )
             }
         }
-        return try image(width: width, height: height, pixels: compact)
     }
 
     func render(_ list: DisplayList, scale: Double, into target: any MTLTexture) throws {
@@ -274,6 +277,7 @@ final class GPUCompositor {
         _ list: DisplayList,
         scale: Double,
         into target: any MTLTexture,
+        origin: CGPoint = .zero,
         finish: (any MTLCommandBuffer) throws -> Void = { _ in }
     ) throws -> any MTLCommandBuffer {
         guard let buffer = commandQueue.makeCommandBuffer() else {
@@ -288,7 +292,7 @@ final class GPUCompositor {
             list.commands,
             into: target,
             snapshot: snapshot,
-            origin: .zero,
+            origin: origin,
             commandBuffer: buffer,
             scale: scale
         )
@@ -374,9 +378,7 @@ final class GPUCompositor {
                     clips: clips,
                     context: pass
                 ) { encoder in
-                    stops.withUnsafeBytes {
-                        encoder.setFragmentBytes($0.baseAddress!, length: $0.count, index: 1)
-                    }
+                    try bind(stops, to: encoder, at: 1)
                 }
             case .tile(let image, let rect, let pattern):
                 guard pattern.isValid else { continue }
@@ -492,11 +494,7 @@ final class GPUCompositor {
                     clips: clips,
                     context: pass
                 ) { encoder in
-                    if !effects.filters.isEmpty {
-                        effects.filters.withUnsafeBytes {
-                            encoder.setFragmentBytes($0.baseAddress!, length: $0.count, index: 1)
-                        }
-                    }
+                    try bind(effects.filters, to: encoder, at: 1)
                 }
             }
         }
@@ -517,6 +515,7 @@ final class GPUCompositor {
         }
         var empty = SIMD4<Float>.zero
         encoder.setFragmentBytes(&empty, length: MemoryLayout<SIMD4<Float>>.stride, index: 1)
+        encoder.setFragmentBytes(&empty, length: MemoryLayout<SIMD4<Float>>.stride, index: 2)
         context.encoder = encoder
         return encoder
     }
@@ -563,6 +562,29 @@ final class GPUCompositor {
         return texture
     }
 
+    /// Metal accepts at most 4 KiB of inline fragment data. Keep larger arrays in a buffer.
+    private func bind<Element>(
+        _ values: [Element],
+        to encoder: any MTLRenderCommandEncoder,
+        at index: Int
+    ) throws {
+        guard !values.isEmpty else { return }
+        try values.withUnsafeBytes { bytes in
+            if bytes.count <= 4096 {
+                encoder.setFragmentBytes(bytes.baseAddress!, length: bytes.count, index: index)
+            } else {
+                guard bytes.count <= device.maxBufferLength,
+                    let buffer = device.makeBuffer(
+                        bytes: bytes.baseAddress!,
+                        length: bytes.count,
+                        options: .storageModeShared
+                    )
+                else { throw RenderingError.bufferCreationFailed }
+                encoder.setFragmentBuffer(buffer, offset: 0, index: index)
+            }
+        }
+    }
+
     private func encodeItem(
         _ bounds: CGRect,
         color: Color,
@@ -574,7 +596,7 @@ final class GPUCompositor {
         texture: (any MTLTexture)? = nil,
         clips: [ClipRegion],
         context: EncodeContext,
-        bindParameters: (any MTLRenderCommandEncoder) -> Void = { _ in }
+        bindParameters: (any MTLRenderCommandEncoder) throws -> Void = { _ in }
     ) throws {
         guard bounds.width > 0, bounds.height > 0, bounds.minX.isFinite, bounds.minY.isFinite else {
             return
@@ -597,7 +619,13 @@ final class GPUCompositor {
             encoder.memoryBarrier(scope: .renderTargets, after: .fragment, before: .fragment)
         }
         encoder.setScissorRect(region)
-        bindParameters(encoder)
+        try bindParameters(encoder)
+        // Straight clips already intersect the scissor and visible rectangle.
+        let shapes = clips.filter { $0.radii != .zero || $0.exclude != 0 }
+        guard let clipCount = UInt32(exactly: shapes.count),
+            let count = UInt32(exactly: parameterCount ?? 0)
+        else { throw RenderingError.bufferCreationFailed }
+        try bind(shapes, to: encoder, at: 2)
         var uniforms = DrawUniforms(
             rect: SIMD4(
                 Float(bounds.minX),
@@ -605,17 +633,20 @@ final class GPUCompositor {
                 Float(bounds.width),
                 Float(bounds.height)
             ),
-            visible: visible,
-            color: color,
-            style: SIMD4(
-                Float(parameterCount ?? 0),
-                lineWidth,
-                Float(kind.rawValue),
-                aspectRatio
+            visible: SIMD4(
+                Float(visible.minX),
+                Float(visible.minY),
+                Float(visible.maxX),
+                Float(visible.maxY)
             ),
+            color: color,
             canvas: context.canvas,
             radii: radii,
-            clips: clips
+            lineWidth: lineWidth,
+            aspectRatio: aspectRatio,
+            kind: kind.rawValue,
+            parameterCount: count,
+            clipCount: clipCount
         )
         encoder.setVertexBytes(&uniforms, length: MemoryLayout<DrawUniforms>.stride, index: 0)
         encoder.setFragmentBytes(&uniforms, length: MemoryLayout<DrawUniforms>.stride, index: 0)

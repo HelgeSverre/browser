@@ -20,20 +20,20 @@ struct Options {
     private static let output = Argument<String>("output.png", help: "Where to write the image.")
     private static let width = Argument<Int>(
         "width",
-        help: "Viewport width in CSS pixels, from 1 to 8192.",
+        help: "Viewport width in CSS pixels.",
         transform: dimension
     )
     private static let height = Argument<Int>(
         "height",
-        help: "Viewport height in CSS pixels, from 1 to 8192.",
+        help: "Viewport height in CSS pixels.",
         transform: dimension
     )
     private static let scale = Option<Double>(
         "scale",
         valueName: "factor",
-        help: "Backing scale from 1 to 4. Defaults to 1."
+        help: "Positive backing scale. Defaults to 1."
     ) { text in
-        Double(text).flatMap { (1...4).contains($0) ? $0 : nil }
+        Double(text).flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
     }
     private static let fullPage = Flag(
         "full-page",
@@ -75,7 +75,7 @@ struct Options {
     )
 
     private static func dimension(_ text: String) -> Int? {
-        Int(text).flatMap { (1...8192).contains($0) ? $0 : nil }
+        Int(text).flatMap { $0 > 0 ? $0 : nil }
     }
 
     /// Returns nil when help was requested.
@@ -86,10 +86,13 @@ struct Options {
             let height = parsed[height]
         else { throw parsed.error("Missing required arguments.") }
         let scale = parsed[scale] ?? 1
-        guard width * height <= 16_777_216,
-            Double(max(width, height)) * scale <= RenderLimits.maximumDimension,
-            ceil(Double(width) * scale) * ceil(Double(height) * scale) <= Double(RenderLimits.maximumPixels)
-        else {
+        do {
+            _ = try rasterDimensions(
+                size: CGSize(width: width, height: height),
+                scale: scale,
+                requiresTexture: false
+            )
+        } catch {
             throw parsed.error("A \(width) × \(height) viewport at scale \(scale) exceeds the render limits.")
         }
         let files = parsed[compare]?.map { URL(fileURLWithPath: $0) }

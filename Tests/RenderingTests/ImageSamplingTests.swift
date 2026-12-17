@@ -42,9 +42,9 @@ struct ImageSamplingTests {
         #expect(Array(filtered.pixels) == [0, 84, 0, 255, 0, 28, 0, 255, 0, 28, 0, 255, 0, 84, 0, 255])
     }
 
-    @Test func reuseRequiresMatchingSizeAndRespectsMemoryBudget() throws {
+    @Test func reuseRequiresMatchingSize() throws {
         let source = try rgbaImage(width: 4, height: 4, pixels: Array(repeating: 255, count: 64))
-        let cache = ImageResourceCache<Int>(byteLimit: 16)
+        let cache = ImageResourceCache<Int>()
         var creations = 0
         func sample(_ side: Int) -> Int {
             cache.resource(for: source, size: CGSize(width: side, height: side)) { sampled in
@@ -53,11 +53,11 @@ struct ImageSamplingTests {
             }
         }
         #expect([2, 2, 1, 2].map(sample) == [2, 2, 1, 2])
-        #expect(creations == 3)
+        #expect(creations == 2)
     }
 
-    @Test func cachedCropsShareTheirBudgetWithoutKeepingTheSourceAlive() throws {
-        let cache = ImageResourceCache<Int>(byteLimit: 8)
+    @Test func cachedCropsStayDistinctWithoutKeepingTheSourceAlive() throws {
+        let cache = ImageResourceCache<Int>()
         weak var released: CGImage?
         do {
             let source = try rgbaImage(width: 4, height: 2, pixels: Array(repeating: 255, count: 32))
