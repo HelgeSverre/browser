@@ -174,6 +174,7 @@ public final class Dropdown: KitControl {
         guard isEnabled, !isOpen, window != nil else { return }
         let list = makeList()
         let panel = PopoverPanel(content: list, mode: .interactive)
+        panel.automationIdentifier = automationIdentifier(suffix: "panel")
         panel.initialFirstResponder = list
         panel.onDismiss = { [weak self] in self?.needsDisplay = true }
         popover = panel

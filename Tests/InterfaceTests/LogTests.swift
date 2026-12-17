@@ -502,6 +502,11 @@ struct LogComponentTests {
         #expect(field.completions.count == 3 && field.highlightedCompletion == 0)
         #expect(field.completionList.accessibilityLabel() == "Completions")
         #expect(field.completionList.accessibilityIdentifier() == "prompt.completions")
+        // The panel around the list is named too, so nothing in the tree is without an identifier.
+        #expect(
+            (field.completionList.superview as? PanelSurface)?.accessibilityIdentifier()
+                == "prompt.completions.panel"
+        )
         let rows = try #require(field.completionList.accessibilityChildren() as? [NSView])
         #expect(
             rows.map { $0.accessibilityLabel() } == [
