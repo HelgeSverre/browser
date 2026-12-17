@@ -522,14 +522,21 @@ public final class JSContext {
         try reject(promise, because: JSError.type(message))
     }
 
+    /// Forward the original script reason to host callbacks in the same realm.
+    package func rejectionValue(for error: any Error) throws -> JSValue {
+        try requireLive()
+        guard let reason = interpreter.catchValue(for: error) else { throw error }
+        if case .object(let object) = reason, object.realm !== interpreter.realm {
+            throw JSError.type("rejection reason belongs to a different context")
+        }
+        return reason
+    }
+
     /// Preserve script exceptions raised by conversions or property access.
     package func reject(_ promise: JSHostPromise, because error: any Error) throws {
         try perform {
             let capability = try requireHostPromise(promise)
-            guard let reason = interpreter.catchValue(for: error) else { throw error }
-            if case .object(let object) = reason, object.realm !== interpreter.realm {
-                throw JSError.type("rejection reason belongs to a different context")
-            }
+            let reason = try rejectionValue(for: error)
             _ = try interpreter.invoke(capability.reject, this: .undefined, [reason])
         }
     }
