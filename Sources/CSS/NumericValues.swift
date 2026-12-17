@@ -1,13 +1,39 @@
 import Foundation
 
-private var numberPattern: Regex<Substring> { /[+-]?(?:[0-9]*\.)?[0-9]+(?:[eE][+-]?[0-9]+)?/ }
+/// CSS Syntax §4.3.12. Consume only the number, leaving any dimension unit intact.
+private func numberPrefix(_ text: String) -> (value: Double, end: String.Index)? {
+    var input = text.unicodeScalars[...]
+    func consumeSign() {
+        if input.first == "+" || input.first == "-" { input.removeFirst() }
+    }
+    func consumeDigits() -> Bool {
+        let start = input.startIndex
+        while let digit = input.first, "0"..."9" ~= digit { input.removeFirst() }
+        return input.startIndex != start
+    }
 
-/// CSS Syntax §4.3.12. Swift floating-point initializers also accept non-CSS spellings.
+    consumeSign()
+    let integer = consumeDigits()
+    if input.first == "." {
+        let point = input
+        input.removeFirst()
+        if !consumeDigits() { input = point }
+    } else if !integer {
+        return nil
+    }
+    if input.first == "e" || input.first == "E" {
+        let exponent = input
+        input.removeFirst()
+        consumeSign()
+        if !consumeDigits() { input = exponent }
+    }
+    guard let value = Double(text[..<input.startIndex]), value.isFinite else { return nil }
+    return (value, input.startIndex)
+}
+
 package func cssNumber(_ text: String) -> Double? {
-    guard text.wholeMatch(of: numberPattern) != nil,
-        let value = Double(text), value.isFinite
-    else { return nil }
-    return value
+    guard let number = numberPrefix(text), number.end == text.endIndex else { return nil }
+    return number.value
 }
 
 /// CSS Fonts §2.3. Keywords remain specified values until the cascade has
@@ -276,10 +302,8 @@ enum CSSPropertyValue {
     }
 
     private static func primitive(_ input: String) -> (number: Double, unit: String)? {
-        guard let match = input.prefixMatch(of: numberPattern),
-            let value = Double(match.output), value.isFinite
-        else { return nil }
-        return (value, input[match.range.upperBound...].lowercased())
+        guard let number = numberPrefix(input) else { return nil }
+        return (number.value, input[number.end...].lowercased())
     }
 
     fileprivate static func serialize(_ number: Double) -> String {

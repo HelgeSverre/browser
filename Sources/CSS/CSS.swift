@@ -512,7 +512,7 @@ public struct StyleSheet: Sendable {
     private func ruleKeys(for node: Node) -> [String] {
         var keys = ["*"]
         if let id = node["id"], !id.isEmpty { keys.append("i:\(id)") }
-        for `class` in (node["class"] ?? "").split(whereSeparator: { $0.isWhitespace }) {
+        for `class` in selectorTokens(node["class"] ?? "") {
             keys.append("c:\(`class`)")
         }
         keys.append("t:\(node.tag.lowercased())")
