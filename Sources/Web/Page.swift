@@ -20,7 +20,7 @@ public final class Page {
     // Native observers can subscribe before script and frame loads start dispatching events.
     private(set) lazy var windowTarget = DOMEventTarget()
     private(set) var scripts: ScriptBridge?
-    private var clientGeometry: ClientGeometry?
+    private(set) var clientGeometry: ClientGeometry?
     private var promptResources: Resources?
     private var navigation: DocumentNavigation?
     public private(set) var diagnostics: [PageDiagnostic] = []
@@ -210,8 +210,8 @@ public final class Page {
         scale: Double = 1,
         scrollbarStyle: ScrollbarStyle = .overlay
     ) -> LayoutEngine {
-        synchronizeInlineFrames()
         _ = viewportDidResize(to: viewport, scale: scale, scrollbarStyle: scrollbarStyle)
+        synchronizeInlineFrames()
         let didPaint: ((CGSize, LayoutResult) -> Void)?
         if let observers = scripts?.intersectionObservers, observers.hasTargets {
             didPaint = { [weak observers] viewport, result in
@@ -226,7 +226,16 @@ public final class Page {
             scrollbarStyle: scrollbarStyle,
             didPaint: didPaint
         )
-        if let clientGeometry { layout.didPresent = clientGeometry.didPresent }
+        if let clientGeometry {
+            layout.didPresent = clientGeometry.didPresent
+            if !inlineFrames.isEmpty {
+                layout.didLayoutEmbeddedViewports = { [weak self] viewports in
+                    for (id, viewport) in viewports {
+                        self?.inlineFrames[id]?.resize(to: viewport)
+                    }
+                }
+            }
+        }
         return layout
     }
 
@@ -618,11 +627,10 @@ public final class Page {
             now: frameClock,
             timeOrigin: timeOrigin,
             focus: interaction.focus,
-            viewportWidth: viewportWidth,
+            clientGeometry: clientGeometry,
             computedStyle: { [weak self] node in self?.computedStyle(for: node) ?? [:] },
             workerScriptLoader: workerScriptLoader
         )
-        bridge.clientGeometry = clientGeometry
         try console.install(in: bridge.context)
         bridge.reportException = { [weak self] in self?.recordRuntimeFailure($0) }
         scripts = bridge
@@ -689,11 +697,13 @@ public final class Page {
         scale: Double = 1,
         scrollbarStyle: ScrollbarStyle = .overlay
     ) -> Bool {
+        let previous = clientGeometry?.viewport?.size
         clientGeometry?.resize(to: size, scale: scale, scrollbarStyle: scrollbarStyle)
-        let width = size.width
-        guard viewportWidth != width else { return false }
-        viewportWidth = width
-        return scripts?.viewportDidResize(to: width) ?? false
+        viewportWidth = size.width
+        guard previous != size, let scripts else { return false }
+        return withScriptDeadline(using: scripts) {
+            scripts.viewportDidResize(from: previous)
+        }
     }
 
     package func takeFocusChange() -> FocusChange? {
@@ -1206,6 +1216,19 @@ public final class Page {
 
     private static let taskTimeLimit: Duration = .seconds(8)
 
+    // Reentrant callbacks and the microtasks they queue share the same deadline.
+    private func withScriptDeadline<T>(
+        using bridge: ScriptBridge,
+        timeLimit: Duration = Page.taskTimeLimit,
+        _ operation: () -> T
+    ) -> T {
+        let deadline = ContinuousClock.now.advanced(by: timeLimit)
+        return bridge.context.withInterruptionCheck(
+            { Task.isCancelled || .now >= deadline },
+            operation: operation
+        )
+    }
+
     private func performTask(
         using bridge: ScriptBridge,
         cookies: CookieView,
@@ -1218,10 +1241,7 @@ public final class Page {
             bridge.cookies = nil
             bridge.writes.removeAll()
         }
-        // Reentrant callbacks and the microtasks they queue share the same deadline.
-        let deadline = ContinuousClock.now.advanced(by: timeLimit)
-        let interrupted: @Sendable () -> Bool = { Task.isCancelled || .now >= deadline }
-        bridge.context.withInterruptionCheck(interrupted) {
+        withScriptDeadline(using: bridge, timeLimit: timeLimit) {
             bridge.runWithCheckpoint(at: currentScript) { performScriptOperation(operation) }
         }
         if bridge.dataAttributesChanged && !bridge.needsLayout { interaction.focus.reconcile() }

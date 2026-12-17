@@ -158,6 +158,32 @@ struct FramePolicyTests {
         #expect(FramePolicyProtocol.requests.withLock { $0 } == ["child.example.test/document"])
     }
 
+    @Test(arguments: [0, 120])
+    func childWindowUsesItsOwnContentBoxBeforeFirstPaintAndOnResize(offset: Int) async throws {
+        FramePolicyProtocol.reset()
+        let session = BrowserSession(configuration: FramePolicyProtocol.configuration())
+        let page = Page(
+            html: """
+                <style>body{margin:0}iframe{display:block;width:50%;height:40px;border:2px solid;padding:3px;margin-top:\(offset)px}</style>
+                <iframe src="https://child.example.test/size"></iframe>
+                <script>document.title = String(innerWidth); onresize = () => document.title += '!';</script>
+                """,
+            url: embedder
+        )
+        let size = CGSize(width: 320, height: 100)
+        try await page.prepare(session: session, viewport: .init(size: size, scale: 2))
+        let frame = try #require(page.inlineFrames.values.first)
+        #expect(frame.page.title == "160x40")
+        _ = page.layout(viewport: size)
+        frame.element.attributes["style"] = "width:25%"
+        _ = page.layout(viewport: size)
+        _ = page.layout(viewport: size)
+        #expect(frame.page.title == "160x40/80x40")
+        #expect(page.title == "320")
+        #expect(frame.page.diagnostics.isEmpty)
+        #expect(page.diagnostics.isEmpty)
+    }
+
     @Test("Frames inserted by a timer load independently and removal cancels an outstanding request")
     func navigatesAfterParentLoadAndCancelsRemovedFrames() async throws {
         FramePolicyProtocol.reset()
@@ -392,6 +418,16 @@ private final class FramePolicyProtocol: URLProtocol, @unchecked Sendable {
                     history.pushState(1, '', '/child-state');
                     document.title = 'timer';
                   }, 0);
+                </script>
+                """
+            client?.urlProtocol(self, didLoad: Data(html.utf8))
+        }
+        if url.path == "/size" {
+            let html = """
+                <script>
+                  function size() { return innerWidth + 'x' + innerHeight; }
+                  document.title = size();
+                  window.addEventListener('resize', () => document.title += '/' + size());
                 </script>
                 """
             client?.urlProtocol(self, didLoad: Data(html.utf8))
