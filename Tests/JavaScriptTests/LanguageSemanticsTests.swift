@@ -174,6 +174,18 @@ struct LanguageSemanticsTests {
         }
         #expect(try graph.evaluate("entry").description == "3")
 
+        let source = try record("export async function* read() { yield await 7 }")
+        let consumer = try record(
+            "import { read } from 'source'; read().next().then(r => globalThis.received = r.value)"
+        )
+        let streams = try context.makeModuleGraph(records: ["source": source, "consumer": consumer]) {
+            _,
+            request in request
+        }
+        _ = try streams.evaluate("consumer")
+        #expect(try context.performMicrotaskCheckpoint().uncaughtErrors.isEmpty)
+        #expect(try context.evaluate("received").description == "7")
+
         let namespaceEntry = try record("import * as values from 'shared'; values.raise(); values.value")
         let namespaceGraph = try context.makeModuleGraph(records: ["shared": shared, "entry": namespaceEntry])
         { _, request in request }

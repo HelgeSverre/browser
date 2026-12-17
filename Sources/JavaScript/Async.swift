@@ -1096,8 +1096,9 @@ final class JSAsyncExecution: JSReferenceHolder {
                 completion(.failure(JSError.syntax("yield outside a generator function")))
                 return
             }
-            if let operand {
-                evaluate(operand) { [unowned self, weak generator] result in
+            let yielded = generator.isAsync ? JSExpression.await(operand ?? .literal(.undefined)) : operand
+            if let yielded {
+                evaluate(yielded) { [unowned self, weak generator] result in
                     switch result {
                     case .failure(let error): completion(.failure(error))
                     case .success(let value):
@@ -1639,27 +1640,12 @@ final class JSAsyncExecution: JSReferenceHolder {
         drive(nil)
     }
 
-    private func awaitValue(_ value: JSValue, completion: @escaping (Result<JSValue, Error>) -> Void) {
+    func awaitValue(_ value: JSValue, completion: @escaping (Result<JSValue, Error>) -> Void) {
         do {
-            let promise = try interpreter.promiseResolve(value)
-            let continuation = JSAwaitContinuation(frame: self, completion: completion)
-            let fulfill = interpreter.makeBuiltin("", 1, capturing: continuation) {
-                continuation,
-                _,
-                arguments in
-                try continuation.resume(with: .success(arguments.at(0)))
+            let continuation = JSAwaitContinuation(frame: self, generator: generator, completion: completion)
+            try interpreter.awaitValue(value, capturing: continuation) { continuation, _, result in
+                try continuation.resume(with: result)
             }
-            let reject = interpreter.makeBuiltin("", 1, capturing: continuation) {
-                continuation,
-                _,
-                arguments in
-                try continuation.resume(with: .failure(JSThrow(value: arguments.at(0))))
-            }
-            _ = try interpreter.performPromiseThen(
-                promise,
-                onFulfilled: .object(fulfill),
-                onRejected: .object(reject)
-            )
         } catch { completion(.failure(error)) }
     }
 
@@ -1668,6 +1654,11 @@ final class JSAsyncExecution: JSReferenceHolder {
         _ completion: (Result<JSValue, Error>) -> Void,
         with result: Result<JSValue, Error>
     ) throws {
+        if let generator {
+            completion(result)
+            try generator.drain(in: interpreter)
+            return
+        }
         guard let call, !call.completed else { return }
         interpreter.sourceStack?.push(call.functionName)
         defer { interpreter.sourceStack?.pop() }
@@ -1771,26 +1762,59 @@ final class JSAsyncExecution: JSReferenceHolder {
     }
 }
 
+extension JSInterpreter {
+    func awaitValue<Owner: JSReferenceHolder>(
+        _ value: JSValue,
+        capturing owner: Owner,
+        resume: @escaping (Owner, JSInterpreter, Result<JSValue, Error>) throws -> Void
+    ) throws {
+        let promise = try promiseResolve(value)
+        let fulfill = makeBuiltin("", 1, capturing: owner) { owner, interpreter, arguments in
+            try resume(owner, interpreter, .success(arguments.at(0)))
+            return .undefined
+        }
+        let reject = makeBuiltin("", 1, capturing: owner) { owner, interpreter, arguments in
+            try resume(owner, interpreter, .failure(JSThrow(value: arguments.at(0))))
+            return .undefined
+        }
+        try performPromiseThen(
+            promise,
+            onFulfilled: .object(fulfill),
+            onRejected: .object(reject),
+            capability: nil
+        )
+    }
+}
+
 /// The pending continuation of an `await`, which its fulfill and reject functions share.
 private final class JSAwaitContinuation: JSReferenceHolder {
+    // A temporary iterator may be released while an outstanding request still needs its generator.
+    private let generator: JSGeneratorExecution?
     private var frame: JSAsyncExecution?
     private var completion: ((Result<JSValue, Error>) -> Void)?
 
-    init(frame: JSAsyncExecution, completion: @escaping (Result<JSValue, Error>) -> Void) {
+    init(
+        frame: JSAsyncExecution,
+        generator: JSGeneratorExecution?,
+        completion: @escaping (Result<JSValue, Error>) -> Void
+    ) {
+        self.generator = generator
         self.frame = frame
         self.completion = completion
     }
 
-    func visitReferences(_ graph: inout JSReferenceGraph) { graph.visit(record: frame) }
+    func visitReferences(_ graph: inout JSReferenceGraph) {
+        graph.visit(record: frame)
+        graph.visit(record: generator)
+    }
 
     /// Only one of the two functions runs, once. The frames leave the record before the body
     /// continues, so a later pass does not find them here.
-    func resume(with result: Result<JSValue, Error>) throws -> JSValue {
-        guard let frame, let completion else { return .undefined }
+    func resume(with result: Result<JSValue, Error>) throws {
+        guard let frame, let completion else { return }
         self.frame = nil
         self.completion = nil
         try frame.resume(completion, with: result)
-        return .undefined
     }
 }
 

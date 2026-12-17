@@ -74,7 +74,7 @@ extension JSParser {
                 throw JSSyntaxFailure("module declarations must be at the top level of a module")
             }
             return try moduleDeclaration()
-        case .identifier("async") where peek() == .keyword("function") && !tokens[index + 1].newlineBefore:
+        case .identifier("async") where startsAsyncFunction:
             advance()
             return try functionDeclaration(position, isAsync: true)
         case .keyword("return"): return try returnStatement()
@@ -142,7 +142,9 @@ extension JSParser {
         advance()
         var value: JSExpression?
         if !isPunctuator(";"), !isPunctuator("}"), current.kind != .eof, !current.newlineBefore {
-            value = try expression()
+            let operand = try expression()
+            // Async generator return expressions await inside the enclosing try/finally.
+            value = state.isAsync && state.isGenerator ? .await(operand) : operand
         }
         try consumeSemicolon()
         return .return(value)
@@ -359,7 +361,6 @@ extension JSParser {
         guard position == .list || (!isAsync && !isGenerator) else {
             throw JSSyntaxFailure("this function declaration requires a statement list")
         }
-        if isAsync, isGenerator { throw JSSyntaxFailure.unsupported("an async generator function") }
         guard case .identifier(let name) = current.kind else {
             throw JSSyntaxFailure("expected function name")
         }
