@@ -61,6 +61,7 @@ describe("strict mode and bindings", () => {
         { let value = 2; expect(value).toBe(2); }
         expect(value).toBe(1);
         expect(() => { early; let early = 1; }).toThrow(ReferenceError);
+        expect(() => { typeof early; let early = 1; }).toThrow(ReferenceError);
         const fixed = 1;
         expect(() => { fixed = 2; }).toThrow(TypeError);
 
@@ -71,6 +72,16 @@ describe("strict mode and bindings", () => {
 });
 
 describe("statement evaluation", () => {
+    test("typeof keeps the binding even if an unscopables getter deletes the property", () => {
+        const value = 1;
+        const target = { value: true, get [Symbol.unscopables]() { delete this.value; } };
+        with (target) {
+            expect(typeof value).toBe("undefined");
+            target.value = 2;
+            expect(() => { "use strict"; return typeof value; }).toThrow(ReferenceError);
+        }
+    });
+
     test("switch, labels, loops, with, and comma expressions", () => {
         let result = "";
         switch (2) {

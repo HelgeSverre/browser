@@ -849,8 +849,10 @@ extension JSInterpreter {
     {
         switch operation {
         case "typeof":
-            if case .identifier(let name) = operand, try lookup(name, in: scope) == nil {
-                return .string("undefined")
+            if case .identifier(let name) = operand {
+                guard let holder = try lookup(name, in: scope) else { return .string("undefined") }
+                try step()
+                return .string(JSInterpreter.typeName(of: try readBinding(name, in: holder)))
             }
             return .string(JSInterpreter.typeName(of: try evaluate(operand, in: scope)))
         case "delete": return .boolean(try evaluateDelete(operand, in: scope))

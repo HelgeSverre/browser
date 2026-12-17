@@ -553,6 +553,27 @@ struct FlexTests {
         #expect(second.height > first.height)
     }
 
+    @Test("Content-based shrink uses full bases and respects automatic minima", arguments: [60, 90])
+    func shrinkFromContent(available: Int) {
+        for style in ["", "min-width:0", "overflow:auto"] {
+            let fixture = flexFixture(
+                container: "display:flex; width:\(available)px; white-space:nowrap",
+                items: [style, style]
+            )
+            for item in fixture.items { item.append(Node(tag: "span")) }
+            let result = LayoutEngine.render(
+                fixture.document,
+                css: fixture.css
+                    + "span { display:inline-block; width:24px } #item1 span { width:120px }",
+                viewport: CGSize(width: 320, height: 80)
+            )
+            // Both items scale by the same fraction unless their content is the minimum.
+            let unit = style.isEmpty ? 24 : CGFloat(available) / 6
+            #expect(width(of: fixture.items[0], in: result) == unit)
+            #expect(width(of: fixture.items[1], in: result) == 5 * unit)
+        }
+    }
+
     @Test("A max-content row fits the measured widths of its text items without shrinking them")
     func fractionalContributions() {
         let fixture = flexFixture(

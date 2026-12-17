@@ -118,7 +118,6 @@ extension Engine {
             let base = flexBase(
                 items[index],
                 basis: basis,
-                canShrink: properties.shrink > 0,
                 isColumn: isColumn,
                 mainIsDefinite: mainIsDefinite,
                 availableMain: availableMain,
@@ -142,10 +141,7 @@ extension Engine {
                     items[index].minimum = min(content, limits.upperBound)
                 }
             } else {
-                items[index].minimum =
-                    basis != nil
-                    ? flexRowMinimum(of: item, width: width)
-                    : item.value("min-width", width) ?? 0
+                items[index].minimum = flexRowMinimum(of: item, width: width)
                 items[index].maximum = item.value("max-width", width) ?? .greatestFiniteMagnitude
             }
             items[index].hypothetical = min(
@@ -335,15 +331,16 @@ extension Engine {
         return box[key].trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "auto"
     }
 
-    // A definite basis still respects the content-based minimum. An explicit
-    // width caps that minimum (Flexbox §4.5).
+    // The automatic minimum depends on overflow and content regardless of
+    // the flex basis. A definite preferred width caps it (Flexbox §4.5).
     private func flexRowMinimum(of item: Box, width: Double, measured: Double? = nil) -> Double {
         if let minimum = item.value("min-width", width) { return minimum }
         if item.overflow.scrollable { return 0 }
         if let specified = item.dimension("width", width, percentagesAreAuto: true) {
             return min(specified, minimumContentWidth(of: item, width: width))
         }
-        return measured ?? minimumContentWidth(of: item, width: width)
+        let content = measured ?? minimumContentWidth(of: item, width: width)
+        return content.layoutUnit(.up, scale: scale)
     }
 
     private func definiteFlexBasis(
@@ -363,7 +360,6 @@ extension Engine {
     fileprivate func flexBase(
         _ item: FlexItem,
         basis: Double?,
-        canShrink: Bool,
         isColumn: Bool,
         mainIsDefinite: Bool,
         availableMain: Double,
@@ -372,13 +368,13 @@ extension Engine {
         let box = item.box
         if let basis { return (basis, true) }
         if !isColumn {
-            // A nonshrinking item keeps its full max-content basis even
-            // when it overflows the row (Flexbox §9.2 and §9.7).
+            // Shrink factors scale by the full inner base, even when one
+            // item alone would overflow the row (Flexbox §9.2 and §9.7).
             return flexWidth(
                 of: box,
                 width: availableMain,
                 percentagesAreAuto: !mainIsDefinite,
-                maxContent: !canShrink
+                maxContent: true
             )
         }
         if let explicit = box.dimension("height", availableMain, percentagesAreAuto: !mainIsDefinite) {
