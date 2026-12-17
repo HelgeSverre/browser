@@ -268,6 +268,52 @@ struct ViewportTests {
         #expect(tab.window?.title == "\(Int(size.width)),\(Int(size.height))")
     }
 
+    @Test(arguments: [false, true])
+    func childResizeRunsScheduledWorkWithoutFurtherInput(waiting: Bool) async throws {
+        _ = NSApplication.shared
+        let view = Viewport(frame: CGRect(x: 0, y: 0, width: 180, height: 100), session: TabPages.session())
+        defer { view.pausePageTasks() }
+        let url = try #require(URL(string: "https://example.test/embed\(waiting ? "?waiting" : "")"))
+        _ = try await view.content.navigate(to: url, viewport: view.layoutViewport)
+        view.startPage()
+        try await waitFor { view.frameData?.focusTargets.first?.rects.first?.width == 90 }
+        if !waiting { await view.pageTasks?.value }
+        let initial = try #require(view.frameData?.documentViewports.first?.documentID)
+        for width: CGFloat in [240, 180] {
+            view.setFrameSize(CGSize(width: width, height: 100))
+            await view.drawing?.value
+            try await waitFor { view.frameData?.focusTargets.first?.rects.first?.width == width / 2 }
+            let frame = try #require(view.frameData)
+            #expect(frame.documentViewports.first?.documentID == initial)
+            #expect(frame.documentViewports.first?.rect.width == width)
+            #expect(
+                frame.hit(at: CGPoint(x: 105, y: 10))?.focusID
+                    == (width == 240 ? frame.focusTargets.first?.id : nil)
+            )
+        }
+    }
+
+    @Test func timerTreeWalksFinishWhileAnotherTaskObservesThePage() async throws {
+        let content = Content(session: TabPages.session())
+        let url = try #require(URL(string: "https://example.test/tree"))
+        _ = try await content.navigate(to: url)
+        let (_, wake) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        // A competing caller can otherwise drain the actor on a small system stack.
+        let observer = Task.detached {
+            defer { wake.finish() }
+            for _ in 0..<128 {
+                if Task.isCancelled { return }
+                _ = await content.observeTasks(wake)
+            }
+        }
+        defer { observer.cancel() }
+        for index in 0..<4 {
+            #expect(try await content.nextTask()?.title == "\(index):240")
+        }
+        await observer.value
+        await content.close()
+    }
+
     @Test func timerMutationUpdatesAnExistingFrameAndTheOwningTab() async throws {
         let browser = makeBrowser()
         let tab = browser.openTab()
@@ -1361,6 +1407,34 @@ private final class TabPages: URLProtocol, @unchecked Sendable {
                   };
                 </script>
                 <style>body { height:100vh }</style>
+                """
+            case "/embed":
+                """
+                <style>body{margin:0} iframe{display:block;width:100%;height:60px;border:0}</style>
+                <iframe src="/responsive"></iframe>
+                <script>if (location.search) setTimeout(() => {}, 60000)</script>
+                """
+            case "/responsive":
+                """
+                <style>body{margin:0} a{display:block;height:20px}</style><a href="/next">Link</a>
+                <script>
+                  function update() { document.querySelector('a').style.width = innerWidth / 2 + 'px'; }
+                  update();
+                  onresize = () => requestAnimationFrame(update);
+                </script>
+                """
+            case "/tree":
+                """
+                <script>
+                  function size(node) {
+                    let total = 1;
+                    for (const child of node.children) total += size(child);
+                    return total;
+                  }
+                  let root = { children: [] };
+                  for (let i = 1; i < 240; ++i) root = { children: [root] };
+                  for (let i = 0; i < 4; ++i) setTimeout(() => document.title = i + ':' + size(root), 0);
+                </script>
                 """
             case "/timer":
                 """

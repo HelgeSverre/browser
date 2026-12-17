@@ -1,5 +1,9 @@
 import Foundation
 import Synchronization
+// Swift 6.4 emits strong references to the macOS 26 SerialExecutor witness
+// isIsolatingCurrentContext. Remove weak linking when those references are
+// back-deployed correctly or the minimum deployment target reaches macOS 26.
+@_weakLinked import _Concurrency
 
 /// Document tasks can run a long chain of guest calls before yielding. Use
 /// a shared pool with room for the interpreter and its native stack guard.
@@ -7,11 +11,13 @@ import Synchronization
 package final class DocumentExecutor: TaskExecutor {
     package static let shared = DocumentExecutor()
 
-    private struct Queue {
-        var incoming: [UnownedJob] = []
-        var outgoing: [UnownedJob] = []
+    private struct Queue<Element: Sendable>: Sendable {
+        var incoming: [Element] = []
+        var outgoing: [Element] = []
 
-        mutating func take() -> UnownedJob {
+        var isEmpty: Bool { incoming.isEmpty && outgoing.isEmpty }
+
+        mutating func take() -> Element {
             if outgoing.isEmpty {
                 swap(&incoming, &outgoing)
                 outgoing.reverse()
@@ -20,7 +26,43 @@ package final class DocumentExecutor: TaskExecutor {
         }
     }
 
-    private let jobs = Mutex(Queue())
+    /// Jobs on a contended actor may be drained by another caller's executor,
+    /// regardless of the original task preference. Give each document actor a
+    /// serial executor that admits one job at a time to the shared pool.
+    package final class Serial: SerialExecutor {
+        private struct State: Sendable {
+            var running = false
+            var waiting = Queue<UnownedJob>()
+        }
+
+        private let state = Mutex(State())
+        package init() {}
+
+        package func enqueue(_ job: consuming ExecutorJob) {
+            let next = UnownedJob(job)
+            let start = state.withLock { state in
+                if state.running {
+                    state.waiting.incoming.append(next)
+                    return false
+                }
+                state.running = true
+                return true
+            }
+            if start { DocumentExecutor.shared.submit(next, on: self) }
+        }
+
+        fileprivate func run(_ job: UnownedJob) {
+            job.runSynchronously(on: asUnownedSerialExecutor())
+            let next = state.withLock { state -> UnownedJob? in
+                if !state.waiting.isEmpty { return state.waiting.take() }
+                state.running = false
+                return nil
+            }
+            if let next { DocumentExecutor.shared.submit(next, on: self) }
+        }
+    }
+
+    private let jobs = Mutex(Queue<(UnownedJob, Serial?)>())
     private let available = DispatchSemaphore(value: 0)
 
     private init() {
@@ -28,9 +70,13 @@ package final class DocumentExecutor: TaskExecutor {
             let thread = Thread { [self] in
                 while true {
                     available.wait()
-                    let job = jobs.withLock { $0.take() }
+                    let (job, serial) = jobs.withLock { $0.take() }
                     autoreleasepool {
-                        job.runSynchronously(on: asUnownedTaskExecutor())
+                        if let serial {
+                            serial.run(job)
+                        } else {
+                            job.runSynchronously(on: asUnownedTaskExecutor())
+                        }
                     }
                 }
             }
@@ -42,8 +88,11 @@ package final class DocumentExecutor: TaskExecutor {
     }
 
     package func enqueue(_ job: consuming ExecutorJob) {
-        let pending = UnownedJob(job)
-        jobs.withLock { $0.incoming.append(pending) }
+        submit(UnownedJob(job), on: nil)
+    }
+
+    private func submit(_ job: UnownedJob, on serial: Serial?) {
+        jobs.withLock { $0.incoming.append((job, serial)) }
         available.signal()
     }
 }
