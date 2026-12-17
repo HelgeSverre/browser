@@ -842,7 +842,10 @@ import Web
         #expect(page.diagnostics.isEmpty)
     }
 
-    @Test(arguments: ["document.body.replaceChildren('now')", "document.body.innerHTML = '<span>now</span>'"])
+    @Test(arguments: [
+        "document.body.replaceChildren('now')", "document.body.innerHTML = '<span>now</span>'",
+        "node.outerHTML = 'now'",
+    ])
     func laterTreeMutationInvalidatesThePageForLayout(_ replace: String) async throws {
         let session = BrowserSession()
         let page = Page(

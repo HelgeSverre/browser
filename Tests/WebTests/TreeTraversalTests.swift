@@ -280,6 +280,32 @@ import Testing
         )
     }
 
+    @Test func outerHTMLReplacesOneChildAndPreservesItsSiblings() async throws {
+        try await check(
+            "before<i>old</i>after",
+            """
+            const left = root.firstChild, right = root.lastChild, old = root.firstElementChild;
+            const observer = new MutationObserver(() => {});
+            observer.observe(root, {childList: true});
+            function replace(element, value) { "use strict"; element.outerHTML = value; }
+            check(rejects("RangeError", () => replace(old, "x".repeat(1048577))) &&
+              left.nextSibling === old && !observer.takeRecords().length, "atomic failure");
+            replace(old, "a<b>b</b>");
+            const records = observer.takeRecords(), record = records[0];
+            check(records.length === 1 && record.previousSibling === left && record.nextSibling === right &&
+              record.removedNodes.length === 1 && record.removedNodes[0] === old &&
+              record.addedNodes.length === 2 && record.addedNodes[0] === left.nextSibling &&
+              record.addedNodes[1] === right.previousSibling && root.innerHTML === "beforea<b>b</b>after",
+              "grouped replacement");
+            replace(old, "ignored");
+            check(old.parentNode === null && old.outerHTML === "<i>old</i>" &&
+              rejects("NoModificationAllowedError", () => replace(document.documentElement, "")), "parents");
+            replace(root.firstElementChild, null);
+            check(root.innerHTML === "beforeaafter", "null removes one child");
+            """
+        )
+    }
+
     @Test func innerHTMLParsesInTheElementsContext() async throws {
         try await check(
             "<table></table><svg></svg><textarea></textarea><style></style>",
@@ -287,6 +313,11 @@ import Testing
             const [table, svg, area, style] = root.children;
             table.innerHTML = "<td>x";
             check(table.innerHTML === "<tbody><tr><td>x</td></tr></tbody>", "table");
+            const row = table.firstChild.firstChild, fragment = document.createDocumentFragment();
+            row.outerHTML = {toString() { fragment.append(row); return "<em>new</em>"; }};
+            check(fragment.firstChild.tagName === "EM" && !table.firstChild.firstChild, "converted parent");
+            table.firstChild.outerHTML = "<tr><td>y";
+            check(table.innerHTML === "<tbody><tr><td>y</td></tr></tbody>", "table replacement");
             svg.innerHTML = "<g><path/></g><title><b>x</b></title>";
             check(svg.firstChild.firstChild.namespaceURI === svg.namespaceURI &&
               svg.lastChild.firstChild.namespaceURI === root.namespaceURI, "SVG and integration point");
@@ -653,6 +684,10 @@ import Testing
             root.append(created);
             created.remove();
             check(log[10] === "connected" && log[11] === "disconnected", "insertion and removal");
+            log = [];
+            parsed.outerHTML = "<x-item></x-item>";
+            check(log[0] === "disconnected" && log[1] === root.firstChild && log[2] === "connected",
+              "replacement reactions");
             """
         )
     }

@@ -247,6 +247,20 @@ public final class Node: DOMEventTarget {
         case notFound
     }
 
+    package enum ChildInsertion {
+        case before(Node?)
+        case replace(Node)
+        case replaceAll
+
+        package func removedChildren(of parent: Node) -> [Node] {
+            switch self {
+            case .before: []
+            case .replace(let child): [child]
+            case .replaceAll: parent.children
+            }
+        }
+    }
+
     /// DOM §4.2.6. Plan the contents of the temporary fragment without
     /// moving anything. A fragment contributes its children only once and
     /// excludes any that earlier arguments already moved out of it.
@@ -277,7 +291,7 @@ public final class Node: DOMEventTarget {
     }
 
     @discardableResult
-    package func insertChildren(_ nodes: [Node], before reference: Node? = nil, replacingAll: Bool = false)
+    package func insertChildren(_ nodes: [Node], at position: ChildInsertion = .before(nil))
         throws(InsertionError) -> [Node]
     {
         guard isParentNode else { throw .hierarchyRequest }
@@ -289,13 +303,27 @@ public final class Node: DOMEventTarget {
             remaining -= 1
             ancestor = current.parent ?? current.documentFragmentHost
         }
-        if let reference, reference.parent !== self { throw .notFound }
+        let reference: Node?
+        switch position {
+        case .before(let sibling):
+            if let sibling, sibling.parent !== self { throw .notFound }
+            reference = sibling
+        case .replace(let child):
+            guard child.parent === self else { throw .notFound }
+            reference = child.nextSibling
+        case .replaceAll: reference = nil
+        }
         let additions = Self.insertionNodes(nodes)
         guard additions.allSatisfy({ $0.tag != "#document" && $0.fits(depth: remaining) }) else {
             throw .hierarchyRequest
         }
         if tag == "#document" {
-            var result = replacingAll ? [] : children
+            var result = children
+            switch position {
+            case .before: break
+            case .replace(let child): result.removeAll { $0 === child }
+            case .replaceAll: result = []
+            }
             let index = reference.flatMap { node in result.firstIndex { $0 === node } } ?? result.endIndex
             result.insert(contentsOf: additions, at: index)
             var hasDoctype = false
@@ -317,12 +345,12 @@ public final class Node: DOMEventTarget {
         let next = reference === nodes.first ? reference?.nextSibling : reference
         for child in nodes {
             if child.isDocumentFragment {
-                child.updateChildren(adding: [], replacingAll: true)
+                child.updateChildren(adding: [], removing: child.children)
             } else if nodes.count > 1 {
                 child.parent?.remove(child)
             }
         }
-        updateChildren(adding: additions, replacingAll: replacingAll, before: next)
+        updateChildren(adding: additions, removing: position.removedChildren(of: self), before: next)
         return additions
     }
 
@@ -350,21 +378,16 @@ public final class Node: DOMEventTarget {
             if current === child { return false }
             ancestor = current.parent ?? current.documentFragmentHost
         }
-        updateChildren(adding: [child], replacingAll: false)
+        updateChildren(adding: [child])
         return true
     }
 
     /// Queue one destination record while preserving removals from other parents.
-    private func updateChildren(adding added: [Node], replacingAll: Bool, before next: Node? = nil) {
-        let removed = replacingAll ? children : []
+    private func updateChildren(adding added: [Node], removing removed: [Node] = [], before next: Node? = nil)
+    {
         guard !removed.isEmpty || !added.isEmpty else { return }
-        if replacingAll {
-            while let child = children.last {
-                child.installTransientMutationRegistrations(from: self)
-                prepareToRemove(child)
-                children.removeLast()
-                child.parent = nil
-            }
+        for child in removed.reversed() {
+            if let index = children.lastIndex(where: { $0 === child }) { detachChild(at: index) }
         }
         for child in added { child.parent?.remove(child) }
         let index = next.flatMap { sibling in children.firstIndex { $0 === sibling } } ?? children.endIndex
@@ -384,16 +407,21 @@ public final class Node: DOMEventTarget {
         )
     }
 
+    private func detachChild(at index: Int) {
+        let child = children[index]
+        child.installTransientMutationRegistrations(from: self)
+        prepareToRemove(child)
+        children.remove(at: index)
+        child.parent = nil
+    }
+
     /// Removes an immediate child and clears its parent pointer.
     @discardableResult
     public func remove(_ child: Node) -> Bool {
         guard let index = children.firstIndex(where: { $0 === child }) else { return false }
         let previous = index > 0 ? children[index - 1] : nil
         let next = children.indices.contains(index + 1) ? children[index + 1] : nil
-        child.installTransientMutationRegistrations(from: self)
-        prepareToRemove(child)
-        children.remove(at: index)
-        child.parent = nil
+        detachChild(at: index)
         updateOptions(adding: [], removing: [child])
         queueMutation(
             DOMMutation(
@@ -531,7 +559,7 @@ public final class Node: DOMEventTarget {
             }
             updateChildren(
                 adding: newValue.isEmpty ? [] : [Node(tag: "#text", data: newValue)],
-                replacingAll: true
+                removing: children
             )
         }
     }
