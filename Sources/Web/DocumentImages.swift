@@ -43,6 +43,19 @@ final class DocumentImages {
 
     var hasEvents: Bool { !events.isEmpty }
 
+    func visitPendingNodes(_ visit: (Node) -> Void) {
+        for group in pending.values {
+            for selection in group { visit(selection.node) }
+        }
+        for (selection, _) in events { visit(selection.node) }
+    }
+
+    func forget(_ node: Node) {
+        let id = ObjectIdentifier(node)
+        current[id] = nil
+        modified.remove(id)
+    }
+
     func close() {
         pending.removeAll()
         events.removeAll()

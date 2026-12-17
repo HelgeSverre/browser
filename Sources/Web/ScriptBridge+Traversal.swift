@@ -66,7 +66,7 @@ extension ScriptBridge {
                 node = try treeNode(from: receiver)
             }
             if let list = cache[object] { return list }
-            let list = makeCollection(parentKind != nil ? .html : .nodeList) { [weak node] in
+            let list = makeCollection(parentKind != nil ? .html : .nodeList, owner: object) { [weak node] in
                 guard let node else { return [] }
                 return parentKind == nil ? node.children : node.elementChildren
             }

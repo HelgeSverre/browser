@@ -613,6 +613,87 @@ import Testing
         )
     }
 
+    @Test func timerArgumentKeepsADetachedNodeAliveUntilCancellation() async throws {
+        let page = Page(
+            html: "<script>let text = document.createTextNode('value');</script>",
+            url: URL(string: "https://example.test/")!
+        )
+        try await page.prepare(session: BrowserSession())
+        defer { page.close() }
+        let bridge = try #require(page.scripts)
+        weak var wrapper: AnyObject?
+        weak var node: AnyObject?
+        try autoreleasepool {
+            if case .object(let object) = try bridge.context.evaluate("text") {
+                wrapper = object
+                node = try bridge.wrappedNode(from: .object(object))
+            }
+            try bridge.evaluate("const timer = setTimeout(() => {}, 0, text); text = null")
+        }
+        bridge.context.collectCycles()
+        #expect(wrapper != nil && node != nil)
+        try bridge.evaluate("clearTimeout(timer)")
+        bridge.context.collectCycles()
+        #expect(wrapper == nil)
+        #expect(node == nil)
+    }
+
+    @Test func onlyReachableNodesKeepTheirWrappers() async throws {
+        let page = Page(
+            html: """
+                <body><div title="sample"><canvas></canvas></div><script>
+                  let held = document.querySelector("div");
+                  held.value = 1;
+                  held.firstChild.getContext("2d").owner = held;
+                  held.attributes[0].owner = held;
+                  held.firstChild.value = 2;
+                  document.body.value = 3;
+                </script>
+                """,
+            url: URL(string: "https://example.test/")!
+        )
+        try await page.prepare(session: BrowserSession())
+        defer { page.close() }
+        let bridge = try #require(page.scripts)
+        let context = bridge.context
+        weak var wrapper: AnyObject?
+        weak var node: AnyObject?
+        weak var body: AnyObject?
+        try autoreleasepool {
+            if case .object(let object) = try context.evaluate("document.body") { body = object }
+            if case .object(let object) = try context.evaluate("held") {
+                wrapper = object
+                node = try bridge.wrappedNode(from: .object(object))
+            }
+            try bridge.evaluate("held.remove(); held.self = held; held.dataset.key = 'a'")
+        }
+        context.collectCycles()
+        try autoreleasepool {
+            #expect(body != nil && wrapper != nil && node != nil)
+            let result = try context.evaluate("held.value + held.firstChild.value + document.body.value")
+            #expect(result.description == "6")
+            try bridge.evaluate("document.body.append(held); held = null")
+        }
+        context.collectCycles()
+        try autoreleasepool {
+            guard case .object(let object) = try context.evaluate("document.querySelector('div')") else {
+                Issue.record("Expected the reinserted element")
+                return
+            }
+            #expect(wrapper === object)
+            try bridge.evaluate("let snapshot = document.querySelectorAll('div'); snapshot[0].remove()")
+            #expect(try context.evaluate("document.querySelector('div') === null").isTruthy)
+        }
+        context.collectCycles()
+        try autoreleasepool {
+            #expect(try context.evaluate("snapshot[0].value").description == "1")
+            try bridge.evaluate("snapshot = null")
+        }
+        context.collectCycles()
+        #expect(wrapper == nil)
+        #expect(node == nil)
+    }
+
     @Test(arguments: [
         "document.implementation.createHTMLDocument(\"owner\")",
         "new DOMParser().parseFromString('<title>owner</title>', 'text/html')",

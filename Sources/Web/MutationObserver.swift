@@ -147,6 +147,19 @@ final class MutationObserverInstaller {
         }
     }
 
+    func visitPendingNodes(_ visit: (Node) -> Void) {
+        signaledSlots.forEach(visit)
+        for state in pending.values {
+            for record in state.records {
+                visit(record.target)
+                record.addedNodes.forEach(visit)
+                record.removedNodes.forEach(visit)
+                if let previous = record.previousSibling { visit(previous) }
+                if let next = record.nextSibling { visit(next) }
+            }
+        }
+    }
+
     func close() {
         bridge?.document.signalSlotChange = nil
         let live = observers.objectEnumerator()?.allObjects ?? []

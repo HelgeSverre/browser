@@ -47,7 +47,7 @@ extension ScriptBridge {
             }
             guard node.isLabelable else { return .null }
             if let list = cache[object] { return list }
-            let list = makeCollection(.nodeList) { node.labels }
+            let list = makeCollection(.nodeList, owner: object) { node.labels }
             cache[object] = list
             return list
         }

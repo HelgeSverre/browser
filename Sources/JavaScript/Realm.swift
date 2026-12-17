@@ -60,13 +60,13 @@ final class JSRealm {
     /// intact, together with everything reachable from it. The next pass waits until as many
     /// allocations have been made as survived this one, so the work stays proportional to them.
     @discardableResult
-    func collectCycles() -> JSCycleCollection {
+    func collectCycles(cache: (any JSHostObjectCache)?) -> JSCycleCollection {
         var graph = JSReferenceGraph()
         objects.removeAll { $0.referent == nil }
         scopes.removeAll { $0.referent == nil }
         for entry in objects { graph.enroll(entry.referent) }
         for entry in scopes { graph.enroll(entry.referent) }
-        let outcome = graph.releaseUnreachable()
+        let outcome = graph.releaseUnreachable(cache: cache)
         allocationsSinceCollection = 0
         collectionInterval = max(JSRealm.minimumCollectionInterval, outcome.examined - outcome.reclaimed)
         return outcome

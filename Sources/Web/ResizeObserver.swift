@@ -134,6 +134,13 @@ final class ResizeObservers {
         }
     }
 
+    func visitActiveNodes(_ visit: (Node) -> Void) {
+        for object in active.values {
+            guard let observer = object.hostState as? ResizeObserver else { continue }
+            for target in observer.targets { visit(target.node) }
+        }
+    }
+
     func close() {
         bridge?.clientGeometry?.resizeObservers = nil
         active.removeAll()

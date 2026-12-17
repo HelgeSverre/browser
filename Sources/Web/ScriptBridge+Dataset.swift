@@ -3,12 +3,14 @@ import JavaScript
 
 extension ScriptBridge {
     func installDataset(on interface: JSHostInterface, namespace: NodeNamespace) {
+        let cache = JSHostSlot("dataset")
         interface.getter("dataset") { [weak self] receiver in
             guard let self else { return .undefined }
             let node = try wrappedElement(from: receiver)
-            guard node.namespace == namespace else { throw JSError.type("Invalid dataset receiver") }
-            let id = ObjectIdentifier(node)
-            if let existing = datasets[id] { return .object(existing) }
+            guard node.namespace == namespace, case .object(let object) = receiver else {
+                throw JSError.type("Invalid dataset receiver")
+            }
+            if let existing = cache[object] { return existing }
             let dataset = context.makeHostObject(prototype: datasetPrototype)
             dataset.defineNamedProperties(
                 keys: {
@@ -37,7 +39,7 @@ extension ScriptBridge {
                     }
                 }
             )
-            datasets[id] = dataset
+            cache[object] = .object(dataset)
             return .object(dataset)
         }
     }

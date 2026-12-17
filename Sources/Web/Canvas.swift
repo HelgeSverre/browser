@@ -156,6 +156,14 @@ final class CanvasBindings {
         return node
     }
 
+    func visitCachedContext(for node: Node, alongside owner: JSObject, in graph: inout JSReferenceGraph) {
+        if let context = contexts[ObjectIdentifier(node)] { graph.visitCached(context, alongside: owner) }
+    }
+
+    func forget(_ node: Node) {
+        (contexts.removeValue(forKey: ObjectIdentifier(node))?.hostState as? CanvasContext)?.close()
+    }
+
     func image(for node: Node) -> CGImage? {
         (contexts[ObjectIdentifier(node)]?.hostState as? CanvasContext)?.bitmap?.image
     }
