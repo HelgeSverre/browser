@@ -22,7 +22,9 @@ struct DeveloperPanelLayout: Equatable {
     var page: CGRect
     var panel: CGRect?
 
-    private static func defaultSize(_ dock: Dock) -> CGFloat { dock == .bottom ? defaultHeight : defaultWidth }
+    private static func defaultSize(_ dock: Dock) -> CGFloat {
+        dock == .bottom ? defaultHeight : defaultWidth
+    }
     static func minimumSize(_ dock: Dock) -> CGFloat { dock == .bottom ? minimumHeight : minimumWidth }
 
     /// The panel's height or width for the one the profile stores: its default for a value that is
