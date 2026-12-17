@@ -1,4 +1,5 @@
 import Foundation
+import Platform
 
 final class JSParser {
     enum Goal { case script, module }
@@ -144,7 +145,7 @@ final class JSParser {
     private let maximumNesting = 96
     private var recursion: Int
     private let maximumRecursion = 160
-    private let stackLimit: JSStackLimit
+    private let stackLimit: NativeStackLimit
     var lastParenthesized = (start: -1, end: -1)
     /// Nested initializers can revisit a tentative parameter list in different
     /// grammar contexts. Cache failed attempts by source position and context.
@@ -185,7 +186,7 @@ final class JSParser {
         sourceName: String? = nil,
         context: EvalContext = EvalContext()
     ) {
-        self.stackLimit = JSStackLimit()
+        self.stackLimit = NativeStackLimit()
         self.tokens = tokens
         self.goal = goal
         self.sourceReferrer =

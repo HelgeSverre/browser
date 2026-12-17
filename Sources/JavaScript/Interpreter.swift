@@ -1,4 +1,5 @@
 import Foundation
+import Platform
 
 /// A JavaScript exception in flight.
 struct JSThrow: Error, @unchecked Sendable {
@@ -76,7 +77,7 @@ final class JSInterpreter {
     var sourceStack: JSSourceStack?
     var captureException: ((JSValue?) -> Void)?
     var activations = 0
-    private var stackLimit = JSStackLimit()
+    private var stackLimit = NativeStackLimit()
     var callDepth = 0
     var nativeDepth = 0
     var depth = EvaluationDepth()
@@ -336,7 +337,7 @@ final class JSInterpreter {
             sourceStack?.unwinding = nil
             sourceStack?.lastException = nil
             stepsRemaining = limits.maximumSteps
-            stackLimit = JSStackLimit()
+            stackLimit = NativeStackLimit()
         }
         activations += 1
     }
