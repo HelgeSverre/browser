@@ -47,6 +47,20 @@ describe("synchronous generators", () => {
         expect(trace).toEqual(["start", 2]);
     });
 
+    test("switch resumes a yielded subject, case test and body", () => {
+        function* pick() {
+            switch (yield "subject") {
+            case yield "test": return yield "body";
+            default: return "miss";
+            }
+        }
+        const iterator = pick();
+        expect(iterator.next().value).toBe("subject");
+        expect(iterator.next(2).value).toBe("test");
+        expect(iterator.next(2).value).toBe("body");
+        expect(iterator.next(3)).toEqual({ value: 3, done: true });
+    });
+
     test("throw and return run suspended finally blocks", () => {
         const trace = [];
         function* protected() {
