@@ -180,7 +180,7 @@ public actor BrowserSession {
             requestPolicy: requestPolicy,
             referrer: referrer.map { RequestReferrer($0, policy: referrerPolicy) },
             inspector: inspector
-        )
+        ).response
     }
 
     /// Loads a top-level document with the request context established by its source.
@@ -204,7 +204,7 @@ public actor BrowserSession {
             kind: .navigation,
             requestPolicy: requestPolicy,
             inspector: inspector
-        )
+        ).response
     }
 
     /// Loads a GET for a document. This has CORS response checks at every hop
@@ -238,6 +238,67 @@ public actor BrowserSession {
         method: FetchMethod = .get,
         inspector: NetworkLog.Source? = nil
     ) async throws -> Response {
+        try await scriptRequest(
+            url,
+            from: owner,
+            credentials: credentials,
+            referrer: referrer,
+            requestPolicy: requestPolicy,
+            opaqueImport: opaqueImport,
+            method: method,
+            inspector: inspector,
+            streamLimit: nil
+        ).response
+    }
+
+    /// A final, CORS-filtered head followed by one cancellable body.
+    /// Response policies on this path inspect metadata before bytes arrive.
+    package func fetchScriptStream(
+        _ url: URL,
+        from owner: URL,
+        credentials: ScriptCredentials = .sameOrigin,
+        referrer: RequestReferrer? = nil,
+        requestPolicy: ResourceRequestPolicy? = nil,
+        method: FetchMethod = .get,
+        inspector: NetworkLog.Source? = nil,
+        maxBytes: Int = .max
+    ) async throws -> ResponseStream {
+        let transfer = try await scriptRequest(
+            url,
+            from: owner,
+            credentials: credentials,
+            referrer: referrer,
+            requestPolicy: requestPolicy,
+            opaqueImport: false,
+            method: method,
+            inspector: inspector,
+            streamLimit: max(0, min(maxBytes, Self.maximumResponseBytes))
+        )
+        return ResponseStream(
+            head: transfer.response,
+            task: transfer.task,
+            collector: transfer.collector,
+            session: self
+        )
+    }
+
+    private struct Transfer {
+        let response: Response
+        let task: URLSessionDataTask
+        let collector: ResponseCollector
+    }
+
+    private func scriptRequest(
+        _ url: URL,
+        from owner: URL,
+        credentials: ScriptCredentials,
+        referrer: RequestReferrer?,
+        requestPolicy: ResourceRequestPolicy?,
+        opaqueImport: Bool,
+        method: FetchMethod,
+        inspector: NetworkLog.Source?,
+        streamLimit: Int?
+    ) async throws -> Transfer {
         let script: ScriptRequest
         do {
             script = try ScriptRequest(
@@ -259,6 +320,7 @@ public actor BrowserSession {
             script: script,
             referrer: referrer,
             opaqueImport: opaqueImport,
+            streamLimit: streamLimit,
             inspector: inspector
         )
     }
@@ -273,8 +335,9 @@ public actor BrowserSession {
         script: ScriptRequest? = nil,
         referrer: RequestReferrer? = nil,
         opaqueImport: Bool = false,
+        streamLimit: Int? = nil,
         inspector: NetworkLog.Source?
-    ) async throws -> Response {
+    ) async throws -> Transfer {
         let cookieSite = site.flatMap(schemefulSite)
         let requiresHTTPS = kind == .subresource && secureContext?.scheme?.lowercased() == "https"
         var current = url
@@ -313,10 +376,19 @@ public actor BrowserSession {
                     request.setValue(header, forHTTPHeaderField: "Cookie")
                 }
                 hop?.prepare(&request)
-                let collector = ResponseCollector(limit: Self.maximumResponseBytes, hop: hop)
-                let (data, http) = try await collector.load(session.dataTask(with: request))
+                let collector = ResponseCollector(
+                    limit: streamLimit ?? Self.maximumResponseBytes,
+                    hop: hop,
+                    streaming: streamLimit != nil
+                )
+                let task = session.dataTask(with: request)
+                let (data, http) = try await collector.load(task)
+                var handedOff = false
+                defer {
+                    if streamLimit != nil && !handedOff { collector.cancel(task) }
+                }
                 try Task.checkCancellation()
-                var fields = responseHeaders(http)
+                var fields = try responseHeaders(http, streaming: streamLimit != nil)
                 let cookies = fields.removeValue(forKey: "set-cookie") ?? []
                 fields.removeValue(forKey: "set-cookie2")
                 var response = Response(
@@ -339,8 +411,13 @@ public actor BrowserSession {
                 guard let redirected = redirectURL(from: http, relativeTo: current) else {
                     response.redirected = redirects > 0
                     response.crossedOrigin = crossedOrigin
-                    hop?.finish(received ?? response)
-                    return response
+                    if streamLimit != nil {
+                        try collector.accept(received ?? response)
+                        handedOff = true
+                    } else {
+                        hop?.finish(received ?? response)
+                    }
+                    return Transfer(response: response, task: task, collector: collector)
                 }
                 redirects += 1
                 script?.redirect(status: response.status)
@@ -764,10 +841,15 @@ private func parseHTTPDate(_ text: String) -> Date? {
     return nil
 }
 
-private func responseHeaders(_ response: HTTPURLResponse) -> [String: [String]] {
-    response.allHeaderFields.reduce(into: [:]) { headers, field in
+private func responseHeaders(_ response: HTTPURLResponse, streaming: Bool) throws -> [String: [String]] {
+    var remaining = streaming ? 128 * 1024 : Int.max
+    return try response.allHeaderFields.reduce(into: [:]) { headers, field in
         let name = String(describing: field.key).lowercased()
         let values = field.value as? [String] ?? [String(describing: field.value)]
+        for value in values {
+            remaining -= name.utf8.count + value.utf8.count + 4
+            guard remaining >= 0 else { throw BrowserSessionError.responseTooLarge }
+        }
         headers[name, default: []].append(contentsOf: values)
     }
 }
