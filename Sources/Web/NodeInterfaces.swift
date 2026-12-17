@@ -75,7 +75,7 @@ struct NodeInterfaces {
         }
         document = context.installHostInterface("Document", inheriting: node) { [attributes] interface in
             bridge.installDocumentPrototype(interface)
-            bridge.installFormEventHandlers(on: interface, document: true)
+            bridge.installGlobalEventHandlers(on: interface, document: true)
             attributes.install(onDocument: interface, in: bridge)
         }
         let characterData = context.installHostInterface("CharacterData", inheriting: node)
@@ -97,7 +97,7 @@ struct NodeInterfaces {
                 return try bridge.customElements.construct(target)
             },
             configure: {
-                bridge.installFormEventHandlers(on: $0)
+                bridge.installGlobalEventHandlers(on: $0)
                 bridge.installDataset(on: $0, namespace: .html)
                 bridge.installOffsets(on: $0)
                 bridge.installClick(on: $0)
@@ -123,8 +123,18 @@ struct NodeInterfaces {
             }
             elements[kind] = context.installHostInterface(kind.rawValue, inheriting: inherited) { interface in
                 switch kind {
+                case .webHTMLButtonElement, .webHTMLInputElement, .webHTMLMeterElement, .webHTMLOutputElement,
+                    .webHTMLProgressElement, .webHTMLSelectElement, .webHTMLTextAreaElement:
+                    bridge.installLabels(on: interface, kind: kind)
+                default: break
+                }
+                switch kind {
                 case .webHTMLAnchorElement: bridge.installAnchorPrototype(interface)
-                case .webHTMLInputElement: bridge.installInputPrototype(interface)
+                case .webHTMLButtonElement: bridge.installButtonPrototype(interface)
+                case .webHTMLFormElement: bridge.installFormPrototype(interface)
+                case .webHTMLInputElement, .webHTMLTextAreaElement:
+                    bridge.installInputPrototype(interface, kind: kind)
+                case .webHTMLLabelElement: bridge.installLabelPrototype(interface)
                 case .webHTMLMetaElement: bridge.installMetaPrototype(interface)
                 case .webHTMLSelectElement, .webHTMLOptionElement, .webHTMLOptGroupElement:
                     bridge.installSelectionMembers(on: interface, kind: kind)

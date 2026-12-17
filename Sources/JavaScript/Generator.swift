@@ -7,8 +7,6 @@ struct JSGeneratorReturn: Error, @unchecked Sendable {
 /// The generator's internal slots belong to the iterator, independently of its prototype.
 /// Only a suspended iterator keeps a frame. The result is handed off to the caller of resume.
 final class JSGeneratorExecution: JSReferenceHolder {
-    enum Resume { case next, `throw`, `return` }
-
     private enum State {
         /// Before the first next(), the frame has no yield continuation.
         case suspended(JSAsyncExecution, ((Result<JSValue, Error>) -> Void)?)
@@ -17,7 +15,7 @@ final class JSGeneratorExecution: JSReferenceHolder {
     }
 
     private struct Request {
-        let kind: Resume
+        let kind: JSIteratorOperation
         let value: JSValue
         let promise: JSObject
     }
@@ -55,7 +53,7 @@ final class JSGeneratorExecution: JSReferenceHolder {
         }
     }
 
-    func resume(in interpreter: JSInterpreter, kind: Resume, value: JSValue) throws -> JSValue {
+    func resume(in interpreter: JSInterpreter, kind: JSIteratorOperation, value: JSValue) throws -> JSValue {
         if isAsync {
             guard requests.count - head < interpreter.limits.maximumQueuedJobs else {
                 throw JSError.budgetExceeded("maximumQueuedJobs reached")
@@ -101,7 +99,7 @@ final class JSGeneratorExecution: JSReferenceHolder {
         }
     }
 
-    private func advance(in interpreter: JSInterpreter, kind: Resume, value: JSValue) throws {
+    private func advance(in interpreter: JSInterpreter, kind: JSIteratorOperation, value: JSValue) throws {
         if case .suspended(_, nil) = state, kind != .next { state = .completed }
         switch state {
         case .completed:
@@ -150,16 +148,16 @@ final class JSGeneratorExecution: JSReferenceHolder {
         }
         let value = try outcome.get()
         if case .completed = state { return interpreter.iteratorResult(value, done: true) }
-        return interpreter.iteratorResult(value, done: false)
+        return value
     }
 
     func suspend(
         _ frame: JSAsyncExecution,
-        value: JSValue,
+        result: JSValue,
         continuation: @escaping (Result<JSValue, Error>) -> Void
     ) {
         state = .suspended(frame, continuation)
-        outcome = .success(value)
+        outcome = .success(result)
     }
 
     private func complete(_ completion: Result<JSCompletion, Error>) {
@@ -187,7 +185,7 @@ extension JSInterpreter {
 
     func resumeGenerator(
         _ value: JSValue,
-        kind: JSGeneratorExecution.Resume,
+        kind: JSIteratorOperation,
         arguments: [JSValue],
         isAsync: Bool
     ) throws

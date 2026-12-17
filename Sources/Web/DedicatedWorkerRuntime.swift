@@ -67,6 +67,7 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
     // All access to the context, including teardown, is confined to the serial queue.
     private final class Realm: @unchecked Sendable {
         private let limits: DedicatedWorkerLimits
+        private let isSecureContext: Bool
         private var context: JSContext?
         private var closeRequested = false
         private var reportingError = false
@@ -83,7 +84,12 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
         var modules: WorkerModuleLoader?
         private let emit: @Sendable (DedicatedWorkerEvent) throws -> Void
 
-        init(limits: DedicatedWorkerLimits, emit: @escaping @Sendable (DedicatedWorkerEvent) throws -> Void) {
+        init(
+            limits: DedicatedWorkerLimits,
+            isSecureContext: Bool,
+            emit: @escaping @Sendable (DedicatedWorkerEvent) throws -> Void
+        ) {
+            self.isSecureContext = isSecureContext
             self.limits = limits
             self.emit = emit
         }
@@ -260,6 +266,7 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
                 inheriting: interfaces.targetPrototype
             )
             context.installGlobalInterface("DedicatedWorkerGlobalScope", inheriting: scope)
+            WebGlobals.install(in: context, isSecureContext: isSecureContext)
             Navigator.worker.install(in: context)
             URLBindings.install(in: context)
             ScriptStreams.install(in: context)
@@ -291,12 +298,13 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
 
     package init(
         limits: DedicatedWorkerLimits = .init(),
+        isSecureContext: Bool = false,
         onClose: @escaping @Sendable () -> Void = {},
         emit: @escaping @Sendable (DedicatedWorkerEvent) throws -> Void = { _ in }
     ) {
         self.limits = limits
         self.onClose = onClose
-        realm = Realm(limits: limits, emit: emit)
+        realm = Realm(limits: limits, isSecureContext: isSecureContext, emit: emit)
     }
 
     deinit {

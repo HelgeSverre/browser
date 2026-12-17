@@ -12,11 +12,11 @@ extension ScriptBridge {
         }
     }
 
-    func installInputPrototype(_ prototype: JSHostInterface) {
+    func installInputPrototype(_ prototype: JSHostInterface, kind: WebInterface) {
         func input(_ bridge: ScriptBridge, _ receiver: JSValue) throws -> Node {
             let node = try bridge.wrappedElement(from: receiver)
-            guard node.htmlInterface == .webHTMLInputElement else {
-                throw JSError.type("Expected an HTMLInputElement")
+            guard node.htmlInterface == kind else {
+                throw JSError.type("Expected a \(kind.rawValue)")
             }
             return node
         }
@@ -46,15 +46,24 @@ extension ScriptBridge {
             guard let self else { return .undefined }
             return try wrap(input(self, receiver).formOwner)
         }
-        for (name, key) in [("checked", \Node.inputChecked), ("indeterminate", \Node.inputIndeterminate)] {
-            property(
-                name,
-                reflectsAttribute: false,
-                get: { .boolean($0[keyPath: key]) },
-                set: { _, node, value in node[keyPath: key] = value.isTruthy }
-            )
-        }
-        for (name, attribute) in [("defaultChecked", "checked"), ("disabled", "disabled")] {
+        property(
+            "value",
+            reflectsAttribute: false,
+            get: { .string($0.controlValue) },
+            set: { context, node, value in
+                let text: String
+                if case .null = value { text = "" } else { text = try context.string(value) }
+                guard node.setControlValue(text) else {
+                    throw JSHostException("InvalidStateError", "A file input can only be cleared by script")
+                }
+            }
+        )
+        property(
+            "defaultValue",
+            get: { .string($0.defaultControlValue) },
+            set: { context, node, value in node.defaultControlValue = try context.string(value) }
+        )
+        func boolean(_ name: String, _ attribute: String) {
             property(
                 name,
                 get: { .boolean($0[attribute] != nil) },
@@ -67,15 +76,143 @@ extension ScriptBridge {
                 }
             )
         }
-        property(
-            "name",
-            get: { .string($0["name"] ?? "") },
-            set: { context, node, value in node.setAttribute("name", value: try context.string(value)) }
-        )
+        func string(_ name: String) {
+            property(
+                name,
+                get: { .string($0[name] ?? "") },
+                set: { context, node, value in node.setAttribute(name, value: try context.string(value)) }
+            )
+        }
+        boolean("disabled", "disabled")
+        boolean("readOnly", "readonly")
+        string("name")
+        string("placeholder")
+        installTextSelection(on: prototype, input: input)
+        guard kind == .webHTMLInputElement else {
+            prototype.getter("type") { [weak self] receiver in
+                guard let self else { return .undefined }
+                _ = try input(self, receiver)
+                return .string("textarea")
+            }
+            return
+        }
+        for (name, key) in [("checked", \Node.inputChecked), ("indeterminate", \Node.inputIndeterminate)] {
+            property(
+                name,
+                reflectsAttribute: false,
+                get: { .boolean($0[keyPath: key]) },
+                set: { _, node, value in node[keyPath: key] = value.isTruthy }
+            )
+        }
+        boolean("defaultChecked", "checked")
+        boolean("multiple", "multiple")
+        for name in ["min", "max", "step"] { string(name) }
         property(
             "type",
             get: { .string($0.inputType) },
             set: { context, node, value in node.setAttribute("type", value: try context.string(value)) }
         )
+    }
+
+    private func installTextSelection(
+        on prototype: JSHostInterface,
+        input: @escaping (ScriptBridge, JSValue) throws -> Node
+    ) {
+        func offset(_ context: JSContext, _ value: JSValue) throws -> Int {
+            Int(UInt32(bitPattern: try context.int32(value)))
+        }
+
+        func direction(_ context: JSContext, _ value: JSValue) throws -> TextControlSelection.Direction {
+            TextControlSelection.Direction(rawValue: try context.string(value)) ?? .none
+        }
+
+        func selection(_ node: Node) throws -> TextControlSelection {
+            guard let selection = node.textSelection else {
+                throw JSHostException("InvalidStateError", "This input does not support text selection")
+            }
+            return selection
+        }
+
+        for name in ["selectionStart", "selectionEnd", "selectionDirection"] {
+            prototype.accessor(
+                name,
+                get: { [weak self] receiver in
+                    guard let self else { return .undefined }
+                    guard let current = try input(self, receiver).textSelection else { return .null }
+                    switch name {
+                    case "selectionStart": return .number(Double(current.range.lowerBound))
+                    case "selectionEnd": return .number(Double(current.range.upperBound))
+                    default: return .string(current.direction.rawValue)
+                    }
+                },
+                set: { [weak self] receiver, value in
+                    guard let self else { return }
+                    let node = try input(self, receiver)
+                    // Conversion can run script that changes the type or selection.
+                    if name == "selectionDirection" {
+                        let newDirection = try direction(context, value)
+                        let current = try selection(node)
+                        node.textSelection = TextControlSelection(
+                            range: current.range,
+                            direction: newDirection
+                        )
+                    } else {
+                        let index = try offset(context, value)
+                        let current = try selection(node)
+                        let start = name == "selectionStart" ? index : current.range.lowerBound
+                        let end = name == "selectionStart" ? max(index, current.range.upperBound) : index
+                        node.setTextSelection(start: start, end: end, direction: current.direction)
+                    }
+                }
+            )
+        }
+        prototype.method("select", length: 0) { [weak self] receiver, _ in
+            guard let self else { return .undefined }
+            try input(self, receiver).setTextSelection(start: 0, end: Int.max)
+            return .undefined
+        }
+        prototype.method("setSelectionRange", length: 2) { [weak self] receiver, arguments in
+            guard let self else { return .undefined }
+            let node = try input(self, receiver)
+            guard arguments.count >= 2 else { throw JSError.type("Missing selection offsets") }
+            let start = try offset(context, arguments[0])
+            let end = try offset(context, arguments[1])
+            let newDirection = arguments.count > 2 ? try direction(context, arguments[2]) : .none
+            _ = try selection(node)
+            node.setTextSelection(start: start, end: end, direction: newDirection)
+            return .undefined
+        }
+        prototype.method("setRangeText", length: 1) { [weak self] receiver, arguments in
+            guard let self else { return .undefined }
+            let node = try input(self, receiver)
+            guard arguments.count == 1 || arguments.count >= 3 else {
+                throw JSError.type("Expected replacement text and an optional pair of offsets")
+            }
+            let replacement = try context.string(arguments[0])
+            let range: Range<Int>
+            var mode = TextControlSelection.Mode.preserve
+            if arguments.count == 1 {
+                range = try selection(node).range
+            } else {
+                let start = try offset(context, arguments[1])
+                let end = try offset(context, arguments[2])
+                switch arguments.dropFirst(3).first {
+                case nil, .undefined?: break
+                case let value?:
+                    guard let choice = TextControlSelection.Mode(rawValue: try context.string(value))
+                    else { throw JSError.type("Invalid text selection mode") }
+                    mode = choice
+                }
+                _ = try selection(node)
+                guard start <= end else {
+                    // The dirty flag is set even if the range is invalid.
+                    node.setControlValue(node.controlValue)
+                    throw JSHostException("IndexSizeError", "Start exceeds end")
+                }
+                range = start..<end
+            }
+            node.replaceControlText(replacement, in: range, mode: mode)
+            return .undefined
+        }
     }
 }

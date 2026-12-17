@@ -191,6 +191,7 @@ private final class WorkerEndpoint {
         self.mailbox = mailbox
         let runtime = DedicatedWorkerRuntime(
             limits: limits,
+            isSecureContext: request.policy.isSecureContext,
             onClose: { mailbox.close() },
             emit: { try mailbox.send($0) }
         )

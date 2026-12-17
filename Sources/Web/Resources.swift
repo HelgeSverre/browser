@@ -250,7 +250,7 @@ private func isASCIIWhitespace(_ byte: UInt8) -> Bool {
     [9, 10, 12, 13, 32].contains(byte)
 }
 
-private func forgivingBase64(_ encoded: Data) -> Data? {
+func forgivingBase64(_ encoded: Data) -> Data? {
     var text = encoded.filter { !isASCIIWhitespace($0) }
     if text.count.isMultiple(of: 4) {
         var removed = 0

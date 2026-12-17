@@ -1,4 +1,5 @@
 import Foundation
+import Network
 import Networking
 
 /// CSP checks for scripts, inline handlers, images, media and script-initiated connections.
@@ -7,6 +8,7 @@ import Networking
 /// require verification before they can authorize a script.
 struct ScriptPolicy: Sendable {
     var network: DocumentNetwork?
+    let isSecureContext: Bool
     private let documentURL: URL
     private var sourceLists: [CSPSourceList] = []
     private var attributeLists: [CSPSourceList] = []
@@ -18,11 +20,32 @@ struct ScriptPolicy: Sendable {
     var referrerPolicy: ReferrerPolicy = .strictOriginWhenCrossOrigin
     private let embedderPolicy: String?
 
-    init(documentURL: URL, headerValues: [String], embedderPolicy: String? = nil) {
+    init(
+        documentURL: URL,
+        headerValues: [String],
+        embedderPolicy: String? = nil,
+        ancestorURLs: [URL] = []
+    ) {
+        isSecureContext = Self.isTrustworthy(documentURL) && ancestorURLs.allSatisfy(Self.isTrustworthy)
         self.documentURL = documentURL
         self.embedderPolicy = embedderPolicy?.split(separator: ";", maxSplits: 1).first?
             .trimmingCharacters(in: .whitespaces)
         for policy in headerValues.flatMap(splitCSPPolicies) { enforce(meta: policy) }
+    }
+
+    /// Secure Contexts §3.1. Trust numeric loopback addresses, never a DNS
+    /// suffix. Our transport does not pin localhost names to loopback.
+    private static func isTrustworthy(_ url: URL) -> Bool {
+        if url.isFileURL {
+            return (url.host(percentEncoded: true) ?? "").isEmpty && url.user == nil && url.password == nil
+                && url.port == nil && url.path.hasPrefix("/")
+        }
+        guard HTTPOrigin(url) != nil, let host = url.host else { return false }
+        if url.scheme?.lowercased() == "https" { return true }
+        // Exclude C-string terminators and interface identifiers before parsing.
+        guard !host.utf8.contains(0), !host.contains("%") else { return false }
+        // The entire 127.0.0.0/8 block is trusted, as well as ::1/128.
+        return IPv4Address(host)?.rawValue.first == 127 || IPv6Address(host) == .loopback
     }
 
     mutating func enforce(meta value: String) {

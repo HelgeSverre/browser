@@ -116,9 +116,27 @@ struct JavaScriptTests {
         )
         #expect(try limited.performMicrotaskCheckpoint().uncaughtErrors == [limit])
         #expect(try limited.evaluate("caught").description == "false")
+        try interrupted.evaluate(
+            """
+            var caught = false;
+            (async () => {
+                try { for await (const item of "a".repeat(128)) {} }
+                catch { caught = true; }
+            })().catch(() => { caught = true; });
+            """
+        )
+        let stopped = interrupted.withInterruptionCheck(stop) {
+            Result { try interrupted.performMicrotaskCheckpoint() }
+        }
+        #expect(try stopped.get().uncaughtErrors == [.budgetExceeded("execution interrupted")])
+        #expect(try interrupted.evaluate("caught").description == "false")
         #expect(throws: JSError.self) { try limited.evaluate("while (true) { }") }
         #expect(throws: JSError.range("maximumCallDepth reached")) {
             try limited.evaluate("function recurse() { return recurse(); } recurse()")
+        }
+
+        #expect(throws: JSError.range("maximumCallDepth reached")) {
+            try limited.evaluate("function* nested() { yield* nested() } nested().next()")
         }
 
         let context = JSContext()
@@ -258,7 +276,9 @@ struct JavaScriptTests {
         let backing = try context.evaluate(
             "const detached = new ArrayBuffer(2); const detachedTyped = new Uint8Array(detached); const detachedData = new DataView(detached); detached"
         )
-        try context.evaluate("const iterator = detachedTyped.values()")
+        try context.evaluate(
+            "const iterator = detachedTyped.values(); const words = new Int16Array(detached)"
+        )
         context.setHostFunction("detach") { [unowned context] _ in
             try context.detachArrayBuffer(backing)
             return .number(0)
@@ -270,6 +290,10 @@ struct JavaScriptTests {
             try context.evaluate("detachedTyped[0] === undefined && detachedTyped.length === 0").description
                 == "true"
         )
+        #expect(
+            try context.evaluate("words[0] === undefined && words.byteLength === 0").description == "true"
+        )
+        #expect(throws: JSError.self) { try context.evaluate("new Uint16Array(detached)") }
         #expect(throws: JSError.self) { try context.evaluate("detachedData.getUint8(0)") }
         #expect(throws: JSError.self) { try context.evaluate("iterator.next()") }
         #expect(throws: JSError.self) { try context.evaluate("Uint8Array.from(detachedTyped)") }
@@ -896,6 +920,8 @@ struct JavaScriptTests {
             "function* read(item) { yield 1; return item } const item = {}; item.it = read(item); item.it.next(); return item",
             "function* read(item) { return item + (yield) } const item = {}; item.it = read(item); item.it.next(); return item",
             "function* read(item) { for (const entry of [item]) yield } const item = {}; item.it = read(item); item.it.next(); return item",
+            "function* read(item) { yield* [item] } const item = {}; item.it = read(item); item.it.next(); return item",
+            "async function* read(item) { yield* [item.never] } const item = { never: new Promise(() => {}) }; item.it = read(item); item.it.next(); return item",
             "async function* wait() { await item.block } const item = { block: new Promise(() => {}) }; item.it = wait(); item.it.next(); item.it.next(item); return item",
             "const owner = {}; owner.settled = Promise.resolve(owner); return owner",
             "const owner = {}; owner.get = (function () { return owner }).bind(owner); return owner",
@@ -978,6 +1004,8 @@ struct JavaScriptTests {
             "label: while (true) { if (await never) break label }",
             "do {} while (await never)",
             "for (const item of [local]) await item.never",
+            "for await (const item of [never]) {}",
+            "for await (const item of { [Symbol.asyncIterator]() { return this }, next() { return never } }) {}",
             "for (const key in local) { const [item = await never] = [] }",
             "for (const item of await never) {}",
             "for (let item = local; ; ) await never",

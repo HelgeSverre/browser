@@ -244,7 +244,6 @@ final class JSInterpreter {
             ).lex(recording: locations)
             let parser = JSParser(
                 tokens: tokens,
-                maximumTokens: limits.maximumTokens,
                 strict: strict,
                 goal: goal,
                 sourceName: sourceName,
@@ -563,12 +562,12 @@ final class JSInterpreter {
                 return true
             }
         }
-        // A host named setter takes precedence over inherited setters only
+        // A host setter takes precedence over inherited setters only
         // when invoked on its own receiver.
-        if object.namedOperations != nil, case .string = key, case .object(let target) = receiver,
-            target === object
+        if let operations = object.hostOperations, case .object(let target) = receiver,
+            target === object, let setter = operations.setter(for: key)
         {
-            return try defineOwnProperty(object, key, .data(value))
+            return try setHostProperty(setter, value)
         }
         var current: JSObject? = object
         search: while let holder = current {
@@ -625,11 +624,27 @@ final class JSInterpreter {
         if let proxy = object.proxy { return try deleteProperty(proxy: proxy, key) }
         guard let property = object.ownProperty(key) else { return true }
         guard property.configurable else { return false }
-        if let operations = object.namedOperations, case .string(let name) = key {
-            operations.remove(name)
-            return true
+        if let operations = object.hostOperations, case .string(let name) = key {
+            switch operations {
+            case .named(_, let remove):
+                remove(name)
+                return true
+            case .indexed:
+                if JSObject.arrayIndex(name) != nil { return false }
+            }
         }
         object.removeOwn(key)
+        return true
+    }
+
+    private func setHostProperty(_ setter: (JSValue) throws -> Void, _ value: JSValue) throws -> Bool {
+        _ = try callHost(
+            { _ in
+                try setter(value)
+                return .undefined
+            },
+            arguments: []
+        )
         return true
     }
 
@@ -653,16 +668,9 @@ final class JSInterpreter {
             guard let value = descriptor.value else { return true }
             return try typedArraySet(object, index: index, value: value)
         }
-        if let operations = object.namedOperations, case .string(let name) = key {
+        if let setter = object.hostOperations?.setter(for: key) {
             guard descriptor.isData else { return false }
-            _ = try callHost(
-                { _ in
-                    try operations.set(name, descriptor.value ?? .undefined)
-                    return .undefined
-                },
-                arguments: []
-            )
-            return true
+            return try setHostProperty(setter, descriptor.value ?? .undefined)
         }
         if object.kind == .array, case .string(let name) = key {
             if name == "length" { return try defineArrayLength(object, descriptor) }

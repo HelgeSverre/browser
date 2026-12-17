@@ -1,5 +1,7 @@
 import Foundation
 
+enum JSIteratorOperation: String { case next, `throw`, `return` }
+
 /// An iterator together with its `next` method, as `GetIterator` returns it.
 final class JSIteratorRecord {
     let iterator: JSObject
@@ -104,31 +106,121 @@ extension JSInterpreter {
         return JSIteratorRecord(iterator: iterator, next: try get(iterator, "next"))
     }
 
+    /// The next method is cached. Abrupt resumptions look up their methods on each call.
+    func invokeIterator(
+        _ record: JSIteratorRecord,
+        operation: JSIteratorOperation,
+        arguments: [JSValue]
+    ) throws -> JSValue? {
+        let method: JSValue
+        if operation == .next {
+            method = record.next
+        } else {
+            method = try get(record.iterator, operation.rawValue)
+            if JSInterpreter.isNullish(method) { return nil }
+        }
+        return try call(method, this: .object(record.iterator), arguments)
+    }
+
+    /// GetIterator with the async hint. A synchronous source needs an adapter that
+    /// preserves the difference between next() and next(undefined).
+    func getAsyncIterator(_ value: JSValue) throws -> JSIteratorRecord {
+        let method = try getValue(value, .symbol(symbols.asyncIterator))
+        if !JSInterpreter.isNullish(method) { return try getIterator(value, method: method) }
+        let record = try getIterator(value)
+        let adapter = makeObject(prototype: nil)
+        func wrap(_ operation: JSIteratorOperation) -> JSValue {
+            .object(
+                makeBuiltin(operation.rawValue, 1, capturing: record) { record, interpreter, arguments in
+                    try interpreter.asyncFromSync(record, operation: operation, arguments: arguments)
+                }
+            )
+        }
+        adapter.defineOwn("return", .hidden(wrap(.return)))
+        adapter.defineOwn("throw", .hidden(wrap(.throw)))
+        return JSIteratorRecord(iterator: adapter, next: wrap(.next))
+    }
+
+    /// AsyncFromSyncIteratorContinuation awaits the value even for a final result.
+    /// Only a failed non-final yield closes the underlying synchronous iterator.
+    private func asyncFromSync(
+        _ record: JSIteratorRecord,
+        operation: JSIteratorOperation,
+        arguments: [JSValue]
+    ) throws -> JSValue {
+        let capability = newPromiseCapability()
+        do {
+            guard let result = try invokeIterator(record, operation: operation, arguments: arguments) else {
+                if operation == .throw {
+                    try iteratorClose(record)
+                    throw JSError.type("delegate has no throw method")
+                }
+                try resolvePromise(capability.promise, with: iteratorResult(arguments.at(0), done: true))
+                return .object(capability.promise)
+            }
+            guard case .object(let object) = result else {
+                throw JSError.type("an iterator result must be an object")
+            }
+            let done = JSInterpreter.toBoolean(try get(object, "done"))
+            let value = try get(object, "value")
+            let unwrap = makeBuiltin("", 1) { interpreter, _, arguments, _ in
+                interpreter.iteratorResult(arguments.at(0), done: done)
+            }
+            let wrapper: JSObject
+            var onRejected: JSValue = .undefined
+            if !done && operation != .return {
+                wrapper = try closingOnThrow(record) { try promiseResolve(value) }
+                let close = makeBuiltin("", 1, capturing: record) { record, interpreter, arguments in
+                    try interpreter.iteratorClose(record, afterThrow: true)
+                    throw JSThrow(value: arguments.at(0))
+                }
+                onRejected = .object(close)
+            } else {
+                wrapper = try promiseResolve(value)
+            }
+            try performPromiseThen(
+                wrapper,
+                onFulfilled: .object(unwrap),
+                onRejected: onRejected,
+                capability: capability
+            )
+        } catch {
+            guard let reason = catchValue(for: error) else { throw error }
+            try rejectPromise(capability.promise, reason: reason)
+        }
+        return .object(capability.promise)
+    }
+
+    func iteratorStepValue(_ result: JSValue) throws -> JSValue? {
+        guard case .object(let object) = result else {
+            throw JSError.type("an iterator result must be an object")
+        }
+        if JSInterpreter.toBoolean(try get(object, "done")) { return nil }
+        return try get(object, "value")
+    }
+
     /// `IteratorStepValue`. Returns nil once the iterator is exhausted.
     func iteratorStep(_ record: JSIteratorRecord) throws -> JSValue? {
         do {
             try step()
-            guard case .object(let result) = try call(record.next, this: .object(record.iterator), []) else {
-                throw JSError.type("an iterator result must be an object")
-            }
-            if JSInterpreter.toBoolean(try get(result, "done")) {
-                record.done = true
-                return nil
-            }
-            return try get(result, "value")
+            let value = try iteratorStepValue(call(record.next, this: .object(record.iterator), []))
+            if value == nil { record.done = true }
+            return value
         } catch {
             record.done = true
             throw error
         }
     }
 
+    func iteratorReturn(_ record: JSIteratorRecord) throws -> JSValue? {
+        record.done = true
+        return try invokeIterator(record, operation: .return, arguments: [])
+    }
+
     /// `IteratorClose`. After a throw, failures of `return` are ignored so the original error survives.
     func iteratorClose(_ record: JSIteratorRecord, afterThrow: Bool = false) throws {
-        record.done = true
         do {
-            let method = try get(record.iterator, "return")
-            if JSInterpreter.isNullish(method) { return }
-            let result = try call(method, this: .object(record.iterator), [])
+            guard let result = try iteratorReturn(record) else { return }
             if afterThrow { return }
             guard case .object = result else { throw JSError.type("an iterator result must be an object") }
         } catch {

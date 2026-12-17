@@ -7,17 +7,6 @@ struct CheckedState {
 }
 
 extension Node {
-    package var inputType: String {
-        let type = self["type"]?.asciiLowercased ?? ""
-        switch type {
-        case "hidden", "search", "tel", "url", "email", "password", "date", "month", "week", "time",
-            "datetime-local", "number", "range", "color", "checkbox", "radio", "file", "submit", "image",
-            "reset", "button":
-            return type
-        default: return "text"
-        }
-    }
-
     package enum CheckableType: String {
         case checkbox, radio
     }
@@ -29,12 +18,18 @@ extension Node {
 
     package var inputChecked: Bool {
         get { checkedState.checked }
-        set {
-            checkedState.dirty = true
-            let changed = checkedState.checked != newValue
-            checkedState.checked = newValue
-            if uncheckRadioPeers() != nil || changed { formControlStateChanged() }
-        }
+        set { setCheckedness(newValue, dirty: true) }
+    }
+
+    func resetCheckedness() {
+        setCheckedness(self["checked"] != nil, dirty: false)
+    }
+
+    private func setCheckedness(_ checked: Bool, dirty: Bool) {
+        checkedState.dirty = dirty
+        let changed = inputChecked != checked
+        checkedState.checked = checked
+        if uncheckRadioPeers() != nil || changed { formControlStateChanged() }
     }
 
     package var inputIndeterminate: Bool {
@@ -56,10 +51,7 @@ extension Node {
 
     package var formOwner: Node? {
         if let id = self["form"], root(composed: true).tag == "#document" {
-            guard !id.isEmpty,
-                let first = root(composed: false).descendants.first(where: {
-                    $0["id"]?.utf8.elementsEqual(id.utf8) == true
-                }), first.namespace == .html, first.tag == "form"
+            guard let first = firstElementInTree(withID: id), first.namespace == .html, first.tag == "form"
             else { return nil }
             return first
         }
@@ -141,14 +133,19 @@ extension Node {
     }
 
     /// HTML §6.5. A nested call to click() on this same element is ignored.
-    package func click() throws(DOMEventError) {
+    package func click(forwardedFrom source: DOMEvent? = nil) throws(DOMEventError) {
         guard !clickInProgress, !isDisabledFormControl else { return }
         clickInProgress = true
         defer { clickInProgress = false }
+        if source != nil {
+            nodeDocument?.focusLabeledControl?(self)
+            guard !isDisabledFormControl else { return }
+        }
         let event = DOMEvent(type: "click", bubbles: true, cancelable: true)
         event.composed = true
-        event.isTrusted = false
-        event.mouse = MouseEventDetails()
+        event.isTrusted = source?.isTrusted ?? false
+        event.mouse = source?.mouse ?? MouseEventDetails()
+        if !event.isTrusted { event.mouse?.detail = 0 }
         try dispatchEvent(event)
     }
 

@@ -211,6 +211,7 @@ indirect enum JSExpression {
     case unary(String, JSExpression)
     case `await`(JSExpression)
     case `yield`(JSExpression?)
+    case yieldStar(JSExpression)
     case importMeta
     /// `import(specifier[, options])`.
     case dynamicImport(JSExpression, JSExpression?)
@@ -244,6 +245,10 @@ indirect enum JSExpression {
     case destructure(JSPattern, JSExpression)
 }
 
+enum JSIterationKind {
+    case `in`, of, awaitOf
+}
+
 indirect enum JSStatement {
     case located(JSSourcePosition, JSStatement)
     case expression(JSExpression)
@@ -266,8 +271,13 @@ indirect enum JSStatement {
         body: JSStatement,
         perIteration: [JSLexicalName]
     )
-    /// `for-in`, or `for-of` when `isOf` is set.
-    case forIn(kind: JSVariableKind?, target: JSPattern, object: JSExpression, body: JSStatement, isOf: Bool)
+    case forIn(
+        kind: JSVariableKind?,
+        target: JSPattern,
+        object: JSExpression,
+        body: JSStatement,
+        iteration: JSIterationKind
+    )
     case `break`(String?)
     case `continue`(String?)
     case `throw`(JSExpression)
