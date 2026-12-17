@@ -2,6 +2,11 @@ enum JSVariableKind {
     case `var`
     case `let`
     case const
+    case using
+    case awaitUsing
+
+    var isResource: Bool { self == .using || self == .awaitUsing }
+    var isConstant: Bool { self == .const || isResource }
 }
 
 struct JSLexicalName {
@@ -290,4 +295,12 @@ indirect enum JSStatement {
     case with(JSExpression, JSStatement)
     case debugger
     case empty
+
+    var isResourceDeclaration: Bool {
+        switch self {
+        case .located(_, let body): body.isResourceDeclaration
+        case .variable(let kind, _): kind.isResource
+        default: false
+        }
+    }
 }

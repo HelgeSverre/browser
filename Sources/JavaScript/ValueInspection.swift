@@ -85,7 +85,7 @@ extension JSValue {
         case .reference: return .reference("")
         case .type: return .type("")
         case .range: return .range("")
-        case .eval, .uri, .aggregate, nil: return .host("")
+        case .eval, .uri, .aggregate, .suppressed, nil: return .host("")
         }
     }
 

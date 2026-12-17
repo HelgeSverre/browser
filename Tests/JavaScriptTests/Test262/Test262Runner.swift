@@ -26,7 +26,8 @@ final class Test262Runner {
     /// Features from Test262's `features.txt` that the engine implements. A test that names any other
     /// feature is skipped and reported, never counted as a pass.
     static let supportedFeatures: Set<String> = [
-        "let", "const", "arrow-function", "template", "optional-chaining", "coalesce-expression",
+        "let", "const", "explicit-resource-management", "arrow-function", "template", "optional-chaining",
+        "coalesce-expression",
         "logical-assignment-operators", "exponentiation", "numeric-separator-literal", "BigInt",
         "optional-catch-binding", "globalThis", "computed-property-names", "json-superset",
         "string-trimming", "Object.is", "Array.prototype.includes", "String.prototype.includes",
