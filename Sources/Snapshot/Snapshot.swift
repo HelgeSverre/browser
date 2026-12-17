@@ -64,11 +64,7 @@ enum Snapshot {
                 scrollbarStyle: scrollbarStyle
             )
             let content = max(viewport.height, layout.contentHeight.rounded(.up))
-            let canvasHeight = min(content, maximumCanvasHeight(width: options.width, scale: options.scale))
-            if canvasHeight < content {
-                diagnose("Captured the first \(Int(canvasHeight)) of \(Int(content)) page pixels\n")
-            }
-            result = layout.paint(scroll: 0, canvasHeight: canvasHeight)
+            result = layout.paint(scroll: 0, canvasHeight: content)
         } else {
             result = page.layout(viewport: viewport, scale: options.scale, scrollbarStyle: scrollbarStyle)
         }
@@ -96,9 +92,4 @@ enum Snapshot {
         return delta.count > 0 ? 3 : 0
     }
 
-    /// The tallest canvas the renderers accept at this width and backing scale.
-    static func maximumCanvasHeight(width: Int, scale: Double) -> Double {
-        let rows = RenderLimits.maximumPixels / Int((Double(width) * scale).rounded(.up))
-        return (min(RenderLimits.maximumDimension, Double(rows)) / scale).rounded(.down)
-    }
 }

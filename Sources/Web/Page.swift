@@ -178,7 +178,6 @@ public final class Page {
     public private(set) var images: [String: DecodedImage] = [:]
     private var responsiveImages: [ResponsiveImage: DecodedImage] = [:]
     private var decodedImages: [URL: DecodedImage] = [:]
-    private var cropBytes = 0
     public private(set) var icon: CGImage?
     private var documentIcons: DocumentIcons?
     package var iconUpdates: AsyncStream<CGImage?>? { documentIcons?.updates }
@@ -263,6 +262,9 @@ public final class Page {
         documentIcons?.close()
         documentIcons = nil
         icon = nil
+        images.removeAll()
+        decodedImages.removeAll()
+        responsiveImages.removeAll()
         audio.close()
         computedStyles.removeAll()
         console.close()
@@ -1243,11 +1245,8 @@ public final class Page {
             guard let file = files[rule.source] else { return nil }
             return LoadedFont(rule: rule, data: file.data)
         }
-        images.removeAll()
-        decodedImages.removeAll()
-        cropBytes = 32 * 1024 * 1024
-        // Only replaced elements can need the crop level. Charge it once
-        // per resolved image, even when it also appears in a background.
+        // Preserve crop detail for replaced elements even when a background
+        // references the same resolved image first.
         let candidates = Set(elements.compactMap { files[$0]?.url })
         for source in sources.sorted() {
             try Task.checkCancellation()
@@ -1266,10 +1265,7 @@ public final class Page {
 
     private func decodedImage(_ file: Response, crop: Bool) -> DecodedImage? {
         if let existing = decodedImages[file.url] { return existing }
-        guard decodedImages.count < 64 else { return nil }
-        var available = crop ? cropBytes : 0
-        let image = Self.decode(file.data, cropBytes: &available)
-        if crop { cropBytes = available }
+        guard let image = Self.decode(file.data, keepCropSource: crop) else { return nil }
         decodedImages[file.url] = image
         return image
     }
@@ -1295,13 +1291,20 @@ public final class Page {
 
     private func finishImage(_ node: Node, result: Result<Response, Error>, using bridge: ScriptBridge) {
         guard scripts === bridge else { return }
-        let image = (try? result.get()).flatMap { decodedImage($0, crop: true) }
-        if image == nil { record(.resourceLoadFailure) }
+        // Decode once, and only if a current selection still owns this reply.
+        lazy var image: DecodedImage? = {
+            guard let file = try? result.get(), let image = self.decodedImage(file, crop: true) else {
+                self.record(.resourceLoadFailure)
+                return nil
+            }
+            return image
+        }()
         bridge.imageRequests.finish(node) { selection in
+            guard let image else { return false }
             images[selection.source] = image
+            bridge.needsLayout = true
             return applyImage(selection)
         }
-        bridge.needsLayout = true
     }
 
     private func finishStyleSheet(
@@ -1629,17 +1632,16 @@ public final class Page {
         documentIcons?.update(in: elements, url: url, base: linkBaseURL, width: viewportWidth)
     }
 
-    private static func decode(
-        _ data: Data,
-        cropBytes: inout Int,
-        maximumSide: Int = 2048
-    ) -> DecodedImage? {
+    private static func decode(_ data: Data, keepCropSource: Bool) -> DecodedImage? {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
             let metadata = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
             let width = metadata[kCGImagePropertyPixelWidth] as? Int,
             let height = metadata[kCGImagePropertyPixelHeight] as? Int,
-            width > 0, height > 0, width <= 67_108_864 / height
+            DecodedImage.canRepresentRGBA(width: width, height: height)
         else { return nil }
+        // Keep native samples for the renderer's destination-specific filter.
+        // Only sources that cannot fit a texture need a mip at decode time.
+        let maximumSide = DecodedImage.maximumTextureDimension
         let bitmap: CGImage?
         if max(width, height) > maximumSide {
             let options: [CFString: Any] = [
@@ -1652,8 +1654,7 @@ public final class Page {
                 height: height,
                 depth: metadata[kCGImagePropertyDepth] as? Int,
                 maximumSide: maximumSide,
-                encodedBytes: data.count,
-                cropBytes: &cropBytes
+                keepCropSource: keepCropSource
             ) {
                 return decoded
             }
@@ -1670,26 +1671,16 @@ public final class Page {
         height: Int,
         depth: Int?,
         maximumSide: Int,
-        encodedBytes: Int,
-        cropBytes: inout Int
+        keepCropSource: Bool
     ) -> DecodedImage? {
-        let workingBytes = 128 * 1024 * 1024
-        guard let depth, (1...8).contains(depth),
-            BitmapMip.fitsDecodeBudget(width: width, height: height, bytes: workingBytes)
-        else { return nil }
+        guard let depth, (1...8).contains(depth) else { return nil }
         // Keep ImageIO's ordinary orientation and cache one lazy decode across
         // the band draws. The mip helper checks the native stride before drawing.
         let options = [kCGImageSourceShouldCache: true, kCGImageSourceShouldCacheImmediately: false]
         guard let image = CGImageSourceCreateImageAtIndex(source, 0, options as CFDictionary),
             image.width == width, image.height == height
         else { return nil }
-        return BitmapMip.image(
-            from: image,
-            maximumSide: maximumSide,
-            byteBudget: workingBytes,
-            encodedBytes: encodedBytes,
-            cropBytes: &cropBytes
-        )
+        return BitmapMip.image(from: image, maximumSide: maximumSide, keepCropSource: keepCropSource)
     }
 
     private static func supportsStyleSheet(_ response: Response) -> Bool {

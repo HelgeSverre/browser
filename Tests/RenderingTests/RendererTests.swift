@@ -628,6 +628,7 @@ final class RendererTests: XCTestCase {
     }
 
     func testBackgroundTilesUseThePositioningBoxAndPaintOnlyInsideTheClip() throws {
+        let redStops = String(repeating: "red 50%, ", count: 144)
         let document = HTMLParser.parse("<!doctype html><body><div></div></body>")
         let list = LayoutEngine.render(
             document,
@@ -635,7 +636,7 @@ final class RendererTests: XCTestCase {
                 body { margin: 0 }
                 div {
                   width: 34px; height: 12px; padding: 3px; border: 2px solid transparent;
-                  background-image: linear-gradient(to right, red 50%, blue 50%);
+                  background-image: linear-gradient(to right, \(redStops)blue 50%);
                   background-size: 25%100%; background-clip: content-box;
                 }
                 """,
@@ -1235,18 +1236,21 @@ final class RendererTests: XCTestCase {
 
     func testMetalCompositorHonorsClipStack() throws {
         try requireMetal()
-        let list = DisplayList(
-            size: CGSize(width: 8, height: 8),
-            commands: [
-                .clip(CGRect(x: 2, y: 2, width: 3, height: 3), radius: 0),
-                .fill(CGRect(x: 0, y: 0, width: 8, height: 8), color(0, 1, 0), radius: 0),
-                .restore,
-            ]
-        )
+        let box = CGRect(x: 0, y: 0, width: 12, height: 12)
+        var list = DisplayList(size: box.size)
+        list.commands.append(.clip(box, radius: 6))
+        let outer = box.insetBy(dx: -3, dy: -3)
+        list.commands += Array(repeating: .clip(outer, radius: 1), count: 72)
+        list.commands.append(.clip(CGRect(x: 0, y: 0, width: 8, height: 12), radius: 0))
+        list.commands.append(.fill(box, color(0, 1, 0), radius: 0))
+        list.commands.append(.restore)
+        list.commands.append(.fill(CGRect(x: 9, y: 5, width: 1, height: 1), color(1, 0, 0), radius: 0))
         let image = try MetalRenderer().render(list)
 
-        XCTAssertEqual(pixel(image, x: 2, y: 2), [0, 255, 0, 255])
-        XCTAssertEqual(pixel(image, x: 1, y: 1), [0, 0, 0, 0])
+        XCTAssertEqual(pixel(image, x: 5, y: 5), [0, 255, 0, 255])
+        XCTAssertEqual(pixel(image, x: 0, y: 0), [0, 0, 0, 0])
+        XCTAssertEqual(pixel(image, x: 8, y: 5), [0, 0, 0, 0])
+        XCTAssertEqual(pixel(image, x: 9, y: 5), [255, 0, 0, 255])
     }
 
     func testMetalCompositorAppliesBackingScaleToGeometry() throws {
@@ -1485,12 +1489,43 @@ final class RendererTests: XCTestCase {
             try SoftwareRenderer.render(DisplayList(size: CGSize(width: 1, height: 1)), scale: .infinity)
         )
         XCTAssertThrowsError(
-            try SoftwareRenderer.render(DisplayList(size: CGSize(width: 20_000, height: 20_000)))
+            try SoftwareRenderer.render(
+                DisplayList(size: CGSize(width: CGFloat.greatestFiniteMagnitude, height: 2))
+            )
         )
         if MTLCreateSystemDefaultDevice() != nil {
             XCTAssertThrowsError(
-                try MetalRenderer().render(DisplayList(size: CGSize(width: 20_000, height: 20_000)))
+                try MetalRenderer().render(DisplayList(size: CGSize(width: 1, height: 1)), scale: .nan)
             )
+        }
+    }
+
+    func testOffscreenTileEdgesPreserveGroupCoordinates() throws {
+        try requireMetal()
+        let renderer = try MetalRenderer()
+        let edge = RenderLimits.maximumDimension
+        for horizontal in [true, false] {
+            let size = horizontal ? CGSize(width: edge + 7, height: 3) : CGSize(width: 3, height: edge + 7)
+            let stripe = CGRect(
+                x: horizontal ? edge - 2 : 0,
+                y: horizontal ? 0 : edge - 2,
+                width: horizontal ? 5 : 3,
+                height: horizontal ? 3 : 5
+            )
+            let list = DisplayList(
+                size: size,
+                commands: [
+                    .fill(CGRect(origin: .zero, size: size), color(1, 1, 1), radius: 0),
+                    .group(
+                        bounds: stripe,
+                        effects: GroupEffects(opacity: 0.5),
+                        commands: [.fill(stripe, color(1, 0, 0), radius: 0)]
+                    ),
+                ]
+            )
+            let expected = try SoftwareRenderer.render(list)
+            let result = try renderer.render(list)
+            XCTAssertTrue(rgbaBytes(result) == rgbaBytes(expected))
         }
     }
 

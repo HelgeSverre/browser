@@ -2054,7 +2054,7 @@ import Web
         let page = Page(
             html: """
                 <link rel="stylesheet" href="styles/style.css">
-                <img src="icon).png"><div></div>
+                <img src="icon).png"><img src="./icon).png"><div></div>
                 """,
             url: root.appending(path: "index.html")
         )
@@ -2062,6 +2062,8 @@ import Web
         let result = page.layout(viewport: CGSize(width: 200, height: 100))
         let image = try #require(page.document.descendants.first { $0.tag == "img" })
         #expect(result.frames[ObjectIdentifier(image)]?.width == 2)
+        let original = try #require(page.images["icon).png"])
+        #expect(page.images["./icon).png"]?.bitmap === original.bitmap)
         #expect(
             result.displayList.commands.contains { command in
                 if case .tile(let tile, _, _) = command { return tile.width == 1 }
@@ -2134,6 +2136,31 @@ import Web
         let image = try #require(page.document.descendants.first { $0.tag == "img" })
         let result = page.layout(viewport: viewport, scale: scale)
         #expect(result.frames[ObjectIdentifier(image)]?.size == CGSize(width: 6, height: 4))
+    }
+
+    @Test func smallImagesLeaveRoomForLaterScriptLoads() async throws {
+        let strips = try (1...72).map { try pngURL(imageContext(width: 1, height: $0)) }
+        let later = try pngURL(imageContext(width: 2, height: 3))
+        let page = Page(
+            html: """
+                <title></title>\(strips.map { "<img src='\($0)'>" }.joined())
+                <script>
+                  window.onload = () => {
+                    const image = new Image();
+                    image.onload = () => { document.title = image.naturalWidth + " by " + image.naturalHeight };
+                    image.src = "\(later)";
+                  };
+                </script>
+                """,
+            url: origin
+        )
+        let session = BrowserSession()
+        try await page.prepare(session: session)
+        try await drainImports(on: page, session: session)
+        #expect(strips.allSatisfy { page.images[$0] != nil })
+        #expect(page.title == "2 by 3")
+        page.close()
+        #expect(page.images.isEmpty)
     }
 
     @Test func detachedImageFactorySharesTheElementPrototypeAndLoadsBeforeWindow() async throws {
@@ -2271,7 +2298,7 @@ import Web
         #expect(network.snapshot.filter { $0.kind == .image }.count == (replaceBeforeDelivery ? 2 : 1))
     }
 
-    @Test(arguments: [(3073, 5), (5, 3073), (3073, 1)])
+    @Test(arguments: [(16_385, 5), (5, 16_385), (16_385, 1)])
     func replacedElementsAndBackgroundsUseOriginalImageDimensions(width: Int, height: Int) async throws {
         let bitmap = try imageContext(width: width, height: height)
         bitmap.setFillColor(red: 1, green: 0, blue: 0, alpha: 1)
@@ -2287,7 +2314,7 @@ import Web
             url: origin
         )
         try await page.prepare(session: BrowserSession())
-        let layout = page.layout(viewport: CGSize(width: 3200, height: 3200))
+        let layout = page.layout(viewport: CGSize(width: width + 64, height: height + 64))
         let image = try #require(page.document.descendants.first { $0.tag == "img" })
         let natural = CGSize(width: bitmap.width, height: bitmap.height)
         let decoded = try #require(page.images[source])
