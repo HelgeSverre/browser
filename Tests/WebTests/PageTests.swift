@@ -1806,6 +1806,29 @@ import Web
         }
     }
 
+    @Test func navigationReportsDocumentMilestonesAndSelectsTheLastUsableIcon() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try pixel.write(to: root.appending(path: "mark.png"))
+        let url = root.appending(path: "index.html")
+        try """
+        <link rel="icon" href="data:image/gif;base64,R0lGODlhAgABAIAAAAAAAP///ywAAAAAAgABAAACAkwKADs=">
+        <link rel="icon" href="./mark.png">
+        <link rel="icon" href="data:image/png,invalid">
+        """.write(to: url, atomically: true, encoding: .utf8)
+        let stages = Mutex<[Page.LoadProgress]>([])
+        let page = try await Page.load(url) { stage in stages.withLock { $0.append(stage) } }
+        #expect(stages.withLock { $0 } == [.requesting, .parsed, .stylesLoaded, .domReady, .complete])
+        #expect(page.icon?.width == 1)
+        #expect(page.diagnostics.isEmpty)
+
+        try await page.prepare(session: BrowserSession(), policyHeaders: ["img-src data:"])
+        #expect(page.icon?.width == 2)
+        try await page.prepare(session: BrowserSession(), policyHeaders: ["default-src 'none'"])
+        #expect(page.icon == nil)
+    }
+
     @Test func stylesheetAndDocumentResolveTheSameRelativeURLIndependently() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         let styles = root.appending(path: "styles")

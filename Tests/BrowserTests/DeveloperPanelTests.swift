@@ -973,12 +973,18 @@ extension ViewportTests {
             #expect(!NSWindow.instancesRespond(to: action) && !NSTextView.instancesRespond(to: action))
         }
         let view = try #require(MenuCommands.mainMenu().main.items.first { $0.title == "View" }?.submenu)
-        #expect(view.items.map(\.title) == ["Show Console", "Dock Console at the Side", "Clear Console"])
+        #expect(
+            view.items.filter { !$0.isHidden }.map(\.title)
+                == [
+                    "Show Console", "Dock Console at the Side", "Clear Console", "Zoom In", "Zoom Out",
+                    "Actual Size",
+                ]
+        )
         let toggle = view.items[0]
         #expect(toggle.keyEquivalent == "j" && toggle.keyEquivalentModifierMask == [.command, .option])
         #expect(view.items[2].keyEquivalent.isEmpty)
         // The toolbar's menu lists them too.
-        let actions = MenuCommands.actionsMenu().items.map(\.title)
+        let actions = MenuCommands.actionsMenu(in: window).items.map(\.title)
         #expect(actions.contains("Show Console") && actions.contains("Clear Console"))
 
         // The titles say what the command would do now; there is nothing to clear without a console.

@@ -144,8 +144,8 @@ final class BookmarkController: NSObject, NSMenuItemValidation {
     init(window: BrowserWindow, bookmarks store: Store<BookmarkTree>) {
         self.window = window
         self.store = store
-        bar = BookmarksBar(bookmarks: store)
-        panel = BookmarksPanel(bookmarks: store)
+        bar = BookmarksBar(bookmarks: store, icons: window.icons)
+        panel = BookmarksPanel(bookmarks: store, icons: window.icons)
         super.init()
         bar.onOpen = { [weak self] url, inNewTab in self?.open(url, inNewTab: inNewTab) }
         bar.onImport = { [weak self] in self?.importBookmarks() }
@@ -535,6 +535,10 @@ final class BookmarkController: NSObject, NSMenuItemValidation {
         guard bookmark.isFolder else {
             let link = item(title, #selector(openFromMenu(_:)), bookmark.id)
             link.toolTip = bookmark.url?.absoluteString
+            if let url = bookmark.url, let image = window?.icons[url]?.copy() as? NSImage {
+                image.size = NSSize(width: 16, height: 16)
+                link.image = image
+            }
             return link
         }
         let folder = NSMenuItem(title: title, action: nil, keyEquivalent: "")

@@ -40,14 +40,14 @@ enum BookmarksPanelLayout {
 
     /// The tree's nodes for a bookmark tree: what the bar root holds, then the other root as a
     /// folder when it holds anything. A row is named by its place, as `BookmarkLook` names it.
-    static func nodes(of tree: BookmarkTree) -> [TreeNode] {
+    static func nodes(of tree: BookmarkTree, icon: (URL) -> NSImage? = { _ in nil }) -> [TreeNode] {
         func nodes(in folder: BookmarkID, path: String) -> [TreeNode] {
             tree.children(of: folder).enumerated().map { index, bookmark in
                 let place = BookmarkLook.place(index, in: path)
                 return TreeNode(
                     id: bookmark.id,
                     title: BookmarkLook.title(of: bookmark),
-                    leading: BookmarkLook.leading(of: bookmark),
+                    leading: BookmarkLook.leading(of: bookmark, image: bookmark.url.flatMap(icon)),
                     children: bookmark.isFolder ? nodes(in: bookmark.id, path: place) : nil,
                     identifier: place
                 )
@@ -184,8 +184,11 @@ final class BookmarksPanel: NSView {
     /// The closed folder the piece is held on, and the wait before it opens.
     private var opening: (folder: BookmarkID, work: DelayedWork)?
 
-    init(bookmarks store: Store<BookmarkTree>) {
+    private let icons: PageIcons
+
+    init(bookmarks store: Store<BookmarkTree>, icons: PageIcons = PageIcons()) {
         self.store = store
+        self.icons = icons
         super.init(frame: .zero)
         scroller.drawsBackground = false
         scroller.borderType = .noBorder
@@ -254,10 +257,20 @@ final class BookmarksPanel: NSView {
     /// The bookmarks of the rows shown, from the top.
     private var shown: [BookmarkID] { tree.rows.compactMap { $0.node.id.base as? BookmarkID } }
 
+    func refreshIcons(for url: URL) {
+        if iconKeys.contains(PageIcons.key(url)) { reload() }
+    }
+
+    private var iconKeys = Set<String>()
+
     private func reload() {
         let bookmarks = store.value
         let before = shown
-        tree.nodes = BookmarksPanelLayout.nodes(of: bookmarks)
+        iconKeys.removeAll(keepingCapacity: true)
+        tree.nodes = BookmarksPanelLayout.nodes(of: bookmarks) {
+            iconKeys.insert(PageIcons.key($0))
+            return icons[$0]
+        }
         // A folder that is gone is forgotten, so a new one never opens by itself.
         tree.expanded = tree.expanded.filter {
             ($0.base as? BookmarkID).flatMap(bookmarks.node)?.isFolder == true

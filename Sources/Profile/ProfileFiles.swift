@@ -26,6 +26,8 @@ final class ProfileFiles: @unchecked Sendable {
     var isReadOnly: Bool { lockDescriptor < 0 }
     @MainActor var onWriteFailure: (@MainActor () -> Void)?
     private let lockDescriptor: Int32
+    /// Files whose old contents must never be kept in backups or quarantined copies.
+    private let unarchived: Set<String>
     private let lock = NSLock()
     private var states: [String: FileState] = [:]
 
@@ -36,7 +38,8 @@ final class ProfileFiles: @unchecked Sendable {
     }
 
     /// Creates the directory when missing and takes the profile lock without waiting.
-    init(directory: URL) {
+    init(directory: URL, unarchived: Set<String> = []) {
+        self.unarchived = unarchived
         self.directory = directory
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let path = directory.appending(path: "profile.lock").path(percentEncoded: false)
@@ -87,13 +90,13 @@ final class ProfileFiles: @unchecked Sendable {
             case .newer(let value):
                 return Loaded(value: value, failure: .newerVersion)
             case .unreadable:
-                if !isReadOnly { quarantine(file, name: name) }
+                if !isReadOnly, !unarchived.contains(name) { quarantine(file, name: name) }
             }
         }
 
         // A previous launch may have stopped after quarantine. The backup must survive a quit
         // without edits and remain available even if repairing the primary fails.
-        guard let backup = try? Self.readFile(backupURL(name)) else {
+        guard !unarchived.contains(name), let backup = try? Self.readFile(backupURL(name)) else {
             return Loaded(value: nil, failure: primary == nil ? nil : .corrupt)
         }
         switch Self.decode(type, from: backup, migrations: migrations) {
@@ -213,7 +216,7 @@ final class ProfileFiles: @unchecked Sendable {
 
     /// Keep the previous contents available until the new file is ready to install.
     private func replace(_ name: String, with data: Data) throws {
-        try writeDurably(data, to: url(name), backup: backupURL(name))
+        try writeDurably(data, to: url(name), backup: unarchived.contains(name) ? nil : backupURL(name))
     }
 
     /// Keep the old backup until its replacement is ready. Filesystems without hard links

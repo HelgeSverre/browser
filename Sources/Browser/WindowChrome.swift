@@ -11,7 +11,18 @@ final class ChromeWindow: NSWindow {
     weak var rightClickTarget: NSView?
     private var windowedStripHeight: CGFloat = 0
 
+    /// Field editor commands collapse Return and Shift-Return into the same selector.
+    /// Keep the modifiers of the event being dispatched, including direct window dispatch.
+    private(set) var keyModifiers: NSEvent.ModifierFlags = []
+
     override func sendEvent(_ event: NSEvent) {
+        if event.type == .keyDown {
+            let saved = keyModifiers
+            keyModifiers = event.modifierFlags
+            defer { keyModifiers = saved }
+            super.sendEvent(event)
+            return
+        }
         if [.rightMouseDown, .otherMouseDown, .scrollWheel].contains(event.type) || event.isControlClick,
             let target = rightClickTarget,
             !target.isHiddenOrHasHiddenAncestor,
@@ -170,6 +181,14 @@ final class ChromeView: NSView {
     /// How the page's place is shared between the page and the developer panel.
     private(set) var developerArrangement: DeveloperPanelLayout?
     private let separator = Separator()
+    var findBar: FindBar? {
+        didSet {
+            oldValue?.removeFromSuperview()
+            if let findBar { addSubview(findBar, positioned: .above, relativeTo: toolbar) }
+            needsLayout = true
+            layoutSubtreeIfNeeded()
+        }
+    }
     var panelWidth = ChromeLayout.panelWidth {
         didSet { if panelWidth != oldValue { needsLayout = true } }
     }
@@ -261,11 +280,13 @@ final class ChromeView: NSView {
             leadingInset: window.leadingInset,
             position: ChromeLayout.supported(position),
             panelWidth: panelWidth,
-            fullScreen: window.isFullScreen
+            fullScreen: window.isFullScreen,
+            showsFindBar: findBar != nil
         )
         arrangement = frames
         strip.frame = frames.strip
         toolbar.frame = frames.toolbar
+        if let frame = frames.findBar { findBar?.frame = frame }
         separator.frame = frames.separator
         // The developer panel takes its room from the page alone.
         let shared = DeveloperPanelLayout.frames(

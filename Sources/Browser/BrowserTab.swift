@@ -31,18 +31,29 @@ final class BrowserTab: Hashable {
     }
 
     enum Change: Equatable {
-        case title, load, address, history, focus, page, console, network
+        case title, load, address, history, focus, page, audio, console, network
     }
 
     let id: TabID
     let viewport: Viewport
     weak var host: (any TabHost)?
-    private let settings: Store<Settings>
+    private let profile: UserProfile
+    private let downloads: DownloadList
     private var history = NavigationHistory()
     private(set) var loading: Task<Void, Never>?
+    private(set) var icon: NSImage?
+    private(set) var progress = Page.LoadProgress.requesting
+    private var audioTask: Task<Void, Never>?
+    private var audioDocument: ObjectIdentifier?
+    private(set) var audio = TabAudio.silent {
+        didSet { if audio != oldValue { host?.tab(self, changed: .audio) } }
+    }
     var current: URL? { history.current?.url }
     var canGoBack: Bool { history.previous != nil }
     var canGoForward: Bool { history.next != nil }
+
+    /// A download restores the displayed document even if it superseded another pending navigation.
+    private var titleBeforeLoad = "New Tab"
 
     private(set) var load = Load.idle {
         didSet { host?.tab(self, changed: .load) }
@@ -86,9 +97,10 @@ final class BrowserTab: Hashable {
     /// The requests the developer panel shows for the tab. Nil while the shell draws the page.
     var network: NetworkFeed? { page == nil ? networkFeed : nil }
 
-    init(id: TabID = TabID(), session: BrowserSession, settings: Store<Settings>) {
+    init(id: TabID = TabID(), session: BrowserSession, profile: UserProfile, downloads: DownloadList) {
+        self.downloads = downloads
         self.id = id
-        self.settings = settings
+        self.profile = profile
         viewport = Viewport(session: session)
         networkFeed = NetworkFeed(viewport.networkLog)
         // A document that was unloaded for an internal page may still report; it no longer owns the tab.
@@ -105,6 +117,8 @@ final class BrowserTab: Hashable {
         viewport.onForward = { [weak self] in self?.next() }
         viewport.onFocusExit = { [weak self] in self?.request(.address) }
     }
+
+    deinit { audioTask?.cancel() }
 
     var showsSettings: Bool {
         if case .settings = page { true } else { false }
@@ -144,9 +158,29 @@ final class BrowserTab: Hashable {
         loading?.cancel()
         loading = nil
         if load == .loading { load = .idle }
+        observeAudio(nil)
         viewport.stop()
         documentConsole = nil
         console = nil
+    }
+
+    private func observeAudio(_ updates: AudioUpdates?) {
+        audioTask?.cancel()
+        audioTask = nil
+        audioDocument = updates?.document
+        audio = .silent
+        guard let updates else { return }
+        audioTask = Task { [weak self] in
+            for await state in updates.states {
+                guard let self, !Task.isCancelled else { return }
+                audio = state
+            }
+        }
+    }
+
+    func toggleAudioMute() {
+        guard let audioDocument, audio != .silent else { return }
+        Task { [content = viewport.content] in await content.toggleAudioMute(for: audioDocument) }
     }
 
     private func request(_ focus: Focus) {
@@ -227,7 +261,7 @@ final class BrowserTab: Hashable {
     func go() {
         let input = addressText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !input.isEmpty else { return }
-        switch AddressInput.resolve(input, searchTemplate: settings.value.searchTemplate) {
+        switch AddressInput.resolve(input, searchTemplate: profile.settings.value.searchTemplate) {
         case .internal(let page): show(page)
         case .web(let url), .search(let url): navigate(url)
         case .invalid: host?.tabRejectedInput(self)
@@ -263,7 +297,9 @@ final class BrowserTab: Hashable {
         loading = nil
         awaitsRestoredLoad = false
         // Unloading ends the document's tasks and timers, so it can no longer retitle the tab.
+        observeAudio(nil)
         viewport.stop()
+        icon = nil
         documentConsole = nil
         console = nil
         self.page = page
@@ -287,6 +323,12 @@ final class BrowserTab: Hashable {
         InternalPage(url: url) == .start ? "" : url.absoluteString
     }
 
+    private func updateProgress(_ stage: Page.LoadProgress) {
+        guard !Task.isCancelled, stage != progress else { return }
+        progress = stage
+        host?.tab(self, changed: .load)
+    }
+
     private func navigate(
         _ url: URL,
         action: NavigationAction = .direct,
@@ -301,7 +343,10 @@ final class BrowserTab: Hashable {
         viewport.pausePageTasks()
         // An internal page stays in front, with the keyboard, until the document has loaded.
         if page == nil { request(.page) }
+        if load != .loading { titleBeforeLoad = title }
+        progress = .requesting
         load = .loading
+        let folder = profile.settings.value.downloadDirectory
         title = "Loading…"
         addressText = url.absoluteString
         let startingAddressInteraction = addressInteraction
@@ -313,12 +358,16 @@ final class BrowserTab: Hashable {
                     action: action,
                     viewport: initialViewport,
                     history: history,
-                    replacing: entry
-                )
-                let console = await content.console
+                    replacing: entry,
+                    downloadFolder: folder
+                ) { [weak self] stage in
+                    await self?.updateProgress(stage)
+                }
                 guard let self, !Task.isCancelled else { return }
                 self.history = page.history
-                showConsole(of: console)
+                icon = page.icon.map { NSImage(cgImage: $0, size: .zero) }
+                observeAudio(page.audio)
+                showConsole(of: page.console)
                 if self.page != nil {
                     let shouldFocusPage = addressInteraction == startingAddressInteraction
                     self.page = nil
@@ -327,8 +376,19 @@ final class BrowserTab: Hashable {
                 host?.tab(self, changed: .history)
                 load = .idle
                 title = page.title.isEmpty ? page.url.host ?? page.url.absoluteString : page.title
+                profile.history.record(url: page.url, title: title)
                 if addressText == url.absoluteString { addressText = page.url.absoluteString }
                 viewport.startPage()
+            } catch let transfer as Page.DownloadStarted {
+                guard let self, !Task.isCancelled else {
+                    transfer.download.cancel()
+                    return
+                }
+                downloads.add(transfer.download)
+                load = .idle
+                title = titleBeforeLoad
+                if addressText == url.absoluteString { revertAddress() }
+                if page == nil { viewport.resumePageTasks() }
             } catch {
                 guard let self, !Task.isCancelled else { return }
                 // The page that stays in place is a document unless an internal page is shown.

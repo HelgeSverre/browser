@@ -1,4 +1,5 @@
 import Foundation
+import Profile
 import Testing
 import Workspace
 
@@ -97,6 +98,27 @@ struct SuggestionsTests {
             bookmarks: [Mark(title: "Docs", url: Self.url("https://www.grid.example/docs"))]
         )
         #expect(rows.map(\.kind) == [.bookmark, .openTab])
+    }
+
+    @MainActor @Test func ranksHistoryByMatchThenRecencyWithoutRepeatingTabsBookmarksOrVisits() {
+        let history = UserProfile().history
+        let tab = Tab(id: TabID(), title: "Note A", url: Self.url("https://example.test/a"))
+        let mark = Mark(title: "Note B", url: Self.url("https://example.test/b"))
+        history.record(url: tab.url, title: "Note in tab")
+        history.record(url: mark.url, title: "Note in bookmarks")
+        history.record(url: Self.url("https://note.example/"), title: "Prefix")
+        history.record(url: Self.url("https://example.test/c"), title: "Note C")
+        history.record(url: Self.url("https://example.test/d"), title: "Note D")
+        history.record(url: Self.url("https://example.test/c"), title: "Note C revised")
+        let rows = Suggestions.rank(
+            "note",
+            destination: .invalid,
+            openTabs: [tab],
+            bookmarks: [mark],
+            history: history.value.visits
+        )
+        #expect(rows.map(\.kind) == [.history, .openTab, .bookmark, .history, .history])
+        #expect(rows.map(\.title) == ["Prefix", "Note A", "Note B", "Note C revised", "Note D"])
     }
 
     @Test func equalMatchesKeepTheirInputOrder() {

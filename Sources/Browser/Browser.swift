@@ -7,8 +7,10 @@ import Workspace
 @MainActor
 final class Browser: NSObject, NSApplicationDelegate {
     private let session: BrowserSession
+    let icons = PageIcons()
     /// The user's settings, bookmarks and favorites. It is in memory unless `main()` chose a directory.
     let profile: UserProfile
+    let downloads = DownloadList()
     private(set) var windows: [BrowserWindow] = []
     var tabs: Set<BrowserTab> { Set(windows.flatMap(\.tabs.values)) }
     /// The open windows as the profile saves them for the next launch.
@@ -213,6 +215,7 @@ final class Browser: NSObject, NSApplicationDelegate {
         let failures = [
             profile.settings.failure, profile.bookmarks.failure, profile.favorites.failure,
             windowSession.failure,
+            profile.history.failure,
         ]
         let order: [StoreFailure] = [.locked, .newerVersion, .write, .corrupt]
         return order.first { failures.contains($0) }

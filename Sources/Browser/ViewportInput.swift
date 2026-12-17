@@ -34,8 +34,19 @@ struct ViewportInput {
 }
 
 extension Frame {
+    /// Cache the pointer in view points and recompute CSS coordinates from
+    /// the displayed frame before routing into a child viewport.
+    func cssMouse(_ event: MouseEventDetails) -> MouseEventDetails {
+        let point = request.zoom.cssPoint(for: CGPoint(x: event.clientX, y: event.clientY))
+        var mouse = event
+        mouse.clientX = point.x
+        mouse.clientY = point.y
+        return mouse
+    }
+
     func hit(at point: CGPoint) -> DocumentHitRegion? {
-        inputRegions.last { $0.contains(point) }
+        let cssPoint = request.zoom.cssPoint(for: point)
+        return inputRegions.last { $0.contains(cssPoint) }
     }
 
     func documentID(forFocusTarget id: ObjectIdentifier) -> ObjectIdentifier? {

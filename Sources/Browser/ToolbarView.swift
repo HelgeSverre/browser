@@ -9,7 +9,7 @@ final class ToolbarView: NSView {
     let forward = IconButton(.forward, label: "Forward", help: "Forward", shortcut: "⌘]")
     let reload = IconButton(.reload, label: "Reload", help: "Reload", shortcut: "⌘R")
     let address = AddressField()
-    let downloads = IconButton(.download, label: "Downloads")
+    let downloads = IconButton(.download, label: "Downloads", help: "Downloads", shortcut: "⌥⌘L")
     let bookmarksPanel = IconButton(
         .sidebar,
         label: "Bookmarks Panel",
@@ -26,8 +26,7 @@ final class ToolbarView: NSView {
         reload.action = #selector(BrowserWindow.reload(_:))
         back.isEnabled = false
         forward.isEnabled = false
-        downloads.isEnabled = false
-        downloads.help = "Downloads are not available yet"
+        downloads.action = #selector(BrowserWindow.showDownloads(_:))
         bookmarksPanel.action = #selector(BrowserWindow.toggleBookmarksPanel(_:))
         more.onPress = { [weak self] in self?.showMenu() }
         address.onLeave = { [weak self] direction in
@@ -108,6 +107,7 @@ final class ToolbarView: NSView {
     }
 
     private func showMenu() {
-        KitMenu.toggle(MenuCommands.actionsMenu(), named: .window, under: more)
+        guard let controller = window?.windowController as? BrowserWindow else { return }
+        KitMenu.toggle(MenuCommands.actionsMenu(in: controller), named: .window, under: more)
     }
 }

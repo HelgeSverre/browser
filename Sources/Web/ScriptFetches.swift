@@ -94,33 +94,19 @@ final class ScriptFetches {
     private struct Reply: Sendable {
         let id: Int
         let delivery: Delivery
-        let ready: ContinuousClock.Instant
     }
 
-    private final class Inbox: Sendable {
-        struct State {
-            var remainingBytes = 32 * 1_024 * 1_024
-            var replies: [Reply] = []
-            var wake: (@Sendable () -> Void)?
-        }
-        let state = Mutex(State())
+    /// Concurrent responses share a document budget, including chunks already read by script.
+    private final class ByteBudget: Sendable {
+        private let bytes = Mutex(32 * 1_024 * 1_024)
 
-        var remainingBytes: Int { state.withLock { $0.remainingBytes } }
+        var remaining: Int { bytes.withLock { $0 } }
 
         func charge(_ count: Int) throws {
-            try state.withLock {
-                guard count <= $0.remainingBytes else { throw URLError(.dataLengthExceedsMaximum) }
-                $0.remainingBytes -= count
+            try bytes.withLock {
+                guard count <= $0 else { throw URLError(.dataLengthExceedsMaximum) }
+                $0 -= count
             }
-        }
-
-        func post(_ reply: Reply) {
-            let wake = state.withLock { state -> (@Sendable () -> Void)? in
-                guard !Task.isCancelled else { return nil }
-                state.replies.append(reply)
-                return state.wake
-            }
-            wake?()
         }
     }
 
@@ -153,7 +139,8 @@ final class ScriptFetches {
     }
 
     private var deadlines = Deadlines()
-    private let inbox = Inbox()
+    private var inbox = DocumentInbox<Reply>()
+    private var budget = ByteBudget()
     private var pending: [Request] = []
     private var active: [Int: Task<Void, Never>] = [:]
     private var consumers: [Int: Consumer] = [:]
@@ -164,7 +151,7 @@ final class ScriptFetches {
     var hasPending: Bool { !consumers.isEmpty || !active.isEmpty || !readers.isEmpty }
     var nextDeadline: ContinuousClock.Instant? {
         guard hasPending else { return nil }
-        let ready = inbox.state.withLock { $0.replies.first?.ready }
+        let ready = inbox.nextDeadline
         guard let expiry = deadlines.next?.value else { return ready }
         return min(ready ?? expiry, expiry)
     }
@@ -174,7 +161,7 @@ final class ScriptFetches {
     }
 
     func observe(_ wake: @escaping @Sendable () -> Void) {
-        if hasPending { inbox.state.withLock { $0.wake = wake } }
+        if hasPending { inbox.observe(wake) }
     }
 
     func installResponse(in context: JSContext) {
@@ -203,14 +190,14 @@ final class ScriptFetches {
                 ? "Same-origin policy" : "Content Security Policy"
         )
         nextID &+= 1
-        guard pending.count + active.count < 32, inbox.remainingBytes > 0 else {
+        guard pending.count + active.count < 32, budget.remaining > 0 else {
             inspector?.begin(url, method: method.name).fail(URLError(.dataLengthExceedsMaximum))
             guard case .stream = consumer else { throw JSError.type("Fetch capacity exceeded") }
             // A rejected asynchronous request still reports failure on a later task.
             // Bound those queued errors independently of the live network slots.
             guard consumers.count < 64 else { throw JSError.budgetExceeded("Too many pending responses") }
             consumers[nextID] = consumer
-            inbox.post(Reply(id: nextID, delivery: .finished(success: false), ready: now()))
+            inbox.post(Reply(id: nextID, delivery: .finished(success: false)), at: now())
             return nextID
         }
         consumers[nextID] = consumer
@@ -242,7 +229,7 @@ final class ScriptFetches {
         pending.removeAll { $0.id == id }
         active.removeValue(forKey: id)?.cancel()
         consumers.removeValue(forKey: id)
-        inbox.state.withLock { $0.replies.removeAll { $0.id == id } }
+        inbox.removeAll { $0.id == id }
     }
 
     /// Start at a task boundary, after any document.cookie writes have committed.
@@ -250,7 +237,7 @@ final class ScriptFetches {
         while !pending.isEmpty && active.count < 6 {
             let request = pending.removeFirst()
             if request.notifyChunks && deadlines.expired(request.id, at: now()) { continue }
-            active[request.id] = Task { [inbox, deadlines] in
+            active[request.id] = Task { [inbox, budget, deadlines] in
                 let body = Body(now: now)
                 do {
                     let stream = try await session.fetchScriptStream(
@@ -262,25 +249,25 @@ final class ScriptFetches {
                         method: request.method,
                         headers: request.headers,
                         inspector: request.inspector,
-                        maxBytes: inbox.remainingBytes
+                        maxBytes: budget.remaining
                     )
                     try Task.checkCancellation()
-                    inbox.post(Reply(id: request.id, delivery: .head(stream.head, body), ready: now()))
+                    inbox.post(Reply(id: request.id, delivery: .head(stream.head, body)), at: now())
                     while let chunk = try await stream.next() {
-                        try inbox.charge(chunk.count)
+                        try budget.charge(chunk.count)
                         if request.notifyChunks && deadlines.expired(request.id, at: now()) {
                             throw URLError(.timedOut)
                         }
                         // One outstanding notification per body, even for tiny wire fragments.
                         if body.append(chunk), request.notifyChunks {
-                            inbox.post(Reply(id: request.id, delivery: .progress(body), ready: now()))
+                            inbox.post(Reply(id: request.id, delivery: .progress(body)), at: now())
                         }
                     }
                     body.finish()
-                    inbox.post(Reply(id: request.id, delivery: .finished(success: true), ready: now()))
+                    inbox.post(Reply(id: request.id, delivery: .finished(success: true)), at: now())
                 } catch {
                     if !request.notifyChunks { body.finish(error) }
-                    inbox.post(Reply(id: request.id, delivery: .finished(success: false), ready: now()))
+                    inbox.post(Reply(id: request.id, delivery: .finished(success: false)), at: now())
                 }
             }
         }
@@ -295,7 +282,7 @@ final class ScriptFetches {
         let id = nextID
         let task = Task { [inbox] in
             let bytes = try? await body.read(into: compilation)
-            inbox.post(Reply(id: id, delivery: .read(bytes), ready: body.now()))
+            inbox.post(Reply(id: id, delivery: .read(bytes)), at: body.now())
         }
         readers[id] = Reader(compilation: compilation, task: task, complete: complete)
     }
@@ -311,11 +298,7 @@ final class ScriptFetches {
         // A completed response already in the inbox wins through the deadline,
         // even when a long script delayed the document's next networking task.
         let limit = min(cutoff, expiry?.value ?? cutoff)
-        let reply = inbox.state.withLock { state -> Reply? in
-            guard let first = state.replies.first, first.ready <= limit else { return nil }
-            return state.replies.removeFirst()
-        }
-        guard let reply else {
+        guard let reply = inbox.take(before: limit) else {
             guard let expiry, expiry.value <= cutoff, case .stream(let update) = consumers[expiry.key] else {
                 return false
             }
@@ -361,7 +344,8 @@ final class ScriptFetches {
         active.removeAll()
         pending.removeAll()
         consumers.removeAll()
+        inbox = DocumentInbox()
+        budget = ByteBudget()
         deadlines = Deadlines()
-        inbox.state.withLock { $0 = Inbox.State() }
     }
 }

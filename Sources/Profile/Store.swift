@@ -75,7 +75,7 @@ public enum StoreFailure: Sendable, Equatable {
         return loadFailure
     }
 
-    private var isReadOnly: Bool {
+    public var isReadOnly: Bool {
         loadFailure == .locked || loadFailure == .newerVersion
     }
 

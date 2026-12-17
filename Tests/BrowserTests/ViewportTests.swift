@@ -1,6 +1,7 @@
 import AppKit
 import Carbon.HIToolbox
 import DOM
+import Layout
 import Networking
 import Synchronization
 import Testing
@@ -338,11 +339,12 @@ struct ViewportTests {
         let browser = makeBrowser()
         let tab = browser.openTab()
         defer { tab.close() }
+        tab.viewport.zoom = PageZoom(percent: 200)
         tab.addressText = "https://example.test/viewport"
         tab.go()
         await tab.loading?.value
         await tab.viewport.drawing?.value
-        let size = try #require(tab.viewport.frameData?.request.size)
+        let size = try #require(tab.viewport.frameData?.request.cssSize)
         #expect(tab.title == "\(Int(size.width)),\(Int(size.height))")
     }
 
@@ -1339,6 +1341,11 @@ final class TabPages: URLProtocol, @unchecked Sendable {
                 """
                 <title>Escape</title><a href="about:settings">Settings</a>
                 <script>setTimeout(() => { location.href = "about:settings"; }, 0)</script>
+                """
+            case "/marked":
+                """
+                <title>Marked</title>
+                <link rel=icon href="data:image/gif;base64,R0lGODlhAgABAIAAAAAAAP///ywAAAAAAgABAAACAkwKADs=">
                 """
             case "/start":
                 "<title>First</title><a href='/next'>Next</a><div style='height:2400px'></div>"

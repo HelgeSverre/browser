@@ -9,9 +9,13 @@ final class TabStripView: NSView {
     struct Content: Equatable {
         var title: String
         var isLoading = false
+        var progress: Double?
+        var icon: NSImage?
+        var audio: TabAudio = .silent
     }
 
     var onSelect: (TabID) -> Void = { _ in }
+    var onToggleMute: (TabID) -> Void = { _ in }
     var onClose: (TabID) -> Void = { _ in }
     /// A right click or a control-click, on a tab or on empty space. The event is nil when
     /// assistive technology asks for a tab's menu.
@@ -228,20 +232,24 @@ final class TabStripView: NSView {
             if items[id] == nil {
                 items[id] = item
                 tabArea.addSubview(item)
-                // The pointer goes through the strip; these serve assistive technology and automation.
+                // Selection and close gestures go through the strip. The audio button
+                // handles its own presses so a background tab can be muted in place.
                 item.onSelect = { [weak self] in self?.onSelect(id) }
+                item.onToggleMute = { [weak self] in self?.onToggleMute(id) }
                 item.onClose = { [weak self] in self?.onClose(id) }
                 item.onShowMenu = { [weak self] in self?.onContextMenu(id, nil) }
                 // The tab speaks for its tile and title; they are not elements of their own.
                 item.setAccessibilityChildren([])
             }
-            // A pinned tab shows no title, but assistive technology still hears it, and that the
-            // tab is pinned.
+            // Keep the title and pinned status available to assistive technology.
             item.setAccessibilityHelp(strip.isPinned(id) ? "Pinned" : nil)
             item.moreActions = moreActions(for: id, closes: item.isPinned)
             item.title = title
-            item.leading = .letter(title, Self.hue(for: title))
+            item.leading = content[id]?.icon.map(Leading.image) ?? .letter(title, Self.hue(for: title))
             item.isLoading = content[id]?.isLoading ?? false
+            item.progress = content[id]?.progress
+            item.isAudible = content[id]?.audio == .playing
+            item.isMuted = content[id]?.audio == .muted
             item.isSelected = id == selected
             item.isWindowActive = isWindowActive
             item.setAccessibilityParent(self)
@@ -459,6 +467,7 @@ final class TabStripView: NSView {
         guard let hit = super.hitTest(point) else { return nil }
         var view: NSView? = hit
         while let current = view, current !== self {
+            if current is IconButton { return hit }
             if current is TabItem || current is Pill { return self }
             view = current.superview
         }

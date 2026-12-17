@@ -24,7 +24,7 @@ enum KitMenu {
 
     /// The open menu. One shows at a time.
     private(set) static var shown: PopupMenu?
-    private static var shownName: Name?
+    private static var source: (name: Name, menu: NSMenu)?
 
     // MARK: Showing
 
@@ -41,7 +41,7 @@ enum KitMenu {
 
     /// Opens a menu under a button, or closes it when it is that button's menu that is open.
     static func toggle(_ menu: @autoclosure () -> NSMenu, named name: Name, under button: NSView) {
-        if let shown, shown.isShown, shownName == name {
+        if let shown, shown.isShown, source?.name == name {
             shown.dismiss()
             return
         }
@@ -49,6 +49,12 @@ enum KitMenu {
     }
 
     static func dismiss() { shown?.dismiss() }
+
+    /// A control in a menu changed its value. Revalidate the commands without closing the panel.
+    static func refresh(_ menu: NSMenu?, from view: NSView?) {
+        guard let source, source.menu === menu else { return }
+        shown?.refresh(elements(of: source.menu, from: view, identifier: source.name.identifier))
+    }
 
     private static func present(
         _ menu: NSMenu,
@@ -64,14 +70,14 @@ enum KitMenu {
         popup.onDismiss = { [weak popup] in
             guard shown === popup else { return }
             shown = nil
-            shownName = nil
+            source = nil
         }
         shown = popup
-        shownName = name
+        source = (name, menu)
         show(popup)
         if !popup.isShown {
             shown = nil
-            shownName = nil
+            source = nil
         }
     }
 
@@ -79,8 +85,8 @@ enum KitMenu {
 
     /// The kit's items for the visible items of a menu, enabled and checked as AppKit would show
     /// them. `view` is where the menu opens: an action without a target goes up the responder chain
-    /// of its window. An item is named `<identifier>.<its title in lower case with dashes>`, and the
-    /// items of its submenu continue from that name.
+    /// of its window. A custom view at the top becomes the menu header. Item names extend the menu's
+    /// identifier with the item's accessibility identifier or its title in lower case with dashes.
     static func elements(of menu: NSMenu, from view: NSView?, identifier: String) -> [MenuElement] {
         menu.delegate?.menuNeedsUpdate?(menu)
         var names: [String: Int] = [:]
@@ -90,7 +96,12 @@ enum KitMenu {
                 built.append(.separator)
                 continue
             }
-            var name = "\(identifier).\(slug(item.title))"
+            if built.isEmpty, let header = item.view {
+                built.append(.header(header))
+                continue
+            }
+            let id = item.accessibilityIdentifier()
+            var name = "\(identifier).\(id.isEmpty ? slug(item.title) : id)"
             // A second item with the same title is told apart by its place among them.
             names[name, default: 0] += 1
             if let count = names[name], count > 1 { name += "-\(count)" }

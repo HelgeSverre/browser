@@ -17,6 +17,7 @@ public final class Page {
     public let navigationContext: NavigationContext
     private let scriptingEnabled: Bool
     private let interaction: DocumentInteraction
+    let audio = DocumentAudio()
     // Native observers can subscribe before script and frame loads start dispatching events.
     private(set) lazy var windowTarget = DOMEventTarget()
     private(set) var scripts: ScriptBridge?
@@ -142,6 +143,7 @@ public final class Page {
         return inherited
     }
     public private(set) var images: [String: DecodedImage] = [:]
+    public private(set) var icon: CGImage?
     private var loadedFonts: [LoadedFont] = []
     public var fonts: [String: [Data]] {
         Dictionary(grouping: loadedFonts, by: \.family).mapValues { $0.map(\.data) }
@@ -214,6 +216,7 @@ public final class Page {
 
     /// Detach document-owned listeners and release the script realm on replacement.
     public func close() {
+        audio.close()
         computedStyles.removeAll()
         console.close()
         promptResources = nil
@@ -303,6 +306,21 @@ public final class Page {
         return layout.paint(scroll: offset)
     }
 
+    /// Milestones of the current document, including its blocking resources.
+    /// A script navigation starts a new document and resets the count.
+    public enum LoadProgress: Int, Sendable {
+        case requesting, parsed, stylesLoaded, domReady, complete
+
+        public var fraction: Double { Double(rawValue) / Double(Self.complete.rawValue) }
+    }
+
+    public typealias ProgressHandler = @Sendable (LoadProgress) async -> Void
+
+    /// A successful handoff leaves the previous document in place.
+    public struct DownloadStarted: Error {
+        public let download: Download
+    }
+
     /// Interactive callers can start presenting the page before window.load.
     /// A caller needing the completed document may bound the additional wait.
     public static func load(
@@ -311,8 +329,11 @@ public final class Page {
         session: BrowserSession = BrowserSession(),
         scripting: Bool = true,
         viewport: LayoutViewport? = nil,
+        downloadFolder: URL? = nil,
         networkLog: NetworkLog? = nil,
-        waitingForLoad timeout: Duration? = nil
+        waitingForLoad timeout: Duration? = nil,
+        isolation: isolated (any Actor)? = #isolation,
+        progress: @escaping ProgressHandler = { _ in }
     ) async throws -> sending Page {
         try await load(
             url,
@@ -320,9 +341,12 @@ public final class Page {
             session: session,
             scripting: scripting,
             viewport: viewport,
+            downloadFolder: downloadFolder,
             networkLog: networkLog,
             history: NavigationHistory(),
-            waitingForLoad: timeout
+            waitingForLoad: timeout,
+            isolation: isolation,
+            progress: progress
         )
     }
 
@@ -332,25 +356,34 @@ public final class Page {
         session: BrowserSession = BrowserSession(),
         scripting: Bool = true,
         viewport: LayoutViewport? = nil,
+        downloadFolder: URL? = nil,
         networkLog: NetworkLog? = nil,
         history: NavigationHistory,
         replacing entry: NavigationHistory.Entry? = nil,
         restoring: Bool = false,
-        waitingForLoad timeout: Duration? = nil
+        waitingForLoad timeout: Duration? = nil,
+        isolation: isolated (any Actor)? = #isolation,
+        progress: @escaping ProgressHandler = { _ in }
     ) async throws -> sending Page {
         if let entry, !history.contains(entry) { throw CancellationError() }
         var target = url
         var navigationSource = source
+        var attempt: NetworkLog.Navigation?
+        defer { attempt?.abort() }
         let maximumScriptNavigations = 8
         for _ in 0...maximumScriptNavigations {
             try Task.checkCancellation()
+            attempt = try networkLog?.beginNavigation(replacing: attempt)
+            await progress(.requesting)
             let page = try await loadDocument(
                 target,
                 source: navigationSource,
                 session: session,
                 scripting: scripting,
                 viewport: viewport,
-                navigation: networkLog?.navigate(),
+                downloadFolder: downloadFolder,
+                progress: progress,
+                navigation: attempt,
                 history: history,
                 replacing: entry,
                 restoring: restoring,
@@ -358,15 +391,23 @@ public final class Page {
             )
             try Task.checkCancellation()
             switch page.navigation {
-            case .none, .traverse:
-                return page
+            case .none, .traverse: break
             case .reload:
                 target = page.url
                 navigationSource = .scriptReload
+                continue
             case .navigate(let next, _):
                 target = next
                 navigationSource = .initiatedBy(page.url)
+                continue
             }
+            await progress(.complete)
+            // Commit on the caller's executor after the final suspension, so
+            // a cancelled load cannot retire the page the caller still owns.
+            try Task.checkCancellation()
+            try attempt?.commit()
+            attempt = nil
+            return page
         }
         throw BrowserSessionError.tooManyRedirects
     }
@@ -377,6 +418,8 @@ public final class Page {
         session: BrowserSession,
         scripting: Bool,
         viewport: LayoutViewport?,
+        downloadFolder: URL?,
+        progress: @escaping ProgressHandler,
         navigation: NetworkLog.Navigation?,
         history: NavigationHistory,
         replacing entry: NavigationHistory.Entry?,
@@ -403,7 +446,13 @@ public final class Page {
                 throw error
             }
         } else {
-            response = try await session.navigate(to: url, source: source, inspector: inspector)
+            response = try await session.navigate(
+                to: url,
+                source: source,
+                downloadFolder: downloadFolder,
+                inspector: inspector
+            )
+            if let download = response.download { throw DownloadStarted(download: download) }
         }
         try Task.checkCancellation()
         guard response.data.count <= 8_388_608 else { throw URLError(.dataLengthExceedsMaximum) }
@@ -416,11 +465,13 @@ public final class Page {
         var provisional = history
         provisional.commit(response.url, replacing: entry, restoring: restoring)
         page.location.history = provisional
+        await progress(.parsed)
         try await page.prepare(
             response: response,
             session: session,
             viewport: viewport,
             network: network,
+            progress: progress,
             timeOrigin: timeOrigin,
             waitingForLoad: timeout
         )
@@ -434,6 +485,7 @@ public final class Page {
         policyHeaders: [String] = [],
         referrerHeaders: [String] = [],
         embedderPolicy: String? = nil,
+        progress: ProgressHandler = { _ in },
         networkLog: NetworkLog? = nil,
         now: @escaping @Sendable () -> ContinuousClock.Instant = { .now }
     ) async throws {
@@ -446,6 +498,7 @@ public final class Page {
                 referrerHeaders: referrerHeaders,
                 embedderPolicy: embedderPolicy,
                 network: DocumentNetwork(navigation: networkLog?.navigate()),
+                progress: progress,
                 now: now
             )
         }
@@ -456,6 +509,7 @@ public final class Page {
         session: BrowserSession,
         viewport: LayoutViewport?,
         network: DocumentNetwork,
+        progress: ProgressHandler = { _ in },
         timeOrigin: ContinuousClock.Instant,
         waitingForLoad timeout: Duration? = nil,
         now: @escaping @Sendable () -> ContinuousClock.Instant = { .now }
@@ -469,6 +523,7 @@ public final class Page {
                 referrerHeaders: response.headerValues(for: "Referrer-Policy"),
                 embedderPolicy: response.headerValues(for: "Cross-Origin-Embedder-Policy").first,
                 network: network,
+                progress: progress,
                 timeOrigin: timeOrigin,
                 waitingForLoad: timeout,
                 now: now
@@ -484,6 +539,7 @@ public final class Page {
         referrerHeaders: [String],
         embedderPolicy: String?,
         network: DocumentNetwork,
+        progress: ProgressHandler = { _ in },
         timeOrigin: ContinuousClock.Instant? = nil,
         waitingForLoad timeout: Duration? = nil,
         now: @escaping @Sendable () -> ContinuousClock.Instant
@@ -527,6 +583,7 @@ public final class Page {
         let fetched = try await resources.fetch(sheets, kind: { _ in .styleSheet }).filter {
             Self.supportsStyleSheet($0.value)
         }
+        await progress(.stylesLoaded)
         if fetched.count != sheets.count { record(.resourceLoadFailure) }
         var policy = ScriptPolicy(
             documentURL: url,
@@ -618,6 +675,7 @@ public final class Page {
             if inlineFrameContext.ancestorURLs.isEmpty { network.navigation?.markDOMContentLoaded() }
             try document.dispatchEvent(DOMEvent(type: "DOMContentLoaded", bubbles: true))
         }
+        await progress(.domReady)
         // Frame load events are observable by the embedding document and must
         // precede its final load event. Meta CSP above has already updated the
         // policy supplied to each child loader.
@@ -651,6 +709,7 @@ public final class Page {
         startFrameNavigations(using: session)
         navigation = location.takeRequest()
         location.scrollToFragment = nil
+        icon = try await loadIcon(using: &resources, policy: policy)
         if bridge?.location.rejected == true { record(.navigationPolicyRejected) }
         if permitsScripting && bridge == nil { promptResources = resources }
         bridge?.scriptLoader.resources = resources
@@ -676,6 +735,7 @@ public final class Page {
             now: frameClock,
             timeOrigin: timeOrigin,
             focus: interaction.focus,
+            audio: audio,
             clientGeometry: clientGeometry,
             computedStyle: { [weak self] node in self?.computedStyle(for: node) ?? [:] },
             workerScriptLoader: workerScriptLoader
@@ -848,9 +908,10 @@ public final class Page {
             scripts.fetches.observe(wake)
             scripts.workers?.observe(wake)
             scripts.scriptLoader.observe(wake)
+            let hasAudio = audio.observeTasks(wake)
             fetching =
                 scripts.fetches.hasPending || scripts.scriptLoader.hasPending
-                || scripts.workers?.hasPending == true
+                || scripts.workers?.hasPending == true || hasAudio
             if waitForPaint {
                 scripts.intersectionObservers.wake = wake
                 fetching = fetching || scripts.intersectionObservers.hasTargets
@@ -954,11 +1015,13 @@ public final class Page {
                 if let prompt {
                     bridge.evaluatePrompt(prompt.source, in: prompt.console)
                 } else if let input {
+                    audio.activated = input.action.activatesMedia
+                    defer { audio.activated = false }
                     outcome = try interaction.handle(input)
                 } else if let arrival {
                     try arrival.finishNavigation()
                 } else {
-                    try bridge.runNextTask { node, result in
+                    try bridge.runNextTask(session: session) { node, result in
                         try executeInsertedScript(node, result: result, using: bridge)
                     }
                 }
@@ -1366,7 +1429,45 @@ public final class Page {
         if !diagnostics.contains(diagnostic) { diagnostics.append(diagnostic) }
     }
 
-    private static func decode(_ data: Data, cropBytes: inout Int) -> DecodedImage? {
+    private func loadIcon(using resources: inout Resources, policy: ScriptPolicy) async throws -> CGImage? {
+        // Equally suitable icons are tried in reverse tree order. Keep these optional
+        // requests inside the document's budget and out of page layout and diagnostics.
+        let boundary = policy.iconRequestPolicy
+        var tried = Set<URL>()
+        for link in document.descendants.reversed() where link.tag == "link" {
+            guard let rel = link["rel"] else { continue }
+            let tokens = rel.lowercased().split { " \t\n\r\u{c}".contains($0) }
+            guard tokens.contains("icon"),
+                let href = link["href"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+                !href.isEmpty, let target = URL(string: href, relativeTo: url)?.absoluteURL,
+                boundary.allows(target),
+                link["media"].map({ MediaQuery($0).matches(viewportWidth: viewportWidth) }) ?? true,
+                tried.insert(target).inserted
+            else { continue }
+            let files: [String: Response]
+            do {
+                files = try await resources.fetch([href], policy: boundary, kind: { _ in .image })
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                return nil
+            }
+            var cropBytes = 0
+            if let file = files[href],
+                let image = Self.decode(file.data, cropBytes: &cropBytes, maximumSide: 128)
+            {
+                return image.bitmap
+            }
+            if tried.count == 4 { break }
+        }
+        return nil
+    }
+
+    private static func decode(
+        _ data: Data,
+        cropBytes: inout Int,
+        maximumSide: Int = 2048
+    ) -> DecodedImage? {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
             let metadata = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
             let width = metadata[kCGImagePropertyPixelWidth] as? Int,
@@ -1374,7 +1475,6 @@ public final class Page {
             width > 0, height > 0, width <= 67_108_864 / height
         else { return nil }
         let bitmap: CGImage?
-        let maximumSide = 2048
         if max(width, height) > maximumSide {
             let options: [CFString: Any] = [
                 kCGImageSourceCreateThumbnailFromImageAlways: true,
