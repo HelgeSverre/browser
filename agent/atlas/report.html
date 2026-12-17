@@ -76,7 +76,7 @@ function element(parent,tag,text,cls) {
 function crop(parent,page,index,type) {
     const box = element(parent,'div','',type === 'diff' ? 'crop difference' : 'crop');
     box.style.width = page.width+'px';
-    box.style.aspectRatio = page.width+'/144';
+    box.style.aspectRatio = page.width+'/'+report.stripHeight;
     const img = element(box,'img');
     img.alt = type+' · '+page.strips[index].label;
     img.src = 'data:image/png;base64,'+images[`${page.id}/${type}.png`];

@@ -10,6 +10,15 @@ let stripHeight = 144
 func read(_ url: URL) throws -> String { try String(contentsOf: url, encoding: .utf8) }
 func hash(_ data: Data) -> String { Data(SHA256.hash(data: data)).base64EncodedString() }
 
+// The diagnostic image drops the sign of each channel difference and the alpha magnitude.
+func stripFingerprint(_ reference: CGImage, _ actual: CGImage) throws -> String {
+    var digest = SHA256()
+    for strip in [reference, actual] {
+        digest.update(data: try PixelDifference.rgbaPixels(from: strip))
+    }
+    return Data(digest.finalize()).base64EncodedString()
+}
+
 func run(_ tool: URL, _ args: [String]) throws -> String {
     let task = Process()
     task.executableURL = tool
@@ -40,7 +49,10 @@ struct Result: Codable {
 }
 
 struct Report: Codable {
+    static let currentFingerprintVersion = 2
+    var fingerprintVersion: Int? = currentFingerprintVersion
     let environment: String
+    let stripHeight: Int?
     var pages: [Result] = []
 }
 
@@ -85,7 +97,7 @@ func compare(_ page: Page, id: String, width: Int, environment: String, refresh:
     for i in page.labels.indices {
         let rect = CGRect(x: 0, y: i * stripHeight, width: width, height: stripHeight)
         let keys = page.probes[i]
-        guard expected[keys[0]] == [0, Double(rect.minY), Double(width), Double(stripHeight)],
+        guard expected[keys[0]] == rect,
             let left = a.cropping(to: rect), let right = b.cropping(to: rect)
         else {
             throw AtlasError("Invalid reference strip \(i+1)")
@@ -93,16 +105,15 @@ func compare(_ page: Page, id: String, width: Int, environment: String, refresh:
         let delta = try PixelDifference(left, right)
         let geometry = try shifts(keys, expected, actual)
         // Trim only unused space in the overview. The inspector and comparisons use the entire strip.
-        let bottoms = keys.dropFirst().flatMap { [expected[$0]!, actual[$0]!] }.map { $0[1] + $0[3] }
+        let bottoms = keys.dropFirst().flatMap { [expected[$0]!.maxY, actual[$0]!.maxY] }
         let preview = min(Double(stripHeight), max(56, (bottoms.max()! - rect.minY + 16).rounded(.up)))
-        let bytes = delta.image.dataProvider!.data! as Data
         strips.append(
             Strip(
                 label: page.labels[i],
                 previewHeight: Int(preview),
                 pixels: delta.count,
                 shifts: geometry,
-                fingerprint: hash(bytes)
+                fingerprint: try stripFingerprint(left, right)
             )
         )
     }
@@ -130,6 +141,11 @@ func compare(_ page: Page, id: String, width: Int, environment: String, refresh:
                 Report.self,
                 from: Data(contentsOf: URL(fileURLWithPath: args[i + 1]))
             )
+            guard baseline?.fingerprintVersion == Report.currentFingerprintVersion,
+                baseline?.stripHeight == stripHeight
+            else {
+                throw AtlasError("Incompatible baseline format. Rerun the unchanged engine with this Atlas.")
+            }
             args.removeSubrange(i...i + 1)
         }
         let chrome =
@@ -142,7 +158,7 @@ func compare(_ page: Page, id: String, width: Int, environment: String, refresh:
         guard baseline == nil || baseline?.environment == environment else {
             throw AtlasError("Baseline environment changed")
         }
-        var report = Report(environment: environment)
+        var report = Report(environment: environment, stripHeight: stripHeight)
         let font = try Data(contentsOf: fixtures.appendingPathComponent("../acid/fonts/Ahem.ttf"))
             .base64EncodedString()
         let css = try read(fixtures.appendingPathComponent("common.css")).replacingOccurrences(
