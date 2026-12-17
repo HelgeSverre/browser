@@ -15,6 +15,7 @@ final class DocumentFocus {
     private var pendingChange: FocusChange?
     private var focusedPath: [Node] = []
     private var keyboardInput = true
+    let textEditing = TextEditing()
 
     private(set) var focused: Node?
     private(set) var isVisible = false
@@ -90,6 +91,8 @@ final class DocumentFocus {
         setFocused(nil, visible: false, preventScroll: preventScroll)
         let afterClear = generation
         if let previous {
+            textEditing.commit(previous)
+            guard focused == nil, generation == afterClear else { return }
             dispatch("blur", to: previous, relatedTarget: next)
             guard focused == nil, generation == afterClear else { return }
             dispatch("focusout", to: previous, relatedTarget: next, bubbles: true)
@@ -104,7 +107,7 @@ final class DocumentFocus {
         dispatch("focusin", to: next, relatedTarget: previous, bubbles: true)
     }
 
-    private func accepts(_ node: Node) -> Bool {
+    func accepts(_ node: Node) -> Bool {
         node.canReceiveInteraction && !node.excludedFromInteraction && isConnected(node)
             && isRendered?(node) != false
     }

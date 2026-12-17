@@ -180,11 +180,24 @@ final class DocumentInteraction {
             let focused = focus.focused
             let target = focused ?? focus.activeElement ?? document
             let event = DOMEvent(type: down ? "keydown" : "keyup", bubbles: true, cancelable: true)
+            event.composed = true
             event.keyboard = details
             result.canceled = try !target.dispatchEvent(event)
             let pressed = keyboardPress.first
             if !down, details.code == "Space" { releaseKeyboardPress() }
             guard !result.canceled else { break }
+            if down, let focused,
+                try focus.textEditing.handle(
+                    details,
+                    in: focused,
+                    focused: {
+                        self.focus.focused === focused && self.focus.accepts(focused)
+                    }
+                )
+            {
+                result.handledKeyboardActivation = true
+                break
+            }
             if down, !details.modifiers.metaKey, !details.modifiers.ctrlKey,
                 ["Space", "Enter", "NumpadEnter", "ArrowUp", "ArrowDown"].contains(details.code),
                 let focused, canPick(focused)
