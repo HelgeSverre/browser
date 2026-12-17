@@ -447,6 +447,15 @@ final class Box {
         lengths.resolve(value, basis: basis)?.layoutUnit()
     }
     func value(_ key: String, _ basis: Double) -> Double? { length(self[key], basis) }
+
+    /// Border-box limits. An indefinite containing block gives a percentage
+    /// maximum no upper bound, whereas a definite zero resolves it to zero.
+    func heightLimits(in height: Double?) -> ClosedRange<Double> {
+        let minimum = dimension("min-height", height ?? 0) ?? extras.height
+        let maximum = dimension("max-height", height ?? 0, percentagesAreAuto: height == nil) ?? .infinity
+        return minimum...max(minimum, maximum)
+    }
+
     func dimension(_ axis: String, _ basis: Double, percentagesAreAuto: Bool = false) -> Double? {
         if percentagesAreAuto && self[axis].contains("%") { return nil }
         let extra = axis.hasSuffix("width") ? extras.width : extras.height
@@ -944,6 +953,7 @@ final class Engine {
         height: Double? = nil,
         forcedWidth: Double? = nil,
         forcedHeight: Double? = nil,
+        forcedHeightIsDefinite: Bool = true,
         parent: BlockParent? = nil
     ) {
         prepare(box, width: width)
@@ -982,8 +992,13 @@ final class Engine {
                 box.margin.right = remaining - (box["margin-left"] == "auto" ? box.margin.left : 0)
             }
         }
+        let limits =
+            forcedHeight.map { max(extra.height, $0)...max(extra.height, $0) }
+            ?? box.heightLimits(in: height)
+        let minimum = limits.lowerBound - extra.height
+        let maximum = limits.upperBound - extra.height
         let fixed = specifiedHeight ?? ratio?.height(forWidth: outer)
-        let h = fixed.map { max(0, $0 - extra.height) }
+        let h = forcedHeightIsDefinite ? fixed.map { max(minimum, min($0 - extra.height, maximum)) } : nil
         var natural = 0.0
         if box.node.tag == "#text" {
             natural = inline([(box, nil)], in: box, y: 0, width: w)
@@ -994,7 +1009,7 @@ final class Engine {
         } else if box.display.contains("grid") {
             natural = grid(box, width: w, height: h)
         } else if box.display.contains("flex") {
-            natural = flex(box, width: w, height: h)
+            natural = flex(box, width: w, height: h, heightLimits: minimum...maximum)
         } else if box.isTable {
             natural = table(box, width: w)
         } else {
@@ -1010,13 +1025,7 @@ final class Engine {
         {
             used = max(used, natural)
         }
-        if forcedHeight == nil {
-            used = max(
-                (box.dimension("min-height", height ?? 0) ?? 0) - extra.height,
-                min(used, (box.dimension("max-height", height ?? 0) ?? .infinity) - extra.height)
-            )
-        }
-        used = max(0, used)
+        used = max(minimum, min(used, maximum))
         box.frame.size = CGSize(width: w + extra.width, height: used + extra.height)
         for child in box.children where child.outOfFlow {
             position(child, in: box, size: CGSize(width: w, height: used))
