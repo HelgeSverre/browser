@@ -583,6 +583,7 @@ struct ViewportTests {
             """
             <style>body { margin: 0 } input { display: block; width: 120px }</style>
             <input value=field><input type=password value=private><input readonly value=fixed>page text
+            <script>document.onkeydown = e => { document.title = e.key; };</script>
             """
         ) { viewport, window, _ in
             var written: [String] = []
@@ -608,7 +609,6 @@ struct ViewportTests {
             }
             @MainActor func select(_ field: FocusTarget) async throws {
                 try click(viewport, at: field.bounds)
-                await viewport.pageTasks?.value
                 try #require(window.firstResponder === viewport)
                 try await press("a", kVK_ANSI_A)
             }
@@ -625,7 +625,9 @@ struct ViewportTests {
             viewport.copy(nil)
             viewport.cut(nil)
             try await press("v", kVK_ANSI_V)
-            try await select(fields[2])
+            viewport.keyDown(with: try keyEvent("\t", code: kVK_Tab, in: window))
+            try await press("a", kVK_ANSI_A)
+            #expect(viewport.focusedTargetID == fields[2].id)
             #expect(try !enabled("v"))
             #expect(try !enabled("x"))
             viewport.paste(nil)
