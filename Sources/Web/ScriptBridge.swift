@@ -83,7 +83,8 @@ final class ScriptBridge {
     var readyState: ReadyState = .loading
     var pendingLoad: (framesReady: () -> Bool, dispatch: () throws -> Void)?
     private var readyLoad: (() throws -> Void)? {
-        guard let pendingLoad, !scriptLoader.delaysLoad, pendingLoad.framesReady() else { return nil }
+        guard let pendingLoad, !scriptLoader.delaysLoad, !imageRequests.hasEvents, pendingLoad.framesReady()
+        else { return nil }
         return pendingLoad.dispatch
     }
     private var currentScript: Node?
@@ -438,6 +439,7 @@ final class ScriptBridge {
         workers = nil
         pendingLoad = nil
         scriptLoader.cancelAll()
+        imageRequests.close()
         mutationObservers.close()
         intersectionObservers.close()
         resizeObservers.close()
@@ -453,6 +455,11 @@ final class ScriptBridge {
     func attributeDidChange(_ name: String, on node: Node) {
         let name = name.asciiLowercased
         updateContentHandler(name, on: node)
+        if node.tag == "img", node.namespace == .html,
+            name == "src" || name == "srcset" || (name == "sizes" && node["srcset"] != nil)
+        {
+            imageRequests.sourceDidChange(node)
+        }
         if name == "src", node["src"] != nil { prepareInsertedScript(node) }
         // Custom data attributes do not directly alter DOM structure, resource URLs, or named access.
         if node.namespace == .html, name.hasPrefix("data-"),

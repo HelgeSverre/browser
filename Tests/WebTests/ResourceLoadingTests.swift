@@ -811,8 +811,8 @@ struct ResourceLoadingTests {
         try await ResourceWindowProtocol.waitForRequests(0)
     }
 
-    @Test("Closing the document cancels dynamic scripts without blocking a timer")
-    func closingCancelsDynamicScripts() async throws {
+    @Test("Closing the document cancels dynamic scripts and detached images without blocking a timer")
+    func closingCancelsDynamicResources() async throws {
         ResourceWindowProtocol.reset()
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [ResourceWindowProtocol.self]
@@ -825,6 +825,9 @@ struct ResourceLoadingTests {
                 script.src = '/pending-classic.js';
                 script.onload = script.onerror = () => document.title = 'late';
                 document.head.append(script);
+                const image = new Image();
+                image.onload = image.onerror = () => document.title = 'late';
+                image.src = '/pending.png';
                 setTimeout(() => location.href = '/next', 0);
                 </script>
                 """,
@@ -832,7 +835,7 @@ struct ResourceLoadingTests {
         )
 
         try await page.prepare(session: session)
-        try await ResourceWindowProtocol.waitForRequests(2)
+        try await ResourceWindowProtocol.waitForRequests(3)
         let update = try await page.runDueTask(session: session)
         #expect(update?.navigation == .navigate(URL(string: "https://resources.example.test/next")!))
         page.close()
