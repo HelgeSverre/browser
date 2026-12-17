@@ -3,7 +3,7 @@
 These files repeat the live run of [issue 422](https://github.com/HelgeSverre/browser/issues/422): the debug build on a temporary profile, against pages served from this directory, driven through the accessibility tree and with real pointer and key events. Captures and the compiled driver go to the ignored `agent/output/qa/`. Nothing here is loaded by the browser.
 
 * `pages/` holds self-authored test pages: links (relative, absolute, `mailto:`, in an iframe, in the bottom corner), a long page, a console page (every level, a timer, an uncaught error, an object with a getter that would change the title), a network page (style sheet, script, image, a `fetch` that succeeds and one that gets a 404 with a JSON body) and a page whose title changes.
-* `serve.py` serves them on `127.0.0.1:8422`.
+* `serve` builds the Swift server and serves them on `127.0.0.1:8422`.
 * `launch` runs the build on a profile directory. The binary runs as a copy named `ShellUnderTest`.
 * `qa` runs the driver, `shellqa.swift`, against that process and builds it when it changed.
 * `try` repeats a burst of real input until it runs through, and `shot` captures a window.
@@ -12,7 +12,7 @@ These files repeat the live run of [issue 422](https://github.com/HelgeSverre/br
 
 ```sh
 swift build
-python3 agent/qa/serve.py &            # as a background task
+agent/qa/serve &                       # as a background task
 agent/qa/launch /tmp/qa-profile &      # as a background task; the same directory again restores the session
 agent/qa/qa tree                       # the accessibility tree of every window
 agent/qa/qa set address-field http://127.0.0.1:8422/console.html
