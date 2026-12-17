@@ -8,7 +8,11 @@ The [DOMParser HTML page](tests/domparsing/DOMParser-parseFromString-html.html) 
 
 The [MutationObserver pages and helper](tests/dom/nodes) cover callback arguments, re-observation, disconnect, overlapping registrations, option validation and draining records. Their manifest entries use Git blob IDs from the [pinned upstream directory](https://github.com/web-platform-tests/wpt/tree/67800dc28b488f37022d30fcc34dec51121f2398/dom/nodes).
 
+The [append](tests/dom/nodes/ParentNode-append.html), [prepend](tests/dom/nodes/ParentNode-prepend.html) and [replaceChildren](tests/dom/nodes/ParentNode-replaceChildren.html) pages check argument conversion and child order on elements and document fragments. They share the [hierarchy validation helper](tests/dom/nodes/pre-insertion-validation-hierarchy.js) from the same upstream directory.
+
 The [DOM event tests](tests/dom/events) cover constructors, legacy initialization, the shared trust getter, nested dispatch, redispatch and cancellation. The manifest records Git blob IDs from the [same upstream revision](https://github.com/web-platform-tests/wpt/tree/67800dc28b488f37022d30fcc34dec51121f2398/dom/events).
+
+The [AbortSignal](tests/dom/abort/AbortSignal.any.js) and [abort event](tests/dom/abort/event.any.js) scripts check synchronous dispatch, already aborted signals, abort reasons and `throwIfAborted()`. Both run in a window and a dedicated worker as specified by the [upstream scripts](https://github.com/web-platform-tests/wpt/tree/67800dc28b488f37022d30fcc34dec51121f2398/dom/abort).
 
 The [dedicated worker pages](tests/workers) create real workers from window scripts. They cover classic and module startup, message fields in both directions, delivery across `close()`, structured data, `ArrayBuffer` transfers, clone, parse and runtime errors, `import.meta.url` and termination. The [upstream HTML drivers and support scripts](https://github.com/web-platform-tests/wpt/tree/67800dc28b488f37022d30fcc34dec51121f2398/workers) run unchanged. Use `BROWSER_WPT_FILTER=/workers/ swift test --filter WebPlatformTests.run`. The separate [viewport tests](../../../Tests/BrowserTests/ViewportTests.swift) cover worker lifetime across owner navigation.
 
