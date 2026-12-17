@@ -201,7 +201,11 @@ public final class Node: DOMEventTarget {
     }
 
     public subscript(attribute: String) -> String? {
-        attributeList[attribute.asciiLowercased]
+        attributeList[attributeKey(attribute)]
+    }
+
+    private func attributeKey(_ name: String) -> String {
+        namespace == .html ? name.asciiLowercased : name
     }
 
     /// The image used as the replaced content of an HTML element.
@@ -550,8 +554,8 @@ public final class Node: DOMEventTarget {
         let result = QualifiedName(localName, namespace: namespace, prefix: prefix)
         let declaresNamespace = name == "xmlns" || prefix == "xmlns"
         if prefix != nil && result.namespace == nil
-            || prefix == "xml" && namespace != "http://www.w3.org/XML/1998/namespace"
-            || declaresNamespace != (namespace == "http://www.w3.org/2000/xmlns/")
+            || prefix == "xml" && namespace != QualifiedName.xml
+            || declaresNamespace != (namespace == QualifiedName.xmlns)
         {
             throw .namespace
         }
@@ -602,7 +606,7 @@ public final class Node: DOMEventTarget {
     }
 
     package func attribute(qualified name: String) -> AttributeList.Entry? {
-        attributeList.first(qualified: namespace == .html ? name.asciiLowercased : name)
+        attributeList.first(qualified: attributeKey(name))
     }
 
     // IDL reflectors address the null namespace even when the same qualified
@@ -610,12 +614,12 @@ public final class Node: DOMEventTarget {
     @discardableResult
     package func setAttribute(_ name: String, value: String) -> Bool {
         guard Self.isValidAttributeName(name) else { return false }
-        return updateAttribute(QualifiedName(name.asciiLowercased), value: value)
+        return updateAttribute(QualifiedName(attributeKey(name)), value: value)
     }
 
     @discardableResult
     package func removeAttribute(_ name: String) -> Bool {
-        updateAttribute(QualifiedName(name.asciiLowercased), value: nil)
+        updateAttribute(QualifiedName(attributeKey(name)), value: nil)
     }
 
     @discardableResult

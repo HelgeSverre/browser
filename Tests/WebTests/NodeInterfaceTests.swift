@@ -494,8 +494,13 @@ import Web
         let session = BrowserSession()
         let page = Page(
             html: """
-                <svg><a class="one" xlink:href="old"></a></svg><script>
+                <svg viewbox="0 0 8 6" preserveaspectratio="none"><a class="one" xlink:href="old"></a></svg><script>
                   const link = document.querySelector("a"), html = document.createElement("a");
+                  const svg = document.querySelector("svg");
+                  const adjusted = svg.getAttribute("viewBox") === "0 0 8 6" &&
+                    svg.getAttribute("preserveAspectRatio") === "none" && !svg.hasAttribute("viewbox") &&
+                    document.querySelector("svg[viewBox]") === svg && !document.querySelector("svg[viewbox]");
+                  svg.setAttribute("viewBox", "0 0 4 4");
                   const other = document.createElementNS(link.namespaceURI, "a");
                   const name = link.className, href = link.href;
                   const initial = name instanceof SVGAnimatedString && href instanceof SVGAnimatedString &&
@@ -509,7 +514,9 @@ import Web
                   link.removeAttribute("href");
                   name.animVal = "ignored";
                   other.href.baseVal = "relative";
-                  if (initial && empty && href === link.href && href.baseVal === "next" &&
+                  if (initial && adjusted && svg.attributes.length === 2 && empty &&
+                      href === link.href && href.baseVal === "next" &&
+                      link.getAttributeNS("http://www.w3.org/1999/xlink", "href") === "next" &&
                       !link.hasAttribute("href") && name.animVal === "one" &&
                       other.getAttribute("href") === "relative") document.title = "live";
                   link.classList.add("two");

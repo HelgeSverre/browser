@@ -1,6 +1,10 @@
 /// A qualified name includes the original prefix. Attribute identity uses
 /// only the namespace and local name, even when prefixes differ.
 package struct QualifiedName: Hashable {
+    package static let xml = "http://www.w3.org/XML/1998/namespace"
+    package static let xmlns = "http://www.w3.org/2000/xmlns/"
+    package static let xlink = "http://www.w3.org/1999/xlink"
+
     package let localName: String
     package let namespace: String?
     package let prefix: String?

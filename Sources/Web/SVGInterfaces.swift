@@ -11,7 +11,7 @@ struct SVGInterfaces {
         let string = context.installHostInterface("SVGAnimatedString") { interface in
             func value(_ receiver: JSValue) throws -> JSValue {
                 let binding = try AnimatedString.from(receiver)
-                return .string(binding.owner[binding.attribute] ?? "")
+                return .string(binding.owner.attributeList[binding.attribute] ?? "")
             }
             interface.accessor(
                 "baseVal",
@@ -20,9 +20,7 @@ struct SVGInterfaces {
                     guard let bridge else { return }
                     let binding = try AnimatedString.from(receiver)
                     let text = try bridge.context.string(input)
-                    let attribute = binding.attribute
-                    binding.owner.setAttribute(attribute, value: text)
-                    bridge.attributeDidChange(attribute, on: binding.owner)
+                    bridge.changeAttribute(binding.attribute, on: binding.owner, to: text)
                 }
             )
             interface.getter("animVal", value)
@@ -81,8 +79,13 @@ private final class AnimatedString {
     }
 
     // SVG 2 §4.6.7 selects the deprecated attribute only while the primary one is absent.
-    var attribute: String {
-        name == "href" && owner["href"] == nil && owner["xlink:href"] != nil ? "xlink:href" : name
+    var attribute: QualifiedName {
+        if name == "href", owner[name] == nil,
+            let legacy = owner.attributeList.entry(named: QualifiedName(name, namespace: QualifiedName.xlink))
+        {
+            return legacy.name
+        }
+        return QualifiedName(name)
     }
 
     static func from(_ receiver: JSValue) throws -> AnimatedString {
