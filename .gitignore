@@ -2,6 +2,7 @@
 .swiftpm/
 .DS_Store
 dist/
+.amp/portals/
 .claude/
 agent/output/
 # Website captures are local inputs. Only the conformance suite and comparison metadata belong here.
