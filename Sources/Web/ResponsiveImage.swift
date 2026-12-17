@@ -99,7 +99,7 @@ struct ResponsiveImage: Hashable {
                     guard tokens.count == 1, number >= 0, raw.first != "+", raw.last != ".",
                         raw.allSatisfy({ "0123456789.eE+-".contains($0) })
                     else { return nil }
-                    self = .density(number)
+                    self = .density(number.magnitude)
                     return
                 }
                 guard number > 0, raw.utf8.allSatisfy({ (48...57).contains($0) }) else { return nil }
