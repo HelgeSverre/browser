@@ -1,11 +1,24 @@
 import DOM
 import Foundation
 
-package struct LayoutViewport {
-    package let size: CGSize
-    package let scroll: Double
-    package let scale: Double
-    package let scrollbarStyle: ScrollbarStyle
+/// Logical CSS pixels and the rendering settings that affect layout at that size.
+public struct LayoutViewport: Sendable, Equatable {
+    public let size: CGSize
+    public let scroll: Double
+    public let scale: Double
+    public let scrollbarStyle: ScrollbarStyle
+
+    public init(
+        size: CGSize,
+        scroll: Double = 0,
+        scale: Double = 1,
+        scrollbarStyle: ScrollbarStyle = .overlay
+    ) {
+        self.size = size
+        self.scroll = scroll
+        self.scale = scale
+        self.scrollbarStyle = scrollbarStyle
+    }
 }
 
 extension Box {

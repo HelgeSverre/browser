@@ -316,6 +316,18 @@ struct ViewportTests {
         return Browser(session: TabPages.session())
     }
 
+    @Test func navigationScriptsMeasureTheFirstLogicalViewport() async throws {
+        let browser = makeBrowser()
+        let tab = browser.openTab()
+        defer { tab.close() }
+        tab.addressText = "https://example.test/viewport"
+        tab.go()
+        await tab.loading?.value
+        await tab.viewport.drawing?.value
+        let size = try #require(tab.viewport.frameData?.request.size)
+        #expect(tab.title == "\(Int(size.width)),\(Int(size.height))")
+    }
+
     @Test func timerMutationUpdatesAnExistingFrameAndTheOwningTab() async throws {
         let browser = makeBrowser()
         let tab = browser.openTab()
@@ -1423,6 +1435,18 @@ final class TabPages: URLProtocol, @unchecked Sendable {
                     document.title = document.activeElement === button ? "pressed" : "lost";
                   });
                 </script>
+                """
+            case "/viewport":
+                """
+                <style>body { margin:0 }</style><body>
+                <script>
+                  const initial = document.body.getBoundingClientRect();
+                  window.onload = () => {
+                    const loaded = document.body.getClientRects()[0];
+                    document.title = [Math.floor(initial.width), Math.floor(loaded.height)].join();
+                  };
+                </script>
+                <style>body { height:100vh }</style>
                 """
             case "/timer":
                 """

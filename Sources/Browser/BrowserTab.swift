@@ -293,10 +293,10 @@ final class BrowserTab: Hashable {
         title = "Loading…"
         addressText = url.absoluteString
         let startingAddressInteraction = addressInteraction
-        let width = viewport.bounds.width
+        let initialViewport = viewport.initialLayoutViewport
         loading = Task { [weak self, content = viewport.content] in
             do {
-                let page = try await content.navigate(to: url, action: action, viewportWidth: width)
+                let page = try await content.navigate(to: url, action: action, viewport: initialViewport)
                 let console = await content.console
                 guard let self, !Task.isCancelled else { return }
                 history.commit(page.url, replacing: entry)
