@@ -72,6 +72,7 @@ extension Engine {
         let definiteCross = isColumn ? true : height != nil
         let gap = flexGap(box, vertical: isColumn, basis: availableMain)
 
+        let defaultAlignment = box["align-items"].lowercased()
         var items = box.flow.sorted { $0.order < $1.order }.map { FlexItem(box: $0) }
 
         for index in items.indices {
@@ -101,6 +102,9 @@ extension Engine {
                 start: false
             )
             let item = items[index].box
+            let own = item["align-self"].lowercased()
+            let alignment = own.isEmpty || own == "auto" ? defaultAlignment : own
+            if !alignment.isEmpty, alignment != "normal" { items[index].alignment = alignment }
             let extra = isColumn ? item.extras.height : item.extras.width
             let properties = flexProperties(of: item)
             items[index].grow = properties.grow
@@ -112,7 +116,7 @@ extension Engine {
                 extra: extra
             )
             let base = flexBase(
-                item,
+                items[index],
                 basis: basis,
                 canShrink: properties.shrink > 0,
                 isColumn: isColumn,
@@ -134,7 +138,7 @@ extension Engine {
                     !item.overflow.scrollable,
                     item.dimension("height", availableMain, percentagesAreAuto: !mainIsDefinite) == nil
                 {
-                    let content = base.definite ? columnMinimum(of: item, width: width) : base.size
+                    let content = base.definite ? columnMinimum(of: items[index], width: width) : base.size
                     items[index].minimum = min(content, limits.upperBound)
                 }
             } else {
@@ -170,7 +174,6 @@ extension Engine {
             }
             layoutFlexItems(
                 &lines[lineIndex],
-                in: box,
                 isColumn: isColumn,
                 containerWidth: width,
                 containerHeight: height
@@ -263,6 +266,12 @@ extension Engine {
         var alignment = "stretch"
         var baseline: Double?
 
+        // Flexbox §9.2 and §9.4: a column item's auto width fits its
+        // contents unless it stretches. Auto cross margins prevent stretch.
+        var usesFitContentWidth: Bool {
+            alignment != "stretch" || crossStartAutoMargin || crossEndAutoMargin
+        }
+
         var outerBase: Double { base + mainStartMargin + mainEndMargin }
         var outerHypothetical: Double { hypothetical + mainStartMargin + mainEndMargin }
         var outerTarget: Double { target + mainStartMargin + mainEndMargin }
@@ -352,7 +361,7 @@ extension Engine {
     }
 
     fileprivate func flexBase(
-        _ box: Box,
+        _ item: FlexItem,
         basis: Double?,
         canShrink: Bool,
         isColumn: Bool,
@@ -360,6 +369,7 @@ extension Engine {
         availableMain: Double,
         cross: Double
     ) -> (size: Double, definite: Bool) {
+        let box = item.box
         if let basis { return (basis, true) }
         if !isColumn {
             // A nonshrinking item keeps its full max-content basis even
@@ -377,17 +387,17 @@ extension Engine {
         // Measure the content without supplying a percentage height basis.
         // The post-flexing main size is definite only if the container is
         // definite or we resolved a definite basis above (Flexbox §9.8).
-        layout(box, width: max(0, cross))
+        layout(box, width: cross, fitContentWidth: item.usesFitContentWidth)
         return (max(0, Double(box.frame.height)), false)
     }
 
     // Nested columns measure descendants again during final layout. Reuse
     // the minimum at the same width for the duration of this layout pass.
-    private func columnMinimum(of item: Box, width: Double) -> Double {
-        let id = ObjectIdentifier(item)
+    private func columnMinimum(of item: FlexItem, width: Double) -> Double {
+        let id = ObjectIdentifier(item.box)
         if let cached = columnMinimums[id], cached.width == width { return cached.height }
-        layout(item, width: width)
-        let height = Double(item.frame.height)
+        layout(item.box, width: width, fitContentWidth: item.usesFitContentWidth)
+        let height = Double(item.box.frame.height)
         columnMinimums[id] = (width, height)
         return height
     }
@@ -524,7 +534,6 @@ extension Engine {
 
     fileprivate func layoutFlexItems(
         _ line: inout FlexLine,
-        in box: Box,
         isColumn: Bool,
         containerWidth: Double,
         containerHeight: Double?
@@ -540,6 +549,7 @@ extension Engine {
                     layout(
                         item.box,
                         width: containerWidth,
+                        fitContentWidth: item.usesFitContentWidth,
                         forcedHeight: item.target,
                         forcedHeightIsDefinite: item.mainIsDefinite
                     )
@@ -549,9 +559,6 @@ extension Engine {
                 layout(item.box, width: item.target, height: containerHeight, forcedWidth: item.target)
                 item.cross = item.box.frame.height
             }
-            let own = item.box["align-self"].lowercased()
-            let alignment = own.isEmpty || own == "auto" ? box["align-items"].lowercased() : own
-            if !alignment.isEmpty, alignment != "normal" { item.alignment = alignment }
             line.cross = max(line.cross, item.crossStartMargin + item.cross + item.crossEndMargin)
             if !isColumn, !item.crossStartAutoMargin, !item.crossEndAutoMargin,
                 item.alignment == "baseline" || item.alignment == "first baseline"

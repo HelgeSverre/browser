@@ -1125,10 +1125,14 @@ final class Engine {
         return max(box.dimension("min-width", width) ?? 0, min(preferred + box.extras.width, maximum))
     }
 
-    /// CSS 2.1 §10.3.7 uses the min- and max-content contributions when an
-    /// absolutely positioned non-replaced box has an automatic width.
-    private func shrinkToFit(_ box: Box, width: Double, available: Double) -> Double {
-        let maximum = intrinsic(box, width: width, maxContent: true)
+    /// Fit the available space between the min- and max-content widths.
+    private func shrinkToFit(
+        _ box: Box,
+        width: Double,
+        available: Double,
+        percentagesAreAuto: Bool = false
+    ) -> Double {
+        let maximum = intrinsic(box, width: width, percentagesAreAuto: percentagesAreAuto, maxContent: true)
         guard available < maximum else { return maximum }
         return min(max(minimumIntrinsicWidth(of: box, width: width), available), maximum)
     }
@@ -1180,6 +1184,7 @@ final class Engine {
         width: Double,
         height: Double? = nil,
         stretch: (width: Bool, height: Bool) = (false, false),
+        fitContentWidth: Bool = false,
         forcedWidth: Double? = nil,
         forcedHeight: Double? = nil,
         forcedHeightIsDefinite: Bool = true,
@@ -1196,9 +1201,6 @@ final class Engine {
         let extra = box.extras
         let available = max(0, width - box.margin.horizontal)
         let preferred = box["width"] == "max-content" ? intrinsic(box, width: width, maxContent: true) : nil
-        let shrinkToFit =
-            box.isTable || box.display.hasPrefix("inline-") || box.isReplaced
-            || box.select != nil || box.node.tag == "img" || box.usesNativeRange || box.usesTextControl
         let ratio = box.preferredRatio
         // Stretch fills the margin box when no preferred size resolves. Keep
         // the full containing block for percentages and apply min/max below.
@@ -1209,10 +1211,19 @@ final class Engine {
         let transferredWidth = specifiedHeight.flatMap { ratio?.width(forHeight: $0) }
         let specifiedWidth =
             forcedWidth ?? preferred ?? box.dimension("width", width) ?? (stretch.width ? available : nil)
-        let useIntrinsicWidth = box.canvasSize != nil || box.usesNativeRange || box.usesTextControl
-        var outer =
-            specifiedWidth ?? transferredWidth
-            ?? (shrinkToFit ? intrinsic(box, width: available, maxContent: useIntrinsicWidth) : available)
+        var outer: Double
+        if let resolved = specifiedWidth ?? transferredWidth {
+            outer = resolved
+        } else if fitContentWidth {
+            outer = shrinkToFit(box, width: width, available: available, percentagesAreAuto: true)
+        } else if box.isTable || box.display.hasPrefix("inline-") || box.isReplaced
+            || box.select != nil || box.node.tag == "img" || box.usesNativeRange || box.usesTextControl
+        {
+            let useIntrinsicWidth = box.canvasSize != nil || box.usesNativeRange || box.usesTextControl
+            outer = intrinsic(box, width: available, maxContent: useIntrinsicWidth)
+        } else {
+            outer = available
+        }
         if forcedWidth == nil {
             outer = max(
                 box.dimension("min-width", width) ?? 0,
