@@ -235,8 +235,7 @@ extension ViewportTests {
     @Test func aFreshProfileShowsTheEmptyStateAndTheTreeNamesEveryPartInReadingOrder() throws {
         let browser = makeBrowser()
         defer { for tab in browser.tabs { tab.close() } }
-        let tab = browser.openTab()
-        let window = try #require(tab.host as? BrowserWindow)
+        let (window, tab) = try openWindow(browser)
         let page = try startPage(of: tab)
         #expect(
             children(of: page).map(seen) == [

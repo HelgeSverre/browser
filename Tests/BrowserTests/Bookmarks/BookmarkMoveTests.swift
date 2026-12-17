@@ -33,7 +33,7 @@ extension ViewportTests {
             try add(Bookmark(folder: "Archive"), to: tree.other)
             try add(try link("Delta"), to: try #require(ids["Archive"]))
         }
-        let window = try #require(browser.openTab().host as? BrowserWindow)
+        let (window, _) = try openWindow(browser)
         return (window, BookmarkIDs(ids: ids))
     }
 

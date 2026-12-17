@@ -598,11 +598,6 @@ struct ConsoleModelTests {
 }
 
 extension ViewportTests {
-    private func openWindow(_ browser: Browser) throws -> (BrowserWindow, BrowserTab) {
-        let tab = browser.openTab()
-        return (try #require(tab.host as? BrowserWindow), tab)
-    }
-
     /// The window's content view, which places the page and the panel.
     private func chrome(of window: BrowserWindow) throws -> ChromeView {
         try #require(window.developer.chrome)
