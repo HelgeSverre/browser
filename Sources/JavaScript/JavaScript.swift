@@ -482,12 +482,16 @@ public final class JSContext {
     package func resolve(_ promise: JSHostPromise, json text: String) throws {
         try perform {
             let capability = try requireHostPromise(promise)
-            do {
-                let value = try interpreter.parseJSON(text)
-                _ = try interpreter.invoke(capability.resolve, this: .undefined, [value])
-            } catch {
-                guard let reason = interpreter.catchValue(for: error) else { throw error }
-                _ = try interpreter.invoke(capability.reject, this: .undefined, [reason])
+            // The parser charges steps before invoking the resolver. The host
+            // can enter here on a different thread from the previous script.
+            try interpreter.withActivation {
+                do {
+                    let value = try interpreter.parseJSON(text)
+                    _ = try interpreter.invoke(capability.resolve, this: .undefined, [value])
+                } catch {
+                    guard let reason = interpreter.catchValue(for: error) else { throw error }
+                    _ = try interpreter.invoke(capability.reject, this: .undefined, [reason])
+                }
             }
         }
     }
