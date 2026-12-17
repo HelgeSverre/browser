@@ -155,6 +155,8 @@ describe("async functions", () => {
         const result = ({ [await "k"]: target[await (target = second, "value")] = await 7 } = source);
         expect(result).toBe(source);
         expect([first.value, second.value]).toEqual([7, undefined]);
+        let n;
+        expect([...([n = await 3] = [5]), n]).toEqual([5, 5]);
     });
 
     test("for-in resumes pattern defaults without revisiting deleted or inherited keys", async () => {

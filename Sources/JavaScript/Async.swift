@@ -1481,101 +1481,76 @@ final class JSAsyncExecution: JSReferenceHolder {
         }
     }
 
-    /// Evaluated arguments wait in `held` while a later one is suspended.
     private func evaluateArguments(
         _ arguments: [JSExpression],
         completion: @escaping (Result<[JSValue], Error>) -> Void
     ) {
-        unowned let frame = self
-        let depth = held.count
-        var index = 0
-
-        func store(_ result: Result<JSValue, Error>) -> Bool {
-            switch result {
-            case .failure(let error):
-                frame.release(from: depth)
-                completion(.failure(error))
-                return false
-            case .success(let value):
-                frame.place(.value(value), at: depth + index)
-                index += 1
-                return true
-            }
-        }
-
-        func drive() {
-            while index < arguments.count {
-                guard
-                    let result = immediate(
-                        { frame.evaluate(arguments[index], completion: $0) },
-                        afterSuspension: { if store($0) { drive() } }
-                    )
-                else {
-                    return
-                }
-                guard store(result) else { return }
-            }
-            let values = (depth..<depth + arguments.count).map(frame.value(at:))
-            frame.release(from: depth)
-            completion(.success(values))
-        }
-        drive()
+        evaluateList(arguments) { completion($0.map { $0.compactMap { $0 } }) }
     }
 
-    /// Evaluated elements wait in `held` while a later one is suspended.
     private func evaluateArray(
         _ elements: [JSExpression?],
         completion: @escaping (Result<JSValue, Error>) -> Void
     ) {
+        evaluateList(elements) { [unowned self] result in
+            completion(
+                result.map { values in
+                    let array = self.interpreter.makeArray()
+                    for (position, value) in values.enumerated() {
+                        if let value { array.defineOwn(String(position), JSProperty(slot: .data(value))) }
+                    }
+                    array.arrayLength = values.count
+                    return .object(array)
+                }
+            )
+        }
+    }
+
+    /// Expand each spread before evaluating the next operand. Only an array
+    /// elision leaves a hole. All produced values stay visible to cycle collection.
+    private func evaluateList(
+        _ elements: [JSExpression?],
+        completion: @escaping (Result<[JSValue?], Error>) -> Void
+    ) {
         unowned let frame = self
         let depth = held.count
         var index = 0
-
-        func store(_ result: Result<JSValue, Error>) -> Bool {
-            switch result {
-            case .failure(let error):
+        func drive(_ resumed: Result<JSValue, Error>?) {
+            var input = resumed
+            do {
+                while index < elements.count {
+                    guard let element = elements[index] else {
+                        frame.held.append(.value(nil))
+                        index += 1
+                        continue
+                    }
+                    let (expression, spread) = element.listOperand
+                    guard
+                        let result = input
+                            ?? immediate(
+                                { frame.evaluate(expression, completion: $0) },
+                                afterSuspension: drive
+                            )
+                    else { return }
+                    input = nil
+                    let value = try result.get()
+                    if spread {
+                        let values = try frame.strictResult { try frame.interpreter.iterate(value) }.get()
+                        for item in values { frame.held.append(.value(item)) }
+                    } else {
+                        frame.held.append(.value(value))
+                    }
+                    index += 1
+                }
+                let values = (depth..<frame.held.count).map(frame.optionalValue(at:))
+                frame.release(from: depth)
+                completion(.success(values))
+            } catch {
                 frame.release(from: depth)
                 completion(.failure(error))
-                return false
-            case .success(let value):
-                frame.place(.value(value), at: depth + index)
-                index += 1
-                return true
             }
         }
-
-        func complete() {
-            let array = frame.interpreter.makeArray()
-            for position in elements.indices {
-                if let value = frame.optionalValue(at: depth + position) {
-                    array.defineOwn(String(position), JSProperty(slot: .data(value)))
-                }
-            }
-            array.arrayLength = elements.count
-            frame.release(from: depth)
-            completion(.success(.object(array)))
-        }
-
-        func drive() {
-            while index < elements.count {
-                guard let element = elements[index] else {
-                    frame.place(.value(nil), at: depth + index)
-                    index += 1
-                    continue
-                }
-                guard
-                    let result = immediate(
-                        { frame.evaluate(element, completion: $0) },
-                        afterSuspension: { if store($0) { drive() } }
-                    )
-                else {
-                    return
-                }
-                guard store(result) else { return }
-            }
-            complete()
-        }
-        drive()
+        drive(nil)
     }
 
     /// Install each property before evaluating the next one. The frame holds the partial object
