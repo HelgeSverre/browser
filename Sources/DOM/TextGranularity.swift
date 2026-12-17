@@ -6,7 +6,10 @@ package enum TextGranularity: Sendable {
     case character, word, paragraph
 
     package func range(containing offset: Int, in text: String) -> Range<Int> {
-        let string = text as NSString
+        range(containing: offset, in: text as NSString)
+    }
+
+    package func range(containing offset: Int, in string: NSString) -> Range<Int> {
         let position = min(max(0, offset), string.length)
         guard string.length > 0 else { return 0..<0 }
         if self == .paragraph {
@@ -14,9 +17,7 @@ package enum TextGranularity: Sendable {
             return paragraph.location..<NSMaxRange(paragraph)
         }
         let hit = min(position, string.length - 1)
-        let cluster = string.rangeOfComposedCharacterSequence(at: hit)
         if self == .word {
-            if let word = Self.word(at: hit, in: string, backward: nil) { return word }
             if let scalar = UnicodeScalar(string.character(at: hit)),
                 CharacterSet.whitespaces.contains(scalar)
             {
@@ -34,10 +35,12 @@ package enum TextGranularity: Sendable {
                 )
                 let start = before.location == NSNotFound ? 0 : NSMaxRange(before)
                 let end = after.location == NSNotFound ? string.length : after.location
-                return start..<end
+                let spaces = string.rangeOfComposedCharacterSequences(for: NSRange(start..<end))
+                return spaces.location..<NSMaxRange(spaces)
             }
+            if let word = Self.word(.containing, offset: hit, in: string) { return word }
         }
-        return cluster.location..<NSMaxRange(cluster)
+        return Self.cluster(at: hit, in: string)
     }
 
     package func destination(from offset: Int, in text: String, backward: Bool) -> Int {
@@ -47,14 +50,16 @@ package enum TextGranularity: Sendable {
         guard position != edge else { return edge }
         switch self {
         case .character:
-            let cluster = string.rangeOfComposedCharacterSequence(at: backward ? position - 1 : position)
-            return backward ? cluster.location : NSMaxRange(cluster)
+            let cluster = Self.cluster(at: backward ? position - 1 : position, in: string)
+            return backward ? cluster.lowerBound : cluster.upperBound
         case .word:
-            guard let word = Self.word(at: position, in: string, backward: backward) else { return edge }
+            guard let word = Self.word(backward ? .previous : .next, offset: position, in: string) else {
+                return edge
+            }
             return backward ? word.lowerBound : word.upperBound
         case .paragraph:
             // Up targets the preceding start. Down stops before the paragraph
-            // terminator and crosses it when already at the end of the text.
+            // terminator and crosses it when already at the paragraph end.
             var start = 0
             var end = 0
             var contentsEnd = 0
@@ -77,9 +82,26 @@ package enum TextGranularity: Sendable {
         }
     }
 
+    private static func cluster(at index: Int, in text: NSString) -> Range<Int> {
+        // NSString reports CR and LF separately, but together they form a
+        // single grapheme and a single hard break.
+        if text.character(at: index) == 13, index + 1 < text.length, text.character(at: index + 1) == 10 {
+            return index..<(index + 2)
+        }
+        if text.character(at: index) == 10, index > 0, text.character(at: index - 1) == 13 {
+            return (index - 1)..<(index + 1)
+        }
+        let range = text.rangeOfComposedCharacterSequence(at: index)
+        return range.location..<NSMaxRange(range)
+    }
+
+    private enum WordSearch { case previous, containing, next }
+
     /// Foundation clips words to the requested range. Start near the hit
     /// and grow only when a word or a run of separators reaches the edge.
-    private static func word(at offset: Int, in text: NSString, backward: Bool?) -> Range<Int>? {
+    private static func word(_ search: WordSearch, offset: Int, in text: NSString) -> Range<Int>? {
+        var options: NSString.EnumerationOptions = [.byWords, .substringNotRequired]
+        if search == .previous { options.insert(.reverse) }
         var radius = 64
         while true {
             let lower = max(0, offset - radius)
@@ -88,25 +110,24 @@ package enum TextGranularity: Sendable {
                 for: NSRange(location: lower, length: upper - lower)
             )
             var match: Range<Int>?
-            var options: NSString.EnumerationOptions = [.byWords, .substringNotRequired]
-            if backward == true { options.insert(.reverse) }
             text.enumerateSubstrings(in: window, options: options) { _, range, _, stop in
                 let word = range.location..<NSMaxRange(range)
-                switch backward {
-                case true: guard word.lowerBound < offset else { return }
-                case false: guard word.upperBound > offset else { return }
-                case nil: guard word.contains(offset) else { return }
+                switch search {
+                case .previous: guard word.lowerBound < offset else { return }
+                case .next: guard word.upperBound > offset else { return }
+                case .containing: guard word.contains(offset) else { return }
                 }
                 match = word
                 stop.pointee = true
             }
-            let needsStart =
-                window.location > 0
-                && (match?.lowerBound == window.location || (match == nil && backward == true))
-            let needsEnd =
-                NSMaxRange(window) < text.length
-                && (match?.upperBound == NSMaxRange(window) || (match == nil && backward == false))
-            if !needsStart && !needsEnd { return match }
+            if let match {
+                // Include context beyond a possible joiner such as an apostrophe.
+                let reachesStart = lower > 0 && match.lowerBound <= lower + 1
+                let reachesEnd = upper < text.length && match.upperBound >= upper - 1
+                if !reachesStart && !reachesEnd { return match }
+            } else if search == .containing || (search == .previous ? lower == 0 : upper == text.length) {
+                return nil
+            }
             radius *= 2
         }
     }
