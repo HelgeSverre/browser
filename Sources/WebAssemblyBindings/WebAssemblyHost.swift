@@ -25,7 +25,7 @@ package final class WebAssemblyHost {
         init(exports: JSObject) { self.exports = exports }
     }
 
-    package init(context: JSContext) {
+    package init(context: JSContext, consumeResponse: @escaping (JSValue) throws -> [UInt8]) {
         self.context = context
         limits = MemoryBuffer.executionLimits(in: context)
         namespace = context.installHostNamespace("WebAssembly")
@@ -38,6 +38,8 @@ package final class WebAssemblyHost {
         installTable()
         installGlobal()
         installOperations()
+        installStreaming("compileStreaming", consume: consumeResponse) { _ in .compile }
+        installStreaming("instantiateStreaming", consume: consumeResponse) { .instantiate(try $0.imports) }
     }
 
     /// The host owns the intrinsics even if a script overwrites the namespace.
@@ -144,52 +146,91 @@ package final class WebAssemblyHost {
             return .boolean((try? host.compile(bytes)) != nil)
         }
         method("compile", on: namespace, length: 1) { host, args in
-            try host.promise {
+            try host.promise { promise in
                 let bytes = try host.bytes(args.first ?? .undefined)
-                return { host in .object(try host.wrap("Module", host.compile(bytes))) }
+                try host.enqueue(promise) { try $0.process(bytes, for: .compile) }
             }
         }
         method("instantiate", on: namespace, length: 1) { host, args in
-            try host.promise {
+            try host.promise { promise in
                 let imports = try args.imports
                 if case .object(let object) = args.first, let module = object.hostState as? Compiled {
-                    return { host in
+                    try host.enqueue(promise) { host in
                         .object(try host.wrap("Instance", host.instantiate(module, imports: imports)))
                     }
-                }
-                let bytes = try host.bytes(args.first ?? .undefined)
-                return { host in
-                    let module = try host.compile(bytes)
-                    let instance = try host.instantiate(module, imports: imports)
-                    let result = try host.context.makeObject()
-                    result["module"] = .object(try host.wrap("Module", module))
-                    result["instance"] = .object(try host.wrap("Instance", instance))
-                    return .object(result)
+                } else {
+                    let bytes = try host.bytes(args.first ?? .undefined)
+                    try host.enqueue(promise) { try $0.process(bytes, for: .instantiate(imports)) }
                 }
             }
         }
     }
 
-    /// Copy BufferSource input in the caller's turn. Link, run the start function and
-    /// settle on a subsequent job, retaining the original script exception on rejection.
-    private func promise(
-        _ prepare: () throws -> (WebAssemblyHost) throws -> JSValue
-    ) throws -> JSValue {
+    private enum Operation {
+        case compile
+        case instantiate(JSValue)
+    }
+
+    private func installStreaming(
+        _ name: String,
+        consume: @escaping (JSValue) throws -> [UInt8],
+        operation: @escaping ([JSValue]) throws -> Operation
+    ) {
+        method(name, on: namespace, length: 1) { host, args in
+            try host.promise { promise in
+                guard let source = args.first else { throw JSError.type("A response is required") }
+                // Web IDL adopts the source before converting imports. If conversion
+                // fails, the queued reaction must leave the response untouched.
+                var pending: Operation?
+                try host.context.observePromise(source) { [weak host] result in
+                    guard let host, let pending else { return }
+                    do {
+                        let bytes = try consume(result.get())
+                        try host.enqueue(promise) { try $0.process(bytes, for: pending) }
+                    } catch {
+                        try host.context.reject(promise, because: error)
+                    }
+                }
+                pending = try operation(args)
+            }
+        }
+    }
+
+    private func process(_ bytes: [UInt8], for operation: Operation) throws -> JSValue {
+        let module = try compile(bytes)
+        let value = JSValue.object(try wrap("Module", module))
+        guard case .instantiate(let imports) = operation else { return value }
+        let instance = try instantiate(module, imports: imports)
+        let result = try context.makeObject()
+        result["module"] = value
+        result["instance"] = .object(try wrap("Instance", instance))
+        return .object(result)
+    }
+
+    private func promise(_ start: (JSHostPromise) throws -> Void) throws -> JSValue {
         let promise = try context.makePromise()
         do {
-            let operation = try prepare()
-            try context.enqueueMicrotask { [weak self] in
-                guard let self else { return }
-                do {
-                    try context.resolve(promise, with: operation(self))
-                } catch {
-                    try context.reject(promise, because: error)
-                }
-            }
+            try start(promise)
         } catch {
             try context.reject(promise, because: error)
         }
         return promise.value
+    }
+
+    /// BufferSource copying or response consumption precedes the job that
+    /// compiles, reads imports and runs the start function.
+    private func enqueue(
+        _ promise: JSHostPromise,
+        _ operation: @escaping (WebAssemblyHost) throws -> JSValue
+    ) throws {
+        try context.enqueueMicrotask { [weak self] in
+            guard let self else { return }
+            do {
+                try context.resolve(promise, with: operation(self))
+            } catch {
+                try context.reject(promise, because: error)
+            }
+        }
     }
 
     private func bytes(_ source: JSValue) throws -> [UInt8] {

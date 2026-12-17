@@ -44,6 +44,17 @@ final class ScriptResponse {
         return state
     }
 
+    static func consumeWebAssembly(_ value: JSValue) throws -> [UInt8] {
+        let response = try require(value)
+        // The WebAssembly Web API compares the whole field, including any parameters.
+        guard let type = response.contentType?.trimmingCharacters(in: CharacterSet(charactersIn: " \t")),
+            type.utf8.allSatisfy({ $0 < 128 }), type.lowercased() == "application/wasm"
+        else { throw JSError.type("Expected application/wasm") }
+        guard response.type == "basic" || response.type == "cors" || response.type == "default", response.ok
+        else { throw JSError.type("Expected an accessible, successful response") }
+        return Array(try response.consume())
+    }
+
     private let prototype: JSObject
     private let headers = JSHostSlot("headers")
 

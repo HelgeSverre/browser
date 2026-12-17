@@ -219,6 +219,16 @@ struct WorkerLoadingTests {
         try await drain(page, until: "passed")
     }
 
+    @Test(arguments: [false, true])
+    func webAssemblyConsumesFetchResponsesInTheCallingRealm(inWorker: Bool) async throws {
+        let page = try await load(
+            inWorker
+                ? "const w = new Worker('wasm.js'); w.onmessage = e => document.title = e.data;"
+                : WorkerTransport.wasmChecks
+        )
+        try await drain(page, until: "passed")
+    }
+
     @Test func nativeBodyReadsUseOriginalMetadataAndConsumeTheScriptBody() async throws {
         let page = try await load(
             """
@@ -285,6 +295,44 @@ struct WorkerLoadingTests {
 }
 
 private final class WorkerTransport: URLProtocol, @unchecked Sendable {
+    static let wasmChecks = """
+        async function checkModules() {
+          const W = WebAssembly, type = e => e instanceof TypeError;
+          const response = await fetch("callback.wasm");
+          response.arrayBuffer = () => { throw 1; };
+          response.headers.get = () => "text/plain";
+          if (await W.instantiateStreaming(response, null).catch(type) !== true || response.bodyUsed) return "imports";
+          const pending = W.compileStreaming(response);
+          if (response.bodyUsed || !(await pending instanceof W.Module) || !response.bodyUsed) return "compile";
+          if (await response.text().catch(type) !== true) return "second read";
+          const imports = {e: {f: n => n * 2}};
+          const pair = await W.instantiateStreaming(fetch("https://other.example.test/dir/callback.wasm"), imports);
+          if (!(pair.module instanceof W.Module) || !(pair.instance instanceof W.Instance) ||
+              pair.instance.exports.g(4) !== 9) return "instantiate";
+          for (const path of ["wrong.js", "untyped", "parameters", "semicolon", "unavailable"]) {
+            const r = await fetch(path);
+            r.headers.get = () => "application/wasm";
+            Object.defineProperty(r, "ok", {value: true});
+            if (await W.compileStreaming(r).catch(type) !== true || r.bodyUsed) return path;
+          }
+          const used = await fetch("callback.wasm");
+          await used.arrayBuffer();
+          if (await W.instantiateStreaming(used, imports).catch(type) !== true) return "used";
+          const invalid = await fetch("invalid.wasm"), token = {};
+          const throwing = {get e() { throw token; }};
+          const bad = await W.instantiateStreaming(invalid, throwing).catch(e => e);
+          if (!(bad instanceof W.CompileError) || !invalid.bodyUsed) return "bytes";
+          const reason = await W.instantiateStreaming(fetch("callback.wasm"), throwing).catch(e => e);
+          if (reason !== token) return "getter";
+          const link = await W.instantiateStreaming(fetch("callback.wasm"), {e: {f: 2}}).catch(e => e);
+          if (!(link instanceof W.LinkError)) return "link";
+          const trap = await W.instantiateStreaming(fetch("trap.wasm")).catch(e => e);
+          return trap instanceof W.RuntimeError ? "passed" : "start";
+        }
+        const report = result => typeof document === "undefined" ? postMessage(result) : document.title = result;
+        checkModules().then(report, e => report(String(e)));
+        """
+
     static let bodyChecks = """
         async function checkBodies() {
           const empty = await fetch("empty"), data = await fetch("/api/data"), none = await fetch("none");
@@ -326,7 +374,24 @@ private final class WorkerTransport: URLProtocol, @unchecked Sendable {
         var status = 200
         var headers = ["Content-Type": "text/javascript"]
         var body = ""
+        var binary: Data?
         switch url.path {
+        case "/dir/wasm.js": body = Self.wasmChecks
+        case "/dir/callback.wasm", "/dir/unavailable":
+            headers["Content-Type"] = " \tApplication/WASM\t "
+            headers["Access-Control-Allow-Origin"] = "*"
+            if url.path == "/dir/unavailable" { status = 503 }
+            binary = Data(ScriptWebAssemblyTests.callbackBytes)
+        case "/dir/invalid.wasm": headers["Content-Type"] = "application/wasm"
+        case "/dir/trap.wasm":
+            headers["Content-Type"] = "application/wasm"
+            // The start function executes unreachable.
+            binary = Data([
+                0, 97, 115, 109, 1, 0, 0, 0, 1, 4, 1, 96, 0, 0, 3, 2, 1, 0, 8, 1, 0, 10, 5, 1, 3, 0, 0, 11,
+            ])
+        case "/dir/untyped": headers = [:]
+        case "/dir/parameters": headers["Content-Type"] = "application/wasm; charset=utf-8"
+        case "/dir/semicolon": headers["Content-Type"] = "application/wasm;"
         case "/dir/bodies.js": body = Self.bodyChecks
         case "/dir/empty": break
         case "/dir/none": status = 204
@@ -446,7 +511,7 @@ private final class WorkerTransport: URLProtocol, @unchecked Sendable {
         }
         let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: headers)!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-        client?.urlProtocol(self, didLoad: Data(body.utf8))
+        client?.urlProtocol(self, didLoad: binary ?? Data(body.utf8))
         client?.urlProtocolDidFinishLoading(self)
     }
 }

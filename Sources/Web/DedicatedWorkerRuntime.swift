@@ -188,7 +188,10 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
             context.setInterruptionCheck(stopped)
             DOMException.install(in: context)
             textEncoding = TextEncodingInstaller(context: context)
-            webAssembly = WebAssemblyHost(context: context)
+            webAssembly = WebAssemblyHost(
+                context: context,
+                consumeResponse: ScriptResponse.consumeWebAssembly
+            )
             let interfaces = EventInterfaces(context: context)
             let scope = context.installHostInterface(
                 "WorkerGlobalScope",

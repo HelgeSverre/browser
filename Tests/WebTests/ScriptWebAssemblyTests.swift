@@ -6,11 +6,51 @@ import Web
 @Suite("WebAssembly in a script realm")
 struct ScriptWebAssemblyTests {
     // Import e.f: i32 -> i32 and export g(x) = f(x) + 1.
-    private let callbackModule = """
-        new Uint8Array([0,97,115,109,1,0,0,0, 1,6,1,96,1,127,1,127,
-                        2,7,1,1,101,1,102,0,0, 3,2,1,0, 7,5,1,1,103,0,1,
-                        10,11,1,9,0,32,0,16,0,65,1,106,11])
-        """
+    static let callbackBytes: [UInt8] = [
+        0, 97, 115, 109, 1, 0, 0, 0, 1, 6, 1, 96, 1, 127, 1, 127,
+        2, 7, 1, 1, 101, 1, 102, 0, 0, 3, 2, 1, 0, 7, 5, 1, 1, 103, 0, 1,
+        10, 11, 1, 9, 0, 32, 0, 16, 0, 65, 1, 106, 11,
+    ]
+    private var callbackModule: String { "new Uint8Array(\(Self.callbackBytes))" }
+
+    @Test func streamingAdoptsSourcesAndRejectsWithOriginalValues() async throws {
+        let page = Page(
+            html: """
+                <script>
+                  const W = WebAssembly, token = {}, rejected = Promise.reject(token);
+                  rejected.then = () => { throw 1; };
+                  const same = error => error === token, type = error => error instanceof TypeError;
+                  let read = false;
+                  const source = { get then() { read = true; return () => {}; } };
+                  Promise.all([
+                    W.compileStreaming(rejected).catch(same),
+                    W.instantiateStreaming({ then(resolve, reject) { reject(token); } }).catch(same),
+                    W.compileStreaming(Object.create(Response.prototype)).catch(type),
+                    W.compileStreaming().catch(type),
+                    W.instantiateStreaming(source, null).catch(type),
+                    read
+                  ]).then(checks => document.title = String(checks.every(v => v === true)));
+                </script>
+                """,
+            url: URL(string: "https://example.test/")!
+        )
+        defer { page.close() }
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "true")
+    }
+
+    @Test func streamingSourceConversionPreservesExecutionLimits() async {
+        let worker = DedicatedWorkerRuntime(limits: .init(execution: .init(maximumSteps: 128)))
+        defer { worker.terminate() }
+        let result = await worker.run(
+            "WebAssembly.compileStreaming({get then() {while (true) {}}}).catch(() => {})"
+        )
+        guard case .failure(.budgetExceeded) = result else {
+            Issue.record("Expected an interrupted worker task, got \(result)")
+            return
+        }
+    }
 
     @Test func asyncInstantiationCopiesViewBytesBeforeReturningAndCallsImports() async throws {
         let page = Page(
