@@ -113,6 +113,74 @@ import Testing
         )
     }
 
+    @Test func clonedNodesHaveIndependentDataAndNoListenersOrExpandos() async throws {
+        try await check(
+            "<x-item title=a id=b>one<!--two--></x-item>",
+            """
+            class Item extends HTMLElement {}
+            customElements.define("x-item", Item);
+            const item = root.firstChild, clone = Node.prototype.cloneNode;
+            check(clone.length === 0 && rejects("TypeError", () => clone.call(Object.create(Node.prototype))),
+              "receiver");
+            const shallow = item.cloneNode();
+            check(shallow instanceof Item && !shallow.firstChild && !shallow.parentNode &&
+              shallow.ownerDocument === document &&
+              shallow.getAttributeNames().join() === "title,id", "shallow copy");
+            let calls = 0;
+            item.note = 1;
+            item.addEventListener("ping", () => calls++);
+            const deep = clone.call(item, {});
+            check(deep.isEqualNode(item) && deep.firstChild !== item.firstChild &&
+              deep.firstChild.parentNode === deep && !deep.isConnected, "independent subtree");
+            const attr = deep.attributes[0].cloneNode();
+            deep.attributes[0].value = "new";
+            deep.firstChild.data = "changed";
+            deep.dispatchEvent(new Event("ping"));
+            item.dispatchEvent(new Event("ping"));
+            check(!attr.ownerElement && attr.ownerDocument === document && attr.value === "a" &&
+              item.getAttribute("title") === "a" && item.textContent === "one" &&
+              calls === 1 && deep.note === undefined, "isolation");
+            """
+        )
+    }
+
+    @Test func cloningUsesTheDestinationDocumentForHostedTrees() async throws {
+        try await check(
+            "<template><i>text</i></template>",
+            """
+            const template = root.firstChild;
+            const shadow = root.attachShadow({mode: "open", clonable: true});
+            shadow.append(template.content.cloneNode(true));
+            const shallow = root.cloneNode();
+            check(!shallow.firstChild && shallow.shadowRoot.host === shallow &&
+              shallow.shadowRoot.firstChild.textContent === "text", "clonable shadow tree");
+            check(rejects("NotSupportedError", () => shadow.cloneNode(true)), "shadow root");
+            check(!template.cloneNode().content.firstChild, "shallow template");
+            history.pushState(null, "", "/new");
+            const doc = document.cloneNode(true), host = doc.querySelector("section");
+            const content = host.firstChild.content;
+            check(doc.URL === document.URL && doc.defaultView === null && host.ownerDocument === doc &&
+              host.shadowRoot.firstChild.ownerDocument === doc, "cloned document");
+            check(content.ownerDocument !== doc && content.ownerDocument !== template.content.ownerDocument &&
+              content.firstChild.ownerDocument === content.ownerDocument &&
+              content.firstChild.textContent === "text", "inert owner");
+            """
+        )
+    }
+
+    @Test func deepCloningLimitsRetainedDescendants() async throws {
+        try await check(
+            "<template><i></i></template>",
+            """
+            const template = root.firstChild;
+            check(rejects("RangeError", () => {
+              for (let i = 0; i < 16; ++i) template.content.append(template.cloneNode(true).content);
+            }), "unwrapped template descendants count toward the document limit");
+            check(template.content.firstChild.localName === "i", "source remains intact");
+            """
+        )
+    }
+
     @Test func elementNavigationTracksDirectChildrenAcrossMovesAndRemovals() async throws {
         try await check(
             "start<i id=one><b></b></i>text<!--note--><svg></svg>end",
@@ -847,6 +915,34 @@ import Testing
         )
     }
 
+    @Test func prependUsesTheFirstChildRemainingAfterConversionAndMoves() async throws {
+        try await check(
+            "<i></i><b></b><u></u>",
+            """
+            const [a, b] = root.children, fragment = document.createDocumentFragment();
+            const observer = new MutationObserver(() => {});
+            observer.observe(root, {childList: true});
+            check(root.prepend() === undefined && !observer.takeRecords().length, "no arguments");
+            fragment.prepend("tail");
+            const marker = document.createComment("here");
+            root.prepend(a, b, {toString() { root.insertBefore(marker, a); return "text"; }}, a, fragment);
+            check(root.innerHTML === "<b></b>text<i></i>tail<!--here--><u></u>" && !fragment.firstChild, "order");
+            observer.takeRecords();
+            root.prepend(a, b, a);
+            const records = observer.takeRecords(), added = records[records.length - 1];
+            check(root.firstChild === b && b.nextSibling === a && added.previousSibling === null &&
+              added.nextSibling.data === "text" && added.addedNodes[1] === a, "remaining sibling");
+            const doc = document.implementation.createHTMLDocument(), html = doc.documentElement;
+            check(rejects("HierarchyRequestError", () => doc.prepend(marker, doc.doctype)) &&
+              marker.parentNode === root, "doctype cannot enter the temporary fragment");
+            doc.doctype.remove();
+            doc.prepend(marker, html);
+            check(doc.firstChild === marker && marker.ownerDocument === doc && doc.documentElement === html,
+              "moving the document element");
+            """
+        )
+    }
+
     @Test func replacingChildrenMovesNodesAndGroupsTheDestinationMutation() async throws {
         try await check(
             "<i></i><div>old<b></b></div>",
@@ -881,6 +977,9 @@ import Testing
             const html = document.documentElement, text = root.firstChild, next = document.createElement('main');
             check(text.replaceChildren === undefined &&
               rejects('TypeError', () => Element.prototype.replaceChildren.call(text)), "receiver");
+            check(rejects('TypeError', () => Element.prototype.prepend.call(document, text)) &&
+              rejects('HierarchyRequestError', () => document.prepend(text, next)) &&
+              root.firstChild === text && !next.parentNode, "invalid prepend");
             check(rejects('TypeError', () => root.replaceChildren(text, Symbol())) &&
               rejects('HierarchyRequestError', () => root.replaceChildren(html)) &&
               root.firstChild === text, "unchanged after conversion or cycle error");

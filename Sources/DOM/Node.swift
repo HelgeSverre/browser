@@ -111,7 +111,7 @@ public final class Node: DOMEventTarget {
     package weak var documentWindow: DOMEventTarget?
     /// HTML §4.12.1. Parser-created scripts start with this flag cleared.
     package enum ScriptState {
-        case unprepared, parserInserted, started
+        case unprepared, parserInserted, parserStarted, started
     }
     package var scriptState: ScriptState = .unprepared
     package var forceAsync = false
@@ -248,15 +248,25 @@ public final class Node: DOMEventTarget {
     }
 
     package enum ChildInsertion {
+        case prepend
         case before(Node?)
         case replace(Node)
         case replaceAll
 
         package func removedChildren(of parent: Node) -> [Node] {
             switch self {
-            case .before: []
+            case .prepend, .before: []
             case .replace(let child): [child]
             case .replaceAll: parent.children
+            }
+        }
+
+        fileprivate func reference(in children: [Node]) -> Node? {
+            switch self {
+            case .prepend: children.first
+            case .before(let sibling): sibling
+            case .replace(let child): child.nextSibling
+            case .replaceAll: nil
             }
         }
     }
@@ -303,27 +313,31 @@ public final class Node: DOMEventTarget {
             remaining -= 1
             ancestor = current.parent ?? current.documentFragmentHost
         }
-        let reference: Node?
-        switch position {
-        case .before(let sibling):
-            if let sibling, sibling.parent !== self { throw .notFound }
-            reference = sibling
-        case .replace(let child):
-            guard child.parent === self else { throw .notFound }
-            reference = child.nextSibling
-        case .replaceAll: reference = nil
-        }
+        if case .before(let sibling?) = position, sibling.parent !== self { throw .notFound }
+        if case .replace(let child) = position, child.parent !== self { throw .notFound }
         let additions = Self.insertionNodes(nodes)
-        guard additions.allSatisfy({ $0.tag != "#document" && $0.fits(depth: remaining) }) else {
+        let acceptsDoctype = tag == "#document" && nodes.count == 1
+        guard
+            additions.allSatisfy({
+                $0.tag != "#document" && ($0.tag != "#doctype" || acceptsDoctype) && $0.fits(depth: remaining)
+            })
+        else {
             throw .hierarchyRequest
         }
         if tag == "#document" {
             var result = children
             switch position {
-            case .before: break
+            case .prepend, .before:
+                // Multiple arguments first move into a temporary fragment.
+                // Validate the projected document without detaching them yet.
+                if nodes.count > 1 {
+                    let moved = Set(nodes.map(ObjectIdentifier.init))
+                    result.removeAll { moved.contains(ObjectIdentifier($0)) }
+                }
             case .replace(let child): result.removeAll { $0 === child }
             case .replaceAll: result = []
             }
+            let reference = position.reference(in: result)
             let index = reference.flatMap { node in result.firstIndex { $0 === node } } ?? result.endIndex
             result.insert(contentsOf: additions, at: index)
             var hasDoctype = false
@@ -338,11 +352,7 @@ public final class Node: DOMEventTarget {
                     hasElement = true
                 }
             }
-        } else if additions.contains(where: { $0.tag == "#doctype" }) {
-            throw .hierarchyRequest
         }
-        // Inserting a node before itself still removes and reinserts it.
-        let next = reference === nodes.first ? reference?.nextSibling : reference
         for child in nodes {
             if child.isDocumentFragment {
                 child.updateChildren(adding: [], removing: child.children)
@@ -350,6 +360,10 @@ public final class Node: DOMEventTarget {
                 child.parent?.remove(child)
             }
         }
+        // Prepend targets the first child left after the moves. A single node
+        // inserted before itself still moves through removal and reinsertion.
+        let reference = position.reference(in: children)
+        let next = reference === nodes.first ? reference?.nextSibling : reference
         updateChildren(adding: additions, removing: position.removedChildren(of: self), before: next)
         return additions
     }

@@ -57,6 +57,9 @@ public struct JSExecutionLimits: Sendable, Equatable {
     /// The largest number of language jobs one host checkpoint may execute.
     public var maximumJobsPerCheckpoint: Int
 
+    /// Array and proxy walks keep an independent ceiling even on larger script stacks.
+    var maximumTraversalDepth: Int { min(maximumCallDepth, 256) }
+
     public init(
         maximumSourceLength: Int = 1_000_000,
         maximumTokens: Int = 100_000,

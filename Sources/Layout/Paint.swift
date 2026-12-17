@@ -453,12 +453,24 @@ extension DecodedImage {
             destination.width * scale * 2 <= CGFloat(bitmap.width),
             destination.height * scale * 2 <= CGFloat(bitmap.height)
         else { return nil }
-        let source = CGRect(
-            x: (visible.minX - destination.minX) * CGFloat(bitmap.width) / destination.width,
-            y: (visible.minY - destination.minY) * CGFloat(bitmap.height) / destination.height,
-            width: visible.width * CGFloat(bitmap.width) / destination.width,
-            height: visible.height * CGFloat(bitmap.height) / destination.height
-        )
+        func region(in image: CGImage) -> CGRect {
+            CGRect(
+                x: (visible.minX - destination.minX) * CGFloat(image.width) / destination.width,
+                y: (visible.minY - destination.minY) * CGFloat(image.height) / destination.height,
+                width: visible.width * CGFloat(image.width) / destination.width,
+                height: visible.height * CGFloat(image.height) / destination.height
+            )
+        }
+        let source = region(in: bitmap)
+        // An aligned crop already contains complete mip blocks. Otherwise
+        // start the filter at the finer level's own enclosing pixel edges.
+        if let cropSource {
+            let detail = region(in: cropSource)
+            let blocks = source.integral.applying(CGAffineTransform(scaleX: 2, y: 2))
+            if detail.integral != blocks {
+                return .image(cropSource, visible, sampling: .cropped(detail))
+            }
+        }
         return .image(bitmap, visible, sampling: .cropped(source))
     }
 }

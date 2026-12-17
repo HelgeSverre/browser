@@ -58,7 +58,9 @@ extension Node {
     /// and data blocks can still become scripts after a subsequent mutation.
     func prepareScript(in document: Node, parser: Bool) -> DocumentScript? {
         guard htmlInterface == .webHTMLScriptElement,
-            scriptState == (parser ? .parserInserted : .unprepared)
+            parser
+                ? (scriptState == .parserInserted || scriptState == .parserStarted)
+                : scriptState == .unprepared
         else { return nil }
         // HTML preparation releases parser ownership before the empty-source
         // and type checks. A later mutation can retry those scripts as async.
@@ -70,7 +72,7 @@ extension Node {
         // Parser scripts stay parser-owned across moves. A fresh Page.prepare
         // can replay them in a new realm without replaying dynamic scripts.
         if parser { forceAsync = false }
-        scriptState = parser ? .parserInserted : .started
+        scriptState = parser ? .parserStarted : .started
         guard root === document, nodeDocument === document else { return nil }
         return DocumentScript(self)
     }
