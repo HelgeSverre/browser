@@ -895,6 +895,13 @@
          null,
          {}
         ]
+       ],
+       "selection.html": [
+        "1f5c8378ff0c3c8b5747686295cd4dee3717ebf7",
+        [
+         null,
+         {}
+        ]
        ]
       },
       "resetting-a-form": {
@@ -988,6 +995,71 @@
        ],
        "selected-index.html": [
         "8f99e90ce6a31f49b3a4225d551d97719250f470",
+        [
+         null,
+         {}
+        ]
+       ]
+      },
+      "textfieldselection": {
+       "defaultSelection.html": [
+        "ed53fc5ed685e188d86ab1fe26ee717dbdec6ab5",
+        [
+         null,
+         {}
+        ]
+       ],
+       "selection-after-content-change.html": [
+        "60390085c6d93475ac94d880bc976995561740fc",
+        [
+         null,
+         {}
+        ]
+       ],
+       "selection-not-application-textarea.html": [
+        "48c6313f3241ff7f7afd2e188e90257860a2f355",
+        [
+         null,
+         {}
+        ]
+       ],
+       "selection-start-end-extra.html": [
+        "c8ba83bb988006daec57eb2f0ccf9e9dcf421f5d",
+        [
+         null,
+         {}
+        ]
+       ],
+       "selection-start-end.html": [
+        "768bce41298e6400371819f25cefbb42d62281af",
+        [
+         null,
+         {}
+        ]
+       ],
+       "selection-value-interactions.html": [
+        "0fd8a5b182c6aac3e8ad39ef4ca206642260351c",
+        [
+         null,
+         {}
+        ]
+       ],
+       "setSelectionRange.html": [
+        "bdf52a77f873069e2e49972e4ea484555f59975b",
+        [
+         null,
+         {}
+        ]
+       ],
+       "textfieldselection-setRangeText.html": [
+        "b435fe78813333df2b791045db220935d0e03cc2",
+        [
+         null,
+         {}
+        ]
+       ],
+       "textfieldselection-setSelectionRange.html": [
+        "3aba6b7adb347c508e34d3e895e316b0cb453a90",
         [
          null,
          {}

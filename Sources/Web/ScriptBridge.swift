@@ -44,6 +44,8 @@ final class ScriptBridge {
     let animationFrames: ScriptAnimationFrames
     private let performance: PerformanceTimeline
     let messages: ScriptMessageQueue
+    private var selectionEvents: [(target: Node, type: String)] = []
+    private var pendingSelectionChanges = Set<ObjectIdentifier>()
     let fetches = ScriptFetches()
     var workers: WorkerHost?
     var policy: ScriptPolicy
@@ -179,6 +181,9 @@ final class ScriptBridge {
         context.installGlobalInterface("Window", inheriting: events.targetPrototype)
         let host = context.makeHostObject(prototype: nodeInterfaces.prototype(for: document))
         document.documentWindow = windowTarget
+        document.textSelectionDidChange = { [weak self] control, explicit in
+            self?.queueSelectionEvents(on: control, explicit: explicit)
+        }
         objects[ObjectIdentifier(windowTarget)] = window
         window["document"] = bind(document, to: host, origin: HTTPOrigin(location.url))
         _ = customElements
@@ -259,6 +264,19 @@ final class ScriptBridge {
         currentScript = previous
     }
 
+    /// Selection API §6.2 coalesces selectionchange per target. HTML's select
+    /// event gets its own task for each explicit change of extent or direction.
+    private func queueSelectionEvents(on control: Node, explicit: Bool) {
+        guard selectionEvents.count < 4096 else {
+            reportException(JSError.budgetExceeded("Selection event capacity exceeded"))
+            return
+        }
+        if pendingSelectionChanges.insert(ObjectIdentifier(control)).inserted {
+            selectionEvents.append((control, "selectionchange"))
+        }
+        if explicit { selectionEvents.append((control, "select")) }
+    }
+
     var nextTaskDeadline: ContinuousClock.Instant? {
         let task = nextNonRenderingDeadline
         guard let frame = animationFrames.nextDeadline else { return task }
@@ -272,7 +290,7 @@ final class ScriptBridge {
         if let reply = fetches.nextDeadline { deadline = min(deadline ?? reply, reply) }
         if let event = audio.nextDeadline { deadline = min(deadline ?? event, event) }
         if let ready = history.nextDeadline { deadline = min(deadline ?? ready, ready) }
-        if messages.hasPending || workers?.hasEvents == true {
+        if !selectionEvents.isEmpty || messages.hasPending || workers?.hasEvents == true {
             let now = timers.now()
             deadline = min(deadline ?? now, now)
         }
@@ -313,6 +331,12 @@ final class ScriptBridge {
         }
         if let ready = history.nextDeadline, ready == nextNonRenderingDeadline {
             try history.deliver(in: self)
+            return
+        }
+        if !selectionEvents.isEmpty {
+            let (target, type) = selectionEvents.removeFirst()
+            if type == "selectionchange" { pendingSelectionChanges.remove(ObjectIdentifier(target)) }
+            try target.dispatchEvent(DOMEvent(type: type, bubbles: true))
             return
         }
         if messages.hasPending {
@@ -357,7 +381,12 @@ final class ScriptBridge {
         eventListeners.removeAll()
         mediaQueryLists.removeAll()
         mediaEvents.removeAll()
-        if document.documentWindow === windowTarget { document.documentWindow = nil }
+        if document.documentWindow === windowTarget {
+            document.documentWindow = nil
+            document.textSelectionDidChange = nil
+        }
+        selectionEvents.removeAll()
+        pendingSelectionChanges.removeAll()
         continuation = nil
         context.promiseRejectionTracker = nil
         _ = rejections.drain()

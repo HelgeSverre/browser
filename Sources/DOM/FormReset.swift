@@ -25,6 +25,7 @@ extension Node {
         let prior = controlValue
         // A clean value follows the latest default through the usual sanitizer.
         valueState = nil
+        clampTextSelection()
         if !prior.utf8.elementsEqual(controlValue.utf8) { formControlStateChanged() }
     }
 
