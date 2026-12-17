@@ -53,12 +53,19 @@ final class ScriptBridge {
     var needsLayout = false {
         didSet {
             if needsLayout {
+                clientGeometry?.invalidate()
                 cachedNames = nil
                 authorSheets.invalidate()
             }
         }
     }
-    var dataAttributesChanged = false
+    var dataAttributesChanged = false {
+        didSet {
+            if dataAttributesChanged { clientGeometry?.invalidate() }
+        }
+    }
+    var clientGeometry: ClientGeometry?
+    let rectangles: RectangleInterfaces
     var titleChanged = false
     let windowTarget: DOMEventTarget
     var window: JSObject { context.globalObject }
@@ -122,6 +129,7 @@ final class ScriptBridge {
         self.computedStyle = computedStyle
         location = DocumentLocation(url: url)
         datasetPrototype = context.installHostInterface("DOMStringMap")
+        rectangles = RectangleInterfaces(context)
         ruleInterfaces = RuleInterfaces(context)
         textEncoding = TextEncodingInstaller(context: context)
         webAssembly = WebAssemblyHost(context: context, consumeResponse: ScriptResponse.consumeWebAssembly)
@@ -174,6 +182,7 @@ final class ScriptBridge {
         fetches.install(in: context) { [weak self] in
             (self?.location.url ?? url, self?.policy ?? policy)
         }
+        ScriptXMLHttpRequest.install(in: self)
         workers = WorkerHost(
             context: context,
             base: url,

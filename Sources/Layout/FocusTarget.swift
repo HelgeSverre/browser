@@ -271,7 +271,7 @@ struct InteractionGeometry {
 }
 
 extension Array where Element == CGRect {
-    fileprivate mutating func appendFragment(_ rect: CGRect) {
+    mutating func appendFragment(_ rect: CGRect) {
         if let previous = last, previous.minY == rect.minY, previous.height == rect.height,
             previous.maxX >= rect.minX, rect.maxX >= previous.minX
         {

@@ -75,7 +75,7 @@ package enum WebTextEncoding {
 final class TextEncodingInstaller {
     private final class EncoderState {}
 
-    private final class DecoderState {
+    final class DecoderState {
         let fatal: Bool
         let ignoreBOM: Bool
         var pending: [UInt8] = []
@@ -248,7 +248,7 @@ final class TextEncodingInstaller {
         return (read, bytes)
     }
 
-    private static func decode(_ input: [UInt8], state: DecoderState, stream: Bool) throws -> String {
+    static func decode(_ input: [UInt8], state: DecoderState, stream: Bool) throws -> String {
         var bytes = state.pending
         bytes += input
         state.pending = []

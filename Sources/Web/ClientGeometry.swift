@@ -1,0 +1,35 @@
+import DOM
+import Foundation
+import Layout
+
+/// Keep the viewport, but don't prolong the lifetime of a paint tree. A document
+/// that never reads geometry never indexes fragments or triggers a reflow here.
+final class ClientGeometry {
+    private weak var layout: LayoutEngine?
+    private var viewport: LayoutViewport?
+    private var fragments: [ObjectIdentifier: [CGRect]]?
+    private let rebuild: (LayoutViewport) -> LayoutEngine?
+
+    init(rebuild: @escaping (LayoutViewport) -> LayoutEngine?) {
+        self.rebuild = rebuild
+    }
+
+    func didPresent(_ layout: LayoutEngine, viewport: LayoutViewport) {
+        self.layout = layout
+        self.viewport = viewport
+        fragments = nil
+    }
+
+    func invalidate() {
+        layout = nil
+        fragments = nil
+    }
+
+    func rects(for node: Node) -> [CGRect] {
+        guard let viewport else { return [] }
+        if fragments == nil {
+            fragments = (layout ?? rebuild(viewport))?.clientRects(scroll: viewport.scroll)
+        }
+        return fragments?[ObjectIdentifier(node)] ?? []
+    }
+}

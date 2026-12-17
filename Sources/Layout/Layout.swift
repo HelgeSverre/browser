@@ -47,6 +47,12 @@ public final class LayoutEngine {
     private var userActionMatcher: UserActionMatcher?
     private let embeddedContentProvider: EmbeddedContentProvider?
     private let didPaint: ((CGSize, LayoutResult) -> Void)?
+    package var didPresent: ((LayoutEngine, LayoutViewport) -> Void)?
+
+    package func clientRects(scroll: Double) -> [ObjectIdentifier: [CGRect]] {
+        root.clientRects(scroll: scroll, scale: engine.scale, viewport: engine.viewport)
+    }
+
     public var contentHeight: Double { root.frame.height }
     public convenience init(
         _ document: Node,
@@ -179,6 +185,17 @@ public final class LayoutEngine {
             selection: selection,
             observesGeometry: observer != nil
         )
+        if publishesGeometry, let didPresent {
+            didPresent(
+                self,
+                LayoutViewport(
+                    size: engine.viewport,
+                    scroll: scroll,
+                    scale: engine.scale,
+                    scrollbarStyle: engine.scrollbarStyle
+                )
+            )
+        }
         observer?(engine.viewport, result)
         return result
     }

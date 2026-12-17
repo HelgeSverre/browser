@@ -298,11 +298,7 @@ struct WorkerLoadingTests {
         defer { WorkerTransport.held.withLock { $0 = nil } }
         if ending == .closed {
             page.close()
-            let deadline = ContinuousClock.now + .seconds(2)
-            while !WorkerTransport.cancelled.withLock({ $0 }), ContinuousClock.now < deadline {
-                try await Task.sleep(for: .milliseconds(1))
-            }
-            #expect(WorkerTransport.cancelled.withLock { $0 })
+            try await waitForCancellation()
             return
         }
         // A malformed section is a compile error only if the transfer succeeds.
@@ -314,6 +310,168 @@ struct WorkerLoadingTests {
         }
         stream.client?.urlProtocolDidFinishLoading(stream)
         try await waitForTitle(page, ending == .complete ? "reading/import/9" : "readingCompileError")
+    }
+
+    @Test(arguments: [Ending.complete, .disconnected, .closed])
+    func requestStreamsBeforeCompletionAndFiltersResponseHeaders(ending: Ending) async throws {
+        let page = try await load(
+            """
+            const x = new XMLHttpRequest(), seen = [];
+            x.onreadystatechange = () => {
+              if (seen[seen.length - 1] !== x.readyState) seen.push(x.readyState);
+              if (x.readyState === x.HEADERS_RECEIVED && (x.status !== 200 || x.responseText !== ""))
+                seen.push("bad headers");
+              document.title = x.readyState === x.LOADING ? x.responseText : seen.join("/");
+            };
+            x.addEventListener("load", function (e) {
+              if (e instanceof ProgressEvent && e.target === x && this === x && e.isTrusted &&
+                  e.loaded === 7 && e.total === 7 && e.lengthComputable && x.response === x.responseText &&
+                  x.getResponseHeader("X-Value") === "ok" && x.getResponseHeader("set-cookie") === null &&
+                  x.getAllResponseHeaders().includes("x-value: ok\\r\\n") &&
+                  !x.getAllResponseHeaders().includes("set-cookie") && x.responseURL.endsWith("/dir/held.txt"))
+                seen.push(x.status, x.response);
+            });
+            x.onerror = e => seen.push("error", x.status, e.loaded, x.responseText);
+            x.onloadend = () => document.title = seen.join("/");
+            document.cookie = "color=red; Path=/";
+            x.open("get", "held.txt#part");
+            x.send("ignored");
+            """
+        )
+        defer { page.close() }
+        try await waitForTitle(page, "mis")
+        let stream = try #require(WorkerTransport.held.withLock { $0?.transport })
+        defer { WorkerTransport.held.withLock { $0 = nil } }
+        #expect(stream.request.httpBody == nil)
+        #expect(stream.request.value(forHTTPHeaderField: "Cookie") == "color=red")
+        if ending == .closed {
+            page.close()
+            try await waitForCancellation()
+            return
+        }
+        if ending == .disconnected {
+            stream.client?.urlProtocol(stream, didFailWithError: URLError(.networkConnectionLost))
+            try await waitForTitle(page, "1/2/3/4/error/0/0/")
+            return
+        }
+        stream.client?.urlProtocol(stream, didLoad: Data("sing".utf8))
+        stream.client?.urlProtocolDidFinishLoading(stream)
+        try await waitForTitle(page, "1/2/3/4/200/missing")
+    }
+
+    @Test func requestAbortCanReopenForHeadWithoutOldReplies() async throws {
+        let page = try await load(
+            """
+            const x = new XMLHttpRequest(), events = [];
+            x.onreadystatechange = () => {
+              if (x.readyState === 3) x.abort();
+            };
+            x.onabort = () => {
+              events.push("abort", x.readyState, x.status, x.responseText);
+              x.open("HEAD", "detail");
+              x.send();
+            };
+            x.onload = () => events.push("load", x.status, x.responseText);
+            x.onloadend = () => { events.push("end"); document.title = events.join("/"); };
+            x.open("GET", "held.txt");
+            x.send();
+            """
+        )
+        defer { WorkerTransport.held.withLock { $0 = nil } }
+        try await drain(page, until: "abort/4/0//end/load/404//end")
+        #expect(WorkerTransport.requests.withLock { $0.map(\.httpMethod) } == ["GET", "HEAD"])
+        try await waitForCancellation()
+    }
+
+    private func waitForCancellation() async throws {
+        let deadline = ContinuousClock.now + .seconds(2)
+        while !WorkerTransport.cancelled.withLock({ $0 }), ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(1))
+        }
+        #expect(WorkerTransport.cancelled.withLock { $0 })
+    }
+
+    @Test(arguments: ["connect-src 'self'", "connect-src *"])
+    func requestPolicyFailuresDoNotExposeResponse(_ policy: String) async throws {
+        let page = try await load(
+            """
+            const x = new XMLHttpRequest(), events = [];
+            x.addEventListener("readystatechange", () => events.push(x.readyState));
+            x.onerror = () => events.push("error", x.status, x.responseURL, x.getAllResponseHeaders());
+            x.onloadend = () => document.title = events.join("/");
+            x.open("GET", "https://other.example.test/dir/detail");
+            x.send();
+            """,
+            policy: [policy]
+        )
+        try await drain(page, until: "1/4/error/0//")
+        #expect(WorkerTransport.requests.withLock { $0.count } == (policy == "connect-src *" ? 1 : 0))
+    }
+
+    @Test func requestInspectorRecordsOnlyTheNetworkTransferAndCORSFiltersScriptHeaders() async throws {
+        let log = NetworkLog()
+        log.isRecording = true
+        let page = Page(
+            html: """
+                <script>
+                  const x = new XMLHttpRequest();
+                  x.onload = () => {
+                    if (!x.getAllResponseHeaders().includes("x-hidden") && x.getResponseHeader("x-hidden") === null)
+                      document.title = x.getResponseHeader("x-visible") + "/" + x.responseText;
+                  };
+                  x.open("GET", "https://other.example.test/dir/public.txt");
+                  x.send();
+                </script>
+                """,
+            url: document
+        )
+        try await page.prepare(session: session, networkLog: log)
+        try await drain(page, until: "ok/value")
+        let records = log.snapshot.filter { $0.kind == .fetch }
+        #expect(records.count == 1)
+        #expect(records.first?.state == .finished)
+        #expect(records.first?.decodedSize == 5)
+    }
+
+    @Test func requestStateAndUnsupportedModesRejectBeforeNetworking() async throws {
+        let page = try await load(
+            """
+            const x = new XMLHttpRequest(), errors = [];
+            for (const run of [() => x.send(), () => x.open("GET", "detail", false),
+                () => x.open("POST", "detail"), () => x.open("TRACE", "detail"),
+                () => x.open("G ET", "detail"), () => x.open("GET", "https://[")]) {
+              try { run(); } catch (e) { errors.push(e.name); }
+            }
+            x.open("GET", "detail");
+            x.onloadstart = () => {
+              try { x.send(); } catch (e) { errors.push(e.name); }
+              x.abort();
+            };
+            x.send();
+            document.title = errors.join("/") + "/" + x.readyState;
+            """
+        )
+        defer { page.close() }
+        #expect(
+            page.title
+                == "InvalidStateError/InvalidAccessError/NotSupportedError/SecurityError/SyntaxError/SyntaxError/InvalidStateError/0"
+        )
+        #expect(WorkerTransport.requests.withLock { $0.isEmpty })
+    }
+
+    @Test func requestSharesFetchCapacityAndFailsAsynchronously() async throws {
+        let page = try await load(
+            """
+            for (let i = 0; i < 32; ++i) fetch("open");
+            const x = new XMLHttpRequest();
+            x.open("GET", "empty");
+            x.onerror = () => document.title += "/error";
+            x.send();
+            document.title = "sent";
+            """
+        )
+        try await drain(page, until: "sent/error")
+        #expect(!WorkerTransport.requests.withLock { $0.contains { $0.url?.path == "/dir/empty" } })
     }
 
     @Test func ordinaryBodyReadRejectsWhenTheConnectionClosesAfterHeaders() async throws {
@@ -579,7 +737,7 @@ private final class WorkerTransport: URLProtocol, @unchecked Sendable {
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func stopLoading() {
-        if request.url?.path == "/dir/pending.js" || request.url?.path == "/dir/held.wasm" {
+        if ["/dir/pending.js", "/dir/held.wasm", "/dir/held.txt"].contains(request.url?.path ?? "") {
             Self.cancelled.withLock { $0 = true }
         }
     }
@@ -619,11 +777,27 @@ private final class WorkerTransport: URLProtocol, @unchecked Sendable {
         case "/dir/semicolon": headers["Content-Type"] = "application/wasm;"
         case "/dir/bodies.js": body = Self.bodyChecks
         case "/dir/empty": break
+        case "/dir/public.txt":
+            headers = [
+                "Access-Control-Allow-Origin": "*", "Access-Control-Expose-Headers": "X-Visible",
+                "X-Visible": "ok", "X-Hidden": "private",
+            ]
+            body = "value"
+        case "/dir/held.txt":
+            headers = [
+                "Content-Type": "text/plain", "Content-Length": "7", "X-Content-Type-Options": "nosniff",
+                "X-Value": "ok", "Set-Cookie": "key=value",
+            ]
+            body = "mis"
         case "/dir/none": status = 204
         case "/dir/detail":
             status = 404
             headers["Content-Type"] = "text/plain; charset=utf-8"
-            body = "missing"
+            if request.httpMethod == "HEAD" {
+                headers["Content-Length"] = "22000000"
+            } else {
+                body = "missing"
+            }
         case "/dir/fetch.js":
             status = 302
             headers["Location"] = "/api/main.js"
@@ -745,7 +919,7 @@ private final class WorkerTransport: URLProtocol, @unchecked Sendable {
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: binary ?? Data(body.utf8))
         if url.path == "/dir/open" { return }
-        if url.path == "/dir/held.wasm" {
+        if url.path == "/dir/held.wasm" || url.path == "/dir/held.txt" {
             Self.held.withLock { $0 = Held(transport: self) }
             return
         }
