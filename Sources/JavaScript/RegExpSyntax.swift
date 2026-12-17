@@ -94,11 +94,32 @@ indirect enum JSRegExpClass: Sendable {
     }
 }
 
+/// The single-code-point members of a v-mode class share the ordinary character class machinery.
+struct JSRegExpClassSet: Sendable {
+    var members: JSRegExpClass
+    /// nil means MayContainStrings is false. Subtraction can leave an empty but non-nil set.
+    var strings: Set<[UInt32]>?
+
+    init(_ members: JSRegExpClass, _ strings: Set<[UInt32]>? = nil) {
+        self.members = members
+        self.strings = strings
+    }
+
+    var node: JSRegExpNode {
+        let single = JSRegExpNode.set(members, negated: false)
+        guard let strings, !strings.isEmpty else { return single }
+        var alternatives: [JSRegExpNode] = [.strings(strings), single]
+        if strings.contains([]) { alternatives.append(.empty) }
+        return .alternation(alternatives)
+    }
+}
+
 indirect enum JSRegExpNode: Sendable {
     case empty
     case character(UInt32)
     case any
     case set(JSRegExpClass, negated: Bool)
+    case strings(Set<[UInt32]>)
     case sequence([JSRegExpNode])
     case alternation([JSRegExpNode])
     /// A capturing group. Index 1 is the first.
@@ -531,26 +552,34 @@ final class JSRegExpParser {
         return value
     }
 
-    private func classEscape(_ unit: UInt32) throws -> JSRegExpClass? {
+    private func classEscape(_ unit: UInt32) throws -> JSRegExpClassSet? {
         switch unit {
-        case 100: return .digits
-        case 68: return .negated(.digits)
-        case 115: return .space
-        case 83: return .negated(.space)
-        case 119: return .word
-        case 87: return .negated(.word)
+        case 100: return .init(.digits)
+        case 68: return .init(.negated(.digits))
+        case 115: return .init(.space)
+        case 83: return .init(.negated(.space))
+        case 119: return .init(.word)
+        case 87: return .init(.negated(.word))
         case 112, 80:
             guard isUnicode else { return nil }
             guard consume("{") else { throw failure("invalid property escape") }
             var text = ""
             while let next = peek(), next != 125 {
-                guard let scalar = Unicode.Scalar(next) else { throw failure("invalid property escape") }
+                // Reject non-ASCII before Swift string equality can fold e.g. the Kelvin sign into K.
+                guard next < 128, let scalar = Unicode.Scalar(next) else {
+                    throw failure("invalid property escape")
+                }
                 text.unicodeScalars.append(scalar)
                 index += 1
             }
             guard consume("}") else { throw failure("invalid property escape") }
+            if isSets, unit == 112,
+                let property = JSRegExpProperty.stringProperty(text, ignoreCase: ignoresCase)
+            {
+                return property
+            }
             let property = try JSRegExpProperty.named(text)
-            return unit == 80 ? .negated(.property(property)) : .property(property)
+            return .init(unit == 80 ? .negated(.property(property)) : .property(property))
         default: return nil
         }
     }
@@ -634,7 +663,7 @@ final class JSRegExpParser {
         }
         let start = index
         index += 1
-        if let members = try classEscape(unit) { return .set(members, negated: false) }
+        if let escaped = try classEscape(unit) { return escaped.node }
         index = start
         return .character(try characterEscape(inClass: false))
     }
@@ -656,7 +685,7 @@ final class JSRegExpParser {
             return .character(8)
         }
         index += 1
-        if let members = try classEscape(escaped) { return .members(members) }
+        if let set = try classEscape(escaped) { return .members(set.members) }
         index -= 1
         if isUnicode, escaped == 66 { throw failure("invalid escape") }
         return .character(try characterEscape(inClass: true))
@@ -665,15 +694,7 @@ final class JSRegExpParser {
     private func characterClass() throws -> JSRegExpNode {
         let negated = consume("^")
         if isSets {
-            let (members, strings) = try classSetExpression()
-            if strings.isEmpty { return .set(members, negated: negated) }
-            guard !negated else { throw failure("a negated class cannot contain strings") }
-            // The longest string is tried first.
-            var branches = strings.sorted { $0.count > $1.count }.map { string in
-                JSRegExpNode.sequence(string.map { .character($0) })
-            }
-            branches.append(.set(members, negated: false))
-            return .alternation(branches)
+            return try classSetExpression(negated: negated).node
         }
         var members: [JSRegExpClass] = []
         var ranges: [ClosedRange<UInt32>] = []
@@ -716,8 +737,6 @@ final class JSRegExpParser {
         38, 45, 33, 35, 37, 44, 58, 59, 60, 61, 62, 64, 96, 126,
     ]
 
-    private typealias ClassSet = (members: JSRegExpClass, strings: [[UInt32]])
-
     private func classSetCharacter() throws -> UInt32 {
         guard let unit = peek() else { throw failure("unterminated character class") }
         index += 1
@@ -742,18 +761,15 @@ final class JSRegExpParser {
         return unit
     }
 
-    private func classSetOperand() throws -> (ClassSet, isCharacter: UInt32?) {
+    private func classSetOperand() throws -> (JSRegExpClassSet, isCharacter: UInt32?) {
         if consume("[") {
-            let negated = consume("^")
-            let (members, strings) = try classSetExpression()
-            guard !negated || strings.isEmpty else { throw failure("a negated class cannot contain strings") }
-            return ((negated ? .negated(members) : members, strings), nil)
+            return (try classSetExpression(negated: consume("^")), nil)
         }
         if isAt("\\") {
             if isAt("q", 1) {
                 index += 2
                 guard consume("{") else { throw failure("invalid class string") }
-                var strings: [[UInt32]] = []
+                var strings: Set<[UInt32]> = []
                 var singles: [ClosedRange<UInt32>] = []
                 var current: [UInt32] = []
                 func finish() {
@@ -764,7 +780,7 @@ final class JSRegExpParser {
                     if current.count == 1 {
                         singles.append(current[0]...current[0])
                     } else {
-                        strings.append(current)
+                        strings.insert(current)
                     }
                     current = []
                 }
@@ -792,24 +808,24 @@ final class JSRegExpParser {
                     }
                 }
                 finish()
-                return ((.of(singles), strings), nil)
+                return (.init(.of(singles), strings.isEmpty ? nil : strings), nil)
             }
             if let escaped = peek(1) {
                 index += 2
-                if let members = try classEscape(escaped) { return ((members, []), nil) }
+                if let set = try classEscape(escaped) { return (set, nil) }
                 index -= 2
             }
         }
         let value = try classSetCharacter()
-        return ((.of([value...value]), []), value)
+        return (.init(.of([value...value])), value)
     }
 
     /// The contents of a `v`-mode class after `[` and `^`, up to and including `]`.
-    private func classSetExpression() throws -> ClassSet {
+    private func classSetExpression(negated: Bool) throws -> JSRegExpClassSet {
         guard depth < maximumDepth else { throw failure("nesting is too deep") }
         depth += 1
         defer { depth -= 1 }
-        if consume("]") { return (.of([]), []) }
+        if consume("]") { return .init(negated ? .negated(.ranges([])) : .ranges([])) }
         var (result, character) = try classSetOperand()
         enum Operation {
             case union
@@ -826,9 +842,7 @@ final class JSRegExpParser {
                 operation = .subtraction
                 let (operand, _) = try classSetOperand()
                 result.members = .subtraction(result.members, operand.members)
-                result.strings = result.strings.filter { !operand.strings.contains($0) }
-                // A string of one code point is the same member as that code point.
-                result.strings = result.strings.filter { !($0.count == 1 && operand.members.contains($0[0])) }
+                if let strings = operand.strings { result.strings?.subtract(strings) }
                 continue
             }
             if consume("&&") {
@@ -839,7 +853,11 @@ final class JSRegExpParser {
                 operation = .intersection
                 let (operand, _) = try classSetOperand()
                 result.members = .intersection(result.members, operand.members)
-                result.strings = result.strings.filter { operand.strings.contains($0) }
+                if let strings = operand.strings {
+                    result.strings?.formIntersection(strings)
+                } else {
+                    result.strings = nil
+                }
                 continue
             }
             guard operation == nil || operation == .union else {
@@ -859,12 +877,22 @@ final class JSRegExpParser {
             character = single
             unionMembers.append(operand.members)
             result.members = .union(unionMembers)
-            result.strings += operand.strings
+            if let strings = operand.strings {
+                if result.strings == nil {
+                    result.strings = strings
+                } else {
+                    result.strings?.formUnion(strings)
+                }
+            }
             // A second operand without an operator makes this a union, which no operator may follow.
             if isAt("-"), isAt("-", 1) || isAt("&") && isAt("&", 1) {
                 throw failure("mixed set operations in class")
             }
             operation = .union
+        }
+        if negated {
+            guard result.strings == nil else { throw failure("a negated class cannot contain strings") }
+            result.members = .negated(result.members)
         }
         return result
     }

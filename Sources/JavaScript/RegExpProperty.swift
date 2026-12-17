@@ -37,7 +37,6 @@ struct JSRegExpProperty: Sendable {
         }
         table["digit"] = [.decimalNumber]
         table["cntrl"] = [.control]
-        table["punct"] = nil
         let groups: [(String, String, String)] = [
             ("L", "Letter", "L"), ("M", "Mark", "M"), ("N", "Number", "N"), ("P", "Punctuation", "P"),
             ("S", "Symbol", "S"), ("Z", "Separator", "Z"), ("C", "Other", "C"),
@@ -60,6 +59,10 @@ struct JSRegExpProperty: Sendable {
         func add(_ names: [String], _ test: @escaping @Sendable (Unicode.Scalar) -> Bool) {
             for name in names { table[name] = test }
         }
+        func add(_ names: [String], _ pairs: [UInt32]) {
+            let members = JSRegExpClass.pairs(pairs)
+            add(names) { members.contains($0.value) }
+        }
         add(["ASCII"]) { $0.value < 128 }
         add(["Any"]) { _ in true }
         add(["Assigned"]) { $0.properties.generalCategory != .unassigned }
@@ -69,8 +72,8 @@ struct JSRegExpProperty: Sendable {
         add(["Bidi_Mirrored", "Bidi_M"]) { $0.properties.isBidiMirrored }
         add(["Case_Ignorable", "CI"]) { $0.properties.isCaseIgnorable }
         add(["Cased"]) { $0.properties.isCased }
-        add(["Changes_When_Case_Folded", "CWCF"]) { $0.properties.changesWhenCaseFolded }
-        add(["Changes_When_Case_Mapped", "CWCM"]) { $0.properties.changesWhenCaseMapped }
+        add(["Changes_When_Casefolded", "CWCF"], UnicodeRegExpData.Changes_When_Casefolded)
+        add(["Changes_When_Casemapped", "CWCM"], UnicodeRegExpData.Changes_When_Casemapped)
         add(["Changes_When_Lowercased", "CWL"]) { $0.properties.changesWhenLowercased }
         add(["Changes_When_NFKC_Casefolded", "CWKCF"]) { $0.properties.changesWhenNFKCCaseFolded }
         add(["Changes_When_Titlecased", "CWT"]) { $0.properties.changesWhenTitlecased }
@@ -79,10 +82,12 @@ struct JSRegExpProperty: Sendable {
         add(["Default_Ignorable_Code_Point", "DI"]) { $0.properties.isDefaultIgnorableCodePoint }
         add(["Deprecated", "Dep"]) { $0.properties.isDeprecated }
         add(["Diacritic", "Dia"]) { $0.properties.isDiacritic }
-        add(["Emoji"]) { $0.properties.isEmoji }
-        add(["Emoji_Modifier", "EMod"]) { $0.properties.isEmojiModifier }
-        add(["Emoji_Modifier_Base", "EBase"]) { $0.properties.isEmojiModifierBase }
-        add(["Emoji_Presentation", "EPres"]) { $0.properties.isEmojiPresentation }
+        add(["Emoji"], UnicodeRegExpData.Emoji)
+        add(["Emoji_Component", "EComp"], UnicodeRegExpData.Emoji_Component)
+        add(["Emoji_Modifier", "EMod"], UnicodeRegExpData.Emoji_Modifier)
+        add(["Emoji_Modifier_Base", "EBase"], UnicodeRegExpData.Emoji_Modifier_Base)
+        add(["Emoji_Presentation", "EPres"], UnicodeRegExpData.Emoji_Presentation)
+        add(["Extended_Pictographic", "ExtPict"], UnicodeRegExpData.Extended_Pictographic)
         add(["Extender", "Ext"]) { $0.properties.isExtender }
         add(["Grapheme_Base", "Gr_Base"]) { $0.properties.isGraphemeBase }
         add(["Grapheme_Extend", "Gr_Ext"]) { $0.properties.isGraphemeExtend }
@@ -114,12 +119,30 @@ struct JSRegExpProperty: Sendable {
         return table
     }()
 
-    /// Properties the pattern grammar allows that need data the standard library does not expose.
-    private static let unavailable: Set<String> = [
-        "Emoji_Component", "EComp", "Extended_Pictographic",
-        "ExtPict", "Basic_Emoji", "Emoji_Keycap_Sequence", "RGI_Emoji_Modifier_Sequence",
-        "RGI_Emoji_Flag_Sequence", "RGI_Emoji_Tag_Sequence", "RGI_Emoji_ZWJ_Sequence", "RGI_Emoji",
-    ]
+    /// UTS #51 defines RGI_Emoji as the union of the six emoji properties of strings.
+    private static let stringProperties: [String: JSRegExpClassSet] = {
+        let basic = JSRegExpClass.pairs(UnicodeRegExpData.Basic_Emoji)
+        var properties: [String: JSRegExpClassSet] = [:]
+        var all: Set<[UInt32]> = []
+        for (name, source) in UnicodeRegExpData.sequences {
+            let strings = Set(source.unicodeScalars.split(separator: "\n").map { $0.map(\.value) })
+            properties[name] = JSRegExpClassSet(name == "Basic_Emoji" ? basic : .ranges([]), strings)
+            all.formUnion(strings)
+        }
+        properties["RGI_Emoji"] = JSRegExpClassSet(basic, all)
+        return properties
+    }()
+
+    private static let foldedStringProperties = stringProperties.mapValues { property in
+        let folded = property.strings?.map { string in
+            string.map { JSRegExpProgram.canonicalize($0, unicode: true) }
+        }
+        return JSRegExpClassSet(property.members, folded.map(Set.init))
+    }
+
+    static func stringProperty(_ name: String, ignoreCase: Bool) -> JSRegExpClassSet? {
+        ignoreCase ? foldedStringProperties[name] : stringProperties[name]
+    }
 
     /// Resolves the text between the braces of `\p{...}`.
     static func named(_ text: String) throws -> JSRegExpProperty {
@@ -129,18 +152,13 @@ struct JSRegExpProperty: Sendable {
         if parts.count == 2 {
             let extensions = parts[0] == "Script_Extensions" || parts[0] == "scx"
             if extensions || parts[0] == "Script" || parts[0] == "sc" {
-                // Unicode property values require exact ASCII spelling. Swift String equality
-                // alone also accepts canonically equivalent characters such as the Kelvin sign.
-                guard parts[1].utf8.allSatisfy({ $0 < 128 }), let script = UnicodeScriptData.aliases[parts[1]]
+                guard let script = UnicodeScriptData.aliases[parts[1]]
                 else {
                     throw JSSyntaxFailure("invalid regular expression: unknown Unicode property '\(text)'")
                 }
                 return JSRegExpProperty {
                     UnicodeScriptData.matches($0.value, script, extensions: extensions)
                 }
-            }
-            if unavailable.contains(parts[0]) {
-                throw JSSyntaxFailure.unsupported("the Unicode property \(parts[0])")
             }
             guard parts[0] == "General_Category" || parts[0] == "gc", let members = categories[parts[1]]
             else {
@@ -152,8 +170,13 @@ struct JSRegExpProperty: Sendable {
             return JSRegExpProperty { members.contains($0.properties.generalCategory) }
         }
         if let test = binary[text] { return JSRegExpProperty(test: test) }
-        if unavailable.contains(text) { throw JSSyntaxFailure.unsupported("the Unicode property \(text)") }
         throw JSSyntaxFailure("invalid regular expression: unknown Unicode property '\(text)'")
+    }
+}
+
+extension JSRegExpClass {
+    fileprivate static func pairs(_ pairs: [UInt32]) -> Self {
+        .ranges(stride(from: 0, to: pairs.count, by: 2).map { pairs[$0]...pairs[$0 + 1] })
     }
 }
 
