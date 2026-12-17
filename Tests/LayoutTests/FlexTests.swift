@@ -38,19 +38,41 @@ struct FlexTests {
         #expect(width(of: fixture.items[1], in: result) == 200)
     }
 
-    @Test("flex-shrink uses scaled shrink factors")
-    func shrink() {
+    @Test("flex-shrink scales by the inner basis", arguments: [0, 20])
+    func shrink(padding: Int) {
+        let basis = "flex-basis:100px; flex-shrink:1"
         let fixture = flexFixture(
             container: "display:flex; width:150px",
-            items: ["flex-basis:100px; flex-shrink:1", "flex-basis:100px; flex-shrink:1"]
+            items: [basis + "; padding-left:\(padding)px", basis]
         )
         let result = LayoutEngine.render(
             fixture.document,
             css: fixture.css,
             viewport: CGSize(width: 500, height: 200)
         )
-        #expect(width(of: fixture.items[0], in: result) == 75)
-        #expect(width(of: fixture.items[1], in: result) == 75)
+        let content = (150 - CGFloat(padding)) / 2
+        #expect(width(of: fixture.items[0], in: result) == content + CGFloat(padding))
+        #expect(width(of: fixture.items[1], in: result) == content)
+    }
+
+    @Test("A definite flex basis uses box sizing on the main axis", arguments: ["row", "column"])
+    func basisBoxSizing(direction: String) {
+        let style = "flex:0 0 40px; padding:3px 5px; border:1px solid"
+        let fixture = flexFixture(
+            container: "display:flex; flex-direction:\(direction); width:max-content",
+            items: [style, style + "; box-sizing:border-box"]
+        )
+        let result = LayoutEngine.render(
+            fixture.document,
+            css: fixture.css,
+            viewport: CGSize(width: 300, height: 200)
+        )
+        let axis: KeyPath<CGRect, CGFloat> = direction == "row" ? \.width : \.height
+        let contentBox = frame(of: fixture.items[0], in: result)[keyPath: axis]
+        let borderBox = frame(of: fixture.items[1], in: result)[keyPath: axis]
+        #expect(contentBox == (direction == "row" ? 52 : 48))
+        #expect(borderBox == 40)
+        #expect(frame(of: fixture.container, in: result)[keyPath: axis] == contentBox + borderBox)
     }
 
     @Test("a max main size freezes a growing item before redistribution")

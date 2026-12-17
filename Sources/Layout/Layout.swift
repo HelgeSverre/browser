@@ -592,11 +592,15 @@ final class Box {
         return minimum...max(minimum, maximum)
     }
 
+    func borderBoxLength(_ size: Double, extra: Double) -> Double {
+        max(extra, size + (self["box-sizing"] == "border-box" ? 0 : extra))
+    }
+
     func dimension(_ axis: String, _ basis: Double, percentagesAreAuto: Bool = false) -> Double? {
         if percentagesAreAuto && self[axis].contains("%") { return nil }
         let extra = axis.hasSuffix("width") ? extras.width : extras.height
         if let size = value(axis, basis) {
-            return max(extra, size + (self["box-sizing"] == "border-box" ? 0 : extra))
+            return borderBoxLength(size, extra: extra)
         }
         guard self[axis].isEmpty, ["width", "height"].contains(axis),
             let hint = node[axis], ["img", "table", "td", "th", "svg", "iframe", "video"].contains(node.tag)
@@ -608,7 +612,7 @@ final class Box {
             )
         else { return nil }
         guard node.tag == "iframe" else { return size }
-        return max(extra, size + (self["box-sizing"] == "border-box" ? 0 : extra))
+        return borderBoxLength(size, extra: extra)
     }
 
     init(

@@ -40,7 +40,13 @@ extension Engine {
             }
             if !isColumn, constraint != .available {
                 let flex = flexProperties(of: item)
-                if let basis = definiteFlexBasis(item, flex.basis, available: width, definite: false) {
+                if let basis = definiteFlexBasis(
+                    item,
+                    flex.basis,
+                    available: width,
+                    definite: false,
+                    extra: item.extras.width
+                ) {
                     let minimum = flexRowMinimum(
                         of: item,
                         width: width,
@@ -94,17 +100,19 @@ extension Engine {
                 isColumn: !isColumn,
                 start: false
             )
-            let properties = flexProperties(of: items[index].box)
+            let item = items[index].box
+            let extra = isColumn ? item.extras.height : item.extras.width
+            let properties = flexProperties(of: item)
             items[index].grow = properties.grow
-            items[index].shrink = properties.shrink
             let basis = definiteFlexBasis(
-                items[index].box,
+                item,
                 properties.basis,
                 available: availableMain,
-                definite: mainIsDefinite
+                definite: mainIsDefinite,
+                extra: extra
             )
             let base = flexBase(
-                items[index].box,
+                item,
                 basis: basis,
                 isColumn: isColumn,
                 mainIsDefinite: mainIsDefinite,
@@ -112,8 +120,9 @@ extension Engine {
                 cross: availableCross
             )
             items[index].base = base.size
+            // Flexbox §9.7 scales shrink by the inner base size.
+            items[index].scaledShrink = properties.shrink * max(0, base.size - extra)
             items[index].mainIsDefinite = mainIsDefinite || base.definite
-            let item = items[index].box
             if isColumn {
                 let limits = item.heightLimits(in: height)
                 items[index].minimum = limits.lowerBound
@@ -239,7 +248,7 @@ extension Engine {
         var minimum = 0.0
         var maximum = Double.greatestFiniteMagnitude
         var grow = 0.0
-        var shrink = 1.0
+        var scaledShrink = 0.0
         var frozen = false
         var mainStartMargin = 0.0
         var mainEndMargin = 0.0
@@ -327,12 +336,18 @@ extension Engine {
         return measured ?? minimumContentWidth(of: item, width: width)
     }
 
-    private func definiteFlexBasis(_ box: Box, _ raw: String, available: Double, definite: Bool) -> Double? {
+    private func definiteFlexBasis(
+        _ box: Box,
+        _ raw: String,
+        available: Double,
+        definite: Bool,
+        extra: Double
+    ) -> Double? {
         let basis = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !basis.isEmpty, basis != "auto", basis != "content", definite || !basis.contains("%"),
             let resolved = box.length(basis, available)
         else { return nil }
-        return max(0, resolved)
+        return box.borderBoxLength(resolved, extra: extra)
     }
 
     fileprivate func flexBase(
@@ -440,7 +455,7 @@ extension Engine {
         let useGrow = initialOuter < availableMain
         for index in line.items.indices {
             let item = line.items[index]
-            let frozen = useGrow ? item.grow == 0 : item.shrink == 0
+            let frozen = useGrow ? item.grow == 0 : item.scaledShrink == 0
             line.items[index].frozen = frozen
             line.items[index].target = frozen ? item.hypothetical : item.base
         }
@@ -453,7 +468,7 @@ extension Engine {
             let factor =
                 useGrow
                 ? unfrozen.reduce(0) { $0 + line.items[$1].grow }
-                : unfrozen.reduce(0) { $0 + line.items[$1].shrink * line.items[$1].base }
+                : unfrozen.reduce(0) { $0 + line.items[$1].scaledShrink }
             if factor <= 0 {
                 for index in unfrozen { line.items[index].frozen = true }
                 break
@@ -463,7 +478,7 @@ extension Engine {
                 let share =
                     useGrow
                     ? line.items[index].grow / factor
-                    : (line.items[index].shrink * line.items[index].base) / factor
+                    : line.items[index].scaledShrink / factor
                 let proposed = line.items[index].target + free * share
                 let clamped = min(line.items[index].maximum, max(line.items[index].minimum, proposed))
                 totalViolation += clamped - proposed
