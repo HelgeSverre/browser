@@ -175,11 +175,10 @@ extension JSParser {
     }
 
     func consumeAwait() -> Bool {
-        guard case .identifier("await") = current.kind, !current.escaped,
-            state.allowsAwait || (goal == .module && !state.isFunction)
-        else { return false }
-        // Finish validating module syntax before reporting that execution is unsupported.
-        if !state.allowsAwait, topLevelAwaitTokenIndex == nil { topLevelAwaitTokenIndex = index }
+        guard case .identifier("await") = current.kind, !current.escaped, state.allowsAwait else {
+            return false
+        }
+        if !state.isFunction { state.hasTopLevelAwait = true }
         advance()
         return true
     }
@@ -619,7 +618,6 @@ extension JSParser {
         (strings: [String?], raw: [String]), [JSExpression]
     ) {
         let segments = try literal.segments.map { try JSLexer.templateSegment($0, tagged: tagged) }
-        let templateIndex = index - 1
         var expressions: [JSExpression] = []
         for tokens in literal.substitutions {
             let parser = JSParser(tokens: tokens, parent: self)
@@ -628,9 +626,6 @@ extension JSParser {
                 throw JSSyntaxFailure("unexpected token in a template interpolation")
             }
             try parser.checkDeferredErrors()
-            if parser.topLevelAwaitTokenIndex != nil, topLevelAwaitTokenIndex == nil {
-                topLevelAwaitTokenIndex = templateIndex
-            }
             expressions.append(value)
         }
         return ((segments.map(\.cooked), segments.map(\.raw)), expressions)

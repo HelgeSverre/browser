@@ -80,6 +80,7 @@ final class JSInterpreter {
     var depth = EvaluationDepth()
     /// Whether the running code is strict mode code.
     var strict = false
+    var nextAsyncModuleOrder = 0
 
     let objectPrototype: JSObject
     let functionPrototype: JSObject
@@ -271,29 +272,6 @@ final class JSInterpreter {
         globalScope.dynamicImportReferrer = .script(program.sourceName)
         try instantiateGlobalDeclarations(of: program)
         if case .normal(let value) = try executeList(program.body, in: globalScope) {
-            return value ?? .undefined
-        }
-        return .undefined
-    }
-
-    /// Evaluates an already-parsed module in its own environment record. The scope remains the
-    /// closure parent of functions created by the module, but its bindings never become globals.
-    func runModule(_ program: JSProgramNode, importMeta: JSObject) throws -> JSValue {
-        beginActivation()
-        let savedStrict = strict
-        strict = true
-        defer {
-            activations -= 1
-            strict = savedStrict
-        }
-
-        let scope = makeScope(parent: globalScope)
-        scope.isVarScope = true
-        scope.thisValue = .undefined
-        scope.importMeta = importMeta
-        scope.dynamicImportReferrer = .module(program.sourceName)
-        instantiateModuleDeclarations(of: program, in: scope)
-        if case .normal(let value) = try executeList(program.body, in: scope) {
             return value ?? .undefined
         }
         return .undefined

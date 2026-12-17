@@ -11,6 +11,7 @@ final class JSParser {
         let isFunction: Bool
         var isAsync = false
         var allowsAwait = false
+        var hasTopLevelAwait = false
         var isGenerator = false
         var allowsYield = false
         var usesArguments = false
@@ -152,7 +153,6 @@ final class JSParser {
     var moduleImports: [JSImportEntry] = []
     var moduleExports: [JSExportEntry] = []
     var moduleRequests: [String] = []
-    var topLevelAwaitTokenIndex: Int?
     let privateNames: PrivateNames
 
     /// What the code around a direct `eval` allows the evaluated source to refer to.
@@ -179,6 +179,7 @@ final class JSParser {
             context.dynamicImportReferrer
             ?? (goal == .module ? .module(sourceName) : .script(sourceName))
         self.state = FunctionState(strict: strict || goal == .module, isFunction: false)
+        self.state.allowsAwait = goal == .module
         self.state.allowsSuperProperty = context.allowsSuperProperty
         self.state.allowsSuperCall = context.allowsSuperCall
         self.state.allowsNewTarget = context.allowsNewTarget
@@ -217,6 +218,7 @@ final class JSParser {
         program.varNames = state.varNames
         program.declarations = top.declarations
         if goal == .module {
+            program.hasTopLevelAwait = state.hasTopLevelAwait
             program.moduleImports = moduleImports
             // Resolve exported imports directly at their original module. This
             // both preserves live identity and detects circular re-exports.
@@ -236,11 +238,6 @@ final class JSParser {
             var seen = Set<String>()
             program.moduleRequests = moduleRequests.filter { seen.insert($0).inserted }
             try validateModule(program)
-            if let topLevelAwaitTokenIndex {
-                var failure = JSSyntaxFailure.unsupported("top-level await")
-                failure.tokenIndex = topLevelAwaitTokenIndex
-                throw failure
-            }
         }
         return program
     }

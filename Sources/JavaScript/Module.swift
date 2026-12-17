@@ -32,11 +32,11 @@ enum JSExportEntry: Equatable {
 }
 
 /// Parsed ECMAScript module source. The embedding host owns the identity and resolves its requests.
-package final class JSModuleRecord {
+package final class JSModuleRecord: JSReferenceHolder {
     package let requestedSpecifiers: [String]
     fileprivate let program: JSProgramNode
     fileprivate let imports: [JSImportEntry]
-    fileprivate let exports: [JSExportEntry]
+    let exports: [JSExportEntry]
     fileprivate let importMeta: JSObject
     fileprivate weak var context: JSContext?
     fileprivate var scope: JSScope?
@@ -44,8 +44,114 @@ package final class JSModuleRecord {
     fileprivate var namespace: JSObject?
     fileprivate var state = State.new
 
-    fileprivate enum State { case new, linking, linked, evaluating, evaluated, failed }
-    fileprivate var failure: Error?
+    fileprivate enum State { case new, linking, linked, evaluating, pending, evaluated, failed }
+    fileprivate var failure: JSStoredError?
+
+    // During the depth-first walk only ancestors already on the stack can form a cycle.
+    fileprivate var ancestor = 0
+    fileprivate var cycleRoot: JSModuleRecord?
+    fileprivate var root: JSModuleRecord { cycleRoot ?? self }
+    fileprivate var asyncOrder: Int?
+    fileprivate var pendingDependencies = 0
+    fileprivate var parents: [JSModuleRecord] = []
+    fileprivate var promise: JSObject?
+    var evaluationPromise: JSPromise? { root.promise?.promise }
+    fileprivate var hasTopLevelAwait: Bool { program.hasTopLevelAwait }
+
+    package func visitReferences(_ graph: inout JSReferenceGraph) {
+        graph.visit(scope)
+        graph.visit(importMeta)
+        graph.visit(namespace)
+        graph.visit(promise)
+        graph.visit(record: cycleRoot)
+        parents.claimStorage()
+        for parent in parents { graph.visit(record: parent) }
+        failure?.visitReferences(&graph)
+    }
+
+    fileprivate func execute(in interpreter: JSInterpreter) throws -> JSValue {
+        guard let scope else { throw JSError.reference("module environment is unavailable") }
+        let savedStrict = interpreter.strict
+        interpreter.strict = true
+        defer { interpreter.strict = savedStrict }
+        if !hasTopLevelAwait {
+            if case .normal(let value) = try interpreter.executeList(program.body, in: scope) {
+                return value ?? .undefined
+            }
+            return .undefined
+        }
+
+        // Install internal reactions before running any code, including a synchronous throw.
+        let capability = interpreter.newPromiseCapability()
+        let fulfilled = interpreter.makeBuiltin("", 0, capturing: self) { module, interpreter, _ in
+            try module.fulfilled(in: interpreter)
+            return .undefined
+        }
+        let rejected = interpreter.makeBuiltin("", 1, capturing: self) { module, interpreter, arguments in
+            try module.reject(JSThrow(value: arguments.at(0)), in: interpreter)
+            return .undefined
+        }
+        try interpreter.performPromiseThen(
+            capability.promise,
+            onFulfilled: .object(fulfilled),
+            onRejected: .object(rejected),
+            capability: nil
+        )
+        try JSAsyncExecution(
+            interpreter: interpreter,
+            statements: program.body,
+            scope: scope,
+            capability: capability,
+            strict: true
+        ).start()
+        return .undefined
+    }
+
+    private func complete(in interpreter: JSInterpreter) throws {
+        state = .evaluated
+        parents.removeAll()
+        if let promise { try interpreter.fulfillPromise(promise, value: .undefined) }
+    }
+
+    private func fulfilled(in interpreter: JSInterpreter) throws {
+        guard state == .pending else { return }
+        // Synchronous ancestors can run in this job. Gather them before executing so
+        // a diamond resumes in original evaluation order, even across separate graphs.
+        var work = [self]
+        var ready: [JSModuleRecord] = []
+        while let current = work.popLast() {
+            for parent in current.parents where parent.state == .pending {
+                parent.pendingDependencies -= 1
+                guard parent.pendingDependencies == 0 else { continue }
+                ready.append(parent)
+                if !parent.hasTopLevelAwait { work.append(parent) }
+            }
+        }
+        try complete(in: interpreter)
+        ready.sort { ($0.asyncOrder ?? 0) < ($1.asyncOrder ?? 0) }
+        for module in ready where module.state == .pending {
+            do {
+                _ = try module.execute(in: interpreter)
+            } catch {
+                try module.reject(error, in: interpreter)
+                continue
+            }
+            if !module.hasTopLevelAwait { try module.complete(in: interpreter) }
+        }
+    }
+
+    private func reject(_ error: Error, in interpreter: JSInterpreter) throws {
+        guard let reason = interpreter.catchValue(for: error) else { throw error }
+        var work = [self]
+        while let module = work.popLast() {
+            guard module.state == .pending else { continue }
+            module.failure = .thrown(reason)
+            module.state = .failed
+            work.append(contentsOf: module.parents)
+            module.parents.removeAll()
+            if let promise = module.promise { try interpreter.rejectPromise(promise, reason: reason) }
+        }
+    }
 
     init(
         program: JSProgramNode,
@@ -85,25 +191,59 @@ package final class JSModuleGraph {
         try context.performModuleOperation { _ = try link(entry, depth: 0) }
     }
 
+    /// Synchronous callers retain the script completion. An asynchronous entry returns
+    /// its evaluation Promise, which resolves to undefined when the whole cycle finishes.
     @discardableResult package func evaluate(_ entry: String) throws -> JSValue {
-        try context.performModuleOperation { try run(entry, depth: 0) }
+        try context.performModuleOperation {
+            let (value, promise) = try start(entry)
+            return promise.map(JSValue.object) ?? value
+        }
+    }
+
+    /// Document and worker scripts report uncaught failures through the host checkpoint.
+    @discardableResult package func evaluateScript(_ entry: String) throws -> JSValue {
+        try context.performModuleOperation {
+            let (value, promise) = try start(entry)
+            if let promise {
+                let interpreter = context.interpreter
+                let rejected = interpreter.makeBuiltin("", 1) { _, _, arguments, _ in
+                    throw JSThrow(value: arguments.at(0))
+                }
+                try interpreter.performPromiseThen(
+                    promise,
+                    onFulfilled: .undefined,
+                    onRejected: .object(rejected),
+                    capability: nil
+                )
+            }
+            return value
+        }
     }
 
     package func evaluate(_ entry: String, resolving promise: JSHostPromise) throws {
         try context.performModuleOperation {
             // Preserve the original thrown value before the host converts it to an error.
             do {
-                _ = try run(entry, depth: 0)
-                try context.resolve(promise, with: namespace(entry))
+                let (_, pending) = try start(entry)
+                let namespace = try namespace(for: link(entry, depth: 0), depth: 0)
+                if let pending {
+                    let interpreter = context.interpreter
+                    let fulfilled = interpreter.makeBuiltin("", 0, capturing: namespace) { namespace, _, _ in
+                        .object(namespace)
+                    }
+                    try interpreter.performPromiseThen(
+                        pending,
+                        onFulfilled: .object(fulfilled),
+                        onRejected: .undefined,
+                        capability: context.requireHostPromise(promise)
+                    )
+                } else {
+                    try context.resolve(promise, with: .object(namespace))
+                }
             } catch {
                 try context.reject(promise, because: error)
             }
         }
-    }
-
-    private func namespace(_ entry: String) throws -> JSValue {
-        let record = try link(entry, depth: 0)
-        return .object(try namespace(for: record, depth: 0))
     }
 
     private struct ExportResolutionKey: Hashable {
@@ -111,28 +251,67 @@ package final class JSModuleGraph {
         let name: String
     }
 
-    func run(_ identity: String, depth: Int) throws -> JSValue {
-        guard depth < 128 else { throw JSError.range("module graph is too deep") }
-        let record = try link(identity, depth: depth)
-        if record.state == .failed, let failure = record.failure { throw failure }
-        if record.state == .evaluated || record.state == .evaluating { return .undefined }
-        record.state = .evaluating
+    private func start(_ entry: String) throws -> (JSValue, JSObject?) {
+        let record = try link(entry, depth: 0)
+        var stack: [JSModuleRecord] = []
+        let value: JSValue
         do {
-            for request in record.program.moduleRequests {
-                _ = try run(resolve(identity, request), depth: depth + 1)
-            }
-            guard let scope = record.scope else {
-                throw JSError.reference("module environment is unavailable")
-            }
-            let completion = try context.interpreter.executeList(record.program.body, in: scope)
-            record.state = .evaluated
-            if case .normal(let value) = completion { return value ?? .undefined }
-            return .undefined
+            value = try run(record, stack: &stack, depth: 0)
         } catch {
-            record.failure = error
-            record.state = .failed
+            for module in stack {
+                module.state = .failed
+                module.failure = JSStoredError(error)
+                module.parents.removeAll()
+            }
             throw error
         }
+        let root = record.root
+        if let failure = root.failure { throw failure.error }
+        if root.state == .pending, root.promise == nil { root.promise = context.interpreter.makePromise() }
+        return (value, root.promise)
+    }
+
+    /// InnerModuleEvaluation. A back edge sees its ancestor before that ancestor
+    /// has an async order, so no member waits for itself. Outside the component,
+    /// all imports observe the evaluation of the cycle root.
+    private func run(_ record: JSModuleRecord, stack: inout [JSModuleRecord], depth: Int) throws -> JSValue {
+        guard depth < 128 else { throw JSError.range("module graph is too deep") }
+        guard record.state == .linked else { return .undefined }
+        guard let identity = record.identity else {
+            throw JSError.reference("module identity is unavailable")
+        }
+        let index = stack.count
+        record.state = .evaluating
+        record.ancestor = index
+        stack.append(record)
+        for request in record.requestedSpecifiers {
+            var dependency = try link(resolve(identity, request), depth: depth + 1)
+            _ = try run(dependency, stack: &stack, depth: depth + 1)
+            if dependency.state == .evaluating {
+                record.ancestor = min(record.ancestor, dependency.ancestor)
+            } else {
+                dependency = dependency.root
+                if let failure = dependency.failure { throw failure.error }
+            }
+            if dependency.asyncOrder != nil && dependency.state != .evaluated {
+                record.pendingDependencies += 1
+                dependency.parents.append(record)
+            }
+        }
+        let interpreter = context.interpreter
+        if record.pendingDependencies > 0 || record.hasTopLevelAwait {
+            record.asyncOrder = interpreter.nextAsyncModuleOrder
+            interpreter.nextAsyncModuleOrder += 1
+        }
+        let value = record.pendingDependencies == 0 ? try record.execute(in: interpreter) : .undefined
+        if record.ancestor == index {
+            while let member = stack.popLast() {
+                member.state = member.asyncOrder == nil ? .evaluated : .pending
+                if member === record { break }
+                member.cycleRoot = record
+            }
+        }
+        return value
     }
 
     private func link(_ identity: String, depth: Int) throws -> JSModuleRecord {
@@ -140,12 +319,7 @@ package final class JSModuleGraph {
         guard let record = records[identity], record.context === context else {
             throw JSError.reference("module record is unavailable")
         }
-        if record.state == .linked || record.state == .evaluating || record.state == .evaluated
-            || record.state == .failed
-        {
-            return record
-        }
-        if record.state == .linking { return record }
+        if record.state != .new { return record }
         record.state = .linking
         record.identity = identity
         var linked = false

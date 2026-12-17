@@ -609,6 +609,24 @@ struct ResourceLoadingTests {
         )
     }
 
+    @Test("A suspended document module reports a rejected await at the checkpoint")
+    func moduleAwaitDocumentError() async throws {
+        let page = Page(
+            html: """
+                <script type=module>
+                    document.title = await Promise.resolve('started');
+                    await Promise.reject(new Error('failed'));
+                    document.title = 'unreachable';
+                </script>
+                <script type=module>document.title += '/next';</script>
+                """,
+            url: URL(string: "https://modules.example.test/document")!
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.title == "started/next")
+        #expect(page.diagnostics == [.scriptRuntimeFailure])
+    }
+
     @Test("Inline module entries do not share an identity")
     func inlineModuleEntriesRemainDistinct() async throws {
         let page = Page(
