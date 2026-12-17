@@ -1006,13 +1006,6 @@ extension ViewportTests {
 
 /// The Network tool over the engine's own log, with pages served from memory.
 extension ViewportTests {
-    private func shopBrowser() -> Browser {
-        _ = NSApplication.shared
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.protocolClasses = [NetworkPages.self]
-        return Browser(session: BrowserSession(configuration: configuration))
-    }
-
     /// Waits for the log to reach a state, one signal of the log at a time. No clock is involved.
     private func until(_ log: NetworkLog, _ reached: @escaping @Sendable (NetworkLog) -> Bool) async {
         for await _ in log.updates() where reached(log) { return }
@@ -1030,7 +1023,7 @@ extension ViewportTests {
 
     @Test(.timeLimit(.minutes(1)))
     func theNetworkToolShowsWhatAPageReallyLoadsOnceItIsReloadedWithTheToolOpen() async throws {
-        let browser = shopBrowser()
+        let browser = makeBrowser(serving: [NetworkPages.self])
         defer { for tab in browser.tabs { tab.close() } }
         let tab = browser.openTab()
         let window = try #require(tab.host as? BrowserWindow)

@@ -1,6 +1,5 @@
 import AppKit
 import Interface
-import Networking
 import Profile
 import Testing
 import Workspace
@@ -217,13 +216,6 @@ struct StartPageLayoutTests {
 
 /// The start page in a window, in the same series as the other AppKit cases.
 extension ViewportTests {
-    private func makeBrowser(profile: UserProfile) -> Browser {
-        _ = NSApplication.shared
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.protocolClasses = [TabPages.self]
-        return Browser(session: BrowserSession(configuration: configuration), profile: profile)
-    }
-
     /// The start page a tab shows, laid out.
     private func startPage(of tab: BrowserTab) throws -> StartPage {
         let window = try #require(tab.host as? BrowserWindow)

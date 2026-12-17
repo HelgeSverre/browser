@@ -1,5 +1,4 @@
 import AppKit
-import Networking
 import Testing
 import Workspace
 
@@ -67,10 +66,7 @@ extension ViewportTests {
     }
 
     @Test func aTabDroppedOnAnotherWindowsStripMovesThereWithItsPageAndLoadsNothingAgain() async throws {
-        _ = NSApplication.shared
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.protocolClasses = [RequestLog.self, TabPages.self]
-        let browser = Browser(session: BrowserSession(configuration: configuration))
+        let browser = makeBrowser(serving: [RequestLog.self, TabPages.self])
         defer { for tab in browser.tabs { tab.close() } }
         let (source, target, tabs, others) = try twoWindows((2, 2), in: browser)
         let tab = tabs[0]

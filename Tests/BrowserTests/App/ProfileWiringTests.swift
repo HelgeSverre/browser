@@ -1,6 +1,5 @@
 import AppKit
 import Interface
-import Networking
 import Profile
 import Testing
 
@@ -62,17 +61,6 @@ extension ViewportTests {
         FileManager.default.temporaryDirectory.appending(
             path: "profile-" + UUID().uuidString,
             directoryHint: .isDirectory
-        )
-    }
-
-    private func makeBrowser(profile: UserProfile, appearance: Settings.ColorMode? = nil) -> Browser {
-        _ = NSApplication.shared
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.protocolClasses = [TabPages.self]
-        return Browser(
-            session: BrowserSession(configuration: configuration),
-            profile: profile,
-            appearance: appearance
         )
     }
 

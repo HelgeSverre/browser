@@ -1,7 +1,6 @@
 import AppKit
 import Carbon.HIToolbox
 import Interface
-import Networking
 import Profile
 import Testing
 
@@ -46,13 +45,6 @@ extension ViewportTests {
         view.isHidden = false
         container.layoutSubtreeIfNeeded()
         return view
-    }
-
-    private func browser(on profile: UserProfile) -> Browser {
-        _ = NSApplication.shared
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.protocolClasses = [TabPages.self]
-        return Browser(session: BrowserSession(configuration: configuration), profile: profile)
     }
 
     // MARK: The tree automation reads
@@ -345,7 +337,7 @@ extension ViewportTests {
         )
         defer { try? FileManager.default.removeItem(at: directory) }
         try autoreleasepool {
-            let first = browser(on: UserProfile(location: .directory(directory)))
+            let first = makeBrowser(profile: UserProfile(location: .directory(directory)))
             let tab = first.openTab()
             tab.show(.settings(.tabs))
             let page = try installedPage(for: tab, settings: first.profile.settings)
@@ -355,7 +347,7 @@ extension ViewportTests {
             for tab in first.tabs { tab.close() }
         }
 
-        let second = browser(on: UserProfile(location: .directory(directory)))
+        let second = makeBrowser(profile: UserProfile(location: .directory(directory)))
         defer { for tab in second.tabs { tab.close() } }
         #expect(second.profileProblem == nil)
         #expect(second.profile.settings.value.compactTabs)

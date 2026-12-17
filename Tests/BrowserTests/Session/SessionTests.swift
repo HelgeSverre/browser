@@ -1,5 +1,4 @@
 import AppKit
-import Networking
 import Profile
 import Testing
 import Workspace
@@ -18,14 +17,11 @@ extension ViewportTests {
 
     /// A browser on the profile in `directory`, or in memory, that has not opened a window yet.
     private func browser(in directory: URL?, scheduler: ManualWriteScheduler? = nil) -> Browser {
-        _ = NSApplication.shared
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.protocolClasses = [RequestLog.self, TabPages.self]
         let profile =
             directory.map {
                 UserProfile(location: .directory($0), scheduler: scheduler ?? ManualWriteScheduler())
             } ?? UserProfile()
-        let browser = Browser(session: BrowserSession(configuration: configuration), profile: profile)
+        let browser = makeBrowser(profile: profile, serving: [RequestLog.self, TabPages.self])
         browser.onProfileProblem = { _, _ in }
         return browser
     }

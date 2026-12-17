@@ -1,6 +1,5 @@
 import AppKit
 import Interface
-import Networking
 import Profile
 import Testing
 import Workspace
@@ -207,13 +206,6 @@ private struct Named {
 
 /// Bookmarks in a window, in the same series as the other AppKit cases.
 extension ViewportTests {
-    private func browser(profile: UserProfile) -> Browser {
-        _ = NSApplication.shared
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.protocolClasses = [TabPages.self]
-        return Browser(session: BrowserSession(configuration: configuration), profile: profile)
-    }
-
     private func link(_ title: String, _ path: String) throws -> Bookmark {
         Bookmark(title: title, url: try #require(URL(string: "https://example.test\(path)")))
     }
@@ -295,7 +287,7 @@ extension ViewportTests {
 
     /// One launch that saves a page with the command and ends by closing its window.
     private func saveThePage(inAProfileAt directory: URL) async throws {
-        let first = browser(profile: UserProfile(location: .directory(directory)))
+        let first = makeBrowser(profile: UserProfile(location: .directory(directory)))
         let tab = first.openTab()
         let window = try #require(tab.host as? BrowserWindow)
         await load("/start", in: tab)
@@ -322,7 +314,7 @@ extension ViewportTests {
             profile = UserProfile(location: .directory(directory))
         }
 
-        let second = browser(profile: profile)
+        let second = makeBrowser(profile: profile)
         defer { for tab in second.tabs { tab.close() } }
         #expect(second.profileProblem == nil)
         let tab = second.openTab()

@@ -1,6 +1,7 @@
 import AppKit
 import Interface
 import Networking
+import Profile
 import Synchronization
 import Testing
 
@@ -54,12 +55,21 @@ func eventually(_ condition: () -> Bool) async {
 /// The AppKit tests share the viewport suite, so that they run in one series, and so do the helpers
 /// they share.
 extension ViewportTests {
-    /// A browser whose pages come from `TabPages`, on a profile in memory.
-    func makeBrowser() -> Browser {
+    /// A browser on `profile`, in memory unless given, whose requests go to `protocols` in order:
+    /// the test pages unless given.
+    func makeBrowser(
+        profile: UserProfile = UserProfile(),
+        appearance: Settings.ColorMode? = nil,
+        serving protocols: [AnyClass] = [TabPages.self]
+    ) -> Browser {
         _ = NSApplication.shared
         let configuration = URLSessionConfiguration.ephemeral
-        configuration.protocolClasses = [TabPages.self]
-        return Browser(session: BrowserSession(configuration: configuration))
+        configuration.protocolClasses = protocols
+        return Browser(
+            session: BrowserSession(configuration: configuration),
+            profile: profile,
+            appearance: appearance
+        )
     }
 
     /// Waits until a tab has loaded, run its page's tasks and drawn. A page's script may start
