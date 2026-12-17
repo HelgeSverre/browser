@@ -1922,6 +1922,44 @@ import Web
         return "data:image/png;base64,\(data.base64EncodedString())"
     }
 
+    @Test(arguments: [
+        ("large 2x", "", 24, 1, false),
+        ("large 2x", "", 24, 2, true),
+        ("small 6w, large 12w", "(min-width: 36px) calc(8px - 2px), 50vw", 40, 1, false),
+        ("small 6w, large 12w", "(min-width: 36px) 6px, 25vw", 24, 2, true),
+        ("small 6w, large 12w", "50%, invalid", 6, 2, true),
+        ("large 0w, large 1x 2x", "", 24, 2, false),
+    ])
+    func responsiveImageSelection(
+        candidates: String,
+        sizes: String,
+        width: Int,
+        scale: Double,
+        usesLarge: Bool
+    ) async throws {
+        let small = try pngURL(imageContext(width: 6, height: 4))
+        let large = try pngURL(imageContext(width: 12, height: 8))
+        let sources = candidates.replacingOccurrences(of: "small", with: small)
+            .replacingOccurrences(of: "large", with: large)
+        let page = Page(
+            html: """
+                <style>body { margin:0 } img { display:block }</style>
+                <img src="\(small)" srcset="\(sources)" sizes="\(sizes)">
+                """,
+            url: origin
+        )
+        let viewport = CGSize(width: width, height: 20)
+        try await page.prepare(
+            session: BrowserSession(),
+            scripting: false,
+            viewport: .init(size: viewport, scale: scale, scrollbarStyle: .overlay)
+        )
+        #expect(Array(page.images.keys) == [usesLarge ? large : small])
+        let image = try #require(page.document.descendants.first { $0.tag == "img" })
+        let result = page.layout(viewport: viewport, scale: scale)
+        #expect(result.frames[ObjectIdentifier(image)]?.size == CGSize(width: 6, height: 4))
+    }
+
     @Test(arguments: [(3073, 5), (5, 3073), (3073, 1)])
     func replacedElementsAndBackgroundsUseOriginalImageDimensions(width: Int, height: Int) async throws {
         let bitmap = try imageContext(width: width, height: height)
