@@ -957,20 +957,22 @@ struct ResourceLoadingTests {
     @Test("Each free slot admits a request even while earlier ones are pending", arguments: [false, true])
     func rollingRequests(cancel: Bool) async throws {
         let configuration = URLSessionConfiguration.ephemeral
+        let slots = 2
+        configuration.httpMaximumConnectionsPerHost = slots
         configuration.protocolClasses = [ResourceWindowProtocol.self]
         let session = BrowserSession(configuration: configuration)
         let task = Task {
-            let links = (0..<7).map { "<link rel=stylesheet href='/style-\($0).css'>" }.joined()
+            let links = (0...slots).map { "<link rel=stylesheet href='/style-\($0).css'>" }.joined()
             let page = Page(html: links, url: URL(string: "https://resources.example.test/")!)
             try await page.prepare(session: session)
             return page.diagnostics
         }
         defer { task.cancel() }
 
-        // Hold every request. Releasing one of the six must admit the seventh.
-        try await ResourceWindowProtocol.waitForRequests(6)
+        // Hold the configured window open. Releasing one request must immediately admit the last.
+        try await ResourceWindowProtocol.waitForRequests(slots)
         try #require(ResourceWindowProtocol.pending.withLock { $0.popLast() }).finish()
-        try await ResourceWindowProtocol.waitForRequests(6)
+        try await ResourceWindowProtocol.waitForRequests(slots)
         if cancel {
             task.cancel()
             await #expect(throws: CancellationError.self) { try await task.value }

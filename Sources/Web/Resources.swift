@@ -5,8 +5,6 @@ struct Resources: Sendable {
     var base: URL
     let session: BrowserSession
     private let network: DocumentNetwork?
-    // Queue excess work until an active request completes. Every URL still gets a turn.
-    static let maximumConcurrentRequests = 6
 
     init(base: URL, session: BrowserSession, network: DocumentNetwork? = nil) {
         self.network = network
@@ -36,7 +34,7 @@ struct Resources: Sendable {
         var result: [String: Response] = [:]
         try await withThrowingTaskGroup(of: (URL, Response?).self) { group in
             var next = urls.makeIterator()
-            var available = Self.maximumConcurrentRequests
+            var available = session.requestConcurrency
             while true {
                 while available > 0, let url = next.next() {
                     let inspector = network?.source(pending[url]?.first.map(kind) ?? .other, from: base)

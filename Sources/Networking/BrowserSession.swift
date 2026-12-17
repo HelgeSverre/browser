@@ -148,6 +148,9 @@ public actor BrowserSession {
     private static let maximumRedirects = 20
     private let session: URLSession
     private var cookieStore = CookieStore()
+    /// Each loader paces its queue using the session's connection setting.
+    /// URLSession still manages connections and multiplexing for each host.
+    package nonisolated let requestConcurrency: Int
     package nonisolated let localStorage = LocalStorage()
     package nonisolated let downloadTransfers = DownloadTransfers()
 
@@ -161,6 +164,8 @@ public actor BrowserSession {
         copied.httpShouldSetCookies = false
         copied.httpCookieStorage = nil
         copied.urlCredentialStorage = nil
+        // A nonpositive value must not leave queued work unable to start.
+        requestConcurrency = max(1, copied.httpMaximumConnectionsPerHost)
         session = URLSession(configuration: copied)
     }
 
