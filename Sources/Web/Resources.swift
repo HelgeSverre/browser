@@ -80,6 +80,30 @@ struct Resources: Sendable {
         return result
     }
 
+    func styleSheet(_ address: String?, link: DocumentStyleSheets.Link, policy: ScriptPolicy) async throws
+        -> Response
+    {
+        guard let address, let target = URL(string: address) else { throw URLError(.badURL) }
+        let credentials = target.isWebAddress ? link.credentials : nil
+        let boundary = policy.styleSheetPolicy(cors: credentials != nil)
+        let inspector = network?.source(.styleSheet, from: base)
+        guard boundary.allows(target) else {
+            inspector?.begin(target).fail(BrowserSessionError.policyRejected)
+            throw BrowserSessionError.policyRejected
+        }
+        guard budget.reserve() else { throw URLError(.dataLengthExceedsMaximum) }
+        let response = try await load(
+            target,
+            inspector: inspector,
+            policy: boundary,
+            credentials: credentials,
+            referrer: (base, link.referrerPolicy ?? policy.referrerPolicy)
+        )
+        try budget.charge(response)
+        try response.verifyScriptIntegrity(link.integrity, from: base)
+        return response
+    }
+
     func audio(_ source: String, policy: ResourceRequestPolicy) async throws -> Data {
         guard !source.isEmpty, source.utf8.count <= 12_582_912,
             let url = URL(string: source, relativeTo: base)?.absoluteURL, policy.allows(url)

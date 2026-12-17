@@ -145,6 +145,9 @@ final class ScriptFetches {
     private var active: [Int: Task<Void, Never>] = [:]
     private var consumers: [Int: Consumer] = [:]
     private var response: ScriptResponse?
+    private(set) weak var events: EventInterfaces?
+    private(set) var streams: ScriptStreams.Readable?
+    private var aborts: [Int: FetchAbort] = [:]
     private var nextID = 0
     private(set) var readers: [Int: Reader] = [:]
 
@@ -164,8 +167,60 @@ final class ScriptFetches {
         if hasPending { inbox.observe(wake) }
     }
 
-    func installResponse(in context: JSContext) {
-        response = ScriptResponse(in: context)
+    func installStreams(in context: JSContext, events: EventInterfaces) {
+        self.events = events
+        streams = ScriptStreams.install(in: context)
+    }
+
+    func installResponse(in context: JSContext, headers: JSObject) {
+        response = ScriptResponse(in: context, headers: headers)
+    }
+
+    private final class FetchAbort: AbortAlgorithm {
+        private weak var context: JSContext?
+        private weak var fetches: ScriptFetches?
+        private let signal: JSValue
+        private let id: Int
+        weak var state: ScriptResponse.State?
+        weak var body: Body?
+
+        init(_ signal: JSValue, for id: Int, fetches: ScriptFetches, in context: JSContext) {
+            self.signal = signal
+            self.id = id
+            self.context = context
+            self.fetches = fetches
+        }
+
+        func visitReferences(_ graph: inout JSReferenceGraph) { graph.visit(signal) }
+
+        func remove() {
+            if case .object(let object) = signal {
+                (object.hostState as? ScriptAbortSignal)?.remove(self)
+            }
+        }
+
+        func abort(reason: JSValue) throws {
+            guard let context, let fetches else { return }
+            let consumer = fetches.consumers[id]
+            fetches.cancel(id)
+            if case .promise(let promise) = consumer {
+                try context.reject(promise, because: JSStoredError.thrown(reason).error)
+            } else {
+                state?.abortError = .thrown(reason)
+                body?.finish(CancellationError())
+            }
+        }
+    }
+
+    func observeAbort(_ signal: JSValue, for id: Int, in context: JSContext) throws {
+        let abort = FetchAbort(signal, for: id, fetches: self, in: context)
+        aborts[id] = abort
+        do {
+            try ScriptAbortSignal.require(signal, in: context).add(abort)
+        } catch {
+            cancel(id)
+            throw error
+        }
     }
 
     @discardableResult
@@ -225,6 +280,7 @@ final class ScriptFetches {
     }
 
     func cancel(_ id: Int) {
+        aborts.removeValue(forKey: id)?.remove()
         deadlines.remove(id)
         pending.removeAll { $0.id == id }
         active.removeValue(forKey: id)?.cancel()
@@ -311,14 +367,17 @@ final class ScriptFetches {
             if case .stream(let update) = consumers[reply.id] {
                 try update(.headers(head))
             } else if case .promise(let promise) = consumers.removeValue(forKey: reply.id), let response {
-                try context.resolve(
-                    promise,
-                    with: response.value(for: head, body: body, fetches: self, in: context)
-                )
+                let value = response.value(for: head, body: body, fetches: self, in: context)
+                if let abort = aborts[reply.id] {
+                    abort.state = try ScriptResponse.require(value)
+                    abort.body = body
+                }
+                try context.resolve(promise, with: value)
             }
         case .progress(let body):
             if case .stream(let update) = consumers[reply.id] { try update(.bytes(body.take())) }
         case .finished(let success):
+            aborts.removeValue(forKey: reply.id)?.remove()
             deadlines.remove(reply.id)
             active.removeValue(forKey: reply.id)
             switch consumers.removeValue(forKey: reply.id) {
@@ -338,6 +397,8 @@ final class ScriptFetches {
     }
 
     func cancelAll() {
+        for abort in aborts.values { abort.remove() }
+        aborts.removeAll()
         for task in active.values { task.cancel() }
         for reader in readers.values { reader.task.cancel() }
         readers.removeAll()

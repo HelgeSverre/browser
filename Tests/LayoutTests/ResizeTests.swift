@@ -6,6 +6,34 @@ import Layout
 import Testing
 
 @Suite struct ResizeTests {
+    @Test(arguments: ["flex", "grid"])
+    func stretchResolvesPercentagesEvenWhenTheItemKeepsItsMeasuredHeight(display: String) throws {
+        let document = HTMLParser.parse("<main><section><div></div><aside></aside></section></main>")
+        let section = try #require(document.descendants.first { $0.tag == "section" })
+        let aside = try #require(document.descendants.first { $0.tag == "aside" })
+        let engine = LayoutEngine(
+            document,
+            css: """
+                body { margin:0 }
+                main { display:\(display) }
+                section { overflow:auto; width:100px }
+                div { height:50% }
+                aside { height:20vw }
+                """,
+            viewport: CGSize(width: 300, height: 240),
+            images: [:],
+            fonts: [:]
+        )
+        for width: CGFloat in [300, 200] {
+            engine.resize(to: CGSize(width: width, height: 240))
+            let frames = engine.paint(scroll: 0).frames
+            // The aside sets the natural height. Its preceding sibling
+            // resolves against that height only once the item stretches.
+            #expect(frames[ObjectIdentifier(section)]?.height == width / 5)
+            #expect(frames[ObjectIdentifier(aside)]?.minY == width / 10)
+        }
+    }
+
     @Test func pageZoomReflowsViewportUnitsAndMediaQueries() throws {
         let document = HTMLParser.parse("<div></div>")
         let block = try #require(document.descendants.first { $0.tag == "div" })

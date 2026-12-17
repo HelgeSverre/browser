@@ -51,6 +51,7 @@ final class ScriptStream: JSReferenceHolder {
     var pulling = false
     var pullAgain = false
     var readStarted = false
+    var disturbed = false
 
     let writable: StreamStrategy
     var writer: StreamWriter?

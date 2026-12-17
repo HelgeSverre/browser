@@ -603,7 +603,7 @@ public final class Page {
             }
         let sheets = Set(
             elements.compactMap { node in
-                DocumentStyleSheets.isStyleSheet(node) ? node["href"] : nil
+                DocumentStyleSheets.Link(node)?.href
             }
         )
         let fetched = try await resources.fetch(sheets, kind: { _ in .styleSheet }).filter {
@@ -630,21 +630,10 @@ public final class Page {
                 activateStyleSheet(node)
             case "link":
                 var externalSheet: DocumentStyleSheets.Sheet?
-                if DocumentStyleSheets.isStyleSheet(node), let path = node["href"],
+                if let path = DocumentStyleSheets.Link(node)?.href,
                     let response = fetched[path]
                 {
-                    let original = String(decoding: response.data, as: UTF8.self)
-                    let source = try Self.rebaseStyleSheet(original, at: response.url)
-                    externalSheet = DocumentStyleSheets.Sheet(
-                        node: node,
-                        source: source,
-                        href: response.url,
-                        originClean: !response.crossedOrigin
-                            && (url.isFileURL
-                                ? response.url.isFileURL && response.url.host == url.host
-                                : HTTPOrigin(url).map { $0 == HTTPOrigin(response.url) } ?? false),
-                        rebased: source != original
-                    )
+                    externalSheet = try styleSheet(for: node, response: response)
                 }
                 activateStyleSheet(node, externalSheet: externalSheet)
             case "meta":
@@ -744,6 +733,23 @@ public final class Page {
         if let loadDeadline, navigation == nil {
             try await waitForLoad(.window, using: session, until: loadDeadline)
         }
+    }
+
+    private func styleSheet(for node: Node, response: Response) throws -> DocumentStyleSheets.Sheet {
+        let original = String(decoding: response.data, as: UTF8.self)
+        let source = try Self.rebaseStyleSheet(original, at: response.url)
+        let sameOrigin =
+            !response.crossedOrigin
+            && (url.isFileURL
+                ? response.url.isFileURL && response.url.host == url.host
+                : HTTPOrigin(url).map { $0 == HTTPOrigin(response.url) } ?? false)
+        return DocumentStyleSheets.Sheet(
+            node: node,
+            source: source,
+            href: response.url,
+            originClean: response.isCORS || sameOrigin,
+            rebased: source != original
+        )
     }
 
     private func activateStyleSheet(_ node: Node, externalSheet: DocumentStyleSheets.Sheet? = nil) {
@@ -1063,7 +1069,11 @@ public final class Page {
                     try arrival.finishNavigation()
                 } else {
                     try bridge.runNextTask(session: session) { node, result in
-                        try executeInsertedScript(node, result: result, using: bridge)
+                        if node.tag == "link" {
+                            try finishStyleSheet(node, result: result, using: bridge)
+                        } else {
+                            try executeInsertedScript(node, result: result, using: bridge)
+                        }
                     }
                 }
             }
@@ -1178,6 +1188,27 @@ public final class Page {
             }
             images[source] = decoded[file.url]
         }
+    }
+
+    private func finishStyleSheet(
+        _ node: Node,
+        result: Result<Response, Error>,
+        using bridge: ScriptBridge
+    ) throws {
+        guard scripts === bridge, authorSheets.hasCurrentRequest(for: node) else { return }
+        if case .success(let response) = result, Self.supportsStyleSheet(response),
+            let sheet = try? styleSheet(for: node, response: response)
+        {
+            activateStyleSheet(node, externalSheet: sheet)
+            if !authorSheets.current.exceededLimit {
+                bridge.needsLayout = true
+                try node.dispatchEvent(DOMEvent(type: "load"))
+                return
+            }
+            activateStyleSheet(node)
+        }
+        record(.resourceLoadFailure)
+        try node.dispatchEvent(DOMEvent(type: "error"))
     }
 
     private func executeInsertedScript(
