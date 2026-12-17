@@ -13,6 +13,7 @@ final class ScriptFetches {
         let client: URL
         let referrer: RequestReferrer?
         let method: FetchMethod
+        let headers: AuthorRequestHeaders
         let credentials: ScriptCredentials
         let policy: ResourceRequestPolicy
         let inspector: NetworkLog.Source?
@@ -187,6 +188,7 @@ final class ScriptFetches {
         client: URL,
         referrer: RequestReferrer?,
         method: FetchMethod,
+        headers: AuthorRequestHeaders = .init(),
         credentials: ScriptCredentials,
         policy: ScriptPolicy,
         sameOriginOnly: Bool = false,
@@ -220,6 +222,7 @@ final class ScriptFetches {
                 client: client,
                 referrer: referrer,
                 method: method,
+                headers: headers,
                 credentials: credentials,
                 policy: policy.connectionPolicy(sameOriginOnly: sameOriginOnly),
                 inspector: inspector,
@@ -257,6 +260,7 @@ final class ScriptFetches {
                         referrer: request.referrer,
                         requestPolicy: request.policy,
                         method: request.method,
+                        headers: request.headers,
                         inspector: request.inspector,
                         maxBytes: inbox.remainingBytes
                     )

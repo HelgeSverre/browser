@@ -229,7 +229,8 @@ extension Engine {
             }
         }
 
-        func shifted(_ range: Range<Int>) -> Range<Int> {
+        func shifted(_ range: Range<Int>?) -> Range<Int>? {
+            guard let range else { return nil }
             let start = min(Engine.gridTrackLimit - 1, max(0, range.lowerBound + offset))
             return start..<min(Engine.gridTrackLimit, max(start + 1, range.upperBound + offset))
         }
@@ -583,8 +584,8 @@ extension Engine {
             let column = columns.placements[index]
             let row = rows.placements[index]
             return (
-                columns: (area?.columns ?? column.range).map(columns.shifted),
-                rows: (area?.rows ?? row.range).map(rows.shifted),
+                columns: columns.shifted(area?.columns ?? column.range),
+                rows: rows.shifted(area?.rows ?? row.range),
                 columnSpan: column.span,
                 rowSpan: row.span
             )

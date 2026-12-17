@@ -788,6 +788,40 @@ final class BrowserSessionTests: XCTestCase {
         }
     }
 
+    func testCORSChecksTheCombinedRequestHeaderValue() throws {
+        let owner = URL(string: "https://app.example.test/")!
+        let remote = URL(string: "https://api.example.test/")!
+        let part = String(repeating: "a", count: 63)
+        for (name, values, safe) in [
+            ("Accept", [part, part], true),
+            ("Accept", [part, part + "b"], false),
+            ("Accept", ["text/plain", "x:y"], false),
+            ("Accept-Language", ["en-US, fr;q=0.2"], true),
+            ("Content-Language", ["en_US"], false),
+            ("Content-Type", ["Text/Plain; charset=UTF-8"], true),
+            ("Content-Type", ["application/json", "text/plain"], false),
+            ("Content-Type", ["text/plain; charset=\"utf-8\""], false),
+            ("Range", ["bytes=01-"], true),
+            ("Range", ["bytes=2-1"], false),
+            ("Range", ["bytes=-5"], false),
+            ("Range", ["bytes=1-2,3-4"], false),
+            ("Authorization", ["test"], false),
+        ] {
+            var headers = AuthorRequestHeaders()
+            for value in values {
+                XCTAssertTrue(headers.combine(try XCTUnwrap(FetchHeader(name: name, value: value))))
+            }
+            var request = try ScriptRequest(documentURL: owner, credentials: .include, headers: headers)
+            if safe {
+                XCTAssertNoThrow(try request.prepare(for: remote), "\(name) \(values)")
+            } else {
+                XCTAssertThrowsError(try request.prepare(for: remote), "\(name) \(values)") {
+                    XCTAssertEqual($0 as? BrowserSessionError, .corsRejected)
+                }
+            }
+        }
+    }
+
     func testScriptFetchUsesOriginCorsAndCredentialModesAcrossRedirects() async throws {
         let document = URL(string: "https://APP.example.test:443/page")!
         let remote = URL(string: "https://api.other.test/start")!

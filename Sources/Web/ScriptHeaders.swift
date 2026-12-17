@@ -1,5 +1,6 @@
 import Foundation
 import JavaScript
+import Networking
 
 /// The response header list shared by the native consumer and the Headers wrapper.
 final class ScriptHeaders {
@@ -38,24 +39,15 @@ final class ScriptHeaders {
         return try context.stringPairs(object, validating: validateByteString)
     }
 
-    private static let token = CharacterSet(
-        charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789!#$%&'*+-.^_`|~"
-    )
-
-    static func isToken(_ input: String) -> Bool {
-        !input.isEmpty && input.unicodeScalars.allSatisfy(token.contains)
-    }
-
     private static func name(_ input: String) throws -> String {
-        guard isToken(input) else {
+        guard FetchHeader.isToken(input) else {
             throw JSError.type("Invalid header name")
         }
         return input.lowercased()
     }
 
     private func update(_ method: String, name: String, value: String) throws {
-        let normalized = value.trimmingCharacters(in: CharacterSet(charactersIn: " \t\r\n"))
-        guard !normalized.utf8.contains(where: { $0 == 0 || $0 == 10 || $0 == 13 }) else {
+        guard let normalized = FetchHeader.normalized(value) else {
             throw JSError.type("Invalid header value")
         }
         guard !immutable else { throw JSError.type("Headers are immutable") }
