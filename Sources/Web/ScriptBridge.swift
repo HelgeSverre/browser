@@ -16,6 +16,10 @@ extension JSExecutionLimits {
         var limits = webContent
         limits.maximumSourceLength = 4 * 1024 * 1024
         limits.maximumTokens = 1024 * 1024
+        // Document workers have room for calls that alternate between
+        // visiting an item and traversing its children. The interpreter
+        // still checks the native stack independently on every invocation.
+        limits.maximumCallDepth = 512
         // A single task can update several image buffers. Each channel assignment
         // evaluates multiple expressions. The host also limits elapsed time across jobs.
         limits.maximumSteps = 16 * 1024 * 1024

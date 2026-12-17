@@ -133,7 +133,8 @@ extension ScriptBridge {
     func installParentNodeMethods(on prototype: JSHostInterface, for kind: ParentNodeKind) {
         installParentSelectors(on: prototype, for: kind)
         for (name, position) in [
-            ("append", Node.ChildInsertion.before(nil)), ("replaceChildren", .replaceAll),
+            ("prepend", Node.ChildInsertion.prepend), ("append", .before(nil)),
+            ("replaceChildren", .replaceAll),
         ] {
             prototype.method(name, length: 0) { [weak self] receiver, arguments in
                 guard let self else { return .undefined }
