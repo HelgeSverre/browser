@@ -209,8 +209,22 @@ final class Viewport: NSView, NSMenuItemValidation {
                         )
                         selection = nil
                     case .selection(let command, let documentID):
-                        await performSelectionCommand(command, in: documentID)
-                        continue
+                        guard frameData?.documentID == documentID else { continue }
+                        // Resolve the owner after any preceding pointer or Tab action.
+                        if let field = focusedTextControl {
+                            let edit: DocumentInput.EditingCommand =
+                                command == .selectAll ? .selectAll : .clipboard(.copy)
+                            input = DocumentInput(
+                                documentID: focusedDocumentID ?? documentID,
+                                action: .edit(edit, target: field.id)
+                            )
+                            selection = nil
+                        } else {
+                            if selectionDocumentID == documentID {
+                                await performSelectionCommand(command, in: documentID)
+                            }
+                            continue
+                        }
                     case .document(let documentInput, let pointerSelection):
                         (input, selection) = (documentInput, pointerSelection)
                     case nil:
@@ -698,18 +712,10 @@ final class Viewport: NSView, NSMenuItemValidation {
     }
 
     override func selectAll(_ sender: Any?) {
-        if let field = focusedTextControl {
-            enqueue(.edit(.selectAll, target: field.id), documentID: focusedDocumentID)
-            return
-        }
         enqueueSelectionCommand(.selectAll)
     }
 
     @objc func copy(_ sender: Any?) {
-        if let field = focusedTextControl {
-            enqueue(.edit(.clipboard(.copy), target: field.id), documentID: focusedDocumentID)
-            return
-        }
         enqueueSelectionCommand(.copy)
     }
 
@@ -745,7 +751,7 @@ final class Viewport: NSView, NSMenuItemValidation {
     }
 
     private func enqueueSelectionCommand(_ command: ViewportSelection.Command) {
-        guard let documentID = selectionDocumentID else { return }
+        guard let documentID = frameData?.documentID else { return }
         enqueue(ViewportInput(action: .selection(command, documentID: documentID)))
     }
 
