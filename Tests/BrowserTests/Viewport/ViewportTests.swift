@@ -799,6 +799,49 @@ struct ViewportTests {
         }
     }
 
+    @Test func selectMenuRoutesChoicesToAZoomedFrameAndDismissesWithoutChanging() async throws {
+        let html = """
+            <style>body{margin:0}iframe{margin-left:12px;width:130px;height:46px;border:0}</style>
+            <iframe srcdoc="
+              <select><option>A</option><optgroup label='Other'><option disabled>X</option>
+              <option label='B'>B</option></optgroup></select>
+              <a href='#'>Log</a>
+              <script>
+                const link = document.querySelector('a');
+                for (const type of ['change', 'click']) {
+                  document.addEventListener(type, e => link.setAttribute('href',
+                    link.getAttribute('href') + type + e.target.value));
+                }
+              </script>"></iframe>
+            """
+        try await withSelectionPage(html) { view, window, _ in
+            view.zoom = PageZoom(percent: 200)
+            await view.drawing?.value
+            let frame = try #require(view.frameData)
+            let select = try #require(frame.focusTargets.first)
+            let bounds = frame.request.zoom.viewRect(for: select.bounds)
+            var opened: [String] = []
+            view.showSelectMenu = { picker, rect, _ in
+                #expect(rect == bounds)
+                let items = picker.menu.items
+                #expect(items.map(\.title) == ["A", "Other", "X", "B"])
+                #expect(items[1].isSectionHeader)
+                #expect(!items[2].isEnabled)
+                opened.append(picker.current?.title ?? "")
+                if opened.count == 1 { picker.menu.performActionForItem(at: 3) }
+            }
+            view.mouseDown(with: try mouseEvent(.leftMouseDown, in: view, at: bounds))
+            await view.pageTasks?.value
+            await view.drawing?.value
+            view.keyDown(with: try keyEvent(" ", code: kVK_Space, in: window))
+            await view.pageTasks?.value
+            await view.drawing?.value
+            #expect(opened == ["A", "B"])
+            #expect(view.frameData?.focusTargets.last?.href == "#changeBclickB")
+            #expect(view.frameData?.request.scroll == 0)
+        }
+    }
+
     private func withSelectionPage(
         _ html: String,
         run: @MainActor (Viewport, NSWindow, URL) async throws -> Void
