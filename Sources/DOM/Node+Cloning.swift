@@ -38,6 +38,7 @@ extension Node {
             )
             copy.ownerDocument = document
             copy.checkedState = source.checkedState
+            copy.valueState = source.valueState
             copy.prefix = source.prefix
             copy.quirksMode = source.quirksMode
             copy.doctypeIdentifiers = source.doctypeIdentifiers

@@ -7,17 +7,6 @@ struct CheckedState {
 }
 
 extension Node {
-    package var inputType: String {
-        let type = self["type"]?.asciiLowercased ?? ""
-        switch type {
-        case "hidden", "search", "tel", "url", "email", "password", "date", "month", "week", "time",
-            "datetime-local", "number", "range", "color", "checkbox", "radio", "file", "submit", "image",
-            "reset", "button":
-            return type
-        default: return "text"
-        }
-    }
-
     package enum CheckableType: String {
         case checkbox, radio
     }

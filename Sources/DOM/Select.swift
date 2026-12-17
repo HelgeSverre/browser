@@ -149,10 +149,3 @@ extension Node {
         return result
     }
 }
-
-private func isHTMLSpace(_ byte: UInt8) -> Bool {
-    switch byte {
-    case 9, 10, 12, 13, 32: true
-    default: false
-    }
-}
