@@ -29,6 +29,7 @@ final class EventInterfaces {
     private lazy var customPrototype = installEvent("CustomEvent")
     private lazy var progressPrototype = installEvent("ProgressEvent")
     private(set) lazy var targetPrototype = installTarget()
+    private lazy var signalPrototype = ScriptAbortSignal.install(in: context, events: self)
     private(set) lazy var listeners = ScriptEventListeners(context: context) {
         [weak self] callback, event, handler in
         guard let self else { return }
@@ -58,7 +59,7 @@ final class EventInterfaces {
         self.clock = clock
         messageFields = MessageEventFields(context: context, isWindow: isWindow)
         installTrusted = context.unforgeableGetter("isTrusted") { .boolean(try Self.event($0).isTrusted) }
-        _ = targetPrototype
+        _ = signalPrototype
         _ = eventPrototype
         _ = customPrototype
         _ = progressPrototype
@@ -130,7 +131,7 @@ final class EventInterfaces {
         let object = wrap(event, prototype: prototype)
         target[object] = .object(receiver)
         try configure(object)
-        guard let endpoint = receiver.hostState as? DOMEventTarget else { return }
+        guard let endpoint = receiver.eventTarget else { return }
         try withExtendedLifetime(object) { _ = try endpoint.dispatchEvent(event) }
     }
 
@@ -155,17 +156,18 @@ final class EventInterfaces {
         }
         for (name, adding) in [("addEventListener", true), ("removeEventListener", false)] {
             interface.method(name, length: 2) { [weak self] value, arguments in
-                guard let self, let target = try receiver(value).hostState as? DOMEventTarget else {
-                    throw JSError.type("Expected an EventTarget")
-                }
-                try listeners.update(arguments, on: target, adding: adding)
+                guard let self else { return .undefined }
+                let object = try receiver(value)
+                guard let target = object.eventTarget else { throw JSError.type("Expected an EventTarget") }
+                let registrations = (object.hostState as? ScriptAbortSignal)?.listeners ?? listeners
+                try registrations.update(arguments, on: target, adding: adding)
                 return .undefined
             }
         }
         interface.method("dispatchEvent", length: 1) { [weak self] value, arguments in
             guard let self else { return .undefined }
             let source = try receiver(value)
-            guard let endpoint = source.hostState as? DOMEventTarget,
+            guard let endpoint = source.eventTarget,
                 case .object(let object) = arguments.first
             else {
                 throw JSError.type("Expected an EventTarget and an Event")
@@ -404,5 +406,11 @@ final class EventInterfaces {
             try Self.event(receiver).stopImmediatePropagation()
             return .undefined
         }
+    }
+}
+
+extension JSObject {
+    fileprivate var eventTarget: DOMEventTarget? {
+        hostState as? DOMEventTarget ?? (hostState as? ScriptAbortSignal)?.target
     }
 }
