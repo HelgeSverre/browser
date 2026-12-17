@@ -629,6 +629,22 @@ struct ResourceLoadingTests {
         #expect(ModuleLoadingProtocol.paths == expectedRequests)
     }
 
+    @Test(arguments: ["/child", "/with-frame"])
+    func loadDeadlineCancelsHeldScript(path: String) async throws {
+        ResourceWindowProtocol.reset()
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [ResourceWindowProtocol.self]
+        let session = BrowserSession(configuration: configuration)
+        let url = try #require(URL(string: "https://resources.example.test" + path))
+        do {
+            _ = try await Page.load(url, session: session, waitingForLoad: .milliseconds(50))
+            Issue.record("Returned a page with a script still holding its load event")
+        } catch let error as URLError {
+            #expect(error.code == .timedOut)
+        }
+        try await ResourceWindowProtocol.waitForRequests(0)
+    }
+
     @Test("Closing the document cancels dynamic scripts without blocking a timer")
     func closingCancelsDynamicScripts() async throws {
         ResourceWindowProtocol.reset()
@@ -940,6 +956,10 @@ private final class ResourceWindowProtocol: URLProtocol, @unchecked Sendable {
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
 
     override func startLoading() {
+        if request.url?.path == "/with-frame" {
+            respond("text/html", source: "<iframe src='/child'></iframe>")
+            return
+        }
         if request.url?.path == "/child" {
             respond(
                 "text/html",

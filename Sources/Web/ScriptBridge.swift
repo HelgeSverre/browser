@@ -179,6 +179,7 @@ final class ScriptBridge {
         installDOMParser()
         Navigator.window.install(in: context)
         URLBindings.install(in: context)
+        ScriptStreams.install(in: context)
         _ = mutationObservers
         _ = intersectionObservers
         for name in ["window", "self", "frames", "parent", "top"] {
