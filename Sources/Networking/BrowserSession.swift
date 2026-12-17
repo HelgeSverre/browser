@@ -268,6 +268,7 @@ public actor BrowserSession {
         referrer: RequestReferrer? = nil,
         requestPolicy: ResourceRequestPolicy? = nil,
         method: FetchMethod = .get,
+        headers: AuthorRequestHeaders = .init(),
         inspector: NetworkLog.Source? = nil,
         maxBytes: Int = .max
     ) async throws -> ResponseStream {
@@ -279,6 +280,7 @@ public actor BrowserSession {
             requestPolicy: requestPolicy,
             opaqueImport: false,
             method: method,
+            headers: headers,
             inspector: inspector,
             streamLimit: max(0, min(maxBytes, Self.maximumResponseBytes))
         )
@@ -304,6 +306,7 @@ public actor BrowserSession {
         requestPolicy: ResourceRequestPolicy?,
         opaqueImport: Bool,
         method: FetchMethod,
+        headers: AuthorRequestHeaders = .init(),
         inspector: NetworkLog.Source?,
         streamLimit: Int?
     ) async throws -> Transfer {
@@ -312,7 +315,8 @@ public actor BrowserSession {
             script = try ScriptRequest(
                 documentURL: owner,
                 credentials: opaqueImport ? .sameOrigin : credentials,
-                method: opaqueImport ? .get : method
+                method: opaqueImport ? .get : method,
+                headers: opaqueImport ? .init() : headers
             )
         } catch {
             inspector?.begin(url, method: method.name).fail(error)

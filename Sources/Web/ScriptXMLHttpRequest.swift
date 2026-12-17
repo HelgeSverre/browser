@@ -12,6 +12,7 @@ final class ScriptXMLHttpRequest {
     private weak var object: JSObject?
     private var state = State.unsent
     private var method = FetchMethod.get
+    private var headers = AuthorRequestHeaders()
     private var url: URL?
     private var withCredentials = false
     private var responseType = ""
@@ -126,6 +127,26 @@ final class ScriptXMLHttpRequest {
             try request(receiver).open(arguments)
             return .undefined
         }
+        interface.method("setRequestHeader", length: 2) { [weak context] receiver, arguments in
+            let xhr = try request(receiver)
+            guard let context, arguments.count >= 2 else {
+                throw JSError.type("Missing header name or value")
+            }
+            let name = try context.string(arguments[0])
+            try ScriptHeaders.validateByteString(name)
+            let value = try context.string(arguments[1])
+            try ScriptHeaders.validateByteString(value)
+            guard xhr.state == .opened, !xhr.sending else {
+                throw JSHostException("InvalidStateError", "Cannot set request headers in this state")
+            }
+            guard let header = FetchHeader(name: name, value: value) else {
+                throw JSHostException("SyntaxError", "Invalid request header")
+            }
+            guard xhr.headers.combine(header) else {
+                throw JSHostException("QuotaExceededError", "Request header capacity exceeded")
+            }
+            return .undefined
+        }
         interface.method("send", length: 0) { receiver, _ in
             // GET and HEAD always discard the supplied body.
             try request(receiver).send()
@@ -155,7 +176,7 @@ final class ScriptXMLHttpRequest {
         let name = try bridge.context.string(arguments[0])
         try ScriptHeaders.validateByteString(name)
         let address = try bridge.context.string(arguments[1])
-        guard ScriptHeaders.isToken(name) else { throw JSHostException("SyntaxError", "Invalid method") }
+        guard FetchHeader.isToken(name) else { throw JSHostException("SyntaxError", "Invalid method") }
         let method: FetchMethod
         switch name.uppercased() {
         case "GET": method = .get
@@ -183,6 +204,7 @@ final class ScriptXMLHttpRequest {
         clearResponse()
         self.url = url
         self.method = method
+        headers = AuthorRequestHeaders()
         if state != .opened { try change(to: .opened) }
     }
 
@@ -205,6 +227,7 @@ final class ScriptXMLHttpRequest {
                 client: client,
                 referrer: RequestReferrer(client, policy: bridge.policy.referrerPolicy),
                 method: method,
+                headers: headers,
                 credentials: withCredentials ? .include : .sameOrigin,
                 policy: bridge.policy,
                 now: bridge.timers.now,

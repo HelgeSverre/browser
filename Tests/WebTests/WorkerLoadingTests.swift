@@ -533,6 +533,103 @@ struct WorkerLoadingTests {
         #expect(WorkerTransport.requests.withLock { $0.count } == (policy == "connect-src *" ? 1 : 0))
     }
 
+    @Test func requestHeadersConvertValidateCombineAndReset() async throws {
+        let page = try await load(
+            #"""
+            const x = new XMLHttpRequest(), errors = [];
+            function attempt(name, value) {
+              try { x.setRequestHeader(name, value); } catch (e) { errors.push(e.name); }
+            }
+            attempt("x", "a");
+            attempt("x", "\u0100");
+            let converted = false;
+            attempt("\u0100", { toString() { converted = true; return "a"; } });
+            if (converted) errors.push("out of order");
+            x.open("GET", "empty");
+            attempt("large", "a".repeat(65536));
+            for (let i = 0; i < 128; i++) x.setRequestHeader("h" + i, "a");
+            attempt("overflow", "a");
+            x.open("GET", "empty");
+            x.setRequestHeader("x-old", "discard");
+            x.open("GET", "detail");
+            attempt("bad name", "a");
+            attempt("Cookie", "bad\nline");
+            attempt("x", "a\0b");
+            x.setRequestHeader("X-Sample", "\t one \r\n");
+            x.setRequestHeader("x-sample", "two");
+            x.setRequestHeader("X-Empty", "");
+            for (const name of ["Cookie", "Referer", "Origin", "Content-Length", "Sec-Test", "Proxy-Test"])
+              x.setRequestHeader(name, "spoof");
+            x.setRequestHeader("X-HTTP-Method-Override", "GET, trACe");
+            x.onloadstart = () => attempt("x-late", "a");
+            x.onload = () => document.title = errors.join("/");
+            x.send();
+            """#
+        )
+        try await drain(
+            page,
+            until: "InvalidStateError/TypeError/TypeError/QuotaExceededError/QuotaExceededError/"
+                + "SyntaxError/SyntaxError/SyntaxError/InvalidStateError"
+        )
+        let request = try #require(WorkerTransport.requests.withLock { $0.first })
+        #expect(request.value(forHTTPHeaderField: "X-Sample") == "one, two")
+        #expect(request.value(forHTTPHeaderField: "X-Empty") == "")
+        #expect(request.value(forHTTPHeaderField: "Referer") == "https://scripts.example.test/dir/page")
+        for name in [
+            "Cookie", "Origin", "Sec-Test", "Proxy-Test", "X-HTTP-Method-Override", "X-Old", "X-Late",
+        ] {
+            #expect(request.value(forHTTPHeaderField: name) == nil)
+        }
+        #expect(request.value(forHTTPHeaderField: "Content-Length") != "spoof")
+    }
+
+    @Test func requestHeadersRespectRedirectOriginsAndInspectorRedaction() async throws {
+        let log = NetworkLog()
+        log.isRecording = true
+        let page = Page(
+            html: """
+                <script>
+                  const x = new XMLHttpRequest();
+                  x.open("HEAD", "leave");
+                  x.setRequestHeader("Authorization", "test");
+                  x.setRequestHeader("Accept", "text/plain");
+                  x.setRequestHeader("Content-Language", "en-US");
+                  x.onload = () => document.title = String(x.status);
+                  x.send();
+                </script>
+                """,
+            url: document
+        )
+        try await page.prepare(session: session, networkLog: log)
+        try await drain(page, until: "200")
+        let requests = WorkerTransport.requests.withLock { $0 }
+        #expect(requests.map(\.httpMethod) == ["HEAD", "HEAD"])
+        #expect(requests.first?.value(forHTTPHeaderField: "Authorization") == "test")
+        #expect(requests.last?.value(forHTTPHeaderField: "Authorization") == nil)
+        #expect(requests.last?.value(forHTTPHeaderField: "Accept") == "text/plain")
+        #expect(requests.last?.value(forHTTPHeaderField: "Content-Language") == "en-US")
+        #expect(requests.last?.value(forHTTPHeaderField: "Origin") == "https://scripts.example.test")
+        #expect(log.snapshot.first?.requestHeaders["authorization"] == ["[redacted]"])
+    }
+
+    @Test(arguments: [false, true])
+    func requestHeadersRequiringPreflightStopBeforeTheCrossOriginHop(redirect: Bool) async throws {
+        let page = try await load(
+            """
+            const x = new XMLHttpRequest();
+            x.open("GET", "\(redirect ? "leave" : "https://other.example.test/dir/public.txt")");
+            x.setRequestHeader("X-Sample", "one");
+            x.onerror = () => document.title = "blocked/" + x.status;
+            x.onload = () => document.title = "sent";
+            x.send();
+            """
+        )
+        try await drain(page, until: "blocked/0")
+        let requests = WorkerTransport.requests.withLock { $0 }
+        #expect(requests.compactMap { $0.url?.path } == (redirect ? ["/dir/leave"] : []))
+        if redirect { #expect(requests.first?.value(forHTTPHeaderField: "X-Sample") == "one") }
+    }
+
     @Test func requestInspectorRecordsOnlyTheNetworkTransferAndCORSFiltersScriptHeaders() async throws {
         let log = NetworkLog()
         log.isRecording = true
@@ -545,6 +642,7 @@ struct WorkerLoadingTests {
                       document.title = x.getResponseHeader("x-visible") + "/" + x.responseText;
                   };
                   x.open("GET", "https://other.example.test/dir/public.txt");
+                  x.setRequestHeader("Range", "bytes=0-4");
                   x.send();
                 </script>
                 """,
@@ -556,6 +654,7 @@ struct WorkerLoadingTests {
         #expect(records.count == 1)
         #expect(records.first?.state == .finished)
         #expect(records.first?.decodedSize == 5)
+        #expect(records.first?.requestHeaders["range"] == ["bytes=0-4"])
     }
 
     @Test func requestStateAndUnsupportedModesRejectBeforeNetworking() async throws {
@@ -902,6 +1001,9 @@ private final class WorkerTransport: URLProtocol, @unchecked Sendable {
         case "/dir/semicolon": headers["Content-Type"] = "application/wasm;"
         case "/dir/bodies.js": body = Self.bodyChecks
         case "/dir/empty": break
+        case "/dir/leave":
+            status = 302
+            headers["Location"] = "https://other.example.test/dir/public.txt"
         case "/dir/public.txt":
             headers = [
                 "Access-Control-Allow-Origin": "*", "Access-Control-Expose-Headers": "X-Visible",
