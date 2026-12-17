@@ -15,6 +15,10 @@ import Testing
         #expect(lengths.resolve("10vw", basis: 1) == 80)
         #expect(lengths.resolve("1in", basis: 1) == 96)
         #expect(lengths.resolve("12pt", basis: 1) == 16)
+        #expect(lengths.resolve("-4e7PX", basis: 1) == -33_554_431)
+        for value in ["+.5", "-2.5e1%", ".25EM", "1e-1vmin", "2ch"] {
+            #expect(lengths.evaluate(value, basis: 320) == lengths.evaluate("calc(\(value))", basis: 320))
+        }
     }
 
     @Test func resolvesMathFunctionsAndWhitespace() {
@@ -47,7 +51,8 @@ import Testing
 
     @Test func rejectsInvalidAndExcessiveExpressions() {
         for value in [
-            "1e999px", "min(2px,", "max(3px,)", "calc(1px / 0)", String(repeating: "-", count: 4000) + "1px",
+            "1e999px", "1e308in", "2empx", "min(2px,", "max(3px,)", "calc(1px / 0)",
+            String(repeating: "-", count: 4000) + "1px", String(repeating: "0", count: 65_535) + "px",
         ] {
             #expect(lengths.resolve(value, basis: 20) == nil)
         }
