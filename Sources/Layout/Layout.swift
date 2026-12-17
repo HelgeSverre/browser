@@ -399,6 +399,17 @@ enum UsedUserSelect {
 final class Box {
     let node: Node
     let isGenerated: Bool
+
+    // A change to these properties requires rebuilding the box. Float blockification
+    // can change the outer display type but preserves the inner layout mode.
+    enum Positioning { case `static`, relative, absolute, fixed, other }
+    let positioning: Positioning
+    private(set) lazy var isFlex = display.contains("flex")
+    private(set) lazy var isGrid = display.contains("grid")
+    private(set) lazy var hasBorderRadius =
+        style["border-top-left-radius"] != nil || style["border-top-right-radius"] != nil
+        || style["border-bottom-right-radius"] != nil || style["border-bottom-left-radius"] != nil
+
     let pseudoElement: String?
     var cascadedStyle: [String: String]
     var style: [String: String]
@@ -474,7 +485,7 @@ final class Box {
     }
     var viewport: CGSize
     var hasViewportTypography = false
-    var outOfFlow: Bool { ["absolute", "fixed"].contains(self["position"]) }
+    var outOfFlow: Bool { positioning == .absolute || positioning == .fixed }
     var order: Int { Int(self["order"]) ?? 0 }
     var flow: [Box] {
         children.filter {
@@ -552,6 +563,13 @@ final class Box {
         aspectRatio = style["aspect-ratio"].flatMap(CSSAspectRatio.init) ?? .auto()
         viewport = engine.viewport
         display = style["display"] ?? "inline"
+        switch style["position"] {
+        case nil, "", "static": positioning = .static
+        case "relative": positioning = .relative
+        case "absolute": positioning = .absolute
+        case "fixed": positioning = .fixed
+        default: positioning = .other
+        }
         let parentSize = parent?.fontSize ?? 16
         let size =
             CSSLength(fontSize: parentSize, viewport: engine.viewport)
@@ -967,7 +985,7 @@ final class Engine {
             preferred = iframeViewportSize.width
         } else if box.isTable {
             preferred = tableWidth(box, width: avail)
-        } else if box.display.contains("flex") {
+        } else if box.isFlex {
             preferred = preferredFlexWidth(of: box, width: avail, percentagesAreAuto: percentagesAreAuto)
         } else {
             preferred = preferredInlineWidth(of: box, width: avail, percentagesAreAuto: percentagesAreAuto)
@@ -988,7 +1006,7 @@ final class Engine {
         prepare(box, width: width)
         if let specified = box.dimension("width", width, percentagesAreAuto: true) { return specified }
         if box.node.tag == "#text" { return minimumTextWidth(box) }
-        if box.isReplaced || box.isTable || box.display.contains("flex") || box.usesNativeRange {
+        if box.isReplaced || box.isTable || box.isFlex || box.usesNativeRange {
             return intrinsic(box, width: width, percentagesAreAuto: true, maxContent: true)
         }
         let available = max(0, width - box.extras.width)
@@ -1073,9 +1091,9 @@ final class Engine {
             natural = h ?? box.iframeViewportSize?.height ?? box.canvasSize?.height ?? 0
         } else if let size = box.nativeControlSize {
             natural = size.height
-        } else if box.display.contains("grid") {
+        } else if box.isGrid {
             natural = grid(box, width: w, height: h)
-        } else if box.display.contains("flex") {
+        } else if box.isFlex {
             natural = flex(box, width: w, height: h, heightLimits: minimum...maximum)
         } else if box.isTable {
             natural = table(box, width: w)
@@ -1102,7 +1120,7 @@ final class Engine {
     }
 
     func position(_ child: Box, in box: Box, size: CGSize) {
-        let fixed = child["position"] == "fixed"
+        let fixed = child.positioning == .fixed
         let w = fixed ? viewport.width : size.width + box.padding.horizontal
         let h = fixed ? viewport.height : size.height + box.padding.vertical
         prepare(child, width: w)

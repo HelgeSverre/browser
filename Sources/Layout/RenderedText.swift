@@ -215,8 +215,8 @@ final class RenderedText {
                 !["hidden", "collapse"].contains(box["visibility"]),
                 box.groupEffects?.opacity != 0
             else { return }
-            let fixed = fixed || box["position"] == "fixed"
-            var clip = box["position"] == "fixed" ? CGRect(origin: .zero, size: viewport) : clip
+            let fixed = fixed || box.positioning == .fixed
+            var clip = box.positioning == .fixed ? CGRect(origin: .zero, size: viewport) : clip
             // A fixed run remains stationary while a clipping ancestor may scroll.
             var paths = inheritedPaths
             if let shape = box.insetClip(in: frame) { paths.intersect(shape, fixed: fixed) }
