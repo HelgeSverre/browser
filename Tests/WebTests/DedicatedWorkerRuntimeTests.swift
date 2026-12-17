@@ -4,6 +4,14 @@ import Testing
 
 @Suite("Dedicated worker runtime")
 struct DedicatedWorkerRuntimeTests {
+    @Test func workerBase64PreservesByteValues() async {
+        let worker = DedicatedWorkerRuntime()
+        let result = await worker.run(
+            #"self.btoa(String.fromCharCode(0, 255)) + "/" + self.atob("/w").charCodeAt(0)"#
+        )
+        #expect(result == .value("AP8=/255"))
+    }
+
     @Test func workerNavigatorIsStableAndLocalToEachWorker() async {
         let worker = DedicatedWorkerRuntime()
         let result = await worker.run(
@@ -37,11 +45,12 @@ struct DedicatedWorkerRuntimeTests {
         #expect(await second.run("typeof label") == .value("undefined"))
     }
 
-    @Test func loopingTaskStopsAtTheExecutionBudget() async {
+    @Test(arguments: ["while (true) {}", "btoa('a'.repeat(1024))", "atob('AAAA'.repeat(256))"])
+    func workerStopsAtTheExecutionBudget(_ source: String) async {
         let worker = DedicatedWorkerRuntime(limits: .init(execution: .init(maximumSteps: 128)))
 
-        guard case .failure(.budgetExceeded) = await worker.run("while (true) {}") else {
-            Issue.record("expected a bounded loop failure")
+        guard case .failure(.budgetExceeded) = await worker.run(source) else {
+            Issue.record("expected a bounded task failure")
             return
         }
     }

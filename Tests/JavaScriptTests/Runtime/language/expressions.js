@@ -32,3 +32,14 @@ test("Unicode escapes and template substitutions", () => {
     const name = "Ada";
     expect(`Hello, ${name}! \uD83D\uDED2`).toBe("Hello, Ada! 🛒");
 });
+
+test("template substitutions distinguish regex delimiters from division", () => {
+    const value = `value=${/"/.test("x")}`;
+    expect(value).toBe("value=false");
+    expect(`nested=${`${ /[}"/]{2}\/x/.test('}"/x') }`}/${12 / 3}`).toBe("nested=true/4");
+    function read() {
+        return `${ /* } */ 9
+            / 3 }`;
+    }
+    expect(read()).toBe("3");
+});

@@ -1,5 +1,50 @@
 #!/usr/bin/env -S js --test
 describe("synchronous generators", () => {
+    test("delegation forwards requests and preserves non-final result objects", () => {
+        const trace = [];
+        const first = { get value() { throw "unexpected read"; }, done: false };
+        const inner = {
+            [Symbol.iterator]() { return this; },
+            next(value) {
+                trace.push(["next", arguments.length, value]);
+                return value === undefined ? first : { value, done: true };
+            },
+            throw(value) { trace.push(["throw", value]); return { value: 2 }; },
+            return(value) { trace.push(["return", value]); return { value: 3 }; }
+        };
+        function* run() { return (yield* inner) + 1; }
+        const it = run();
+        expect(it.next(99)).toBe(first);
+        inner.next = null;
+        expect(it.throw("a").value).toBe(2);
+        expect(it.return("b").value).toBe(3);
+        expect(it.next(7)).toEqual({ value: 8, done: true });
+        expect(trace).toEqual([["next", 1, undefined], ["throw", "a"], ["return", "b"], ["next", 1, 7]]);
+    });
+
+    test("a missing throw closes the delegate and a final return unwinds the caller", () => {
+        let closed = 0;
+        const inner = {
+            [Symbol.iterator]() { return this; },
+            next() { return { value: 1 }; },
+            return(value) { closed++; return { value: value + 1, done: true }; }
+        };
+        function* run() { yield* inner; return 99; }
+        const a = run();
+        a.next();
+        expect(() => a.throw(5)).toThrow(TypeError);
+        const b = run();
+        b.next();
+        expect(b.return(6)).toEqual({ value: 7, done: true });
+        expect(closed).toBe(2);
+        const c = run();
+        c.next();
+        delete inner.return;
+        expect(c.return(8)).toEqual({ value: 8, done: true });
+        inner.next = () => 3;
+        expect(() => run().next()).toThrow(TypeError);
+    });
+
     test("parameters are bound before the iterator is created", () => {
         const original = values.prototype;
         const replacement = Object.create(original);

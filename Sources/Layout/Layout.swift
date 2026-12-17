@@ -53,7 +53,14 @@ public final class LayoutEngine {
     package var didPresent: ((LayoutEngine, LayoutViewport) -> Void)?
 
     package func clientBoxes(scroll: Double) -> [ObjectIdentifier: ClientBox] {
-        root.clientBoxes(scroll: scroll, scale: engine.scale, viewport: engine.viewport)
+        // Pages without scroll containers skip overflow propagation during layout.
+        // Visible overflowing children still contribute to CSSOM scroll dimensions.
+        if !engine.hasScrollContainers { root.resolveOverflow(offsets: engine.scrollOffsets) }
+        return root.clientBoxes(scroll: scroll, scale: engine.scale, viewport: engine.viewport)
+    }
+
+    package func resizeBoxes(for targets: Set<ObjectIdentifier>) -> [ObjectIdentifier: ResizeBox] {
+        root.resizeBoxes(for: targets, scale: engine.scale)
     }
 
     /// Report the initial layout and subsequent reflows even for clipped
@@ -296,10 +303,19 @@ public final class LayoutEngine {
     }
 
     private func scroll(_ port: ScrollPort, by delta: CGVector) -> CGVector {
-        let box = port.box
-        let previous = box.scrollOffset
         guard delta.dx.isFinite, delta.dy.isFinite, delta != .zero else { return .zero }
-        let next = box.clampedOffset(CGPoint(x: previous.x + delta.dx, y: previous.y + delta.dy))
+        let previous = port.box.scrollOffset
+        return scroll(port.box, to: CGPoint(x: previous.x + delta.dx, y: previous.y + delta.dy))
+    }
+
+    package func scroll(_ client: ClientBox, to point: CGPoint) -> Bool {
+        guard let box = client.scrollContainer else { return false }
+        return scroll(box, to: point) != .zero
+    }
+
+    private func scroll(_ box: Box, to point: CGPoint) -> CGVector {
+        let previous = box.scrollOffset
+        let next = box.clampedOffset(point)
         guard next != previous else { return .zero }
         box.scrollOffset = next
         engine.scrollOffsets[box.node] = next
@@ -699,7 +715,7 @@ final class Engine {
     let images: [String: DecodedImage]
     var canvasProvider: LayoutEngine.CanvasProvider?
     let scrollOffsets: ElementScrollOffsets
-    private var hasScrollContainers = false
+    private(set) var hasScrollContainers = false
     let fonts: FontBook
     private var matched: [ObjectIdentifier: StyleSheet.MatchedRules] = [:]
     var textMeasurements: [TextMeasurementKey: Double] = [:]

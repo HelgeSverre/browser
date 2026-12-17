@@ -13,7 +13,7 @@ struct NodeInterfaces {
     private let element: JSObject
     let html: JSObject
     let unknownHTML: JSObject
-    private let svg: JSObject
+    private let svg: SVGInterfaces
     private let mathML: JSObject
     private let text: JSObject
     private let comment: JSObject
@@ -75,7 +75,7 @@ struct NodeInterfaces {
         }
         document = context.installHostInterface("Document", inheriting: node) { [attributes] interface in
             bridge.installDocumentPrototype(interface)
-            bridge.installFormEventHandlers(on: interface, document: true)
+            bridge.installGlobalEventHandlers(on: interface, document: true)
             attributes.install(onDocument: interface, in: bridge)
         }
         let characterData = context.installHostInterface("CharacterData", inheriting: node)
@@ -97,15 +97,13 @@ struct NodeInterfaces {
                 return try bridge.customElements.construct(target)
             },
             configure: {
-                bridge.installFormEventHandlers(on: $0)
+                bridge.installGlobalEventHandlers(on: $0)
                 bridge.installDataset(on: $0, namespace: .html)
-                bridge.installDimensions(.offset, on: $0)
+                bridge.installOffsets(on: $0)
                 bridge.installClick(on: $0)
             }
         )
-        svg = context.installHostInterface("SVGElement", inheriting: element) {
-            bridge.installDataset(on: $0, namespace: .svg)
-        }
+        svg = SVGInterfaces(bridge, inheriting: element)
         mathML = context.installHostInterface("MathMLElement", inheriting: element) {
             bridge.installDataset(on: $0, namespace: .mathML)
         }
@@ -177,7 +175,7 @@ struct NodeInterfaces {
             case .html:
                 node.htmlInterface.flatMap { htmlElements[$0] }
                     ?? (Node.isValidCustomElementName(node.tag) ? html : unknownHTML)
-            case .svg: svg
+            case .svg: svg.prototype(for: node)
             case .mathML: mathML
             case .other: element
             }

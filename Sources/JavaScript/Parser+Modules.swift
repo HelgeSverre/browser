@@ -114,7 +114,7 @@ extension JSParser {
         case .keyword("const"): statement = try variableStatement(.const)
         case .identifier("let") where isLetDeclaration(): statement = try variableStatement(.let)
         case .keyword("function"): statement = try functionDeclaration(.list)
-        case .identifier("async") where peek() == .keyword("function") && !tokens[index + 1].newlineBefore:
+        case .identifier("async") where startsAsyncFunction:
             advance()
             statement = try functionDeclaration(.list, isAsync: true)
         case .keyword("class"): statement = try classDeclaration()
@@ -130,9 +130,9 @@ extension JSParser {
         let first: JSToken.Kind
         switch current.kind {
         case .keyword("class"), .keyword("function"):
-            first = peek()
-        case .identifier("async") where peek() == .keyword("function") && !tokens[index + 1].newlineBefore:
-            first = peek(2)
+            first = peek() == .punctuator("*") ? peek(2) : peek()
+        case .identifier("async") where startsAsyncFunction:
+            first = peek(2) == .punctuator("*") ? peek(3) : peek(2)
         default: return false
         }
         if case .identifier = first { return true }

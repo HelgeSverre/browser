@@ -276,15 +276,24 @@ final class JSAsyncExecution: JSReferenceHolder {
                 labels: labels,
                 completion: completion
             )
-        case .forIn(let kind, let target, let subject, let body, let isOf):
+        case .forIn(let kind, let target, let subject, let body, let iteration):
             executeIteration(
                 JSIterationBinding(kind, target),
-                isOf: isOf,
+                iteration: iteration,
                 subject: subject,
                 body: body,
                 labels: labels,
                 completion: completion
             )
+        case .with(let object, let body):
+            evaluate(object) { [unowned self] result in
+                do {
+                    let inner = try self.interpreter.withScope(result.get(), in: self.scope)
+                    self.run([body], in: inner, completion: completion)
+                } catch {
+                    completion(.failure(error))
+                }
+            }
         case .labeled(let label, let body):
             execute(body, labels: labels + [label]) { result in
                 if case .success(.breakTo(let target, let value)) = result, target == label {
@@ -575,7 +584,7 @@ final class JSAsyncExecution: JSReferenceHolder {
 
     private func executeIteration(
         _ binding: JSIterationBinding,
-        isOf: Bool,
+        iteration: JSIterationKind,
         subject: JSExpression,
         body: JSStatement,
         labels: [String],
@@ -583,11 +592,21 @@ final class JSAsyncExecution: JSReferenceHolder {
     ) {
         let head = nestedExecution(in: binding.makeScope(interpreter, in: scope))
         head.evaluate(subject) { [unowned self] result in
-            let iterator = self.strictResult {
-                try JSIterationSource(result.get(), isOf: isOf, using: self.interpreter)
+            let iterator = self.strictResult { () -> JSIterationSource in
+                let value = try result.get()
+                if iteration == .awaitOf { return .values(try self.interpreter.getAsyncIterator(value)) }
+                return try JSIterationSource(value, isOf: iteration == .of, using: self.interpreter)
             }
             switch iterator {
             case .failure(let error): completion(.failure(error))
+            case .success(.values(let record)) where iteration == .awaitOf:
+                self.executeAsyncIteration(
+                    record,
+                    binding: binding,
+                    body: body,
+                    labels: labels,
+                    completion: completion
+                )
             case .success(let record):
                 self.executeIterationBody(
                     record,
@@ -597,6 +616,103 @@ final class JSAsyncExecution: JSReferenceHolder {
                     completion: completion
                 )
             }
+        }
+    }
+
+    private func runIteration(
+        _ item: JSValue,
+        binding: JSIterationBinding,
+        body: JSStatement,
+        completion: @escaping (Result<JSCompletion, Error>) -> Void
+    ) {
+        let iteration = nestedExecution([body], in: binding.makeScope(interpreter, in: scope))
+        iteration.bind(binding.target, to: item, mode: binding.mode) { [unowned iteration] bound in
+            switch bound {
+            case .failure(let error): completion(.failure(error))
+            case .success: iteration.run(completion)
+            }
+        }
+    }
+
+    /// Each successful step suspends at Await(nextResult), even for a plain object.
+    /// Step failures propagate directly. Only binding or body exits close the iterator.
+    private func executeAsyncIteration(
+        _ iterator: JSIteratorRecord,
+        binding: JSIterationBinding,
+        body: JSStatement,
+        labels: [String],
+        completion: @escaping (Result<JSCompletion, Error>) -> Void
+    ) {
+        let depth = keep(.iterator(.values(iterator)))
+        unowned let frame = self
+        unowned let record = iterator
+
+        func finish(_ result: Result<JSCompletion, Error>) {
+            frame.release(from: depth)
+            completion(result)
+        }
+
+        func advance(_ result: Result<JSCompletion, Error>) {
+            if let exit = frame.interpreter.loopExit(result, labels: labels) {
+                frame.closeAsyncIterator(record, after: exit, completion: finish)
+                return
+            }
+            let next = frame.strictResult {
+                try frame.interpreter.step()
+                return try frame.interpreter.call(record.next, this: .object(record.iterator), [])
+            }
+            switch next {
+            case .failure(let error): finish(.failure(error))
+            case .success(let result): frame.awaitValue(result, completion: resume)
+            }
+        }
+
+        func resume(_ result: Result<JSValue, Error>) {
+            switch frame.strictResult({ try frame.interpreter.iteratorStepValue(result.get()) }) {
+            case .failure(let error): finish(.failure(error))
+            case .success(nil): finish(.success(.normal(.undefined)))
+            case .success(let item?):
+                frame.runIteration(item, binding: binding, body: body, completion: advance)
+            }
+        }
+        advance(.success(.normal(nil)))
+    }
+
+    private func closeAsyncIterator(
+        _ iterator: JSIteratorRecord,
+        after exit: Result<JSCompletion, Error>,
+        completion: @escaping (Result<JSCompletion, Error>) -> Void
+    ) {
+        let throwing: Bool
+        if case .failure(let error) = exit, !(error is JSGeneratorReturn) {
+            guard interpreter.catchValue(for: error) != nil else {
+                completion(exit)
+                return
+            }
+            throwing = true
+        } else {
+            throwing = false
+        }
+        let depth = keep(Self.held(exit))
+        unowned let frame = self
+        func closed(_ result: Result<JSValue, Error>) {
+            let pending = frame.completion(at: depth)
+            frame.release(from: depth)
+            switch result {
+            case .failure(let error) where !throwing || frame.interpreter.catchValue(for: error) == nil:
+                completion(.failure(error))
+            case .success(.object): completion(pending)
+            case .success where !throwing:
+                completion(.failure(JSError.type("an iterator result must be an object")))
+            default: completion(pending)
+            }
+        }
+        switch strictResult({ try interpreter.iteratorReturn(iterator) }) {
+        case .failure(let error): closed(.failure(error))
+        case .success(nil):
+            release(from: depth)
+            completion(exit)
+        case .success(let result?): awaitValue(result, completion: closed)
         }
     }
 
@@ -640,20 +756,8 @@ final class JSAsyncExecution: JSReferenceHolder {
                         finish(.success(.normal(frame.value(at: depth + 1))))
                         return
                     }
-                    let iteration = frame.nestedExecution(
-                        [body],
-                        in: binding.makeScope(interpreter, in: frame.scope)
-                    )
                     result = immediate(
-                        { done in
-                            iteration.bind(binding.target, to: item, mode: binding.mode) {
-                                [unowned iteration] bound in
-                                switch bound {
-                                case .failure(let error): done(.failure(error))
-                                case .success: iteration.run(done)
-                                }
-                            }
-                        },
+                        { frame.runIteration(item, binding: binding, body: body, completion: $0) },
                         afterSuspension: { drive($0) }
                     )
                     if result == nil { return }
@@ -987,21 +1091,46 @@ final class JSAsyncExecution: JSReferenceHolder {
                 case .failure(let error): completion(.failure(error))
                 }
             }
+        case .yieldStar(let operand):
+            guard let isAsync = generator?.isAsync else {
+                completion(.failure(JSError.syntax("yield outside a generator function")))
+                return
+            }
+            evaluate(operand) { [unowned self] result in
+                do {
+                    let source = try result.get()
+                    let iterator =
+                        try isAsync
+                        ? self.interpreter.getAsyncIterator(source) : self.interpreter.getIterator(source)
+                    self.delegate(iterator, isAsync: isAsync, completion: completion)
+                } catch {
+                    completion(.failure(error))
+                }
+            }
         case .yield(let operand):
             guard let generator else {
                 completion(.failure(JSError.syntax("yield outside a generator function")))
                 return
             }
-            if let operand {
-                evaluate(operand) { [unowned self, weak generator] result in
+            let yielded = generator.isAsync ? JSExpression.await(operand ?? .literal(.undefined)) : operand
+            if let yielded {
+                evaluate(yielded) { [unowned self, weak generator] result in
                     switch result {
                     case .failure(let error): completion(.failure(error))
                     case .success(let value):
-                        generator?.suspend(self, value: value, continuation: completion)
+                        generator?.suspend(
+                            self,
+                            result: self.interpreter.iteratorResult(value, done: false),
+                            continuation: completion
+                        )
                     }
                 }
             } else {
-                generator.suspend(self, value: .undefined, continuation: completion)
+                generator.suspend(
+                    self,
+                    result: interpreter.iteratorResult(.undefined, done: false),
+                    continuation: completion
+                )
             }
         case .sequence(let expressions):
             evaluateSequence(expressions, completion: completion)
@@ -1194,6 +1323,100 @@ final class JSAsyncExecution: JSReferenceHolder {
             // As for statements, an untaken default does not require suspension.
             completion(Result { try interpreter.evaluate(expression, in: scope) })
         }
+    }
+
+    /// YieldExpression with delegation. The iterator remains on the active frame
+    /// across both promise reactions and suspensions at the caller's yield point.
+    private func delegate(
+        _ iterator: JSIteratorRecord,
+        isAsync: Bool,
+        completion: @escaping (Result<JSValue, Error>) -> Void
+    ) {
+        let depth = keep(.iterator(.values(iterator)))
+        unowned let frame = self
+        unowned let record = iterator
+
+        func finish(_ result: Result<JSValue, Error>) {
+            frame.release(from: depth)
+            completion(result)
+        }
+
+        func returned(_ result: Result<JSValue, Error>) {
+            finish(result.flatMap { .failure(JSGeneratorReturn(value: $0)) })
+        }
+
+        func receive(_ result: Result<JSValue, Error>, operation: JSIteratorOperation) {
+            let interpreter = frame.interpreter
+            do {
+                guard case .object(let object) = try result.get() else {
+                    throw JSError.type("an iterator result must be an object")
+                }
+                if JSInterpreter.toBoolean(try interpreter.get(object, "done")) {
+                    let value = try interpreter.get(object, "value")
+                    if operation == .return { returned(.success(value)) } else { finish(.success(value)) }
+                    return
+                }
+                // A synchronous delegate exposes its exact result without reading value.
+                // AsyncGeneratorYield unwraps the result but does not await its value again.
+                let yielded =
+                    isAsync
+                    ? interpreter.iteratorResult(try interpreter.get(object, "value"), done: false)
+                    : .object(object)
+                frame.generator?.suspend(frame, result: yielded, continuation: resume)
+            } catch {
+                finish(.failure(error))
+            }
+        }
+
+        func resume(_ input: Result<JSValue, Error>) {
+            let operation: JSIteratorOperation
+            let value: JSValue
+            switch input {
+            case .success(let next): (operation, value) = (.next, next)
+            case .failure(let abrupt as JSGeneratorReturn): (operation, value) = (.return, abrupt.value)
+            case .failure(let error):
+                guard let reason = frame.interpreter.catchValue(for: error) else {
+                    finish(.failure(error))
+                    return
+                }
+                (operation, value) = (.throw, reason)
+            }
+            do {
+                let interpreter = frame.interpreter
+                try interpreter.step()
+                if let result = try interpreter.invokeIterator(
+                    record,
+                    operation: operation,
+                    arguments: [value]
+                ) {
+                    if isAsync {
+                        frame.awaitValue(result) { receive($0, operation: operation) }
+                    } else {
+                        receive(.success(result), operation: operation)
+                    }
+                } else if operation == .return {
+                    if isAsync {
+                        frame.awaitValue(value, completion: returned)
+                    } else {
+                        returned(.success(value))
+                    }
+                } else {
+                    let missing = JSError.type("delegate has no throw method")
+                    if isAsync {
+                        frame.closeAsyncIterator(record, after: .success(.normal(nil))) { result in
+                            finish(result.flatMap { _ in .failure(missing) })
+                        }
+                    } else {
+                        try interpreter.iteratorClose(record)
+                        finish(.failure(missing))
+                    }
+                }
+            } catch {
+                finish(.failure(error))
+            }
+        }
+
+        resume(.success(.undefined))
     }
 
     private func executeSynchronously(_ statement: JSStatement) throws -> JSCompletion {
@@ -1535,27 +1758,12 @@ final class JSAsyncExecution: JSReferenceHolder {
         drive(nil)
     }
 
-    private func awaitValue(_ value: JSValue, completion: @escaping (Result<JSValue, Error>) -> Void) {
+    func awaitValue(_ value: JSValue, completion: @escaping (Result<JSValue, Error>) -> Void) {
         do {
-            let promise = try interpreter.promiseResolve(value)
-            let continuation = JSAwaitContinuation(frame: self, completion: completion)
-            let fulfill = interpreter.makeBuiltin("", 1, capturing: continuation) {
-                continuation,
-                _,
-                arguments in
-                try continuation.resume(with: .success(arguments.at(0)))
+            let continuation = JSAwaitContinuation(frame: self, generator: generator, completion: completion)
+            try interpreter.awaitValue(value, capturing: continuation) { continuation, _, result in
+                try continuation.resume(with: result)
             }
-            let reject = interpreter.makeBuiltin("", 1, capturing: continuation) {
-                continuation,
-                _,
-                arguments in
-                try continuation.resume(with: .failure(JSThrow(value: arguments.at(0))))
-            }
-            _ = try interpreter.performPromiseThen(
-                promise,
-                onFulfilled: .object(fulfill),
-                onRejected: .object(reject)
-            )
         } catch { completion(.failure(error)) }
     }
 
@@ -1564,6 +1772,11 @@ final class JSAsyncExecution: JSReferenceHolder {
         _ completion: (Result<JSValue, Error>) -> Void,
         with result: Result<JSValue, Error>
     ) throws {
+        if let generator {
+            completion(result)
+            try generator.drain(in: interpreter)
+            return
+        }
         guard let call, !call.completed else { return }
         interpreter.sourceStack?.push(call.functionName)
         defer { interpreter.sourceStack?.pop() }
@@ -1605,8 +1818,9 @@ final class JSAsyncExecution: JSReferenceHolder {
         case .for(let initializer, let test, let update, let body, _):
             return initializer.map(containsAwait) == true || test.map(containsAwait) == true
                 || update.map(containsAwait) == true || containsAwait(body)
-        case .forIn(_, let target, let object, let body, _):
-            return containsAwait(object) || containsAwait(target) || containsAwait(body)
+        case .forIn(_, let target, let object, let body, let iteration):
+            return iteration == .awaitOf || containsAwait(object) || containsAwait(target)
+                || containsAwait(body)
         case .try(let block, let parameter, let handler, let finalizer):
             return block.statements.contains(where: containsAwait) || parameter.map(containsAwait) == true
                 || handler?.statements.contains(where: containsAwait) == true
@@ -1616,7 +1830,8 @@ final class JSAsyncExecution: JSReferenceHolder {
                 || cases.contains {
                     $0.test.map(containsAwait) == true || $0.body.contains(where: containsAwait)
                 }
-        case .labeled(_, let statement), .with(_, let statement): return containsAwait(statement)
+        case .with(let object, let body): return containsAwait(object) || containsAwait(body)
+        case .labeled(_, let statement): return containsAwait(statement)
         default: return false
         }
     }
@@ -1627,7 +1842,7 @@ final class JSAsyncExecution: JSReferenceHolder {
 
     private static func containsAwait(_ expression: JSExpression) -> Bool {
         switch expression {
-        case .await, .yield: return true
+        case .await, .yield, .yieldStar: return true
         case .array(let values): return values.contains { $0.map(containsAwait) == true }
         case .object(let properties):
             return properties.contains { property in
@@ -1665,26 +1880,59 @@ final class JSAsyncExecution: JSReferenceHolder {
     }
 }
 
+extension JSInterpreter {
+    func awaitValue<Owner: JSReferenceHolder>(
+        _ value: JSValue,
+        capturing owner: Owner,
+        resume: @escaping (Owner, JSInterpreter, Result<JSValue, Error>) throws -> Void
+    ) throws {
+        let promise = try promiseResolve(value)
+        let fulfill = makeBuiltin("", 1, capturing: owner) { owner, interpreter, arguments in
+            try resume(owner, interpreter, .success(arguments.at(0)))
+            return .undefined
+        }
+        let reject = makeBuiltin("", 1, capturing: owner) { owner, interpreter, arguments in
+            try resume(owner, interpreter, .failure(JSThrow(value: arguments.at(0))))
+            return .undefined
+        }
+        try performPromiseThen(
+            promise,
+            onFulfilled: .object(fulfill),
+            onRejected: .object(reject),
+            capability: nil
+        )
+    }
+}
+
 /// The pending continuation of an `await`, which its fulfill and reject functions share.
 private final class JSAwaitContinuation: JSReferenceHolder {
+    // A temporary iterator may be released while an outstanding request still needs its generator.
+    private let generator: JSGeneratorExecution?
     private var frame: JSAsyncExecution?
     private var completion: ((Result<JSValue, Error>) -> Void)?
 
-    init(frame: JSAsyncExecution, completion: @escaping (Result<JSValue, Error>) -> Void) {
+    init(
+        frame: JSAsyncExecution,
+        generator: JSGeneratorExecution?,
+        completion: @escaping (Result<JSValue, Error>) -> Void
+    ) {
+        self.generator = generator
         self.frame = frame
         self.completion = completion
     }
 
-    func visitReferences(_ graph: inout JSReferenceGraph) { graph.visit(record: frame) }
+    func visitReferences(_ graph: inout JSReferenceGraph) {
+        graph.visit(record: frame)
+        graph.visit(record: generator)
+    }
 
     /// Only one of the two functions runs, once. The frames leave the record before the body
     /// continues, so a later pass does not find them here.
-    func resume(with result: Result<JSValue, Error>) throws -> JSValue {
-        guard let frame, let completion else { return .undefined }
+    func resume(with result: Result<JSValue, Error>) throws {
+        guard let frame, let completion else { return }
         self.frame = nil
         self.completion = nil
         try frame.resume(completion, with: result)
-        return .undefined
     }
 }
 

@@ -1,5 +1,6 @@
 import Foundation
 import JavaScript
+import Layout
 
 /// Geometry Interfaces stores signed dimensions. The derived edges follow edits
 /// to mutable DOMRects without changing layout or another caller's snapshot.
@@ -152,22 +153,59 @@ struct RectangleInterfaces {
 }
 
 extension ScriptBridge {
-    enum DimensionKind: String {
-        case client, offset
+    func installViewportMetrics() {
+        func expose(_ names: [String], value: @escaping (LayoutViewport) -> Double) {
+            for name in names {
+                window.defineThrowingAccessor(
+                    name,
+                    getter: { [weak clientGeometry] in .number(clientGeometry?.viewport.map(value) ?? 0) },
+                    setter: { [weak context] value in context?.setGlobal(name, value: value) }
+                )
+            }
+        }
+        expose(["innerWidth"]) { $0.size.width.rounded() }
+        expose(["innerHeight"]) { $0.size.height.rounded() }
+        expose(["scrollX", "pageXOffset"]) { $0.scrollOffset.x }
+        expose(["scrollY", "pageYOffset"]) { $0.scrollOffset.y }
     }
 
-    func installDimensions(_ kind: DimensionKind, on prototype: JSHostInterface) {
+    private enum DimensionKind: String {
+        case client, offset, scroll
+    }
+
+    private func measuredBox(_ receiver: JSValue, kind: DimensionKind) throws -> ClientBox? {
+        let node = try wrappedElement(from: receiver)
+        if kind == .offset, node.namespace != .html { throw JSError.type("Expected an HTMLElement") }
+        guard node.root(composed: true) === document else { return nil }
+        return clientGeometry?.box(for: node)
+    }
+
+    func installOffsets(on prototype: JSHostInterface) {
+        installDimensions(.offset, on: prototype)
+        prototype.getter("offsetParent") { [weak self] receiver in
+            guard let self else { return .undefined }
+            return wrap(try measuredBox(receiver, kind: .offset)?.offsetParent)
+        }
+        for (name, axis) in [("offsetLeft", \CGPoint.x), ("offsetTop", \CGPoint.y)] {
+            prototype.getter(name) { [weak self] receiver in
+                guard let self else { return .undefined }
+                let point = try measuredBox(receiver, kind: .offset)?.offset ?? .zero
+                return .number(Double(point[keyPath: axis]).rounded())
+            }
+        }
+    }
+
+    private func installDimensions(_ kind: DimensionKind, on prototype: JSHostInterface) {
         for (name, axis) in [("Width", \CGSize.width), ("Height", \CGSize.height)] {
             prototype.getter(kind.rawValue + name) { [weak self] receiver in
                 guard let self else { return .undefined }
-                let node = try wrappedElement(from: receiver)
-                if kind == .offset, node.namespace != .html { throw JSError.type("Expected an HTMLElement") }
-                guard node.root(composed: true) === document, let box = clientGeometry?.box(for: node) else {
+                guard let box = try measuredBox(receiver, kind: kind) else {
                     return .number(0)
                 }
                 let size: CGSize
                 switch kind {
                 case .client: size = box.size
+                case .scroll: size = box.scrollSize
                 case .offset:
                     // Each fragment shares the same translation, so it cancels in the border-box size.
                     size = box.rects.reduce(CGRect.null) { $0.union($1) }.size
@@ -179,6 +217,24 @@ extension ScriptBridge {
 
     func installClientRects(on prototype: JSHostInterface) {
         installDimensions(.client, on: prototype)
+        installDimensions(.scroll, on: prototype)
+        for (name, axis) in [("scrollLeft", \CGPoint.x), ("scrollTop", \CGPoint.y)] {
+            prototype.accessor(
+                name,
+                get: { [weak self] receiver in
+                    guard let self else { return .undefined }
+                    let position = try measuredBox(receiver, kind: .scroll)?.scrollOffset ?? .zero
+                    return .number(position[keyPath: axis])
+                },
+                set: { [weak self] receiver, value in
+                    guard let self else { return }
+                    let node = try wrappedElement(from: receiver)
+                    let number = try context.number(value)
+                    guard node.root(composed: true) === document else { return }
+                    if clientGeometry?.scroll(node, axis: axis, to: number) == true { scrollChanged = true }
+                }
+            )
+        }
         for method in ["getClientRects", "getBoundingClientRect"] {
             prototype.method(method, length: 0) { [weak self] receiver, _ in
                 guard let self else { return .undefined }

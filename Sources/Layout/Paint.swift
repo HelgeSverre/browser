@@ -117,7 +117,7 @@ extension Engine {
             let rect = space.map(local)
             let bounds = space.snapped(local)
             let port =
-                box.overflow.scrollable && box.overflowExtent != .zero && !box.isGenerated && !box.isReplaced
+                box.isScrollContainer && box.overflowExtent != .zero
                 ? ScrollPort(box: box, bounds: rect.inset(by: box.border), parent: enclosingPort)
                 : enclosingPort
             if !box.isGenerated {

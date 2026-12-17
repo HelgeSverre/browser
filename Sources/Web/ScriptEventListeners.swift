@@ -36,6 +36,10 @@ final class ScriptEventListeners {
         ScriptEventListeners(context: context, invoke: invoke)
     }
 
+    func observes(_ type: String) -> Bool {
+        listeners.keys.contains { $0.type == type } || handlers.keys.contains { $0.type == type }
+    }
+
     /// A wrapper-owned target must report callbacks, including closures that
     /// capture the wrapper. DOM dispatch closures hold only the lookup key.
     func visitReferences(_ graph: inout JSReferenceGraph) {

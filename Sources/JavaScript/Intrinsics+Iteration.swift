@@ -38,6 +38,32 @@ extension JSInterpreter {
         object.defineOwn(.symbol(symbol), .hidden(.object(function)))
     }
 
+    private func installGenerator(
+        _ generatorPrototype: JSObject,
+        function generatorFunctionPrototype: JSObject,
+        isAsync: Bool
+    ) {
+        generatorFunctionPrototype.defineOwn(
+            "prototype",
+            JSProperty(slot: .data(.object(generatorPrototype)), writable: false, enumerable: false)
+        )
+        generatorPrototype.defineOwn(
+            "constructor",
+            JSProperty(slot: .data(.object(generatorFunctionPrototype)), writable: false, enumerable: false)
+        )
+        defineTag(generatorFunctionPrototype, isAsync ? "AsyncGeneratorFunction" : "GeneratorFunction")
+        defineTag(generatorPrototype, isAsync ? "AsyncGenerator" : "Generator")
+        method(generatorPrototype, "next", 1) { interpreter, this, arguments, _ in
+            try interpreter.resumeGenerator(this, kind: .next, arguments: arguments, isAsync: isAsync)
+        }
+        method(generatorPrototype, "return", 1) { interpreter, this, arguments, _ in
+            try interpreter.resumeGenerator(this, kind: .return, arguments: arguments, isAsync: isAsync)
+        }
+        method(generatorPrototype, "throw", 1) { interpreter, this, arguments, _ in
+            try interpreter.resumeGenerator(this, kind: .throw, arguments: arguments, isAsync: isAsync)
+        }
+    }
+
     func installIteration() {
         let iteratorPrototype = makeObject()
         symbolMethod(
@@ -49,25 +75,17 @@ extension JSInterpreter {
         let generatorPrototype = makeObject(prototype: iteratorPrototype)
         generatorPrototypeObject = generatorPrototype
         generatorFunctionPrototype = makeObject(prototype: functionPrototype)
-        generatorFunctionPrototype.defineOwn(
-            "prototype",
-            JSProperty(slot: .data(.object(generatorPrototype)), writable: false, enumerable: false)
+        installGenerator(generatorPrototype, function: generatorFunctionPrototype, isAsync: false)
+        symbolMethod(
+            asyncIteratorPrototype,
+            symbols.asyncIterator,
+            makeBuiltin("[Symbol.asyncIterator]", 0) { _, this, _, _ in this }
         )
-        generatorPrototype.defineOwn(
-            "constructor",
-            JSProperty(slot: .data(.object(generatorFunctionPrototype)), writable: false, enumerable: false)
+        installGenerator(
+            asyncGeneratorPrototypeObject,
+            function: asyncGeneratorFunctionPrototype,
+            isAsync: true
         )
-        defineTag(generatorFunctionPrototype, "GeneratorFunction")
-        defineTag(generatorPrototype, "Generator")
-        method(generatorPrototype, "next", 1) { interpreter, this, arguments, _ in
-            try interpreter.resumeGenerator(this, kind: .next, arguments: arguments)
-        }
-        method(generatorPrototype, "return", 1) { interpreter, this, arguments, _ in
-            try interpreter.resumeGenerator(this, kind: .return, arguments: arguments)
-        }
-        method(generatorPrototype, "throw", 1) { interpreter, this, arguments, _ in
-            try interpreter.resumeGenerator(this, kind: .throw, arguments: arguments)
-        }
 
         let arrayIteratorPrototype = makeObject(prototype: iteratorPrototype)
         arrayIteratorPrototypeObject = arrayIteratorPrototype

@@ -12,11 +12,11 @@ extension ScriptBridge {
         window["onload"] = handler
     }
 
-    static let formEventTypes = [
-        "beforeinput", "input", "change", "click", "reset", "select", "selectionchange",
+    static let globalEventHandlerTypes = [
+        "beforeinput", "input", "change", "click", "reset", "select", "selectionchange", "scroll",
     ]
 
-    func installFormEventHandlers(on interface: JSHostInterface, document: Bool = false) {
+    func installGlobalEventHandlers(on interface: JSHostInterface, document: Bool = false) {
         func target(_ bridge: ScriptBridge, _ receiver: JSValue) throws -> Node {
             let node = try bridge.wrappedNode(from: receiver)
             guard document ? node.tag == "#document" : node.isElement && node.namespace == .html else {
@@ -24,7 +24,7 @@ extension ScriptBridge {
             }
             return node
         }
-        for type in Self.formEventTypes {
+        for type in Self.globalEventHandlerTypes {
             interface.accessor(
                 "on" + type,
                 get: { [weak self] receiver in

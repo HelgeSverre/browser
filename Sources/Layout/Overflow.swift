@@ -19,6 +19,7 @@ package final class ElementScrollOffsets {
         return row?.frame.verticalRevealOffset(in: viewport) ?? 0
     }
 
+    package var didScroll: ((Node) -> Void)?
     private let positions = NSMapTable<Node, NSValue>(
         keyOptions: [.weakMemory, .objectPointerPersonality],
         valueOptions: .strongMemory
@@ -34,6 +35,7 @@ package final class ElementScrollOffsets {
             } else {
                 positions.setObject(NSValue(point: newValue), forKey: node)
             }
+            didScroll?(node)
         }
     }
 }
@@ -71,6 +73,9 @@ struct Overflow {
 
 extension Box {
     var clipsContents: Bool { overflow.clipsX || overflow.clipsY }
+    var isScrollContainer: Bool {
+        overflow.scrollable && !isReplaced && !isGenerated && !isInlineContainer
+    }
 
     func resolveOverflow(offsets: ElementScrollOffsets) {
         // Line advances and child frames start at the content edge. Comparing
@@ -86,7 +91,7 @@ extension Box {
             overflowExtent.width = max(overflowExtent.width, child.frame.maxX + right - used.width)
             overflowExtent.height = max(overflowExtent.height, child.frame.maxY + below - used.height)
         }
-        guard overflow.scrollable, !isReplaced, !isGenerated else { return }
+        guard isScrollContainer else { return }
         let previous = offsets[node]
         var desired = previous
         if select != nil, node.isListBox {
@@ -96,12 +101,29 @@ extension Box {
         if scrollOffset != previous { offsets[node] = scrollOffset }
     }
 
+    // CSSOM offsets start at zero even when an axis starts at the far edge.
+    // Keep them signed in the document store and translate only when positioning content.
+    private var scrollOrigin: CGPoint {
+        guard overflowExtent != .zero, isScrollContainer else { return .zero }
+        let rtl = self["direction"].lowercased() == "rtl"
+        let mode = self["writing-mode"].lowercased()
+        let vertical = mode.hasPrefix("vertical-") || mode.hasPrefix("sideways-")
+        let fromRight = vertical ? mode.hasSuffix("-rl") : rtl
+        let fromBottom = vertical && (rtl != (mode == "sideways-lr"))
+        return CGPoint(x: fromRight ? overflowExtent.width : 0, y: fromBottom ? overflowExtent.height : 0)
+    }
+
     func clampedOffset(_ point: CGPoint) -> CGPoint {
-        CGPoint(x: min(max(0, point.x), overflowExtent.width), y: min(max(0, point.y), overflowExtent.height))
+        let origin = scrollOrigin
+        return CGPoint(
+            x: min(max(-origin.x, point.x), overflowExtent.width - origin.x),
+            y: min(max(-origin.y, point.y), overflowExtent.height - origin.y)
+        )
     }
 
     func scrolledContent(in frame: CGRect) -> CGRect {
-        contentBox(in: frame).offsetBy(dx: -scrollOffset.x, dy: -scrollOffset.y)
+        let origin = scrollOrigin
+        return contentBox(in: frame).offsetBy(dx: -origin.x - scrollOffset.x, dy: -origin.y - scrollOffset.y)
     }
 }
 

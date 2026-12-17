@@ -2,21 +2,26 @@
 package enum JSTypedElementKind: String, CaseIterable, Sendable {
     case uint8 = "Uint8Array"
     case uint8Clamped = "Uint8ClampedArray"
+    case int16 = "Int16Array"
+    case uint16 = "Uint16Array"
     case int32 = "Int32Array"
     case uint32 = "Uint32Array"
 
     var byteWidth: Int {
         switch self {
         case .uint8, .uint8Clamped: 1
+        case .int16, .uint16: 2
         case .int32, .uint32: 4
         }
     }
 
     func read(from buffer: JSArrayBuffer, at offset: Int) throws -> Double {
         switch self {
-        case .uint8, .uint8Clamped: return Double(try buffer.byte(at: offset))
-        case .int32: return Double(Int32(bitPattern: try buffer.word(at: offset)))
-        case .uint32: return Double(try buffer.word(at: offset))
+        case .uint8, .uint8Clamped: return Double(try buffer.integer(at: offset, as: UInt8.self))
+        case .int16: return Double(try buffer.integer(at: offset, as: Int16.self))
+        case .uint16: return Double(try buffer.integer(at: offset, as: UInt16.self))
+        case .int32: return Double(try buffer.integer(at: offset, as: Int32.self))
+        case .uint32: return Double(try buffer.integer(at: offset, as: UInt32.self))
         }
     }
 
@@ -74,12 +79,14 @@ final class JSTypedArray {
         let offset = byteOffset + index * elementKind.byteWidth
         switch elementKind {
         case .uint8:
-            try buffer.replaceByte(UInt8(truncatingIfNeeded: JSNumber.toUint32(value)), at: offset)
+            try buffer.replaceInteger(UInt8(truncatingIfNeeded: JSNumber.toUint32(value)), at: offset)
         case .uint8Clamped:
             let clamped = value.isNaN ? 0 : min(max(value, 0), 255)
-            try buffer.replaceByte(UInt8(clamped.rounded(.toNearestOrEven)), at: offset)
+            try buffer.replaceInteger(UInt8(clamped.rounded(.toNearestOrEven)), at: offset)
+        case .int16, .uint16:
+            try buffer.replaceInteger(UInt16(truncatingIfNeeded: JSNumber.toUint32(value)), at: offset)
         case .int32, .uint32:
-            try buffer.replaceWord(JSNumber.toUint32(value), at: offset)
+            try buffer.replaceInteger(JSNumber.toUint32(value), at: offset)
         }
     }
 }

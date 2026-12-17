@@ -71,6 +71,9 @@ final class ScriptBridge {
         }
     }
     let clientGeometry: ClientGeometry?
+    var scrollChanged = false
+    var scrollWake: AsyncStream<Void>.Continuation?
+    private var pendingScrolls: [Node] = []
     let rectangles: RectangleInterfaces
     var titleChanged = false
     let windowTarget: DOMEventTarget
@@ -89,6 +92,7 @@ final class ScriptBridge {
     var reportException: (Error) -> Void = { _ in }
     private lazy var mutationObservers = MutationObserverInstaller(bridge: self)
     lazy var intersectionObservers = IntersectionObservers(bridge: self)
+    lazy var resizeObservers = ResizeObservers(bridge: self)
     private var objects: [ObjectIdentifier: JSObject] = [:]
     private(set) var nodes: [ObjectIdentifier: Node] = [:]
     var datasets: [ObjectIdentifier: JSObject] = [:]
@@ -189,11 +193,13 @@ final class ScriptBridge {
         _ = customElements
         DOMException.install(in: context)
         installDOMParser()
+        WebGlobals.install(in: context, isSecureContext: policy.isSecureContext)
         Navigator.window.install(in: context)
         URLBindings.install(in: context)
         ScriptStreams.install(in: context)
         _ = mutationObservers
         _ = intersectionObservers
+        _ = resizeObservers
         for name in ["window", "self", "frames", "parent", "top"] {
             window.defineAccessor(name) { [weak window] in window.map(JSValue.object) ?? .undefined }
         }
@@ -205,20 +211,19 @@ final class ScriptBridge {
         installDocumentFocus(on: host)
         installStyleSheets(on: host)
         window.hostState = windowTarget
-        for type in Self.formEventTypes {
+        for type in Self.globalEventHandlerTypes {
             eventListeners.installHandler(type, on: window, target: windowTarget)
         }
         eventListeners.installHandler("load", on: window, target: windowTarget)
         eventListeners.installHandler("resize", on: window, target: windowTarget)
-        for (name, axis) in [("innerWidth", \CGSize.width), ("innerHeight", \CGSize.height)] {
-            window.defineThrowingAccessor(
-                name,
-                getter: { [weak clientGeometry] in
-                    .number(Double(clientGeometry?.viewport?.size[keyPath: axis] ?? 0).rounded())
-                },
-                setter: { [weak context] value in context?.setGlobal(name, value: value) }
-            )
+        clientGeometry?.didScroll = { [weak self] node in
+            guard let self, context.isExecuting || eventListeners.observes("scroll") else { return }
+            let target = node ?? document
+            guard !pendingScrolls.contains(where: { $0 === target }) else { return }
+            pendingScrolls.append(target)
+            if pendingScrolls.count == 1 { scrollWake?.yield() }
         }
+        installViewportMetrics()
         installMediaQueries()
         installComputedStyle()
         timers.install(in: context)
@@ -285,8 +290,9 @@ final class ScriptBridge {
 
     private var nextNonRenderingDeadline: ContinuousClock.Instant? {
         var deadline = timers.nextDeadline
-        if readyLoad != nil { return timers.now() }
+        if readyLoad != nil || !pendingScrolls.isEmpty { return timers.now() }
         if let ready = intersectionObservers.deadline { deadline = min(deadline ?? ready, ready) }
+        if let ready = resizeObservers.deadline { deadline = min(deadline ?? ready, ready) }
         if let reply = fetches.nextDeadline { deadline = min(deadline ?? reply, reply) }
         if let event = audio.nextDeadline { deadline = min(deadline ?? event, event) }
         if let ready = history.nextDeadline { deadline = min(deadline ?? ready, ready) }
@@ -318,11 +324,25 @@ final class ScriptBridge {
             try load()
             return
         }
+        // CSSOM View coalesces scroll events per target before animation callbacks.
+        if !pendingScrolls.isEmpty {
+            let targets = pendingScrolls
+            pendingScrolls.removeAll()
+            for target in targets {
+                try target.dispatchEvent(DOMEvent(type: "scroll", bubbles: target === document))
+            }
+            return
+        }
         // A stream of messages must not starve an earlier rendering opportunity.
         if let frame = animationFrames.nextDeadline, frame <= timers.now(),
-            nextNonRenderingDeadline.map({ frame < $0 }) ?? true
+            nextNonRenderingDeadline.map({ frame < $0 || (frame == $0 && frame == resizeObservers.deadline) })
+                ?? true
         {
             animationFrames.run(in: self)
+            return
+        }
+        if let ready = resizeObservers.deadline, ready == nextNonRenderingDeadline {
+            try resizeObservers.deliver()
             return
         }
         if let ready = intersectionObservers.deadline, ready == nextNonRenderingDeadline {
@@ -378,6 +398,7 @@ final class ScriptBridge {
     }
 
     func close() {
+        pendingScrolls.removeAll()
         eventListeners.removeAll()
         mediaQueryLists.removeAll()
         mediaEvents.removeAll()
@@ -400,6 +421,7 @@ final class ScriptBridge {
         scriptLoader.cancelAll()
         mutationObservers.close()
         intersectionObservers.close()
+        resizeObservers.close()
         attributeInterfaces.close()
         canvases.close()
         context.invalidate()
@@ -582,6 +604,7 @@ final class ScriptBridge {
         case .other: break
         }
         for (key, attribute) in [("id", "id"), ("className", "class")] {
+            if node.namespace == .svg && key == "className" { continue }
             object.defineAccessor(
                 key,
                 getter: { .string(node[attribute] ?? "") },
