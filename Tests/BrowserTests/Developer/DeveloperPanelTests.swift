@@ -18,7 +18,7 @@ final class FakeConsole: Sendable {
         var evaluated: [String] = []
         var results: [String: ConsoleMessage.Preview] = [:]
         var properties: [ConsoleMessage.Handle: [ConsoleMessage.Property]] = [:]
-        var names: [String: [String]] = [:]
+        var names: [String: [PromptCompletion]] = [:]
     }
 
     private let state = Mutex(State())
@@ -66,7 +66,7 @@ final class FakeConsole: Sendable {
         state.withLock { $0.properties[handle] = properties }
     }
 
-    func complete(_ expression: String, with names: [String]) {
+    func complete(_ expression: String, with names: [PromptCompletion]) {
         state.withLock { $0.names[expression] = names }
     }
 
@@ -875,7 +875,13 @@ extension ViewportTests {
             [ConsoleMessage.Property(name: "0", value: Preview(kind: .string, text: "pen"))],
             of: items
         )
-        console.complete("document.qu", with: ["querySelector", "querySelectorAll"])
+        console.complete(
+            "document.qu",
+            with: [
+                PromptCompletion("querySelector", kind: "method"),
+                PromptCompletion("querySelectorAll", kind: "method"),
+            ]
+        )
         tab.console = console.feed()
         window.toggleConsole(nil)
         let view = window.developer.view.console
@@ -914,7 +920,7 @@ extension ViewportTests {
         }
         type("document.qu")
         await view.completing?.value
-        #expect(view.prompt.completions == ["querySelector", "querySelectorAll"])
+        #expect(view.prompt.completions.map(\.name) == ["querySelector", "querySelectorAll"])
         // An answer to a question the user has typed past is dropped.
         type("document.qu")
         let stale = view.completing
@@ -928,7 +934,7 @@ extension ViewportTests {
         defer { for tab in browser.tabs { tab.close() } }
         let (window, tab) = try openWindow(browser)
         let view = window.developer.view.console
-        let requests = AsyncStream<CheckedContinuation<[String], Never>>.makeStream()
+        let requests = AsyncStream<CheckedContinuation<[PromptCompletion], Never>>.makeStream()
         var replies = requests.stream.makeAsyncIterator()
         var feed = FakeConsole().feed()
         feed.complete = { _ in
@@ -947,7 +953,7 @@ extension ViewportTests {
             let task = try #require(view.completing)
             let reply = await replies.next(isolation: #isolation)
             change(editor)
-            reply?.resume(returning: ["items"])
+            reply?.resume(returning: [PromptCompletion("items", kind: "binding")])
             await task.value
             #expect(view.prompt.completions.isEmpty)
         }

@@ -1,3 +1,4 @@
+import Interface
 import Web
 
 extension ConsoleFeed {
@@ -21,7 +22,9 @@ extension ConsoleFeed {
                 return await content.expandConsole(handle)?.map(ConsoleMessage.Property.init)
             },
             complete: { expression in
-                await content.completeConsole(expression, in: console)
+                await content.completeConsole(expression, in: console).map {
+                    PromptCompletion($0.name, kind: $0.kind.rawValue)
+                }
             }
         )
     }

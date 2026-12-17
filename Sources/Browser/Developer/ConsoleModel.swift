@@ -1,4 +1,5 @@
 import Foundation
+import Interface
 
 /// The rows of the console for the tab in front: the document's entries in the order they came.
 /// It follows one feed at a time and stops listening to it when another replaces it.
@@ -210,7 +211,7 @@ final class ConsoleModel {
     }
 
     /// Discard names from a document which was replaced during the request.
-    func completions(for expression: String) async -> [String] {
+    func completions(for expression: String) async -> [PromptCompletion] {
         guard let complete = feed?.complete else { return [] }
         let generation = generation
         let names = await complete(expression)

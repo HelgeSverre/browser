@@ -214,7 +214,7 @@ actor Content {
         page?.expandConsole(handle)
     }
 
-    func completeConsole(_ expression: String, in console: PageConsole) -> [String] {
+    func completeConsole(_ expression: String, in console: PageConsole) -> [PageConsole.Completion] {
         page?.completeConsole(expression, in: console) ?? []
     }
 

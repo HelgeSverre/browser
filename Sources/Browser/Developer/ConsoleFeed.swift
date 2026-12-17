@@ -1,4 +1,5 @@
 import Foundation
+import Interface
 
 /// The console of one document, as the shell reads it. A tab has a new feed for each document and
 /// none for a page the shell draws itself. `ConsoleFeed+Page.swift` makes one from the engine's
@@ -15,6 +16,6 @@ struct ConsoleFeed: Sendable {
     var evaluate: (@Sendable (String) async -> Void)?
     /// One level of a value's own properties. Nil for a value of a document that is gone.
     var expand: (@Sendable (ConsoleMessage.Handle) async -> [ConsoleMessage.Property]?)?
-    /// The names that complete an expression.
-    var complete: (@Sendable (String) async -> [String])?
+    /// The names and stored kinds that complete an expression.
+    var complete: (@Sendable (String) async -> [PromptCompletion])?
 }
