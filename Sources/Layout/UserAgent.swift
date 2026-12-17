@@ -31,6 +31,7 @@ let userAgentCSS = """
     iframe { border:2px inset }
     button,meter,progress,select { user-select:none }
     button,input,select,textarea { display:inline-block; box-sizing:border-box; font:13.3333px Arial; color:black; background-color:#efefef; border:2px solid #767676; padding:1px 6px; text-align:center }
+    input[type=checkbox i] { margin:3px 3px 3px 4px; padding:0; border:0; background-color:transparent }
     input[type=radio i] { margin:3px 3px 0 5px; padding:0; border:0; background-color:transparent }
     input[type=range i] { margin:2px; padding:0; border:0; background-color:transparent; user-select:none }
     select { padding:0; border:1px solid #767676; background-color:white; line-height:normal; text-align:left; white-space:nowrap }

@@ -14,24 +14,17 @@ final class SelectControl {
     init(_ box: Box, engine: Engine) {
         var widest = 0.0
         var selected: String?
-        for option in box.node.descendants where option.tag == "option" {
-            let group = option.parent?.tag == "optgroup" ? option.parent : nil
-            let disabled = option["disabled"] != nil || group?["disabled"] != nil
-            let label: String
-            if let explicit = option["label"], !explicit.isEmpty {
-                label = explicit
-            } else {
-                label = option.textContent.asciiWhitespaceCollapsed
-            }
-            if option["selected"] != nil || (selected == nil && !disabled) { selected = label }
-            let indent = group == nil ? 0 : ceil(box.fontSize)
+        for option in box.node.options {
+            let label = option.optionLabel
+            if selected == nil && option.optionSelected { selected = label }
+            let indent = option.optionGroup == nil ? 0 : ceil(box.fontSize)
             widest = max(widest, ceil(engine.textWidth(label, box: box)) + indent)
         }
         self.label = selected ?? ""
         widestLabel = widest
         let native =
             box["appearance"] != "none" && box["-webkit-appearance"] != "none"
-            && box.node["multiple"] == nil && (Int(box.node["size"] ?? "") ?? 1) <= 1
+            && box.node.isDropDownSelect
         indicatorWidth = native ? (engine.scrollbarStyle == .classic ? 16 : 12) : 0
     }
 

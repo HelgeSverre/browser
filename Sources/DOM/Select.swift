@@ -1,5 +1,5 @@
 /// HTML §4.10.7 and §4.10.10. Selection lives on each option, including when
-/// detached. Only explicit script assignment marks the option dirty.
+/// detached. User choices and script assignments mark the chosen option dirty.
 extension Node {
     package convenience init(optionText: String, value: String?, defaultSelected: Bool, selected: Bool) {
         self.init(tag: "option")
@@ -23,6 +23,17 @@ extension Node {
     }
 
     package var optionValue: String { self["value"] ?? optionText }
+
+    package var optionLabel: String {
+        if let label = self["label"], !label.isEmpty { return label }
+        return optionText
+    }
+
+    package var optionGroup: Node? { parent?.optionScope?.group }
+
+    package var isDropDownSelect: Bool {
+        namespace == .html && tag == "select" && self["multiple"] == nil && selectSize <= 1
+    }
 
     package var optionText: String {
         var text = ""
@@ -71,8 +82,8 @@ extension Node {
         }
     }
 
-    private var optionDisabled: Bool {
-        self["disabled"] != nil || parent?.optionScope?.group?["disabled"] != nil
+    package var optionDisabled: Bool {
+        self["disabled"] != nil || optionGroup?["disabled"] != nil
     }
 
     func selectionAttributeChanged(_ key: String, presenceChanged: Bool) {

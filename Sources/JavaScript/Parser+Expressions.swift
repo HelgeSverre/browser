@@ -326,7 +326,7 @@ extension JSParser {
     private func primary() throws -> JSExpression {
         switch current.kind {
         case .keyword("function"): return try functionExpression()
-        case .identifier("async") where peek() == .keyword("function") && !tokens[index + 1].newlineBefore:
+        case .identifier("async") where startsAsyncFunction:
             advance()
             return try functionExpression(isAsync: true)
         case .keyword("class"): return try classExpression()
@@ -367,13 +367,19 @@ extension JSParser {
         }
     }
 
+    var startsAsyncFunction: Bool {
+        !current.escaped && peek() == .keyword("function") && !tokens[index + 1].newlineBefore
+    }
+
     private func functionExpression(isAsync: Bool = false) throws -> JSExpression {
         advance()
         let isGenerator = consume("*")
-        if isAsync, isGenerator { throw JSSyntaxFailure.unsupported("an async generator function") }
         var name: String?
         if case .identifier(let value) = current.kind {
             try checkIdentifier(value, token: current)
+            if (isAsync && value == "await") || (isGenerator && value == "yield") {
+                throw JSSyntaxFailure("invalid function expression name")
+            }
             name = value
             advance()
         }
@@ -479,12 +485,11 @@ extension JSParser {
                 if !isPunctuator("}") { try expect(",") }
                 continue
             }
+            let isAsync = consumeAsyncMethodPrefix()
             let isGenerator = consume("*")
             var kind = JSPropertyNode.Kind.value
-            let isAsync = try consumeAsyncMethodPrefix()
-            if isGenerator, isAsync { throw JSSyntaxFailure.unsupported("an async generator method") }
             let keyToken = current
-            if !isAsync, case .identifier(let word) = keyToken.kind, !keyToken.escaped,
+            if !isAsync, !isGenerator, case .identifier(let word) = keyToken.kind, !keyToken.escaped,
                 ["get", "set"].contains(word)
             {
                 switch peek() {
@@ -496,18 +501,10 @@ extension JSParser {
                 }
             }
             let (key, fixedName) = try propertyKey()
-            if isGenerator && !isPunctuator("(") {
-                throw JSSyntaxFailure("expected '(' after a generator method name")
+            if (isAsync || isGenerator) && !isPunctuator("(") {
+                throw JSSyntaxFailure("expected '(' after a method name")
             }
-            if isAsync {
-                guard isPunctuator("(") else {
-                    throw JSSyntaxFailure("expected '(' after an async method name")
-                }
-                let node = try function(name: nil, isMethod: true, isAsync: true)
-                node.inferredName = fixedName
-                properties.append(JSPropertyNode(key: key, kind: .value, value: .function(node)))
-            } else if kind != .value {
-                if isGenerator { throw JSSyntaxFailure("a generator cannot be an accessor") }
+            if kind != .value {
                 let node = try function(name: nil, isMethod: true)
                 node.inferredName = fixedName.map { (kind == .getter ? "get " : "set ") + $0 }
                 let count = node.formals?.count ?? node.parameters.count
@@ -517,7 +514,7 @@ extension JSParser {
                 }
                 properties.append(JSPropertyNode(key: key, kind: kind, value: .function(node)))
             } else if isPunctuator("(") {
-                let node = try function(name: nil, isMethod: true, isGenerator: isGenerator)
+                let node = try function(name: nil, isMethod: true, isAsync: isAsync, isGenerator: isGenerator)
                 node.inferredName = fixedName
                 properties.append(JSPropertyNode(key: key, kind: .value, value: .function(node)))
             } else if consume(":") {
@@ -553,7 +550,7 @@ extension JSParser {
     }
 
     /// Consumes the contextual `async` prefix of a method, leaving an ordinary property named `async` alone.
-    func consumeAsyncMethodPrefix() throws -> Bool {
+    func consumeAsyncMethodPrefix() -> Bool {
         guard case .identifier("async") = current.kind, !current.escaped, !tokens[index + 1].newlineBefore
         else {
             return false
@@ -562,8 +559,6 @@ extension JSParser {
         case .punctuator(":"), .punctuator("("), .punctuator(","), .punctuator("}"), .punctuator("="),
             .punctuator(";"):
             return false
-        case .punctuator("*"):
-            throw JSSyntaxFailure.unsupported("an async generator method")
         default:
             advance()
             return true

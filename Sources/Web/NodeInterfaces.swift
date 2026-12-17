@@ -100,6 +100,7 @@ struct NodeInterfaces {
                 bridge.installFormEventHandlers(on: $0)
                 bridge.installDataset(on: $0, namespace: .html)
                 bridge.installDimensions(.offset, on: $0)
+                bridge.installClick(on: $0)
             }
         )
         svg = context.installHostInterface("SVGElement", inheriting: element) {
@@ -125,8 +126,9 @@ struct NodeInterfaces {
             elements[kind] = context.installHostInterface(kind.rawValue, inheriting: inherited) { interface in
                 switch kind {
                 case .webHTMLAnchorElement: bridge.installAnchorPrototype(interface)
-                case .webHTMLLinkElement: bridge.installLinkPrototype(interface)
+                case .webHTMLInputElement: bridge.installInputPrototype(interface)
                 case .webHTMLMetaElement: bridge.installMetaPrototype(interface)
+                case .webHTMLLinkElement: bridge.installLinkPrototype(interface)
                 case .webHTMLSelectElement, .webHTMLOptionElement, .webHTMLOptGroupElement:
                     bridge.installSelectionMembers(on: interface, kind: kind)
                 case .webHTMLScriptElement: bridge.installScriptPrototype(interface)
