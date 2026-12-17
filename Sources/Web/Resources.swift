@@ -107,6 +107,10 @@ struct Resources: Sendable {
     }
 
     func icon(_ url: URL, policy: ScriptPolicy) async throws -> Response {
+        try await image(url, policy: policy, maxBytes: IconDecoder.maximumBytes)
+    }
+
+    func image(_ url: URL, policy: ScriptPolicy, maxBytes: Int = 8_388_608) async throws -> Response {
         try Task.checkCancellation()
         let boundary = policy.iconRequestPolicy
         guard boundary.allows(url) else { throw BrowserSessionError.policyRejected }
@@ -116,7 +120,7 @@ struct Resources: Sendable {
             inspector: network?.source(.image, from: base),
             policy: boundary,
             referrer: (base, policy.referrerPolicy),
-            maxBytes: IconDecoder.maximumBytes
+            maxBytes: maxBytes
         )
         try budget.charge(response)
         return response
