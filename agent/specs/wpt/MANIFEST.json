@@ -448,6 +448,52 @@
        {}
       ]
      ]
+    },
+    "cssom-view": {
+     "cssom-getClientRects.html": [
+      "36559eb116a62f0ad86564b4cd76c6b28f6a12eb",
+      [
+       null,
+       {}
+      ]
+     ],
+     "getBoundingClientRect-empty-inline-002.html": [
+      "05846986454f001c8e2afe49724ba58fe5e14a06",
+      [
+       null,
+       {}
+      ]
+     ]
+    },
+    "geometry": {
+     "DOMRect-001.html": [
+      "3055d8d26bca5d648760cf8ba70227ad8f1c0374",
+      [
+       null,
+       {}
+      ]
+     ],
+     "DOMRect-002.html": [
+      "a5f0f88428f467d9211db58a2e3f2a9a628bd101",
+      [
+       null,
+       {}
+      ]
+     ],
+     "DOMRect-nan.html": [
+      "4a7cde5d330781eb7cebedd1a6f81c36553c4ad2",
+      [
+       null,
+       {}
+      ]
+     ],
+     "DOMRectList.html": [
+      "e389c33fa632dbb9cc5c4ce4ed3fb251a3262b78",
+      [
+       null,
+       {}
+      ]
+     ]
     }
    },
    "dom": {
