@@ -21,6 +21,11 @@ public struct LayoutViewport: Sendable, Equatable {
     }
 }
 
+package struct ClientBox {
+    package var rects: [CGRect] = []
+    package var size: CGSize = .zero
+}
+
 extension Box {
     func positionedFrame(at point: CGPoint, parentSize: @autoclosure () -> CGSize) -> CGRect {
         var local = frame.offsetBy(dx: point.x, dy: point.y)
@@ -42,8 +47,12 @@ extension Box {
 
     /// CSSOM View uses unsnapped, unclipped border boxes, even for invisible content.
     /// Walk the formatting tree in content order without painting or entering child pages.
-    func clientRects(scroll: Double, scale: Double, viewport: CGSize) -> [ObjectIdentifier: [CGRect]] {
-        var rectangles: [ObjectIdentifier: [CGRect]] = [:]
+    func clientBoxes(scroll: Double, scale: Double, viewport: CGSize) -> [ObjectIdentifier: ClientBox] {
+        var boxes: [ObjectIdentifier: ClientBox] = [:]
+        let root = node.nodeDocument?.firstElementChild
+        let viewportElement =
+            node.nodeDocument?.quirksMode == true
+            ? root?.children.first { $0.namespace == .html && $0.tag == "body" } : root
         var lines: [ObjectIdentifier: [CGRect]] = [:]
         let viewportSpace = PaintSpace(scale: scale)
         func visit(_ box: Box, at point: CGPoint, in parent: PaintSpace, parentSize: CGSize) {
@@ -53,9 +62,14 @@ extension Box {
             if box.node.isElement, box.display != "contents" {
                 let id = ObjectIdentifier(box.node)
                 if box.isInlineContainer, let fragments = lines[id] {
-                    rectangles[id] = fragments
+                    boxes[id] = ClientBox(rects: fragments)
                 } else {
-                    rectangles[id, default: []].append(space.map(local))
+                    boxes[id, default: ClientBox()].rects.append(space.map(local))
+                    if !box.isInlineContainer {
+                        // CSSOM View measures the padding edge before transforms.
+                        boxes[id]?.size =
+                            box.node === viewportElement ? viewport : local.inset(by: box.border).size
+                    }
                 }
             }
             let content = box.contentBox(in: local)
@@ -77,6 +91,6 @@ extension Box {
             }
         }
         visit(self, at: CGPoint(x: 0, y: -scroll), in: viewportSpace, parentSize: viewport)
-        return rectangles
+        return boxes
     }
 }
