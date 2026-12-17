@@ -269,7 +269,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `built-ins/Object/prototype/isPrototypeOf` | 10 | 20 | 0 | 0 |
 | `built-ins/Object/prototype/propertyIsEnumerable` | 16 | 32 | 0 | 0 |
 | `built-ins/Object/prototype/toLocaleString` | 12 | 22 | 0 | 0 |
-| `built-ins/Object/prototype/toString` | 41 | 60 | 20 | 2 |
+| `built-ins/Object/prototype/toString` | 41 | 62 | 20 | 0 |
 | `built-ins/Object/prototype/valueOf` | 20 | 40 | 0 | 0 |
 | `built-ins/Object/seal` | 94 | 162 | 8 | 16 |
 | `built-ins/Object/setPrototypeOf` | 12 | 22 | 2 | 0 |
@@ -672,7 +672,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `language/statements/class/method/forbidden-ext/b2` | 3 | 3 | 0 | 0 |
 | `language/statements/class/name-binding` | 6 | 12 | 0 | 0 |
 | `language/statements/class/strict-mode` | 2 | 4 | 0 | 0 |
-| `language/statements/class/subclass` | 39 | 70 | 5 | 2 |
+| `language/statements/class/subclass` | 39 | 72 | 5 | 0 |
 | `language/statements/class/subclass-builtins` | 36 | 40 | 32 | 0 |
 | `language/statements/class/subclass/builtin-objects/Array` | 5 | 10 | 0 | 0 |
 | `language/statements/class/subclass/builtin-objects/ArrayBuffer` | 2 | 4 | 0 | 0 |
@@ -741,7 +741,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `language/types/string` | 24 | 48 | 0 | 0 |
 | `language/types/undefined` | 8 | 15 | 0 | 0 |
 | `language/white-space` | 67 | 134 | 0 | 0 |
-| **Total** | 32537 | 48076 | 14321 | 533 |
+| **Total** | 32537 | 48080 | 14321 | 529 |
 
 ## Skipped
 
@@ -788,9 +788,9 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | --- | ---: |
 | unsupported-syntax | 292 |
 | limit | 110 |
-| assertion | 47 |
+| assertion | 45 |
 | exception: SyntaxError | 40 |
 | syntax-error | 20 |
 | exception: ReferenceError | 18 |
-| exception: TypeError | 4 |
+| exception: TypeError | 2 |
 | missing-early-error | 2 |

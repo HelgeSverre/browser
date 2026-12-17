@@ -7,7 +7,8 @@ extension JSParser {
         isMethod: Bool,
         kind: JSFunctionNode.Kind = .normal,
         isAsync: Bool = false,
-        isGenerator: Bool = false
+        isGenerator: Bool = false,
+        bodyStart: Int? = nil
     ) throws
         -> JSFunctionNode
     {
@@ -34,6 +35,9 @@ extension JSParser {
             node.dynamicImportReferrer = sourceReferrer
             try expect("(")
             try formalParameters(of: node)
+            if let bodyStart, index != bodyStart {
+                throw JSSyntaxFailure("invalid dynamic function parameters")
+            }
             inner.parameters = Set(node.parameters)
             inner.allowsAwait = isAsync
             inner.allowsYield = isGenerator
