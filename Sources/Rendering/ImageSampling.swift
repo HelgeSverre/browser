@@ -36,20 +36,24 @@ enum ImageSampling {
         -> (preparation: Preparation, filter: Filter)
     {
         switch sampling {
-        case .auto:
-            if let reduced = reductionSize(for: source, to: size) {
-                return (.reduce(width: Int(reduced.width), height: Int(reduced.height)), .automatic)
-            }
-            return (.original, .automatic)
-        case .cropped(let crop):
-            // A display list can be replayed at a different scale. Its crop
-            // remains part of the image even when it no longer needs mips.
+        case .auto, .cropped:
             let width = size.width.rounded()
             let height = size.height.rounded()
             guard width > 0, height > 0, width * height <= Double(maximumPixels) else {
                 return (.original, .automatic)
             }
-            return (.reduce(width: Int(width), height: Int(height), crop: crop), .automatic)
+            // A display list can be replayed at a different scale. Its crop
+            // remains part of the image even when it no longer needs mips.
+            if case .cropped(let crop) = sampling {
+                return (.reduce(width: Int(width), height: Int(height), crop: crop), .automatic)
+            }
+            // Even reductions smaller than 2× need the same final interpolation
+            // on both renderers. Leave native sizes and magnification alone.
+            let original = CGSize(width: source.width, height: source.height)
+            guard width <= original.width, height <= original.height,
+                width < original.width || height < original.height
+            else { return (.original, .automatic) }
+            return (.reduce(width: Int(width), height: Int(height)), .automatic)
         case .crispEdges:
             return (.original, .nearest)
         case .pixelated:
@@ -73,14 +77,6 @@ enum ImageSampling {
             else { return (.original, .nearest) }
             return (.replicate(width: Int(intermediateWidth), height: Int(intermediateHeight)), .linear)
         }
-    }
-
-    static func reductionSize(for source: CGImage, to size: CGSize) -> CGSize? {
-        let width = size.width.rounded()
-        let height = size.height.rounded()
-        guard width > 0, height > 0, width * 2 <= CGFloat(source.width), height * 2 <= CGFloat(source.height)
-        else { return nil }
-        return CGSize(width: width, height: height)
     }
 
     /// Normalize unscaled texture uploads to the same premultiplied RGBA format.
