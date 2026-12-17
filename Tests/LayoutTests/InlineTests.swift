@@ -475,6 +475,12 @@ struct InlineTests {
     }
 
     @Test func singleSelectUsesOptionLabelsAndReservesSpaceForTheIndicator() throws {
+        // Character references keep CR and LF distinct through HTML input preprocessing.
+        let multiline = render("<select><option>a&#13;&#10;b</option></select>")
+        let spaced = render("<select><option>a b</option></select>")
+        #expect(multiline.runs.map(\.text) == spaced.runs.map(\.text))
+        #expect(multiline.runs.map(\.origin) == spaced.runs.map(\.origin))
+
         let result = render(
             """
             <select><option selected>X</option><optgroup><option selected label="Y">ignored</option></optgroup></select>
