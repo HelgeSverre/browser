@@ -74,6 +74,16 @@ extension ViewportTests {
         )
     }
 
+    /// AppKit can shrink a new window to fit the screen when it appears. Finish laying out
+    /// its contents before reading frames or sending pointer events.
+    func openWindow(_ browser: Browser) throws -> (BrowserWindow, BrowserTab) {
+        let tab = browser.openTab()
+        let window = try #require(tab.host as? BrowserWindow)
+        let content = try #require(window.window?.contentView)
+        content.layoutSubtreeIfNeeded()
+        return (window, tab)
+    }
+
     /// A path of its own under the temporary directory for a profile, named with `prefix`.
     func profileDirectory(_ prefix: String = "profile") -> URL {
         FileManager.default.temporaryDirectory.appending(

@@ -751,8 +751,7 @@ extension ViewportTests {
     @Test func theSettingMovesTheBarAndGivesThePageWhatIsLeft() throws {
         let browser = makeBrowser()
         defer { for tab in browser.tabs { tab.close() } }
-        let tab = browser.openTab()
-        let controller = try #require(tab.host as? BrowserWindow)
+        let (controller, tab) = try openWindow(browser)
         let window = try #require(controller.window as? ChromeWindow)
         let content = try #require(window.contentView)
         let bar = controller.bookmarks.bar

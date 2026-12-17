@@ -379,12 +379,15 @@ final class NetworkPages: URLProtocol, @unchecked Sendable {
             case "/pixel.png", "/favicon.ico": (200, "image/png", Self.pixel)
             case "/items.json": (200, "application/json", Data(#"{"items":[1,2]}"#.utf8))
             case "/missing.json": (404, "application/json", Data(Self.missing.utf8))
-            case "/plain": (200, "text/html", Data("<!doctype html><title>Plain</title><p>Plain</p>".utf8))
+            case "/start", "/plain":
+                (200, "text/html", Data("<!doctype html><title>Plain</title><p>Plain</p>".utf8))
             default: (404, "text/plain", Data("not found".utf8))
             }
         var headers = ["Content-Type": type, "Content-Length": "\(body.count)", "X-Shop": "local"]
-        // The plain page disallows every image request, including the default icon.
-        if url.path == "/plain" { headers["Content-Security-Policy"] = "img-src 'none'" }
+        // A delayed icon request from the setup page could enter the log after recording starts.
+        if url.path == "/start" || url.path == "/plain" {
+            headers["Content-Security-Policy"] = "img-src 'none'"
+        }
         let response = HTTPURLResponse(
             url: url,
             statusCode: status,

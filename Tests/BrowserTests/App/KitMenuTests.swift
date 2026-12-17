@@ -96,7 +96,7 @@ extension ViewportTests {
             try add(try link("Delta"), to: try #require(ids["Reading"]))
             try add(try link("Beta"), to: tree.bar)
         }
-        let window = try #require(browser.openTab().host as? BrowserWindow)
+        let (window, _) = try openWindow(browser)
         return (window, ids)
     }
 
