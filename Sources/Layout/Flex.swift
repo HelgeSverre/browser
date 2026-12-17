@@ -7,22 +7,53 @@ import DOM
 /// layout. This extension deliberately keeps flex-specific state ephemeral so
 /// that a box can be laid out again after a style or viewport change.
 extension Engine {
-    func preferredFlexWidth(of box: Box, width: Double, percentagesAreAuto: Bool, maxContent: Bool) -> Double
-    {
+    enum FlexWidthConstraint {
+        case available, minContent, maxContent
+    }
+
+    func preferredFlexWidth(
+        of box: Box,
+        width: Double,
+        percentagesAreAuto: Bool,
+        constraint: FlexWidthConstraint
+    ) -> Double {
         let isColumn = flexDirection(of: box).isColumn
+        // Flexbox §9.9.1.3: a wrapping row can put each item on its own
+        // line at min-content, so no inter-item gaps contribute to its width.
+        let takeLargest = isColumn || (constraint == .minContent && flexWraps(box["flex-wrap"].lowercased()))
         let items = box.flow
-        let gap = isColumn ? 0 : flexGap(box, vertical: false, basis: width)
+        let gap = takeLargest ? 0 : flexGap(box, vertical: false, basis: width)
         var preferred = gap * Double(max(0, items.count - 1))
         for item in items {
-            prepare(item, width: width)
-            let (itemWidth, _) = flexWidth(
-                of: item,
-                width: width,
-                percentagesAreAuto: percentagesAreAuto,
-                maxContent: maxContent
-            )
+            var itemWidth: Double
+            if constraint == .minContent {
+                itemWidth = minimumIntrinsicWidth(of: item, width: width)
+            } else {
+                prepare(item, width: width)
+                itemWidth =
+                    flexWidth(
+                        of: item,
+                        width: width,
+                        percentagesAreAuto: percentagesAreAuto,
+                        maxContent: constraint == .maxContent
+                    ).size
+            }
+            if !isColumn, constraint != .available {
+                let flex = flexProperties(of: item)
+                if let basis = definiteFlexBasis(item, flex.basis, available: width, definite: false) {
+                    let minimum = flexRowMinimum(
+                        of: item,
+                        width: width,
+                        measured: constraint == .minContent ? itemWidth : nil
+                    )
+                    if flex.grow == 0 { itemWidth = min(itemWidth, basis) }
+                    if flex.shrink == 0 { itemWidth = max(itemWidth, basis) }
+                    let maximum = item.dimension("max-width", width) ?? .infinity
+                    itemWidth = max(minimum, min(itemWidth, maximum))
+                }
+            }
             let contribution = itemWidth + item.margin.horizontal
-            preferred = isColumn ? max(preferred, contribution) : preferred + contribution
+            preferred = takeLargest ? max(preferred, contribution) : preferred + contribution
         }
         return preferred
     }
@@ -63,25 +94,18 @@ extension Engine {
                 isColumn: !isColumn,
                 start: false
             )
-            let shorthand = flexComponents(items[index].box["flex"])
-            items[index].grow = max(
-                0,
-                flexNumber(
-                    items[index].box["flex-grow"],
-                    default: shorthand.grow
-                )
-            )
-            items[index].shrink = max(
-                0,
-                flexNumber(
-                    items[index].box["flex-shrink"],
-                    default: shorthand.shrink
-                )
+            let properties = flexProperties(of: items[index].box)
+            items[index].grow = properties.grow
+            items[index].shrink = properties.shrink
+            let basis = definiteFlexBasis(
+                items[index].box,
+                properties.basis,
+                available: availableMain,
+                definite: mainIsDefinite
             )
             let base = flexBase(
                 items[index].box,
-                basis: items[index].box["flex-basis"].isEmpty
-                    ? shorthand.basis : items[index].box["flex-basis"],
+                basis: basis,
                 isColumn: isColumn,
                 mainIsDefinite: mainIsDefinite,
                 availableMain: availableMain,
@@ -104,7 +128,10 @@ extension Engine {
                     items[index].minimum = min(content, limits.upperBound)
                 }
             } else {
-                items[index].minimum = item.value("min-width", width) ?? 0
+                items[index].minimum =
+                    basis != nil
+                    ? flexRowMinimum(of: item, width: width)
+                    : item.value("min-width", width) ?? 0
                 items[index].maximum = item.value("max-width", width) ?? .greatestFiniteMagnitude
             }
             items[index].hypothetical = min(
@@ -114,7 +141,7 @@ extension Engine {
         }
 
         let wrap = box["flex-wrap"].lowercased()
-        let shouldWrap = mainIsDefinite && (wrap == "wrap" || wrap == "wrap-reverse")
+        let shouldWrap = mainIsDefinite && flexWraps(wrap)
         var lines = makeFlexLines(items, availableMain: availableMain, gap: gap, shouldWrap: shouldWrap)
         // An auto-height column can run out of space at its max-height.
         // Flex within that limit without turning it into a percentage basis.
@@ -251,9 +278,20 @@ extension Engine {
         }
     }
 
-    fileprivate func flexNumber(_ value: String, default defaultValue: Double) -> Double {
-        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
-        return Double(trimmed) ?? defaultValue
+    private func flexWraps(_ wrap: String) -> Bool {
+        wrap == "wrap" || wrap == "wrap-reverse"
+    }
+
+    private func flexProperties(of item: Box) -> (grow: Double, shrink: Double, basis: String) {
+        let shorthand = flexComponents(item["flex"])
+        func factor(_ key: String, default fallback: Double) -> Double {
+            max(0, Double(item[key].trimmingCharacters(in: .whitespacesAndNewlines)) ?? fallback)
+        }
+        return (
+            factor("flex-grow", default: shorthand.grow),
+            factor("flex-shrink", default: shorthand.shrink),
+            item["flex-basis"].isEmpty ? shorthand.basis : item["flex-basis"]
+        )
     }
 
     fileprivate func flexGap(_ box: Box, vertical: Bool, basis: Double) -> Double {
@@ -278,20 +316,34 @@ extension Engine {
         return box[key].trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "auto"
     }
 
+    // A definite basis still respects the content-based minimum. An explicit
+    // width caps that minimum (Flexbox §4.5).
+    private func flexRowMinimum(of item: Box, width: Double, measured: Double? = nil) -> Double {
+        if let minimum = item.value("min-width", width) { return minimum }
+        if item.overflow.scrollable { return 0 }
+        if let specified = item.dimension("width", width, percentagesAreAuto: true) {
+            return min(specified, minimumContentWidth(of: item, width: width))
+        }
+        return measured ?? minimumContentWidth(of: item, width: width)
+    }
+
+    private func definiteFlexBasis(_ box: Box, _ raw: String, available: Double, definite: Bool) -> Double? {
+        let basis = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !basis.isEmpty, basis != "auto", basis != "content", definite || !basis.contains("%"),
+            let resolved = box.length(basis, available)
+        else { return nil }
+        return max(0, resolved)
+    }
+
     fileprivate func flexBase(
         _ box: Box,
-        basis rawBasis: String,
+        basis: Double?,
         isColumn: Bool,
         mainIsDefinite: Bool,
         availableMain: Double,
         cross: Double
     ) -> (size: Double, definite: Bool) {
-        let basis = rawBasis.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if !basis.isEmpty, basis != "auto", basis != "content",
-            mainIsDefinite || !basis.contains("%")
-        {
-            if let resolved = box.length(basis, availableMain) { return (max(0, resolved), true) }
-        }
+        if let basis { return (basis, true) }
         if !isColumn {
             return flexWidth(of: box, width: availableMain, percentagesAreAuto: !mainIsDefinite)
         }
@@ -387,9 +439,10 @@ extension Engine {
         let initialOuter = line.occupiedMain(gap: gap, using: \.outerBase)
         let useGrow = initialOuter < availableMain
         for index in line.items.indices {
-            line.items[index].target = line.items[index].base
-            line.items[index].frozen =
-                (useGrow && line.items[index].grow == 0) || (!useGrow && line.items[index].shrink == 0)
+            let item = line.items[index]
+            let frozen = useGrow ? item.grow == 0 : item.shrink == 0
+            line.items[index].frozen = frozen
+            line.items[index].target = frozen ? item.hypothetical : item.base
         }
 
         while line.items.contains(where: { !$0.frozen }) {

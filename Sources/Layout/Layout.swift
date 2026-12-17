@@ -1100,7 +1100,7 @@ final class Engine {
                 of: box,
                 width: avail,
                 percentagesAreAuto: percentagesAreAuto,
-                maxContent: maxContent
+                constraint: maxContent ? .maxContent : .available
             )
         } else {
             preferred = preferredInlineWidth(of: box, width: avail, percentagesAreAuto: percentagesAreAuto)
@@ -1120,13 +1120,25 @@ final class Engine {
     func minimumIntrinsicWidth(of box: Box, width: Double) -> Double {
         prepare(box, width: width)
         if let specified = box.dimension("width", width, percentagesAreAuto: true) { return specified }
+        return minimumContentWidth(of: box, width: width)
+    }
+
+    /// Measure a prepared box's content before any specified width caps its automatic minimum.
+    func minimumContentWidth(of box: Box, width: Double) -> Double {
         if box.node.tag == "#text" { return minimumTextWidth(box) }
-        if box.isReplaced || box.isTable || box.isFlex || box.usesNativeRange || box.usesTextControl {
-            return intrinsic(box, width: width, percentagesAreAuto: true, maxContent: true)
+        if box.isReplaced || box.isTable || box.usesNativeRange || box.usesTextControl {
+            return intrinsicContentWidth(of: box, width: width, percentagesAreAuto: true, maxContent: true)
         }
         let available = max(0, width - box.extras.width)
         var content = 0.0
-        if box["text-wrap-mode"] == "nowrap" {
+        if box.isFlex {
+            content = preferredFlexWidth(
+                of: box,
+                width: available,
+                percentagesAreAuto: true,
+                constraint: .minContent
+            )
+        } else if box["text-wrap-mode"] == "nowrap" {
             content = preferredInlineWidth(of: box, width: available, percentagesAreAuto: true)
         } else {
             for child in box.children where !child.outOfFlow {

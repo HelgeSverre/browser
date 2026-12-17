@@ -410,10 +410,16 @@ struct FlexTests {
 
     @Test("Nested flex items contribute their full width before flex shrinking", arguments: [140, 170])
     func nestedContributions(available: Int) {
-        for (sizing, expected): (String, CGFloat) in [("max-content", 400), ("240px", 240)] {
+        for (sizing, itemStyle, expected): (String, String, CGFloat) in [
+            ("max-content", "min-width:0", 400),
+            ("max-content", "flex:0 0 140px; min-width:0", 280),
+            ("max-content", "flex:0 0 140px", 400),
+            ("max-content", "flex:0 0 140px; width:160px", 320),
+            ("240px", "min-width:0", 240),
+        ] {
             let fixture = flexFixture(
                 container: "display:flex; width:\(sizing)",
-                items: ["display:flex; min-width:0", "display:flex; min-width:0"]
+                items: Array(repeating: "display:flex; \(itemStyle)", count: 2)
             )
             for item in fixture.items {
                 item.append(Node(tag: "div"))
@@ -427,6 +433,25 @@ struct FlexTests {
             #expect(width(of: fixture.container, in: result) == expected)
             #expect(frame(of: fixture.items[0].children[1], in: result).minX == expected / 4)
         }
+    }
+
+    @Test("A shrink-to-fit flex row allows its nested items to wrap", arguments: [140, 170])
+    func nestedWrapping(available: Int) {
+        let fixture = flexFixture(
+            container: "position:absolute; left:0; display:flex",
+            items: ["display:flex; flex-wrap:wrap"]
+        )
+        let item = fixture.items[0]
+        item.append(Node(tag: "div"))
+        item.append(Node(tag: "div"))
+        let result = LayoutEngine.render(
+            fixture.document,
+            css: fixture.css
+                + "body { position:relative; margin:0 } #item0 > div { flex:none; width:100px; height:10px }",
+            viewport: CGSize(width: available, height: 200)
+        )
+        #expect(width(of: fixture.container, in: result) == CGFloat(available))
+        #expect(frame(of: item.children[1], in: result).minY == frame(of: item.children[0], in: result).maxY)
     }
 
     @Test("A max-content row fits the measured widths of its text items without shrinking them")
