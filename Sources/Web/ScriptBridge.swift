@@ -418,14 +418,25 @@ final class ScriptBridge {
 
     func parseHTMLDocument(_ source: String) throws -> JSValue {
         try checkNodeCapacity()
+        let parsed = try parseInertHTML(source)
+        let url = location.url
+        return bind(parsed, origin: HTTPOrigin(url), address: url.absoluteString)
+    }
+
+    func parseInertHTML(_ source: String, fragmentContext: Node? = nil) throws -> Node {
         let bytes = source.utf8.count
         guard bytes <= remainingParsedHTMLBytes else { throw JSError.range("HTML source limit reached") }
         remainingParsedHTMLBytes -= bytes
-        guard let parsed = HTMLParser.parseInert(source, remainingNodes: &remainingParsedHTMLNodes) else {
+        guard
+            let parsed = HTMLParser.parseInert(
+                source,
+                fragmentContext: fragmentContext,
+                remainingNodes: &remainingParsedHTMLNodes
+            )
+        else {
             throw JSError.range("HTML tree limit reached")
         }
-        let url = location.url
-        return bind(parsed, origin: HTTPOrigin(url), address: url.absoluteString)
+        return parsed
     }
 
     func wrap(_ target: DOMEventTarget?) -> JSValue {

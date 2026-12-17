@@ -1,0 +1,122 @@
+import DOM
+
+/// HTML §13.3. Neither markup getter includes shadow roots.
+package struct HTMLSerializer {
+    package struct LimitExceeded: Error {}
+
+    private var remainingBytes: Int
+    private let step: () throws -> Void
+    private var output = ""
+    // Empty text nodes can consume work even when they contribute no bytes.
+    private var remainingNodes = 65_536
+
+    package static func serialize(
+        _ element: Node,
+        includingElement: Bool,
+        maximumBytes: Int,
+        step: @escaping () throws -> Void = {}
+    ) throws -> String {
+        var serializer = Self(remainingBytes: maximumBytes, step: step)
+        try serializer.write(element, includeTags: includingElement, depth: 0)
+        return serializer.output
+    }
+
+    private mutating func write(_ element: Node, includeTags: Bool, depth: Int) throws {
+        guard depth < Node.maximumTreeDepth else { throw LimitExceeded() }
+        try step()
+        if includeTags {
+            try append("<")
+            try writeName(element)
+            for name in element.attributeList.names {
+                try step()
+                try append(" ")
+                try append(name)
+                try append("=\"")
+                try escape(element.attributeList[name] ?? "", attribute: true)
+                try append("\"")
+            }
+            try append(">")
+        }
+
+        if element.namespace == .html {
+            switch element.tag {
+            case "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta",
+                "source", "track", "wbr", "basefont", "bgsound", "frame", "keygen", "param":
+                return
+            default: break
+            }
+        }
+
+        let children = (element.templateContents ?? element).children
+        guard children.count <= remainingNodes else { throw LimitExceeded() }
+        remainingNodes -= children.count
+        for child in children {
+            switch child.tag {
+            case "#text":
+                try step()
+                if isRawText(element) {
+                    try append(child.data)
+                } else {
+                    try escape(child.data)
+                }
+            case "#comment":
+                try step()
+                try append("<!--")
+                try append(child.data)
+                try append("-->")
+            default:
+                try write(child, includeTags: true, depth: depth + 1)
+            }
+        }
+        if includeTags {
+            try append("</")
+            try writeName(element)
+            try append(">")
+        }
+    }
+
+    private mutating func writeName(_ element: Node) throws {
+        if case .other = element.namespace, let prefix = element.prefix {
+            try append(prefix)
+            try append(":")
+        }
+        try append(element.tag)
+    }
+
+    private func isRawText(_ element: Node) -> Bool {
+        guard element.namespace == .html else { return false }
+        switch element.tag {
+        case "script", "style", "xmp", "iframe", "noembed", "noframes", "plaintext": return true
+        case "noscript": return element.nodeDocument?.documentWindow != nil
+        default: return false
+        }
+    }
+
+    /// Charge a host step per 16 output bytes, even for a single large text node.
+    private mutating func charge(_ bytes: Int) throws {
+        guard bytes <= remainingBytes else { throw LimitExceeded() }
+        let blocks = remainingBytes / 16
+        remainingBytes -= bytes
+        for _ in (remainingBytes / 16)..<blocks { try step() }
+    }
+
+    private mutating func append(_ text: String) throws {
+        try charge(text.utf8.count)
+        output += text
+    }
+
+    private mutating func escape(_ text: String, attribute: Bool = false) throws {
+        for scalar in text.unicodeScalars {
+            switch scalar {
+            case "&": try append("&amp;")
+            case "\u{a0}": try append("&nbsp;")
+            case "<": try append("&lt;")
+            case ">": try append("&gt;")
+            case "\"" where attribute: try append("&quot;")
+            default:
+                try charge(scalar.utf8.count)
+                output.unicodeScalars.append(scalar)
+            }
+        }
+    }
+}

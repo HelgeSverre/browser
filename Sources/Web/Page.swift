@@ -399,12 +399,9 @@ public final class Page {
         provisional.commit(response.url, replacing: entry, restoring: restoring)
         page.location.history = provisional
         try await page.prepare(
+            response: response,
             session: session,
-            scripting: scripting,
             viewport: viewport,
-            policyHeaders: response.headerValues(for: "Content-Security-Policy"),
-            referrerHeaders: response.headerValues(for: "Referrer-Policy"),
-            embedderPolicy: response.headerValues(for: "Cross-Origin-Embedder-Policy").first,
             network: network,
             timeOrigin: timeOrigin,
             waitingForLoad: timeout
@@ -422,19 +419,46 @@ public final class Page {
         networkLog: NetworkLog? = nil,
         now: @escaping @Sendable () -> ContinuousClock.Instant = { .now }
     ) async throws {
-        try await prepare(
-            session: session,
-            scripting: scripting,
-            viewport: viewport,
-            policyHeaders: policyHeaders,
-            referrerHeaders: referrerHeaders,
-            embedderPolicy: embedderPolicy,
-            network: DocumentNetwork(navigation: networkLog?.navigate()),
-            now: now
-        )
+        try await withTaskExecutorPreference(DocumentExecutor.shared) {
+            try await prepare(
+                session: session,
+                scripting: scripting,
+                viewport: viewport,
+                policyHeaders: policyHeaders,
+                referrerHeaders: referrerHeaders,
+                embedderPolicy: embedderPolicy,
+                network: DocumentNetwork(navigation: networkLog?.navigate()),
+                now: now
+            )
+        }
     }
 
     func prepare(
+        response: Response,
+        session: BrowserSession,
+        viewport: LayoutViewport?,
+        network: DocumentNetwork,
+        timeOrigin: ContinuousClock.Instant,
+        waitingForLoad timeout: Duration? = nil,
+        now: @escaping @Sendable () -> ContinuousClock.Instant = { .now }
+    ) async throws {
+        try await withTaskExecutorPreference(DocumentExecutor.shared) {
+            try await prepare(
+                session: session,
+                scripting: scriptingEnabled,
+                viewport: viewport,
+                policyHeaders: response.headerValues(for: "Content-Security-Policy"),
+                referrerHeaders: response.headerValues(for: "Referrer-Policy"),
+                embedderPolicy: response.headerValues(for: "Cross-Origin-Embedder-Policy").first,
+                network: network,
+                timeOrigin: timeOrigin,
+                waitingForLoad: timeout,
+                now: now
+            )
+        }
+    }
+
+    private func prepare(
         session: BrowserSession,
         scripting: Bool,
         viewport: LayoutViewport?,
@@ -444,7 +468,7 @@ public final class Page {
         network: DocumentNetwork,
         timeOrigin: ContinuousClock.Instant? = nil,
         waitingForLoad timeout: Duration? = nil,
-        now: @escaping @Sendable () -> ContinuousClock.Instant = { .now }
+        now: @escaping @Sendable () -> ContinuousClock.Instant
     ) async throws {
         close()
         viewportWidth = Double(viewport?.size.width ?? 0)
@@ -830,7 +854,9 @@ public final class Page {
         isolation: isolated (any Actor)? = #isolation
     ) async throws -> TaskUpdate? {
         try Task.checkCancellation()
-        return try await runDocumentTask(session: session, prompt: (source, console), isolation: isolation)
+        return try await withTaskExecutorPreference(DocumentExecutor.shared, isolation: isolation) {
+            try await runDocumentTask(session: session, prompt: (source, console), isolation: isolation)
+        }
     }
 
     /// User input and timers share the cookie view and microtask checkpoint.
@@ -839,6 +865,16 @@ public final class Page {
         session: BrowserSession,
         input: DocumentInput? = nil,
         isolation: isolated (any Actor)? = #isolation
+    ) async throws -> TaskUpdate? {
+        try await withTaskExecutorPreference(DocumentExecutor.shared, isolation: isolation) {
+            try await dispatchTask(session: session, input: input, isolation: isolation)
+        }
+    }
+
+    private func dispatchTask(
+        session: BrowserSession,
+        input: DocumentInput?,
+        isolation: isolated (any Actor)?
     ) async throws -> TaskUpdate? {
         var arrival: InlineFrameDocument?
         if let input {
