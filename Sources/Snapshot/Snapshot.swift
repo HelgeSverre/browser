@@ -50,7 +50,8 @@ enum Snapshot {
         let page = try await Page.load(
             options.input,
             scripting: options.scripts,
-            viewport: .init(size: viewport, scale: options.scale, scrollbarStyle: scrollbarStyle)
+            viewport: .init(size: viewport, scale: options.scale, scrollbarStyle: scrollbarStyle),
+            waitingForLoad: options.scripts ? .seconds(15) : nil
         )
         if options.diagnostics, let summary = page.detailedDiagnosticSummary { write(summary + "\n") }
         let result: LayoutResult

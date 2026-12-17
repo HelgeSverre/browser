@@ -275,13 +275,16 @@ public final class Page {
         return layout.paint(scroll: offset)
     }
 
+    /// Interactive callers can start presenting the page before window.load.
+    /// A caller needing the completed document may bound the additional wait.
     public static func load(
         _ url: URL,
         source: NavigationSource = .direct,
         session: BrowserSession = BrowserSession(),
         scripting: Bool = true,
         viewport: LayoutViewport? = nil,
-        networkLog: NetworkLog? = nil
+        networkLog: NetworkLog? = nil,
+        waitingForLoad timeout: Duration? = nil
     ) async throws -> sending Page {
         try await load(
             url,
@@ -290,7 +293,8 @@ public final class Page {
             scripting: scripting,
             viewport: viewport,
             networkLog: networkLog,
-            history: NavigationHistory()
+            history: NavigationHistory(),
+            waitingForLoad: timeout
         )
     }
 
@@ -303,7 +307,8 @@ public final class Page {
         networkLog: NetworkLog? = nil,
         history: NavigationHistory,
         replacing entry: NavigationHistory.Entry? = nil,
-        restoring: Bool = false
+        restoring: Bool = false,
+        waitingForLoad timeout: Duration? = nil
     ) async throws -> sending Page {
         if let entry, !history.contains(entry) { throw CancellationError() }
         var target = url
@@ -320,7 +325,8 @@ public final class Page {
                 navigation: networkLog?.navigate(),
                 history: history,
                 replacing: entry,
-                restoring: restoring
+                restoring: restoring,
+                waitingForLoad: timeout
             )
             try Task.checkCancellation()
             switch page.navigation {
@@ -346,7 +352,8 @@ public final class Page {
         navigation: NetworkLog.Navigation?,
         history: NavigationHistory,
         replacing entry: NavigationHistory.Entry?,
-        restoring: Bool
+        restoring: Bool,
+        waitingForLoad timeout: Duration?
     ) async throws -> sending Page {
         let timeOrigin = ContinuousClock.now
         let network = DocumentNetwork(navigation: navigation)
@@ -389,7 +396,8 @@ public final class Page {
             referrerHeaders: response.headerValues(for: "Referrer-Policy"),
             embedderPolicy: response.headerValues(for: "Cross-Origin-Embedder-Policy").first,
             network: network,
-            timeOrigin: timeOrigin
+            timeOrigin: timeOrigin,
+            waitingForLoad: timeout
         )
         return page
     }
@@ -425,6 +433,7 @@ public final class Page {
         embedderPolicy: String?,
         network: DocumentNetwork,
         timeOrigin: ContinuousClock.Instant? = nil,
+        waitingForLoad timeout: Duration? = nil,
         now: @escaping @Sendable () -> ContinuousClock.Instant = { .now }
     ) async throws {
         close()
@@ -555,7 +564,14 @@ public final class Page {
         // precede its final load event. Meta CSP above has already updated the
         // policy supplied to each child loader.
         framePolicy = bridge?.policy ?? policy
-        try await loadExternalFrames(using: session)
+        let loadDeadline = timeout.map { ContinuousClock.now + $0 }
+        startFrameNavigations(using: session)
+        do {
+            try await waitForLoad(.frames, using: session, until: loadDeadline)
+        } catch {
+            closeInlineFrames()
+            throw error
+        }
         resources.base = url
         try await loadAssets(using: &resources)
         let complete = { [weak self, weak bridge] in
@@ -581,6 +597,9 @@ public final class Page {
         if permitsScripting && bridge == nil { promptResources = resources }
         bridge?.scriptLoader.resources = resources
         if let bridge { bridge.scriptLoader.startPending(policy: bridge.policy, now: bridge.timers.now) }
+        if let loadDeadline, navigation == nil {
+            try await waitForLoad(.window, using: session, until: loadDeadline)
+        }
     }
 
     private func activateStyleSheet(_ node: Node, externalSheet: DocumentStyleSheets.Sheet? = nil) {
@@ -703,6 +722,51 @@ public final class Page {
     }
 
     package var nextTaskDeadline: ContinuousClock.Instant? { nextTask?.deadline }
+
+    private enum LoadTarget { case frames, window }
+
+    /// Service the document's own queue while children or scripts delay load.
+    /// Unrelated timers and fetches can run, but never extend the wait.
+    private func waitForLoad(
+        _ target: LoadTarget,
+        using session: BrowserSession,
+        until limit: ContinuousClock.Instant?
+    ) async throws {
+        var pending: Bool {
+            switch target {
+            case .frames: inlineFrames.values.contains(where: \.isLoading)
+            case .window: isLoadPending
+            }
+        }
+        guard pending else { return }
+        let (signals, wake) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        defer { wake.finish() }
+        var iterator = signals.makeAsyncIterator()
+        while pending {
+            try Task.checkCancellation()
+            var (deadline, _) = observeTasks(wake)
+            if let limit {
+                guard .now < limit else { throw URLError(.timedOut) }
+                deadline = min(deadline ?? limit, limit)
+            }
+            if let deadline, deadline <= frameClock() {
+                let update = try await runDueTask(session: session)
+                if target == .window, let request = update?.navigation {
+                    navigation = request
+                    return
+                }
+                continue
+            }
+            let alarm = deadline.map { time in
+                Task {
+                    try await Task.sleep(until: time, clock: .continuous)
+                    wake.yield()
+                }
+            }
+            defer { alarm?.cancel() }
+            guard await iterator.next() != nil else { throw CancellationError() }
+        }
+    }
 
     /// Register before reading deadlines so even a reply racing with sleep
     /// either appears in the snapshot or wakes the waiting event loop.
