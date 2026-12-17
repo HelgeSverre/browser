@@ -52,6 +52,22 @@ private final class FlowPaint {
     }
 }
 
+/// Observation clips follow the same draw geometry as HitClip, with the
+/// viewport left for IntersectionObserver's root margin calculation.
+private struct ObservationClips {
+    var bounds: CGRect = .infinite
+    var fixedBounds: CGRect = .infinite
+
+    mutating func apply(_ rect: CGRect, includesFixed: Bool) {
+        bounds = bounds.intersection(rect)
+        if includesFixed { fixedBounds = fixedBounds.intersection(rect) }
+    }
+
+    func forChild(fixed: Bool) -> Self {
+        fixed ? Self(bounds: fixedBounds, fixedBounds: fixedBounds) : self
+    }
+}
+
 extension Engine {
     func paint(
         _ root: Box,
@@ -60,7 +76,8 @@ extension Engine {
         scale: Double,
         candidates: [Node],
         embeddedContentProvider: LayoutEngine.EmbeddedContentProvider?,
-        selection: SelectionPaint? = nil
+        selection: SelectionPaint? = nil,
+        observesGeometry: Bool = false
     ) -> LayoutResult {
         let canvas = CGRect(x: 0, y: 0, width: viewport.width, height: canvasHeight ?? viewport.height)
         var result = LayoutResult(
@@ -71,6 +88,8 @@ extension Engine {
             links: []
         )
         var interactions = InteractionGeometry(inlineOutlines: inlineOutlines)
+        var observedInline = Set<ObjectIdentifier>()
+        var inlineBounds: [ObjectIdentifier: CGRect] = [:]
         let html = root.children.first { $0.node.tag == "html" }
         let canvasSource =
             html?.hasBackground != true
@@ -82,6 +101,7 @@ extension Engine {
             in parent: PaintSpace,
             clippingTo inheritedClip: HitClip = HitClip(bounds: canvas),
             fixedClip inheritedFixedClip: HitClip = HitClip(bounds: canvas),
+            observationClips: ObservationClips?,
             inheritedVisibility: String = "",
             ancestorTextVisible: Bool = true,
             flow: FlowPaint? = nil
@@ -95,7 +115,16 @@ extension Engine {
             }
             let rect = space.map(local)
             let bounds = space.snapped(local)
-            if !box.isGenerated { result.frames[ObjectIdentifier(box.node)] = rect }
+            if !box.isGenerated {
+                let id = ObjectIdentifier(box.node)
+                result.frames[id] = rect
+                if let observationClips {
+                    if !observationClips.bounds.isInfinite {
+                        result.ancestorClips[id] = observationClips.bounds
+                    }
+                    if box.isInlineContainer { observedInline.insert(id) }
+                }
+            }
             let cursor = box["cursor"]
             let pointerEvents = box["pointer-events"]
             let visibility = box["visibility"].isEmpty ? inheritedVisibility : box["visibility"]
@@ -183,12 +212,17 @@ extension Engine {
             let origin = space.map(content).origin
             let clip = box.clipsContents || box.isReplaced && radii != .zero
             var contentClip = hitClip
+            var descendantClips = observationClips
+            if let pathBounds { descendantClips?.apply(pathBounds, includesFixed: true) }
             if clip {
                 let area = box.isReplaced ? content : local.inset(by: box.border)
                 let innerRadii = radii.inset(from: local, to: area)
                 result.displayList.commands.append(.clip(space.snapped(area), radii: innerRadii))
-                contentClip = hitClip.intersecting(space.map(area), radii: innerRadii)
+                let rect = space.map(area)
+                contentClip = hitClip.intersecting(rect, radii: innerRadii)
+                descendantClips?.apply(rect, includesFixed: false)
             }
+            let childObservationClips = descendantClips
             func paintContents() {
                 if box.usesNativeRange, bounds.intersects(canvas) {
                     box.paintRange(in: space.snapped(content), commands: &result.displayList.commands)
@@ -196,6 +230,14 @@ extension Engine {
                 for (fragment, target) in box.interactionFragments {
                     let rect = fragment.offsetBy(dx: origin.x, dy: origin.y)
                     interactions.record(target, fragment: rect)
+                    if observesGeometry, !rect.isEmpty {
+                        var element: Node? = target
+                        while let inline = element, inline !== box.node {
+                            let id = ObjectIdentifier(inline)
+                            inlineBounds[id] = inlineBounds[id]?.union(rect) ?? rect
+                            element = inline.parent
+                        }
+                    }
                     interactions.recordHit(
                         target,
                         bounds: rect,
@@ -323,6 +365,7 @@ extension Engine {
                     in: fixed ? viewportSpace : space,
                     clippingTo: fixed ? fixedClip : contentClip,
                     fixedClip: fixedClip,
+                    observationClips: childObservationClips?.forChild(fixed: fixed),
                     inheritedVisibility: visibility,
                     ancestorTextVisible: textVisible,
                     flow: flow
@@ -392,7 +435,17 @@ extension Engine {
                 commands: &result.displayList.commands
             )
         }
-        visit(root, at: CGPoint(x: 0, y: -scroll), in: viewportSpace)
+        visit(
+            root,
+            at: CGPoint(x: 0, y: -scroll),
+            in: viewportSpace,
+            observationClips: observesGeometry ? ObservationClips() : nil
+        )
+        // Non-atomic inline boxes are flattened by line layout. Their client
+        // bounds are the union of fragments owned by them and their children.
+        for (id, bounds) in inlineBounds where observedInline.contains(id) {
+            result.frames[id] = bounds
+        }
         interactions.apply(to: &result, candidates: candidates)
         return result
     }

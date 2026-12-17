@@ -60,6 +60,8 @@ public final class Node: DOMEventTarget {
     package var mutationRegistrations: [DOMMutationRegistration] = []
     package var userActionState: UserActionState = []
     package weak var documentWindow: DOMEventTarget?
+    /// HTML §4.12.1. Parser-created scripts start with this flag cleared.
+    package var forceAsync = false
     /// First character after the opening tag of a parser-inserted raw text element.
     package var sourceStart: (line: Int, column: Int)?
 
@@ -170,6 +172,12 @@ public final class Node: DOMEventTarget {
         case "article", "aside", "blockquote", "body", "div", "footer", "h1", "h2", "h3", "h4", "h5", "h6",
             "header", "main", "nav", "p", "section", "span":
             return true
+        default: return Self.isValidCustomElementName(tag)
+        }
+    }
+
+    package static func isValidCustomElementName(_ tag: String) -> Bool {
+        switch tag {
         case "annotation-xml", "color-profile", "font-face", "font-face-src", "font-face-uri",
             "font-face-format", "font-face-name", "missing-glyph":
             return false
@@ -346,7 +354,9 @@ public final class Node: DOMEventTarget {
             else { return nil }
         default: return nil
         }
-        return Node(tag: name.asciiLowercased)
+        let node = Node(tag: name.asciiLowercased)
+        node.forceAsync = node.tag == "script"
+        return node
     }
 
     private static func invalidNameByte(_ byte: UInt8) -> Bool {
@@ -365,6 +375,7 @@ public final class Node: DOMEventTarget {
         guard Self.isValidAttributeName(name) else { return false }
         let key = name.asciiLowercased
         let oldValue = attributes[key]
+        if key == "async", oldValue == nil { forceAsync = false }
         attributeList[key] = value
         queueMutation(
             DOMMutation(type: .attributes, target: self, attributeName: key, oldValue: oldValue)

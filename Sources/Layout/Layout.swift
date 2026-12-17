@@ -24,6 +24,9 @@ public struct LayoutResult {
     public internal(set) var focusTargets: [FocusTarget] = []
     package var overridesNativeFocus = Set<ObjectIdentifier>()
     package var hitRegions: [HitRegion] = []
+    /// Ancestor clipping in viewport coordinates, before applying the observer root.
+    /// An absent entry has no clip. A null entry has no intersection.
+    package var ancestorClips: [ObjectIdentifier: CGRect] = [:]
     package var programmaticFocusTargets: [FocusTarget] = []
 }
 
@@ -43,6 +46,7 @@ public final class LayoutEngine {
     private let interactionCandidates: [Node]
     private var userActionMatcher: UserActionMatcher?
     private let embeddedContentProvider: EmbeddedContentProvider?
+    private let didPaint: ((CGSize, LayoutResult) -> Void)?
     public var contentHeight: Double { root.frame.height }
     public convenience init(
         _ document: Node,
@@ -105,7 +109,8 @@ public final class LayoutEngine {
         scale: Double,
         scrollbarStyle: ScrollbarStyle,
         canvasProvider: CanvasProvider? = nil,
-        embeddedContentProvider: EmbeddedContentProvider? = nil
+        embeddedContentProvider: EmbeddedContentProvider? = nil,
+        didPaint: ((CGSize, LayoutResult) -> Void)? = nil
     ) {
         engine = Engine(
             viewport: viewport,
@@ -117,6 +122,7 @@ public final class LayoutEngine {
         engine.scrollbarStyle = scrollbarStyle
         engine.canvasProvider = canvasProvider
         self.embeddedContentProvider = embeddedContentProvider
+        self.didPaint = didPaint
         // Tree order survives reflow, scrolling and changes to paint order.
         interactionCandidates = document.descendants.filter(\.canReceiveInteraction)
         root = engine.build(document)
@@ -159,17 +165,22 @@ public final class LayoutEngine {
     private func paintFrame(
         scroll: Double,
         canvasHeight: Double? = nil,
-        selection: SelectionPaint? = nil
+        selection: SelectionPaint? = nil,
+        publishesGeometry: Bool = true
     ) -> LayoutResult {
-        engine.paint(
+        let observer = publishesGeometry ? didPaint : nil
+        let result = engine.paint(
             root,
             scroll: scroll,
             canvasHeight: canvasHeight,
             scale: engine.scale,
             candidates: interactionCandidates,
-            embeddedContentProvider: embeddedContentProvider,
-            selection: selection
+            embeddedContentProvider: publishesGeometry ? embeddedContentProvider : nil,
+            selection: selection,
+            observesGeometry: observer != nil
         )
+        observer?(engine.viewport, result)
+        return result
     }
 
     /// Interaction changes can affect siblings and ancestors, generated content,
@@ -248,7 +259,11 @@ public final class LayoutEngine {
 
     private func renderedText() -> RenderedText {
         if let textIndex { return textIndex }
-        let index = RenderedText(root: root, frames: paint(scroll: 0).frames, viewport: engine.viewport)
+        let index = RenderedText(
+            root: root,
+            frames: paintFrame(scroll: 0, publishesGeometry: false).frames,
+            viewport: engine.viewport
+        )
         textIndex = index
         return index
     }
@@ -261,7 +276,7 @@ public final class LayoutEngine {
         guard
             let target = elements.first(where: { $0["id"] == name })
                 ?? elements.first(where: { $0.tag == "a" && $0["name"] == name }),
-            let frame = paint(scroll: 0).frames[ObjectIdentifier(target)]
+            let frame = paintFrame(scroll: 0, publishesGeometry: false).frames[ObjectIdentifier(target)]
         else { return 0 }
         return max(0, min(frame.minY, contentHeight - engine.viewport.height))
     }

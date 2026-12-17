@@ -9,16 +9,14 @@ final class ScriptAnimationFrames {
     }
 
     private static let interval = Duration.seconds(1.0 / 60)
-    private let now: @Sendable () -> ContinuousClock.Instant
-    private let origin: ContinuousClock.Instant
+    private let clock: PerformanceClock
     private var lastHandle: UInt32 = 0
     private var pending: [Request] = []
     private var delivering: [Request] = []
     private(set) var nextDeadline: ContinuousClock.Instant?
 
-    init(now: @escaping @Sendable () -> ContinuousClock.Instant) {
-        self.now = now
-        origin = now()
+    init(clock: PerformanceClock) {
+        self.clock = clock
     }
 
     func install(in context: JSContext) {
@@ -47,7 +45,7 @@ final class ScriptAnimationFrames {
             throw JSError.budgetExceeded("Animation frame capacity exceeded")
         }
         lastHandle &+= 1
-        if pending.isEmpty { nextDeadline = now() + Self.interval }
+        if pending.isEmpty { nextDeadline = clock.now() + Self.interval }
         pending.append(Request(handle: lastHandle, callback: callback))
         return lastHandle
     }
@@ -58,10 +56,14 @@ final class ScriptAnimationFrames {
         nextDeadline = nil
     }
 
+    func timestamp(at instant: ContinuousClock.Instant) -> Double {
+        clock.timestamp(at: instant)
+    }
+
     func run(in bridge: ScriptBridge) {
-        let instant = now()
+        let instant = clock.now()
         guard let deadline = nextDeadline, deadline <= instant else { return }
-        let timestamp = origin.duration(to: instant) / .milliseconds(1)
+        let timestamp = timestamp(at: instant)
         // Snapshot this opportunity in reverse so each callback can be removed
         // before invocation. Cancellation still sees the rest of the batch.
         delivering = pending.reversed()
@@ -71,7 +73,7 @@ final class ScriptAnimationFrames {
             if bridge.context.interruptionRequested {
                 pending.insert(contentsOf: delivering.reversed(), at: 0)
                 delivering.removeAll()
-                nextDeadline = now() + Self.interval
+                nextDeadline = clock.now() + Self.interval
                 return
             }
             let request = delivering.removeLast()

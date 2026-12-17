@@ -34,10 +34,6 @@ extension ScriptBridge {
             relation("nextElementSibling", \.nextElementSibling)
         }
 
-        let type = node.nodeType
-        let name = nodeName(of: node)
-        object.defineAccessor("nodeType", getter: { .number(Double(type)) })
-        object.defineAccessor("nodeName", getter: { .string(name) })
         object.defineAccessor(
             "ownerDocument",
             getter: { [weak self, weak node] in

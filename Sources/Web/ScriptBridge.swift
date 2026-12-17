@@ -37,7 +37,8 @@ final class ScriptBridge {
     }()
     let authorSheets: DocumentStyleSheets
     let timers: ScriptTimers
-    private let animationFrames: ScriptAnimationFrames
+    let animationFrames: ScriptAnimationFrames
+    private let performance: PerformanceTimeline
     let messages: ScriptMessageQueue
     let fetches = ScriptFetches()
     var workers: WorkerHost?
@@ -68,12 +69,14 @@ final class ScriptBridge {
     private var mediaQueryLists: [ScriptMediaQueryList] = []
     var reportException: (Error) -> Void = { _ in }
     private lazy var mutationObservers = MutationObserverInstaller(bridge: self)
+    lazy var intersectionObservers = IntersectionObservers(bridge: self)
     private var objects: [ObjectIdentifier: JSObject] = [:]
     private(set) var nodes: [ObjectIdentifier: Node] = [:]
     var datasets: [ObjectIdentifier: JSObject] = [:]
     let datasetPrototype: JSObject
     lazy var collectionInterfaces = CollectionInterfaces(self)
     var attributeInterfaces: AttributeInterfaces { nodeInterfaces.attributes }
+    lazy var customElements = CustomElements(self)
     private lazy var nodeInterfaces = NodeInterfaces(self)
     lazy var canvases = CanvasBindings(self)
     let ruleInterfaces: RuleInterfaces
@@ -101,6 +104,7 @@ final class ScriptBridge {
         url: URL,
         policy: ScriptPolicy,
         now: @escaping @Sendable () -> ContinuousClock.Instant,
+        timeOrigin: ContinuousClock.Instant? = nil,
         focus: DocumentFocus,
         viewportWidth: Double,
         computedStyle: @escaping (Node) -> [String: String],
@@ -109,7 +113,8 @@ final class ScriptBridge {
         self.policy = policy
         self.windowTarget = windowTarget
         timers = ScriptTimers(now: now)
-        animationFrames = ScriptAnimationFrames(now: now)
+        let clock = PerformanceClock(now: now, origin: timeOrigin)
+        animationFrames = ScriptAnimationFrames(clock: clock)
         self.document = document
         self.authorSheets = authorSheets
         self.focus = focus
@@ -121,7 +126,8 @@ final class ScriptBridge {
         textEncoding = TextEncodingInstaller(context: context)
         webAssembly = WebAssemblyHost(context: context, consumeResponse: ScriptResponse.consumeWebAssembly)
         messages = ScriptMessageQueue()
-        events = EventInterfaces(context: context)
+        events = EventInterfaces(context: context, clock: clock)
+        performance = PerformanceTimeline(context: context, events: events, clock: clock, isWindow: true)
         events.wrapNode = { [weak self] in self?.wrap($0) ?? .null }
         events.installNativeProperties = { [weak self] in self?.installEventProperties(on: $0, for: $1) }
         events.afterCallback = { [weak self] in self?.checkpoint() }
@@ -139,10 +145,12 @@ final class ScriptBridge {
         nodes[ObjectIdentifier(host)] = document
         objects[ObjectIdentifier(windowTarget)] = window
         window["document"] = .object(host)
+        _ = customElements
         DOMException.install(in: context)
         Navigator.window.install(in: context)
         URLBindings.install(in: context)
         _ = mutationObservers
+        _ = intersectionObservers
         for name in ["window", "self", "frames", "parent", "top"] {
             window.defineAccessor(name) { [weak window] in window.map(JSValue.object) ?? .undefined }
         }
@@ -207,6 +215,7 @@ final class ScriptBridge {
 
     private var nextNonRenderingDeadline: ContinuousClock.Instant? {
         var deadline = timers.nextDeadline
+        if let ready = intersectionObservers.deadline { deadline = min(deadline ?? ready, ready) }
         if let reply = fetches.nextDeadline { deadline = min(deadline ?? reply, reply) }
         if messages.hasPending || workers?.hasEvents == true {
             let now = timers.now()
@@ -233,6 +242,8 @@ final class ScriptBridge {
             nextNonRenderingDeadline.map({ frame < $0 }) ?? true
         {
             animationFrames.run(in: self)
+        } else if let ready = intersectionObservers.deadline, ready == nextNonRenderingDeadline {
+            intersectionObservers.deliver()
         } else if messages.hasPending {
             try messages.deliver(in: context, events: events, source: window, at: location.url)
         } else if try workers?.deliverNext() != true,
@@ -279,6 +290,7 @@ final class ScriptBridge {
         workers = nil
         modules.cancelDynamicImports()
         mutationObservers.close()
+        intersectionObservers.close()
         attributeInterfaces.close()
         canvases.close()
         context.invalidate()
@@ -367,7 +379,9 @@ final class ScriptBridge {
             node.textContent = text
             self?.needsLayout = true
         }
-        object.defineAccessor("textContent", getter: { .string(node.textContent) }, setter: setText)
+        if node.htmlInterface != .webHTMLScriptElement {
+            object.defineAccessor("textContent", getter: { .string(node.textContent) }, setter: setText)
+        }
         guard node.isElement else { return .object(object) }
         if node.tag == "style" || node.tag == "link" {
             object.defineAccessor("innerText", getter: { .string(node.textContent) }, setter: setText)
