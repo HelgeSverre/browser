@@ -191,16 +191,19 @@ public final class LayoutEngine {
     }
 
     package func paint(scroll: Double, selection: TextSelection?, palette: SelectionPalette) -> LayoutResult {
-        guard let selection, !selection.isCollapsed else { return paint(scroll: scroll) }
+        guard let selection, !selection.isCollapsed else {
+            return paintFrame(scroll: scroll, palette: palette)
+        }
         let fragments = selectionFragments(for: selection, scroll: scroll)
         let highlights = fragments.isEmpty ? nil : SelectionPaint(fragments, palette: palette, engine: engine)
-        return paintFrame(scroll: scroll, selection: highlights)
+        return paintFrame(scroll: scroll, selection: highlights, palette: palette)
     }
 
     private func paintFrame(
         scroll: Double,
         canvasHeight: Double? = nil,
         selection: SelectionPaint? = nil,
+        palette: SelectionPalette = .fallback,
         publishesGeometry: Bool = true
     ) -> LayoutResult {
         let observer = publishesGeometry ? didPaint : nil
@@ -212,6 +215,7 @@ public final class LayoutEngine {
             candidates: interactionCandidates,
             embeddedContentProvider: publishesGeometry ? embeddedContentProvider : nil,
             selection: selection,
+            controlSelectionPalette: palette,
             observesGeometry: observer != nil
         )
         if publishesGeometry { scrollPorts = result.scrollPorts }
@@ -233,12 +237,14 @@ public final class LayoutEngine {
     /// Interaction changes can affect siblings and ancestors, generated content,
     /// or previously hidden elements. Keep the parsed sheet and loaded assets.
     package func updateUserActions(_ changes: UserActionState) -> Bool {
-        guard !engine.sheet.userActions.isDisjoint(with: changes) else { return false }
+        let repaintsCaret =
+            changes.contains(.focus) && interactionCandidates.contains(where: \.isTextEntryControl)
+        guard !engine.sheet.userActions.isDisjoint(with: changes) else { return repaintsCaret }
         if userActionMatcher == nil {
             // A retained attribute update can change the match baseline for this state.
             userActionMatcher = engine.sheet.userActionMatcher(in: root.node)
         } else if userActionMatcher?.matchesChanged(for: changes) != true {
-            return false
+            return repaintsCaret
         }
         textIndex = nil
         engine.clearMatches()
@@ -327,6 +333,32 @@ public final class LayoutEngine {
 
     package func textSelection(at point: CGPoint, scroll: Double) -> TextSelection? {
         renderedText().selection(at: point, scroll: scroll)
+    }
+
+    package func textControlPosition(in control: Node, at point: CGPoint, scroll: Double) -> Int? {
+        guard point.x.isFinite, point.y.isFinite else { return nil }
+        return textControlGeometry(in: control, scroll: scroll)?.position(at: point)
+    }
+
+    package func textControlPosition(
+        in control: Node,
+        from offset: Int,
+        movingByLines lines: Int,
+        preferredX: Double? = nil,
+        scroll: Double
+    ) -> TextControlCaret? {
+        textControlGeometry(in: control, scroll: scroll)?.caret(
+            from: offset,
+            movingByLines: lines,
+            preferredX: preferredX
+        )
+    }
+
+    private func textControlGeometry(in control: Node, scroll: Double) -> TextControlGeometry? {
+        guard let client = clientBoxes(scroll: scroll)[ObjectIdentifier(control)],
+            let box = client.textControl, let frame = client.rects.first
+        else { return nil }
+        return TextControlGeometry(box, bounds: box.contentBox(in: frame))
     }
 
     package func preventsTextSelection(at point: CGPoint, scroll: Double) -> Bool {
@@ -476,6 +508,7 @@ final class Box {
     /// Offset from the top border edge to the first baseline of this formatting context.
     var firstBaseline: Double? {
         if let firstFlexBaseline { return firstFlexBaseline }
+        if let textControlBaseline { return textControlBaseline }
         let top = border.top + padding.top
         if let baseline = lines.textBaseline() { return top + baseline }
         for child in children where !child.outOfFlow {
@@ -721,7 +754,7 @@ final class Engine {
             if !control.label.isEmpty {
                 box.children = [build(Node(tag: "#text", data: control.label), parent: box)]
             }
-        } else if box.display != "none", !box.isReplaced {
+        } else if box.display != "none", !box.isReplaced, !box.usesTextControl {
             if let generated = buildGenerated("before", for: node, parent: box) {
                 box.children.append(generated)
                 box.hasViewportTypography = box.hasViewportTypography || generated.hasViewportTypography
@@ -900,7 +933,9 @@ final class Engine {
         for child in box.hiddenChildren where cascadedStyle(for: child, parent: box)["display"] != "none" {
             return false
         }
-        if !box.node.tag.hasPrefix("#"), !box.isReplaced, box.select == nil, !generatedContentMatches(box) {
+        if !box.node.tag.hasPrefix("#"), !box.isReplaced, box.select == nil, !box.usesTextControl,
+            !generatedContentMatches(box)
+        {
             return false
         }
         for child in box.children where !updatePaintStyles(child, parent: box, update: &update) {
@@ -992,6 +1027,8 @@ final class Engine {
             preferred = max(0, ratio.width(forHeight: height) - box.extras.width)
         } else if let control = box.select {
             preferred = control.widestLabel
+        } else if box.usesTextControl {
+            preferred = box.textControlWidth
         } else if let size = box.nativeControlSize {
             preferred = size.width
         } else if let size = box.naturalSize {
@@ -1021,7 +1058,7 @@ final class Engine {
         prepare(box, width: width)
         if let specified = box.dimension("width", width, percentagesAreAuto: true) { return specified }
         if box.node.tag == "#text" { return minimumTextWidth(box) }
-        if box.isReplaced || box.isTable || box.isFlex || box.usesNativeRange {
+        if box.isReplaced || box.isTable || box.isFlex || box.usesNativeRange || box.usesTextControl {
             return intrinsic(box, width: width, percentagesAreAuto: true, maxContent: true)
         }
         let available = max(0, width - box.extras.width)
@@ -1066,7 +1103,7 @@ final class Engine {
         let preferred = box["width"] == "max-content" ? intrinsic(box, width: width, maxContent: true) : nil
         let shrinkToFit =
             box.isTable || box.display.hasPrefix("inline-") || box.isReplaced
-            || box.select != nil || box.node.tag == "img" || box.usesNativeRange
+            || box.select != nil || box.node.tag == "img" || box.usesNativeRange || box.usesTextControl
         let ratio = box.preferredRatio
         // Stretch fills the margin box when no preferred size resolves. Keep
         // the full containing block for percentages and apply min/max below.
@@ -1077,7 +1114,7 @@ final class Engine {
         let transferredWidth = specifiedHeight.flatMap { ratio?.width(forHeight: $0) }
         let specifiedWidth =
             forcedWidth ?? preferred ?? box.dimension("width", width) ?? (stretch.width ? available : nil)
-        let useIntrinsicWidth = box.canvasSize != nil || box.usesNativeRange
+        let useIntrinsicWidth = box.canvasSize != nil || box.usesNativeRange || box.usesTextControl
         var outer =
             specifiedWidth ?? transferredWidth
             ?? (shrinkToFit ? intrinsic(box, width: available, maxContent: useIntrinsicWidth) : available)
@@ -1112,6 +1149,8 @@ final class Engine {
             natural = h ?? box.iframeViewportSize?.height ?? box.canvasSize?.height ?? 0
         } else if let size = box.nativeControlSize {
             natural = size.height
+        } else if box.usesTextControl {
+            natural = box.textControlHeight
         } else if box.isGrid {
             natural = grid(box, width: w, height: h)
         } else if box.isFlex {

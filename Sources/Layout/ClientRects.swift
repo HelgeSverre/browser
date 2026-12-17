@@ -24,6 +24,7 @@ public struct LayoutViewport: Sendable, Equatable {
 package struct ClientBox {
     package var rects: [CGRect] = []
     package var size: CGSize = .zero
+    var textControl: Box?
 }
 
 extension Box {
@@ -65,6 +66,7 @@ extension Box {
                     boxes[id] = ClientBox(rects: fragments)
                 } else {
                     boxes[id, default: ClientBox()].rects.append(space.map(local))
+                    if box.usesTextControl { boxes[id]?.textControl = box }
                     if !box.isInlineContainer {
                         // CSSOM View measures the padding edge before transforms.
                         boxes[id]?.size =

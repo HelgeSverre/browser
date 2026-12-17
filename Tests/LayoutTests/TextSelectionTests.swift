@@ -1,5 +1,6 @@
 import DOM
 import Foundation
+import Graphics
 import HTML
 import Testing
 
@@ -7,6 +8,145 @@ import Testing
 
 @Suite("Rendered text selection")
 struct TextSelectionTests {
+    @Test(arguments: ["live", "new value"])
+    func controlPaintUsesLiveValueWithoutAddingItToDocumentSelection(value: String) throws {
+        let document = HTMLParser.parse(
+            """
+            <p>outside</p><input value='old'><textarea>default</textarea>
+            <input placeholder=hint><input type=password value=secret>
+            """
+        )
+        let input = try #require(document.descendants.first { $0.tag == "input" })
+        let textarea = try #require(document.descendants.first { $0.tag == "textarea" })
+        #expect(input.setControlValue(value))
+        #expect(textarea.setControlValue("first\nsecond"))
+        let engine = LayoutEngine(
+            document,
+            css: "body { margin: 0 } input, textarea { width: 105px }",
+            viewport: CGSize(width: 400, height: 200),
+            images: [:],
+            fonts: [:]
+        )
+        let painted = engine.paint(scroll: 0).displayList.commands.compactMap { command -> String? in
+            if case .text(let text, _, _, _, _) = command { return text }
+            return nil
+        }
+        #expect(painted.contains(value))
+        #expect(painted.contains("first") && painted.contains("second"))
+        #expect(painted.contains("hint"))
+        #expect(painted.contains("••••••"))
+        #expect(!painted.contains("secret") && !painted.contains("default"))
+        #expect(textarea.textContent == "default")
+        let selection = try #require(engine.selectAllText())
+        #expect(
+            engine.selectedText(in: selection).trimmingCharacters(in: .whitespacesAndNewlines) == "outside"
+        )
+    }
+
+    @Test func textareaPointsAndVerticalMovesShareShapedLineGeometry() throws {
+        let document = HTMLParser.parse("<textarea>abcdef\nx\nabcdef\n</textarea>")
+        let textarea = try #require(document.descendants.first { $0.tag == "textarea" })
+        let engine = LayoutEngine(
+            document,
+            css: "body { margin: 0 } textarea { font: 16px/20px Menlo; width: 100px; height: 90px }",
+            viewport: CGSize(width: 200, height: 150),
+            images: [:],
+            fonts: [:]
+        )
+        let first = try #require(
+            engine.textControlPosition(in: textarea, from: 4, movingByLines: 0, scroll: 0)
+        )
+        let second = try #require(
+            engine.textControlPosition(in: textarea, from: 4, movingByLines: 1, scroll: 0)
+        )
+        let third = try #require(
+            engine.textControlPosition(
+                in: textarea,
+                from: second.offset,
+                movingByLines: 1,
+                preferredX: second.preferredX,
+                scroll: 0
+            )
+        )
+        #expect(second.offset == 8)
+        #expect(third.offset == 13)
+        #expect(third.rect.minX == first.rect.minX)
+        #expect(third.rect.minY - first.rect.minY == 40)
+        #expect(engine.textControlPosition(in: textarea, at: third.rect.origin, scroll: 0) == 13)
+        let end = try #require(
+            engine.textControlPosition(in: textarea, from: 16, movingByLines: 0, scroll: 4)
+        )
+        #expect(end.rect.minY - first.rect.minY == 56)
+        #expect(engine.textControlPosition(in: textarea, at: end.rect.origin, scroll: 4) == 16)
+    }
+
+    @Test func passwordMaskCaretsRespectUTF16ClusterOffsetsAndFocus() throws {
+        let secret = "é👩🏽‍🔬z"
+        let document = HTMLParser.parse("<input type=password value='\(secret)' placeholder=hint>")
+        let input = try #require(document.descendants.first { $0.tag == "input" })
+        let engine = LayoutEngine(
+            document,
+            css: "body { margin: 0 } input { font: 16px Menlo; width: 100px; caret-color: red }",
+            viewport: CGSize(width: 150, height: 80),
+            images: [:],
+            fonts: [:]
+        )
+        let throughCluster = "é👩🏽‍🔬".utf16.count
+        input.setTextSelection(start: throughCluster, end: throughCluster)
+        let caret = try #require(
+            engine.textControlPosition(in: input, from: throughCluster, movingByLines: 0, scroll: 0)
+        )
+        #expect(engine.textControlPosition(in: input, at: caret.rect.origin, scroll: 0) == throughCluster)
+        func redCaret() -> CGRect? {
+            engine.paint(scroll: 0).displayList.commands.compactMap { command -> CGRect? in
+                if case .fill(let rect, let color, _) = command, color == Color(1, 0, 0, 1) { return rect }
+                return nil
+            }.first
+        }
+        #expect(redCaret() == nil)
+        input.userActionState = .focus
+        #expect(engine.updateUserActions(.focus))
+        let painted = try #require(redCaret())
+        #expect(abs(painted.minX - caret.rect.minX) <= 0.5)
+        let palette = SelectionPalette(foreground: Color(1, 0, 1, 1), background: Color(0, 1, 0, 1))
+        input.setTextSelection(start: 1, end: throughCluster)
+        let fills = engine.paint(scroll: 0, selection: nil, palette: palette).displayList.commands
+        #expect(redCaret() == nil)
+        #expect(
+            fills.contains { command in
+                if case .fill(let rect, let color, _) = command {
+                    return color == palette.background && rect.width > 1 && rect.maxX == painted.minX
+                }
+                return false
+            }
+        )
+    }
+
+    @Test(arguments: [false, true])
+    func textareaRowsAndColumnsSizeTheControlAndWrapTheValue(off: Bool) throws {
+        let document = HTMLParser.parse(
+            "<textarea cols=4 rows=3 \(off ? "wrap=off" : "")>one two three</textarea>"
+        )
+        let textarea = try #require(document.descendants.first { $0.tag == "textarea" })
+        let engine = LayoutEngine(
+            document,
+            css: "body { margin: 0 } textarea { font: 16px/20px Menlo; padding: 0; border: 0 }",
+            viewport: CGSize(width: 150, height: 90),
+            images: [:],
+            fonts: [:]
+        )
+        let frame = try #require(engine.paint(scroll: 0).frames[ObjectIdentifier(textarea)])
+        #expect(frame.height == 60)
+        #expect(frame.width >= 4 * 9 && frame.width < 5 * 9)
+        let first = try #require(
+            engine.textControlPosition(in: textarea, from: 0, movingByLines: 0, scroll: 0)
+        )
+        let second = try #require(
+            engine.textControlPosition(in: textarea, from: 4, movingByLines: 0, scroll: 0)
+        )
+        #expect(second.rect.minY - first.rect.minY == (off ? 0 : 20))
+    }
+
     @Test func fixedTextSelectionFollowsAScrollingInsetClip() throws {
         let engine = makeLayout(
             "<section><div>abcdefgh</div></section>",

@@ -283,7 +283,7 @@ final class RendererTests: XCTestCase {
             <div dir=RTL><input class=slider type=RANGE value=25></div>
             <input class=slider type=range value=25 disabled>
             <input class=slider type=range style='appearance:auto; -webkit-appearance:none; background:yellow'>
-            <input class=slider type=text>
+            <input class=slider type=text style='box-sizing:border-box; background:#efefef'>
             <input class=slider type=range style='accent-color:auto'>
             """
         )
