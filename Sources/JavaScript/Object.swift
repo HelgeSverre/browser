@@ -175,13 +175,13 @@ public final class JSObject: CustomStringConvertible {
         let keys: () -> [String]
         let value: (String) -> JSValue?
         let writable: Bool
-        let operations: NamedOperations?
+        let operations: HostOperations?
 
         init(
             keys: @escaping () -> [String],
             value: @escaping (String) -> JSValue?,
             writable: Bool,
-            operations: NamedOperations? = nil
+            operations: HostOperations? = nil
         ) {
             self.keys = keys
             self.value = value
@@ -190,12 +190,22 @@ public final class JSObject: CustomStringConvertible {
         }
     }
 
-    struct NamedOperations {
-        let set: (String, JSValue) throws -> Void
-        let remove: (String) -> Void
+    enum HostOperations {
+        case named(set: (String, JSValue) throws -> Void, remove: (String) -> Void)
+        case indexed((Int, JSValue) throws -> Void)
+
+        func setter(for key: JSPropertyKey) -> ((JSValue) throws -> Void)? {
+            guard case .string(let name) = key else { return nil }
+            switch self {
+            case .named(let set, _): return { try set(name, $0) }
+            case .indexed(let set):
+                guard let index = JSObject.arrayIndex(name) else { return nil }
+                return { try set(index, $0) }
+            }
+        }
     }
 
-    var namedOperations: NamedOperations? { hostProperties?.operations }
+    var hostOperations: HostOperations? { hostProperties?.operations }
 
     /// Objects created by the host inherit from the intrinsic prototype of the context that reads them.
     var usesIntrinsicPrototype = false
@@ -293,10 +303,16 @@ public final class JSObject: CustomStringConvertible {
     /// Explicitly defined properties take precedence over these virtual entries.
     package func defineLiveProperties(
         writable: Bool = false,
+        setIndex: ((Int, JSValue) throws -> Void)? = nil,
         keys: @escaping () -> [String],
         value: @escaping (String) -> JSValue?
     ) {
-        hostProperties = HostProperties(keys: keys, value: value, writable: writable)
+        hostProperties = HostProperties(
+            keys: keys,
+            value: value,
+            writable: writable,
+            operations: setIndex.map(HostOperations.indexed)
+        )
     }
 
     /// Test for an inherited ordinary property without invoking getters,
@@ -323,7 +339,7 @@ public final class JSObject: CustomStringConvertible {
             keys: keys,
             value: value,
             writable: true,
-            operations: NamedOperations(set: set, remove: remove)
+            operations: .named(set: set, remove: remove)
         )
     }
 
@@ -387,7 +403,7 @@ public final class JSObject: CustomStringConvertible {
     // MARK: Own properties
 
     /// Returns the index for a canonical array index string below 2^32 - 1.
-    static func arrayIndex(_ key: String) -> Int? {
+    package static func arrayIndex(_ key: String) -> Int? {
         let utf8 = key.utf8
         guard let first = utf8.first, first >= 48, first <= 57, utf8.count <= 10 else { return nil }
         if first == 48 { return utf8.count == 1 ? 0 : nil }
@@ -447,6 +463,10 @@ public final class JSObject: CustomStringConvertible {
         if let stored = storage[key] { return stored }
         guard let hostProperties, let value = hostProperties.value(key) else { return nil }
         realm?.adopt(value)
+        if case .indexed = hostProperties.operations {
+            let index = Self.arrayIndex(key) != nil
+            return JSProperty(slot: .data(value), writable: index, enumerable: index)
+        }
         return JSProperty(
             slot: .data(value),
             writable: hostProperties.writable,
