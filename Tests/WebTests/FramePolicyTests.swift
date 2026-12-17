@@ -194,14 +194,21 @@ struct FramePolicyTests {
             url: embedder
         )
         let size = CGSize(width: 320, height: 100)
-        try await page.prepare(session: session, viewport: .init(size: size, scale: 2))
+        try await page.prepare(
+            session: session,
+            viewport: .init(size: size, scale: 2),
+            screen: ScreenMetrics(size: CGSize(width: 640, height: 480))
+        )
         let frame = try #require(page.inlineFrames.values.first)
-        #expect(frame.page.title == "160x40")
+        #expect(frame.page.title == "160x40@640")
         _ = page.layout(viewport: size)
         frame.element.attributes["style"] = "width:25%"
         _ = page.layout(viewport: size)
         _ = page.layout(viewport: size)
-        #expect(frame.page.title == "160x40/80x40")
+        #expect(frame.page.title == "160x40@640/80x40@640")
+        page.updateScreen(ScreenMetrics(size: CGSize(width: 480, height: 640), angle: 90))
+        while try await page.runDueTask(session: session) != nil {}
+        #expect(frame.page.title == "160x40@640/80x40@640/80x40@480")
         #expect(page.title == "320")
         #expect(frame.page.diagnostics.isEmpty)
         #expect(page.diagnostics.isEmpty)
@@ -489,7 +496,8 @@ private final class FramePolicyProtocol: URLProtocol, @unchecked Sendable {
         if url.path == "/size" {
             let html = """
                 <script>
-                  function size() { return innerWidth + 'x' + innerHeight; }
+                  function size() { return innerWidth + 'x' + innerHeight + '@' + screen.width; }
+                  screen.orientation.onchange = () => document.title += '/' + size();
                   document.title = size();
                   window.addEventListener('resize', () => document.title += '/' + size());
                 </script>

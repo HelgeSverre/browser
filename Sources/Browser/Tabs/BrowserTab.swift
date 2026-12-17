@@ -344,12 +344,14 @@ final class BrowserTab: Hashable {
         addressText = url.absoluteString
         let startingAddressInteraction = addressInteraction
         let initialViewport = viewport.initialLayoutViewport
+        let initialScreen = viewport.initialScreenMetrics
         loading = Task { [weak self, content = viewport.content, history] in
             do {
                 let page = try await content.navigate(
                     to: url,
                     action: action,
                     viewport: initialViewport,
+                    screen: initialScreen,
                     history: history,
                     replacing: entry,
                     downloadFolder: folder

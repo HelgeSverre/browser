@@ -93,13 +93,14 @@ final class InlineFrameDocument {
             session: session,
             scripting: parent.permitsScripting,
             viewport: viewport ?? initialViewport(),
+            screen: parent.screenMetrics,
             now: parent.frameClock
         )
     }
 
     /// Rejected navigations retain their empty document. Either outcome
     /// dispatches load without exposing a cross-origin response to the parent.
-    func finishNavigation() throws {
+    func finishNavigation(screen: ScreenMetrics) throws {
         guard document != nil, ready != nil else { return }
         let prepared = navigation?.takeResult()
         navigation = nil
@@ -107,6 +108,7 @@ final class InlineFrameDocument {
         if let prepared, let child = prepared.takePage() {
             page.close()
             page = child
+            page.updateScreen(screen)
             body = prepared.reservation
             layout = nil
             painted = nil
