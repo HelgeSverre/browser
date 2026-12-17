@@ -24,6 +24,9 @@ package struct DocumentInput: Sendable {
     package enum EditingCommand: Sendable {
         case selectAll
         case clipboard(ClipboardAction)
+        case mark(String, selected: Range<Int>, replacing: Range<Int>?, continuing: Bool)
+        case insert(String, replacing: Range<Int>?, composing: Bool)
+        case unmark
     }
 
     package enum Action: Sendable {
@@ -41,6 +44,8 @@ package struct DocumentInput: Sendable {
 
     package let documentID: ObjectIdentifier
     package let action: Action
+    /// The native input manager supplies the default edit after uncanceled keydown.
+    package var nativeTextTarget: ObjectIdentifier?
     package var suppressesClick = false
     package var selectionStartTarget: ObjectIdentifier?
 
@@ -158,6 +163,7 @@ final class DocumentInteraction {
     func handle(_ input: DocumentInput) throws -> Result {
         try handle(
             input.action,
+            nativeTextTarget: input.nativeTextTarget,
             suppressesClick: input.suppressesClick,
             selectionStartTarget: input.selectionStartTarget
         )
@@ -165,6 +171,7 @@ final class DocumentInteraction {
 
     func handle(
         _ action: DocumentInput.Action,
+        nativeTextTarget: ObjectIdentifier? = nil,
         suppressesClick: Bool = false,
         selectionStartTarget: ObjectIdentifier? = nil
     ) throws -> Result {
@@ -200,11 +207,23 @@ final class DocumentInteraction {
             let target = focused ?? focus.activeElement(in: document) ?? document
             let event = DOMEvent(type: down ? "keydown" : "keyup", bubbles: true, cancelable: true)
             event.composed = true
+            var details = details
+            if focused?.markedTextRange != nil { details.isComposing = true }
             event.keyboard = details
             result.canceled = try !target.dispatchEvent(event)
             let pressed = keyboardPress.first
             if !down, details.code == "Space" { releaseKeyboardPress() }
             guard !result.canceled else { break }
+            if down, let nativeTextTarget {
+                guard let focused, ObjectIdentifier(focused) == nativeTextTarget,
+                    focus.isFocusedAndEligible(focused), focused.isTextEntryControl,
+                    focused["readonly"] == nil
+                else {
+                    result.handledKeyboardActivation = true
+                    break
+                }
+                break
+            }
             if down, let focused, try handleControlKey(details, on: focused) {
                 result.handledKeyboardActivation = true
                 break

@@ -18,7 +18,100 @@ final class TextEditing {
         scrollOffsets?.caretToReveal = field
     }
 
+    private struct Composition {
+        let value: String
+        let text: String
+    }
+
+    private var composition: Composition?
+
+    func reconcileComposition(in field: Node) {
+        guard let composition else { return }
+        guard let selection = field.textSelection?.range, field["readonly"] == nil,
+            let marked = field.markedTextRange, selection.clamped(to: marked) == selection,
+            composition.value.utf8.elementsEqual(field.controlValue.utf8)
+        else {
+            finishComposition(in: field)
+            return
+        }
+    }
+
+    private func finishComposition(in field: Node) {
+        guard let result = composition else { return }
+        composition = nil
+        field.markedTextRange = nil
+        _ = try? field.dispatchComposition(.end, data: result.text)
+    }
+
+    /// AppKit's selection is relative to the new text. A replacement, when
+    /// supplied, is an absolute UTF-16 range in the focused editing host.
+    private func compose(
+        _ string: String,
+        selected: Range<Int>?,
+        replacing replacement: Range<Int>?,
+        in field: Node,
+        focused: () -> Bool
+    ) throws {
+        guard let selection = field.textSelection, field["readonly"] == nil else { return }
+        let text = field.normalizedLineBreaks(in: string)
+        let value = field.controlValue
+        let range = replacement ?? field.markedTextRange ?? selection.range
+        guard range.lowerBound >= 0, range.upperBound <= value.utf16.count else { return }
+        if composition == nil {
+            guard !text.isEmpty else { return }
+            let original = field.isPasswordField ? "" : (value as NSString).substring(with: NSRange(range))
+            composition = Composition(value: value, text: "")
+            guard try field.dispatchComposition(.start, data: original) else {
+                finishComposition(in: field)
+                return
+            }
+        }
+        func canContinue() -> Bool {
+            guard composition != nil, focused(), field.isTextEntryControl, field["readonly"] == nil,
+                field.controlValue.utf8.elementsEqual(value.utf8)
+            else {
+                finishComposition(in: field)
+                return false
+            }
+            return true
+        }
+        guard canContinue() else { return }
+        let count = text.utf16.count
+        if count > 0, let available = field.availableLength(replacing: range), count > available {
+            finishComposition(in: field)
+            return
+        }
+        // Input Events Level 2 §7. Every update has an uncancelable pair
+        // around the mutation. Unmarking alone never inserts a second copy.
+        let details = InputEventDetails(data: text, inputType: "insertCompositionText", isComposing: true)
+        try field.dispatchComposition(.update, data: text)
+        guard canContinue(), try field.dispatchBeforeInput(details), canContinue() else { return }
+        field.replaceControlText(text, in: range)
+        let start = min(range.lowerBound, field.controlValue.utf16.count)
+        let end = min(start + count, field.controlValue.utf16.count)
+        field.markedTextRange = start..<end
+        if let selected {
+            let selection = selected.clamped(to: 0..<(end - start))
+            field.setTextSelection(
+                start: start + selection.lowerBound,
+                end: start + selection.upperBound,
+                userInitiated: true
+            )
+        }
+        composition = Composition(value: field.controlValue, text: text)
+        granularity = .character
+        revealCaret(in: field)
+        if uncommittedValue == nil { uncommittedValue = value }
+        try field.dispatchInput(details)
+        if selected == nil || text.isEmpty || !focused() {
+            finishComposition(in: field)
+        } else {
+            reconcileComposition(in: field)
+        }
+    }
+
     func commit(_ field: Node) {
+        finishComposition(in: field)
         preferredX = nil
         granularity = .character
         dragAnchor = nil
@@ -29,6 +122,7 @@ final class TextEditing {
     }
 
     func point(_ mouse: MouseEventDetails, in field: Node, dragging: Bool) {
+        if !dragging { finishComposition(in: field) }
         guard let current = field.textSelection, !dragging || dragAnchor != nil else { return }
         let point = CGPoint(x: mouse.clientX, y: mouse.clientY)
         guard let offset = geometry?.measureText({ $0.textControlPosition(in: field, at: point, scroll: $1) })
@@ -83,13 +177,34 @@ final class TextEditing {
     ) throws -> String? {
         guard focused(), field.isTextEntryControl else { return nil }
         preferredX = nil
+        reconcileComposition(in: field)
         switch command {
+        case .mark(let text, let selection, let replacement, let continuing):
+            guard continuing == (composition != nil) else { return nil }
+            try compose(text, selected: selection, replacing: replacement, in: field, focused: focused)
+            return nil
+        case .insert(let text, let replacement, let composing):
+            guard composing == (composition != nil) else { return nil }
+            if composing {
+                try compose(text, selected: nil, replacing: replacement, in: field, focused: focused)
+            } else {
+                let insertion = field.normalizedLineBreaks(in: text)
+                guard !insertion.isEmpty else { return nil }
+                try apply(.insert(insertion), to: field, replacing: replacement, focused: focused)
+            }
+            return nil
+        case .unmark:
+            finishComposition(in: field)
+            return nil
         case .selectAll:
+            finishComposition(in: field)
+            guard focused() else { return nil }
             granularity = .character
             field.setTextSelection(start: 0, end: Int.max, userInitiated: true)
             return nil
         case .clipboard(let action):
-            guard field.allows(action) else { return nil }
+            finishComposition(in: field)
+            guard focused(), field.allows(action) else { return nil }
             let result = try field.dispatchClipboardEvent(action)
             guard result.allowed else { return result.text }
             guard focused(), field.allows(action), let range = field.textSelection?.range else { return nil }
@@ -114,6 +229,7 @@ final class TextEditing {
         in field: Node,
         focused: () -> Bool
     ) throws -> Bool {
+        finishComposition(in: field)
         guard let selection = field.textSelection, focused() else { return false }
         let modifiers = key.modifiers
         if let movement = Movement(key, multiline: field.tag == "textarea") {
@@ -172,7 +288,12 @@ final class TextEditing {
         }
     }
 
-    private func apply(_ edit: Edit, to field: Node, focused: () -> Bool) throws {
+    private func apply(
+        _ edit: Edit,
+        to field: Node,
+        replacing explicitRange: Range<Int>? = nil,
+        focused: () -> Bool
+    ) throws {
         guard field["readonly"] == nil else { return }
         let details = edit.event
         // A listener can move focus, disable the control, replace its value,
@@ -181,7 +302,8 @@ final class TextEditing {
             let selection = field.textSelection
         else { return }
         let value = field.controlValue
-        var range = selection.range
+        var range = explicitRange ?? selection.range
+        guard range.lowerBound >= 0, range.upperBound <= value.utf16.count else { return }
         var replacement: String
         switch edit {
         case .cut:
@@ -199,10 +321,7 @@ final class TextEditing {
         case .insert(let text), .paste(let text): replacement = text
         }
 
-        if !replacement.isEmpty, let attribute = field["maxlength"],
-            let limit = Int(attribute), limit >= 0
-        {
-            let available = limit - (value.utf16.count - range.count)
+        if !replacement.isEmpty, let available = field.availableLength(replacing: range) {
             if replacement.utf16.count > available {
                 guard case .paste = edit, available > 0 else { return }
                 var prefix = replacement.utf16.prefix(available)
@@ -346,6 +465,11 @@ final class TextEditing {
 }
 
 extension Node {
+    fileprivate func availableLength(replacing range: Range<Int>) -> Int? {
+        guard let attribute = self["maxlength"], let limit = Int(attribute), limit >= 0 else { return nil }
+        return limit - (controlValue.utf16.count - range.count)
+    }
+
     fileprivate func allows(_ action: ClipboardAction) -> Bool {
         guard isTextEntryControl, !isDisabledFormControl else { return false }
         switch action {

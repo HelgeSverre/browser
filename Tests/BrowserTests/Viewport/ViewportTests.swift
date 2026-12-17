@@ -1027,6 +1027,94 @@ struct ViewportTests {
         }
     }
 
+    @Test func inputClientReplacesMarkedTextAndCommitsOnlyOnce() async throws {
+        try await withSelectionPage(
+            """
+            <textarea>ab
+            cd</textarea><input type=password value=private><input readonly value=fixed>
+            <script>document.onkeydown = e => { if (e.key === "z") e.preventDefault(); };</script>
+            """
+        ) { viewport, window, _ in
+            let fields = try #require(viewport.frameData?.programmaticFocusTargets)
+            @MainActor func settle() async {
+                await viewport.pageTasks?.value
+                await viewport.drawing?.value
+            }
+            try click(viewport, at: fields[0].bounds)
+            await settle()
+            try #require(window.firstResponder === viewport)
+            let client = try #require(window.firstResponder as? NSTextInputClient)
+            let current = NSRange(location: NSNotFound, length: 0)
+            func caret(_ index: Int) -> NSRange { NSRange(location: index, length: 0) }
+            let whole = NSRange(location: 0, length: 100)
+            client.setMarkedText(
+                NSAttributedString(string: "🦋x"),
+                selectedRange: NSRange(location: 2, length: 1),
+                replacementRange: NSRange(location: 3, length: 1)
+            )
+            #expect(client.markedRange() == NSRange(location: 3, length: 3))
+            #expect(client.selectedRange() == NSRange(location: 5, length: 1))
+            var actual = current
+            let part = client.attributedSubstring(
+                forProposedRange: NSRange(location: 3, length: 1),
+                actualRange: &actual
+            )
+            #expect(actual == NSRange(location: 3, length: 2))
+            #expect(part?.string == "🦋")
+            await settle()
+            #expect(
+                client.attributedSubstring(forProposedRange: whole, actualRange: nil)?.string == "ab\n🦋xd"
+            )
+            let first = client.firstRect(forCharacterRange: caret(0), actualRange: nil)
+            let second = client.firstRect(forCharacterRange: caret(5), actualRange: nil)
+            #expect(second.minX > first.minX)
+            #expect(second.minY < first.minY)
+            #expect(second.width == 0)
+            let glyph = client.firstRect(forCharacterRange: NSRange(location: 5, length: 1), actualRange: nil)
+            #expect(glyph.minX == second.minX)
+            #expect(client.characterIndex(for: CGPoint(x: glyph.midX, y: glyph.midY)) == 5)
+            client.setMarkedText(
+                "x",
+                selectedRange: caret(1),
+                replacementRange: NSRange(location: 3, length: 3)
+            )
+            client.insertText("é", replacementRange: current)
+            client.unmarkText()
+            await settle()
+            #expect(!client.hasMarkedText())
+            #expect(client.attributedSubstring(forProposedRange: whole, actualRange: nil)?.string == "ab\néd")
+            client.setMarkedText("q", selectedRange: caret(1), replacementRange: current)
+            client.setMarkedText("", selectedRange: caret(0), replacementRange: current)
+            viewport.keyDown(with: try keyEvent("z", code: kVK_ANSI_Z, in: window))
+            // The prefix of a dead key produces no characters. Its successor
+            // supplies the composed character through the input manager.
+            viewport.keyDown(with: try keyEvent("", code: kVK_ANSI_U, modifiers: .option, in: window))
+            viewport.keyDown(with: try keyEvent("ö", code: kVK_ANSI_O, in: window))
+            await settle()
+            #expect(!client.hasMarkedText())
+            #expect(
+                client.attributedSubstring(forProposedRange: whole, actualRange: nil)?.string == "ab\néöd"
+            )
+            client.setMarkedText("a", selectedRange: caret(1), replacementRange: current)
+            viewport.suspendFocus()
+            await settle()
+            #expect(client.selectedRange() == current)
+            viewport.resumeFocus()
+            try #require(window.makeFirstResponder(viewport))
+            #expect(!client.hasMarkedText())
+            #expect(
+                client.attributedSubstring(forProposedRange: whole, actualRange: nil)?.string == "ab\néöad"
+            )
+            try click(viewport, at: fields[1].bounds)
+            await settle()
+            #expect(client.attributedSubstring(forProposedRange: whole, actualRange: nil) == nil)
+            try click(viewport, at: fields[2].bounds)
+            await settle()
+            client.setMarkedText("no", selectedRange: caret(2), replacementRange: current)
+            #expect(!client.hasMarkedText())
+        }
+    }
+
     private func withSelectionPage(
         _ html: String,
         run: @MainActor (Viewport, NSWindow, URL) async throws -> Void

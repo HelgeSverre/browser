@@ -12,13 +12,16 @@ package final class TextControlSelection: Equatable, Sendable {
     package let range: Range<Int>
     package let direction: Direction
 
-    package init(range: Range<Int>, direction: Direction = .none) {
+    fileprivate let marked: Range<Int>?
+
+    package init(range: Range<Int>, direction: Direction = .none, marked: Range<Int>? = nil) {
         self.range = range
         self.direction = direction
+        self.marked = marked
     }
 
     package static func == (lhs: TextControlSelection, rhs: TextControlSelection) -> Bool {
-        lhs.range == rhs.range && lhs.direction == rhs.direction
+        lhs.range == rhs.range && lhs.direction == rhs.direction && lhs.marked == rhs.marked
     }
 
     static let initial = TextControlSelection(range: 0..<0)
@@ -43,6 +46,22 @@ extension Node {
     // Email has a native caret, but exposes no selection offsets to script.
     package var exposedTextSelection: TextControlSelection? {
         tag == "input" && !Self.supportsTextSelection(inputType) ? nil : textSelection
+    }
+
+    /// Changing the marked span alone repaints the field without moving the
+    /// selection or queuing a selectionchange event.
+    package var markedTextRange: Range<Int>? {
+        get { selectionState?.marked }
+        set {
+            let current = selectionState ?? .initial
+            guard newValue != current.marked else { return }
+            selectionState = TextControlSelection(
+                range: current.range,
+                direction: current.direction,
+                marked: newValue
+            )
+            formControlStateChanged()
+        }
     }
 
     package var textSelection: TextControlSelection? {
@@ -139,8 +158,12 @@ extension Node {
     }
 
     private func updateSelection(_ selection: TextControlSelection, explicit: Bool, repaint: Bool = false) {
-        guard selection != (selectionState ?? .initial) else { return }
-        selectionState = selection == .initial ? nil : selection
+        let next =
+            markedTextRange.map {
+                TextControlSelection(range: selection.range, direction: selection.direction, marked: $0)
+            } ?? selection
+        guard next != (selectionState ?? .initial) else { return }
+        selectionState = next == .initial ? nil : next
         if repaint { formControlStateChanged() }
         nodeDocument?.textSelectionDidChange?(self, explicit)
     }
