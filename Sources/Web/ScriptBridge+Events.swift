@@ -12,29 +12,47 @@ extension ScriptBridge {
         window["onload"] = handler
     }
 
-    func installEventProperties(on object: JSObject, for event: DOMEvent) {
-        if let mouse = event.mouse {
-            object.defineAccessor("button", getter: { .number(Double(mouse.button)) })
-            object.defineAccessor("buttons", getter: { .number(Double(mouse.buttons)) })
-            object.defineAccessor("detail", getter: { .number(Double(mouse.detail)) })
-            object.defineAccessor("clientX", getter: { .number(mouse.clientX) })
-            object.defineAccessor("clientY", getter: { .number(mouse.clientY) })
+    static let formEventTypes = ["beforeinput", "input", "change", "click"]
+
+    func installFormEventHandlers(on interface: JSHostInterface, document: Bool = false) {
+        func target(_ bridge: ScriptBridge, _ receiver: JSValue) throws -> Node {
+            let node = try bridge.wrappedNode(from: receiver)
+            guard document ? node.tag == "#document" : node.isElement && node.namespace == .html else {
+                throw JSError.type("Invalid event handler receiver")
+            }
+            return node
         }
+        for type in Self.formEventTypes {
+            interface.accessor(
+                "on" + type,
+                get: { [weak self] receiver in
+                    guard let self else { return .null }
+                    return try eventListeners.handler(type, on: target(self, receiver))
+                },
+                set: { [weak self] receiver, value in
+                    guard let self else { return }
+                    try eventListeners.setHandler(type, on: target(self, receiver), to: value)
+                }
+            )
+        }
+    }
+
+    func installEventProperties(on object: JSObject, for event: DOMEvent) {
         if let keyboard = event.keyboard {
             object.defineAccessor("key", getter: { .string(keyboard.key) })
             object.defineAccessor("code", getter: { .string(keyboard.code) })
             object.defineAccessor("repeat", getter: { .boolean(keyboard.isRepeat) })
-        }
-        if let media = mediaEvents[ObjectIdentifier(event)] {
-            object.defineAccessor("media", getter: { .string(media.media) })
-            object.defineAccessor("matches", getter: { .boolean(media.matches) })
-        }
-        if let modifiers = event.mouse?.modifiers ?? event.keyboard?.modifiers {
+            let modifiers = keyboard.modifiers
             object.defineAccessor("metaKey", getter: { .boolean(modifiers.metaKey) })
             object.defineAccessor("shiftKey", getter: { .boolean(modifiers.shiftKey) })
             object.defineAccessor("ctrlKey", getter: { .boolean(modifiers.ctrlKey) })
             object.defineAccessor("altKey", getter: { .boolean(modifiers.altKey) })
         }
+        if let media = mediaEvents[ObjectIdentifier(event)] {
+            object.defineAccessor("media", getter: { .string(media.media) })
+            object.defineAccessor("matches", getter: { .boolean(media.matches) })
+        }
+        guard event.mouse == nil, event.input == nil else { return }
         object.defineAccessor(
             "relatedTarget",
             getter: { [weak self] in self?.wrap(event.relatedTarget) ?? .null }

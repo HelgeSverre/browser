@@ -12,6 +12,7 @@ final class EventInterfaces {
     private let timeStamp = JSHostSlot("timeStamp")
     private let target = JSHostSlot("target")
     private let messageFields: MessageEventFields
+    private let uiFields = UIEventFields()
     private let errorFields = ErrorEventFields()
     private let wrappers = NSMapTable<DOMEvent, JSObject>(
         keyOptions: [.weakMemory, .objectPointerPersonality],
@@ -24,6 +25,9 @@ final class EventInterfaces {
     var reportThrownValue: ((JSValue) -> Void)?
 
     private(set) lazy var eventPrototype = installEvent("Event")
+    private lazy var uiPrototype = installEvent("UIEvent")
+    private lazy var inputPrototype = installEvent("InputEvent")
+    private lazy var mousePrototype = installEvent("MouseEvent")
     private lazy var messagePrototype = installEvent("MessageEvent")
     private lazy var errorPrototype = installEvent("ErrorEvent")
     private lazy var customPrototype = installEvent("CustomEvent")
@@ -65,6 +69,10 @@ final class EventInterfaces {
         _ = progressPrototype
         _ = messagePrototype
         _ = errorPrototype
+        if isWindow {
+            _ = inputPrototype
+            _ = mousePrototype
+        }
     }
 
     private func currentTarget(_ event: DOMEvent, _ object: JSObject) -> JSValue {
@@ -82,7 +90,26 @@ final class EventInterfaces {
 
     func wrap(_ event: DOMEvent, prototype: JSObject? = nil) -> JSObject {
         if let cached = wrappers.object(forKey: event) { return cached }
-        let object = context.makeHostObject(prototype: prototype ?? eventPrototype)
+        let intrinsic: JSObject
+        if let prototype {
+            intrinsic = prototype
+        } else if event.input != nil {
+            intrinsic = inputPrototype
+        } else if event.mouse != nil {
+            intrinsic = mousePrototype
+        } else {
+            intrinsic = eventPrototype
+        }
+        let object = context.makeHostObject(prototype: intrinsic)
+        if event.input != nil || event.mouse != nil {
+            let window = (event.target as? Node)?.nodeDocument?.documentWindow
+            uiFields.initializeNative(
+                object,
+                event: event,
+                view: wrapNode(window),
+                related: wrapNode(event.relatedTarget)
+            )
+        }
         bind(object, to: event, created: event.created)
         event.retainDuringDispatch(object)
         installNativeProperties(object, event)
@@ -202,10 +229,12 @@ final class EventInterfaces {
     private func installEvent(_ name: String) -> JSObject {
         let custom = name == "CustomEvent"
         let message = name == "MessageEvent"
+        let inheritsUI = name == "InputEvent" || name == "MouseEvent"
+        let ui = inheritsUI || name == "UIEvent"
         let interface = context.installHostInterface(
             name,
             length: 1,
-            inheriting: name == "Event" ? nil : eventPrototype
+            inheriting: name == "Event" ? nil : (inheritsUI ? uiPrototype : eventPrototype)
         ) {
             [weak self] object, arguments in
             guard let self, let first = arguments.first else { throw JSError.type("Missing event type") }
@@ -225,11 +254,14 @@ final class EventInterfaces {
             )
             event.composed = try member("composed").isTruthy
             event.isTrusted = false
+            if ui {
+                try uiFields.initialize(object, event: event, name: name, in: context, member: member)
+            }
             if custom { detail[object] = try Self.detailValue(member("detail")) }
             if message {
                 let data = try Self.detailValue(member("data"))
-                let lastEventID = try eventString(member("lastEventId"))
-                let origin = try eventString(member("origin"))
+                let lastEventID = try context.eventString(member("lastEventId"))
+                let origin = try context.eventString(member("origin"))
                 try messageFields.validatePorts(member("ports"), in: context)
                 let source = try messageFields.validateSource(member("source"), in: context)
                 try messageFields.initialize(
@@ -244,10 +276,10 @@ final class EventInterfaces {
             if name == "ErrorEvent" {
                 let column = try UInt32(bitPattern: context.int32(member("colno")))
                 let error = try Self.detailValue(member("error"))
-                let filename = try eventString(member("filename"))
+                let filename = try context.eventString(member("filename"))
                 let line = try UInt32(bitPattern: context.int32(member("lineno")))
                 let info = try ScriptErrorInfo(
-                    message: eventString(member("message")),
+                    message: context.eventString(member("message")),
                     filename: filename,
                     line: line,
                     column: column
@@ -255,21 +287,22 @@ final class EventInterfaces {
                 errorFields.initialize(object, info: info, error: error)
             }
             if name == "ProgressEvent" {
-                func number(_ key: String) throws -> Double {
-                    let value = try member(key)
-                    if case .undefined = value { return 0 }
-                    let result = try context.number(value)
-                    guard result.isFinite else { throw JSError.type("Invalid progress value") }
-                    return result
-                }
                 try Self.progress(
                     object,
                     computable: member("lengthComputable").isTruthy,
-                    loaded: number("loaded"),
-                    total: number("total")
+                    loaded: context.eventNumber(member("loaded")),
+                    total: context.eventNumber(member("total"))
                 )
             }
             bind(object, to: event)
+        }
+        if ui {
+            switch name {
+            case "InputEvent": uiFields.installInput(on: interface, in: context)
+            case "MouseEvent": uiFields.installMouse(on: interface)
+            default: uiFields.install(on: interface)
+            }
+            return interface.prototype
         }
         if name == "ProgressEvent" { return interface.prototype }
         if name == "ErrorEvent" {
@@ -289,8 +322,8 @@ final class EventInterfaces {
             guard !event.dispatching else { return .undefined }
             if message {
                 func argument(_ index: Int) -> JSValue { arguments.dropFirst(index).first ?? .undefined }
-                let origin = try eventString(argument(4))
-                let lastEventID = try eventString(argument(5))
+                let origin = try context.eventString(argument(4))
+                let lastEventID = try context.eventString(argument(5))
                 let source = try messageFields.validateSource(argument(6), in: context)
                 try messageFields.validatePorts(argument(7), in: context)
                 try messageFields.initialize(
@@ -324,11 +357,6 @@ final class EventInterfaces {
             installEventMembers(interface)
         }
         return interface.prototype
-    }
-
-    private func eventString(_ value: JSValue) throws -> String {
-        if case .undefined = value { return "" }
-        return try context.string(value)
     }
 
     private static func detailValue(_ value: JSValue) -> JSValue {
@@ -412,5 +440,19 @@ final class EventInterfaces {
 extension JSObject {
     fileprivate var eventTarget: DOMEventTarget? {
         hostState as? DOMEventTarget ?? (hostState as? ScriptAbortSignal)?.target
+    }
+}
+
+extension JSContext {
+    func eventString(_ value: JSValue) throws -> String {
+        if case .undefined = value { return "" }
+        return try string(value)
+    }
+
+    func eventNumber(_ value: JSValue) throws -> Double {
+        if case .undefined = value { return 0 }
+        let result = try number(value)
+        guard result.isFinite else { throw JSError.type("Invalid event number") }
+        return result
     }
 }
