@@ -1,5 +1,4 @@
 import Foundation
-import Profile
 import Workspace
 
 /// One row under the address field.
