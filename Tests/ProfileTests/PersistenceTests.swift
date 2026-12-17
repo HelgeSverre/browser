@@ -71,8 +71,10 @@ let noteMigrations: [Migration] = [
         #expect(!exists("settings.json.bak"))
     }
 
-    @Test func aFailedWriteKeepsTheChangeAndTheNextChangeRetries() throws {
+    @Test func aFailedWriteKeepsTheChangeAndTheNextChangeRetries() async throws {
         let profile = launch()
+        var reported = false
+        profile.onWriteFailure = { reported = true }
         try setPermissions(0o555)
         profile.settings.update { $0.accent = .purple }
         scheduler.runPending()
@@ -86,6 +88,30 @@ let noteMigrations: [Migration] = [
         let saved = try stored(Settings.self, in: "settings.json")
         #expect(saved.accent == .purple)
         #expect(saved.compactTabs)
+        // A retry on the same turn resolved the problem before the main queue could show a warning.
+        await withCheckedContinuation { done in DispatchQueue.main.async { done.resume() } }
+        #expect(!reported)
+    }
+
+    @Test(arguments: ["settings.json.tmp", "settings.json.bak", "settings.json"])
+    func writingPreservesExistingDirectories(at path: String) throws {
+        let manager = FileManager.default
+        try manager.createDirectory(at: url(path), withIntermediateDirectories: true)
+        let marker = path + "/kept"
+        try put("keep", at: marker)
+        if path != "settings.json" {
+            try ProfileFiles.encode(Settings(), version: 1).write(to: url("settings.json"))
+        }
+        let profile = launch()
+        profile.settings.update { $0.accent = .green }
+        profile.flush()
+        #expect(exists(marker))
+        if path == "settings.json.tmp" {
+            #expect(try stored(Settings.self, in: "settings.json").accent == .green)
+        } else if path == "settings.json.bak" {
+            #expect(profile.settings.failure == .write)
+            #expect(try stored(Settings.self, in: "settings.json") == Settings())
+        }
     }
 
     @Test func eachStoreWritesAVersionedEnvelope() throws {
@@ -174,16 +200,22 @@ let noteMigrations: [Migration] = [
         saved.accent = .green
         try put(contents, at: "settings.json")
         try ProfileFiles.encode(saved, version: 1).write(to: url("settings.json.bak"))
-        let profile = launch()
-        #expect(profile.settings.value == saved)
-        #expect(profile.settings.failure == .corrupt)
-        #expect(!exists("settings.json"))
-        #expect(exists("settings.json.bak"))
+        do {
+            let profile = launch()
+            #expect(profile.settings.value == saved)
+            #expect(profile.settings.failure == .corrupt)
+            profile.flush()
+        }
+        let reopened = launch()
+        #expect(reopened.settings.value == saved)
+        #expect(reopened.settings.failure == nil)
+        #expect(try stored(Settings.self, in: "settings.json.bak") == saved)
     }
 
-    @Test func aFileFromANewerBuildLoadsReadOnlyAndIsNeverWritten() throws {
+    @Test(arguments: ["settings.json", "settings.json.bak"])
+    func aFileFromANewerBuildLoadsReadOnlyAndIsNeverWritten(at path: String) throws {
         let newer = #"{"version": 2, "value": {"accent": "purple", "laterKey": true}}"#
-        try put(newer, at: "settings.json")
+        try put(newer, at: path)
         let profile = launch()
         #expect(profile.settings.value.accent == .purple)
         #expect(profile.settings.failure == .newerVersion)
@@ -191,8 +223,8 @@ let noteMigrations: [Migration] = [
         profile.flush()
         #expect(scheduler.runPending() == 0)
         #expect(profile.settings.value.accent == .teal)
-        #expect(try String(contentsOf: url("settings.json"), encoding: .utf8) == newer)
-        #expect(!exists("settings.json.bak"))
+        #expect(try String(contentsOf: url(path), encoding: .utf8) == newer)
+        #expect(!exists(path == "settings.json" ? "settings.json.bak" : "settings.json"))
     }
 
     @Test func aNewerFileThatDoesNotDecodeIsKeptAndTheDefaultsLoad() throws {
@@ -247,11 +279,23 @@ let noteMigrations: [Migration] = [
         #expect(!ProfileFiles(directory: directory).isReadOnly)
     }
 
-    @Test func aReadOnlyProfileLeavesACorruptFileInPlace() throws {
+    @Test(arguments: [true, false])
+    func aReadOnlyProfileLeavesACorruptFileInPlace(lockHeld: Bool) throws {
         try put("not json", at: "favorites.json")
-        let held = try holdLock()
-        defer { close(held) }
+        try put(#"{"version":1,"value":{"accent":"teal"}}"#, at: "settings.json.bak")
+        let held = lockHeld ? try holdLock() : nil
+        defer { if let held { close(held) } }
+        if !lockHeld {
+            try FileManager.default.createDirectory(
+                at: url("profile.lock"),
+                withIntermediateDirectories: false
+            )
+        }
         let profile = launch()
+        #expect(profile.settings.value.accent == .teal)
+        profile.settings.update { $0.accent = .green }
+        profile.flush()
+        #expect(!exists("settings.json"))
         #expect(profile.favorites.failure == .locked)
         #expect(profile.favorites.value == Favorites())
         #expect(try String(contentsOf: url("favorites.json"), encoding: .utf8) == "not json")

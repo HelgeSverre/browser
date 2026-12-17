@@ -195,6 +195,7 @@ extension JSInterpreter {
         installString()
         installGlobals()
         installNumberAndBoolean()
+        installBigInt()
         installMath()
         installSymbol()
         installIteration()
@@ -679,37 +680,49 @@ extension JSInterpreter {
         case .regExp: return "[object RegExp]"
         case .arrayBuffer: return "[object ArrayBuffer]"
         case .dataView: return "[object DataView]"
-        case .function, .ordinary, .symbol, .promise, .typedArray: return "[object Object]"
+        case .function, .ordinary, .symbol, .bigInt, .promise, .typedArray: return "[object Object]"
         }
     }
 
     // MARK: Function
 
-    private func installFunction() {
-        constructor("Function", 1, prototype: functionPrototype) { interpreter, _, arguments, newTarget in
-            let parameters = try arguments.dropLast().map { try interpreter.toString($0) }.joined(
-                separator: ","
+    private func createDynamicFunction(_ arguments: [JSValue], newTarget: JSObject?, isAsync: Bool) throws
+        -> JSValue
+    {
+        let parameters = try arguments.dropLast().map { try toString($0) }.joined(separator: ",")
+        let body = try arguments.last.map { try toString($0) } ?? ""
+        do {
+            let node = try JSParser.parseDynamicFunction(
+                parameters: parameters,
+                body: body,
+                isAsync: isAsync,
+                limits: limits
             )
-            let body = try arguments.last.map { try interpreter.toString($0) } ?? ""
-            let source = "(\(parameters)\n) {\n\(body)\n}"
-            guard source.utf8.count <= interpreter.limits.maximumSourceLength else {
-                throw JSError.budgetExceeded("source is larger than maximumSourceLength")
-            }
-            do {
-                let tokens = try JSLexer(source: source, maximumTokens: interpreter.limits.maximumTokens)
-                    .lex()
-                let parser = JSParser(tokens: tokens, maximumTokens: interpreter.limits.maximumTokens)
-                let node = try parser.parseFunctionConstructorBody(name: "anonymous")
-                let function = interpreter.makeFunction(node, scope: interpreter.globalScope)
-                function.prototype = try interpreter.prototype(
-                    forNew: newTarget,
-                    default: interpreter.functionPrototype
-                )
-                return .object(function)
-            } catch let failure as JSSyntaxFailure {
-                throw JSThrow(value: .object(interpreter.makeError("SyntaxError", failure.message)))
-            }
+            let function = makeFunction(node, scope: globalScope)
+            function.prototype = try prototype(
+                forNew: newTarget,
+                default: isAsync ? asyncFunctionPrototype : functionPrototype
+            )
+            return .object(function)
+        } catch let failure as JSSyntaxFailure {
+            throw JSThrow(value: .object(makeError("SyntaxError", failure.message)))
         }
+    }
+
+    private func installFunction() {
+        let function = constructor("Function", 1, prototype: functionPrototype) { js, _, args, target in
+            try js.createDynamicFunction(args, newTarget: target, isAsync: false)
+        }
+        let asyncFunction = makeConstructor("AsyncFunction", 1, prototype: asyncFunctionPrototype) {
+            js,
+            _,
+            args,
+            target in
+            try js.createDynamicFunction(args, newTarget: target, isAsync: true)
+        }
+        asyncFunction.prototype = function
+        asyncFunctionPrototype.storage["constructor"]?.writable = false
+        defineTag(asyncFunctionPrototype, "AsyncFunction")
 
         method(functionPrototype, "call", 1) { interpreter, this, arguments, _ in
             try interpreter.call(
@@ -879,6 +892,15 @@ extension JSInterpreter {
         throw JSError.type("\(operation) requires a number")
     }
 
+    func stringRadix(_ value: JSValue) throws -> Int {
+        if case .undefined = value { return 10 }
+        let radix = try toIntegerOrInfinity(value)
+        guard radix >= 2, radix <= 36 else {
+            throw JSError.range("toString() radix must be between 2 and 36")
+        }
+        return Int(radix)
+    }
+
     private func installNumberAndBoolean() {
         let numberPrototype = numberPrototype
         let number = constructor("Number", 1, prototype: numberPrototype) {
@@ -886,7 +908,13 @@ extension JSInterpreter {
             _,
             arguments,
             newTarget in
-            let value = arguments.isEmpty ? 0 : try interpreter.toNumber(arguments[0])
+            let primitive = try interpreter.toPrimitive(arguments.first ?? .number(0), hint: .number)
+            let value: Double
+            if case .bigInt(let integer) = primitive {
+                value = integer.number
+            } else {
+                value = try interpreter.toNumber(primitive)
+            }
             guard let newTarget else { return .number(value) }
             let prototype = try interpreter.prototype(forNew: newTarget, default: numberPrototype)
             return .object(interpreter.makeWrapper(.number(value), prototype: prototype, kind: .number))
@@ -926,15 +954,8 @@ extension JSInterpreter {
         }
         method(numberPrototype, "toString", 1) { interpreter, this, arguments, _ in
             let value = try interpreter.thisNumber(this, "Number.prototype.toString")
-            var radix = 10.0
-            if case .undefined = arguments.at(0) {
-            } else {
-                radix = try interpreter.toIntegerOrInfinity(arguments.at(0))
-            }
-            guard radix >= 2, radix <= 36 else {
-                throw JSError.range("toString() radix must be between 2 and 36")
-            }
-            return .string(JSNumber.string(from: value, radix: Int(radix)))
+            let radix = try interpreter.stringRadix(arguments.at(0))
+            return .string(JSNumber.string(from: value, radix: radix))
         }
         method(numberPrototype, "toLocaleString", 0) { interpreter, this, _, _ in
             .string(

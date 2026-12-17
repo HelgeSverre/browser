@@ -6,7 +6,7 @@ import Graphics
 /// bilinear interpolation at the final pixel centers.
 enum ImageSampling {
     private typealias Pixel = SIMD4<UInt8>
-    private typealias Sum = SIMD4<UInt16>
+    private typealias Sum = SIMD4<UInt32>
     private static let maximumPixels = 16_777_216
 
     enum Filter {
@@ -17,15 +17,15 @@ enum ImageSampling {
 
     enum Preparation: Hashable {
         case original
-        case reduce(width: Int, height: Int)
+        case reduce(width: Int, height: Int, crop: CGRect? = nil)
         case replicate(width: Int, height: Int)
 
         func raster(from source: CGImage) -> Raster? {
             switch self {
             case .original:
                 return nil
-            case .reduce(let width, let height):
-                return ImageSampling.resize(source, width: width, height: height)
+            case .reduce(let width, let height, let crop):
+                return ImageSampling.resize(source, width: width, height: height, crop: crop)
             case .replicate(let width, let height):
                 return Bitmap(source)?.replicated(width: width, height: height).raster
             }
@@ -36,11 +36,24 @@ enum ImageSampling {
         -> (preparation: Preparation, filter: Filter)
     {
         switch sampling {
-        case .auto:
-            if let reduced = reductionSize(for: source, to: size) {
-                return (.reduce(width: Int(reduced.width), height: Int(reduced.height)), .automatic)
+        case .auto, .cropped:
+            let width = size.width.rounded()
+            let height = size.height.rounded()
+            guard width > 0, height > 0, width * height <= Double(maximumPixels) else {
+                return (.original, .automatic)
             }
-            return (.original, .automatic)
+            // A display list can be replayed at a different scale. Its crop
+            // remains part of the image even when it no longer needs mips.
+            if case .cropped(let crop) = sampling {
+                return (.reduce(width: Int(width), height: Int(height), crop: crop), .automatic)
+            }
+            // Even reductions smaller than 2× need the same final interpolation
+            // on both renderers. Leave native sizes and magnification alone.
+            let original = CGSize(width: source.width, height: source.height)
+            guard width <= original.width, height <= original.height,
+                width < original.width || height < original.height
+            else { return (.original, .automatic) }
+            return (.reduce(width: Int(width), height: Int(height)), .automatic)
         case .crispEdges:
             return (.original, .nearest)
         case .pixelated:
@@ -66,14 +79,6 @@ enum ImageSampling {
         }
     }
 
-    static func reductionSize(for source: CGImage, to size: CGSize) -> CGSize? {
-        let width = size.width.rounded()
-        let height = size.height.rounded()
-        guard width > 0, height > 0, width * 2 <= CGFloat(source.width), height * 2 <= CGFloat(source.height)
-        else { return nil }
-        return CGSize(width: width, height: height)
-    }
-
     /// Normalize unscaled texture uploads to the same premultiplied RGBA format.
     static func raster(of source: CGImage) throws -> Raster {
         let size = CGSize(width: source.width, height: source.height)
@@ -82,16 +87,58 @@ enum ImageSampling {
         return bitmap.raster
     }
 
-    static func resize(_ source: CGImage, width: Int, height: Int) -> Raster? {
+    static func resize(_ source: CGImage, width: Int, height: Int, crop: CGRect? = nil) -> Raster? {
+        let bounds = CGRect(x: 0, y: 0, width: source.width, height: source.height)
+        let region = crop ?? bounds
+        let subset = region.integral.intersection(bounds)
         guard width > 0, height > 0, width <= maximumPixels / height,
             source.width > 0, source.height > 0, source.width <= maximumPixels / source.height,
-            var bitmap = Bitmap(source)
+            region.width >= 1, region.height >= 1, !subset.isEmpty
         else { return nil }
-        while bitmap.width / 2 >= width, bitmap.height / 2 >= height {
+        // A prepared image covers whole source blocks, including the partial
+        // block on an odd edge. Intermediate box mips themselves round down.
+        var divisor = 1
+        while min(region.width, subset.width) >= CGFloat(width * divisor * 2),
+            min(region.height, subset.height) >= CGFloat(height * divisor * 2)
+        {
+            divisor *= 2
+        }
+        let sourceWidth = Int(subset.width)
+        let sourceHeight = Int(subset.height)
+        let levelWidth = (sourceWidth + divisor - 1) / divisor
+        let levelHeight = (sourceHeight + divisor - 1) / divisor
+        var bitmap: Bitmap
+        if crop != nil, sourceWidth / 2 >= levelWidth, sourceHeight / 2 >= levelHeight {
+            // Seed the first mip in bands instead of allocating a full crop per size.
+            let mip = BitmapMip(width: sourceWidth, height: sourceHeight)
+            bitmap = Bitmap(width: mip.width, height: mip.height)
+            guard
+                bitmap.pixels.withUnsafeMutableBufferPointer({
+                    mip.seed(from: source, origin: subset.origin, into: $0)
+                })
+            else { return nil }
+        } else {
+            guard let original = Bitmap(source, subset: subset) else { return nil }
+            bitmap = original
+        }
+        while bitmap.width / 2 >= levelWidth, bitmap.height / 2 >= levelHeight {
             bitmap = bitmap.halfSize()
         }
-        if width != bitmap.width || height != bitmap.height {
-            bitmap = bitmap.interpolated(width: width, height: height)
+        if bitmap.width != levelWidth || bitmap.height != levelHeight {
+            bitmap = bitmap.interpolated(width: levelWidth, height: levelHeight, pass: .preparation)
+        }
+        if width != bitmap.width || height != bitmap.height || region != subset {
+            // Retain the fractional edges within the integer source subset when
+            // mapping the centers of the output pixels into the prepared level.
+            let scaleX = CGFloat(width) / region.width
+            let scaleY = CGFloat(height) / region.height
+            let target = CGRect(
+                x: (subset.minX - region.minX) * scaleX,
+                y: (subset.minY - region.minY) * scaleY,
+                width: subset.width * scaleX,
+                height: subset.height * scaleY
+            )
+            bitmap = bitmap.interpolated(width: width, height: height, pass: .destination, target: target)
         }
         return bitmap.raster
     }
@@ -111,9 +158,16 @@ enum ImageSampling {
             pixels = Array(repeating: .zero, count: width * height)
         }
 
-        init?(_ source: CGImage) {
-            self.init(width: source.width, height: source.height)
-            let bounds = CGRect(x: 0, y: 0, width: width, height: height)
+        init?(_ source: CGImage, subset: CGRect? = nil) {
+            let portion = subset ?? CGRect(x: 0, y: 0, width: source.width, height: source.height)
+            self.init(width: Int(portion.width), height: Int(portion.height))
+            // Quartz draws bottom-up. The subset is measured from the top.
+            let bounds = CGRect(
+                x: -portion.minX,
+                y: portion.maxY - CGFloat(source.height),
+                width: CGFloat(source.width),
+                height: CGFloat(source.height)
+            )
             let success = pixels.withUnsafeMutableBytes { storage in
                 guard
                     let context = CGContext(
@@ -134,27 +188,9 @@ enum ImageSampling {
         }
 
         func halfSize() -> Bitmap {
-            var result = Bitmap(width: width / 2, height: height / 2)
-            let oddWidth = width % 2 != 0
-            let oddHeight = height % 2 != 0
-            // With an odd source dimension the middle texel has double weight.
-            // Both exterior edges therefore contribute to the next mip level.
-            let shift: UInt16 = 2 + (oddWidth ? 1 : 0) + (oddHeight ? 1 : 0)
-            func row(_ start: Int) -> Sum {
-                let first = Sum(truncatingIfNeeded: pixels[start])
-                let second = Sum(truncatingIfNeeded: pixels[start + 1])
-                guard oddWidth else { return first &+ second }
-                return first &+ second &+ second &+ Sum(truncatingIfNeeded: pixels[start + 2])
-            }
-            for y in 0..<result.height {
-                for x in 0..<result.width {
-                    let offset = 2 * (y * width + x)
-                    let next = row(offset + width)
-                    var sum = row(offset) &+ next
-                    if oddHeight { sum = sum &+ next &+ row(offset + 2 * width) }
-                    result.pixels[y * result.width + x] = Pixel(truncatingIfNeeded: sum &>> shift)
-                }
-            }
+            let mip = BitmapMip(width: width, height: height)
+            var result = Bitmap(width: mip.width, height: mip.height)
+            mip.reduced(pixels, into: &result.pixels)
             return result
         }
 
@@ -172,15 +208,41 @@ enum ImageSampling {
             return result
         }
 
-        func interpolated(width: Int, height: Int) -> Bitmap {
+        enum Pass {
+            case preparation
+            case destination
+        }
+
+        func interpolated(width: Int, height: Int, pass: Pass, target: CGRect? = nil) -> Bitmap {
+            let rect = target ?? CGRect(x: 0, y: 0, width: width, height: height)
+            // Leave eight bits for the channel. Preparation uses the remaining
+            // twelve bits per axis. The final scanline pass truncates to four.
+            let preparing = pass == .preparation
+            let bits: UInt32 = preparing ? 12 : 4
+            let one: UInt32 = 1 << bits
+            let shift = 2 * bits
+            let half: UInt32 = 1 << (shift - 1)
             var result = Bitmap(width: width, height: height)
-            // Step across each scanline in high precision from a single inverse
-            // scale. Map row centers independently in the texture's Float space.
-            let dx = Double(1 / (Float(width) / Float(self.width)))
-            let scaleY = Float(height) / Float(self.height)
-            let horizontal = (0..<width).map { sample((Double($0) + 0.5) * dx, limit: self.width) }
-            let vertical = (0..<height).map { sample(Double((Float($0) + 0.5) / scaleY), limit: self.height) }
-            for (y, v) in vertical.enumerated() {
+
+            func sample(_ center: Double, limit: Int) -> (lower: Int, upper: Int, fraction: UInt32) {
+                let position = min(Double(limit - 1), max(0, center - 0.5))
+                let start = Int(position)
+                let fraction = (position - Double(start)) * Double(one)
+                return (start, min(start + 1, limit - 1), UInt32(preparing ? fraction.rounded() : fraction))
+            }
+            let dx =
+                preparing
+                ? Double(self.width) / Double(width) : Double(1 / (Float(rect.width) / Float(self.width)))
+            let scaleY = Float(rect.height) / Float(self.height)
+            let horizontal = (0..<width).map {
+                sample((Double($0) + 0.5 - rect.minX) * dx, limit: self.width)
+            }
+            for y in 0..<height {
+                let center =
+                    preparing
+                    ? (Double(y) + 0.5) * Double(self.height) / Double(height)
+                    : Double((Float(y) + 0.5 - Float(rect.minY)) / scaleY)
+                let v = sample(center, limit: self.height)
                 let top = v.lower * self.width
                 let bottom = v.upper * self.width
                 for (x, u) in horizontal.enumerated() {
@@ -188,33 +250,35 @@ enum ImageSampling {
                     let b = Sum(truncatingIfNeeded: pixels[top + u.upper])
                     let c = Sum(truncatingIfNeeded: pixels[bottom + u.lower])
                     let d = Sum(truncatingIfNeeded: pixels[bottom + u.upper])
-                    // Four fractional bits per axis keep the largest sum at 255 × 256.
-                    let upper = a &* (16 - u.fraction) &+ b &* u.fraction
-                    let lower = c &* (16 - u.fraction) &+ d &* u.fraction
-                    let sum = upper &* (16 - v.fraction) &+ lower &* v.fraction
-                    result.pixels[y * width + x] = Pixel(truncatingIfNeeded: sum &>> 8)
+                    let upper = a &* (one - u.fraction) &+ b &* u.fraction
+                    let lower = c &* (one - u.fraction) &+ d &* u.fraction
+                    var color = upper &* (one - v.fraction) &+ lower &* v.fraction
+                    if preparing {
+                        // Round half to even when converting the intermediate back to bytes.
+                        color &+= (half - 1) &+ ((color &>> shift) & 1)
+                    }
+                    result.pixels[y * width + x] = Pixel(truncatingIfNeeded: color &>> shift)
                 }
             }
             return result
         }
-
-        private func sample(_ center: Double, limit: Int) -> (lower: Int, upper: Int, fraction: UInt16) {
-            let position = min(Double(limit - 1), max(0, center - 0.5))
-            let start = Int(position)
-            return (start, min(start + 1, limit - 1), UInt16((position - Double(start)) * 16))
-        }
     }
 }
 
-/// Per-renderer cache. Retaining the immutable source prevents identity collisions
-/// if the host releases it while old resources are still in use.
+/// Prepared pixels do not need to retain the original. Validate the weak
+/// reference on lookup in case the host has reused an image's address.
 final class ImageResourceCache<Resource> {
     private struct Key: Hashable {
         let identity: ObjectIdentifier
         let preparation: ImageSampling.Preparation
     }
 
-    private let cache: ResourceCache<Key, (source: CGImage, resource: Resource)>
+    private struct Entry {
+        weak var source: CGImage?
+        let resource: Resource
+    }
+
+    private let cache: ResourceCache<Key, Entry>
 
     init(byteLimit: Int = 32 * 1024 * 1024) {
         cache = ResourceCache(countLimit: 32, byteLimit: byteLimit)
@@ -233,18 +297,24 @@ final class ImageResourceCache<Resource> {
         make: (Raster?) throws -> Resource
     ) rethrows -> Resource {
         let key = Key(identity: ObjectIdentifier(source), preparation: preparation)
-        return try cache.value(for: key) {
-            let prepared = preparation.raster(from: source)
-            let resource = try make(prepared)
-            let (sourceBytes, overflow) = source.bytesPerRow.multipliedReportingOverflow(by: source.height)
-            guard !overflow,
-                let resourceBytes = try? checkedByteCount(
-                    width: prepared?.width ?? source.width,
-                    height: prepared?.height ?? source.height
-                ),
-                resourceBytes <= Int.max - sourceBytes
-            else { return ((source, resource), 0) }
-            return ((source, resource), sourceBytes + resourceBytes)
-        }.resource
+        return try cache.value(
+            for: key,
+            isValid: { $0.source === source },
+            make: {
+                let prepared = preparation.raster(from: source)
+                let resource = try make(prepared)
+                let entry = Entry(source: source, resource: resource)
+                if let prepared { return (entry, prepared.pixels.count) }
+                // An unprepared draw can hold the native bitmap or an RGBA upload.
+                guard
+                    let native = try? checkedByteCount(
+                        bytesPerRow: source.bytesPerRow,
+                        height: source.height
+                    ),
+                    let rgba = try? checkedByteCount(width: source.width, height: source.height)
+                else { return (entry, 0) }
+                return (entry, max(native, rgba))
+            }
+        ).resource
     }
 }

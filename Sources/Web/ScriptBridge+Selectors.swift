@@ -20,6 +20,7 @@ private final class NodeListSource {
 struct CollectionInterfaces {
     let nodeList: JSObject
     let htmlCollection: JSObject
+    let optionsCollection: JSObject
 
     init(_ bridge: ScriptBridge) {
         let context = bridge.context
@@ -35,30 +36,50 @@ struct CollectionInterfaces {
         }
         htmlCollection = context.installHostInterface("HTMLCollection")
         context.installArrayLikeIterator(on: htmlCollection)
+        let options = WebInterface.webHTMLOptionsCollection
+        optionsCollection = context.installHostInterface(options.rawValue, inheriting: htmlCollection) {
+            bridge.installSelectionMembers(on: $0, kind: options)
+        }
     }
 }
 
 extension ScriptBridge {
-    func installSelectors(on object: JSObject, scope: Node) {
-        object.defineHostFunction("querySelector") { [weak self, weak scope] arguments in
-            guard let self, let scope else { return .null }
+    func installParentSelectors(on prototype: JSHostInterface, for kind: ParentNodeKind) {
+        prototype.method("querySelector", length: 1) { [weak self] receiver, arguments in
+            guard let self else { return .undefined }
+            let scope = try wrappedParent(receiver, as: kind)
             let selector = try selector(from: arguments)
-            return scope.descendants.first { selector.matches($0, scope: scope) }.map(wrap) ?? .null
+            return wrap(scope.descendants.first { selector.matches($0, scope: scope) })
         }
-        object.defineHostFunction("querySelectorAll") { [weak self, weak scope] arguments in
-            guard let self, let scope else { return .object(JSObject()) }
+        prototype.method("querySelectorAll", length: 1) { [weak self] receiver, arguments in
+            guard let self else { return .undefined }
+            let scope = try wrappedParent(receiver, as: kind)
             let selector = try selector(from: arguments)
-            let nodes = scope.descendants.filter { selector.matches($0, scope: scope) }
-            return makeCollection(named: false) { nodes }
+            return makeStaticNodeList(scope.descendants.filter { selector.matches($0, scope: scope) })
+        }
+        guard kind != .element else { return }
+        prototype.method("getElementById", length: 1) { [weak self] receiver, arguments in
+            guard let self else { return .undefined }
+            let scope = try wrappedParent(receiver, as: kind)
+            guard let value = arguments.first else { throw JSError.type("Missing element ID") }
+            let id = try context.string(value)
+            guard !id.isEmpty else { return .null }
+            return wrap(scope.descendants.first { $0.isElement && $0["id"] == id })
+        }
+    }
+
+    func installElementCollections(on object: JSObject, scope: Node) {
+        if scope.htmlInterface == .webHTMLSelectElement {
+            installCollectionIndices(on: object, nodes: { scope.options })
         }
         object.defineHostFunction("getElementsByTagName") { [weak self, weak scope] arguments in
             guard let self, let scope else { return .null }
             guard let name = arguments.first?.description else { throw JSError.type("Missing tag name") }
-            let htmlName = name.lowercased()
+            let htmlName = name.asciiLowercased
             return makeCollection {
                 scope.descendants.filter {
-                    !$0.tag.hasPrefix("#")
-                        && (name == "*" || $0.tag == ($0.namespace == .html ? htmlName : name))
+                    $0.isElement
+                        && (name == "*" || $0.qualifiedName == ($0.namespace == .html ? htmlName : name))
                 }
             }
         }
@@ -97,7 +118,8 @@ extension ScriptBridge {
     }
 
     private func selector(from arguments: [JSValue]) throws -> ElementSelector {
-        guard let source = arguments.first?.description else { throw JSError.type("Missing selector") }
+        guard let value = arguments.first else { throw JSError.type("Missing selector") }
+        let source = try context.string(value)
         guard let selector = ElementSelector(validating: source) else {
             throw JSHostException("SyntaxError", "Invalid selector")
         }
@@ -133,7 +155,7 @@ extension ScriptBridge {
         return names
     }
 
-    fileprivate func collectionItem(_ arguments: [JSValue], nodes: () -> [Node]) throws -> JSValue {
+    func collectionItem(_ arguments: [JSValue], nodes: () -> [Node]) throws -> JSValue {
         guard let value = arguments.first else { throw JSError.type("Missing index") }
         let index = Int(try context.int32(value))
         let entries = nodes()
@@ -141,16 +163,16 @@ extension ScriptBridge {
         return wrap(entries[index])
     }
 
-    /// NodeLists and HTMLCollections share indexed access. The
-    /// caller supplies a frozen list or a query against the current document.
-    func makeCollection(named: Bool = true, nodes: @escaping () -> [Node]) -> JSValue {
-        func namedItem(_ key: String) -> Node? {
-            guard named, !key.isEmpty else { return nil }
-            return nodes().first { $0["id"] == key || ($0.namespace == .html && $0["name"] == key) }
-        }
+    static func namedItem(_ key: String, nodes: [Node]) -> Node? {
+        guard !key.isEmpty else { return nil }
+        return nodes.first { $0["id"] == key || ($0.namespace == .html && $0["name"] == key) }
+    }
 
-        let prototype = named ? collectionInterfaces.htmlCollection : collectionInterfaces.nodeList
-        let list = context.makeHostObject(prototype: prototype)
+    private func installCollectionIndices(
+        on list: JSObject,
+        named: Bool = false,
+        nodes: @escaping () -> [Node]
+    ) {
         list.defineLiveProperties(
             keys: {
                 let elements = nodes()
@@ -171,17 +193,26 @@ extension ScriptBridge {
                     let entries = nodes()
                     return entries.indices.contains(index) ? wrap(entries[index]) : nil
                 }
-                return namedItem(key).map(wrap)
+                return named ? Self.namedItem(key, nodes: nodes()).map(wrap) : nil
             }
         )
+    }
+
+    /// The caller supplies a frozen list or a query against the current document.
+    func makeCollection(named: Bool = true, prototype: JSObject? = nil, nodes: @escaping () -> [Node])
+        -> JSValue
+    {
+        let type = prototype ?? (named ? collectionInterfaces.htmlCollection : collectionInterfaces.nodeList)
+        let list = context.makeHostObject(prototype: type)
+        installCollectionIndices(on: list, named: named, nodes: nodes)
         if named {
             list.defineAccessor("length") { .number(Double(nodes().count)) }
             list.defineHostFunction("item") { [weak self] arguments in
                 try self?.collectionItem(arguments, nodes: nodes) ?? .null
             }
             list.defineHostFunction("namedItem") { [weak self] arguments in
-                guard let name = arguments.first?.description else { throw JSError.type("Missing name") }
-                return self?.wrap(namedItem(name)) ?? .null
+                guard let self, let name = arguments.first else { throw JSError.type("Missing name") }
+                return wrap(Self.namedItem(try context.string(name), nodes: nodes()))
             }
         } else {
             list.hostState = NodeListSource(nodes)
@@ -189,7 +220,7 @@ extension ScriptBridge {
         return .object(list)
     }
 
-    /// Mutation records expose static NodeLists, unlike the query collections
+    /// Mutation records and selector results expose static NodeLists, unlike the live collections
     /// above that recompute their contents for each access.
     func makeStaticNodeList(_ nodes: [Node]) -> JSValue {
         makeCollection(named: false) { nodes }

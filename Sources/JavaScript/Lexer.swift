@@ -36,13 +36,14 @@ struct JSToken {
         case identifier(String)
         case keyword(String)
         case number(Double)
+        case bigInt(JSBigInt)
         case string(String)
         case template(String)
         case punctuator(String)
         /// `#name`, without the `#`.
         case privateName(String)
-        /// The pattern and the flags of a regular expression literal.
-        case regularExpression(String, String)
+        /// Only a regular expression needs two strings. Keep that pair out of every other token.
+        indirect case regularExpression(String, String)
     }
 
     var kind: Kind
@@ -91,15 +92,16 @@ final class JSLexer {
             while index < scalars.count, !JSLexer.isLineTerminator(scalars[index]) { index += 1 }
         }
         while true {
+            // EOF counts too. Reject before scanning or growing either token table again.
+            guard result.count < maximumTokens else {
+                throw JSError.budgetExceeded("token count is larger than maximumTokens")
+            }
             try skipTrivia()
             locations?.tokenStarts.append(index)
             var token = try nextToken(after: result)
             token.newlineBefore = sawNewline
             sawNewline = false
             result.append(token)
-            guard result.count <= maximumTokens else {
-                throw JSError.budgetExceeded("token count is larger than maximumTokens")
-            }
             if token.kind == .eof { return result }
         }
     }
@@ -535,11 +537,16 @@ final class JSLexer {
 
     private func readNumber() throws -> JSToken {
         var legacyOctal = false
-        let value: Double
+        let kind: JSToken.Kind
         if scalars[index] == "0", let next = peek(1), "xXoObB".unicodeScalars.contains(next) {
             index += 2
             let radix = next == "x" || next == "X" ? 16 : (next == "o" || next == "O" ? 8 : 2)
-            value = JSLexer.value(ofDigits: try readDigits(radix: radix), radix: radix)
+            let digits = try readDigits(radix: radix)
+            if peek(0) == "n" {
+                kind = try readBigInt(digits, radix: radix)
+            } else {
+                kind = .number(JSLexer.value(ofDigits: digits, radix: radix))
+            }
         } else if scalars[index] == "0", let next = peek(1), JSLexer.isDecimalDigit(next) || next == "_" {
             guard next != "_" else { throw JSSyntaxFailure("numeric separator after a leading zero") }
             legacyOctal = true
@@ -548,21 +555,28 @@ final class JSLexer {
             let digits = Array(scalars[start..<index])
             if digits.contains(where: { $0 >= "8" }) {
                 index = start
-                value = try readDecimal(allowSeparators: false)
+                kind = try readDecimal(allowSeparators: false)
             } else {
-                value = JSLexer.value(ofDigits: digits, radix: 8)
+                kind = .number(JSLexer.value(ofDigits: digits, radix: 8))
             }
         } else {
-            value = try readDecimal(allowSeparators: true)
+            kind = try readDecimal(allowSeparators: true)
         }
         if index < scalars.count {
             let next = scalars[index]
-            if next == "n", !legacyOctal { throw JSSyntaxFailure.unsupported("a BigInt literal") }
             if JSLexer.isIdentifierStart(next) || JSLexer.isDecimalDigit(next) || next == "\\" {
                 throw JSSyntaxFailure("identifier starts immediately after a numeric literal")
             }
         }
-        return JSToken(kind: .number(value), legacyOctal: legacyOctal)
+        return JSToken(kind: kind, legacyOctal: legacyOctal)
+    }
+
+    private func readBigInt(_ digits: [Unicode.Scalar], radix: Int) throws -> JSToken.Kind {
+        index += 1
+        guard let value = JSBigInt.parse(digits: digits, radix: radix) else {
+            throw JSSyntaxFailure("invalid BigInt literal")
+        }
+        return .bigInt(try value.materialized())
     }
 
     private func readDigits(radix: Int, allowSeparators: Bool = true) throws -> [Unicode.Scalar] {
@@ -588,9 +602,12 @@ final class JSLexer {
         return digits
     }
 
-    private func readDecimal(allowSeparators: Bool) throws -> Double {
+    private func readDecimal(allowSeparators: Bool) throws -> JSToken.Kind {
         var text = String.UnicodeScalarView()
         let integer = try readDigits(radix: 10, allowSeparators: allowSeparators)
+        if allowSeparators, !integer.isEmpty, peek(0) == "n" {
+            return try readBigInt(integer, radix: 10)
+        }
         text.append(contentsOf: integer.isEmpty ? ["0"] : integer)
         if index < scalars.count, scalars[index] == "." {
             index += 1
@@ -616,7 +633,7 @@ final class JSLexer {
             text.append(contentsOf: exponent)
         }
         guard let value = Double(String(text)) else { throw JSSyntaxFailure("invalid numeric literal") }
-        return value
+        return .number(value)
     }
 
     static func value(ofDigits digits: [Unicode.Scalar], radix: Int) -> Double {

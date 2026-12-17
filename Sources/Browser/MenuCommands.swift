@@ -104,6 +104,7 @@ enum MenuCommands {
             main.addItem(withTitle: menu.rawValue, action: nil, keyEquivalent: "").submenu = submenu
             if menu == .window { windowMenu = submenu }
             if menu == .bookmarks { submenu.delegate = BookmarksMenu.shared }
+            if menu == .tab { submenu.delegate = TabGroupsMenu.shared }
             for command in all where command.menu == menu {
                 guard let action = command.action else {
                     submenu.addItem(.separator())

@@ -1,4 +1,18 @@
 describe("integer typed arrays", () => {
+    test("only canonical numeric keys use typed element semantics", () => {
+        const bytes = new Uint8Array(11);
+        bytes["10"] = 258;
+        expect(bytes[10]).toBe(2);
+        for (const key of ["-0", "11", "4294967295", "1e+21"]) {
+            bytes[key] = 7;
+            expect(key in bytes).toBe(false);
+        }
+        for (const key of ["010", "1e1", "9007199254740993"]) {
+            bytes[key] = 258;
+            expect(bytes[key]).toBe(258);
+        }
+    });
+
     test("clamped stores round half to even across constructors, indexing and set", () => {
         const bytes = new Uint8ClampedArray([NaN, -Infinity, 0.5, 1.5, 2.5, Infinity]);
         expect(Array.from(bytes)).toEqual([0, 0, 0, 2, 2, 255]);

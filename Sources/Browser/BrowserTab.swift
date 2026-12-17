@@ -57,6 +57,7 @@ final class BrowserTab: Hashable {
     /// The host records the user's own focus moves here without being told back.
     /// The tab's requests go through `request(_:)`.
     var focus = Focus.address
+    private var addressInteraction: UInt64 = 0
     /// The page the shell draws in place of a document. Nil while the tab shows the web.
     private(set) var page: InternalPage? {
         didSet { if page != oldValue { host?.tab(self, changed: .page) } }
@@ -153,7 +154,22 @@ final class BrowserTab: Hashable {
         host?.tab(self, changed: .focus)
     }
 
+    /// An address focus request or edit can supersede the focus transfer from a pending load.
+    func recordAddressInteraction() {
+        focus = .address
+        addressInteraction &+= 1
+    }
+
     private func apply(_ update: Page.TaskUpdate) {
+        if let source = update.sourceEntry, source != history.current { return }
+        if let snapshot = update.history {
+            let previous = current
+            history = snapshot
+            if let previous, addressText == Self.addressText(for: previous), let current {
+                addressText = Self.addressText(for: current)
+            }
+            host?.tab(self, changed: .history)
+        }
         guard let current else { return }
         if let title = update.title {
             self.title = title.isEmpty ? current.host ?? current.absoluteString : title
@@ -164,6 +180,9 @@ final class BrowserTab: Hashable {
             navigate(url, action: .initiatedBy(current), replacing: replace ? history.current : nil)
         case .reload:
             navigate(current, action: .scriptReload, replacing: history.current)
+        case .traverse(let target):
+            guard history.contains(target), target.url.isWebAddress else { return }
+            navigate(target.url, action: .initiatedBy(current), replacing: target)
         }
     }
 
@@ -224,7 +243,7 @@ final class BrowserTab: Hashable {
         if let entry = history.current { visit(entry, action: .userReload) }
     }
 
-    /// Return to a history entry. A web entry loads again; its earlier page state is gone.
+    /// Only the host can revisit a native destination. Web traversal keeps the document when possible.
     private func visit(_ entry: NavigationHistory.Entry, action: NavigationAction = .direct) {
         if let page = InternalPage(url: entry.url) {
             show(page, replacing: entry)
@@ -285,17 +304,25 @@ final class BrowserTab: Hashable {
         load = .loading
         title = "Loading…"
         addressText = url.absoluteString
-        let width = viewport.bounds.width
-        loading = Task { [weak self, content = viewport.content] in
+        let startingAddressInteraction = addressInteraction
+        let initialViewport = viewport.initialLayoutViewport
+        loading = Task { [weak self, content = viewport.content, history] in
             do {
-                let page = try await content.navigate(to: url, action: action, viewportWidth: width)
+                let page = try await content.navigate(
+                    to: url,
+                    action: action,
+                    viewport: initialViewport,
+                    history: history,
+                    replacing: entry
+                )
                 let console = await content.console
                 guard let self, !Task.isCancelled else { return }
-                history.commit(page.url, replacing: entry)
+                self.history = page.history
                 showConsole(of: console)
                 if self.page != nil {
+                    let shouldFocusPage = addressInteraction == startingAddressInteraction
                     self.page = nil
-                    request(.page)
+                    if shouldFocusPage { request(.page) }
                 }
                 host?.tab(self, changed: .history)
                 load = .idle

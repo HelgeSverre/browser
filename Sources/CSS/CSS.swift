@@ -407,6 +407,21 @@ public struct StyleSheet: Sendable {
             result["font-weight"],
             inheriting: parent["font-weight"]
         )
+        if result["overflow-x"] != nil || result["overflow-y"] != nil {
+            // CSS Overflow §3. A scrollable axis prevents visible or clip on its opposite axis.
+            let x = result["overflow-x"] ?? "visible"
+            let y = result["overflow-y"] ?? "visible"
+            func computed(_ value: String, opposite: String) -> String {
+                guard opposite != "visible", opposite != "clip" else { return value }
+                switch value {
+                case "visible": return "auto"
+                case "clip": return "hidden"
+                default: return value
+                }
+            }
+            result["overflow-x"] = computed(x, opposite: y)
+            result["overflow-y"] = computed(y, opposite: x)
+        }
         return resolvingFloat(in: result)
     }
 
@@ -422,7 +437,9 @@ public struct StyleSheet: Sendable {
         for declaration in deferred {
             let name = declaration.name
             let inherited = inheritedProperties.contains(name) ? parent[name] : nil
-            if name == "image-rendering" {
+            if declaration.pendingShorthand == nil,
+                name == "image-rendering" || name == "overflow-x" || name == "overflow-y"
+            {
                 let resolved = resolver.resolve(name).flatMap { CSSPropertyValue.normalized($0, for: name) }
                 switch resolved {
                 case "initial": result[name] = nil
@@ -512,7 +529,7 @@ public struct StyleSheet: Sendable {
     private func ruleKeys(for node: Node) -> [String] {
         var keys = ["*"]
         if let id = node["id"], !id.isEmpty { keys.append("i:\(id)") }
-        for `class` in (node["class"] ?? "").split(whereSeparator: { $0.isWhitespace }) {
+        for `class` in selectorTokens(node["class"] ?? "") {
             keys.append("c:\(`class`)")
         }
         keys.append("t:\(node.tag.lowercased())")
@@ -1126,7 +1143,16 @@ private struct CSSParser {
                     || CSSPropertyValue.cssWideKeywords.contains(keyword) || keyword.contains("var(")
             else { return [] }
             return [declaration("user-select", value)]
-        case "float", "image-rendering":
+        case "overflow":
+            if value.lowercased().contains("var(") {
+                return ["overflow-x", "overflow-y"].map {
+                    Declaration(name: $0, value: value, important: important, pendingShorthand: name)
+                }
+            }
+            guard let normalized = CSSPropertyValue.normalized(value, for: name) else { return [] }
+            let axes = splitWhitespace(normalized)
+            return [declaration("overflow-x", axes[0]), declaration("overflow-y", axes[axes.count - 1])]
+        case "overflow-x", "overflow-y", "float", "image-rendering", "object-position", "object-fit":
             guard let value = CSSPropertyValue.normalized(value, for: name) else { return [] }
             return [declaration(name, value)]
         case "filter", "aspect-ratio":

@@ -15,6 +15,26 @@ struct StyleSheetTests {
         #expect(sheet.style(for: node)["color"] == "green")
     }
 
+    @Test func overflowResolvesBothAxesAfterTheCascade() {
+        let sheet = StyleSheet(
+            """
+            p { --axes: clip visible; overflow: var(--axes); overflow-y: scroll }
+            div { overflow-x: hidden; overflow: auto visible; overflow-y: invalid }
+            span { overflow: visible clip }
+            """,
+            viewportWidth: 100
+        )
+        func axes(_ tag: String) -> [String?] {
+            let style = sheet.style(for: Node(tag: tag))
+            return [style["overflow-x"], style["overflow-y"]]
+        }
+        #expect(axes("p") == ["hidden", "scroll"])
+        #expect(axes("div") == ["auto", "auto"])
+        #expect(axes("span") == ["visible", "clip"])
+        #expect(!StyleSheet.supports("overflow: auto clip visible"))
+        #expect(!StyleSheet.supports("overflow-y: visible hidden"))
+    }
+
     @Test func insetClipPathRejectsUnsupportedAndMalformedValues() {
         let sheet = StyleSheet(
             """
@@ -43,6 +63,8 @@ struct StyleSheetTests {
               filter: contrast(2); filter: invert(.25) opacity(-5%);
               width: calc(30% + 2px); width: -7em;
               z-index: 4; z-index: 2.0;
+              object-position: bottom 2em left 15%; object-position: bottom 5px;
+              object-position: left right; object-position: top 5px left;
               color: blue; color: rgb(0 0 1.e1);
             }
             """,
@@ -52,6 +74,7 @@ struct StyleSheetTests {
         #expect(values["filter"] == "contrast(2)")
         #expect(values["width"] == "calc(30% + 2px)")
         #expect(values["z-index"] == "4")
+        #expect(values["object-position"] == "left 15% bottom 2em")
         #expect(values["color"] == "blue")
         #expect(StyleSheet.supports("(margin-left: -7em)"))
         #expect(!StyleSheet.supports("width: -7em"))

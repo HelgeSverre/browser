@@ -1,0 +1,158 @@
+/// HTML §4.10.7 and §4.10.10. Selection lives on each option, including when
+/// detached. Only explicit script assignment marks the option dirty.
+extension Node {
+    package convenience init(optionText: String, value: String?, defaultSelected: Bool, selected: Bool) {
+        self.init(tag: "option")
+        if !optionText.isEmpty { textContent = optionText }
+        if let value { attributeList["value"] = value }
+        if defaultSelected { attributeList["selected"] = "" }
+        self.selected = selected
+    }
+
+    package var optionSelected: Bool {
+        get { selected }
+        set {
+            selected = newValue
+            selectionDirty = true
+            parent?.optionScope?.select.resetSelection(preferring: newValue ? self : nil)
+        }
+    }
+
+    package var optionIndex: Int {
+        parent?.optionScope?.select.options.firstIndex { $0 === self } ?? 0
+    }
+
+    package var optionValue: String { self["value"] ?? optionText }
+
+    package var optionText: String {
+        var text = ""
+        func collect(_ node: Node) {
+            if node.tag == "#text" { text += node.data }
+            if node.namespace == .html && node.tag == "img" { return }
+            if node.tag == "script", node.namespace == .html || node.namespace == .svg { return }
+            for child in node.children { collect(child) }
+        }
+        collect(self)
+        return text.utf8.split(whereSeparator: isHTMLSpace).map { String(decoding: $0, as: UTF8.self) }
+            .joined(separator: " ")
+    }
+
+    package var selectSize: Int {
+        guard let raw = self["size"] else { return 0 }
+        var bytes = raw.utf8.drop(while: isHTMLSpace)
+        if bytes.first == 43 { bytes = bytes.dropFirst() }
+        let digits = bytes.prefix { (48...57).contains($0) }
+        return Int(Int32(String(decoding: digits, as: UTF8.self)) ?? 0)
+    }
+
+    package var selectedIndex: Int {
+        get { options.firstIndex(where: \.selected) ?? -1 }
+        set { selectOnly(options.indices.contains(newValue) ? options[newValue] : nil) }
+    }
+
+    package var selectValue: String {
+        get { options.first(where: \.selected)?.optionValue ?? "" }
+        set { selectOnly(options.first { $0.optionValue.utf8.elementsEqual(newValue.utf8) }) }
+    }
+
+    /// Unlike direct option changes, these setters may leave even a drop-down empty.
+    private func selectOnly(_ match: Node?) {
+        for option in options { option.selected = option === match }
+        match?.selectionDirty = true
+    }
+
+    private func resetSelection(preferring preferred: Node? = nil) {
+        guard self["multiple"] == nil else { return }
+        let winner = preferred ?? options.first(where: \.selected)
+        if let winner {
+            for option in options where option !== winner { option.selected = false }
+        } else if selectSize <= 1 {
+            options.first { !$0.optionDisabled }?.selected = true
+        }
+    }
+
+    private var optionDisabled: Bool {
+        self["disabled"] != nil || parent?.optionScope?.group?["disabled"] != nil
+    }
+
+    func selectionAttributeChanged(_ key: String, presenceChanged: Bool) {
+        guard namespace == .html else { return }
+        if tag == "select", key == "size" || key == "multiple" && presenceChanged {
+            resetSelection()
+        }
+        guard tag == "option", presenceChanged, key == "selected" || key == "disabled" else { return }
+        if key == "selected", !selectionDirty { selected = self["selected"] != nil }
+        parent?.optionScope?.select.resetSelection(preferring: selected ? self : nil)
+    }
+
+    /// Use the same boundaries while walking up to an owner and down into a
+    /// changed subtree. Only one optgroup may occur between option and select.
+    private func admitsOptions(group: inout Node?) -> Bool {
+        guard namespace == .html else { return true }
+        switch tag {
+        case "optgroup":
+            if group != nil { return false }
+            group = self
+            return true
+        case "select", "hr", "option", "datalist", "selectedcontent": return false
+        default: return true
+        }
+    }
+
+    private var optionScope: (select: Node, group: Node?)? {
+        var ancestor: Node? = self
+        var group: Node?
+        while let node = ancestor {
+            if node.namespace == .html, node.tag == "select" { return (node, group) }
+            guard node.admitsOptions(group: &group) else { return nil }
+            ancestor = node.parent
+        }
+        return nil
+    }
+
+    /// Keep the live list in tree order. Appending a parser-created option is
+    /// common and should not require walking the entire select again.
+    func updateOptions(adding added: [Node], removing removed: [Node]) {
+        func mayContainOption(_ node: Node) -> Bool {
+            node.tag == "option" || !node.children.isEmpty
+        }
+        guard added.contains(where: mayContainOption) || removed.contains(where: mayContainOption),
+            let (select, group) = optionScope
+        else { return }
+        let inserted = Self.collectOptions(added, group: group)
+        guard !inserted.isEmpty || !Self.collectOptions(removed, group: group).isEmpty else { return }
+        if self === select, removed.isEmpty, children.last === added.last {
+            select.options.append(contentsOf: inserted)
+        } else {
+            select.options = Self.collectOptions(select.children, group: nil)
+        }
+        guard select["multiple"] == nil else { return }
+        if let winner = inserted.last(where: \.selected) {
+            select.resetSelection(preferring: winner)
+        } else if !select.options.contains(where: \.selected) {
+            select.resetSelection()
+        }
+    }
+
+    private static func collectOptions(_ roots: [Node], group: Node?) -> [Node] {
+        var result = [Node]()
+        func visit(_ node: Node, group: Node?) {
+            if node.namespace == .html, node.tag == "option" {
+                result.append(node)
+                return
+            }
+            var group = group
+            guard node.admitsOptions(group: &group) else { return }
+            for child in node.children { visit(child, group: group) }
+        }
+        for root in roots { visit(root, group: group) }
+        return result
+    }
+}
+
+private func isHTMLSpace(_ byte: UInt8) -> Bool {
+    switch byte {
+    case 9, 10, 12, 13, 32: true
+    default: false
+    }
+}

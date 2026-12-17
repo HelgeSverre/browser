@@ -38,10 +38,6 @@ extension Frame {
         inputRegions.last { $0.contains(point) }
     }
 
-    func viewport(at point: CGPoint) -> DocumentViewport? {
-        documentViewports.last { $0.contains(point) }
-    }
-
     func documentID(forFocusTarget id: ObjectIdentifier) -> ObjectIdentifier? {
         focusDocuments[id]
     }

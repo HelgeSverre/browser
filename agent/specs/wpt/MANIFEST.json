@@ -76,8 +76,16 @@
    },
    "dom": {
     "nodes": {
+     "DOMImplementation-createHTMLDocument.js": [
+      "3e7e9aa9b787a1f628043b43dc187c406eb33e7f",
+      []
+     ],
      "mutationobservers.js": [
       "a95529ab39cdcbc19c627d1b1dc998ac426c5e9b",
+      []
+     ],
+     "pre-insertion-validation-hierarchy.js": [
+      "7f48bf8c1577af9e8c248d73e01539fd59b40984",
       []
      ]
     }
@@ -102,6 +110,22 @@
      []
     ]
    },
+   "streams": {
+    "resources": {
+     "recording-streams.js": [
+      "661fe512f516c6c331025b74e6bf936e130f32c7",
+      []
+     ],
+     "rs-utils.js": [
+      "0f7742a5b3b190cdc82bb03a2fae62ce517fcf02",
+      []
+     ],
+     "test-utils.js": [
+      "a38f78027bf0e90ae4bca4a3557982768ad402e8",
+      []
+     ]
+    }
+   },
    "wasm": {
     "jsapi": {
      "assertions.js": [
@@ -121,10 +145,52 @@
     }
    },
    "workers": {
+    "constructors": {
+     "Worker": {
+      "terminate.js": [
+       "e6349c3320eea9612b33f012cc855f2e51a3d4a1",
+       []
+      ]
+     }
+    },
+    "interfaces": {
+     "DedicatedWorkerGlobalScope": {
+      "postMessage": {
+       "message-event-in-worker.js": [
+        "23f6572e9ab93fca963c8f51609d5ee5f4506097",
+        []
+       ],
+       "message-event.js": [
+        "54a250005e8de85931f4f051b9d424d1e1dd3cd6",
+        []
+       ],
+       "second-argument-dictionary.js": [
+        "0cb80f8faeb1b4a496ed6cfd29a9ecf531f662d3",
+        []
+       ],
+       "structured-clone-message.js": [
+        "db456e1fbaecac52b998db7572dc868ef66ff1ce",
+        []
+       ]
+      }
+     },
+     "WorkerGlobalScope": {
+      "close": {
+       "sending-messages.js": [
+        "2e0a89828880ac462103ae7188d3a0abcd79c5b0",
+        []
+       ]
+      }
+     }
+    },
     "modules": {
      "resources": {
       "dynamic-import-given-url-worker.js": [
        "55102759352c5564e832e37bb8c7f0e7bd007f4d",
+       []
+      ],
+      "export-on-load-script.js": [
+       "7d1b122c32259c0972556bb036be69b785351357",
        []
       ],
       "import-meta-url-export.js": [
@@ -134,8 +200,62 @@
       "import-meta-url-worker.js": [
        "7887836a6cc1a5c321ebbe2efa0e5724796c281c",
        []
+      ],
+      "post-message-on-load-worker.js": [
+       "e1c547ab6a4d577280442dbfcbec5a5ec9296666",
+       []
+      ],
+      "static-import-syntax-error.js": [
+       "3a20e792c455ee53c26066f99afd79b041a46fb6",
+       []
+      ],
+      "static-import-worker.js": [
+       "19a347999d386fd4df8dc831c6d164b27630ef7a",
+       []
+      ],
+      "syntax-error.js": [
+       "8c5c4df671bcc3f75ac1e474fc651927e57e8701",
+       []
       ]
      }
+    },
+    "semantics": {
+     "run-a-worker": {
+      "001.js": [
+       "33ed47f1b442a20b5fae4f6eca626c4707659d6c",
+       []
+      ]
+     }
+    },
+    "support": {
+     "Worker-structure-message.js": [
+      "81cd98243b4d6d21977da64d8fa858747b6ddbe3",
+      []
+     ],
+     "WorkerBasic.js": [
+      "6bb6d32b141916146257bbad665e2526111a0849",
+      []
+     ],
+     "WorkerDataCloneErr.js": [
+      "b7e8b0ae167626aedeeaa2c56c2552c4972618c5",
+      []
+     ],
+     "WorkerGlobalScope-close.js": [
+      "e2b1c0a2fddfeafd701d7b1a0cbcba87e69a51bc",
+      []
+     ],
+     "check-error-arguments.js": [
+      "64441f9225ec6cb662ace4b3f137fcc20121d125",
+      []
+     ],
+     "eval-syntax-error.js": [
+      "0c1610aa403715fe0746023b4cb09bc7bfa921a9",
+      []
+     ],
+     "json-parse-error.js": [
+      "ac0c175e21b3de7806baa705377c02a039a32b5d",
+      []
+     ]
     }
    }
   },
@@ -372,9 +492,107 @@
        {}
       ]
      ]
+    },
+    "cssom-view": {
+     "cssom-getClientRects.html": [
+      "36559eb116a62f0ad86564b4cd76c6b28f6a12eb",
+      [
+       null,
+       {}
+      ]
+     ],
+     "getBoundingClientRect-empty-inline-002.html": [
+      "05846986454f001c8e2afe49724ba58fe5e14a06",
+      [
+       null,
+       {}
+      ]
+     ]
+    },
+    "geometry": {
+     "DOMRect-001.html": [
+      "3055d8d26bca5d648760cf8ba70227ad8f1c0374",
+      [
+       null,
+       {}
+      ]
+     ],
+     "DOMRect-002.html": [
+      "a5f0f88428f467d9211db58a2e3f2a9a628bd101",
+      [
+       null,
+       {}
+      ]
+     ],
+     "DOMRect-nan.html": [
+      "4a7cde5d330781eb7cebedd1a6f81c36553c4ad2",
+      [
+       null,
+       {}
+      ]
+     ],
+     "DOMRectList.html": [
+      "e389c33fa632dbb9cc5c4ce4ed3fb251a3262b78",
+      [
+       null,
+       {}
+      ]
+     ]
     }
    },
    "dom": {
+    "abort": {
+     "AbortSignal.any.js": [
+      "ab238ebc0cd581f090906c66b1464374f3c4d8bc",
+      [
+       "dom/abort/AbortSignal.any.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,dedicatedworker"
+         ]
+        ]
+       }
+      ],
+      [
+       "dom/abort/AbortSignal.any.worker.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,dedicatedworker"
+         ]
+        ]
+       }
+      ]
+     ],
+     "event.any.js": [
+      "00ff74af05b9eb4e2c342637c5ada6bdedadf58a",
+      [
+       "dom/abort/event.any.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,dedicatedworker"
+         ]
+        ]
+       }
+      ],
+      [
+       "dom/abort/event.any.worker.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,dedicatedworker"
+         ]
+        ]
+       }
+      ]
+     ]
+    },
     "events": {
      "CustomEvent.html": [
       "87050943f9bffac8c17b85e1dba977eaebc78ec5",
@@ -446,6 +664,20 @@
      ]
     },
     "nodes": {
+     "DOMImplementation-createHTMLDocument.html": [
+      "c6e0beaf75f4ee427aeaabbb4cfda98e174010e0",
+      [
+       null,
+       {}
+      ]
+     ],
+     "Document-implementation.html": [
+      "aed5259659b4d54cc3822951843b89ac9fc3d850",
+      [
+       null,
+       {}
+      ]
+     ],
      "MutationObserver-callback-arguments.html": [
       "d64758cb4fa00d25ad3dafe576a0098c902922b7",
       [
@@ -487,8 +719,38 @@
        null,
        {}
       ]
+     ],
+     "ParentNode-append.html": [
+      "928c184b8d56198e230d33f8a6f7787203b8e375",
+      [
+       null,
+       {}
+      ]
+     ],
+     "ParentNode-prepend.html": [
+      "f6aa38a2dd58a18ff2020fba3ee0b2b6fa0aefd9",
+      [
+       null,
+       {}
+      ]
+     ],
+     "ParentNode-replaceChildren.html": [
+      "75fdd41a2726850d6bc89c867cb80431f1a6579d",
+      [
+       null,
+       {}
+      ]
      ]
     }
+   },
+   "domparsing": {
+    "DOMParser-parseFromString-html.html": [
+     "86e516d6180acb4bd614e91067df625765d28352",
+     [
+      null,
+      {}
+     ]
+    ]
    },
    "encoding": {
     "api-surrogates-utf8.any.js": [
@@ -557,6 +819,1479 @@
       }
      ]
     ]
+   },
+   "streams": {
+    "piping": {
+     "close-propagation-backward.any.js": [
+      "5ea47ab85c0c1fe78f71962d55a615d7a078f2d4",
+      [
+       "streams/piping/close-propagation-backward.any.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,worker"
+         ],
+         [
+          "script",
+          "../resources/recording-streams.js"
+         ]
+        ]
+       }
+      ],
+      [
+       "streams/piping/close-propagation-backward.any.serviceworker.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,worker"
+         ],
+         [
+          "script",
+          "../resources/recording-streams.js"
+         ]
+        ]
+       }
+      ],
+      [
+       "streams/piping/close-propagation-backward.any.sharedworker.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,worker"
+         ],
+         [
+          "script",
+          "../resources/recording-streams.js"
+         ]
+        ]
+       }
+      ],
+      [
+       "streams/piping/close-propagation-backward.any.worker.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,worker"
+         ],
+         [
+          "script",
+          "../resources/recording-streams.js"
+         ]
+        ]
+       }
+      ]
+     ],
+     "close-propagation-forward.any.js": [
+      "71b6e262840090202301539601571f18a701c1e8",
+      [
+       "streams/piping/close-propagation-forward.any.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,worker"
+         ],
+         [
+          "script",
+          "../resources/test-utils.js"
+         ],
+         [
+          "script",
+          "../resources/recording-streams.js"
+         ]
+        ]
+       }
+      ],
+      [
+       "streams/piping/close-propagation-forward.any.serviceworker.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,worker"
+         ],
+         [
+          "script",
+          "../resources/test-utils.js"
+         ],
+         [
+          "script",
+          "../resources/recording-streams.js"
+         ]
+        ]
+       }
+      ],
+      [
+       "streams/piping/close-propagation-forward.any.sharedworker.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,worker"
+         ],
+         [
+          "script",
+          "../resources/test-utils.js"
+         ],
+         [
+          "script",
+          "../resources/recording-streams.js"
+         ]
+        ]
+       }
+      ],
+      [
+       "streams/piping/close-propagation-forward.any.worker.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,worker"
+         ],
+         [
+          "script",
+          "../resources/test-utils.js"
+         ],
+         [
+          "script",
+          "../resources/recording-streams.js"
+         ]
+        ]
+       }
+      ]
+     ],
+     "error-propagation-backward.any.js": [
+      "d94e2a0176ea5f49320869f781521d92bb7e9f37",
+      [
+       "streams/piping/error-propagation-backward.any.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,worker"
+         ],
+         [
+          "script",
+          "../resources/test-utils.js"
+         ],
+         [
+          "script",
+          "../resources/recording-streams.js"
+         ]
+        ]
+       }
+      ],
+      [
+       "streams/piping/error-propagation-backward.any.serviceworker.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,worker"
+         ],
+         [
+          "script",
+          "../resources/test-utils.js"
+         ],
+         [
+          "script",
+          "../resources/recording-streams.js"
+         ]
+        ]
+       }
+      ],
+      [
+       "streams/piping/error-propagation-backward.any.sharedworker.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,worker"
+         ],
+         [
+          "script",
+          "../resources/test-utils.js"
+         ],
+         [
+          "script",
+          "../resources/recording-streams.js"
+         ]
+        ]
+       }
+      ],
+      [
+       "streams/piping/error-propagation-backward.any.worker.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,worker"
+         ],
+         [
+          "script",
+          "../resources/test-utils.js"
+         ],
+         [
+          "script",
+          "../resources/recording-streams.js"
+         ]
+        ]
+       }
+      ]
+     ],
+     "error-propagation-forward.any.js": [
+      "482da2f8a88e1870882fc6be54c562f4110568df",
+      [
+       "streams/piping/error-propagation-forward.any.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,worker"
+         ],
+         [
+          "script",
+          "../resources/test-utils.js"
+         ],
+         [
+          "script",
+          "../resources/recording-streams.js"
+         ]
+        ]
+       }
+      ],
+      [
+       "streams/piping/error-propagation-forward.any.serviceworker.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,worker"
+         ],
+         [
+          "script",
+          "../resources/test-utils.js"
+         ],
+         [
+          "script",
+          "../resources/recording-streams.js"
+         ]
+        ]
+       }
+      ],
+      [
+       "streams/piping/error-propagation-forward.any.sharedworker.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,worker"
+         ],
+         [
+          "script",
+          "../resources/test-utils.js"
+         ],
+         [
+          "script",
+          "../resources/recording-streams.js"
+         ]
+        ]
+       }
+      ],
+      [
+       "streams/piping/error-propagation-forward.any.worker.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,worker"
+         ],
+         [
+          "script",
+          "../resources/test-utils.js"
+         ],
+         [
+          "script",
+          "../resources/recording-streams.js"
+         ]
+        ]
+       }
+      ]
+     ],
+     "flow-control.any.js": [
+      "09c4420f872adcf77a61b79ecf4f982cfe3e0a29",
+      [
+       "streams/piping/flow-control.any.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,worker"
+         ],
+         [
+          "script",
+          "../resources/test-utils.js"
+         ],
+         [
+          "script",
+          "../resources/rs-utils.js"
+         ],
+         [
+          "script",
+          "../resources/recording-streams.js"
+         ]
+        ]
+       }
+      ],
+      [
+       "streams/piping/flow-control.any.serviceworker.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,worker"
+         ],
+         [
+          "script",
+          "../resources/test-utils.js"
+         ],
+         [
+          "script",
+          "../resources/rs-utils.js"
+         ],
+         [
+          "script",
+          "../resources/recording-streams.js"
+         ]
+        ]
+       }
+      ],
+      [
+       "streams/piping/flow-control.any.sharedworker.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,worker"
+         ],
+         [
+          "script",
+          "../resources/test-utils.js"
+         ],
+         [
+          "script",
+          "../resources/rs-utils.js"
+         ],
+         [
+          "script",
+          "../resources/recording-streams.js"
+         ]
+        ]
+       }
+      ],
+      [
+       "streams/piping/flow-control.any.worker.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,worker"
+         ],
+         [
+          "script",
+          "../resources/test-utils.js"
+         ],
+         [
+          "script",
+          "../resources/rs-utils.js"
+         ],
+         [
+          "script",
+          "../resources/recording-streams.js"
+         ]
+        ]
+       }
+      ]
+     ],
+     "general-addition.any.js": [
+      "2562b7064338ee607ee878c7ea111fd1df0830f5",
+      [
+       "streams/piping/general-addition.any.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,worker"
+         ]
+        ]
+       }
+      ],
+      [
+       "streams/piping/general-addition.any.serviceworker.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,worker"
+         ]
+        ]
+       }
+      ],
+      [
+       "streams/piping/general-addition.any.sharedworker.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,worker"
+         ]
+        ]
+       }
+      ],
+      [
+       "streams/piping/general-addition.any.worker.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,worker"
+         ]
+        ]
+       }
+      ]
+     ],
+     "general.any.js": [
+      "272b25a28e80bab4c1c781e0fe33af6609516e35",
+      [
+       "streams/piping/general.any.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,worker"
+         ],
+         [
+          "script",
+          "../resources/recording-streams.js"
+         ]
+        ]
+       }
+      ],
+      [
+       "streams/piping/general.any.serviceworker.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,worker"
+         ],
+         [
+          "script",
+          "../resources/recording-streams.js"
+         ]
+        ]
+       }
+      ],
+      [
+       "streams/piping/general.any.sharedworker.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,worker"
+         ],
+         [
+          "script",
+          "../resources/recording-streams.js"
+         ]
+        ]
+       }
+      ],
+      [
+       "streams/piping/general.any.worker.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,worker"
+         ],
+         [
+          "script",
+          "../resources/recording-streams.js"
+         ]
+        ]
+       }
+      ]
+     ],
+     "multiple-propagation.any.js": [
+      "a78652fc06795e8f3f253871bf92fc557c286503",
+      [
+       "streams/piping/multiple-propagation.any.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,worker"
+         ],
+         [
+          "script",
+          "../resources/test-utils.js"
+         ],
+         [
+          "script",
+          "../resources/recording-streams.js"
+         ]
+        ]
+       }
+      ],
+      [
+       "streams/piping/multiple-propagation.any.serviceworker.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,worker"
+         ],
+         [
+          "script",
+          "../resources/test-utils.js"
+         ],
+         [
+          "script",
+          "../resources/recording-streams.js"
+         ]
+        ]
+       }
+      ],
+      [
+       "streams/piping/multiple-propagation.any.sharedworker.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,worker"
+         ],
+         [
+          "script",
+          "../resources/test-utils.js"
+         ],
+         [
+          "script",
+          "../resources/recording-streams.js"
+         ]
+        ]
+       }
+      ],
+      [
+       "streams/piping/multiple-propagation.any.worker.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,worker"
+         ],
+         [
+          "script",
+          "../resources/test-utils.js"
+         ],
+         [
+          "script",
+          "../resources/recording-streams.js"
+         ]
+        ]
+       }
+      ]
+     ],
+     "pipe-through.any.js": [
+      "26b1cd26a3c82f4fe2cd1ddadd7ed360a89335ce",
+      [
+       "streams/piping/pipe-through.any.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,worker"
+         ],
+         [
+          "script",
+          "../resources/rs-utils.js"
+         ],
+         [
+          "script",
+          "../resources/test-utils.js"
+         ],
+         [
+          "script",
+          "../resources/recording-streams.js"
+         ]
+        ]
+       }
+      ],
+      [
+       "streams/piping/pipe-through.any.serviceworker.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,worker"
+         ],
+         [
+          "script",
+          "../resources/rs-utils.js"
+         ],
+         [
+          "script",
+          "../resources/test-utils.js"
+         ],
+         [
+          "script",
+          "../resources/recording-streams.js"
+         ]
+        ]
+       }
+      ],
+      [
+       "streams/piping/pipe-through.any.sharedworker.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,worker"
+         ],
+         [
+          "script",
+          "../resources/rs-utils.js"
+         ],
+         [
+          "script",
+          "../resources/test-utils.js"
+         ],
+         [
+          "script",
+          "../resources/recording-streams.js"
+         ]
+        ]
+       }
+      ],
+      [
+       "streams/piping/pipe-through.any.worker.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,worker"
+         ],
+         [
+          "script",
+          "../resources/rs-utils.js"
+         ],
+         [
+          "script",
+          "../resources/test-utils.js"
+         ],
+         [
+          "script",
+          "../resources/recording-streams.js"
+         ]
+        ]
+       }
+      ]
+     ],
+     "throwing-options.any.js": [
+      "b9f906778f632b32a83800c806c8fc72294ae3cc",
+      [
+       "streams/piping/throwing-options.any.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,worker"
+         ]
+        ]
+       }
+      ],
+      [
+       "streams/piping/throwing-options.any.serviceworker.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,worker"
+         ]
+        ]
+       }
+      ],
+      [
+       "streams/piping/throwing-options.any.sharedworker.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,worker"
+         ]
+        ]
+       }
+      ],
+      [
+       "streams/piping/throwing-options.any.worker.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,worker"
+         ]
+        ]
+       }
+      ]
+     ],
+     "transform-streams.any.js": [
+      "caae9fbad8848a54d39ab3434a855e5eabcc5e43",
+      [
+       "streams/piping/transform-streams.any.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,worker"
+         ]
+        ]
+       }
+      ],
+      [
+       "streams/piping/transform-streams.any.serviceworker.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,worker"
+         ]
+        ]
+       }
+      ],
+      [
+       "streams/piping/transform-streams.any.sharedworker.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,worker"
+         ]
+        ]
+       }
+      ],
+      [
+       "streams/piping/transform-streams.any.worker.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,worker"
+         ]
+        ]
+       }
+      ]
+     ]
+    },
+    "transform-streams": {
+     "backpressure.any.js": [
+      "6befba41b79542676551325e02026420dc0e634e",
+      [
+       "streams/transform-streams/backpressure.any.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,worker"
+         ],
+         [
+          "script",
+          "../resources/recording-streams.js"
+         ],
+         [
+          "script",
+          "../resources/test-utils.js"
+         ]
+        ]
+       }
+      ],
+      [
+       "streams/transform-streams/backpressure.any.serviceworker.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,worker"
+         ],
+         [
+          "script",
+          "../resources/recording-streams.js"
+         ],
+         [
+          "script",
+          "../resources/test-utils.js"
+         ]
+        ]
+       }
+      ],
+      [
+       "streams/transform-streams/backpressure.any.sharedworker.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,worker"
+         ],
+         [
+          "script",
+          "../resources/recording-streams.js"
+         ],
+         [
+          "script",
+          "../resources/test-utils.js"
+         ]
+        ]
+       }
+      ],
+      [
+       "streams/transform-streams/backpressure.any.worker.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,worker"
+         ],
+         [
+          "script",
+          "../resources/recording-streams.js"
+         ],
+         [
+          "script",
+          "../resources/test-utils.js"
+         ]
+        ]
+       }
+      ]
+     ],
+     "cancel.any.js": [
+      "fc5ef95704044a33567930f7dd0a1871e443679f",
+      [
+       "streams/transform-streams/cancel.any.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,worker"
+         ],
+         [
+          "script",
+          "../resources/test-utils.js"
+         ]
+        ]
+       }
+      ],
+      [
+       "streams/transform-streams/cancel.any.serviceworker.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,worker"
+         ],
+         [
+          "script",
+          "../resources/test-utils.js"
+         ]
+        ]
+       }
+      ],
+      [
+       "streams/transform-streams/cancel.any.sharedworker.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,worker"
+         ],
+         [
+          "script",
+          "../resources/test-utils.js"
+         ]
+        ]
+       }
+      ],
+      [
+       "streams/transform-streams/cancel.any.worker.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,worker"
+         ],
+         [
+          "script",
+          "../resources/test-utils.js"
+         ]
+        ]
+       }
+      ]
+     ],
+     "errors.any.js": [
+      "7efe894f4887fbbb581d9d088cdde7e688eb2a78",
+      [
+       "streams/transform-streams/errors.any.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,worker"
+         ],
+         [
+          "script",
+          "../resources/test-utils.js"
+         ]
+        ]
+       }
+      ],
+      [
+       "streams/transform-streams/errors.any.serviceworker.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,worker"
+         ],
+         [
+          "script",
+          "../resources/test-utils.js"
+         ]
+        ]
+       }
+      ],
+      [
+       "streams/transform-streams/errors.any.sharedworker.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,worker"
+         ],
+         [
+          "script",
+          "../resources/test-utils.js"
+         ]
+        ]
+       }
+      ],
+      [
+       "streams/transform-streams/errors.any.worker.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,worker"
+         ],
+         [
+          "script",
+          "../resources/test-utils.js"
+         ]
+        ]
+       }
+      ]
+     ],
+     "flush.any.js": [
+      "487de1c93b0fd916a42b8f734a77e5078dcfea9e",
+      [
+       "streams/transform-streams/flush.any.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,worker"
+         ],
+         [
+          "script",
+          "../resources/test-utils.js"
+         ]
+        ]
+       }
+      ],
+      [
+       "streams/transform-streams/flush.any.serviceworker.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,worker"
+         ],
+         [
+          "script",
+          "../resources/test-utils.js"
+         ]
+        ]
+       }
+      ],
+      [
+       "streams/transform-streams/flush.any.sharedworker.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,worker"
+         ],
+         [
+          "script",
+          "../resources/test-utils.js"
+         ]
+        ]
+       }
+      ],
+      [
+       "streams/transform-streams/flush.any.worker.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,worker"
+         ],
+         [
+          "script",
+          "../resources/test-utils.js"
+         ]
+        ]
+       }
+      ]
+     ],
+     "general.any.js": [
+      "dff2e7e8a70d72184c2748f8d7e9dc3b62da742c",
+      [
+       "streams/transform-streams/general.any.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,worker"
+         ],
+         [
+          "script",
+          "../resources/test-utils.js"
+         ],
+         [
+          "script",
+          "../resources/rs-utils.js"
+         ]
+        ]
+       }
+      ],
+      [
+       "streams/transform-streams/general.any.serviceworker.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,worker"
+         ],
+         [
+          "script",
+          "../resources/test-utils.js"
+         ],
+         [
+          "script",
+          "../resources/rs-utils.js"
+         ]
+        ]
+       }
+      ],
+      [
+       "streams/transform-streams/general.any.sharedworker.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,worker"
+         ],
+         [
+          "script",
+          "../resources/test-utils.js"
+         ],
+         [
+          "script",
+          "../resources/rs-utils.js"
+         ]
+        ]
+       }
+      ],
+      [
+       "streams/transform-streams/general.any.worker.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,worker"
+         ],
+         [
+          "script",
+          "../resources/test-utils.js"
+         ],
+         [
+          "script",
+          "../resources/rs-utils.js"
+         ]
+        ]
+       }
+      ]
+     ],
+     "patched-global.any.js": [
+      "2d04e3b948b3246f339808770fc747a002728003",
+      [
+       "streams/transform-streams/patched-global.any.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,worker"
+         ]
+        ]
+       }
+      ],
+      [
+       "streams/transform-streams/patched-global.any.serviceworker.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,worker"
+         ]
+        ]
+       }
+      ],
+      [
+       "streams/transform-streams/patched-global.any.sharedworker.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,worker"
+         ]
+        ]
+       }
+      ],
+      [
+       "streams/transform-streams/patched-global.any.worker.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,worker"
+         ]
+        ]
+       }
+      ]
+     ],
+     "properties.any.js": [
+      "02981b8bc76a5fccd20a9145fbf5b91eed0089d9",
+      [
+       "streams/transform-streams/properties.any.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,worker"
+         ]
+        ]
+       }
+      ],
+      [
+       "streams/transform-streams/properties.any.serviceworker.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,worker"
+         ]
+        ]
+       }
+      ],
+      [
+       "streams/transform-streams/properties.any.sharedworker.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,worker"
+         ]
+        ]
+       }
+      ],
+      [
+       "streams/transform-streams/properties.any.worker.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,worker"
+         ]
+        ]
+       }
+      ]
+     ],
+     "reentrant-strategies.any.js": [
+      "306cce8fc8b70b0d1755377b401cee5d301d1cd6",
+      [
+       "streams/transform-streams/reentrant-strategies.any.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,worker"
+         ],
+         [
+          "script",
+          "../resources/recording-streams.js"
+         ],
+         [
+          "script",
+          "../resources/rs-utils.js"
+         ],
+         [
+          "script",
+          "../resources/test-utils.js"
+         ]
+        ]
+       }
+      ],
+      [
+       "streams/transform-streams/reentrant-strategies.any.serviceworker.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,worker"
+         ],
+         [
+          "script",
+          "../resources/recording-streams.js"
+         ],
+         [
+          "script",
+          "../resources/rs-utils.js"
+         ],
+         [
+          "script",
+          "../resources/test-utils.js"
+         ]
+        ]
+       }
+      ],
+      [
+       "streams/transform-streams/reentrant-strategies.any.sharedworker.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,worker"
+         ],
+         [
+          "script",
+          "../resources/recording-streams.js"
+         ],
+         [
+          "script",
+          "../resources/rs-utils.js"
+         ],
+         [
+          "script",
+          "../resources/test-utils.js"
+         ]
+        ]
+       }
+      ],
+      [
+       "streams/transform-streams/reentrant-strategies.any.worker.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,worker"
+         ],
+         [
+          "script",
+          "../resources/recording-streams.js"
+         ],
+         [
+          "script",
+          "../resources/rs-utils.js"
+         ],
+         [
+          "script",
+          "../resources/test-utils.js"
+         ]
+        ]
+       }
+      ]
+     ],
+     "strategies.any.js": [
+      "94055ad99dc94b8e8f28854d63400ae17d89b535",
+      [
+       "streams/transform-streams/strategies.any.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,worker"
+         ],
+         [
+          "script",
+          "../resources/recording-streams.js"
+         ],
+         [
+          "script",
+          "../resources/test-utils.js"
+         ]
+        ]
+       }
+      ],
+      [
+       "streams/transform-streams/strategies.any.serviceworker.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,worker"
+         ],
+         [
+          "script",
+          "../resources/recording-streams.js"
+         ],
+         [
+          "script",
+          "../resources/test-utils.js"
+         ]
+        ]
+       }
+      ],
+      [
+       "streams/transform-streams/strategies.any.sharedworker.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,worker"
+         ],
+         [
+          "script",
+          "../resources/recording-streams.js"
+         ],
+         [
+          "script",
+          "../resources/test-utils.js"
+         ]
+        ]
+       }
+      ],
+      [
+       "streams/transform-streams/strategies.any.worker.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,worker"
+         ],
+         [
+          "script",
+          "../resources/recording-streams.js"
+         ],
+         [
+          "script",
+          "../resources/test-utils.js"
+         ]
+        ]
+       }
+      ]
+     ],
+     "terminate.any.js": [
+      "670006366db2af711025caf1ac998c2c737614a2",
+      [
+       "streams/transform-streams/terminate.any.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,worker"
+         ],
+         [
+          "script",
+          "../resources/recording-streams.js"
+         ],
+         [
+          "script",
+          "../resources/test-utils.js"
+         ]
+        ]
+       }
+      ],
+      [
+       "streams/transform-streams/terminate.any.serviceworker.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,worker"
+         ],
+         [
+          "script",
+          "../resources/recording-streams.js"
+         ],
+         [
+          "script",
+          "../resources/test-utils.js"
+         ]
+        ]
+       }
+      ],
+      [
+       "streams/transform-streams/terminate.any.sharedworker.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,worker"
+         ],
+         [
+          "script",
+          "../resources/recording-streams.js"
+         ],
+         [
+          "script",
+          "../resources/test-utils.js"
+         ]
+        ]
+       }
+      ],
+      [
+       "streams/transform-streams/terminate.any.worker.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,worker"
+         ],
+         [
+          "script",
+          "../resources/recording-streams.js"
+         ],
+         [
+          "script",
+          "../resources/test-utils.js"
+         ]
+        ]
+       }
+      ]
+     ]
+    }
    },
    "wasm": {
     "jsapi": {
@@ -1259,9 +2994,432 @@
        ]
       ]
      }
+    },
+    "webapi": {
+     "body.any.js": [
+      "4db7e8d123cfb6bba8b2a429cd5bc6ac1efb89ef",
+      [
+       "wasm/webapi/body.any.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,worker"
+         ],
+         [
+          "script",
+          "/wasm/jsapi/wasm-module-builder.js"
+         ]
+        ]
+       }
+      ],
+      [
+       "wasm/webapi/body.any.serviceworker.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,worker"
+         ],
+         [
+          "script",
+          "/wasm/jsapi/wasm-module-builder.js"
+         ]
+        ]
+       }
+      ],
+      [
+       "wasm/webapi/body.any.sharedworker.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,worker"
+         ],
+         [
+          "script",
+          "/wasm/jsapi/wasm-module-builder.js"
+         ]
+        ]
+       }
+      ],
+      [
+       "wasm/webapi/body.any.worker.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,worker"
+         ],
+         [
+          "script",
+          "/wasm/jsapi/wasm-module-builder.js"
+         ]
+        ]
+       }
+      ]
+     ],
+     "empty-body.any.js": [
+      "0771647b708ec3b347b0bb62039377ed623b634d",
+      [
+       "wasm/webapi/empty-body.any.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,worker"
+         ]
+        ]
+       }
+      ],
+      [
+       "wasm/webapi/empty-body.any.serviceworker.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,worker"
+         ]
+        ]
+       }
+      ],
+      [
+       "wasm/webapi/empty-body.any.sharedworker.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,worker"
+         ]
+        ]
+       }
+      ],
+      [
+       "wasm/webapi/empty-body.any.worker.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,worker"
+         ]
+        ]
+       }
+      ]
+     ],
+     "instantiateStreaming-omitted-imports.any.js": [
+      "192b7316a548ffe0317bbf23afd6ab5ed7331985",
+      [
+       "wasm/webapi/instantiateStreaming-omitted-imports.any.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,worker"
+         ],
+         [
+          "script",
+          "/wasm/jsapi/wasm-module-builder.js"
+         ]
+        ]
+       }
+      ],
+      [
+       "wasm/webapi/instantiateStreaming-omitted-imports.any.serviceworker.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,worker"
+         ],
+         [
+          "script",
+          "/wasm/jsapi/wasm-module-builder.js"
+         ]
+        ]
+       }
+      ],
+      [
+       "wasm/webapi/instantiateStreaming-omitted-imports.any.sharedworker.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,worker"
+         ],
+         [
+          "script",
+          "/wasm/jsapi/wasm-module-builder.js"
+         ]
+        ]
+       }
+      ],
+      [
+       "wasm/webapi/instantiateStreaming-omitted-imports.any.worker.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,worker"
+         ],
+         [
+          "script",
+          "/wasm/jsapi/wasm-module-builder.js"
+         ]
+        ]
+       }
+      ]
+     ],
+     "invalid-args.any.js": [
+      "b27e018a984e398b6c001426abdf8cfdc641f782",
+      [
+       "wasm/webapi/invalid-args.any.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,worker"
+         ]
+        ]
+       }
+      ],
+      [
+       "wasm/webapi/invalid-args.any.serviceworker.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,worker"
+         ]
+        ]
+       }
+      ],
+      [
+       "wasm/webapi/invalid-args.any.sharedworker.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,worker"
+         ]
+        ]
+       }
+      ],
+      [
+       "wasm/webapi/invalid-args.any.worker.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,worker"
+         ]
+        ]
+       }
+      ]
+     ],
+     "invalid-code.any.js": [
+      "37373d49971a3d89b04720cc10669f4929fc9142",
+      [
+       "wasm/webapi/invalid-code.any.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,worker"
+         ],
+         [
+          "script",
+          "/wasm/jsapi/wasm-module-builder.js"
+         ]
+        ]
+       }
+      ],
+      [
+       "wasm/webapi/invalid-code.any.serviceworker.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,worker"
+         ],
+         [
+          "script",
+          "/wasm/jsapi/wasm-module-builder.js"
+         ]
+        ]
+       }
+      ],
+      [
+       "wasm/webapi/invalid-code.any.sharedworker.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,worker"
+         ],
+         [
+          "script",
+          "/wasm/jsapi/wasm-module-builder.js"
+         ]
+        ]
+       }
+      ],
+      [
+       "wasm/webapi/invalid-code.any.worker.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,worker"
+         ],
+         [
+          "script",
+          "/wasm/jsapi/wasm-module-builder.js"
+         ]
+        ]
+       }
+      ]
+     ],
+     "rejected-arg.any.js": [
+      "49018db5e89eb0fa49bf9b6fa1017c9bfea7c3cd",
+      [
+       "wasm/webapi/rejected-arg.any.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,worker"
+         ]
+        ]
+       }
+      ],
+      [
+       "wasm/webapi/rejected-arg.any.serviceworker.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,worker"
+         ]
+        ]
+       }
+      ],
+      [
+       "wasm/webapi/rejected-arg.any.sharedworker.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,worker"
+         ]
+        ]
+       }
+      ],
+      [
+       "wasm/webapi/rejected-arg.any.worker.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,worker"
+         ]
+        ]
+       }
+      ]
+     ]
     }
    },
    "workers": {
+    "Worker-structure-message.html": [
+     "9eb12dc6c55bc8252ee92746259ef10f4b9a08be",
+     [
+      null,
+      {}
+     ]
+    ],
+    "WorkerGlobalScope-close.html": [
+     "08ab1ca515c60b6ecf1d3e4555d8ade349e28c13",
+     [
+      null,
+      {}
+     ]
+    ],
+    "Worker_basic.htm": [
+     "d2b57b4918b06c1d8fa9e31c83bc2f36a5d34496",
+     [
+      null,
+      {}
+     ]
+    ],
+    "constructors": {
+     "Worker": {
+      "terminate.html": [
+       "b9af76e2fb1b526c3327c3683b37b3ae6bdfebfe",
+       [
+        null,
+        {}
+       ]
+      ]
+     }
+    },
+    "dedicated-worker-parse-error-failure.html": [
+     "ed475dab105fcddb5640c2d9d7176a629a1f1437",
+     [
+      null,
+      {}
+     ]
+    ],
+    "dedicated-worker-runtime-error-is-not-parse-error.html": [
+     "94e470c5dc0dc07bd9a35b0b79a8d04bb5505363",
+     [
+      null,
+      {}
+     ]
+    ],
+    "interfaces": {
+     "DedicatedWorkerGlobalScope": {
+      "postMessage": {
+       "message-event-in-worker.html": [
+        "7c21f446d923ccf63f2ca2e1f1b1f57e80d61a65",
+        [
+         null,
+         {}
+        ]
+       ],
+       "message-event.html": [
+        "91ec632685f304d379f2bb584b47ad7ea5af2211",
+        [
+         null,
+         {}
+        ]
+       ],
+       "second-argument-dictionary.html": [
+        "1749644908f20bb4704c80325f28604e9b2a32b7",
+        [
+         null,
+         {}
+        ]
+       ],
+       "structured-clone-message.html": [
+        "edf4fb7e0e5c7327e8052fff903ea8c1cf84e6db",
+        [
+         null,
+         {}
+        ]
+       ]
+      }
+     },
+     "WorkerGlobalScope": {
+      "close": {
+       "sending-messages.html": [
+        "da7da66d25b848e872aecc9cd99e11b7722e4289",
+        [
+         null,
+         {}
+        ]
+       ]
+      }
+     }
+    },
     "modules": {
      "dedicated-worker-import-meta.html": [
       "97a5da870f8d713287ace636660d759b9e61486b",
@@ -1269,7 +3427,39 @@
        null,
        {}
       ]
+     ],
+     "dedicated-worker-options-type.html": [
+      "bb37a18f2cc93312fd10fd7e0ed64d7be738a45f",
+      [
+       null,
+       {}
+      ]
+     ],
+     "dedicated-worker-parse-error-failure.html": [
+      "343bfe289f30c27509118741ace57db19b6b270f",
+      [
+       null,
+       {}
+      ]
      ]
+    },
+    "postMessage_DataCloneErr.htm": [
+     "24093ce4e3e5da43640eee8a524f2b32233ee112",
+     [
+      null,
+      {}
+     ]
+    ],
+    "semantics": {
+     "run-a-worker": {
+      "001.html": [
+       "71e48c277114440c988a125b98a23ac30d735e73",
+       [
+        null,
+        {}
+       ]
+      ]
+     }
     }
    }
   }

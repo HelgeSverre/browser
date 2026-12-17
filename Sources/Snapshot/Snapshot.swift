@@ -33,7 +33,9 @@ enum Snapshot {
             return 2
         }
         do {
-            return try await render(options, write: write, diagnose: diagnose)
+            return try await withTaskExecutorPreference(DocumentExecutor.shared) {
+                try await render(options, write: write, diagnose: diagnose)
+            }
         } catch {
             diagnose(options.diagnostics ? "Snapshot failed\n" : "\(error)\n")
             return 1
@@ -45,14 +47,15 @@ enum Snapshot {
         write: @Sendable (String) -> Void,
         diagnose: @Sendable (String) -> Void
     ) async throws -> Int32 {
+        let viewport = CGSize(width: options.width, height: options.height)
+        let scrollbarStyle: ScrollbarStyle = options.classicScrollbars ? .classic : .overlay
         let page = try await Page.load(
             options.input,
             scripting: options.scripts,
-            viewportWidth: Double(options.width)
+            viewport: .init(size: viewport, scale: options.scale, scrollbarStyle: scrollbarStyle),
+            waitingForLoad: options.scripts ? .seconds(15) : nil
         )
         if options.diagnostics, let summary = page.detailedDiagnosticSummary { write(summary + "\n") }
-        let viewport = CGSize(width: options.width, height: options.height)
-        let scrollbarStyle: ScrollbarStyle = options.classicScrollbars ? .classic : .overlay
         let result: LayoutResult
         if options.fullPage {
             let layout = page.makeLayout(

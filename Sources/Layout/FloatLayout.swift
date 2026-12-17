@@ -165,7 +165,7 @@ extension Engine {
 
         func context(for box: Box, width: Double) -> FloatContext? {
             guard box.display == "block", box.node.tag != "html",
-                !["hidden", "scroll", "auto"].contains(box["overflow"])
+                !box.overflow.scrollable
             else { return nil }
             let offset = CGPoint(
                 x: box.margin.left + box.border.left + box.padding.left,

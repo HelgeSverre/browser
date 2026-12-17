@@ -55,6 +55,8 @@ final class JSFunctionNode {
     var hoistsToVarScope = false
     var varNames: [String] = []
     var declarations = JSDeclarations()
+
+    var isOrdinaryConstructor: Bool { !isArrow && !isMethod && !isGenerator && !isAsync }
 }
 
 struct JSClassMember {

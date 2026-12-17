@@ -77,12 +77,13 @@ final class ScriptMessageQueue {
         } catch {
             return
         }
-        let event = DOMEvent(type: "message")
-        try events.dispatchMessage(event, on: source) { object in
-            object.defineAccessor("data", getter: { data })
-            object.defineAccessor("origin", getter: { .string(pending.origin) })
-            object.defineAccessor("source", getter: { .object(source) })
-        }
+        try events.dispatchMessage(
+            "message",
+            on: source,
+            data: data,
+            origin: pending.origin,
+            source: .object(source)
+        )
     }
 
     func cancelAll() {
@@ -151,6 +152,7 @@ extension ScriptBridge {
             return .undefined
         }
         eventListeners.installHandler("message", on: window, target: windowTarget)
+        eventListeners.installHandler("error", on: window, target: windowTarget)
     }
 
 }

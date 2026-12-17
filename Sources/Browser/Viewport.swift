@@ -12,6 +12,7 @@ struct FrameRequest: Sendable, Equatable {
     var scroll: Double
     var revision: UInt64 = 0
     var selectionPalette: SelectionPalette = .fallback
+    var revealTarget: ObjectIdentifier?
 }
 
 struct Frame: Sendable {
@@ -26,6 +27,7 @@ struct Frame: Sendable {
     let documentViewports: [DocumentViewport]
     let documentID: ObjectIdentifier
     let hasScripts: Bool
+    let taskDeadlineChanged: Bool
     let hasTextSelection: Bool
     let focus: FocusChange?
     let height: Double
@@ -41,6 +43,9 @@ enum NavigationAction: Sendable, Equatable {
 
 /// Keep the mutable DOM, layout tree and device queue off the window's event loop.
 actor Content {
+    private let executor = DocumentExecutor.Serial()
+    nonisolated var unownedExecutor: UnownedSerialExecutor { executor.asUnownedSerialExecutor() }
+
     private let session: BrowserSession
     /// The tab's request log, handed to every document it loads. It records nothing until asked.
     private let networkLog: NetworkLog
@@ -59,17 +64,34 @@ actor Content {
         self.networkLog = networkLog
     }
 
-    func navigate(to url: URL, action: NavigationAction = .direct, viewportWidth: Double = 0) async throws
-        -> (url: URL, title: String)
-    {
-        if action != .userReload, action != .scriptReload, let page,
+    func navigate(
+        to url: URL,
+        action: NavigationAction = .direct,
+        viewport: LayoutViewport? = nil,
+        history committed: NavigationHistory? = nil,
+        replacing entry: NavigationHistory.Entry? = nil
+    ) async throws -> (url: URL, title: String, history: NavigationHistory) {
+        try Task.checkCancellation()
+        let history = committed ?? page?.history ?? NavigationHistory()
+        let reload = action == .userReload || action == .scriptReload
+        let target = entry ?? (reload ? history.current : nil)
+        let traversing = target != nil && target != history.current
+        if let target, !history.contains(target) { throw CancellationError() }
+        if traversing, let target, let page, history.current == page.history.current,
+            page.traverse(to: target)
+        {
+            textSelection.endDrag()
+            pendingFragment = target.url.fragment
+            return (page.url, page.title, page.history)
+        }
+        if !traversing, !reload, let page, history.current == page.history.current,
             page.url.fragment != nil || url.fragment != nil,
             page.url.hasSameDocumentURL(as: url)
         {
             textSelection.endDrag()
             pendingFragment = url.fragment
-            page.updateFragment(to: url)
-            return (url, page.title)
+            page.updateFragment(to: url, replace: target != nil)
+            return (url, page.title, page.history)
         }
         let source: NavigationSource =
             switch action {
@@ -82,8 +104,11 @@ actor Content {
             url,
             source: source,
             session: session,
-            viewportWidth: viewportWidth,
-            networkLog: networkLog
+            viewport: viewport,
+            networkLog: networkLog,
+            history: history,
+            replacing: target,
+            restoring: traversing || reload
         )
         try Task.checkCancellation()
         page?.close()
@@ -92,7 +117,7 @@ actor Content {
         paintedLayout = nil
         textSelection = ViewportSelection()
         pendingFragment = loaded.url.fragment
-        return (loaded.url, loaded.title)
+        return (loaded.url, loaded.title, loaded.history)
     }
 
     func close() {
@@ -107,7 +132,7 @@ actor Content {
     func observeTasks(_ wake: AsyncStream<Void>.Continuation)
         -> (deadline: ContinuousClock.Instant?, fetching: Bool)
     {
-        page?.observeTasks(wake) ?? (nil, false)
+        page?.observeTasks(wake, waitForPaint: true) ?? (nil, false)
     }
 
     /// The console of the document shown. Another document has another one.
@@ -127,15 +152,6 @@ actor Content {
         if taskWaiters.isEmpty { runsTask = false } else { taskWaiters.removeFirst().resume() }
     }
 
-    /// Drop the layout a task made stale, and note a change that only the layout can see.
-    private func invalidateLayout(for update: inout Page.TaskUpdate) {
-        if update.needsLayout {
-            layout = nil
-        } else if let layout, layout.updateUserActions(update.userActions) {
-            update.needsLayout = true
-        }
-    }
-
     /// Run code from the console in the document `console` belongs to. Nil when that document
     /// is no longer the one shown.
     func evaluateConsole(_ source: String, in console: PageConsole) async throws -> Page.TaskUpdate? {
@@ -146,8 +162,16 @@ actor Content {
             var update = try await current.evaluateConsole(source, in: console, session: session),
             page === current
         else { return nil }
-        invalidateLayout(for: &update)
+        applyDocumentChanges(to: &update)
         return update
+    }
+
+    private func applyDocumentChanges(to update: inout Page.TaskUpdate) {
+        update.needsLayout = update.applyLayout(to: &layout)
+        if let fragment = update.scrollToFragment {
+            pendingFragment = fragment
+            update.needsLayout = true
+        }
     }
 
     /// One level of the properties of a value the console showed. Nil for a value of a document
@@ -187,7 +211,7 @@ actor Content {
             page === current
         else { return nil }
         try Task.checkCancellation()
-        invalidateLayout(for: &update)
+        applyDocumentChanges(to: &update)
         if let selectionChange {
             textSelection.apply(selectionChange, canceled: update.canceled)
             // The viewport invalidates the rendered frame for style and selection changes.
@@ -211,14 +235,20 @@ actor Content {
         return (layout ?? paintedLayout)?.selectedText(in: range)
     }
 
-    func scrollInlineDocument(_ documentID: ObjectIdentifier, by delta: Double) -> Bool {
-        page?.scrollInlineDocument(documentID, by: delta) ?? false
+    func scroll(at hit: DocumentHitRegion, by delta: Double) -> Bool {
+        page?.scroll(
+            in: hit.documentID,
+            at: hit.nodeID,
+            by: delta,
+            layout: paintedLayout
+        ) == true
     }
 
     func frame(for request: FrameRequest, target: WindowTarget?) throws -> Frame? {
         try Task.checkCancellation()
         guard let page else { return nil }
-        if page.viewportDidResize(to: request.size.width) {
+        let previousDeadline = page.nextTaskDeadline
+        if page.viewportDidResize(to: request.size, scale: request.scale) {
             layout = nil
         }
         if let layout {
@@ -230,19 +260,21 @@ actor Content {
         try Task.checkCancellation()
         let range = ScrollRange(viewportHeight: request.size.height, contentHeight: layout.contentHeight)
         let desired = pendingFragment.map { layout.scrollOffset(forFragment: $0) } ?? request.scroll
-        let offset = range.clamped(desired)
+        var offset = range.clamped(desired)
         pendingFragment = nil
-        let result = layout.paint(
-            scroll: offset,
-            selection: textSelection.range,
-            palette: request.selectionPalette
-        )
+        func paint() -> LayoutResult {
+            layout.paint(scroll: offset, selection: textSelection.range, palette: request.selectionPalette)
+        }
+        var result = paint()
+        if let id = request.revealTarget,
+            let rect = page.reveal(id, in: result, layout: layout)
+        {
+            offset = range.clamped(
+                offset + rect.verticalRevealOffset(in: CGRect(origin: .zero, size: request.size))
+            )
+            result = paint()
+        }
         let focusTargets = page.compositedFocusTargets(in: result)
-        let focusDocuments = Dictionary(
-            uniqueKeysWithValues: focusTargets.programmatic.compactMap { target in
-                page.documentID(forFocusTarget: target.id).map { (target.id, $0) }
-            }
-        )
         let image: CGImage?
         if let target {
             let gpu = try renderer ?? MetalRenderer(displaying: target)
@@ -255,18 +287,20 @@ actor Content {
         paintedLayout = layout
         var completed = request
         completed.scroll = offset
+        completed.revealTarget = nil
         return Frame(
             image: image,
             links: result.links,
             focusTargets: focusTargets.focus,
             programmaticFocusTargets: focusTargets.programmatic,
-            focusDocuments: focusDocuments,
+            focusDocuments: focusTargets.documentOwners,
             overridesNativeFocus: result.overridesNativeFocus,
             hitRegions: result.hitRegions,
             inputRegions: page.inputRegions(in: result),
             documentViewports: page.documentViewports(in: result),
             documentID: ObjectIdentifier(page.document),
             hasScripts: page.hasScripts,
+            taskDeadlineChanged: page.nextTaskDeadline != previousDeadline,
             hasTextSelection: textSelection.range != nil,
             focus: page.takeFocusChange(),
             height: result.contentHeight,
@@ -323,6 +357,7 @@ final class Viewport: NSView, NSMenuItemValidation {
     private var inputPaused = false
     /// Counts the times the document's tasks were held, so that work begun before one can tell.
     private var pauses = 0
+    private var recheckTasks = false
     private var inputs: [ViewportInput] = []
     private var applyingKeyDefault = false
     private var revision: UInt64 = 0
@@ -362,6 +397,7 @@ final class Viewport: NSView, NSMenuItemValidation {
         focusOverlay.lineJoin = .round
         focusOverlay.isHidden = true
         layer?.addSublayer(focusOverlay)
+        scroller.onStep = { [weak self] command in self?.scroll(command) ?? false }
         scroller.target = self
         scroller.action = #selector(scrollFromControl)
         addSubview(scroller)
@@ -512,9 +548,12 @@ final class Viewport: NSView, NSMenuItemValidation {
         wake: AsyncStream<Void>.Continuation
     ) async -> Bool {
         while !Task.isCancelled, inputs.isEmpty {
+            recheckTasks = false
             let (deadline, fetching) = await content.observeTasks(wake)
             if Task.isCancelled || !inputs.isEmpty { break }
             if let deadline, deadline <= .now { return true }
+            // A frame can be presented while the actor returns an idle snapshot.
+            if recheckTasks { continue }
             guard deadline != nil || fetching else { return false }
             let alarm = deadline.map { time in
                 Task {
@@ -587,16 +626,25 @@ final class Viewport: NSView, NSMenuItemValidation {
     override func scrollWheel(with event: NSEvent) {
         let delta = -event.scrollingDeltaY * (event.hasPreciseScrollingDeltas ? 1 : 28)
         let point = convert(event.locationInWindow, from: nil)
-        guard let viewport = frameData?.viewport(at: point) else {
+        scroll(at: point, by: delta)
+    }
+
+    func scroll(at point: CGPoint, by delta: Double) {
+        guard let frame = frameData, let hit = frame.hit(at: point),
+            hit.documentID != frame.documentID || hit.hasWheelTarget
+        else {
             scroll(by: delta)
             return
         }
+        let documentID = frame.documentID
         Task { [weak self, content] in
-            guard let self else { return }
-            if await content.scrollInlineDocument(viewport.documentID, by: delta) {
-                self.requestFrame()
+            let changed = await content.scroll(at: hit, by: delta)
+            guard let self, frameData?.documentID == documentID else { return }
+            if changed {
+                revision &+= 1
+                requestFrame()
             } else {
-                self.scroll(by: delta)
+                scroll(by: delta)
             }
         }
     }
@@ -840,7 +888,7 @@ final class Viewport: NSView, NSMenuItemValidation {
         }
         switch command {
         case .scroll(let request):
-            scroll(to: scrollRange.offset(for: request, from: scroll))
+            scroll(request)
         case .focus(let direction):
             moveFocus(direction)
         case .back: onBack()
@@ -895,17 +943,29 @@ final class Viewport: NSView, NSMenuItemValidation {
         }
     }
 
-    private func requestFrame() {
+    /// A tab can start navigating before its window has laid out the page area.
+    var initialLayoutViewport: LayoutViewport? {
+        window?.contentView?.layoutSubtreeIfNeeded()
+        return layoutViewport
+    }
+
+    private var layoutViewport: LayoutViewport? {
         let size = bounds.size
-        guard hasPage, size.width > 0, size.height > 0 else { return }
+        guard size.width > 0, size.height > 0 else { return nil }
+        return LayoutViewport(size: size, scale: Double(window?.backingScaleFactor ?? 1))
+    }
+
+    private func requestFrame(revealing target: ObjectIdentifier? = nil) {
+        guard hasPage, let viewport = layoutViewport else { return }
         let palette = selectionPalette ?? ViewportSelection.palette(in: effectiveAppearance)
         selectionPalette = palette
         let request = FrameRequest(
-            size: size,
-            scale: Double(window?.backingScaleFactor ?? 1),
+            size: viewport.size,
+            scale: viewport.scale,
             scroll: scroll,
             revision: revision,
-            selectionPalette: palette
+            selectionPalette: palette,
+            revealTarget: target ?? pending?.revealTarget.flatMap { $0 == focusedTargetID ? $0 : nil }
         )
         if let active {
             pending = active == request ? nil : request
@@ -925,7 +985,9 @@ final class Viewport: NSView, NSMenuItemValidation {
                 active = request
                 do {
                     let drawable = drawable(for: request)
-                    let frame = try await content.frame(for: request, target: drawable.map(WindowTarget.init))
+                    let frame = try await withTaskExecutorPreference(DocumentExecutor.shared) {
+                        try await content.frame(for: request, target: drawable.map(WindowTarget.init))
+                    }
                     guard !Task.isCancelled else { return }
                     if let frame { present(frame, on: drawable) }
                 } catch {
@@ -969,15 +1031,27 @@ final class Viewport: NSView, NSMenuItemValidation {
         CATransaction.commit()
         scroller.synchronize(in: bounds, range: scrollRange, offset: scroll)
         updatePointer(in: frame, previous: previous)
+        // Resize listeners in any document can schedule work during layout.
+        if frame.taskDeadlineChanged && !inputPaused {
+            recheckTasks = true
+            wake?.yield()
+            resumePageTasks()
+        }
     }
 
     @objc private func scrollFromControl() {
-        let range = scrollRange
         switch scroller.hitPart {
-        case .decrementPage: scroll(to: range.offset(for: .pageUp, from: scroll))
-        case .incrementPage: scroll(to: range.offset(for: .pageDown, from: scroll))
-        default: scroll(to: range.end * scroller.doubleValue)
+        case .decrementPage: scroll(.pageUp)
+        case .incrementPage: scroll(.pageDown)
+        default: scroll(to: scrollRange.end * scroller.doubleValue)
         }
+    }
+
+    @discardableResult
+    private func scroll(_ command: KeyboardNavigation.ScrollCommand) -> Bool {
+        let previous = scroll
+        scroll(to: scrollRange.offset(for: command, from: scroll))
+        return scroll != previous
     }
 
     private func scroll(to offset: Double) {
@@ -1037,6 +1111,12 @@ final class Viewport: NSView, NSMenuItemValidation {
         }
         if revealFocus {
             revealFocus = false
+            if let clip = target.scrollClip, clip.isNull || target.bounds.verticalRevealOffset(in: clip) != 0
+            {
+                focusOverlay.isHidden = true
+                requestFrame(revealing: id)
+                return
+            }
             let delta = KeyboardNavigation.revealOffset(for: target, in: bounds)
             // Use the scroll position that produced the target's rectangles.
             scroll(to: frame.request.scroll + delta)
@@ -1049,8 +1129,9 @@ final class Viewport: NSView, NSMenuItemValidation {
         }
         let path = CGMutablePath()
         for rect in target.rects {
-            guard rect.intersects(bounds) else { continue }
-            path.addRoundedRect(in: rect, cornerWidth: 3, cornerHeight: 3)
+            let visible = target.scrollClip?.intersection(rect) ?? rect
+            guard visible.intersects(bounds) else { continue }
+            path.addRoundedRect(in: visible, cornerWidth: 3, cornerHeight: 3)
         }
         focusOverlay.path = path
         focusOverlay.frame = bounds

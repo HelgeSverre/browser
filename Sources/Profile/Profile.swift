@@ -11,7 +11,7 @@ public enum ProfileLocation: Sendable, Equatable {
 
 /// The user's bookmarks, favorites and settings, plus any other store the browser asks for by name.
 ///
-/// A profile on disk takes `profile.lock` in its directory. When another process holds it, every store
+/// A profile on disk takes `profile.lock` in its directory. When the lock is unavailable, every store
 /// loads read-only and reports ``StoreFailure/locked``.
 @MainActor public final class UserProfile {
     public let location: ProfileLocation
@@ -64,6 +64,12 @@ public enum ProfileLocation: Sendable, Equatable {
         let store = Self.open(name, default: value, migrations: migrations, files, scheduler)
         stores[name] = store
         return store
+    }
+
+    /// Called on the main actor when a store's write fails and remains unsaved.
+    public var onWriteFailure: (@MainActor () -> Void)? {
+        get { files?.onWriteFailure }
+        set { files?.onWriteFailure = newValue }
     }
 
     /// Writes every store's unsaved changes now. The browser calls this before quitting.

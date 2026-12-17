@@ -1,43 +1,130 @@
 import Foundation
 import Synchronization
 
+/// Single-use body. Reading to EOF returns nil on all subsequent reads.
+/// There can be at most one outstanding read, and losing the last owner
+/// stops the transport even when no read has been requested.
+package final class ResponseStream: Sendable {
+    package let head: Response
+    private let task: URLSessionDataTask
+    private let collector: ResponseCollector
+    // BrowserSession invalidates its URLSession upon release.
+    private let session: BrowserSession
+
+    init(head: Response, task: URLSessionDataTask, collector: ResponseCollector, session: BrowserSession) {
+        self.head = head
+        self.task = task
+        self.collector = collector
+        self.session = session
+    }
+
+    package func next() async throws -> Data? {
+        try await collector.next(task)
+    }
+
+    package func cancel() { collector.cancel(task) }
+
+    deinit { cancel() }
+}
+
 /// One delegate per HTTP request. URLSession retains it until completion.
+/// A streaming request hands the response decision back to BrowserSession
+/// before accepting the body. Buffered requests still complete at EOF.
 final class ResponseCollector: NSObject, URLSessionDataDelegate {
+    private static let chunkSize = 64 * 1024
+    private typealias Head = CheckedContinuation<(Data, HTTPURLResponse), Error>
+    private typealias Decision = @Sendable (URLSession.ResponseDisposition) -> Void
     private struct Transfer {
+        var head: Head?
+        var decision: Decision?
+        var reader: CheckedContinuation<Data?, Error>?
         var body = Data()
-        var oversized = false
-        var continuation: CheckedContinuation<(Data, HTTPURLResponse), Error>?
+        var count = 0
+        var suspended = false
+        var closed = false
+        var finished = false
+        var error: Error?
+        var approved: Response?
+        var preview = Data()
+
+        mutating func read() -> Data {
+            let size = min(body.count, chunkSize)
+            let chunk = body.withUnsafeBytes { Data($0.prefix(size)) }
+            body.removeFirst(size)
+            if body.isEmpty { body = Data() }
+            return chunk
+        }
     }
 
     private let limit: Int
     private let hop: NetworkLog.Hop?
+    private let streaming: Bool
     private let transfer = Mutex(Transfer())
 
-    init(limit: Int, hop: NetworkLog.Hop? = nil) {
+    init(limit: Int, hop: NetworkLog.Hop?, streaming: Bool) {
         self.hop = hop
         self.limit = limit
+        self.streaming = streaming
     }
 
     func load(_ task: URLSessionDataTask) async throws -> (Data, HTTPURLResponse) {
         task.delegate = self
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
-                // A cancelled suspended task can complete before registration.
-                // Register and check cancellation under the completion lock.
                 let ready = transfer.withLock { state in
-                    guard !Task.isCancelled else { return false }
-                    state.continuation = continuation
+                    guard !Task.isCancelled, !state.closed else { return false }
+                    state.head = continuation
                     return true
                 }
-                if ready {
-                    task.resume()
-                } else {
-                    continuation.resume(throwing: CancellationError())
-                }
+                if ready { task.resume() } else { continuation.resume(throwing: CancellationError()) }
             }
         } onCancel: {
-            task.cancel()
+            self.cancel(task)
         }
+    }
+
+    /// Only called for an allowed, final streaming response. The inspector
+    /// gets the unfiltered metadata separately from the script-facing head.
+    func accept(_ response: Response) throws {
+        let decision = try transfer.withLock { state -> Decision? in
+            if let error = state.error { throw error }
+            state.approved = response
+            defer { state.decision = nil }
+            return state.decision
+        }
+        decision?(.allow)
+    }
+
+    func next(_ task: URLSessionDataTask) async throws -> Data? {
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { reader in
+                let result = transfer.withLock { state -> Result<Data?, Error>? in
+                    if Task.isCancelled { return .failure(CancellationError()) }
+                    if state.reader != nil { return .failure(URLError(.requestBodyStreamExhausted)) }
+                    if !state.body.isEmpty {
+                        let chunk = state.read()
+                        if state.suspended && !state.closed && state.body.count < Self.chunkSize {
+                            state.suspended = false
+                            task.resume()
+                        }
+                        return .success(chunk)
+                    }
+                    if state.finished {
+                        if let error = state.error { return .failure(error) }
+                        return .success(nil)
+                    }
+                    state.reader = reader
+                    return nil
+                }
+                if let result { reader.resume(with: result) }
+            }
+        } onCancel: {
+            self.cancel(task)
+        }
+    }
+
+    func cancel(_ task: URLSessionDataTask) {
+        finish(task, error: CancellationError(), cancel: true)
     }
 
     func urlSession(
@@ -57,24 +144,53 @@ final class ResponseCollector: NSObject, URLSessionDataDelegate {
         didReceive response: URLResponse,
         completionHandler: @escaping @Sendable (URLSession.ResponseDisposition) -> Void
     ) {
-        if response.expectedContentLength > Int64(limit) {
-            transfer.withLock { $0.oversized = true }
+        // A HEAD Content-Length describes the corresponding GET representation.
+        if dataTask.originalRequest?.httpMethod != "HEAD", response.expectedContentLength > Int64(limit) {
+            finish(dataTask, error: BrowserSessionError.responseTooLarge)
             completionHandler(.cancel)
-        } else {
+        } else if !streaming {
             completionHandler(.allow)
+        } else if let http = response as? HTTPURLResponse {
+            let head = transfer.withLock { state -> Head? in
+                guard let head = state.head else { return nil }
+                state.head = nil
+                state.decision = completionHandler
+                return head
+            }
+            if let head { head.resume(returning: (Data(), http)) } else { completionHandler(.cancel) }
+        } else {
+            finish(dataTask, error: BrowserSessionError.nonHTTPResponse(response.url))
+            completionHandler(.cancel)
         }
     }
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        guard !data.isEmpty else { return }
         let overflow = transfer.withLock { state in
-            guard !state.oversized, data.count <= limit - state.body.count else {
-                state.oversized = true
-                return true
-            }
+            guard !state.closed else { return false }
+            guard data.count <= limit - state.count else { return true }
+            state.count += data.count
             state.body.append(data)
+            guard streaming else { return false }
+            if hop?.isRecording == true {
+                state.preview.append(data.prefix(NetworkLog.previewLimit - state.preview.count))
+            }
+            if let reader = state.reader {
+                state.reader = nil
+                reader.resume(returning: state.read())
+            }
+            // Allow one extra read ahead. A delegate callback already in
+            // flight still counts against the cumulative response budget.
+            if !state.suspended && state.body.count >= 2 * Self.chunkSize {
+                state.suspended = true
+                dataTask.suspend()
+            }
             return false
         }
-        if overflow { dataTask.cancel() }
+        if overflow {
+            finish(dataTask, error: BrowserSessionError.responseTooLarge)
+            dataTask.cancel()
+        }
     }
 
     func urlSession(
@@ -86,19 +202,56 @@ final class ResponseCollector: NSObject, URLSessionDataDelegate {
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-        let finished = transfer.withLock { state in
-            defer { state = Transfer() }
+        finish(task, error: error)
+    }
+
+    private func finish(_ task: URLSessionTask, error: Error?, cancel: Bool = false) {
+        let completed = transfer.withLock { state -> Transfer? in
+            if cancel && !state.body.isEmpty {
+                state.body = Data()
+                state.error = error
+            }
+            guard !state.closed else { return nil }
+            state.closed = true
+            state.error = error
+            defer {
+                state.head = nil
+                state.decision = nil
+                if !streaming { state.body = Data() }
+                state.preview = Data()
+                state.approved = nil
+            }
             return state
         }
-        guard let continuation = finished.continuation else { return }
-        if finished.oversized {
-            continuation.resume(throwing: BrowserSessionError.responseTooLarge)
-        } else if let error {
-            continuation.resume(throwing: error)
-        } else if let response = task.response as? HTTPURLResponse {
-            continuation.resume(returning: (finished.body, response))
+        guard let completed else { return }
+        completed.decision?(.cancel)
+        if cancel { task.cancel() }
+        if let response = completed.approved {
+            if let error = completed.error {
+                hop?.fail(error, response: response, decodedSize: completed.count)
+            } else {
+                hop?.finish(response, preview: completed.preview, decodedSize: completed.count)
+            }
+        }
+        // Publish EOF only after the corresponding inspector update. A read
+        // racing that update waits here, without invoking observers under lock.
+        let reader = transfer.withLock { state in
+            state.finished = true
+            defer { state.reader = nil }
+            return state.reader
+        }
+        if let error = completed.error {
+            completed.head?.resume(throwing: error)
+            reader?.resume(throwing: error)
         } else {
-            continuation.resume(throwing: BrowserSessionError.nonHTTPResponse(task.response?.url))
+            if let head = completed.head {
+                if let http = task.response as? HTTPURLResponse {
+                    head.resume(returning: (completed.body, http))
+                } else {
+                    head.resume(throwing: BrowserSessionError.nonHTTPResponse(task.response?.url))
+                }
+            }
+            reader?.resume(returning: nil)
         }
     }
 }

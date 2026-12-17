@@ -2,6 +2,7 @@ import Foundation
 import JavaScript
 import Networking
 import Synchronization
+import WebAssemblyBindings
 
 /// Promise capabilities stay on the owning realm's executor. Only plain requests
 /// and responses cross the boundary to the network session.
@@ -12,45 +13,160 @@ final class ScriptFetches {
         let client: URL
         let referrer: RequestReferrer?
         let method: FetchMethod
+        let headers: AuthorRequestHeaders
         let credentials: ScriptCredentials
         let policy: ResourceRequestPolicy
         let inspector: NetworkLog.Source?
+        let notifyChunks: Bool
+    }
+
+    enum Update {
+        case headers(Response)
+        case bytes(Data)
+        case complete
+        case failure
+        case timeout
+    }
+
+    enum Consumer {
+        case promise(JSHostPromise)
+        case stream((Update) throws -> Void)
+    }
+
+    /// A single reader can attach before or after EOF. Coalescing notifications
+    /// bounds the queue even when an unclaimed body arrives in tiny fragments.
+    final class Body: Sendable {
+        let now: @Sendable () -> ContinuousClock.Instant
+        private let buffer = Mutex(Data())
+        private let signal = AsyncThrowingStream<Void, any Error>.makeStream(
+            bufferingPolicy: .bufferingNewest(1)
+        )
+
+        init(now: @escaping @Sendable () -> ContinuousClock.Instant) {
+            self.now = now
+        }
+
+        func append(_ data: Data) -> Bool {
+            let first = buffer.withLock { bytes in
+                let wasEmpty = bytes.isEmpty
+                bytes.append(data)
+                return wasEmpty
+            }
+            signal.continuation.yield()
+            return first
+        }
+
+        func finish(_ failure: (any Error)? = nil) {
+            if failure != nil { buffer.withLock { $0 = Data() } }
+            signal.continuation.finish(throwing: failure)
+        }
+
+        fileprivate func take() -> Data {
+            buffer.withLock { bytes in
+                defer { bytes = Data() }
+                return bytes
+            }
+        }
+
+        func read(into compilation: WebAssemblyHost.Compilation?) async throws -> Data {
+            for try await _ in signal.stream {
+                try Task.checkCancellation()
+                if let compilation { compilation.append(take()) }
+            }
+            try Task.checkCancellation()
+            return take()
+        }
+    }
+
+    struct Reader {
+        let compilation: WebAssemblyHost.Compilation?
+        let task: Task<Void, Never>
+        let complete: (Result<Data, any Error>) throws -> Void
+    }
+
+    private enum Delivery: Sendable {
+        case head(Response, Body)
+        case progress(Body)
+        case finished(success: Bool)
+        case read(Data?)
     }
 
     private struct Reply: Sendable {
         let id: Int
-        let response: Response?
+        let delivery: Delivery
         let ready: ContinuousClock.Instant
     }
 
     private final class Inbox: Sendable {
         struct State {
+            var remainingBytes = 32 * 1_024 * 1_024
             var replies: [Reply] = []
             var wake: (@Sendable () -> Void)?
         }
         let state = Mutex(State())
 
+        var remainingBytes: Int { state.withLock { $0.remainingBytes } }
+
+        func charge(_ count: Int) throws {
+            try state.withLock {
+                guard count <= $0.remainingBytes else { throw URLError(.dataLengthExceedsMaximum) }
+                $0.remainingBytes -= count
+            }
+        }
+
         func post(_ reply: Reply) {
-            let wake = state.withLock {
-                $0.replies.append(reply)
-                return $0.wake
+            let wake = state.withLock { state -> (@Sendable () -> Void)? in
+                guard !Task.isCancelled else { return nil }
+                state.replies.append(reply)
+                return state.wake
             }
             wake?()
         }
     }
 
+    /// The realm schedules and delivers expirations. The producer also checks
+    /// them so a late chunk cannot be folded into an earlier progress task.
+    private final class Deadlines: Sendable {
+        private let times = Mutex<[Int: ContinuousClock.Instant]>([:])
+
+        var next: (key: Int, value: ContinuousClock.Instant)? {
+            times.withLock { deadlines in
+                deadlines.min { ($0.value, $0.key) < ($1.value, $1.key) }
+            }
+        }
+
+        func set(_ id: Int, deadline: ContinuousClock.Instant?, now: ContinuousClock.Instant) {
+            times.withLock { deadlines in
+                // A timeout that has already elapsed cannot be extended by a late script task.
+                if let previous = deadlines[id], previous <= now { return }
+                deadlines[id] = deadline.map { max(now, $0) }
+            }
+        }
+
+        func expired(_ id: Int, at instant: ContinuousClock.Instant) -> Bool {
+            times.withLock { $0[id].map { $0 < instant } ?? false }
+        }
+
+        func remove(_ id: Int) {
+            times.withLock { $0[id] = nil }
+        }
+    }
+
+    private var deadlines = Deadlines()
     private let inbox = Inbox()
     private var pending: [Request] = []
     private var active: [Int: Task<Void, Never>] = [:]
-    private var promises: [Int: JSHostPromise] = [:]
+    private var consumers: [Int: Consumer] = [:]
     private var response: ScriptResponse?
     private var nextID = 0
-    private var remainingBytes = 32 * 1_024 * 1_024
+    private(set) var readers: [Int: Reader] = [:]
 
-    var hasPending: Bool { !promises.isEmpty }
+    var hasPending: Bool { !consumers.isEmpty || !active.isEmpty || !readers.isEmpty }
     var nextDeadline: ContinuousClock.Instant? {
         guard hasPending else { return nil }
-        return inbox.state.withLock { $0.replies.first?.ready }
+        let ready = inbox.state.withLock { $0.replies.first?.ready }
+        guard let expiry = deadlines.next?.value else { return ready }
+        return min(ready ?? expiry, expiry)
     }
 
     func observe(_ wake: AsyncStream<Void>.Continuation) {
@@ -65,22 +181,40 @@ final class ScriptFetches {
         response = ScriptResponse(in: context)
     }
 
+    @discardableResult
     func enqueue(
-        _ promise: JSHostPromise,
+        _ consumer: Consumer,
         url: URL,
         client: URL,
         referrer: RequestReferrer?,
         method: FetchMethod,
+        headers: AuthorRequestHeaders = .init(),
         credentials: ScriptCredentials,
-        policy: ResourceRequestPolicy,
-        inspector: NetworkLog.Source? = nil
-    ) throws {
-        guard promises.count < 32, remainingBytes > 0 else {
-            inspector?.begin(url, method: method.name).fail(URLError(.dataLengthExceedsMaximum))
-            throw JSError.type("Fetch capacity exceeded")
-        }
+        policy: ScriptPolicy,
+        sameOriginOnly: Bool = false,
+        now: @Sendable () -> ContinuousClock.Instant = { .now },
+        context: JSContext
+    ) throws -> Int {
+        let inspector = policy.network?.source(
+            .fetch,
+            from: client,
+            position: PageConsole.position(in: context),
+            policy: sameOriginOnly && !matchesCSPOrigin(url, client)
+                ? "Same-origin policy" : "Content Security Policy"
+        )
         nextID &+= 1
-        promises[nextID] = promise
+        guard pending.count + active.count < 32, inbox.remainingBytes > 0 else {
+            inspector?.begin(url, method: method.name).fail(URLError(.dataLengthExceedsMaximum))
+            guard case .stream = consumer else { throw JSError.type("Fetch capacity exceeded") }
+            // A rejected asynchronous request still reports failure on a later task.
+            // Bound those queued errors independently of the live network slots.
+            guard consumers.count < 64 else { throw JSError.budgetExceeded("Too many pending responses") }
+            consumers[nextID] = consumer
+            inbox.post(Reply(id: nextID, delivery: .finished(success: false), ready: now()))
+            return nextID
+        }
+        consumers[nextID] = consumer
+        let notifyChunks = if case .stream = consumer { true } else { false }
         pending.append(
             Request(
                 id: nextID,
@@ -88,56 +222,146 @@ final class ScriptFetches {
                 client: client,
                 referrer: referrer,
                 method: method,
+                headers: headers,
                 credentials: credentials,
-                policy: policy,
-                inspector: inspector
+                policy: policy.connectionPolicy(sameOriginOnly: sameOriginOnly),
+                inspector: inspector,
+                notifyChunks: notifyChunks
             )
         )
+        return nextID
+    }
+
+    func setDeadline(_ deadline: ContinuousClock.Instant?, for id: Int, now: ContinuousClock.Instant) {
+        guard case .stream = consumers[id] else { return }
+        deadlines.set(id, deadline: deadline, now: now)
+    }
+
+    func cancel(_ id: Int) {
+        deadlines.remove(id)
+        pending.removeAll { $0.id == id }
+        active.removeValue(forKey: id)?.cancel()
+        consumers.removeValue(forKey: id)
+        inbox.state.withLock { $0.replies.removeAll { $0.id == id } }
     }
 
     /// Start at a task boundary, after any document.cookie writes have committed.
     func startPending(session: BrowserSession, now: @escaping @Sendable () -> ContinuousClock.Instant) {
         while !pending.isEmpty && active.count < 6 {
             let request = pending.removeFirst()
-            active[request.id] = Task { [inbox] in
-                let response = try? await session.fetchScriptResource(
-                    request.url,
-                    from: request.client,
-                    credentials: request.credentials,
-                    referrer: request.referrer,
-                    requestPolicy: request.policy,
-                    method: request.method,
-                    inspector: request.inspector
-                )
-                guard !Task.isCancelled else { return }
-                inbox.post(Reply(id: request.id, response: response, ready: now()))
+            if request.notifyChunks && deadlines.expired(request.id, at: now()) { continue }
+            active[request.id] = Task { [inbox, deadlines] in
+                let body = Body(now: now)
+                do {
+                    let stream = try await session.fetchScriptStream(
+                        request.url,
+                        from: request.client,
+                        credentials: request.credentials,
+                        referrer: request.referrer,
+                        requestPolicy: request.policy,
+                        method: request.method,
+                        headers: request.headers,
+                        inspector: request.inspector,
+                        maxBytes: inbox.remainingBytes
+                    )
+                    try Task.checkCancellation()
+                    inbox.post(Reply(id: request.id, delivery: .head(stream.head, body), ready: now()))
+                    while let chunk = try await stream.next() {
+                        try inbox.charge(chunk.count)
+                        if request.notifyChunks && deadlines.expired(request.id, at: now()) {
+                            throw URLError(.timedOut)
+                        }
+                        // One outstanding notification per body, even for tiny wire fragments.
+                        if body.append(chunk), request.notifyChunks {
+                            inbox.post(Reply(id: request.id, delivery: .progress(body), ready: now()))
+                        }
+                    }
+                    body.finish()
+                    inbox.post(Reply(id: request.id, delivery: .finished(success: true), ready: now()))
+                } catch {
+                    if !request.notifyChunks { body.finish(error) }
+                    inbox.post(Reply(id: request.id, delivery: .finished(success: false), ready: now()))
+                }
             }
         }
     }
 
-    func deliver(before timer: ContinuousClock.Instant?, in context: JSContext) throws -> Bool {
+    func read(
+        _ body: Body,
+        into compilation: WebAssemblyHost.Compilation?,
+        complete: @escaping (Result<Data, any Error>) throws -> Void
+    ) {
+        nextID &+= 1
+        let id = nextID
+        let task = Task { [inbox] in
+            let bytes = try? await body.read(into: compilation)
+            inbox.post(Reply(id: id, delivery: .read(bytes), ready: body.now()))
+        }
+        readers[id] = Reader(compilation: compilation, task: task, complete: complete)
+    }
+
+    func deliver(
+        before timer: ContinuousClock.Instant?,
+        now: ContinuousClock.Instant = .now,
+        in context: JSContext
+    ) throws -> Bool {
         guard hasPending else { return false }
+        let expiry = deadlines.next
+        let cutoff = min(now, timer ?? now)
+        // A completed response already in the inbox wins through the deadline,
+        // even when a long script delayed the document's next networking task.
+        let limit = min(cutoff, expiry?.value ?? cutoff)
         let reply = inbox.state.withLock { state -> Reply? in
-            guard let first = state.replies.first else { return nil }
-            if let timer, timer < first.ready { return nil }
+            guard let first = state.replies.first, first.ready <= limit else { return nil }
             return state.replies.removeFirst()
         }
-        guard let reply, let promise = promises.removeValue(forKey: reply.id) else { return false }
-        active.removeValue(forKey: reply.id)
-        if let result = reply.response, result.data.count <= remainingBytes, let response {
-            remainingBytes -= result.data.count
-            try context.resolve(promise, with: response.value(for: result, in: context))
-        } else {
-            try context.reject(promise, typeError: "Failed to fetch")
+        guard let reply else {
+            guard let expiry, expiry.value <= cutoff, case .stream(let update) = consumers[expiry.key] else {
+                return false
+            }
+            cancel(expiry.key)
+            try update(.timeout)
+            return true
+        }
+        switch reply.delivery {
+        case .head(let head, let body):
+            if case .stream(let update) = consumers[reply.id] {
+                try update(.headers(head))
+            } else if case .promise(let promise) = consumers.removeValue(forKey: reply.id), let response {
+                try context.resolve(
+                    promise,
+                    with: response.value(for: head, body: body, fetches: self, in: context)
+                )
+            }
+        case .progress(let body):
+            if case .stream(let update) = consumers[reply.id] { try update(.bytes(body.take())) }
+        case .finished(let success):
+            deadlines.remove(reply.id)
+            active.removeValue(forKey: reply.id)
+            switch consumers.removeValue(forKey: reply.id) {
+            case .stream(let update): try update(success ? .complete : .failure)
+            case .promise(let promise): try context.reject(promise, typeError: "Failed to fetch")
+            case nil: break
+            }
+        case .read(let bytes):
+            guard let reader = readers.removeValue(forKey: reply.id) else { return false }
+            if let bytes {
+                try reader.complete(.success(bytes))
+            } else {
+                try reader.complete(.failure(JSError.type("Failed to read response body")))
+            }
         }
         return true
     }
 
     func cancelAll() {
         for task in active.values { task.cancel() }
+        for reader in readers.values { reader.task.cancel() }
+        readers.removeAll()
         active.removeAll()
         pending.removeAll()
-        promises.removeAll()
+        consumers.removeAll()
+        deadlines = Deadlines()
         inbox.state.withLock { $0 = Inbox.State() }
     }
 }

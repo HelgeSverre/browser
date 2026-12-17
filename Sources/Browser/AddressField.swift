@@ -8,6 +8,7 @@ import Web
 final class AddressField: NSView, NSTextFieldDelegate {
     static let height = Height.control
 
+    var onFocus: () -> Void = {}
     var onChange: (String) -> Void = { _ in }
     var onCommit: () -> Void = {}
     /// Tab or Shift-Tab pressed in the field. Return true when the page took the keyboard.
@@ -42,7 +43,11 @@ final class AddressField: NSView, NSTextFieldDelegate {
         didSet {
             guard isFocused != oldValue else { return }
             needsDisplay = true
-            if !isFocused { suggestions.close() }
+            if isFocused {
+                onFocus()
+            } else {
+                suggestions.close()
+            }
             render()
         }
     }

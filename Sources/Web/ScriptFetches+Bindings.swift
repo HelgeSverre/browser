@@ -22,7 +22,7 @@ extension ScriptFetches {
                 else { throw JSError.type("Invalid request URL") }
                 let options = try FetchOptions(arguments.dropFirst().first, in: context)
                 try enqueue(
-                    promise,
+                    .promise(promise),
                     url: url,
                     client: client,
                     referrer: (options.referrerPolicy ?? referrerPolicy).map {
@@ -30,14 +30,9 @@ extension ScriptFetches {
                     },
                     method: options.method,
                     credentials: options.credentials,
-                    policy: policy.connectionPolicy(sameOriginOnly: options.sameOriginOnly),
-                    inspector: policy.network?.source(
-                        .fetch,
-                        from: client,
-                        position: PageConsole.position(in: context),
-                        policy: options.sameOriginOnly && !matchesCSPOrigin(url, client)
-                            ? "Same-origin policy" : "Content Security Policy"
-                    )
+                    policy: policy,
+                    sameOriginOnly: options.sameOriginOnly,
+                    context: context
                 )
             } catch {
                 try context.reject(promise, because: error)

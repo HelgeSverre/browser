@@ -363,20 +363,35 @@ final class BookmarkController: NSObject, NSMenuItemValidation {
     /// Delete a bookmark, or a folder with everything in it after asking.
     func delete(_ id: BookmarkID) {
         let tree = store.value
-        guard let bookmark = tree.node(id) else { return }
-        let count = Self.count(in: id, of: tree)
-        guard bookmark.isFolder, count > 0, let host = window?.window else {
+        guard let bookmark = tree.node(id), let parent = tree.parent(of: id) else { return }
+        let removal = Self.subtree(of: bookmark, in: tree)
+        guard removal.count > 1 else {
             store.update { $0.remove(id) }
             return
         }
-        confirmRemoval(BookmarkLook.title(of: bookmark), count, host) { [weak self] confirmed in
-            if confirmed { self?.store.update { $0.remove(id) } }
+        guard let host = window?.window else { return }
+        confirmRemoval(BookmarkLook.title(of: bookmark), removal.count - 1, host) { [weak self] confirmed in
+            guard confirmed else { return }
+            self?.store.update { current in
+                // Another window can edit the folder while the sheet is open. Each folder's
+                // value includes its child IDs, so additions and replacements invalidate consent.
+                guard current.parent(of: id) == parent,
+                    removal.allSatisfy({ current.node($0.id) == $0 })
+                else { return }
+                current.remove(id)
+            }
         }
     }
 
-    /// How many links and folders a folder holds, at every depth.
-    private static func count(in id: BookmarkID, of tree: BookmarkTree) -> Int {
-        tree.children(of: id).reduce(0) { $0 + 1 + count(in: $1.id, of: tree) }
+    /// The item and everything that would be deleted with it.
+    private static func subtree(of root: Bookmark, in tree: BookmarkTree) -> [Bookmark] {
+        var nodes = [root]
+        var index = 0
+        while index < nodes.count {
+            nodes.append(contentsOf: tree.children(of: nodes[index].id))
+            index += 1
+        }
+        return nodes
     }
 
     func move(_ id: BookmarkID, by offset: Int) {

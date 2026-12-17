@@ -27,19 +27,27 @@ final class InlineFrameDocument {
     private(set) var page: Page
     private var document: InlineFrameBudget.Reservation?
     private var body: InlineFrameBudget.Reservation?
-    private var layout: LayoutEngine?
+    fileprivate var layout: LayoutEngine?
     private var painted: LayoutResult?
-    private var viewport: CGSize = .zero
-    private var scroll = 0.0
+    private var viewport: LayoutViewport?
+    fileprivate private(set) var scroll = 0.0
     private var started = false
     private var inlineLoad: ContinuousClock.Instant?
     private(set) var navigation: FrameNavigation?
 
     var isLoading: Bool { navigation != nil || inlineLoad != nil }
-    var ready: ContinuousClock.Instant? { inlineLoad ?? navigation?.ready }
+    var ready: ContinuousClock.Instant? {
+        page.isLoadPending ? nil : inlineLoad ?? navigation?.ready
+    }
 
     init?(source: InlineFrameSource, element: Node, parent: Page) {
-        guard let context = parent.inlineFrameContext.descendant(embeddedBy: parent.url) else { return nil }
+        let sandbox = FrameSandbox.parse(element["sandbox"])
+        guard
+            let context = parent.inlineFrameContext.descendant(
+                embeddedBy: parent.url,
+                sandboxedOrigin: parent.sandboxedOrigin || sandbox?.preservesOrigin != true
+            )
+        else { return nil }
         let markup = if case .srcdoc(let value, _) = source { value } else { "" }
         guard let reservation = context.budget.reserve(documents: 1, bytes: markup.utf8.count)
         else { return nil }
@@ -56,7 +64,7 @@ final class InlineFrameDocument {
         page.prepareInlineFrameDocument()
     }
 
-    func start(parent: Page, session: BrowserSession) {
+    func start(parent: Page, session: BrowserSession, initialViewport: @autoclosure () -> LayoutViewport?) {
         guard !started, document != nil else { return }
         started = true
         guard page.inlineFrameContext.budget.beginNavigation() else { return }
@@ -83,7 +91,7 @@ final class InlineFrameDocument {
             context: page.inlineFrameContext,
             session: session,
             scripting: parent.permitsScripting,
-            viewportWidth: viewport.width,
+            viewport: viewport ?? initialViewport(),
             now: parent.frameClock
         )
     }
@@ -102,17 +110,29 @@ final class InlineFrameDocument {
             layout = nil
             painted = nil
             scroll = 0
+            // Commit the interactive page now so its timers and script replies
+            // can run. Keep the frame load queued until the child's window load.
+            if page.isLoadPending {
+                inlineLoad = page.frameClock()
+                return
+            }
         }
         try element.dispatchEvent(DOMEvent(type: "load"))
     }
 
     func updateAfterTask(_ update: Page.TaskUpdate) -> Bool {
-        if update.needsLayout {
-            // The current hit map belongs to the visible frame until the next paint.
+        // The current hit map belongs to the visible frame until the next paint.
+        return update.applyLayout(to: &layout)
+    }
+
+    func resize(to viewport: LayoutViewport) {
+        if page.viewportDidResize(
+            to: viewport.size,
+            scale: viewport.scale,
+            scrollbarStyle: viewport.scrollbarStyle
+        ) {
             layout = nil
-            return true
         }
-        return layout?.updateUserActions(update.userActions) == true
     }
 
     func displayList(viewport: CGSize, scale: Double, scrollbarStyle: ScrollbarStyle) -> DisplayList {
@@ -121,12 +141,11 @@ final class InlineFrameDocument {
 
     func paint(viewport: CGSize, scale: Double, scrollbarStyle: ScrollbarStyle) -> LayoutResult {
         if let layout {
-            _ = page.viewportDidResize(to: viewport.width)
             layout.resize(to: viewport, scale: scale, scrollbarStyle: scrollbarStyle)
         } else {
             layout = page.makeLayout(viewport: viewport, scale: scale, scrollbarStyle: scrollbarStyle)
         }
-        self.viewport = viewport
+        self.viewport = LayoutViewport(size: viewport, scale: scale, scrollbarStyle: scrollbarStyle)
         guard let layout else { preconditionFailure("inline frame layout was not created") }
         let contentHeight = layout.contentHeight
         scroll = min(max(0, scroll), max(0, contentHeight - viewport.height))
@@ -136,9 +155,9 @@ final class InlineFrameDocument {
     }
 
     func scroll(by delta: Double) -> Bool {
-        guard let painted else { return false }
+        guard let painted, let viewport else { return false }
         let previous = scroll
-        scroll = min(max(0, scroll + delta), max(0, painted.contentHeight - viewport.height))
+        scroll = min(max(0, scroll + delta), max(0, painted.contentHeight - viewport.size.height))
         return scroll != previous
     }
 
@@ -175,7 +194,7 @@ extension Page {
     }
 
     func synchronizeInlineFrames() {
-        let frames = document.descendants.filter { $0.tag == "iframe" }
+        let frames = document.descendants.filter { $0.namespace == .html && $0.tag == "iframe" }
         let active = Set(frames.map(ObjectIdentifier.init))
         let stale = inlineFrames.keys.filter { !active.contains($0) }
         for id in stale {
@@ -194,37 +213,11 @@ extension Page {
 
     func startFrameNavigations(using session: BrowserSession) {
         synchronizeInlineFrames()
-        for child in inlineFrames.values { child.start(parent: self, session: session) }
-    }
-
-    /// The embedding document's load event waits on its children, but an
-    /// outstanding request must not block sibling loads or removal by script.
-    func loadExternalFrames(using session: BrowserSession) async throws {
-        startFrameNavigations(using: session)
-        guard inlineFrames.values.contains(where: \.isLoading) else { return }
-        let (signals, wake) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
-        defer { wake.finish() }
-        var iterator = signals.makeAsyncIterator()
-        do {
-            while inlineFrames.values.contains(where: \.isLoading) {
-                try Task.checkCancellation()
-                let (deadline, _) = observeTasks(wake)
-                if let deadline, deadline <= frameClock() {
-                    _ = try await runDueTask(session: session)
-                    continue
-                }
-                let alarm = deadline.map { time in
-                    Task {
-                        try await Task.sleep(until: time, clock: .continuous)
-                        wake.yield()
-                    }
-                }
-                _ = await iterator.next()
-                alarm?.cancel()
-            }
-        } catch {
-            closeInlineFrames()
-            throw error
+        // Only new external navigations need a measurement. Share one reflow
+        // across every frame starting in this turn.
+        lazy var viewports = clientGeometry?.frameViewports()
+        for (id, child) in inlineFrames {
+            child.start(parent: self, session: session, initialViewport: viewports?[id])
         }
     }
 
@@ -237,32 +230,72 @@ extension Page {
     }
 
     package func compositedFocusTargets(in result: LayoutResult) -> (
-        focus: [FocusTarget], programmatic: [FocusTarget]
+        focus: [FocusTarget], programmatic: [FocusTarget],
+        documentOwners: [ObjectIdentifier: ObjectIdentifier]
     ) {
-        let targets = focusTargets(in: result, origin: .zero)
-        let programmatic = targets.map(\.target)
-        let focus = targets.filter(\.eligible).map(\.target).sorted { lhs, rhs in
-            let lhsIndex = lhs.tabIndex ?? 0
-            let rhsIndex = rhs.tabIndex ?? 0
-            if lhsIndex == 0 || rhsIndex == 0 { return lhsIndex > rhsIndex }
-            return lhsIndex < rhsIndex
+        var focus: [FocusTarget] = []
+        var programmatic: [FocusTarget] = []
+        var documentOwners: [ObjectIdentifier: ObjectIdentifier] = [:]
+        visitFocusTargets(in: result, order: \.focusTargets, origin: .zero) { target, _ in
+            focus.append(target)
         }
-        return (focus, programmatic)
+        visitFocusTargets(in: result, order: \.programmaticFocusTargets, origin: .zero) { target, owner in
+            programmatic.append(target)
+            documentOwners[target.id] = owner
+        }
+        return (focus, programmatic, documentOwners)
     }
 
-    package func documentID(forFocusTarget id: ObjectIdentifier) -> ObjectIdentifier? {
-        if document.descendants.contains(where: { ObjectIdentifier($0) == id }) {
-            return ObjectIdentifier(document)
-        }
-        return inlineFrames.values.lazy.compactMap { $0.page.documentID(forFocusTarget: id) }.first
+    /// Chain a wheel event through enclosing elements and child viewports before
+    /// letting the window scroll. A sibling frame must never consume the event.
+    package func scroll(
+        in documentID: ObjectIdentifier,
+        at nodeID: ObjectIdentifier?,
+        by delta: Double,
+        layout: LayoutEngine?
+    ) -> Bool {
+        scrollWithinDocument(documentID, at: nodeID, by: delta, layout: layout) ?? false
     }
 
-    package func scrollInlineDocument(_ documentID: ObjectIdentifier, by delta: Double) -> Bool {
-        for frame in inlineFrames.values {
-            if ObjectIdentifier(frame.page.document) == documentID { return frame.scroll(by: delta) }
-            if frame.page.scrollInlineDocument(documentID, by: delta) { return true }
+    private func scrollWithinDocument(
+        _ documentID: ObjectIdentifier,
+        at nodeID: ObjectIdentifier?,
+        by delta: Double,
+        layout: LayoutEngine?
+    ) -> Bool? {
+        if ObjectIdentifier(document) == documentID {
+            guard let nodeID else { return false }
+            return layout?.scroll(at: nodeID, by: delta) == true
         }
-        return false
+        for (id, frame) in inlineFrames {
+            if let handled = frame.page.scrollWithinDocument(
+                documentID,
+                at: nodeID,
+                by: delta,
+                layout: frame.layout
+            ) {
+                return handled || frame.scroll(by: delta) || layout?.scroll(at: id, by: delta) == true
+            }
+        }
+        return nil
+    }
+
+    /// Unwind the embedding chain in local CSS pixels, starting in the focused document.
+    package func reveal(_ id: ObjectIdentifier, in result: LayoutResult, layout: LayoutEngine) -> CGRect? {
+        if let target = result.programmaticFocusTargets.first(where: { $0.id == id }) {
+            return layout.reveal(id, rect: target.bounds)
+        }
+        for (element, viewport) in result.embeddedViewports {
+            guard let frame = inlineFrames[element], let child = frame.paintedResult,
+                let childLayout = frame.layout,
+                var rect = frame.page.reveal(id, in: child, layout: childLayout)
+            else { continue }
+            let previous = frame.scroll
+            _ = frame.scroll(by: rect.verticalRevealOffset(in: viewport.size.rect))
+            rect = rect.offsetBy(dx: viewport.minX, dy: viewport.minY - (frame.scroll - previous))
+            return layout.reveal(element, rect: rect)
+        }
+        return nil
     }
 
     private func interactionRegions(
@@ -329,30 +362,37 @@ extension Page {
         }
     }
 
-    private func focusTargets(in result: LayoutResult, origin: CGPoint) -> [(
-        target: FocusTarget, eligible: Bool
-    )] {
-        let programmatic = Dictionary(
-            uniqueKeysWithValues: result.programmaticFocusTargets.map { ($0.id, $0) }
-        )
-        let eligible = Set(result.focusTargets.map(\.id))
-        var targets: [(target: FocusTarget, eligible: Bool)] = []
-        for node in document.descendants {
-            let id = ObjectIdentifier(node)
-            if node.tag == "iframe", let frame = inlineFrames[id], let child = frame.paintedResult,
-                let viewport = result.embeddedViewports[id]
-            {
-                targets.append(
-                    contentsOf: frame.page.focusTargets(
-                        in: child,
-                        origin: viewport.origin.translated(by: origin)
-                    )
+    // Layout supplies both tabindex order and tree order per document. In each
+    // walk an iframe is a placeholder for its child, never an extra Tab stop.
+    private func visitFocusTargets(
+        in result: LayoutResult,
+        order: KeyPath<LayoutResult, [FocusTarget]>,
+        origin: CGPoint,
+        clip: CGRect? = nil,
+        _ visit: (FocusTarget, ObjectIdentifier) -> Void
+    ) {
+        let documentID = ObjectIdentifier(document)
+        for target in result[keyPath: order] {
+            if let viewport = result.embeddedViewports[target.id] {
+                guard let frame = inlineFrames[target.id], let child = frame.paintedResult else { continue }
+                let visible = target.scrollClip?.intersection(viewport) ?? viewport
+                let bounds = visible.offsetBy(dx: origin.x, dy: origin.y)
+                frame.page.visitFocusTargets(
+                    in: child,
+                    order: order,
+                    origin: viewport.origin.translated(by: origin),
+                    clip: clip?.intersection(bounds) ?? bounds,
+                    visit
                 )
-            } else if let target = programmatic[id] {
-                targets.append((translated(target, by: origin), eligible.contains(id)))
+            } else if let clip {
+                var child = translated(target, by: origin)
+                let local = target.scrollClip?.offsetBy(dx: origin.x, dy: origin.y)
+                child.scrollClip = local?.intersection(clip) ?? clip
+                visit(child, documentID)
+            } else {
+                visit(target, documentID)
             }
         }
-        return targets
     }
 
     private func translated(_ target: FocusTarget, by origin: CGPoint) -> FocusTarget {

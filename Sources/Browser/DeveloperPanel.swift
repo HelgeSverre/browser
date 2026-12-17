@@ -401,7 +401,7 @@ final class DeveloperPanelController {
     private func showTool() {
         view.networkIsAvailable = network.isAvailable
         view.tool = chosenTool == .network && !network.isAvailable ? .console : chosenTool
-        network.isShowing = isOpen && view.tool == .network
+        network.isChosen = isOpen && chosenTool == .network
     }
 
     /// Stop listening to the feed and the profile. The window calls this as it closes.
@@ -437,8 +437,14 @@ final class DeveloperPanelController {
 
     private func rowsChanged() {
         view.console.reload()
+        refreshPrompt()
         let counts = ConsoleModel.counts(of: model.rows)
         (errors, warnings) = (counts.errors, counts.warnings)
+    }
+
+    /// A provisional load suspends the visible page without replacing its console.
+    func refreshPrompt() {
+        view.console.refreshPrompt(isLoading: window?.selectedTab?.load == .loading)
     }
 
     // MARK: Actions

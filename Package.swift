@@ -6,6 +6,7 @@ let package = Package(
     platforms: [.macOS(.v15)],
     products: [
         .executable(name: "Browser", targets: ["Browser"]),
+        .executable(name: "Benchmarks", targets: ["BenchmarkCLI"]),
         .executable(name: "js", targets: ["JavaScriptShell"]),
         .executable(name: "Snapshot", targets: ["Snapshot"]),
         .executable(name: "SpecGen", targets: ["SpecGen"]),
@@ -56,8 +57,17 @@ let package = Package(
             name: "Snapshot",
             dependencies: ["Commands", "Web", "Layout", "Rendering", "PixelTest"]
         ),
+        .executableTarget(name: "BenchmarkCLI", dependencies: ["Benchmarks", "Commands"]),
+        .target(
+            name: "Benchmarks",
+            dependencies: [
+                "Commands", "HTML", "DOM", "CSS", "Graphics", "Layout", "Rendering",
+                "JavaScript", "WebAssembly", "Web", "Networking",
+            ]
+        ),
         .executableTarget(name: "SpecGen", dependencies: ["Commands"]),
         .target(name: "ConformanceSupport", dependencies: ["Networking"], path: "Tests/ConformanceSupport"),
+        .testTarget(name: "BenchmarkTests", dependencies: ["Benchmarks"]),
         .testTarget(name: "CommandsTests", dependencies: ["Commands"]),
         .testTarget(name: "JavaScriptShellTests", dependencies: ["JavaScriptShell"]),
         .testTarget(name: "SnapshotTests", dependencies: ["Snapshot", "PixelTest"]),
@@ -74,12 +84,12 @@ let package = Package(
             name: "WebAssemblyBindingsTests",
             dependencies: ["WebAssemblyBindings", "WebAssembly", "JavaScript"]
         ),
-        .testTarget(name: "NetworkingTests", dependencies: ["Networking"]),
+        .testTarget(name: "NetworkingTests", dependencies: ["Networking", "ConformanceSupport"]),
         .testTarget(name: "RenderingTests", dependencies: ["Rendering", "Graphics", "Layout", "HTML"]),
         .testTarget(name: "LayoutTests", dependencies: ["Layout", "Graphics", "CSS", "HTML", "DOM"]),
         .testTarget(
             name: "WebTests",
-            dependencies: ["Web", "Layout", "Graphics", "HTML", "DOM", "Networking"]
+            dependencies: ["Web", "Layout", "Graphics", "HTML", "DOM", "Networking", "ConformanceSupport"]
         ),
         .testTarget(name: "PixelTestTests", dependencies: ["PixelTest"]),
         .testTarget(

@@ -30,6 +30,7 @@ struct InstructionValidator {
         let signature = WebAssemblyFunctionType(parameters: [], results: results)
         controls.append(Frame(kind: .function, signature: signature, opening: 0, height: 0))
         while !controls.isEmpty {
+            if instructions.count.isMultiple(of: 1024), reader.isCancelled() { throw CancellationError() }
             guard !reader.isAtEnd else { throw Failure.missingEnd }
             guard budget.maximumInstructions > 0 else { throw Failure.instructionLimit }
             budget.maximumInstructions -= 1

@@ -58,12 +58,33 @@ import Web
         #expect(body.children.last { $0.tag == "b" }?.textContent == "nested")
     }
 
+    @Test func currentScriptRestoresTheOuterElementThroughScriptCleanup() async throws {
+        let page = Page(
+            html: #"""
+                <title></title><script id=outer>
+                  document.write('<script id=inner>document.title += document.currentScript.id;<\/script>');
+                  document.title += '/' + document.currentScript.id;
+                  Promise.resolve().then(() => document.title += '/' + document.currentScript?.id);
+                  window.onload = () => document.title += '/' + document.currentScript;
+                </script>
+                """#,
+            url: url
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.title == "inner/outer/outer/null")
+        #expect(page.diagnostics.isEmpty)
+    }
+
     @Test func writtenExternalScriptPrecedesLaterWrittenAndOriginalScripts() async throws {
         let page = Page(
             html: #"""
                 <title>start</title><script>
-                  document.write('<script src="data:text/javascript,document.title%2B%3D%271%27"><\/script>');
-                  document.write('<script>document.title += "2"<\/script>');
+                  const external = document.createElement("script");
+                  external.src = "data:text/javascript,document.title%2B%3D%271%27";
+                  document.write(external.outerHTML);
+                  const inline = document.createElement("script");
+                  inline.text = 'if (1 < 2 && 3 > 2) document.title += "2"';
+                  document.write(inline.outerHTML);
                 </script><script>document.title += '3'</script>
                 """#,
             url: url
