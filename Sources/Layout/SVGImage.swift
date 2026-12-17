@@ -23,7 +23,13 @@ enum SVGImage {
         )
     }
 
-    static func rasterize(_ node: Node, size: CGSize, currentColor: Color, sheet: StyleSheet) -> CGImage? {
+    static func rasterize(
+        _ node: Node,
+        size: CGSize,
+        currentColor: Color,
+        sheet: StyleSheet,
+        rootStyle: [String: String]? = nil
+    ) -> CGImage? {
         guard node.tag == "svg", size.width.isFinite, size.height.isFinite,
             size.width > 0, size.height > 0, size.width <= Double(maximumDimension),
             size.height <= Double(maximumDimension)
@@ -57,7 +63,9 @@ enum SVGImage {
             preserveAspectRatio: node["preserveaspectratio"],
             context: context
         )
-        let root = PaintStyle(currentColor: currentColor)
+        var root = PaintStyle(currentColor: currentColor).applying(rootStyle ?? sheet.style(for: node))
+        // The enclosing layout box already composites its computed opacity.
+        if rootStyle != nil { root.opacity = 1 }
         render(node, in: context, style: root, sheet: sheet, depth: 0)
         return context.makeImage()
     }
@@ -65,19 +73,11 @@ enum SVGImage {
     private static func render(
         _ node: Node,
         in context: CGContext,
-        style parent: PaintStyle,
+        style: PaintStyle,
         sheet: StyleSheet,
         depth: Int
     ) {
-        guard depth < 48 else { return }
-        let properties = style(
-            for: node,
-            inherited: parent.inheritedProperties,
-            sheet: sheet,
-            isRoot: depth == 0
-        )
-        let style = parent.applying(properties)
-        guard style.visible else { return }
+        guard depth < 48, style.visible else { return }
         context.saveGState()
         defer { context.restoreGState() }
         if let transform = Transform(node["transform"]) { context.concatenate(transform.affine) }
@@ -102,7 +102,8 @@ enum SVGImage {
         switch node.tag {
         case "svg", "g", "a", "switch":
             for child in node.children where child.tag != "#text" && child.tag != "#comment" {
-                render(child, in: context, style: style, sheet: sheet, depth: depth + 1)
+                let properties = sheet.style(for: child, inheriting: style.properties)
+                render(child, in: context, style: style.applying(properties), sheet: sheet, depth: depth + 1)
             }
         case "defs", "title", "desc", "metadata", "style", "script", "symbol", "marker", "clippath":
             break
@@ -196,25 +197,6 @@ enum SVGImage {
         }
     }
 
-    private static func style(
-        for node: Node,
-        inherited: [String: String],
-        sheet: StyleSheet,
-        isRoot: Bool
-    ) -> [String: String] {
-        var result = inherited
-        // Presentation attributes participate below author declarations.
-        for key in PaintStyle.presentationProperties {
-            if let value = node[key] { result[key] = value }
-        }
-        let author = sheet.style(for: node, inheriting: inherited)
-        for (key, value) in author { result[key] = value }
-        // The outer box already composites root CSS opacity. A presentation
-        // attribute still applies here unless overridden by the cascade.
-        if isRoot, author["opacity"] != nil { result.removeValue(forKey: "opacity") }
-        return result
-    }
-
     private static func applyViewport(
         _ viewBox: ViewBox,
         to viewport: CGSize,
@@ -260,10 +242,6 @@ private struct ViewBox {
 }
 
 private struct PaintStyle {
-    static let presentationProperties: Set<String> = [
-        "color", "display", "visibility", "fill", "fill-opacity", "fill-rule", "stroke", "stroke-opacity",
-        "stroke-width", "stroke-linecap", "stroke-linejoin", "stroke-miterlimit", "opacity", "transform",
-    ]
     var properties: [String: String]
     var currentColor: Color
     var fill: Color?
@@ -277,14 +255,6 @@ private struct PaintStyle {
     var lineJoin: CGLineJoin
     var miterLimit: Double
     var visible: Bool
-
-    var inheritedProperties: [String: String] {
-        let inherited: Set<String> = [
-            "color", "visibility", "fill", "fill-opacity", "fill-rule", "stroke", "stroke-opacity",
-            "stroke-width", "stroke-linecap", "stroke-linejoin", "stroke-miterlimit",
-        ]
-        return properties.filter { inherited.contains($0.key) }
-    }
 
     init(currentColor: Color) {
         properties = [:]

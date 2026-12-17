@@ -177,9 +177,14 @@ extension Engine {
             }
             if !rect.isEmpty {
                 let shadows = box.shadows(in: bounds, radii: radii)
-                for shadow in shadows where !shadow.inset {
+                for var shadow in shadows where !shadow.inset {
                     let margin = shadow.blur * 1.5
                     if shadow.silhouette.insetBy(dx: -margin, dy: -margin).intersects(canvas) {
+                        shadow.coveredByOpaqueBackground =
+                            shadow.blur == 0 && shadow.spread > 0 && box !== canvasSource
+                            && box.border.horizontal == 0 && box.border.vertical == 0
+                            && ["", "border-box"].contains(box["background-clip"].lowercased())
+                            && box.backgroundColor?.w == 1
                         result.displayList.commands.append(.shadow(shadow))
                     }
                 }
@@ -264,7 +269,8 @@ extension Engine {
                             box.node,
                             size: size,
                             currentColor: box.color,
-                            sheet: sheet
+                            sheet: sheet,
+                            rootStyle: box.style
                         ).map(DecodedImage.init)
                     }
                 }

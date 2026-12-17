@@ -167,10 +167,12 @@ struct LanguageSemanticsTests {
         }
         #expect(try graph.evaluate("entry").description == "3")
 
-        let namespaceEntry = try record("import * as values from 'shared'; values.raise(); values.value")
+        let namespaceEntry = try record(
+            "import * as values from 'shared'; values.raise(); values.default + '/' + values.value"
+        )
         let namespaceGraph = try context.makeModuleGraph(records: ["shared": shared, "entry": namespaceEntry])
         { _, request in request }
-        #expect(try namespaceGraph.evaluate("entry").description == "2")
+        #expect(try namespaceGraph.evaluate("entry").description == "1/2")
 
         let relay = try record("export { value as relayed } from 'shared'; export * from 'shared';")
         let relayEntry = try record("import { relayed, value } from 'relay'; relayed + value")
@@ -277,20 +279,30 @@ struct LanguageSemanticsTests {
         func record(_ source: String) throws -> JSModuleRecord {
             try context.parseModule(source, sourceName: "module.js", importMeta: JSObject())
         }
-        let source = try record("export let value = 1; export function raise() { value = 2 }")
+        let source = try record(
+            "export let value = 1; export { value as default }; export function raise() { value = 2 }"
+        )
         let relay = try record(
             "export * as sourceValues from 'source'; export { value as alias } from 'source'; export * from 'source'"
         )
+        let forwarded = try record("export * from 'source'; export { default } from 'source'")
         let identity = try record(
-            "import * as first from 'relay'; import * as second from 'relay'; first.raise(); first === second && first.value + first.alias + first.sourceValues.value"
+            """
+            import * as first from 'relay';
+            import * as second from 'relay';
+            import * as explicit from 'forwarded';
+            first.raise();
+            first === second && first.value === 2 && first.alias === 2 && first.sourceValues.value === 2 &&
+                first.sourceValues.default === 2 && !('default' in first) && explicit.default === 2
+            """
         )
         let graph = try context.makeModuleGraph(records: [
-            "source": source, "relay": relay, "entry": identity,
+            "source": source, "relay": relay, "forwarded": forwarded, "entry": identity,
         ]) {
             _,
             request in request
         }
-        #expect(try graph.evaluate("entry").description == "6")
+        #expect(try graph.evaluate("entry").description == "true")
 
         let readonly = try record("import * as values from 'source'; values.value = 2")
         let readonlyGraph = try context.makeModuleGraph(records: ["source": source, "entry": readonly]) {

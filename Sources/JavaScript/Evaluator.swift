@@ -40,22 +40,68 @@ struct JSSwitchSearch {
     }
 }
 
+/// A for-in loop enumerates one prototype at a time. Snapshot each holder's keys
+/// when it is reached, then check existence and enumerability at each step.
+final class JSPropertyEnumeration: JSReferenceHolder {
+    private var holder: JSObject?
+    private var keys: ArraySlice<String> = []
+    private var visited: Set<String> = []
+
+    init(_ subject: JSValue, using interpreter: JSInterpreter) throws {
+        guard !JSInterpreter.isNullish(subject) else { return }
+        holder = try interpreter.toObject(subject)
+        if let holder { keys = try interpreter.ownStringKeys(holder)[...] }
+    }
+
+    func visitReferences(_ graph: inout JSReferenceGraph) { graph.visit(holder) }
+
+    func next(using interpreter: JSInterpreter) throws -> JSValue? {
+        while let current = holder {
+            while let key = keys.popFirst() {
+                try interpreter.step()
+                guard let property = try interpreter.getOwnProperty(current, .string(key)),
+                    visited.insert(key).inserted, property.enumerable
+                else { continue }
+                return .string(key)
+            }
+            holder = try interpreter.getPrototypeOf(current)
+            if let holder { keys = try interpreter.ownStringKeys(holder)[...] }
+        }
+        return nil
+    }
+}
+
+enum JSIterationSource {
+    case keys(JSPropertyEnumeration)
+    case values(JSIteratorRecord)
+
+    init(_ subject: JSValue, isOf: Bool, using interpreter: JSInterpreter) throws {
+        if isOf {
+            self = .values(try interpreter.getIterator(subject))
+        } else {
+            self = .keys(try JSPropertyEnumeration(subject, using: interpreter))
+        }
+    }
+
+    func next(using interpreter: JSInterpreter) throws -> JSValue? {
+        switch self {
+        case .keys(let keys): return try keys.next(using: interpreter)
+        case .values(let record): return try interpreter.iteratorStep(record)
+        }
+    }
+}
+
 /// The right-hand side of a for-in/of loop sees uninitialized lexical names.
 /// Each iteration binds the same pattern in a fresh environment.
 struct JSIterationBinding {
-    private let target: JSPattern
-    private let mode: JSBindingMode
+    let target: JSPattern
+    let mode: JSBindingMode
     private let names: [String]
 
     init(_ kind: JSVariableKind?, _ target: JSPattern) {
         self.target = target
-        if kind == .let || kind == .const {
-            mode = .lexical(mutable: kind == .let)
-            names = target.boundNames
-        } else {
-            mode = kind == .var ? .variable : .assign
-            names = []
-        }
+        mode = JSBindingMode(kind)
+        names = kind == .let || kind == .const ? target.boundNames : []
     }
 
     func makeScope(_ interpreter: JSInterpreter, in parent: JSScope) -> JSScope {
@@ -283,7 +329,7 @@ extension JSInterpreter {
             try bind(
                 pattern,
                 to: value(),
-                mode: kind == .var ? .variable : .lexical(mutable: kind == .let),
+                mode: JSBindingMode(kind),
                 in: scope
             )
         } else if kind == .var {
@@ -350,42 +396,26 @@ extension JSInterpreter {
             try execute(body, in: binding.bind(item, using: self, in: scope))
         }
 
-        if isOf {
-            let record = try getIterator(subject)
-            while let item = try iteratorStep(record) {
-                let result = Result { try iteration(item) }
-                if let exit = try forOfExit(result, record, labels, &value) { return exit }
-            }
-            return .normal(value)
-        }
-
-        if JSInterpreter.isNullish(subject) { return .normal(.undefined) }
-        var visited: Set<String> = []
-        var current: JSObject? = try toObject(subject)
-        while let holder = current {
-            for key in try ownStringKeys(holder) {
-                try step()
-                // A key is visited once, and only if it still exists when its turn comes.
-                guard let property = try getOwnProperty(holder, .string(key)),
-                    visited.insert(key).inserted, property.enumerable
-                else { continue }
-                if case .exit(let exit) = loopStep(try iteration(.string(key)), labels, &value) {
-                    return exit
-                }
-            }
-            current = try getPrototypeOf(holder)
+        let source = try JSIterationSource(subject, isOf: isOf, using: self)
+        while let item = try source.next(using: self) {
+            let result = Result { try iteration(item) }
+            if let exit = try iterationExit(result, source, labels, &value) { return exit }
         }
         return .normal(value)
     }
 
     /// A normal completion or matching continue advances the iterator. All script
     /// exits close it, with an original throw taking precedence over a close error.
-    func forOfExit(
+    func iterationExit(
         _ result: Result<JSCompletion, Error>,
-        _ record: JSIteratorRecord,
+        _ source: JSIterationSource,
         _ labels: [String],
         _ value: inout JSValue
     ) throws -> JSCompletion? {
+        guard case .values(let record) = source else {
+            if case .exit(let exit) = loopStep(try result.get(), labels, &value) { return exit }
+            return nil
+        }
         if case .failure(let abrupt as JSGeneratorReturn) = result {
             try iteratorClose(record)
             throw abrupt
@@ -547,13 +577,17 @@ extension JSInterpreter {
         }
         var result = strings.first ?? ""
         for (index, expression) in expressions.enumerated() {
-            result += try toString(try evaluate(expression, in: scope))
-            result += strings[index + 1]
-            guard result.utf8.count <= JSInterpreter.maximumStringLength else {
-                throw JSError.range("invalid string length")
-            }
+            try appendSubstitution(evaluate(expression, in: scope), suffix: strings[index + 1], to: &result)
         }
         return .string(result)
+    }
+
+    func appendSubstitution(_ value: JSValue, suffix: String, to result: inout String) throws {
+        result += try toString(value)
+        result += suffix
+        guard result.utf8.count <= JSInterpreter.maximumStringLength else {
+            throw JSError.range("invalid string length")
+        }
     }
 
     private func evaluateTaggedTemplate(_ expression: JSExpression, in scope: JSScope) throws -> JSValue {
@@ -662,12 +696,16 @@ extension JSInterpreter {
         case .new(let callee, let arguments):
             let constructor = try evaluate(callee, in: scope)
             let values = try evaluateList(arguments, in: scope)
-            guard case .object(let object) = constructor, JSInterpreter.isConstructor(object) else {
-                throw JSError.type("\(JSInterpreter.describe(callee)) is not a constructor")
-            }
-            return try construct(object, values)
+            return try construct(callee, constructor: constructor, arguments: values)
         default: preconditionFailure("expression classification changed")
         }
+    }
+
+    func construct(_ callee: JSExpression, constructor: JSValue, arguments: [JSValue]) throws -> JSValue {
+        guard case .object(let object) = constructor, JSInterpreter.isConstructor(object) else {
+            throw JSError.type("\(JSInterpreter.describe(callee)) is not a constructor")
+        }
+        return try construct(object, arguments)
     }
 
     func invoke(
@@ -802,15 +840,19 @@ extension JSInterpreter {
         }
     }
 
+    func deleteMember(_ base: JSValue, _ key: JSValue) throws -> Bool {
+        let name = try propertyKey(key, of: base)
+        let deleted = try deleteProperty(try toObject(base), name)
+        if !deleted, strict { throw JSError.type("cannot delete property '\(name)'") }
+        return deleted
+    }
+
     private func evaluateDelete(_ operand: JSExpression, in scope: JSScope) throws -> Bool {
         switch operand {
         case .member(let object, let key):
             let base = try evaluate(object, in: scope)
             let keyValue = try evaluate(key, in: scope)
-            let name = try propertyKey(keyValue, of: base)
-            let deleted = try deleteProperty(try toObject(base), name)
-            if !deleted, strict { throw JSError.type("cannot delete property '\(name)'") }
-            return deleted
+            return try deleteMember(base, keyValue)
         case .superMember(let key):
             _ = try thisValue(in: scope)
             _ = try evaluate(key, in: scope)
@@ -829,24 +871,50 @@ extension JSInterpreter {
         }
     }
 
-    /// Computes the value a compound assignment stores, or nil when a logical assignment short-circuits.
-    private func combine(
-        _ existing: JSValue,
-        _ operation: String,
-        _ expression: JSExpression,
-        in scope: JSScope
-    ) throws -> JSValue? {
-        switch operation {
-        case "&&=": return JSInterpreter.toBoolean(existing) ? try evaluate(expression, in: scope) : nil
-        case "||=": return JSInterpreter.toBoolean(existing) ? nil : try evaluate(expression, in: scope)
-        case "??=": return JSInterpreter.isNullish(existing) ? try evaluate(expression, in: scope) : nil
+    func assignmentReference(_ target: JSExpression, in scope: JSScope) throws -> JSReference {
+        switch target {
+        case .identifier(let name): return .binding(name, try lookup(name, in: scope))
+        case .member(let object, let key):
+            return .property(try evaluate(object, in: scope), try evaluate(key, in: scope))
+        case .privateMember(let object, let name):
+            return .privateProperty(try evaluate(object, in: scope), try privateName(name, in: scope))
+        case .superMember(let key):
+            return .superProperty(try superReference(key, in: scope))
         default:
-            return try applyBinary(
-                String(operation.dropLast()),
-                existing,
-                try evaluate(expression, in: scope)
-            )
+            // Only a call expression in sloppy code reaches this point.
+            _ = try evaluate(target, in: scope)
+            throw JSError.reference("invalid assignment target")
         }
+    }
+
+    enum AssignmentStep {
+        case shortCircuit(JSValue)
+        /// Only arithmetic and bitwise assignments combine the previous value with the right side.
+        case evaluate(previous: JSValue?)
+    }
+
+    func prepareAssignment(_ reference: inout JSReference, _ operation: String) throws -> AssignmentStep {
+        if operation == "=" { return .evaluate(previous: nil) }
+        let existing = try reference.read(using: self)
+        let assign: Bool
+        switch operation {
+        case "&&=": assign = JSInterpreter.toBoolean(existing)
+        case "||=": assign = !JSInterpreter.toBoolean(existing)
+        case "??=": assign = JSInterpreter.isNullish(existing)
+        default: return .evaluate(previous: existing)
+        }
+        return assign ? .evaluate(previous: nil) : .shortCircuit(existing)
+    }
+
+    func finishAssignment(
+        _ reference: JSReference,
+        _ operation: String,
+        previous: JSValue?,
+        right: JSValue
+    ) throws -> JSValue {
+        let value = try previous.map { try applyBinary(String(operation.dropLast()), $0, right) } ?? right
+        try reference.write(value, using: self)
+        return value
     }
 
     func evaluateAssignment(
@@ -855,60 +923,16 @@ extension JSInterpreter {
         _ expression: JSExpression,
         in scope: JSScope
     ) throws -> JSValue {
-        switch target {
-        case .identifier(let name):
-            let holder = try lookup(name, in: scope)
-            if operation == "=" {
-                let value = try evaluate(expression, in: scope)
-                try writeBinding(name, value, in: holder)
-                return value
-            }
-            guard let holder else { throw JSError.reference("'\(name)' is not defined") }
-            let existing = try readBinding(name, in: holder)
-            guard let value = try combine(existing, operation, expression, in: scope) else { return existing }
-            try writeBinding(name, value, in: holder)
-            return value
-        case .member(let object, let key):
-            let base = try evaluate(object, in: scope)
-            let keyValue = try evaluate(key, in: scope)
-            if operation == "=" {
-                let value = try evaluate(expression, in: scope)
-                try put(base, try propertyKey(keyValue, of: base), value)
-                return value
-            }
-            let name = try propertyKey(keyValue, of: base)
-            let existing = try getValue(base, name)
-            guard let value = try combine(existing, operation, expression, in: scope) else { return existing }
-            try put(base, name, value)
-            return value
-        case .privateMember(let object, let name):
-            let base = try evaluate(object, in: scope)
-            let key = try privateName(name, in: scope)
-            if operation == "=" {
-                let value = try evaluate(expression, in: scope)
-                try privateSet(base, key, value)
-                return value
-            }
-            let existing = try privateGet(base, key)
-            guard let value = try combine(existing, operation, expression, in: scope) else { return existing }
-            try privateSet(base, key, value)
-            return value
-        case .superMember(let key):
-            let reference = try superReference(key, in: scope)
-            if operation == "=" {
-                let value = try evaluate(expression, in: scope)
-                try putSuper(reference, try toPropertyKey(reference.key), value)
-                return value
-            }
-            let name = try toPropertyKey(reference.key)
-            let existing = try getSuper(reference, name)
-            guard let value = try combine(existing, operation, expression, in: scope) else { return existing }
-            try putSuper(reference, name, value)
-            return value
-        default:
-            // Only a call expression in sloppy code reaches this point.
-            _ = try evaluate(target, in: scope)
-            throw JSError.reference("invalid assignment target")
+        var reference = try assignmentReference(target, in: scope)
+        switch try prepareAssignment(&reference, operation) {
+        case .shortCircuit(let value): return value
+        case .evaluate(let previous):
+            return try finishAssignment(
+                reference,
+                operation,
+                previous: previous,
+                right: evaluate(expression, in: scope)
+            )
         }
     }
 

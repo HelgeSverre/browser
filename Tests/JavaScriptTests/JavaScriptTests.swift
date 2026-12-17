@@ -965,9 +965,12 @@ struct JavaScriptTests {
             "(local, await never)",
             "(await never) ? local : local",
             "const pair = [local], next = await never",
+            "const [{ [await never]: item }] = [local]",
+            "[local.item = await never] = [undefined]",
             "label: while (true) { if (await never) break label }",
             "do {} while (await never)",
             "for (const item of [local]) await item.never",
+            "for (const key in local) { const [item = await never] = [] }",
             "for (const item of await never) {}",
             "for (let item = local; ; ) await never",
             "for (let item = local; await never; ) {}",
@@ -1000,6 +1003,38 @@ struct JavaScriptTests {
         #expect(cyclic != nil)
         context.collectCycles()
         #expect(cyclic == nil)
+    }
+
+    @Test("a pending key keeps its source only until destructuring completes")
+    func cyclePassReleasesBoundSource() throws {
+        let context = JSContext()
+        let gate = try context.makePromise()
+        context.setGlobal("gate", value: gate.value)
+        weak var held: JSObject?
+        do {
+            guard case .object(let source) = try context.evaluate("var input = { n: 7 }; input") else {
+                Issue.record("expected an object")
+                return
+            }
+            held = source
+            try context.evaluate(
+                """
+                var result, wait = new Promise(() => {});
+                (async () => {
+                    const { [await gate]: value } = input;
+                    result = value;
+                    await wait;
+                })();
+                input = undefined;
+                """
+            )
+        }
+        context.collectCycles()
+        #expect(held != nil)
+        try context.resolve(gate, with: .string("n"))
+        try context.performMicrotaskCheckpoint()
+        #expect(try context.evaluate("result").description == "7")
+        #expect(held == nil)
     }
 
     @Test("a suspended async body resumes with everything it holds after each cycle pass")

@@ -1495,12 +1495,13 @@ final class JSInterpreter {
         var bodyScope = scope
         if let formals = node.formals {
             for (index, formal) in formals.enumerated() {
-                if formal.isRest {
-                    let rest = makeArray(Array(arguments.dropFirst(index)))
-                    try bind(formal.element.pattern, to: .object(rest), mode: .parameter, in: scope)
-                } else {
-                    try bind(formal.element, mode: .parameter, in: scope) { arguments.at(index) }
+                var value =
+                    formal.isRest
+                    ? .object(makeArray(Array(arguments.dropFirst(index)))) : arguments.at(index)
+                if case .undefined = value, let initializer = formal.element.initializer {
+                    value = try evaluate(initializer, in: scope)
                 }
+                try bind(formal.element.pattern, to: value, mode: .parameter, in: scope)
             }
             // The body gets its own variable environment so that closures in initializers do not see it.
             bodyScope = makeScope(parent: scope)
