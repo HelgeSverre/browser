@@ -151,13 +151,14 @@ extension ScriptBridge {
             guard node.setAttribute(name, value: value) else {
                 throw JSHostException("InvalidCharacterError", "Invalid attribute name")
             }
-            needsLayout = true
+            attributeDidChange(name, on: node)
             return .undefined
         }
         prototype.method("removeAttribute", length: 1) { [weak self] receiver, arguments in
             guard let self else { return .undefined }
             let node = try wrappedElement(from: receiver)
-            if node.removeAttribute(try attributeName(from: arguments)) { needsLayout = true }
+            let name = try attributeName(from: arguments)
+            if node.removeAttribute(name) { attributeDidChange(name, on: node) }
             return .undefined
         }
     }
