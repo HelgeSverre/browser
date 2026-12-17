@@ -805,14 +805,7 @@ struct ViewportTests {
             <iframe srcdoc="
               <select><option>A</option><optgroup label='Other'><option disabled>X</option>
               <option label='B'>B</option></optgroup></select>
-              <a href='#'>Log</a>
-              <script>
-                const link = document.querySelector('a');
-                for (const type of ['change', 'click']) {
-                  document.addEventListener(type, e => link.setAttribute('href',
-                    link.getAttribute('href') + type + e.target.value));
-                }
-              </script>"></iframe>
+              "></iframe>
             """
         try await withSelectionPage(html) { view, window, _ in
             view.zoom = PageZoom(percent: 200)
@@ -837,8 +830,31 @@ struct ViewportTests {
             await view.pageTasks?.value
             await view.drawing?.value
             #expect(opened == ["A", "B"])
-            #expect(view.frameData?.focusTargets.last?.href == "#changeBclickB")
             #expect(view.frameData?.request.scroll == 0)
+        }
+    }
+
+    @Test(arguments: [true, false])
+    func selectMenuDeliversOneClickAfterTheChoice(consumesRelease: Bool) async throws {
+        let html = """
+            <title></title><select><option>A</option><option>B</option></select>
+            <script>
+              for (const type of ["change", "click"]) {
+                document.addEventListener(type, e => document.title += type + e.target.value);
+              }
+            </script>
+            """
+        try await withSelectionPage(html) { view, _, _ in
+            let bounds = try #require(view.frameData?.focusTargets.first?.bounds)
+            var title: String?
+            view.onDocumentUpdate = { if let next = $0.title { title = next } }
+            view.showSelectMenu = { picker, _, _ in picker.menu.performActionForItem(at: 1) }
+            view.mouseDown(with: try mouseEvent(.leftMouseDown, in: view, at: bounds))
+            if !consumesRelease {
+                view.mouseUp(with: try mouseEvent(.leftMouseUp, in: view, at: bounds))
+            }
+            await view.pageTasks?.value
+            #expect(title == "changeBclickB")
         }
     }
 
