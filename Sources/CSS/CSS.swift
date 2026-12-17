@@ -292,7 +292,8 @@ public struct StyleSheet: Sendable {
     public struct MatchedRules: Sendable {
         fileprivate let rules: [SelectorRule]
         fileprivate let inline: [Declaration]
-        package var isEmpty: Bool { rules.isEmpty && inline.isEmpty }
+        fileprivate let presentation: [Declaration]
+        package var isEmpty: Bool { rules.isEmpty && inline.isEmpty && presentation.isEmpty }
     }
 
     /// Matches ordinary element rules or the generated pseudo-element attached
@@ -300,13 +301,14 @@ public struct StyleSheet: Sendable {
     /// continue to match the originating DOM node.
     public func match(_ node: Node, pseudoElement: String? = nil) -> MatchedRules {
         if let pseudoElement, node.tag.hasPrefix("#") || !generatedElements.contains(pseudoElement) {
-            return MatchedRules(rules: [], inline: [])
+            return MatchedRules(rules: [], inline: [], presentation: [])
         }
         return MatchedRules(
             rules: matchingRules(for: node).filter {
                 $0.selector.pseudoElement == pseudoElement && $0.selector.matchesOriginating(node)
             },
-            inline: pseudoElement == nil ? node["style"].map(CSSParser.declarations) ?? [] : []
+            inline: pseudoElement == nil ? node["style"].map(CSSParser.declarations) ?? [] : [],
+            presentation: node.namespace == .svg && pseudoElement == nil ? svgPresentation(node) : []
         )
     }
 
@@ -335,6 +337,19 @@ public struct StyleSheet: Sendable {
         including includes: (Declaration) -> Bool = { _ in true }
     ) -> [String: [Candidate]] {
         var candidates: [String: [Candidate]] = [:]
+        // SVG 2 §6.6. Presentation attributes precede every author rule, including layered rules.
+        for declaration in matched.presentation where includes(declaration) {
+            candidates[declaration.name] = [
+                Candidate(
+                    declaration: declaration,
+                    layer: .unlayered,
+                    inline: false,
+                    origin: .presentation,
+                    specificity: 0,
+                    order: 0
+                )
+            ]
+        }
         var sourceOrder = 0
         for rule in matched.rules where rule.mediaMatches(viewportWidth) {
             let specificity = rule.selector.specificity
@@ -371,16 +386,13 @@ public struct StyleSheet: Sendable {
 
     public func style(for matched: MatchedRules, inheriting parent: [String: String]) -> [String: String] {
         let candidates = cascadeCandidates(for: matched)
-        var result: [String: String] = [:]
-        var deferred: [Declaration] = []
-        for property in inheritedProperties {
-            if let value = parent[property] { result[property] = value }
-        }
         // Unregistered custom properties inherit universally. A registration can
         // opt out while still exposing its initial value to var().
-        for (name, value) in parent where name.hasPrefix("--") {
-            if registeredProperties[name]?.inherits ?? true { result[name] = value }
+        var result = parent.filter { name, _ in
+            if name.hasPrefix("--") { return registeredProperties[name]?.inherits ?? true }
+            return inheritedProperties.contains(name)
         }
+        var deferred: [Declaration] = []
         for (name, choices) in candidates {
             guard let winner = choices.max(by: { $0.precedes($1) }) else { continue }
             let keyword = winner.declaration.value.lowercased()
@@ -564,21 +576,39 @@ package struct UserActionMatcher {
         actions = candidates.reduce(into: []) { $0.formUnion($1.actions) }
     }
 
-    /// Updates only selectors that observe the changed state. A false result
-    /// leaves the existing layout and display list valid.
-    package mutating func matchesChanged(for changes: UserActionState) -> Bool {
-        guard !actions.isDisjoint(with: changes) else { return false }
-        var changed = false
+    /// Report the elements whose selector matches changed, including those without layout boxes.
+    package mutating func changedElements(for changes: UserActionState) -> [Node] {
+        guard !actions.isDisjoint(with: changes) else { return [] }
+        var changed: [Node] = []
         for index in candidates.indices where !candidates[index].actions.isDisjoint(with: changes) {
             let matches = candidates[index].selector.matchesOriginating(candidates[index].node)
-            changed = changed || matches != candidates[index].matches
+            if matches != candidates[index].matches { changed.append(candidates[index].node) }
             candidates[index].matches = matches
         }
         return changed
     }
 }
 
-private let inheritedProperties: Set<String> = [
+private let svgPaintProperties: Set<String> = [
+    "fill", "fill-opacity", "fill-rule", "stroke", "stroke-opacity", "stroke-width",
+    "stroke-linecap", "stroke-linejoin", "stroke-miterlimit",
+]
+private let svgPresentationProperties = svgPaintProperties.union([
+    "color", "display", "visibility", "opacity",
+])
+
+private func svgPresentation(_ node: Node) -> [Declaration] {
+    svgPresentationProperties.compactMap { name in
+        guard let raw = node[name] else { return nil }
+        let text = CSSComponentScanner.strippingComments(raw).trimmingCharacters(in: .cssWhitespace)
+        guard let value = CSSComponentScanner.declarationValue(text, custom: false), !value.important,
+            let normalized = CSSPropertyValue.normalized(value.text, for: name)
+        else { return nil }
+        return Declaration(name: name, value: normalized, important: false)
+    }
+}
+
+private let inheritedProperties = svgPaintProperties.union([
     "accent-color", "color", "cursor", "pointer-events", "direction", "font-family", "font-size",
     "font-style",
     "font-variant",
@@ -588,7 +618,7 @@ private let inheritedProperties: Set<String> = [
     "word-spacing", "word-break", "overflow-wrap",
     "list-style", "list-style-image", "list-style-position", "list-style-type", "quotes",
     "image-rendering",
-]
+])
 
 struct Declaration: Sendable {
     let name: String
@@ -703,7 +733,7 @@ private struct SelectorRule: Sendable {
     func mediaMatches(_ width: Double) -> Bool { media?.matches(width) ?? true }
 }
 
-private enum Origin: Int, Sendable { case userAgent, author }
+private enum Origin: Int, Sendable { case userAgent, presentation, author }
 private struct Candidate {
     let declaration: Declaration
     var important: Bool { declaration.important }

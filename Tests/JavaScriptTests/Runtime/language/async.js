@@ -111,6 +111,74 @@ describe("async functions", () => {
             .then(results => expect(results).toEqual([[6, 5, "undefined"], [9, 8, "undefined"]]));
     });
 
+    test("pattern keys, getters and lazy defaults resume once in binding order", async () => {
+        const trace = [];
+        const key = { toString() { trace.push("key"); return "items"; } };
+        const source = {
+            get items() { trace.push("get"); return [3]; },
+            get extra() { trace.push("rest"); return 4; }
+        };
+        const {
+            [await key]: [x = await trace.push("skipped"), y = await (trace.push(x), x + 2)],
+            ...rest
+        } = await source;
+        expect(trace).toEqual(["key", "get", 3, "rest"]);
+        expect([x, y, rest]).toEqual([3, 5, { extra: 4 }]);
+        async function read(values) {
+            let [a = await 2, b = await a, c = await c] = values;
+            return [a, b, c];
+        }
+        expect(await read([undefined, undefined, 9])).toEqual([2, 2, 9]);
+        expect(await read([]).catch(e => e.name)).toBe("ReferenceError");
+    });
+
+    test("a pending default keeps the iterator open until binding finishes or rejects", async () => {
+        const trace = [];
+        function* items() {
+            try { trace.push("first"); yield; trace.push("next"); yield 4; }
+            finally { trace.push("close"); }
+        }
+        async function read(input) {
+            const [x = await input, y] = items();
+            return [x, y];
+        }
+        const result = read(3);
+        expect(trace).toEqual(["first"]);
+        expect(await result).toEqual([3, 4]);
+        expect(await read(Promise.reject("failed")).catch(e => e)).toBe("failed");
+        expect(trace).toEqual(["first", "next", "close", "first", "close"]);
+    });
+
+    test("destructuring assignments keep the target and return the original source", async () => {
+        const first = {}, second = {}, source = {};
+        let target = first;
+        const result = ({ [await "k"]: target[await (target = second, "value")] = await 7 } = source);
+        expect(result).toBe(source);
+        expect([first.value, second.value]).toEqual([7, undefined]);
+        let n;
+        expect([...([n = await 3] = [5]), n]).toEqual([5, 5]);
+    });
+
+    test("for-in resumes pattern defaults without revisiting deleted or inherited keys", async () => {
+        const source = { __proto__: { a: 3, c: 4 }, a: 1, b: 2 };
+        const entries = [];
+        for (const key in source) {
+            const [value = await key] = key === "a" ? [7] : [];
+            delete source.b;
+            entries.push([key, value]);
+        }
+        expect(entries).toEqual([["a", 7], ["c", "c"]]);
+    });
+
+    test("delete resolves a computed reference without reading the property", async () => {
+        for (const input of [[7], []]) {
+            const target = { get x() { throw "read"; } };
+            let name;
+            delete target[([name = await 3] = input, "x")];
+            expect([name, "x" in target]).toEqual([input.length ? 7 : 3, false]);
+        }
+    });
+
     test("rejection skips binding and a throwing default closes the iterator before rejecting", () => {
         const trace = [];
         const items = {
@@ -169,8 +237,8 @@ describe("async functions", () => {
         const trace = [];
         async function caught() {
             try {
-                await Promise.reject("reason");
-            } catch (error) {
+                await Promise.reject({ message: "reason" });
+            } catch ({ [await "message"]: error }) {
                 trace.push(error);
                 return await Promise.resolve("caught");
             } finally {
@@ -287,14 +355,14 @@ describe("async functions", () => {
     test("for-of resumes each iteration with its own bindings", () => {
         async function collect(items) {
             const read = [];
-            outer: for (const [value] of await items) {
+            outer: for (const [value = await 4] of await items) {
                 if (await (value === 2)) continue outer;
                 read.push(() => value);
             }
             return read.map(get => get());
         }
-        return Promise.all([collect([]), collect([[1], [2], [3]])]).then(results => {
-            expect(results).toEqual([[], [1, 3]]);
+        return Promise.all([collect([]), collect([[1], [2], [], [3]])]).then(results => {
+            expect(results).toEqual([[], [1, 4, 3]]);
         });
     });
 
