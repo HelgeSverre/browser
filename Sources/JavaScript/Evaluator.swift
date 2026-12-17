@@ -692,12 +692,16 @@ extension JSInterpreter {
         case .new(let callee, let arguments):
             let constructor = try evaluate(callee, in: scope)
             let values = try evaluateList(arguments, in: scope)
-            guard case .object(let object) = constructor, JSInterpreter.isConstructor(object) else {
-                throw JSError.type("\(JSInterpreter.describe(callee)) is not a constructor")
-            }
-            return try construct(object, values)
+            return try construct(callee, constructor: constructor, arguments: values)
         default: preconditionFailure("expression classification changed")
         }
+    }
+
+    func construct(_ callee: JSExpression, constructor: JSValue, arguments: [JSValue]) throws -> JSValue {
+        guard case .object(let object) = constructor, JSInterpreter.isConstructor(object) else {
+            throw JSError.type("\(JSInterpreter.describe(callee)) is not a constructor")
+        }
+        return try construct(object, arguments)
     }
 
     func invoke(
@@ -832,15 +836,19 @@ extension JSInterpreter {
         }
     }
 
+    func deleteMember(_ base: JSValue, _ name: JSPropertyKey) throws -> Bool {
+        let deleted = try deleteProperty(try toObject(base), name)
+        if !deleted, strict { throw JSError.type("cannot delete property '\(name)'") }
+        return deleted
+    }
+
     private func evaluateDelete(_ operand: JSExpression, in scope: JSScope) throws -> Bool {
         switch operand {
         case .member(let object, let key):
             let base = try evaluate(object, in: scope)
             let keyValue = try evaluate(key, in: scope)
             let name = try propertyKey(keyValue, of: base)
-            let deleted = try deleteProperty(try toObject(base), name)
-            if !deleted, strict { throw JSError.type("cannot delete property '\(name)'") }
-            return deleted
+            return try deleteMember(base, name)
         case .superMember(let key):
             _ = try thisValue(in: scope)
             _ = try evaluate(key, in: scope)

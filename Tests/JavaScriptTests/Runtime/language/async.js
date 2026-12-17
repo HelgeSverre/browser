@@ -170,6 +170,15 @@ describe("async functions", () => {
         expect(entries).toEqual([["a", 7], ["c", "c"]]);
     });
 
+    test("delete resolves a computed reference without reading the property", async () => {
+        for (const input of [[7], []]) {
+            const target = { get x() { throw "read"; } };
+            let name;
+            delete target[([name = await 3] = input, "x")];
+            expect([name, "x" in target]).toEqual([input.length ? 7 : 3, false]);
+        }
+    });
+
     test("rejection skips binding and a throwing default closes the iterator before rejecting", () => {
         const trace = [];
         const items = {

@@ -1064,6 +1064,15 @@ final class JSAsyncExecution: JSReferenceHolder {
                     }
                 }
             }
+        case .unary("delete", .member(let object, let key)):
+            evaluateMember(object, key) { [unowned self] result in
+                completion(
+                    self.strictResult {
+                        let (base, name) = try result.get()
+                        return .boolean(try self.interpreter.deleteMember(base, name))
+                    }
+                )
+            }
         case .unary(let operation, let operand):
             evaluate(operand) { [unowned self] result in
                 switch result {
@@ -1121,7 +1130,7 @@ final class JSAsyncExecution: JSReferenceHolder {
                 }
             }
         case .assignment(let target, let operation, let value):
-            captureAssignmentReference(target, operation: operation) { [unowned self] reference in
+            captureAssignmentReference(target) { [unowned self] reference in
                 switch reference {
                 case .failure(let error): completion(.failure(error))
                 case .success(let reference):
@@ -1134,80 +1143,25 @@ final class JSAsyncExecution: JSReferenceHolder {
                 }
             }
         case .call(let callee, let arguments, let position):
-            evaluateCallee(callee) { [unowned self] target in
-                switch target {
-                case .failure(let error): completion(.failure(error))
-                case .success(let target):
-                    let depth = self.keep(.value(target.0), .value(target.1))
-                    self.evaluateArguments(arguments) { [unowned self] result in
-                        let function = self.value(at: depth)
-                        let this = self.value(at: depth + 1)
-                        self.release(from: depth)
-                        switch result {
-                        case .success(let values):
-                            completion(
-                                Result {
-                                    guard JSInterpreter.isCallable(function) else {
-                                        throw JSError.type("value is not a function")
-                                    }
-                                    return try self.interpreter.at(position) {
-                                        try self.interpreter.call(function, this: this, values)
-                                    }
-                                }
-                            )
-                        case .failure(let error): completion(.failure(error))
-                        }
-                    }
+            evaluateInvocation(callee, arguments, completion: completion) {
+                [unowned self] function, receiver, values in
+                try self.interpreter.at(position) {
+                    try self.interpreter.invoke(
+                        callee,
+                        function: function,
+                        this: receiver,
+                        arguments: values,
+                        in: self.scope
+                    )
                 }
             }
-        case .member(let object, let key):
-            evaluate(object) { [unowned self] objectResult in
-                switch objectResult {
-                case .failure(let error): completion(.failure(error))
-                case .success(let base):
-                    let depth = self.keep(.value(base))
-                    self.evaluate(key) { [unowned self] keyResult in
-                        let base = self.value(at: depth)
-                        self.release(from: depth)
-                        completion(
-                            keyResult.flatMap { key in
-                                Result {
-                                    try self.interpreter.getValue(
-                                        base,
-                                        self.interpreter.propertyKey(key, of: base)
-                                    )
-                                }
-                            }
-                        )
-                    }
-                }
+        case .new(let callee, let arguments):
+            evaluateInvocation(callee, arguments, completion: completion) {
+                [unowned self] constructor, _, values in
+                try self.interpreter.construct(callee, constructor: constructor, arguments: values)
             }
-        case .optionalMember(let object, let key):
-            evaluate(object) { [unowned self] objectResult in
-                switch objectResult {
-                case .failure(let error): completion(.failure(error))
-                case .success(let base):
-                    guard !JSInterpreter.isNullish(base) else {
-                        completion(.failure(JSOptionalChainExit()))
-                        return
-                    }
-                    let depth = self.keep(.value(base))
-                    self.evaluate(key) { [unowned self] keyResult in
-                        let base = self.value(at: depth)
-                        self.release(from: depth)
-                        completion(
-                            keyResult.flatMap { key in
-                                Result {
-                                    try self.interpreter.getValue(
-                                        base,
-                                        self.interpreter.propertyKey(key, of: base)
-                                    )
-                                }
-                            }
-                        )
-                    }
-                }
-            }
+        case .member, .optionalMember:
+            evaluateCallee(expression) { completion($0.map { $0.0 }) }
         case .optionalChain(let chain):
             evaluate(chain) { result in
                 if case .failure(let error) = result, error is JSOptionalChainExit {
@@ -1217,34 +1171,10 @@ final class JSAsyncExecution: JSReferenceHolder {
                 }
             }
         case .optionalCall(let callee, let arguments, let position):
-            evaluateCallee(callee) { [unowned self] target in
-                switch target {
-                case .failure(let error): completion(.failure(error))
-                case .success(let target):
-                    guard !JSInterpreter.isNullish(target.0) else {
-                        completion(.failure(JSOptionalChainExit()))
-                        return
-                    }
-                    let depth = self.keep(.value(target.0), .value(target.1))
-                    self.evaluateArguments(arguments) { [unowned self] result in
-                        let function = self.value(at: depth)
-                        let this = self.value(at: depth + 1)
-                        self.release(from: depth)
-                        switch result {
-                        case .failure(let error): completion(.failure(error))
-                        case .success(let values):
-                            completion(
-                                self.strictResult {
-                                    guard JSInterpreter.isCallable(function) else {
-                                        throw JSError.type("value is not a function")
-                                    }
-                                    return try self.interpreter.at(position) {
-                                        try self.interpreter.call(function, this: this, values)
-                                    }
-                                }
-                            )
-                        }
-                    }
+            evaluateInvocation(callee, arguments, optional: true, completion: completion) {
+                [unowned self] function, receiver, values in
+                try self.interpreter.at(position) {
+                    try self.interpreter.call(function, this: receiver, values)
                 }
             }
         case .array(let elements):
@@ -1325,59 +1255,79 @@ final class JSAsyncExecution: JSReferenceHolder {
         drive()
     }
 
+    /// Calls and constructions both evaluate the target before the arguments.
+    private func evaluateInvocation(
+        _ callee: JSExpression,
+        _ arguments: [JSExpression],
+        optional: Bool = false,
+        completion: @escaping (Result<JSValue, Error>) -> Void,
+        invoke: @escaping (JSValue, JSValue, [JSValue]) throws -> JSValue
+    ) {
+        evaluateCallee(callee) { [unowned self] target in
+            switch target {
+            case .failure(let error): completion(.failure(error))
+            case .success(let (function, receiver)):
+                if optional, JSInterpreter.isNullish(function) {
+                    completion(.failure(JSOptionalChainExit()))
+                    return
+                }
+                let depth = self.keep(.value(function), .value(receiver))
+                self.evaluateArguments(arguments) { [unowned self] result in
+                    let function = self.value(at: depth)
+                    let receiver = self.value(at: depth + 1)
+                    self.release(from: depth)
+                    completion(self.strictResult { try invoke(function, receiver, result.get()) })
+                }
+            }
+        }
+    }
+
+    /// Reads and calls use the value of a reference. Assignment and delete need
+    /// the reference itself and must not invoke a getter.
+    private func evaluateMember(
+        _ object: JSExpression,
+        _ key: JSExpression,
+        optional: Bool = false,
+        completion: @escaping (Result<(JSValue, JSPropertyKey), Error>) -> Void
+    ) {
+        evaluate(object) { [unowned self] result in
+            switch result {
+            case .failure(let error): completion(.failure(error))
+            case .success(let base):
+                if optional, JSInterpreter.isNullish(base) {
+                    completion(.failure(JSOptionalChainExit()))
+                    return
+                }
+                let depth = self.keep(.value(base))
+                self.evaluate(key) { [unowned self] result in
+                    let base = self.value(at: depth)
+                    self.release(from: depth)
+                    completion(
+                        self.strictResult { (base, try self.interpreter.propertyKey(result.get(), of: base)) }
+                    )
+                }
+            }
+        }
+    }
+
     private func evaluateCallee(
         _ expression: JSExpression,
         completion: @escaping (Result<(JSValue, JSValue), Error>) -> Void
     ) {
+        unowned let frame = self
+        func read(_ result: Result<(JSValue, JSPropertyKey), Error>) {
+            completion(
+                frame.strictResult {
+                    let (receiver, key) = try result.get()
+                    return (try frame.interpreter.getValue(receiver, key), receiver)
+                }
+            )
+        }
         switch expression {
         case .member(let object, let key):
-            evaluate(object) { [unowned self] objectResult in
-                switch objectResult {
-                case .failure(let error): completion(.failure(error))
-                case .success(let receiver):
-                    let depth = self.keep(.value(receiver))
-                    self.evaluate(key) { [unowned self] keyResult in
-                        let receiver = self.value(at: depth)
-                        self.release(from: depth)
-                        switch keyResult {
-                        case .failure(let error): completion(.failure(error))
-                        case .success(let key):
-                            completion(
-                                Result {
-                                    let property = try self.interpreter.propertyKey(key, of: receiver)
-                                    return (try self.interpreter.getValue(receiver, property), receiver)
-                                }
-                            )
-                        }
-                    }
-                }
-            }
+            evaluateMember(object, key, completion: read)
         case .optionalMember(let object, let key):
-            evaluate(object) { [unowned self] objectResult in
-                switch objectResult {
-                case .failure(let error): completion(.failure(error))
-                case .success(let receiver):
-                    guard !JSInterpreter.isNullish(receiver) else {
-                        completion(.failure(JSOptionalChainExit()))
-                        return
-                    }
-                    let depth = self.keep(.value(receiver))
-                    self.evaluate(key) { [unowned self] keyResult in
-                        let receiver = self.value(at: depth)
-                        self.release(from: depth)
-                        switch keyResult {
-                        case .failure(let error): completion(.failure(error))
-                        case .success(let key):
-                            completion(
-                                self.strictResult {
-                                    let property = try self.interpreter.propertyKey(key, of: receiver)
-                                    return (try self.interpreter.getValue(receiver, property), receiver)
-                                }
-                            )
-                        }
-                    }
-                }
-            }
+            evaluateMember(object, key, optional: true, completion: read)
         case .optionalChain(let chain):
             evaluateCallee(chain) { result in
                 if case .failure(let error) = result, error is JSOptionalChainExit {
@@ -1395,31 +1345,13 @@ final class JSAsyncExecution: JSReferenceHolder {
 
     private func captureAssignmentReference(
         _ target: JSExpression,
-        operation: String,
         completion: @escaping (Result<AssignmentReference, Error>) -> Void
     ) {
         switch target {
         case .identifier(let name):
             completion(Result { .binding(name, try interpreter.lookup(name, in: scope)) })
         case .member(let object, let key):
-            evaluate(object) { [unowned self] objectResult in
-                switch objectResult {
-                case .failure(let error): completion(.failure(error))
-                case .success(let base):
-                    let depth = self.keep(.value(base))
-                    self.evaluate(key) { [unowned self] keyResult in
-                        let base = self.value(at: depth)
-                        self.release(from: depth)
-                        switch keyResult {
-                        case .failure(let error): completion(.failure(error))
-                        case .success(let key):
-                            completion(
-                                Result { .property(base, try self.interpreter.propertyKey(key, of: base)) }
-                            )
-                        }
-                    }
-                }
-            }
+            evaluateMember(object, key) { completion($0.map { .property($0.0, $0.1) }) }
         default:
             completion(.failure(JSError.reference("invalid assignment target")))
         }

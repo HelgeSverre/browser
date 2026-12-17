@@ -94,6 +94,24 @@ describe("synchronous generators", () => {
         expect(trace).toEqual(["inner", "outer"]);
     });
 
+    test("constructor arguments and direct eval preserve skipped and taken defaults", () => {
+        function* construct(input) {
+            let x;
+            return new Array(([x = yield 1] = input), ...[x]);
+        }
+        function* read(input) {
+            let x, local = 7;
+            return eval(([x = yield 1] = input, "local + x"));
+        }
+        expect(construct([7]).next().value).toEqual([[7], 7]);
+        expect(read([2]).next().value).toBe(9);
+        const make = construct([]), lookup = read([]);
+        expect(make.next().value).toBe(1);
+        expect(make.next(3).value).toEqual([[], 3]);
+        expect(lookup.next().value).toBe(1);
+        expect(lookup.next(4).value).toBe(11);
+    });
+
     test("return continues through a yielding finally block", () => {
         function* protected() {
             try {
