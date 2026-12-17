@@ -4,53 +4,12 @@ import Networking
 import Profile
 import Workspace
 
-/// Holds every tab's viewport at the page size, and the view of every tab that shows an internal
-/// page. Only the selected tab's content is visible, so a background tab still loads and lays out
-/// at the real width.
-@MainActor
-final class PageContainer: NSView {
-    override init(frame: NSRect) {
-        super.init(frame: frame)
-        setAccessibilityIdentifier("page-container")
-    }
-
-    required init?(coder: NSCoder) { nil }
-
-    override func isAccessibilityElement() -> Bool { true }
-    override func accessibilityRole() -> NSAccessibility.Role? { .group }
-    override func accessibilityLabel() -> String? { "Page" }
-    override func isAccessibilityEnabled() -> Bool { true }
-
-    /// A view laid over every page, such as the address of a hovered link. Pages are added below it.
-    var overlay: NSView? {
-        didSet {
-            oldValue?.removeFromSuperview()
-            if let overlay { addSubview(overlay) }
-        }
-    }
-
-    /// Add a tab's viewport or internal page view, hidden and filling the page.
-    func add(_ content: NSView) {
-        content.translatesAutoresizingMaskIntoConstraints = true
-        content.autoresizingMask = [.width, .height]
-        content.frame = bounds
-        content.isHidden = true
-        if let overlay {
-            addSubview(content, positioned: .below, relativeTo: overlay)
-        } else {
-            addSubview(content)
-        }
-    }
-}
-
 /// One window with many tabs. The window owns everything on screen: the strip, the toolbar,
 /// the single address field, keyboard focus and the title. Tabs report changes and the window
 /// applies them only for the selected tab.
 @MainActor
-final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValidation,
-    TabHost
-{
-    private weak var browser: Browser?
+final class BrowserWindow: NSWindowController, NSWindowDelegate, TabHost {
+    private(set) weak var browser: Browser?
     private let session: BrowserSession
     let profile: UserProfile
     private var settingsObservation: Profile.Observation?
@@ -80,7 +39,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
     private(set) var tabs: [TabID: BrowserTab] = [:]
     var selectedTab: BrowserTab? { strip.selected.flatMap { tabs[$0] } }
     /// The tab whose viewport is visible. It differs from `selectedTab` only inside `present()`.
-    private var shown: BrowserTab?
+    private(set) var shown: BrowserTab?
     let tabStrip = TabStripView()
     let toolbar = ToolbarView()
     var address: AddressField { toolbar.address }
@@ -102,122 +61,6 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
     var groupEditor: TabGroupEditor?
     /// The panel that lists this window's tabs.
     let tabSearch = TabSearch()
-
-    static let commands =
-        [
-            MenuCommand(menu: .file, title: "New Tab", action: #selector(newTab(_:)), key: "t"),
-            .separator(in: .file),
-            MenuCommand(menu: .file, title: "Close Tab", action: #selector(closeTab(_:)), key: "w"),
-            MenuCommand(
-                menu: .file,
-                title: "Close Window",
-                action: #selector(closeWindow(_:)),
-                key: "w",
-                modifiers: [.command, .shift]
-            ),
-            MenuCommand(menu: .go, title: "Open Location", action: #selector(openLocation(_:)), key: "l"),
-            MenuCommand(
-                menu: .go,
-                title: "Reload",
-                action: #selector(reload(_:)),
-                key: "r",
-                isEnabled: { $0.selectedTab?.current != nil }
-            ),
-            MenuCommand(
-                menu: .go,
-                title: "Back",
-                action: #selector(goBack(_:)),
-                key: "[",
-                isEnabled: { $0.selectedTab?.canGoBack == true }
-            ),
-            MenuCommand(
-                menu: .go,
-                title: "Forward",
-                action: #selector(goForward(_:)),
-                key: "]",
-                isEnabled: { $0.selectedTab?.canGoForward == true }
-            ),
-            MenuCommand(
-                menu: .window,
-                title: "Show Previous Tab",
-                action: #selector(showPreviousTab(_:)),
-                key: "\t",
-                modifiers: [.control, .shift],
-                isEnabled: { $0.tabs.count > 1 }
-            ),
-            MenuCommand(
-                menu: .window,
-                title: "Show Previous Tab",
-                action: #selector(showPreviousTab(_:)),
-                key: "{",
-                isHiddenAlternate: true,
-                isEnabled: { $0.tabs.count > 1 }
-            ),
-            MenuCommand(
-                menu: .window,
-                title: "Show Previous Tab",
-                action: #selector(showPreviousTab(_:)),
-                key: String(UnicodeScalar(NSLeftArrowFunctionKey)!),
-                modifiers: [.command, .option],
-                isHiddenAlternate: true,
-                isEnabled: { $0.tabs.count > 1 }
-            ),
-            MenuCommand(
-                menu: .window,
-                title: "Show Next Tab",
-                action: #selector(showNextTab(_:)),
-                key: "\t",
-                modifiers: .control,
-                isEnabled: { $0.tabs.count > 1 }
-            ),
-            MenuCommand(
-                menu: .window,
-                title: "Show Next Tab",
-                action: #selector(showNextTab(_:)),
-                key: "}",
-                isHiddenAlternate: true,
-                isEnabled: { $0.tabs.count > 1 }
-            ),
-            MenuCommand(
-                menu: .window,
-                title: "Show Next Tab",
-                action: #selector(showNextTab(_:)),
-                key: String(UnicodeScalar(NSRightArrowFunctionKey)!),
-                modifiers: [.command, .option],
-                isHiddenAlternate: true,
-                isEnabled: { $0.tabs.count > 1 }
-            ),
-            .separator(in: .window),
-            MenuCommand(
-                menu: .window,
-                title: "Move Tab Left",
-                action: #selector(moveTabLeft(_:)),
-                isEnabled: { $0.canMoveSelectedTab(by: -1) }
-            ),
-            MenuCommand(
-                menu: .window,
-                title: "Move Tab Right",
-                action: #selector(moveTabRight(_:)),
-                isEnabled: { $0.canMoveSelectedTab(by: 1) }
-            ),
-            MenuCommand(
-                menu: .window,
-                title: "Move Tab to New Window",
-                action: #selector(moveTabToNewBrowserWindow(_:)),
-                isEnabled: { $0.tabs.count > 1 }
-            ),
-            .separator(in: .window),
-        ]
-        + (1...9).map { number in
-            MenuCommand(
-                menu: .window,
-                title: "Select Tab \(number)",
-                action: #selector(selectTab(_:)),
-                key: String(number),
-                tag: number,
-                isHiddenAlternate: true
-            )
-        }
 
     init(browser: Browser, session: BrowserSession, profile: UserProfile) {
         self.browser = browser
@@ -518,34 +361,6 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
         bookmarks.refreshStar()
     }
 
-    /// Opens a tab's menu under the tab, for assistive technology, which has no pointer.
-    private func popUpTabMenu(for id: TabID) {
-        guard tabs[id] != nil, let frame = tabStrip.frame(of: id) else { return }
-        KitMenu.popUp(tabMenu(for: id), named: .tab, at: NSPoint(x: frame.minX, y: frame.maxY), in: tabStrip)
-    }
-
-    /// The menu for a right click on a tab, or on empty strip when `id` is nil.
-    func tabMenu(for id: TabID?) -> NSMenu {
-        let menu = NSMenu()
-        func add(_ title: String, _ action: Selector) {
-            let item = menu.addItem(withTitle: title, action: action, keyEquivalent: "")
-            item.target = self
-            item.representedObject = id.flatMap { tabs[$0] }
-        }
-        add("New Tab", #selector(newTab(_:)))
-        guard id.flatMap({ tabs[$0] }) != nil else { return menu }
-        menu.addItem(.separator())
-        for command in [TabCommand.reload, .duplicate, .pin] {
-            add(title(of: command, on: id), command.action)
-        }
-        if let id { addGroupItems(to: menu, for: id) }
-        add("Move Tab to New Window", #selector(moveTabFromMenu(_:)))
-        menu.addItem(.separator())
-        add("Close Tab", #selector(closeTabFromMenu(_:)))
-        add(TabCommand.closeOthers.title, TabCommand.closeOthers.action)
-        return menu
-    }
-
     // MARK: - TabHost
 
     func tab(_ tab: BrowserTab, changed change: BrowserTab.Change) {
@@ -630,64 +445,4 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
         if !frame.focusTargets.isEmpty { viewport.moveFocus(direction) }
         return true
     }
-
-    // MARK: - Commands
-
-    func validateMenuItem(_ item: NSMenuItem) -> Bool {
-        if item.action == #selector(moveTabFromMenu(_:)) { return tabs.count > 1 }
-        if let enabled = validateTabCommand(item) { return enabled }
-        if let enabled = developer.validate(item) { return enabled }
-        if item.action == #selector(toggleBookmarksPanel(_:)) {
-            item.state = bookmarksPosition == .side ? .on : .off
-        }
-        if item.action == #selector(toggleBookmarksBar(_:)) {
-            item.state = bookmarksPosition == .hidden ? .off : .on
-        }
-        return MenuCommands.isEnabled(item.action, in: self)
-    }
-
-    func canMoveSelectedTab(by offset: Int) -> Bool {
-        strip.selected.map { canMoveTab($0, by: offset) } ?? false
-    }
-
-    private func moveSelectedTab(by offset: Int) {
-        if let id = strip.selected { moveTab(id, by: offset) }
-    }
-
-    @objc func newTab(_ sender: Any?) { openTab(beside: shown) }
-
-    /// Select this window's settings tab, opening one when it has none.
-    func showSettings() {
-        if let open = strip.tabs.lazy.compactMap({ self.tabs[$0.id] }).first(where: \.showsSettings) {
-            select(open)
-        } else {
-            openTab(beside: shown, showing: .settings(.appearance))
-        }
-        window?.makeKeyAndOrderFront(nil)
-    }
-    @objc func closeTab(_ sender: Any?) {
-        if let shown { close(shown) }
-    }
-    @objc func closeWindow(_ sender: Any?) { window?.performClose(sender) }
-    @objc func showNextTab(_ sender: Any?) { update { $0.selectAdjacent(1) } }
-    @objc func showPreviousTab(_ sender: Any?) { update { $0.selectAdjacent(-1) } }
-    @objc func selectTab(_ item: NSMenuItem) { update { $0.select(ordinal: item.tag) } }
-    @objc func moveTabLeft(_ sender: Any?) { moveSelectedTab(by: -1) }
-    @objc func moveTabRight(_ sender: Any?) { moveSelectedTab(by: 1) }
-    @objc func moveTabToNewBrowserWindow(_ sender: Any?) {
-        if tabs.count > 1, let shown { browser?.moveToNewWindow(shown) }
-    }
-    @objc func openLocation(_ sender: Any?) {
-        shown?.focus = .address
-        address.selectAll()
-    }
-    @objc private func closeTabFromMenu(_ item: NSMenuItem) {
-        if let tab = item.representedObject as? BrowserTab { close(tab) }
-    }
-    @objc private func moveTabFromMenu(_ item: NSMenuItem) {
-        if tabs.count > 1, let tab = item.representedObject as? BrowserTab { browser?.moveToNewWindow(tab) }
-    }
-    @objc func reload(_ sender: Any?) { shown?.reload() }
-    @objc func goBack(_ sender: Any?) { shown?.previous() }
-    @objc func goForward(_ sender: Any?) { shown?.next() }
 }

@@ -3,30 +3,6 @@ import Interface
 import Profile
 import Workspace
 
-/// How the tab strip behaves, as the user set it.
-struct TabStripPreferences: Equatable {
-    /// Whether a group shows its name beside its tabs. Without it the group is only underlined.
-    var showsGroupLabels = true
-    /// Whether a tab opened from a grouped tab joins that group. Otherwise it goes to the end of
-    /// the strip, outside every group.
-    var newTabOpensInSameGroup = true
-    /// Whether tabs that do not fit at their narrowest drop to their leading marks.
-    var compactTabs = false
-
-    var placement: NewTabPlacement { newTabOpensInSameGroup ? .sameGroup : .endOfStrip }
-}
-
-extension TabStripPreferences {
-    /// The strip's share of the user's settings.
-    init(_ settings: Profile.Settings) {
-        self.init(
-            showsGroupLabels: settings.showsGroupLabels,
-            newTabOpensInSameGroup: settings.newTabOpensInSameGroup,
-            compactTabs: settings.compactTabs
-        )
-    }
-}
-
 /// Tab groups: the commands, the menus on a chip and on a tab, and the panel for a group's name
 /// and colour.
 extension BrowserWindow {
@@ -279,94 +255,5 @@ extension BrowserWindow {
 
     @objc private func closeGroupFromMenu(_ item: NSMenuItem) {
         if let group = choice(of: item)?.group { closeGroup(group) }
-    }
-}
-
-/// The panel for a group's name and colour: a field over a row of the six colours.
-@MainActor
-final class TabGroupEditor: NSObject {
-    let field: TextField
-    let swatches: SwatchPicker
-    let panel: PopoverPanel
-    /// Called with the trimmed name when the user confirms it.
-    var onCommit: (String) -> Void = { _ in }
-    /// Called when the user chooses another colour.
-    var onColor: (GroupColor) -> Void = { _ in }
-
-    init(name: String, color: GroupColor) {
-        field = TextField(name, placeholder: "Group name", label: "Group name")
-        swatches = SwatchPicker(label: "Group colour", selected: ThemeBridge.hue(color), colors: .hue)
-        panel = PopoverPanel(content: Content(field: field, swatches: swatches), mode: .interactive)
-        super.init()
-        panel.label = "Tab Group"
-        panel.automationIdentifier = "group-editor"
-        panel.initialFirstResponder = field.editor
-        field.setAccessibilityIdentifier("group-name-field")
-        swatches.setAccessibilityIdentifier("group-color")
-        field.onCommand = { [weak self] command in
-            guard command == .commit else { return false }
-            self?.commit()
-            return true
-        }
-        // Automation confirms a field through its action, with no Return key.
-        field.editor.target = self
-        field.editor.action = #selector(confirm(_:))
-        swatches.onChange = { [weak self] hue in
-            if let color = GroupColor.allCases.first(where: { ThemeBridge.hue($0) == hue }) {
-                self?.onColor(color)
-            }
-        }
-    }
-
-    /// Takes the name in the field and closes the panel.
-    func commit() {
-        guard panel.isShown else { return }
-        onCommit(field.text.trimmingCharacters(in: .whitespacesAndNewlines))
-        panel.dismiss()
-    }
-
-    @objc private func confirm(_ sender: Any?) { commit() }
-
-    private final class Content: NSView {
-        private static let padding = Space.x12
-        private let field: TextField
-        private let swatches: SwatchPicker
-
-        init(field: TextField, swatches: SwatchPicker) {
-            self.field = field
-            self.swatches = swatches
-            super.init(frame: .zero)
-            addSubview(field)
-            addSubview(swatches)
-        }
-
-        required init?(coder: NSCoder) { nil }
-
-        override var isFlipped: Bool { true }
-
-        override var fittingSize: NSSize {
-            NSSize(
-                width: TextFieldStyle.width + 2 * Self.padding,
-                height: TextFieldStyle.height + SwatchPickerStyle.side + 3 * Self.padding
-            )
-        }
-
-        override func layout() {
-            super.layout()
-            let padding = Self.padding
-            field.frame = NSRect(
-                x: padding,
-                y: padding,
-                width: bounds.width - 2 * padding,
-                height: TextFieldStyle.height
-            )
-            let size = swatches.intrinsicContentSize
-            swatches.frame = NSRect(
-                x: padding,
-                y: field.frame.maxY + padding,
-                width: size.width,
-                height: size.height
-            )
-        }
     }
 }
