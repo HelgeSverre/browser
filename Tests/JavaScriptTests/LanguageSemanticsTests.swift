@@ -22,6 +22,9 @@ struct LanguageSemanticsTests {
             "'use strict'; 010", "'use strict'; with ({}) {}", "'use strict'; var eval;",
             "'use strict'; delete x;", "function f(a, a) { 'use strict'; }", "'use strict'; var public;",
             "break;", "var a = 1 var b = 2", "if (true) let x = 1;", "while (false) let [a] = [];",
+            "for await (x of []) {}", "function sync() { for await (let x of []) {} }",
+            "async () => { for await (var x in {}) {} }", "async () => { for await (;;) {} }",
+            "async () => { for await (let x = 2 of []) {} }", "async () => { for aw\\u0061it (x of []) {} }",
             "if (true) label: function f() {}", "with ({}) function f() {}", "while (false) function f() {}",
             "'use strict'; label: function f() {}", "f() &&= 1;", "f() ??= 1;",
             "let twice; let twice;", "({ a = 1 })", "function f(a = 1) { 'use strict'; }",
@@ -78,6 +81,7 @@ struct LanguageSemanticsTests {
             "function read() { return await; }", "class Example { value = await 1; }",
             "await;", "await = 1;", "await value ** 2;", "aw\\u0061it value;",
             "await value; let await;",
+            "for await (x in {}) {}", "for await (x of []) {} let await;",
         ]
     )
     func moduleAwaitEarlyErrors(_ source: String) throws {
@@ -91,7 +95,10 @@ struct LanguageSemanticsTests {
 
     @Test(
         "Valid top-level await expressions are unsupported",
-        arguments: ["await value;", "await /sample/;", "(await 2) ** 3;", "export default `${await value}`;"]
+        arguments: [
+            "await value;", "await /sample/;", "(await 2) ** 3;", "export default `${await value}`;",
+            "for await (const value of []) {}",
+        ]
     )
     func unsupportedTopLevelAwait(_ source: String) throws {
         do {

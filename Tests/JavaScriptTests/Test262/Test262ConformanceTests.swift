@@ -178,7 +178,7 @@ struct Test262ConformanceTests {
         // A parse-phase negative test passes only when nothing ran and the parser rejected the source.
         #expect(outcome(parseError, "$DONOTEVALUATE(); var = 1;") == .pass)
         #expect(category(outcome(parseError, "var x = 1;")) == "missing-early-error")
-        #expect(category(outcome(parseError, "function* f() { yield* []; }")) == "unsupported-syntax")
+        #expect(category(outcome(parseError, #"/\p{Extended_Pictographic}/u;"#)) == "unsupported-syntax")
         #expect(category(outcome(parseError, "throw new SyntaxError();")) == "missing-early-error")
 
         #expect(outcome(runtimeError, "missing;") == .pass)

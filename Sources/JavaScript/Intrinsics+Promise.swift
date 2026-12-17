@@ -597,15 +597,7 @@ extension JSInterpreter {
         promiseConstructor = promise
 
         method(promise, "resolve", 1) { interpreter, _, arguments, _ in
-            if case .object(let value) = arguments.at(0), value.kind == .promise,
-                case .object(let constructor) = try interpreter.get(value, "constructor"),
-                constructor === promise
-            {
-                return .object(value)
-            }
-            let capability = interpreter.newPromiseCapability()
-            try interpreter.resolvePromise(capability.promise, with: arguments.at(0))
-            return .object(capability.promise)
+            .object(try interpreter.promiseResolve(arguments.at(0)))
         }
         method(promise, "reject", 1) { interpreter, _, arguments, _ in
             let capability = interpreter.newPromiseCapability()
@@ -679,7 +671,12 @@ extension JSInterpreter {
     }
 
     func promiseResolve(_ value: JSValue) throws -> JSObject {
-        if case .object(let promise) = value, promise.kind == .promise { return promise }
+        if case .object(let promise) = value, promise.kind == .promise,
+            case .object(let constructor) = try get(promise, "constructor"),
+            constructor === promiseConstructor
+        {
+            return promise
+        }
         let capability = newPromiseCapability()
         try resolvePromise(capability.promise, with: value)
         return capability.promise
