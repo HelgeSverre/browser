@@ -8,6 +8,9 @@ public struct LayoutViewport: Sendable, Equatable {
     public let scale: Double
     public let scrollbarStyle: ScrollbarStyle
 
+    /// The document viewport scrolls vertically. Element boxes can scroll on both axes.
+    package var scrollOffset: CGPoint { CGPoint(x: 0, y: scroll) }
+
     public init(
         size: CGSize,
         scroll: Double = 0,
@@ -26,6 +29,7 @@ package struct ClientBox {
     package var size: CGSize = .zero
     package var offsetParent: Node?
     package var offset: CGPoint = .zero
+    package var scrollOffset: CGPoint = .zero
 }
 
 /// CSSOM View offsets use the first border edge before scrolling and transforms.
@@ -110,6 +114,8 @@ extension Box {
     func clientBoxes(scroll: Double, scale: Double, viewport: CGSize) -> [ObjectIdentifier: ClientBox] {
         var boxes: [ObjectIdentifier: ClientBox] = [:]
         let root = node.nodeDocument?.firstElementChild
+        let initial = OffsetContext(scroll: scroll)
+        var rootScrollable = false
         let viewportElement =
             node.nodeDocument?.quirksMode == true
             ? root?.children.first { $0.namespace == .html && $0.tag == "body" } : root
@@ -140,6 +146,16 @@ extension Box {
                         boxes[id]?.size =
                             box.node === viewportElement ? viewport : local.inset(by: box.border).size
                     }
+                }
+                // In quirks mode the body exposes the viewport's scroll position
+                // unless both it and its parent have scrollable overflow.
+                if box.node === root {
+                    rootScrollable = box.overflow.scrollable
+                    boxes[id]?.scrollOffset = box.node === viewportElement ? initial.scroll : .zero
+                } else if box.node === viewportElement, !(rootScrollable && box.overflow.scrollable) {
+                    boxes[id]?.scrollOffset = initial.scroll
+                } else {
+                    boxes[id]?.scrollOffset = box.scrollOffset
                 }
                 offsets.enter(
                     box,
@@ -177,7 +193,7 @@ extension Box {
             at: CGPoint(x: 0, y: -scroll),
             in: viewportSpace,
             parentSize: viewport,
-            offsets: OffsetContext(scroll: scroll)
+            offsets: initial
         )
         return boxes
     }

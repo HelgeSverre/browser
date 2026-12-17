@@ -153,6 +153,22 @@ struct RectangleInterfaces {
 }
 
 extension ScriptBridge {
+    func installViewportMetrics() {
+        func expose(_ names: [String], value: @escaping (LayoutViewport) -> Double) {
+            for name in names {
+                window.defineThrowingAccessor(
+                    name,
+                    getter: { [weak clientGeometry] in .number(clientGeometry?.viewport.map(value) ?? 0) },
+                    setter: { [weak context] value in context?.setGlobal(name, value: value) }
+                )
+            }
+        }
+        expose(["innerWidth"]) { $0.size.width.rounded() }
+        expose(["innerHeight"]) { $0.size.height.rounded() }
+        expose(["scrollX", "pageXOffset"]) { $0.scrollOffset.x }
+        expose(["scrollY", "pageYOffset"]) { $0.scrollOffset.y }
+    }
+
     private enum DimensionKind: String {
         case client, offset
     }
@@ -200,6 +216,13 @@ extension ScriptBridge {
 
     func installClientRects(on prototype: JSHostInterface) {
         installDimensions(.client, on: prototype)
+        for (name, axis) in [("scrollLeft", \CGPoint.x), ("scrollTop", \CGPoint.y)] {
+            prototype.getter(name) { [weak self] receiver in
+                guard let self else { return .undefined }
+                let position = try measuredBox(receiver, kind: .client)?.scrollOffset ?? .zero
+                return .number(position[keyPath: axis])
+            }
+        }
         for method in ["getClientRects", "getBoundingClientRect"] {
             prototype.method(method, length: 0) { [weak self] receiver, _ in
                 guard let self else { return .undefined }
