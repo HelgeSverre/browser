@@ -257,23 +257,7 @@ extension Engine {
                     }
                 }
                 if let image = box.image, rect.intersects(canvas) {
-                    let size = content.size
-                    var area = content
-                    if ["cover", "contain"].contains(box["object-fit"]) {
-                        let natural = image.naturalSize
-                        let sx = size.width / natural.width
-                        let sy = size.height / natural.height
-                        let scale = box["object-fit"] == "cover" ? max(sx, sy) : min(sx, sy)
-                        area.size = CGSize(width: natural.width * scale, height: natural.height * scale)
-                        let position = box["object-position"]
-                        area.origin.x +=
-                            (size.width - area.width)
-                            * (position.contains("left") ? 0 : position.contains("right") ? 1 : 0.5)
-                        area.origin.y +=
-                            (size.height - area.height)
-                            * (position.contains("top") ? 0 : position.contains("bottom") ? 1 : 0.5)
-                    }
-                    let destination = space.snapped(area)
+                    let destination = space.snapped(box.objectRect(image.naturalSize, in: content))
                     let sampling: BitmapSampling =
                         switch box["image-rendering"] {
                         case "pixelated": .pixelated
@@ -448,6 +432,17 @@ extension Engine {
 }
 
 extension Box {
+    /// CSS Images §4. Position the concrete object in the content box before
+    /// snapping either edge. A cover crop can leave negative space on one axis.
+    fileprivate func objectRect(_ natural: CGSize, in content: CGRect) -> CGRect {
+        let size = natural.fittedImageSize(in: content.size, fit: self["object-fit"])
+        let value = self["object-position"]
+        if value.isEmpty, size == content.size { return content }
+        let remaining = CGSize(width: content.width - size.width, height: content.height - size.height)
+        let offset = position(splitWhitespace(value), in: remaining)
+        return CGRect(origin: content.origin, size: size).offsetBy(dx: offset.x, dy: offset.y)
+    }
+
     func contentBox(in rect: CGRect) -> CGRect {
         rect.inset(by: border).inset(by: padding)
     }

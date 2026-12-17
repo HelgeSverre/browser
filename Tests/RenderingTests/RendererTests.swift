@@ -51,6 +51,41 @@ final class RendererTests: XCTestCase {
         compare(try gpu.render(result.displayList), defaultImage: try gpu.render(reference))
     }
 
+    func testObjectPositionUsesTheSpaceLeftByTheFittedImage() throws {
+        let red: [UInt8] = [255, 0, 0, 255]
+        let blue: [UInt8] = [0, 0, 255, 255]
+        let white: [UInt8] = [255, 255, 255, 255]
+        let source = try rgbaImage(width: 2, height: 1, pixels: red + blue)
+        let result = LayoutEngine.render(
+            HTMLParser.parse(
+                "<img src=a><img src=a class=small><img src=a class=edge><img src=a class=corner>"
+            ),
+            css: """
+                body { margin: 0 }
+                img { display: block; width: 8px; height: 8px; image-rendering: pixelated;
+                      object-fit: cover; object-position: 25% }
+                .small { object-fit: contain; object-position: center 75% }
+                .edge { object-fit: scale-down; object-position: bottom 1px right 2px }
+                .corner { object-position: top right; object-position: left top 2px }
+                """,
+            viewport: CGSize(width: 10, height: 32),
+            images: ["a": source]
+        )
+        func check(_ image: CGImage) {
+            XCTAssertEqual(pixel(image, x: 5, y: 4), red)
+            XCTAssertEqual(pixel(image, x: 6, y: 4), blue)
+            XCTAssertEqual(pixel(image, x: 8, y: 4), white)
+            XCTAssertEqual(pixel(image, x: 1, y: 10), white)
+            XCTAssertEqual(pixel(image, x: 1, y: 11), red)
+            XCTAssertEqual(pixel(image, x: 5, y: 22), blue)
+            XCTAssertEqual(pixel(image, x: 6, y: 22), white)
+            XCTAssertEqual(pixel(image, x: 0, y: 28), blue)
+        }
+        check(try SoftwareRenderer.render(result.displayList))
+        try requireMetal()
+        check(try MetalRenderer().render(result.displayList))
+    }
+
     func testImageRenderingScalesCanvasBeforeClippingItsPixels() throws {
         let canvas = try XCTUnwrap(CanvasBitmap(width: 2, height: 1, availableBytes: 8))
         let colors: [UInt8] = [255, 0, 0, 255, 0, 0, 255, 255]
@@ -1143,6 +1178,14 @@ final class RendererTests: XCTestCase {
                 ),
                 .shadow(BoxShadow(rect, color: color(1, 0, 0), spread: 2)),
                 .shadow(BoxShadow(rect, color: color(0, 1, 0), spread: 1, inset: true)),
+                .shadow(
+                    BoxShadow(
+                        CGRect(x: 2, y: 4, width: 16, height: 18),
+                        color: color(0.2, 0.4, 0.8, 0.4),
+                        blur: 2,
+                        offset: CGSize(width: 20, height: 0)
+                    )
+                ),
             ]
         )
         for scale in [1, 2] {
@@ -1153,6 +1196,11 @@ final class RendererTests: XCTestCase {
             XCTAssertEqual(pixel(software, x: 14 * scale, y: 14 * scale), [0, 0, 0, 0])
             XCTAssertGreaterThan(pixel(software, x: 14 * scale, y: 21 * scale)[3], 180)
             XCTAssertEqual(pixel(software, x: 11 * scale, y: 21 * scale), [13, 26, 39, 255])
+            // At the blurred left edge, the mask scales both the premultiplied ink and its alpha.
+            XCTAssertEqual(
+                pixel(software, x: 22 * scale, y: 14 * scale),
+                scale == 1 ? [13, 28, 56, 69] : [11, 24, 49, 60]
+            )
             if MTLCreateSystemDefaultDevice()?.supportsFamily(.apple2) == true {
                 let metal = try MetalRenderer().render(list, scale: Double(scale))
                 XCTAssertTrue(rgbaBytes(metal) == rgbaBytes(software))
