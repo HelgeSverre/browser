@@ -25,11 +25,13 @@ package struct HTTPOrigin: Equatable, Sendable {
 /// The supported Fetch methods and the optional UTF-8 body of a string POST.
 package enum FetchMethod: Sendable {
     case get
+    case head
     case post(Data?)
 
     package var name: String {
         switch self {
         case .get: "GET"
+        case .head: "HEAD"
         case .post: "POST"
         }
     }
@@ -68,7 +70,7 @@ struct ScriptRequest {
     func apply(to request: inout URLRequest) {
         request.httpMethod = method.name
         switch method {
-        case .get:
+        case .get, .head:
             if let originHeader { request.setValue(originHeader, forHTTPHeaderField: "Origin") }
         case .post(let body):
             // A same-origin POST sends Origin without switching to a CORS response.

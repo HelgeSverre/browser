@@ -42,8 +42,12 @@ final class ScriptHeaders {
         charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789!#$%&'*+-.^_`|~"
     )
 
+    static func isToken(_ input: String) -> Bool {
+        !input.isEmpty && input.unicodeScalars.allSatisfy(token.contains)
+    }
+
     private static func name(_ input: String) throws -> String {
-        guard !input.isEmpty, input.unicodeScalars.allSatisfy(token.contains) else {
+        guard isToken(input) else {
             throw JSError.type("Invalid header name")
         }
         return input.lowercased()
