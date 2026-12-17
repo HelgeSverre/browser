@@ -14,7 +14,7 @@ extension JSParser {
             if case .identifier("yield") = current.kind, !current.escaped, state.allowsYield {
                 advance()
                 if current.newlineBefore { return .yield(nil) }
-                if consume("*") { throw JSSyntaxFailure.unsupported("yield delegation") }
+                if consume("*") { return .yieldStar(try assignment(allowIn: allowIn)) }
                 if case .punctuator(let token) = current.kind, [";", "}", ")", "]", ",", ":"].contains(token)
                 {
                     return .yield(nil)
@@ -174,13 +174,18 @@ extension JSParser {
         return try postfix(leftHandSide())
     }
 
-    private func prefixExpression() throws -> JSExpression? {
-        if case .identifier("await") = current.kind, !current.escaped,
+    func consumeAwait() -> Bool {
+        guard case .identifier("await") = current.kind, !current.escaped,
             state.allowsAwait || (goal == .module && !state.isFunction)
-        {
-            // Finish validating module syntax before reporting that execution is unsupported.
-            if !state.allowsAwait, topLevelAwaitTokenIndex == nil { topLevelAwaitTokenIndex = index }
-            advance()
+        else { return false }
+        // Finish validating module syntax before reporting that execution is unsupported.
+        if !state.allowsAwait, topLevelAwaitTokenIndex == nil { topLevelAwaitTokenIndex = index }
+        advance()
+        return true
+    }
+
+    private func prefixExpression() throws -> JSExpression? {
+        if consumeAwait() {
             return .await(try recursing { try unary() })
         }
         if isPunctuator("++") || isPunctuator("--") {

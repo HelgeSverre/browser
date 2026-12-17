@@ -1,4 +1,47 @@
 describe("async generators", () => {
+    test("delegation awaits async iterator results and forwards queued abrupt requests", async () => {
+        const payload = Promise.resolve(4);
+        const inner = {
+            [Symbol.asyncIterator]() { return this; },
+            async next() { return { value: payload }; },
+            async throw(value) { return { value: value + 1 }; },
+            async return(value) { return { value: value + 2, done: true }; }
+        };
+        async function* run() { yield* inner; return 99; }
+        const it = run();
+        const results = await Promise.all([it.next(), it.throw(5), it.return(Promise.resolve(7))]);
+        expect(results[0].value).toBe(payload);
+        expect(results[1]).toEqual({ value: 6, done: false });
+        expect(results[2]).toEqual({ value: 9, done: true });
+        delete inner.throw;
+        inner.return = async () => { throw "close"; };
+        const closing = run();
+        await closing.next();
+        expect(await closing.throw(1).catch(e => e)).toBe("close");
+        delete inner.return;
+        const absent = run();
+        await absent.next();
+        expect(await absent.return(Promise.resolve(8))).toEqual({ value: 8, done: true });
+    });
+
+    test("delegating to a sync iterator unwraps values and closes rejected yields", async () => {
+        const trace = [];
+        function* values() {
+            try {
+                try { yield Promise.resolve(1); } catch (e) { yield Promise.resolve(e); }
+                yield Promise.reject(3);
+            } finally {
+                trace.push("closed");
+            }
+        }
+        async function* run() { yield* values(); }
+        const it = run();
+        expect((await it.next()).value).toBe(1);
+        expect((await it.throw(2)).value).toBe(2);
+        expect(await it.next().catch(e => e)).toBe(3);
+        expect(trace).toEqual(["closed"]);
+    });
+
     test("calls bind parameters now, start lazily and service requests in order", async () => {
         const trace = [];
         async function* values(x = trace.push("bind")) {

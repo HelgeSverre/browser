@@ -230,8 +230,17 @@ extension JSInterpreter {
             return .normal(value)
         case .for(let initializer, let test, let update, let body, let perIteration):
             return try executeFor(initializer, test, update, body, perIteration, in: scope, labels: labels)
-        case .forIn(let kind, let target, let object, let body, let isOf):
-            return try executeForIn(kind, target, object, body, isOf: isOf, in: scope, labels: labels)
+        case .forIn(let kind, let target, let object, let body, let iteration):
+            guard iteration != .awaitOf else { throw JSError.syntax("for-await-of requires async execution") }
+            return try executeForIn(
+                kind,
+                target,
+                object,
+                body,
+                isOf: iteration == .of,
+                in: scope,
+                labels: labels
+            )
         case .break(let label): return .breakTo(label, nil)
         case .continue(let label): return .continueTo(label, nil)
         case .try(let block, let parameter, let handler, let finalizer):
@@ -245,13 +254,17 @@ extension JSInterpreter {
             }
             return completion
         case .with(let object, let body):
-            let target = try toObject(try evaluate(object, in: scope))
-            let inner = makeScope(parent: scope)
-            inner.object = target
-            inner.isWith = true
+            let inner = try withScope(evaluate(object, in: scope), in: scope)
             return completionValue(try execute(body, in: inner))
         default: preconditionFailure("statement classification changed")
         }
+    }
+
+    func withScope(_ value: JSValue, in scope: JSScope) throws -> JSScope {
+        let inner = makeScope(parent: scope)
+        inner.object = try toObject(value)
+        inner.isWith = true
+        return inner
     }
 
     /// `UpdateEmpty(completion, undefined)`.
@@ -516,7 +529,7 @@ extension JSInterpreter {
         case .taggedTemplate: return try evaluateTaggedTemplate(expression, in: scope)
         case .conditional, .binary, .sequence:
             return try evaluateControlExpression(expression, in: scope)
-        case .function, .await, .yield, .unary:
+        case .function, .await, .yield, .yieldStar, .unary:
             return try evaluateFunctionExpression(expression, in: scope)
         case .dynamicImport(let specifier, let options):
             return try dynamicImport(
@@ -628,7 +641,7 @@ extension JSInterpreter {
         switch expression {
         case .function(let node): return .object(makeFunction(node, scope: scope))
         case .await: throw JSError.syntax("await outside an async function")
-        case .yield: throw JSError.syntax("yield outside a generator function")
+        case .yield, .yieldStar: throw JSError.syntax("yield outside a generator function")
         case .unary(let operation, let operand): return try evaluateUnary(operation, operand, in: scope)
         default: preconditionFailure("expression classification changed")
         }

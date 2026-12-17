@@ -70,7 +70,7 @@ extension ScriptBridge {
 
     func installElementCollections(on object: JSObject, scope: Node) {
         if scope.htmlInterface == .webHTMLSelectElement {
-            installCollectionIndices(on: object, nodes: { scope.options })
+            installCollectionIndices(on: object, select: scope, nodes: { scope.options })
         }
         object.defineHostFunction("getElementsByTagName") { [weak self, weak scope] arguments in
             guard let self, let scope else { return .null }
@@ -171,42 +171,54 @@ extension ScriptBridge {
     private func installCollectionIndices(
         on list: JSObject,
         named: Bool = false,
+        select: Node? = nil,
         nodes: @escaping () -> [Node]
     ) {
         list.defineLiveProperties(
-            keys: {
+            setIndex: select.map { owner in
+                { [weak self] index, value in
+                    try self?.setOption(value, at: index, on: owner)
+                }
+            },
+            keys: { [weak list] in
                 let elements = nodes()
                 var keys = elements.indices.map(String.init)
                 guard named else { return keys }
                 var seen = Set(keys)
                 for node in elements {
                     for key in [node["id"], node.namespace == .html ? node["name"] : nil].compactMap({ $0 })
-                    where !key.isEmpty && seen.insert(key).inserted {
+                    where !key.isEmpty && seen.insert(key).inserted && JSObject.arrayIndex(key) == nil
+                        && list?.inheritsStoredProperty(key) == false
+                    {
                         keys.append(key)
                     }
                 }
                 return keys
             },
-            value: { [weak self] key in
+            value: { [weak self, weak list] key in
                 guard let self else { return nil }
-                if let index = Int(key), index >= 0, String(index) == key, index < Int(UInt32.max) {
+                if let index = JSObject.arrayIndex(key) {
                     let entries = nodes()
                     return entries.indices.contains(index) ? wrap(entries[index]) : nil
                 }
-                return named ? Self.namedItem(key, nodes: nodes()).map(wrap) : nil
+                guard named, list?.inheritsStoredProperty(key) == false else { return nil }
+                return Self.namedItem(key, nodes: nodes()).map(wrap)
             }
         )
     }
 
     /// The caller supplies a frozen list or a query against the current document.
-    func makeCollection(named: Bool = true, prototype: JSObject? = nil, nodes: @escaping () -> [Node])
+    func makeCollection(named: Bool = true, optionsOf select: Node? = nil, nodes: @escaping () -> [Node])
         -> JSValue
     {
-        let type = prototype ?? (named ? collectionInterfaces.htmlCollection : collectionInterfaces.nodeList)
+        let type =
+            select != nil
+            ? collectionInterfaces.optionsCollection
+            : (named ? collectionInterfaces.htmlCollection : collectionInterfaces.nodeList)
         let list = context.makeHostObject(prototype: type)
-        installCollectionIndices(on: list, named: named, nodes: nodes)
+        installCollectionIndices(on: list, named: named, select: select, nodes: nodes)
         if named {
-            list.defineAccessor("length") { .number(Double(nodes().count)) }
+            if select == nil { list.defineAccessor("length") { .number(Double(nodes().count)) } }
             list.defineHostFunction("item") { [weak self] arguments in
                 try self?.collectionItem(arguments, nodes: nodes) ?? .null
             }

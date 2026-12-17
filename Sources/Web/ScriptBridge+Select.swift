@@ -94,6 +94,32 @@ extension ScriptBridge {
                 node.selectedIndex = Int(try context.int32(value))
             }
         )
+        property(
+            "length",
+            get: { .number(Double($0.options.count)) },
+            set: { [weak self] context, select, value in
+                let length = Int(UInt32(bitPattern: try context.int32(value)))
+                try self?.setOptionsLength(length, on: select)
+            }
+        )
+        prototype.method("add", length: 1) { [weak self] receiver, arguments in
+            guard let self else { return .undefined }
+            try addOption(arguments, to: element(self, receiver))
+            return .undefined
+        }
+        prototype.method("remove", length: kind == .webHTMLSelectElement ? 0 : 1) {
+            [weak self] receiver, arguments in
+            guard let self else { return .undefined }
+            let select = try element(self, receiver)
+            if let value = arguments.first {
+                if let option = try select.option(at: Int(context.int32(value))) { try removeNode(option) }
+            } else if kind == .webHTMLSelectElement {
+                try removeNode(select)
+            } else {
+                throw JSError.type("Missing option index")
+            }
+            return .undefined
+        }
         guard kind == .webHTMLSelectElement else { return }
         context.installArrayLikeIterator(on: prototype.prototype)
         boolean("multiple", attribute: "multiple")
@@ -111,10 +137,6 @@ extension ScriptBridge {
                 node.setAttribute("size", value: String(max(0, try context.int32(value))))
             }
         )
-        prototype.getter("length") { [weak self] receiver in
-            guard let self else { return .undefined }
-            return .number(Double(try element(self, receiver).options.count))
-        }
         prototype.method("item", length: 1) { [weak self] receiver, arguments in
             guard let self else { return .undefined }
             let select = try element(self, receiver)
@@ -135,15 +157,84 @@ extension ScriptBridge {
                 if let list = cache[object] { return list }
                 let list: JSValue
                 if name == "options" {
-                    list = makeCollection(prototype: collectionInterfaces.optionsCollection) {
-                        select.options
-                    }
+                    list = makeCollection(optionsOf: select) { select.options }
                     if case .object(let collection) = list { collection.hostState = OptionsOwner(select) }
                 } else {
                     list = makeCollection { select.options.filter(\.optionSelected) }
                 }
                 cache[object] = list
                 return list
+            }
+        }
+    }
+
+    /// HTML §2.6.4.3. A numeric reference points into the flattened options
+    /// list, but the actual insertion takes place in its immediate parent.
+    private func addOption(_ arguments: [JSValue], to select: Node) throws {
+        let child = try wrappedNode(from: arguments.first)
+        guard child.htmlInterface == .webHTMLOptionElement || child.htmlInterface == .webHTMLOptGroupElement
+        else { throw JSError.type("Expected an option or optgroup") }
+        let reference: Node?
+        switch arguments.dropFirst().first {
+        case nil, .null?, .undefined?: reference = nil
+        case let value?:
+            if let node = try? wrappedElement(from: value), node.namespace == .html {
+                // Validate hierarchy before reporting an invalid element reference.
+                // Other overloads get the same cycle check from pre-insertion.
+                guard !child.contains(select) else {
+                    throw JSHostException("HierarchyRequestError", "Cannot insert an ancestor of the select")
+                }
+                guard node !== select, select.contains(node) else {
+                    throw JSHostException("NotFoundError", "Reference is not a descendant of the select")
+                }
+                if node === child { return }
+                reference = node
+            } else {
+                reference = try select.option(at: Int(context.int32(value)))
+            }
+        }
+        try insertChildren([child], into: reference?.parent ?? select, at: .before(reference))
+    }
+
+    private func setOptionsLength(_ length: Int, on select: Node) throws {
+        if length > select.options.count {
+            guard length <= 100_000 else { return }
+            try appendBlankOptions(length - select.options.count, to: select)
+        } else {
+            for option in select.options.dropFirst(length).reversed() {
+                try context.hostIterationStep()
+                try removeNode(option)
+            }
+        }
+    }
+
+    private func appendBlankOptions(_ count: Int, to select: Node) throws {
+        try reserveTreeNodes(count)
+        // Insert as a batch, like appending the standard's temporary fragment.
+        let blanks = try (0..<count).map { _ in
+            try context.hostIterationStep()
+            return Node(tag: "option")
+        }
+        try insertChildren(blanks, into: select, at: .before(nil))
+    }
+
+    func setOption(_ value: JSValue, at index: Int, on select: Node) throws {
+        let current = select.option(at: index)
+        switch value {
+        case .null, .undefined:
+            if let current { try removeNode(current) }
+        default:
+            let option = try wrappedElement(from: value)
+            guard option.htmlInterface == .webHTMLOptionElement else {
+                throw JSError.type("Expected an option")
+            }
+            if let current, let parent = current.parent {
+                try insertChildren([option], into: parent, at: .replace(current))
+            } else {
+                if index > select.options.count {
+                    try appendBlankOptions(index - select.options.count, to: select)
+                }
+                try insertChildren([option], into: select, at: .before(nil))
             }
         }
     }

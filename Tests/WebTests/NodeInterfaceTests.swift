@@ -393,7 +393,10 @@ import Web
                     () => proto.setAttribute.call(document.createTextNode(""), "id", "x"),
                     () => proto.removeAttribute.call(null, "title"),
                     () => getter.call(fake),
-                    () => Object.getOwnPropertyDescriptor(proto, "tagName").get.call(fake)
+                    () => Object.getOwnPropertyDescriptor(proto, "tagName").get.call(fake),
+                    () => Object.getOwnPropertyDescriptor(SVGAElement.prototype, "href").get.call(document.body),
+                    () => Object.create(SVGAnimatedString.prototype).baseVal,
+                    () => new SVGAnimatedString()
                   ];
                   document.title = checks.every(check => {
                     try { check(); } catch (error) { return error instanceof TypeError; }
@@ -405,6 +408,47 @@ import Web
         try await page.prepare(session: BrowserSession())
         #expect(page.diagnostics.isEmpty)
         #expect(page.title == "ok")
+    }
+
+    @Test func svgAnimatedStringsReflectAttributesAndInvalidateLayout() async throws {
+        let session = BrowserSession()
+        let page = Page(
+            html: """
+                <svg><a class="one" xlink:href="old"></a></svg><script>
+                  const link = document.querySelector("a"), html = document.createElement("a");
+                  const other = document.createElementNS(link.namespaceURI, "a");
+                  const name = link.className, href = link.href;
+                  const initial = name instanceof SVGAnimatedString && href instanceof SVGAnimatedString &&
+                    link instanceof SVGAElement && link instanceof SVGGraphicsElement &&
+                    other instanceof SVGElement && other.href !== href && other.href.baseVal === "" &&
+                    !(html instanceof SVGAElement) && typeof html.href === "string" &&
+                    typeof html.className === "string" && name.baseVal === "one" && href.animVal === "old";
+                  href.baseVal = "next";
+                  link.setAttribute("href", "");
+                  const empty = href.animVal === "";
+                  link.removeAttribute("href");
+                  name.animVal = "ignored";
+                  other.href.baseVal = "relative";
+                  if (initial && empty && href === link.href && href.baseVal === "next" &&
+                      !link.hasAttribute("href") && name.animVal === "one" &&
+                      other.getAttribute("href") === "relative") document.title = "live";
+                  link.classList.add("two");
+                  setTimeout(() => {
+                    const previous = name.animVal;
+                    name.baseVal = {toString() { return "three" }};
+                    if (link.className === name && link.getAttribute("class") === "three" &&
+                        link.classList.contains("three") && name.animVal === "three")
+                      document.title += "/" + previous + "/" + name.animVal;
+                  }, 0);
+                </script>
+                """,
+            url: url
+        )
+        try await page.prepare(session: session)
+        #expect(page.title == "live")
+        #expect(try await page.runDueTask(session: session)?.needsLayout == true)
+        #expect(page.title == "live/one two/three")
+        #expect(page.diagnostics.isEmpty)
     }
 
     @Test func metaStringsReflectLiveAttributesAndQueueMutations() async throws {

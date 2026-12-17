@@ -15,6 +15,10 @@ extension ScriptBridge {
         installClassList(on: object, node: node)
     }
 
+    func removeNode(_ node: Node) throws {
+        if let parent = node.parent { try remove(node, from: parent) }
+    }
+
     private func remove(_ child: Node, from parent: Node) throws {
         let reactions = customElements.removalReactions(child)
         guard parent.remove(child) else { throw JSHostException("NotFoundError", "Node is not a child") }
@@ -138,7 +142,7 @@ extension ScriptBridge {
                 let node = try wrappedNode(from: receiver)
                 guard valid(node) else { throw JSError.type("Invalid ChildNode receiver") }
                 if name == "remove" {
-                    if let parent = node.parent { try remove(node, from: parent) }
+                    try removeNode(node)
                     return .undefined
                 }
                 let children = try insertionNodes(arguments, relativeTo: node)
@@ -185,7 +189,7 @@ extension ScriptBridge {
         }
     }
 
-    private func insertChildren(
+    func insertChildren(
         _ children: [Node],
         into parent: Node,
         at position: Node.ChildInsertion

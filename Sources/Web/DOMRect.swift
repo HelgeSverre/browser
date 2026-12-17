@@ -1,5 +1,6 @@
 import Foundation
 import JavaScript
+import Layout
 
 /// Geometry Interfaces stores signed dimensions. The derived edges follow edits
 /// to mutable DOMRects without changing layout or another caller's snapshot.
@@ -152,17 +153,37 @@ struct RectangleInterfaces {
 }
 
 extension ScriptBridge {
-    enum DimensionKind: String {
+    private enum DimensionKind: String {
         case client, offset
     }
 
-    func installDimensions(_ kind: DimensionKind, on prototype: JSHostInterface) {
+    private func measuredBox(_ receiver: JSValue, kind: DimensionKind) throws -> ClientBox? {
+        let node = try wrappedElement(from: receiver)
+        if kind == .offset, node.namespace != .html { throw JSError.type("Expected an HTMLElement") }
+        guard node.root(composed: true) === document else { return nil }
+        return clientGeometry?.box(for: node)
+    }
+
+    func installOffsets(on prototype: JSHostInterface) {
+        installDimensions(.offset, on: prototype)
+        prototype.getter("offsetParent") { [weak self] receiver in
+            guard let self else { return .undefined }
+            return wrap(try measuredBox(receiver, kind: .offset)?.offsetParent)
+        }
+        for (name, axis) in [("offsetLeft", \CGPoint.x), ("offsetTop", \CGPoint.y)] {
+            prototype.getter(name) { [weak self] receiver in
+                guard let self else { return .undefined }
+                let point = try measuredBox(receiver, kind: .offset)?.offset ?? .zero
+                return .number(Double(point[keyPath: axis]).rounded())
+            }
+        }
+    }
+
+    private func installDimensions(_ kind: DimensionKind, on prototype: JSHostInterface) {
         for (name, axis) in [("Width", \CGSize.width), ("Height", \CGSize.height)] {
             prototype.getter(kind.rawValue + name) { [weak self] receiver in
                 guard let self else { return .undefined }
-                let node = try wrappedElement(from: receiver)
-                if kind == .offset, node.namespace != .html { throw JSError.type("Expected an HTMLElement") }
-                guard node.root(composed: true) === document, let box = clientGeometry?.box(for: node) else {
+                guard let box = try measuredBox(receiver, kind: kind) else {
                     return .number(0)
                 }
                 let size: CGSize

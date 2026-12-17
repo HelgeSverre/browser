@@ -66,12 +66,7 @@ extension Box {
 
     func paintRange(in bounds: CGRect, commands: inout [DrawCommand]) {
         RangeControl(
-            value: RangeInputValue(
-                minimum: node["min"],
-                maximum: node["max"],
-                value: node["value"],
-                step: node["step"]
-            ),
+            value: node.rangeValue,
             rightToLeft: self["direction"].lowercased() == "rtl",
             disabled: node.isDisabledFormControl,
             accent: controlAccent

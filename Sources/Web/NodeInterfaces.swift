@@ -13,7 +13,7 @@ struct NodeInterfaces {
     private let element: JSObject
     let html: JSObject
     let unknownHTML: JSObject
-    private let svg: JSObject
+    private let svg: SVGInterfaces
     private let mathML: JSObject
     private let text: JSObject
     private let comment: JSObject
@@ -103,13 +103,11 @@ struct NodeInterfaces {
             configure: {
                 bridge.installFormEventHandlers(on: $0)
                 bridge.installDataset(on: $0, namespace: .html)
-                bridge.installDimensions(.offset, on: $0)
+                bridge.installOffsets(on: $0)
                 bridge.installClick(on: $0)
             }
         )
-        svg = context.installHostInterface("SVGElement", inheriting: element) {
-            bridge.installDataset(on: $0, namespace: .svg)
-        }
+        svg = SVGInterfaces(bridge, inheriting: element)
         mathML = context.installHostInterface("MathMLElement", inheriting: element) {
             bridge.installDataset(on: $0, namespace: .mathML)
         }
@@ -129,8 +127,18 @@ struct NodeInterfaces {
             }
             elements[kind] = context.installHostInterface(kind.rawValue, inheriting: inherited) { interface in
                 switch kind {
+                case .webHTMLButtonElement, .webHTMLInputElement, .webHTMLMeterElement, .webHTMLOutputElement,
+                    .webHTMLProgressElement, .webHTMLSelectElement, .webHTMLTextAreaElement:
+                    bridge.installLabels(on: interface, kind: kind)
+                default: break
+                }
+                switch kind {
                 case .webHTMLAnchorElement: bridge.installAnchorPrototype(interface)
-                case .webHTMLInputElement: bridge.installInputPrototype(interface)
+                case .webHTMLButtonElement: bridge.installButtonPrototype(interface)
+                case .webHTMLFormElement: bridge.installFormPrototype(interface)
+                case .webHTMLInputElement, .webHTMLTextAreaElement:
+                    bridge.installInputPrototype(interface, kind: kind)
+                case .webHTMLLabelElement: bridge.installLabelPrototype(interface)
                 case .webHTMLMetaElement: bridge.installMetaPrototype(interface)
                 case .webHTMLLinkElement: bridge.installLinkPrototype(interface)
                 case .webHTMLSelectElement, .webHTMLOptionElement, .webHTMLOptGroupElement:
@@ -172,7 +180,7 @@ struct NodeInterfaces {
             case .html:
                 node.htmlInterface.flatMap { htmlElements[$0] }
                     ?? (Node.isValidCustomElementName(node.tag) ? html : unknownHTML)
-            case .svg: svg
+            case .svg: svg.prototype(for: node)
             case .mathML: mathML
             case .other: element
             }
