@@ -193,7 +193,7 @@ struct FlexTests {
             css: """
                 #flex { display:flex; flex-direction:column; width:120px; row-gap:8px }
                 #first { height:20px }
-                #second { height:18px; flex-basis:50% }
+                #second { height:18px; flex-basis:50%; max-height:75% }
                 #following { height:10px }
                 """,
             viewport: CGSize(width: 500, height: 300)
@@ -207,6 +207,44 @@ struct FlexTests {
         #expect(secondFrame.minY - firstFrame.maxY == 8)
         #expect(flexFrame.height == 46)
         #expect(followingFrame.minY == flexFrame.maxY)
+    }
+
+    @Test(
+        "Percentage height limits use a definite flex item height after measuring its content",
+        arguments: [
+            ("120px", "auto", "100%", 120, 120),
+            ("80px", "auto", "75%", 80, 60),
+            ("auto", "auto", "50%", 180, 180),
+            ("auto", "100px", "50%", 100, 50),
+            ("0px", "auto", "100%", 0, 0),
+            ("120px", "0px", "100%", 0, 0),
+        ]
+    )
+    func columnPercentageLimit(
+        height: String,
+        basis: String,
+        limit: String,
+        itemHeight: CGFloat,
+        clipHeight: CGFloat
+    ) {
+        let document = HTMLParser.parse(
+            "<main><section><article><div><aside></aside></div></article></section></main>"
+        )
+        let result = LayoutEngine.render(
+            document,
+            css: """
+                main, article { display:flex; flex-direction:column }
+                main { height:\(height) }
+                section { flex-basis:\(basis); min-height:0 }
+                article { max-height:\(limit); overflow:hidden }
+                div { flex:1; overflow:auto }
+                aside { height:180px }
+                """,
+            viewport: CGSize(width: 320, height: 240)
+        )
+        let heights = document.descendants.filter { ["section", "article", "div", "aside"].contains($0.tag) }
+            .map { frame(of: $0, in: result).height }
+        #expect(heights == [itemHeight, clipHeight, clipHeight, 180])
     }
 
     @Test("nested auto-height columns preserve wrapped text and later flow")
