@@ -149,6 +149,7 @@ public final class LayoutEngine {
         scale: Double,
         scrollbarStyle: ScrollbarStyle,
         scrollOffsets: ElementScrollOffsets = ElementScrollOffsets(),
+        imageProvider: ((Node) -> DecodedImage?)? = nil,
         canvasProvider: CanvasProvider? = nil,
         embeddedContentProvider: EmbeddedContentProvider? = nil,
         didPaint: ((CGSize, LayoutResult) -> Void)? = nil
@@ -162,6 +163,7 @@ public final class LayoutEngine {
             scrollOffsets: scrollOffsets
         )
         engine.scrollbarStyle = scrollbarStyle
+        engine.imageProvider = imageProvider
         engine.canvasProvider = canvasProvider
         self.embeddedContentProvider = embeddedContentProvider
         self.didPaint = didPaint
@@ -691,7 +693,7 @@ final class Box {
         self.style = computed
         overflow = Overflow(style: computed, node: node)
         color = parseColor(style["color"] ?? "") ?? parent?.color ?? Color(0, 0, 0, 1)
-        if let source = node.imageSource { image = engine.images[source] }
+        image = engine.imageProvider?(node) ?? node.imageSource.flatMap { engine.images[$0] }
         if node.tag == "canvas", node.namespace == .html, let canvas = engine.canvasProvider?(node) {
             canvasSize = canvas.size
             image = canvas.bitmap.map(DecodedImage.init)
@@ -728,6 +730,7 @@ final class Engine {
     var scrollbarStyle: ScrollbarStyle = .overlay
     var sheet: StyleSheet
     let images: [String: DecodedImage]
+    var imageProvider: ((Node) -> DecodedImage?)?
     var canvasProvider: LayoutEngine.CanvasProvider?
     let scrollOffsets: ElementScrollOffsets
     private(set) var hasScrollContainers = false

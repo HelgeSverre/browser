@@ -39,7 +39,7 @@ final class WebAssemblyStorage {
     func initialize(
         module: WebAssemblyValidatedModule,
         limits: WebAssemblyExecutionLimits,
-        budget: inout WebAssemblyExecutionBudget,
+        budget: WebAssemblyExecutionBudget,
         evaluate: (WebAssemblyConstantExpression) throws -> WebAssemblyValue
     ) throws {
         self.limits = limits
@@ -48,11 +48,11 @@ final class WebAssemblyStorage {
                 minimum: Int(memory.limits.minimum),
                 maximum: memory.limits.maximum.map(Int.init),
                 limits: limits,
-                budget: &budget
+                budget: budget
             )
             memories.append(instance)
         }
-        var available = try remainingTableSpace(budget: &budget)
+        var available = try remainingTableSpace(budget: budget)
         guard available >= 0 else { throw WebAssemblyLinkError.resourceLimit }
         for table in module.segments.tables {
             try budget.consume()
@@ -65,7 +65,7 @@ final class WebAssemblyStorage {
                 maximum: table.limits.maximum.map(Int.init),
                 limits: limits,
                 owner: owner,
-                budget: &budget
+                budget: budget
             )
             tables.append(instance)
         }
@@ -85,7 +85,7 @@ final class WebAssemblyStorage {
                     from: 0,
                     size: values.count,
                     count: values.count,
-                    budget: &budget
+                    budget: budget
                 ) { values[$0] }
                 elements.append([])
             case .declared: elements.append([])
@@ -102,7 +102,7 @@ final class WebAssemblyStorage {
                     from: bytes,
                     source: 0,
                     count: bytes.count,
-                    budget: &budget
+                    budget: budget
                 )
                 data.append([])
             case .passive: data.append(bytes)
@@ -116,7 +116,7 @@ final class WebAssemblyStorage {
     }
 
     // Imported tables can be aliased and can grow in another instance.
-    private func remainingTableSpace(budget: inout WebAssemblyExecutionBudget) throws -> Int {
+    private func remainingTableSpace(budget: WebAssemblyExecutionBudget) throws -> Int {
         var remaining = limits.maximumTableElements
         var seen: Set<ObjectIdentifier> = []
         try budget.transfer(tables.count, chunkSize: 256) { range in
@@ -141,7 +141,7 @@ final class WebAssemblyStorage {
     func execute(
         _ instruction: WebAssemblyInstruction,
         stack: inout [WebAssemblyValue],
-        budget: inout WebAssemblyExecutionBudget
+        budget: WebAssemblyExecutionBudget
     ) throws {
         switch instruction {
         case .memoryAccess(let opcode, let offset):
@@ -150,7 +150,7 @@ final class WebAssemblyStorage {
             stack.append(.i32(Int32(memories[0].pages)))
         case .memoryGrow:
             let delta = try stack.popAddress()
-            let result = try memories[0].grow(delta, limit: limits.maximumMemoryPages, budget: &budget)
+            let result = try memories[0].grow(delta, limit: limits.maximumMemoryPages, budget: budget)
             stack.append(.i32(result))
         case .memoryInit(let index):
             let count = try stack.popAddress()
@@ -160,18 +160,18 @@ final class WebAssemblyStorage {
                 from: data[Int(index)],
                 source: source,
                 count: count,
-                budget: &budget
+                budget: budget
             )
         case .dataDrop(let index):
             data[Int(index)] = []
         case .memoryCopy:
             let count = try stack.popAddress()
             let source = try stack.popAddress()
-            try memories[0].copy(to: stack.popAddress(), from: source, count: count, budget: &budget)
+            try memories[0].copy(to: stack.popAddress(), from: source, count: count, budget: budget)
         case .memoryFill:
             let count = try stack.popAddress()
             let byte = UInt8(truncatingIfNeeded: try stack.popI32())
-            try memories[0].fill(at: stack.popAddress(), byte: byte, count: count, budget: &budget)
+            try memories[0].fill(at: stack.popAddress(), byte: byte, count: count, budget: budget)
         case .tableGet(let index):
             let address = try stack.popAddress()
             stack.append(try tables[Int(index)].get(address))
@@ -183,16 +183,16 @@ final class WebAssemblyStorage {
         case .tableGrow(let index):
             let delta = try stack.popAddress()
             let value = try stack.popReference()
-            if delta > 0, try delta > remainingTableSpace(budget: &budget) {
+            if delta > 0, try delta > remainingTableSpace(budget: budget) {
                 stack.append(.i32(-1))
             } else {
-                let old = try tables[Int(index)].grow(delta, value: value, budget: &budget)
+                let old = try tables[Int(index)].grow(delta, value: value, budget: budget)
                 stack.append(.i32(old))
             }
         case .tableFill(let index):
             let count = try stack.popAddress()
             let value = try stack.popReference()
-            try tables[Int(index)].fill(at: stack.popAddress(), value: value, count: count, budget: &budget)
+            try tables[Int(index)].fill(at: stack.popAddress(), value: value, count: count, budget: budget)
         case .tableInit(let element, let table):
             let count = try stack.popAddress()
             let source = try stack.popAddress()
@@ -202,7 +202,7 @@ final class WebAssemblyStorage {
                 from: source,
                 size: values.count,
                 count: count,
-                budget: &budget
+                budget: budget
             ) { values[$0] }
         case .elementDrop(let index):
             elements[Int(index)] = []
@@ -214,7 +214,7 @@ final class WebAssemblyStorage {
                 from: tables[Int(source)],
                 at: offset,
                 count: count,
-                budget: &budget
+                budget: budget
             )
         default: throw WebAssemblyTrap.typeMismatch
         }

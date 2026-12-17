@@ -178,6 +178,7 @@ public final class Page {
         return inherited
     }
     public private(set) var images: [String: DecodedImage] = [:]
+    private var responsiveImages: [ResponsiveImage: DecodedImage] = [:]
     public private(set) var icon: CGImage?
     private var documentIcons: DocumentIcons?
     package var iconUpdates: AsyncStream<CGImage?>? { documentIcons?.updates }
@@ -322,6 +323,9 @@ public final class Page {
             scale: scale,
             scrollbarStyle: scrollbarStyle,
             scrollOffsets: scrollOffsets,
+            imageProvider: { [responsiveImages] node in
+                ResponsiveImage(node).flatMap { responsiveImages[$0] }
+            },
             canvasProvider: permitsScripting
                 ? { [weak self] node in
                     (CanvasDimensions(node).size, self?.scripts?.canvases.image(for: node))
@@ -727,7 +731,7 @@ public final class Page {
             throw error
         }
         resources.base = url
-        try await loadAssets(using: &resources)
+        try await loadAssets(using: &resources, viewport: viewport)
         let complete = { [weak self, weak bridge] in
             guard let self else { return }
             bridge?.readyState = .complete
@@ -1191,10 +1195,16 @@ public final class Page {
         return true
     }
 
-    private func loadAssets(using resources: inout Resources) async throws {
+    private func loadAssets(using resources: inout Resources, viewport: LayoutViewport?) async throws {
         let nodes = document.descendants
         let (cssImages, faces) = styleSheet.referencedResources(in: nodes)
-        let elements = nodes.compactMap(\.imageSource)
+        var selected: [ResponsiveImage: ResponsiveImage.Candidate] = [:]
+        let elements = nodes.compactMap { node -> String? in
+            guard let image = ResponsiveImage(node) else { return node.imageSource }
+            let candidate = selected[image] ?? image.select(for: viewport)
+            selected[image] = candidate
+            return candidate?.url
+        }
         let sources = cssImages.union(elements)
         let requested = sources.union(faces.map(\.source))
         let files = try await resources.fetch(requested) { sources.contains($0) ? .image : .font }
@@ -1219,6 +1229,9 @@ public final class Page {
                 try Task.checkCancellation()
             }
             images[source] = decoded[file.url]
+        }
+        responsiveImages = selected.compactMapValues { candidate in
+            images[candidate.url].map(candidate.adjusted)
         }
     }
 
