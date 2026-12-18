@@ -130,22 +130,42 @@ final class ModuleMap {
         return Request(url: url, referrer: parent)
     }
 
-    func nextRequest(in graph: Graph) throws -> Request? {
+    /// Serial loaders leave an unresolved identity on the stack until the reply arrives.
+    private func nextRequest(in graph: Graph) throws -> Request? {
         while let (identity, _) = graph.pending.last {
             if let failure = failures[identity] { throw failure }
             if let request = pendingFetch(in: graph) { return request }
-            guard let record = records[identity], let parent = referrers[identity] else {
-                throw JSError.reference("Module record is unavailable")
-            }
             graph.pending.removeLast()
             guard graph.visited.insert(identity).inserted else { continue }
-            for request in record.requestedModules.reversed() {
-                let specifier = try request.javaScriptSpecifier()
-                let url = try resolveModuleSpecifier(specifier, relativeTo: parent.base)
-                graph.pending.append((url.absoluteString, parent))
-            }
+            try appendDependencies(of: identity, to: graph)
         }
         return nil
+    }
+
+    /// Reserve each identity before starting its transfer, so another path to an
+    /// in-flight module can be skipped without waiting for the response.
+    func takeRequest(in graph: Graph) throws -> Request? {
+        while let request = try nextRequest(in: graph) {
+            let (identity, _) = graph.pending.removeLast()
+            if graph.visited.insert(identity).inserted { return request }
+        }
+        return nil
+    }
+
+    func register(_ reply: Reply, in graph: Graph) throws {
+        try register(reply.response, for: reply.request)
+        try appendDependencies(of: reply.request.url.absoluteString, to: graph)
+    }
+
+    private func appendDependencies(of identity: String, to graph: Graph) throws {
+        guard let record = records[identity], let parent = referrers[identity] else {
+            throw JSError.reference("Module record is unavailable")
+        }
+        for request in record.requestedModules.reversed() {
+            let specifier = try request.javaScriptSpecifier()
+            let url = try resolveModuleSpecifier(specifier, relativeTo: parent.base)
+            graph.pending.append((url.absoluteString, parent))
+        }
     }
 
     func loadDependencies(of identity: String, fetch: (URL, Referrer) throws -> Response) throws {
