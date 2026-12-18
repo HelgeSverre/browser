@@ -189,20 +189,36 @@ extension ScriptBridge {
             }
             return node
         }
-        prototype.accessor(
-            "href",
-            get: { [weak self] receiver in
-                guard let self else { return .undefined }
-                let node = try anchor(receiver, in: self)
-                return reflectedURL(node["href"], of: node)
-            },
-            set: { [weak self] receiver, value in
-                guard let self else { return }
-                let node = try anchor(receiver, in: self)
-                node.setAttribute("href", value: try context.string(value))
-                attributeDidChange("href", on: node)
-            }
-        )
+        func address(_ node: Node, in bridge: ScriptBridge) -> URLRecord? {
+            guard let href = node["href"] else { return nil }
+            return URLRecord.parse(href, base: bridge.baseURL(for: node.ownerDocument))
+        }
+        prototype.getter("origin") { [weak self] receiver in
+            guard let self else { return .undefined }
+            return .string(address(try anchor(receiver, in: self), in: self)?.origin ?? "")
+        }
+        for key in URLRecord.Component.allCases {
+            prototype.accessor(
+                key.rawValue,
+                get: { [weak self] receiver in
+                    guard let self else { return .undefined }
+                    let node = try anchor(receiver, in: self)
+                    if key == .href { return reflectedURL(node["href"], of: node) }
+                    return .string(address(node, in: self)?.get(key) ?? (key == .protocol ? ":" : ""))
+                },
+                set: { [weak self] receiver, value in
+                    guard let self else { return }
+                    let node = try anchor(receiver, in: self)
+                    var href = try context.string(value)
+                    if key != .href {
+                        guard var url = address(node, in: self), url.set(key, href) else { return }
+                        href = url.href
+                    }
+                    node.setAttribute("href", value: href)
+                    attributeDidChange("href", on: node)
+                }
+            )
+        }
     }
 
     func reflectedURL(_ raw: String?, of node: Node) -> JSValue {
