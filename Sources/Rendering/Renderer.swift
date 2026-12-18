@@ -51,6 +51,10 @@ public enum RenderingError: Error, LocalizedError, Sendable {
 public enum SoftwareRenderer {
     /// Renders a display list into a standard sRGB, premultiplied-RGBA image.
     public static func render(_ list: DisplayList, scale: Double = 1) throws -> CGImage {
+        try renderSampled(list.sampled(at: .now).list, scale: scale)
+    }
+
+    package static func renderSampled(_ list: DisplayList, scale: Double) throws -> CGImage {
         try rasterize(list, scale: scale).makeImage()
     }
 
@@ -392,11 +396,15 @@ public final class MetalRenderer {
     /// Renders an off-screen RGBA8 image, tiling when it exceeds one texture.
     public func render(_ list: DisplayList, scale: Double = 1) throws -> CGImage {
         guard format == .rgba8Unorm else { throw RenderingError.textureCreationFailed }
-        return try compositor.render(list, scale: scale)
+        return try compositor.render(list.sampled(at: .now).list, scale: scale)
     }
 
     /// Draw into the window's swap chain without a CPU image or readback.
     public func render(_ list: DisplayList, scale: Double, into target: WindowTarget) throws {
+        try renderSampled(list.sampled(at: .now).list, scale: scale, into: target)
+    }
+
+    package func renderSampled(_ list: DisplayList, scale: Double, into target: WindowTarget) throws {
         guard format == target.texture.pixelFormat else { throw RenderingError.textureCreationFailed }
         try compositor.render(list, scale: scale, into: target.texture)
     }

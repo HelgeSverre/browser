@@ -3,6 +3,9 @@ import Foundation
 package func canonicalCSSProperty(_ property: String) -> String {
     guard !property.hasPrefix("--") else { return property }
     let lower = property.lowercased()
+    if lower.hasPrefix("-webkit-animation") || lower.hasPrefix("-webkit-transition") {
+        return String(lower.dropFirst("-webkit-".count))
+    }
     return lower == "font-stretch" ? "font-width" : lower
 }
 

@@ -1,5 +1,6 @@
 import AppKit
 import DOM
+import Graphics
 import Layout
 import Metal
 import Networking
@@ -79,6 +80,12 @@ final class Viewport: NSView, NSMenuItemValidation {
     private var active: FrameRequest?
     private var scrollUpdate: ScrollUpdate?
     private var scrolling: Task<Void, Never>?
+    private(set) var hasLoadingPreview = false
+    private var loadingPreviewID: UUID?
+    private var animation: (state: WindowAnimation, request: FrameRequest)?
+    private var animationLink: CADisplayLink?
+    private var animationWake: Task<Void, Never>?
+    private var animating: Task<Void, Never>?
     private var selectionPalette: SelectionPalette?
     private var scroll = 0.0
     private(set) var focusedTargetID: ObjectIdentifier? {
@@ -161,6 +168,10 @@ final class Viewport: NSView, NSMenuItemValidation {
         pending = nil
         scroll = 0
         frameData = nil
+        loadingPreviewID = nil
+        hasLoadingPreview = false
+        animation = nil
+        updateAnimationLink()
         scroller.synchronize(in: bounds, range: scrollRange, offset: 0)
         clearFocus()
         hoveredTargetID = nil
@@ -413,6 +424,7 @@ final class Viewport: NSView, NSMenuItemValidation {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        updateAnimationLink()
         let center = NotificationCenter.default
         let changed = NSWindow.didChangeScreenNotification
         let configured = NSApplication.didChangeScreenParametersNotification
@@ -425,6 +437,16 @@ final class Viewport: NSView, NSMenuItemValidation {
         center.addObserver(self, selector: #selector(displayChanged), name: changed, object: window)
         center.addObserver(self, selector: #selector(displayChanged), name: configured, object: nil)
         displayChanged()
+    }
+
+    override func viewDidHide() {
+        super.viewDidHide()
+        updateAnimationLink()
+    }
+
+    override func viewDidUnhide() {
+        super.viewDidUnhide()
+        updateAnimationLink()
     }
 
     @objc private func displayChanged() {
@@ -915,6 +937,9 @@ final class Viewport: NSView, NSMenuItemValidation {
     }
 
     private func requestFrame(revealing target: ObjectIdentifier? = nil) {
+        // During a window transfer the screen and scale may be briefly
+        // unavailable. Suspend the preview until its geometry matches again.
+        if hasLoadingPreview, animation != nil { updateAnimationLink() }
         guard hasPage, var request = frameRequest else { return }
         let palette = selectionPalette ?? ViewportSelection.palette(in: effectiveAppearance)
         selectionPalette = palette
@@ -977,6 +1002,8 @@ final class Viewport: NSView, NSMenuItemValidation {
         scrolling = Task { [weak self] in
             guard let self else { return }
             defer { if !Task.isCancelled { scrolling = nil } }
+            // Leave a drawable for the document that is preparing its next frame.
+            await animating?.value
             var displayed = frame.request.scroll
             while !Task.isCancelled, !update.isRendering, let request = pending, request.scroll != displayed,
                 request.size == active.size, request.scale == active.scale, request.zoom == active.zoom,
@@ -1015,24 +1042,135 @@ final class Viewport: NSView, NSMenuItemValidation {
         !frame.isScrollPreview && frame.request.revision == revision
     }
 
+    /// A provisional paint has pixels, but no interactive document. Never
+    /// cover a committed page, even if navigation finishes while drawing.
+    func presentLoading(_ list: DisplayList, scale: Double) async {
+        guard !Task.isCancelled, !hasPage, let request = frameRequest,
+            request.cssSize == list.size, request.rasterScale == scale
+        else { return }
+        let id = UUID()
+        loadingPreviewID = id
+        let drawable = drawable(for: request)
+        guard
+            let result = try? await content.compositor.render(
+                list,
+                scale: scale,
+                target: drawable.map(WindowTarget.init)
+            ), !Task.isCancelled, id == loadingPreviewID, request == frameRequest
+        else { return }
+        hasLoadingPreview = true
+        animation = result.animation.map { ($0, request) }
+        updateAnimationLink()
+        presentSurface(result.image, for: request, on: drawable)
+    }
+
+    func stopLoadingPreview() {
+        loadingPreviewID = nil
+        guard hasLoadingPreview else { return }
+        hasLoadingPreview = false
+        animation = nil
+        updateAnimationLink()
+        surface.contents = nil
+        gpu?.isHidden = true
+    }
+
+    /// Arm either a single deadline or a display link. Detaching and hiding
+    /// cancel both. On return the next sample uses the actual elapsed time.
+    private func updateAnimationLink() {
+        animating?.cancel()
+        animating = nil
+        animationWake?.cancel()
+        animationWake = nil
+        if window != nil, !isHiddenOrHasHiddenAncestor, let animation,
+            !hasLoadingPreview || animation.request == frameRequest
+        {
+            if let wake = animation.state.wake, wake > .now {
+                animationWake = Task { [weak self] in
+                    do {
+                        try await Task.sleep(until: wake, clock: .continuous)
+                    } catch { return }
+                    guard !Task.isCancelled else { return }
+                    self?.animationWake = nil
+                    self?.updateAnimationLink()
+                }
+            } else {
+                guard animationLink == nil else { return }
+                let link = displayLink(target: self, selector: #selector(refreshAnimation))
+                link.add(to: .main, forMode: .common)
+                animationLink = link
+                return
+            }
+        }
+        animationLink?.invalidate()
+        animationLink = nil
+    }
+
+    /// Coalesce ticks while drawing. A newly presented document or scroll
+    /// preview cancels an older sample before it can replace the new pixels.
+    @objc private func refreshAnimation(_ link: CADisplayLink) {
+        guard link === animationLink, animating == nil, scrolling == nil, scrollUpdate?.isRendering != true,
+            let (state, request) = animation
+        else { return }
+        animating = Task { [weak self] in
+            guard let self, !Task.isCancelled else { return }
+            let next = await content.compositor.advance(state)
+            guard !Task.isCancelled else { return }
+            do {
+                if let list = next.list {
+                    let drawable = drawable(for: request)
+                    let image = try await content.compositor.renderSampled(
+                        list,
+                        scale: request.rasterScale,
+                        target: drawable.map(WindowTarget.init)
+                    )
+                    guard !Task.isCancelled else { return }
+                    presentSurface(image, for: request, on: drawable)
+                }
+                animating = nil
+                animation = next.animation.map { ($0, request) }
+                if next.animation == nil || next.animation?.wake != nil {
+                    updateAnimationLink()
+                }
+            } catch {
+                guard !Task.isCancelled else { return }
+                animation = nil
+                updateAnimationLink()
+                onError(error)
+            }
+        }
+    }
+
+    private func presentSurface(
+        _ image: CGImage?,
+        for request: FrameRequest,
+        on drawable: (any CAMetalDrawable)?,
+        focus: Frame? = nil
+    ) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        surface.contentsScale = request.scale
+        surface.frame = CGRect(origin: .zero, size: request.size)
+        surface.contents = image
+        gpu?.isHidden = drawable == nil
+        gpu?.contentsScale = request.scale
+        gpu?.frame = surface.bounds
+        if let focus { updateFocusOverlay(in: focus) }
+        drawable?.present()
+        CATransaction.commit()
+    }
+
     private func present(_ frame: Frame, on drawable: (any CAMetalDrawable)?) {
         let previous = frameData?.request
         let wasMarked = hasMarkedText()
+        var frame = frame
+        animation = frame.animation.map { ($0, frame.request) }
+        frame.animation = nil
         frameData = frame
+        updateAnimationLink()
         if wasMarked && !hasMarkedText() { inputContext?.discardMarkedText() }
         if let change = frame.focus, frame.request.revision == revision { applyFocus(change) }
         if pending == nil { scroll = frame.request.scroll }
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        surface.contentsScale = frame.request.scale
-        surface.frame = CGRect(origin: .zero, size: frame.request.size)
-        surface.contents = frame.image
-        gpu?.isHidden = drawable == nil
-        gpu?.contentsScale = frame.request.scale
-        gpu?.frame = surface.bounds
-        updateFocusOverlay(in: frame)
-        drawable?.present()
-        CATransaction.commit()
+        presentSurface(frame.image, for: frame.request, on: drawable, focus: frame)
         scroller.synchronize(in: bounds, range: scrollRange, offset: scroll)
         updatePointer(in: frame, previous: previous)
         if focusedTextControl != nil { inputContext?.invalidateCharacterCoordinates() }

@@ -7,6 +7,36 @@ import Testing
 
 /// Window cases share the viewport suite, so every AppKit test in the target runs in one series.
 extension ViewportTests {
+    @Test func pendingModuleCanPaintWithoutCommittingHistoryOrAcceptingInput() async throws {
+        let browser = makeBrowser()
+        defer {
+            TabPages.finishRead()
+            for tab in browser.tabs { tab.close() }
+        }
+        let (_, tab) = try openWindow(browser)
+        let start = tab.current
+        tab.open(try #require(URL(string: "https://example.test/pending-module")))
+        try await waitFor { TabPages.readPending && !tab.viewport.isHidden }
+        #expect(tab.viewport.hasLoadingPreview)
+        #expect(tab.load == .loading)
+        #expect(tab.current == start)
+        #expect(tab.viewport.frameData == nil)
+        #expect(tab.viewport.pageTasks == nil)
+        #expect(tab.console == nil)
+
+        let next = try #require(URL(string: "https://example.test/control"))
+        tab.open(next)
+        #expect(tab.viewport.isHidden)
+        #expect(!tab.viewport.hasLoadingPreview)
+        await settle(tab)
+        #expect(tab.current == next)
+        #expect(tab.title == "Control")
+        #expect(tab.viewport.frameData != nil)
+        try await waitFor { !TabPages.readPending }
+        tab.previous()
+        #expect(tab.current == start)
+    }
+
     @Test(arguments: [false, true])
     func muteButtonTracksTheOwningDocumentWithoutSelectingItsTab(pinned: Bool) async throws {
         let browser = makeBrowser()

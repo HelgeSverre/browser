@@ -30,6 +30,10 @@ extension CSSParser {
         }
 
         switch name {
+        case "animation", "transition":
+            let shorthand = name == "animation" ? MotionShorthand.animation : .transition
+            if let expanded = expandPendingOrWide(longhands: shorthand.longhands) { return expanded }
+            return shorthand.expand(value, make: declaration)
         case "-webkit-appearance":
             return [declaration("appearance", value)]
         case "user-select", "-webkit-user-select":
