@@ -73,6 +73,7 @@ final class ResponseCollector: NSObject, URLSessionDataDelegate {
     private let transfers: DownloadTransfers
     private let hop: NetworkLog.Hop?
     private let streaming: Bool
+    private let allowCaching: Bool
     private let transfer = Mutex(Transfer())
 
     init(
@@ -80,13 +81,15 @@ final class ResponseCollector: NSObject, URLSessionDataDelegate {
         downloadFolder: URL?,
         transfers: DownloadTransfers,
         hop: NetworkLog.Hop?,
-        streaming: Bool
+        streaming: Bool,
+        allowCaching: Bool = true
     ) {
         self.downloadFolder = downloadFolder
         self.transfers = transfers
         self.hop = hop
         self.limit = limit
         self.streaming = streaming
+        self.allowCaching = allowCaching
     }
 
     func load(_ task: URLSessionDataTask) async throws -> Received {
@@ -163,6 +166,16 @@ final class ResponseCollector: NSObject, URLSessionDataDelegate {
     ) {
         // BrowserSession applies policy and cookies to every hop.
         completionHandler(nil)
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        dataTask: URLSessionDataTask,
+        willCacheResponse proposedResponse: CachedURLResponse,
+        completionHandler: @escaping @Sendable (CachedURLResponse?) -> Void
+    ) {
+        // Ignoring cached data prevents reads only. Decline writes separately.
+        completionHandler(allowCaching ? proposedResponse : nil)
     }
 
     func urlSession(

@@ -56,12 +56,19 @@ package struct FetchMethod: Sendable, Equatable {
     }
 }
 
+/// Cache modes supported by the HTTP transport.
+package enum FetchCacheMode: String, Sendable {
+    case `default`
+    case noStore = "no-store"
+}
+
 /// Tracks the Fetch redirect chain separately from the site used for cookies.
 struct ScriptRequest {
     private(set) var method: FetchMethod
     private var headers: AuthorRequestHeaders
     let origin: HTTPOrigin
     let credentials: ScriptCredentials
+    let cacheMode: FetchCacheMode
     private let topLevel: URL
     private var previous: HTTPOrigin?
     private(set) var originHeader: String?
@@ -70,6 +77,7 @@ struct ScriptRequest {
         documentURL: URL,
         topLevel: URL? = nil,
         credentials: ScriptCredentials,
+        cacheMode: FetchCacheMode = .default,
         method: FetchMethod = .get,
         headers: AuthorRequestHeaders = .init()
     ) throws {
@@ -79,6 +87,7 @@ struct ScriptRequest {
         guard let origin = HTTPOrigin(documentURL) else { throw BrowserSessionError.policyRejected }
         self.origin = origin
         self.credentials = credentials
+        self.cacheMode = cacheMode
     }
 
     mutating func prepare(for url: URL) throws -> CORSPreflight? {
@@ -119,6 +128,14 @@ struct ScriptRequest {
     func apply(to request: inout URLRequest) {
         request.httpMethod = method.name
         headers.apply(to: &request)
+        if cacheMode == .noStore {
+            request.cachePolicy = .reloadIgnoringLocalCacheData
+            // Fetch §4.6 adds these after CORS checks, only where the author
+            // hasn't provided a value. Reapply them on each redirect.
+            for name in ["Pragma", "Cache-Control"] where request.value(forHTTPHeaderField: name) == nil {
+                request.setValue("no-cache", forHTTPHeaderField: name)
+            }
+        }
         if method.allowsBody {
             request.setValue(originHeader ?? origin.serialized, forHTTPHeaderField: "Origin")
             if let body = method.body {

@@ -381,6 +381,7 @@ public actor BrowserSession {
         requestPolicy: ResourceRequestPolicy? = nil,
         method: FetchMethod = .get,
         headers: AuthorRequestHeaders = .init(),
+        cacheMode: FetchCacheMode = .default,
         inspector: NetworkLog.Source? = nil,
         maxBytes: Int = .max,
         clientHints: ClientHintContext? = nil
@@ -395,6 +396,7 @@ public actor BrowserSession {
             opaqueImport: false,
             method: method,
             headers: headers,
+            cacheMode: cacheMode,
             inspector: inspector,
             streaming: true,
             maxBytes: maxBytes,
@@ -424,6 +426,7 @@ public actor BrowserSession {
         opaqueImport: Bool,
         method: FetchMethod,
         headers: AuthorRequestHeaders = .init(),
+        cacheMode: FetchCacheMode = .default,
         inspector: NetworkLog.Source?,
         streaming: Bool = false,
         maxBytes: Int = .max,
@@ -435,6 +438,7 @@ public actor BrowserSession {
                 documentURL: owner,
                 topLevel: topLevel,
                 credentials: opaqueImport ? .sameOrigin : credentials,
+                cacheMode: cacheMode,
                 method: opaqueImport ? .get : method,
                 headers: opaqueImport ? .init() : headers
             )
@@ -560,7 +564,8 @@ public actor BrowserSession {
                     downloadFolder: downloadFolder,
                     transfers: downloadTransfers,
                     hop: hop,
-                    streaming: streaming
+                    streaming: streaming,
+                    allowCaching: script?.cacheMode != .noStore
                 )
                 let task = session.dataTask(with: request)
                 let result = try await collector.load(task)
