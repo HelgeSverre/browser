@@ -32,9 +32,10 @@ final class ChromeView: NSView {
     var findBar: FindBar? {
         didSet {
             oldValue?.removeFromSuperview()
-            if let findBar { addSubview(findBar, positioned: .above, relativeTo: toolbar) }
-            needsLayout = true
-            layoutSubtreeIfNeeded()
+            guard let findBar else { return }
+            addSubview(findBar)
+            findBar.place()
+            findBar.layoutSubtreeIfNeeded()
         }
     }
     var panelWidth = ChromeLayout.panelWidth {
@@ -99,6 +100,14 @@ final class ChromeView: NSView {
 
     required init?(coder: NSCoder) { nil }
 
+    // Find draws above the page but stays next to the toolbar in the reading order.
+    override func accessibilityChildren() -> [Any]? {
+        guard let findBar else { return super.accessibilityChildren() }
+        var views = subviews.filter { $0 !== findBar }
+        if let index = views.firstIndex(of: toolbar) { views.insert(findBar, at: index + 1) }
+        return NSAccessibility.unignoredChildren(from: views)
+    }
+
     override var isFlipped: Bool { true }
     override var mouseDownCanMoveWindow: Bool { false }
     override var wantsUpdateLayer: Bool { true }
@@ -128,13 +137,11 @@ final class ChromeView: NSView {
             leadingInset: window.leadingInset,
             position: ChromeLayout.supported(position),
             panelWidth: panelWidth,
-            fullScreen: window.isFullScreen,
-            showsFindBar: findBar != nil
+            fullScreen: window.isFullScreen
         )
         arrangement = frames
         strip.frame = frames.strip
         toolbar.frame = frames.toolbar
-        if let frame = frames.findBar { findBar?.frame = frame }
         separator.frame = frames.separator
         // The developer panel takes its room from the page alone.
         let shared = DeveloperPanelLayout.frames(
@@ -144,6 +151,7 @@ final class ChromeView: NSView {
         )
         developerArrangement = shared
         pages.frame = shared.page.offsetBy(dx: frames.page.minX, dy: frames.page.minY)
+        findBar?.place()
         if let frame = shared.panel {
             developer?.frame = frame.offsetBy(dx: frames.page.minX, dy: frames.page.minY)
         }

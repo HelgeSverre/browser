@@ -28,12 +28,23 @@ extension ViewportTests {
         window.zoomPageIn(nil)
         await viewport.drawing?.value
         #expect(viewport.zoom.percent == 110)
+        let chrome = try #require(window.chrome)
         let original = viewport.bounds
+        let layout = chrome.arrangement
         #expect(window.validateMenuItem(command))
         window.findInPage(nil)
         let bar = try #require(window.chrome?.findBar)
-        #expect(bar.frame.minY == window.toolbar.frame.maxY)
-        #expect(viewport.bounds.height == original.height - bar.frame.height)
+        #expect(chrome.arrangement == layout)
+        #expect(viewport.bounds == original)
+        let page = chrome.convert(viewport.bounds, from: viewport)
+        #expect(page.contains(bar.frame))
+        #expect(bar.frame.midX > page.midX)
+        #expect(bar.frame.minY - page.minY < bar.frame.height)
+        let close = bar.close.convert(
+            CGPoint(x: bar.close.bounds.midX, y: bar.close.bounds.midY),
+            to: chrome.superview
+        )
+        #expect(chrome.hitTest(close)?.isDescendant(of: bar.close) == true)
         #expect(bar.field.editor.currentEditor() === host.firstResponder)
         func press(_ key: String, _ code: Int, modifiers: NSEvent.ModifierFlags = []) async throws {
             host.sendEvent(try keyEvent(key, code: code, modifiers: modifiers, in: host))
@@ -97,8 +108,43 @@ extension ViewportTests {
         try await press("\u{1b}", kVK_Escape)
         #expect(window.chrome?.findBar == nil)
         #expect(viewport.bounds == original)
+        #expect(chrome.arrangement == layout)
         #expect(host.firstResponder === viewport)
         #expect(viewport.frameData?.searchResults.matches.isEmpty == true)
+    }
+
+    @Test func findAvoidsTheCurrentMatchWhenThePageNarrows() async throws {
+        let browser = makeBrowser()
+        defer { for tab in browser.tabs { tab.close() } }
+        let (window, tab) = try openWindow(browser)
+        let chrome = try #require(window.chrome)
+        let viewport = tab.viewport
+        await load("/fixed-text", in: tab)
+        window.findInPage(nil)
+        let bar = try #require(chrome.findBar)
+        let initial = bar.frame
+        bar.field.text = "word"
+        bar.field.onChange?(bar.field.text)
+        await viewport.drawing?.value
+        func checkMatch() throws -> CGRect {
+            let match = try #require(viewport.frameData?.searchResults.current?.rects.first)
+            let highlight = chrome.convert(match, from: viewport)
+            #expect(!bar.frame.intersects(highlight))
+            #expect(chrome.convert(viewport.bounds, from: viewport).contains(bar.frame))
+            return highlight
+        }
+        let highlight = try checkMatch()
+        #expect(initial.intersects(highlight))
+
+        browser.profile.settings.update { $0.bookmarksPosition = .side }
+        window.window?.setContentSize(WindowChrome.minimumSize)
+        chrome.layoutSubtreeIfNeeded()
+        await viewport.drawing?.value
+        bar.layoutSubtreeIfNeeded()
+        _ = try checkMatch()
+        #expect(!bar.field.frame.intersects(bar.previous.frame))
+        #expect(bar.bounds.contains(bar.close.frame))
+        #expect(bar.count.text == "1 of 1")
     }
 
     @Test func findInPageExposesItsCommandsAndClearsHighlightsWhenLeavingTheTab() async throws {
