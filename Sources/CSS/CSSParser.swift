@@ -8,6 +8,7 @@ struct CSSParser {
     let purpose: Purpose
     let input: String
     let viewportWidth: Double
+    var preferences = MediaPreferences()
     private let stack = NativeStackLimit()
 
     init(_ input: String, viewportWidth: Double, purpose: Purpose = .cascade) {
@@ -87,7 +88,7 @@ struct CSSParser {
                 continue
             }
             if keyword == "@media" {
-                let query = MediaQuery(String(suffix))
+                let query = MediaQuery(String(suffix), preferences: preferences)
                 let combined = media.map { $0.combined(with: query) } ?? query
                 parsed += parseRules(
                     body,
@@ -172,7 +173,7 @@ struct CSSParser {
                 }
             case .rule(let prelude, let content):
                 if prelude.prefix(6).lowercased() == "@media" {
-                    let query = MediaQuery(String(prelude.dropFirst(6)))
+                    let query = MediaQuery(String(prelude.dropFirst(6)), preferences: preferences)
                     let combined = media.map { $0.combined(with: query) } ?? query
                     appendStyleRules(
                         in: String(content),

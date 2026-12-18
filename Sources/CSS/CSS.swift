@@ -82,7 +82,8 @@ public struct StyleSheet: Sendable {
     /// have lower cascade priority than author rules, so author `color: inherit`
     /// correctly replaces a default link color.
     public init(author css: String, userAgent userAgentCSS: String, viewportWidth: Double) {
-        self.init(authorSources: [css], userAgent: userAgentCSS, viewportWidth: viewportWidth)
+        let parsed = CSSParser(css, viewportWidth: viewportWidth).parse()
+        self.init(author: parsed, userAgent: userAgentCSS, viewportWidth: viewportWidth)
     }
 
     package init(
@@ -94,14 +95,6 @@ public struct StyleSheet: Sendable {
         var layers = LayerRegistry()
         for sheet in authorSheets { author += sheet.resolved(in: &layers) }
         self.init(author: author, userAgent: userAgentCSS, viewportWidth: viewportWidth)
-    }
-
-    package init(authorSources: [String], userAgent userAgentCSS: String, viewportWidth: Double) {
-        self.init(
-            author: Self.parseAuthorSources(authorSources, viewportWidth: viewportWidth),
-            userAgent: userAgentCSS,
-            viewportWidth: viewportWidth
-        )
     }
 
     private init(author: ParsedStyleSheet, userAgent userAgentCSS: String, viewportWidth: Double) {
@@ -118,9 +111,11 @@ public struct StyleSheet: Sendable {
     package static func parseAuthorSheet(
         _ css: String,
         viewportWidth: Double,
+        preferences: MediaPreferences = .init(),
         unsupported: ((String, Int, Int) -> Void)? = nil
     ) -> ParsedAuthorStyleSheet {
         var parser = CSSParser(css, viewportWidth: viewportWidth)
+        parser.preferences = preferences
         if let unsupported {
             // Walk the normalized input once, up to the last reported property.
             let source = parser.input
@@ -144,15 +139,6 @@ public struct StyleSheet: Sendable {
         var layers = LayerRegistry()
         let parsed = parser.parse(origin: .author, layers: &layers)
         return ParsedAuthorStyleSheet(parsed: parsed, layers: layers.entries)
-    }
-
-    private static func parseAuthorSources(_ sources: [String], viewportWidth: Double) -> ParsedStyleSheet {
-        var layers = LayerRegistry()
-        var parsed = ParsedStyleSheet()
-        for source in sources {
-            parsed += CSSParser(source, viewportWidth: viewportWidth).parse(origin: .author, layers: &layers)
-        }
-        return parsed
     }
 
     /// Include images in media and interaction rules which can become active

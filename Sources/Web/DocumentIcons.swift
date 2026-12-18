@@ -64,6 +64,7 @@ final class DocumentIcons {
     private func select(from candidates: IconCandidates, width: Double) {
         let urls = candidates.urls(
             viewportWidth: width,
+            preferences: policy.mediaPreferences,
             targetPixels: pixels,
             policy: policy.iconRequestPolicy,
             allowFallback: true
@@ -81,6 +82,7 @@ final class DocumentIcons {
     func declared(in elements: [Node], url: URL, base: URL, width: Double) async throws -> CGImage? {
         let urls = IconCandidates(in: elements, documentURL: url, baseURL: base).urls(
             viewportWidth: width,
+            preferences: policy.mediaPreferences,
             targetPixels: pixels,
             policy: policy.iconRequestPolicy,
             allowFallback: false

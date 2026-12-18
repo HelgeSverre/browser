@@ -1,6 +1,7 @@
 import AppKit
 import DOM
 import Graphics
+import Interface
 import Layout
 import Metal
 import Networking
@@ -117,6 +118,12 @@ final class Viewport: NSView, NSMenuItemValidation {
     init(frame: NSRect = .zero, session: BrowserSession = BrowserSession()) {
         content = Content(session: session, networkLog: networkLog)
         super.init(frame: frame)
+        NSWorkspace.shared.notificationCenter.addObserver(
+            self,
+            selector: #selector(preferencesChanged),
+            name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification,
+            object: nil
+        )
         wantsLayer = true
         layerContentsRedrawPolicy = .never
         layerContentsPlacement = .topLeft
@@ -403,6 +410,19 @@ final class Viewport: NSView, NSMenuItemValidation {
     private var screenMetrics: ScreenMetrics?
     var initialScreenMetrics: ScreenMetrics? { screenMetrics ?? NSScreen.main?.webMetrics }
 
+    private var cachedPreferences: ClientHintPreferences?
+    var clientHintPreferences: ClientHintPreferences {
+        if let cachedPreferences { return cachedPreferences }
+        let workspace = NSWorkspace.shared
+        let snapshot = ClientHintPreferences(
+            dark: Scheme(effectiveAppearance) == .dark,
+            reducedMotion: workspace.accessibilityDisplayShouldReduceMotion,
+            reducedTransparency: workspace.accessibilityDisplayShouldReduceTransparency
+        )
+        cachedPreferences = snapshot
+        return snapshot
+    }
+
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         updateAnimationLink()
@@ -443,6 +463,11 @@ final class Viewport: NSView, NSMenuItemValidation {
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
         selectionPalette = nil
+        preferencesChanged()
+    }
+
+    @objc private func preferencesChanged() {
+        cachedPreferences = nil
         requestFrame()
     }
 
@@ -911,6 +936,7 @@ final class Viewport: NSView, NSMenuItemValidation {
             scale: Double(window?.backingScaleFactor ?? 1),
             scroll: scroll,
             screen: screenMetrics,
+            preferences: clientHintPreferences,
             zoom: zoom,
             revision: revision,
             search: search

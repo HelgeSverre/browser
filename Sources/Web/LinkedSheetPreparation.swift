@@ -11,10 +11,12 @@ final class LinkedSheetPreparation {
 
     private final class Job: Sendable {
         let css: String
+        let preferences: MediaPreferences
         private let result = Mutex<Result?>(nil)
 
-        init(_ css: String) {
+        init(_ css: String, preferences: MediaPreferences) {
             self.css = css
+            self.preferences = preferences
         }
 
         // A synchronous style read can run this parse itself. No suspension,
@@ -23,7 +25,7 @@ final class LinkedSheetPreparation {
             result.withLock { result in
                 if let result { return result }
                 var warnings: [(String, Int, Int)] = []
-                let sheet = StyleSheet.parseAuthorSheet(css, viewportWidth: width) {
+                let sheet = StyleSheet.parseAuthorSheet(css, viewportWidth: width, preferences: preferences) {
                     warnings.append(($0, $1, $2))
                 }
                 let parsed = Result(sheet: sheet, warnings: warnings)
@@ -37,10 +39,10 @@ final class LinkedSheetPreparation {
     private let width: Double
     private let worker: Task<Void, Never>
 
-    init?(_ inputs: [DocumentStyleSheets.Input], viewportWidth: Double) {
+    init?(_ inputs: [DocumentStyleSheets.Input], viewportWidth: Double, preferences: MediaPreferences) {
         guard !inputs.isEmpty else { return nil }
         width = viewportWidth
-        let ordered = inputs.map { Job($0.css) }
+        let ordered = inputs.map { Job($0.css, preferences: preferences) }
         jobs = Dictionary(uniqueKeysWithValues: zip(inputs.map(\.identifier), ordered))
         worker = Task(executorPreference: DocumentExecutor.shared) {
             for job in ordered {

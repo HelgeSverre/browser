@@ -161,16 +161,6 @@ public final class LayoutEngine {
         return StyleSheet(authorSheets: authorSheets, userAgent: defaults, viewportWidth: viewportWidth)
     }
 
-    package static func styleSheet(
-        authorSources: [String],
-        scriptingEnabled: Bool,
-        viewportWidth: Double
-    ) -> StyleSheet {
-        let defaults =
-            scriptingEnabled ? userAgentCSS + "\nnoscript { display:none !important }" : userAgentCSS
-        return StyleSheet(authorSources: authorSources, userAgent: defaults, viewportWidth: viewportWidth)
-    }
-
     package convenience init(
         _ document: Node,
         sheet: StyleSheet,

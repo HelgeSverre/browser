@@ -1,6 +1,20 @@
 import Foundation
 import Platform
 
+/// A media query binds to one appearance and accessibility snapshot.
+/// Headless documents use a light canvas with no accessibility preference.
+package struct MediaPreferences: Sendable, Hashable {
+    let dark: Bool
+    let reducedMotion: Bool
+    let reducedTransparency: Bool
+
+    package init(dark: Bool = false, reducedMotion: Bool = false, reducedTransparency: Bool = false) {
+        self.dark = dark
+        self.reducedMotion = reducedMotion
+        self.reducedTransparency = reducedTransparency
+    }
+}
+
 /// A parsed media query evaluated against the viewport supplied by the embedding document.
 ///
 /// Media condition parsing preserves the `unknown` value used by Media Queries Level 4 until
@@ -10,7 +24,15 @@ public struct MediaQuery: Sendable {
     private let expression: MediaQueryExpression
 
     public init(_ source: String) {
-        expression = .alternatives(splitTopLevel(source, separator: ",").map(MediaQueryClause.init))
+        self.init(source, preferences: .init())
+    }
+
+    package init(_ source: String, preferences: MediaPreferences) {
+        expression = .alternatives(
+            splitTopLevel(source, separator: ",").map {
+                MediaQueryParser($0, preferences: preferences).parse() ?? .constant(.false)
+            }
+        )
     }
 
     public func matches(viewportWidth: Double) -> Bool {
@@ -31,7 +53,7 @@ public struct MediaQuery: Sendable {
 }
 
 private indirect enum MediaQueryExpression: Sendable {
-    case alternatives([MediaQueryClause])
+    case alternatives([MediaConditionExpression])
     case conjunction([MediaQueryExpression])
 
     func evaluate(_ viewportWidth: Double) -> MediaTruth {
@@ -72,18 +94,6 @@ private enum MediaTruth: Sendable {
     }
 }
 
-private struct MediaQueryClause: Sendable {
-    private let expression: MediaConditionExpression
-
-    init(_ source: String) {
-        expression = MediaQueryParser(source).parse() ?? .constant(.false)
-    }
-
-    func evaluate(_ viewportWidth: Double) -> MediaTruth {
-        expression.evaluate(viewportWidth)
-    }
-}
-
 private indirect enum MediaConditionExpression: Sendable {
     case constant(MediaTruth)
     case width(Double, MediaComparison, Bool)
@@ -107,9 +117,11 @@ private indirect enum MediaConditionExpression: Sendable {
 private struct MediaQueryParser {
     private let stack = NativeStackLimit()
     private let source: String
+    private let preferences: MediaPreferences
 
-    init(_ source: String) {
+    init(_ source: String, preferences: MediaPreferences) {
         self.source = source.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        self.preferences = preferences
     }
 
     func parse() -> MediaConditionExpression? {
@@ -230,6 +242,14 @@ private struct MediaQueryParser {
         case "pointer", "any-pointer":
             guard ["fine", "coarse", "none"].contains(value) else { return .constant(.unknown) }
             return .constant(value == "fine" ? .true : .false)
+        case "prefers-color-scheme":
+            guard value == "dark" || value == "light" else { return .constant(.unknown) }
+            return .constant((value == "dark") == preferences.dark ? .true : .false)
+        case "prefers-reduced-motion", "prefers-reduced-transparency":
+            guard value == "reduce" || value == "no-preference" else { return .constant(.unknown) }
+            let reduce =
+                name == "prefers-reduced-motion" ? preferences.reducedMotion : preferences.reducedTransparency
+            return .constant((value == "reduce") == reduce ? .true : .false)
         default:
             return .constant(.unknown)
         }
@@ -238,7 +258,9 @@ private struct MediaQueryParser {
     private func booleanFeature(_ name: String) -> MediaConditionExpression {
         switch name {
         case "width": return .width(0, .greaterThan, false)
-        case "hover", "any-hover", "pointer", "any-pointer": return .constant(.true)
+        case "hover", "any-hover", "pointer", "any-pointer", "prefers-color-scheme": return .constant(.true)
+        case "prefers-reduced-motion", "prefers-reduced-transparency":
+            return feature(name: name, value: "reduce")
         default: return .constant(.unknown)
         }
     }

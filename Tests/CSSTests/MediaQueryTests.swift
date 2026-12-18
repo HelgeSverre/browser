@@ -4,6 +4,18 @@ import Testing
 
 @Suite("Viewport media queries")
 struct MediaQueryTests {
+    @Test func defaultDisplayPreferences() {
+        for feature in ["prefers-reduced-motion", "prefers-reduced-transparency"] {
+            #expect(MediaQuery("(\(feature): no-preference)").matches(viewportWidth: 360))
+            #expect(MediaQuery("not (\(feature))").matches(viewportWidth: 360))
+            #expect(!MediaQuery("not (\(feature): none)").matches(viewportWidth: 360))
+        }
+        #expect(
+            MediaQuery("(prefers-color-scheme) and (prefers-color-scheme: light)").matches(viewportWidth: 360)
+        )
+        #expect(!MediaQuery("not (prefers-color-scheme: no-preference)").matches(viewportWidth: 360))
+    }
+
     @Test("legacy minimum and maximum width conditions include their boundaries")
     func legacyBounds() {
         #expect(MediaQuery("(min-width: 40em)").matches(viewportWidth: 640))

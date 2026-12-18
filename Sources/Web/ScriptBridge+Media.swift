@@ -1,22 +1,34 @@
 import CSS
 import DOM
 import JavaScript
+import Networking
+
+extension ClientHintPreferences {
+    var mediaPreferences: MediaPreferences {
+        MediaPreferences(dark: dark, reducedMotion: reducedMotion, reducedTransparency: reducedTransparency)
+    }
+}
+
+extension ScriptPolicy {
+    var mediaPreferences: MediaPreferences { network?.clientHints.preferences?.mediaPreferences ?? .init() }
+}
 
 final class ScriptMediaQueryList {
-    let query: MediaQuery
+    private var query: MediaQuery
     let media: String
     let target = DOMEventTarget()
     let object: JSObject
     private(set) var matches: Bool
 
-    init(source: String, viewportWidth: Double, object: JSObject) {
+    init(source: String, viewportWidth: Double, preferences: MediaPreferences, object: JSObject) {
         self.object = object
         media = source.trimmingCharacters(in: .whitespacesAndNewlines)
-        query = MediaQuery(source)
+        query = MediaQuery(source, preferences: preferences)
         matches = query.matches(viewportWidth: viewportWidth)
     }
 
-    func update(width: Double) -> Bool {
+    func update(width: Double, preferences: MediaPreferences?) -> Bool {
+        if let preferences { query = MediaQuery(media, preferences: preferences) }
         let previous = matches
         matches = query.matches(viewportWidth: width)
         return matches != previous
@@ -32,6 +44,7 @@ extension ScriptBridge {
             let list = ScriptMediaQueryList(
                 source: source,
                 viewportWidth: viewportWidth,
+                preferences: policy.mediaPreferences,
                 object: context.makeHostObject(prototype: prototype)
             )
             appendMediaQueryList(list)

@@ -36,6 +36,7 @@ struct IconCandidates: Equatable {
 
     func urls(
         viewportWidth: Double,
+        preferences: MediaPreferences = .init(),
         targetPixels: Int,
         policy: ResourceRequestPolicy,
         allowFallback: Bool
@@ -46,7 +47,7 @@ struct IconCandidates: Equatable {
                 Self.supports(link.type)
             else { continue }
             if let media = link.media, !media.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                !MediaQuery(media).matches(viewportWidth: viewportWidth)
+                !MediaQuery(media, preferences: preferences).matches(viewportWidth: viewportWidth)
             {
                 continue
             }

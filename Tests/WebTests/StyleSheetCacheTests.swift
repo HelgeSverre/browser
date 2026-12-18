@@ -8,6 +8,51 @@ import Testing
 @Suite struct StyleSheetCacheTests {
     private let origin = URL(string: "https://example.test/document")!
 
+    @Test func displayPreferencesUpdateStyleAndQueriesWithoutResizing() async throws {
+        let page = Page(
+            html: """
+                <style>
+                  div { height: 12px }
+                  @media (prefers-color-scheme: dark) and (prefers-reduced-motion) {
+                    div { height: 31px }
+                  }
+                </style>
+                <div></div>
+                <script>
+                  const box = document.querySelector('div');
+                  const style = getComputedStyle(box);
+                  const dark = matchMedia('(prefers-color-scheme: dark)');
+                  const motion = matchMedia('(prefers-reduced-motion: reduce)');
+                  const glass = matchMedia('(prefers-reduced-transparency)');
+                  const read = () => [dark.matches, motion.matches, glass.matches,
+                                      style.height, box.offsetHeight].join(',');
+                  document.title = read();
+                  dark.onchange = () => document.title += '|' + read();
+                  addEventListener('resize', () => document.title += '|resize');
+                </script>
+                """,
+            url: origin
+        )
+        let size = CGSize(width: 240, height: 160)
+        var hints = ClientHintContext.navigation
+        hints.preferences = .init(dark: true, reducedMotion: true, reducedTransparency: false)
+        let network = DocumentNetwork(navigation: nil, hints: hints)
+        try await page.prepare(
+            response: Response(data: Data(), url: origin, status: 200, mimeType: "text/html"),
+            session: BrowserSession(),
+            viewport: .init(size: size),
+            screen: nil,
+            network: network,
+            timeOrigin: .now
+        )
+        let next = ClientHintPreferences(dark: false, reducedMotion: false, reducedTransparency: true)
+        _ = page.viewportDidResize(to: size, preferences: next)
+        _ = page.viewportDidResize(to: size, preferences: next)
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "true,true,false,31px,31|false,false,true,12px,12")
+        #expect(network.clientHints.preferences == next)
+    }
+
     @Test("A live declaration sees interaction, ancestor attributes and media changes between reads")
     func liveDeclarationTracksSelectorAndViewportChanges() async throws {
         let page = Page(

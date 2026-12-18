@@ -12,6 +12,7 @@ struct FrameRequest: Sendable, Equatable {
     let scale: Double
     var scroll: Double
     var screen: ScreenMetrics?
+    var preferences: ClientHintPreferences?
     var zoom = PageZoom()
     var revision: UInt64 = 0
     var search = PageSearch(query: "")
@@ -106,6 +107,7 @@ actor Content {
         action: NavigationAction = .direct,
         viewport: LayoutViewport? = nil,
         screen: ScreenMetrics? = nil,
+        preferences: ClientHintPreferences? = nil,
         history committed: NavigationHistory? = nil,
         replacing entry: NavigationHistory.Entry? = nil,
         downloadFolder: URL? = nil,
@@ -153,6 +155,7 @@ actor Content {
             session: session,
             viewport: viewport,
             screen: screen,
+            preferences: preferences,
             downloadFolder: downloadFolder,
             networkLog: networkLog,
             history: history,
@@ -317,7 +320,7 @@ actor Content {
         if let screen = request.screen { page.updateScreen(screen) }
         let size = request.cssSize
         let scale = request.rasterScale
-        if page.viewportDidResize(to: size, scale: scale) {
+        if page.viewportDidResize(to: size, scale: scale, preferences: request.preferences) {
             layout = nil
         }
         if let layout {
