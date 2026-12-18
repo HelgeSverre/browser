@@ -14,6 +14,8 @@ final class EventInterfaces {
     private let messageFields: MessageEventFields
     private let uiFields = UIEventFields()
     private let clipboardData = EventAttribute("clipboardData")
+    private let oldURL = EventAttribute("oldURL")
+    private let newURL = EventAttribute("newURL")
     private let errorFields = ErrorEventFields()
     private let wrappers = NSMapTable<DOMEvent, JSObject>(
         keyOptions: [.weakMemory, .objectPointerPersonality],
@@ -35,6 +37,7 @@ final class EventInterfaces {
     private lazy var mousePrototype = installEvent("MouseEvent")
     private lazy var messagePrototype = installEvent("MessageEvent")
     private lazy var errorPrototype = installEvent("ErrorEvent")
+    private lazy var hashChangePrototype = installEvent("HashChangeEvent")
     private lazy var customPrototype = installEvent("CustomEvent")
     private lazy var progressPrototype = installEvent("ProgressEvent")
     private(set) lazy var targetPrototype = installTarget()
@@ -82,6 +85,7 @@ final class EventInterfaces {
         _ = messagePrototype
         _ = errorPrototype
         if isWindow {
+            _ = hashChangePrototype
             _ = transferPrototype
             _ = clipboardPrototype
             _ = compositionPrototype
@@ -157,6 +161,14 @@ final class EventInterfaces {
             errorFields.initialize(object, info: info, error: error)
         }
         return !event.defaultPrevented
+    }
+
+    func dispatchHashChange(on receiver: JSObject, from old: URL, to new: URL) throws {
+        let event = DOMEvent(type: "hashchange", bubbles: true)
+        try dispatch(event, on: receiver, prototype: hashChangePrototype) { object in
+            oldURL.slot[object] = .string(old.absoluteString)
+            newURL.slot[object] = .string(new.absoluteString)
+        }
     }
 
     func dispatchProgress(_ type: String, on receiver: JSObject, loaded: Int, total: Int) throws {
@@ -276,6 +288,10 @@ final class EventInterfaces {
             )
             event.composed = try member("composed").isTruthy
             event.isTrusted = false
+            if name == "HashChangeEvent" {
+                newURL.slot[object] = .string(try context.eventString(member("newURL")))
+                oldURL.slot[object] = .string(try context.eventString(member("oldURL")))
+            }
             if name == "ClipboardEvent" {
                 clipboardData.slot[object] = try ScriptDataTransfer.nullable(member("clipboardData"))
             }
@@ -335,6 +351,11 @@ final class EventInterfaces {
             return interface.prototype
         }
         if name == "ProgressEvent" { return interface.prototype }
+        if name == "HashChangeEvent" {
+            oldURL.install(on: interface)
+            newURL.install(on: interface)
+            return interface.prototype
+        }
         if name == "ClipboardEvent" {
             clipboardData.install(on: interface)
             return interface.prototype
