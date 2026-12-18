@@ -98,9 +98,11 @@ struct WorkerRequest: Sendable {
             : ScriptPolicy(
                 documentURL: response.url,
                 headerValues: response.headerValues(for: "Content-Security-Policy"),
-                embedderPolicy: response.headerValues(for: "Cross-Origin-Embedder-Policy").first
+                embedderPolicy: response.headerValues(for: "Cross-Origin-Embedder-Policy").first,
+                ancestorURLs: self.policy.ancestorURLs
             )
         policy.network = self.policy.network
+        policy.opaqueOrigin = self.policy.opaqueOrigin
         policy.blobURLs = self.policy.blobURLs.worker()
         if let referrerPolicy = response.referrerPolicy { policy.referrerPolicy = referrerPolicy }
         return WorkerScript(
