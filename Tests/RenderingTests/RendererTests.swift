@@ -12,11 +12,13 @@ import XCTest
 
 final class RendererTests: XCTestCase {
     func testScrollBetweenPaintsKeepsFixedLayersInFrontOfClippedContent() throws {
+        let lines = (0..<20).map { "row\($0)" }.joined(separator: "\n")
         let layout = LayoutEngine(
             HTMLParser.parse(
                 """
                 <header></header><main><div></div></main><aside><i></i></aside>
                 <svg width="16" height="16"><rect width="12" height="12" fill="blue"/></svg>
+                <pre>\(lines)</pre>
                 """
             ),
             css: """
@@ -27,6 +29,8 @@ final class RendererTests: XCTestCase {
                 aside { position:absolute; top:166px; width:16px; height:44px; transform:rotate(180deg) }
                 i { display:block; height:8px; background:green }
                 svg { position:absolute; top:258px; left:4px }
+                pre { position:absolute; top:0; left:22px; width:16px; margin:0;
+                      overflow:auto; font:10px/15px Menlo }
                 """,
             viewport: CGSize(width: 40, height: 36),
             images: [:],
