@@ -352,9 +352,11 @@ final class DocumentInteraction {
         guard ActivationKey(key.code) == .enter, !key.isComposing,
             !key.modifiers.metaKey, !key.modifiers.altKey, !key.modifiers.ctrlKey,
             field.tag == "input", field.namespace == .html,
-            !ActivationKey.enter.activates(field), focus.isFocusedAndEligible(field),
-            let form = field.formOwner
+            !ActivationKey.enter.activates(field), focus.isFocusedAndEligible(field)
         else { return false }
+        // A change listener can update the value, form owner or default button.
+        if field.isTextEntryControl { focus.textEditing.commit(field) }
+        guard let form = field.formOwner else { return false }
         let controls = form.allFormControls
         if let button = controls.first(where: \.isFormSubmitter) {
             if !button.isDisabledFormControl, !key.isRepeat {
