@@ -294,6 +294,20 @@ public struct JSBigInt: Sendable, Hashable, Comparable, CustomStringConvertible 
         self.init(magnitude, negative: negative)
     }
 
+    init(bitPattern: UInt64, signed: Bool) {
+        if signed {
+            self.init(twosComplement: [bitPattern])
+        } else {
+            self.init([bitPattern])
+        }
+    }
+
+    /// Both signed and unsigned 64-bit stores retain the same low word.
+    var lowWord: UInt64 {
+        let magnitude = words.first ?? 0
+        return negative ? 0 &- magnitude : magnitude
+    }
+
     private func shiftRight(_ count: Int) -> Self {
         let bits = count % 64
         var result = Array(twosComplement(words.count + 1).dropFirst(count / 64))

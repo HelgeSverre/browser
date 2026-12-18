@@ -227,6 +227,8 @@ final class BrowserTab: Hashable {
         case .none: break
         case .navigate(let url, let replace):
             navigate(url, action: .initiatedBy(current), replacing: replace ? history.current : nil)
+        case .submit(let form):
+            navigate(form.url, action: .submit(form))
         case .reload:
             navigate(current, action: .scriptReload, replacing: history.current)
         case .traverse(let target):

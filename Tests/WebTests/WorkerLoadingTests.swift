@@ -79,8 +79,14 @@ struct WorkerLoadingTests {
             }
             """
         )
+        defer { page.close() }
         let result = "1/TypeError/https://scripts.example.test/lib/value.js"
-        try await drain(page, until: result + result)
+        try await waitForTitle(page, result + result)
+        let logs = page.console.snapshot.filter { $0.origin == .console }
+        #expect(
+            logs.map(\.position?.address)
+                == Array(repeating: "https://scripts.example.test/lib/main.js", count: 2)
+        )
         let requests = WorkerTransport.requests.withLock { $0 }
         #expect(requests.filter { $0.url?.path == "/lib/value.js" }.count == 2)
         #expect(requests.allSatisfy { $0.value(forHTTPHeaderField: "Cookie") == nil })
@@ -1409,6 +1415,7 @@ private final class WorkerTransport: URLProtocol, @unchecked Sendable {
             headers["Set-Cookie"] = "color=green; Path=/"
             body = """
                 import './indirect.js'; import {url} from './value.js';
+                console.log(import.meta.url);
                 try { importScripts(); } catch(e) { postMessage(self.count + '/' + e.name + '/' + url) }
                 """
         case "/lib/indirect.js": body = "import './value.js'"

@@ -162,6 +162,66 @@ import Web
         #expect(page.title == "true,true,true,two,on,true,1,true,true")
     }
 
+    @Test func submissionPropertiesReflectTheirContentAttributes() async throws {
+        let page = Page(
+            html: """
+                <base href="/dir/"><form method=invalid enctype=invalid></form>
+                <script>
+                const f = document.forms[0];
+                const log = [f.action === document.URL, f.method, f.encoding];
+                f.action = "save";
+                f.method = "PoSt";
+                f.target = "pane";
+                f.acceptCharset = "UTF-8";
+                f.noValidate = true;
+                f.encoding = "TEXT/PLAIN";
+                log.push(f.action, f.method, f.enctype, f.getAttribute("target"),
+                  f.getAttribute("accept-charset"), f.hasAttribute("novalidate"));
+                f.action = "";
+                f.enctype = "multipart/form-data";
+                log.push(f.action === document.URL, f.encoding);
+                document.title = log.join();
+                </script>
+                """,
+            url: URL(string: "https://example.org/page?old")!
+        )
+        defer { page.close() }
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(
+            page.title == "true,get,application/x-www-form-urlencoded,https://example.org/dir/save,"
+                + "post,text/plain,pane,UTF-8,true,true,multipart/form-data"
+        )
+    }
+
+    @Test func submitRequiresAFormAndIgnoresInactiveDocuments() async throws {
+        let page = Page(
+            html: """
+                <form></form>
+                <script>
+                setTimeout(() => {
+                  const f = document.forms[0], log = [];
+                  try { f.submit.call(document.body); } catch (error) { log.push(error.name); }
+                  f.remove();
+                  log.push(f.submit() === undefined);
+                  document.implementation.createHTMLDocument().body.appendChild(f);
+                  log.push(f.submit() === undefined);
+                  document.title = log.join();
+                }, 0);
+                </script>
+                """,
+            url: URL(string: "https://example.org/")!
+        )
+        defer { page.close() }
+        let session = BrowserSession()
+        try await page.prepare(session: session)
+        while let update = try await page.runDueTask(session: session) {
+            #expect(update.navigation == nil)
+        }
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "TypeError,true,true")
+    }
+
     @Test func resetUsesCurrentOwnersAndDefaultsAfterCancelableListeners() async throws {
         let page = Page(
             html: """

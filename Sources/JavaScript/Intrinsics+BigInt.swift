@@ -1,6 +1,6 @@
 extension JSInterpreter {
     /// ToBigInt. Only a call to the BigInt function permits Number input.
-    private func toBigInt(_ value: JSValue, allowNumber: Bool = false) throws -> JSBigInt {
+    func toBigInt(_ value: JSValue, allowNumber: Bool = false) throws -> JSBigInt {
         switch try toPrimitive(value, hint: .number) {
         case .bigInt(let integer): return integer
         case .boolean(let flag): return flag ? .one : .zero

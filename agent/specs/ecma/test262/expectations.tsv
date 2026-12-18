@@ -1,9 +1,7 @@
 # Test262 scenarios that fail in this engine: path, mode, failure category.
 # Generated. Regenerate with TEST262_RECORD=1 swift test --filter Test262ConformanceTests
-built-ins/Array/prototype/concat/Array.prototype.concat_large-typed-array.js	sloppy	exception: ReferenceError
-built-ins/Array/prototype/concat/Array.prototype.concat_large-typed-array.js	strict	exception: ReferenceError
-built-ins/Array/prototype/concat/Array.prototype.concat_small-typed-array.js	sloppy	exception: ReferenceError
-built-ins/Array/prototype/concat/Array.prototype.concat_small-typed-array.js	strict	exception: ReferenceError
+built-ins/Array/prototype/concat/Array.prototype.concat_large-typed-array.js	sloppy	limit
+built-ins/Array/prototype/concat/Array.prototype.concat_large-typed-array.js	strict	limit
 built-ins/Array/prototype/every/15.4.4.16-7-c-ii-2.js	sloppy	limit
 built-ins/Array/prototype/every/15.4.4.16-7-c-ii-2.js	strict	limit
 built-ins/Array/prototype/filter/15.4.4.20-9-c-ii-1.js	sloppy	limit
@@ -18,16 +16,6 @@ built-ins/Array/prototype/some/15.4.4.17-7-c-ii-2.js	sloppy	limit
 built-ins/Array/prototype/some/15.4.4.17-7-c-ii-2.js	strict	limit
 built-ins/Function/prototype/toString/built-in-function-object.js	sloppy	limit
 built-ins/Function/prototype/toString/built-in-function-object.js	strict	limit
-built-ins/Object/seal/seal-bigint64array.js	sloppy	exception: ReferenceError
-built-ins/Object/seal/seal-bigint64array.js	strict	exception: ReferenceError
-built-ins/Object/seal/seal-biguint64array.js	sloppy	exception: ReferenceError
-built-ins/Object/seal/seal-biguint64array.js	strict	exception: ReferenceError
-built-ins/Object/seal/seal-float32array.js	sloppy	exception: ReferenceError
-built-ins/Object/seal/seal-float32array.js	strict	exception: ReferenceError
-built-ins/Object/seal/seal-float64array.js	sloppy	exception: ReferenceError
-built-ins/Object/seal/seal-float64array.js	strict	exception: ReferenceError
-built-ins/Object/seal/seal-int8array.js	sloppy	exception: ReferenceError
-built-ins/Object/seal/seal-int8array.js	strict	exception: ReferenceError
 built-ins/RegExp/CharacterClassEscapes/character-class-digit-class-escape-negative-cases.js	sloppy	limit
 built-ins/RegExp/CharacterClassEscapes/character-class-digit-class-escape-negative-cases.js	strict	limit
 built-ins/RegExp/CharacterClassEscapes/character-class-non-digit-class-escape-positive-cases.js	sloppy	limit

@@ -166,14 +166,14 @@ private final class WorkerEndpoint {
     ) {
         let mailbox = WorkerMailbox()
         self.mailbox = mailbox
-        let runtime = DedicatedWorkerRuntime(
+        console = request.policy.network?.console
+        runtime = DedicatedWorkerRuntime(
             isSecureContext: request.policy.isSecureContext,
             storageKey: interfaces.ports.storageKey,
+            console: console,
             onClose: { mailbox.close() },
             emit: { try mailbox.send($0) }
         )
-        self.runtime = runtime
-        console = request.policy.network?.console
         events = WorkerEvents(object: object, events: interfaces)
         pending = request
         object.defineHostFunction("postMessage") { [weak self, weak context] arguments in
