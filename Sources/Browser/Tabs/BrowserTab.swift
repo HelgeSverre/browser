@@ -29,6 +29,7 @@ final class BrowserTab: Hashable {
     private let profile: UserProfile
     private let downloads: DownloadList
     private var history = NavigationHistory()
+    private(set) var context: AuxiliaryContext?
     private(set) var loading: Task<Void, Never>?
     private var previewDraw: Task<Void, Never>?
     private(set) var icon: NSImage?
@@ -123,7 +124,10 @@ final class BrowserTab: Hashable {
         viewport.onFocusExit = { [weak self] in self?.request(.address) }
     }
 
-    deinit { audioTask?.cancel() }
+    deinit {
+        audioTask?.cancel()
+        context?.close()
+    }
 
     var showsSettings: Bool {
         if case .settings = page { true } else { false }
@@ -160,10 +164,16 @@ final class BrowserTab: Hashable {
             host.close(self)
             return
         }
+        stopDocument()
+        if load == .loading { load = .idle }
+    }
+
+    private func stopDocument() {
         loading?.cancel()
         loading = nil
         dismissPreview()
-        if load == .loading { load = .idle }
+        context?.close()
+        context = nil
         observeDocument(nil)
         viewport.stop()
         documentConsole = nil
@@ -263,9 +273,28 @@ final class BrowserTab: Hashable {
     }
 
     /// Load `url`, as a navigation started by the document at `source` when one is given.
-    func open(_ url: URL, from source: URL? = nil, opener: BrowserTab? = nil) {
-        if let opener, history.current == nil { history = NavigationHistory(opener: opener.history) }
+    /// Copying a tab's session storage alone does not establish a live window.opener.
+    func open(_ url: URL, from source: URL? = nil, copyingSessionFrom tab: BrowserTab? = nil) {
+        if let tab, history.current == nil { history = NavigationHistory(opener: tab.history) }
         navigate(url, action: source.map(NavigationAction.initiatedBy) ?? .direct)
+    }
+
+    /// The initial about:blank already has its own realm and session storage. Adopt
+    /// it once on the document executor, without a fetch or a profile history visit.
+    func open(_ context: AuxiliaryContext) async {
+        self.context = context
+        request(.page)
+        loading = Task { [weak self, content = viewport.content] in
+            guard let page = await content.installInitialPage(in: context), let self, !Task.isCancelled else {
+                return
+            }
+            commit(page, requested: "")
+        }
+        await loading?.value
+    }
+
+    func open(_ request: AuxiliaryNavigation) {
+        navigate(request.url, action: .auxiliary(request), replacing: request.replace ? history.current : nil)
     }
 
     /// Open what the user typed in the address field. Empty text is ignored.
@@ -285,7 +314,7 @@ final class BrowserTab: Hashable {
         if let entry = history.next { visit(entry) }
     }
     func reload() {
-        if let entry = history.current { visit(entry, action: .userReload) }
+        if let entry = history.current, context?.isInitialBlank != true { visit(entry, action: .userReload) }
     }
 
     /// Only the host can revisit a native destination. Web traversal keeps the document when possible.
@@ -304,17 +333,11 @@ final class BrowserTab: Hashable {
     }
 
     private func show(_ page: InternalPage, replacing entry: NavigationHistory.Entry?) {
-        loading?.cancel()
-        loading = nil
-        dismissPreview()
+        let target = replacement(for: entry)
+        stopDocument()
         awaitsRestoredLoad = false
-        // Unloading ends the document's tasks and timers, so it can no longer retitle the tab.
-        observeDocument(nil)
-        viewport.stop()
-        documentConsole = nil
-        console = nil
         self.page = page
-        history.commit(page.url, replacing: entry)
+        history.commit(page.url, replacing: target)
         committedTitle = page.title
         host?.tab(self, changed: .history)
         load = .idle
@@ -365,6 +388,26 @@ final class BrowserTab: Hashable {
         if current == InternalPage.start.url { page = .start }
     }
 
+    /// The initial empty document never becomes a Back destination.
+    private func replacement(for entry: NavigationHistory.Entry?) -> NavigationHistory.Entry? {
+        entry ?? (context?.isInitialBlank == true ? history.current : nil)
+    }
+
+    private func commit(_ document: Content.Navigation, requested: String, focusPage: Bool = false) {
+        history = document.history
+        observeDocument(document)
+        showConsole(of: document.console)
+        page = nil
+        if focusPage { request(.page) }
+        committedTitle =
+            document.title.isEmpty ? document.url.host ?? document.url.absoluteString : document.title
+        host?.tab(self, changed: .history)
+        load = .idle
+        if document.url.isWebAddress { profile.history.record(url: document.url, title: committedTitle) }
+        if addressText == requested { addressText = document.url.absoluteString }
+        viewport.startPage()
+    }
+
     private func navigate(
         _ url: URL,
         action: NavigationAction = .direct,
@@ -374,13 +417,19 @@ final class BrowserTab: Hashable {
             host?.tabRejectedInput(self)
             return
         }
+        if context == nil { context = host?.makeAuxiliaryContext() }
+        if case .auxiliary(let request) = action {
+            guard context?.isCurrent(request) == true else { return }
+        } else {
+            context?.cancelPendingNavigation()
+        }
         loading?.cancel()
         dismissPreview()
         awaitsRestoredLoad = false
         viewport.pausePageTasks()
         // Transfer focus from an internal page only after a successful load.
-        if page == nil { request(.page) }
         let startedOnInternalPage = page != nil
+        if !startedOnInternalPage { request(.page) }
         progress = .requesting
         load = .loading
         let folder = profile.settings.value.downloadDirectory
@@ -390,7 +439,8 @@ final class BrowserTab: Hashable {
         let initialScreen = viewport.initialScreenMetrics
         let preferences = viewport.clientHintPreferences
         let preview = loadingPreview(for: url)
-        loading = Task { [weak self, content = viewport.content, history] in
+        let target = replacement(for: entry)
+        loading = Task { [weak self, content = viewport.content, history, context] in
             do {
                 let page = try await content.navigate(
                     to: url,
@@ -399,7 +449,8 @@ final class BrowserTab: Hashable {
                     screen: initialScreen,
                     preferences: preferences,
                     history: history,
-                    replacing: entry,
+                    context: context,
+                    replacing: target,
                     downloadFolder: folder,
                     preview: preview
                 ) { [weak self] stage in
@@ -408,20 +459,8 @@ final class BrowserTab: Hashable {
                 guard let self, !Task.isCancelled else { return }
                 previewDraw?.cancel()
                 previewDraw = nil
-                self.history = page.history
-                observeDocument(page)
-                showConsole(of: page.console)
-                if startedOnInternalPage {
-                    let shouldFocusPage = addressInteraction == startingAddressInteraction
-                    self.page = nil
-                    if shouldFocusPage { request(.page) }
-                }
-                committedTitle = page.title.isEmpty ? page.url.host ?? page.url.absoluteString : page.title
-                host?.tab(self, changed: .history)
-                load = .idle
-                profile.history.record(url: page.url, title: committedTitle)
-                if addressText == url.absoluteString { addressText = page.url.absoluteString }
-                viewport.startPage()
+                let focusPage = startedOnInternalPage && addressInteraction == startingAddressInteraction
+                commit(page, requested: url.absoluteString, focusPage: focusPage)
             } catch let transfer as Page.DownloadStarted {
                 guard let self, !Task.isCancelled else {
                     transfer.download.cancel()

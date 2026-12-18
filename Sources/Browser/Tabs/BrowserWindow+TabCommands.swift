@@ -57,13 +57,13 @@ extension BrowserWindow {
     /// pinned tabs.
     @discardableResult
     func duplicate(_ tab: BrowserTab) -> BrowserTab {
-        let address = tab.page == nil ? tab.current : nil
+        let address = tab.committedWebPage?.url
         let copy = openTab(
             beside: tab,
             showing: address == nil ? tab.page ?? .start : nil,
             placement: .sameGroup
         )
-        if let address { copy.open(address, opener: tab) }
+        if let address { copy.open(address, copyingSessionFrom: tab) }
         return copy
     }
 

@@ -2,6 +2,7 @@ import AppKit
 import Interface
 import Networking
 import Profile
+import Web
 import Workspace
 
 /// One window with many tabs. The window owns everything on screen: the strip, the toolbar,
@@ -408,6 +409,8 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, TabHost {
 
     // MARK: - TabHost
 
+    func makeAuxiliaryContext() -> AuxiliaryContext? { browser?.makeAuxiliaryContext() }
+
     func tab(_ tab: BrowserTab, changed change: BrowserTab.Change) {
         guard tabs[tab.id] === tab else { return }
         if change == .icon || (change == .history && tab.icon != nil),
@@ -446,7 +449,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, TabHost {
         openTab(beside: tab, selected: selected, showing: nil).open(
             url,
             from: source,
-            opener: withOpener ? tab : nil
+            copyingSessionFrom: withOpener ? tab : nil
         )
     }
 
