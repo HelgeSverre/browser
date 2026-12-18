@@ -286,11 +286,14 @@ struct FocusTargetTests {
         #expect(render(document).focusTargets.map(\.id) == expected)
     }
 
-    @Test func offscreenAndFixedRectsShareTheViewportCoordinateSystem() throws {
+    @Test(arguments: [(20, "auto", 32), (64, "auto", 76), (20, "5px", 5)])
+    func offscreenAndFixedRectsShareTheViewportCoordinateSystem(offset: Int, left: String, x: Int) throws {
         let document = parse(
             """
-            <a href="/fixed" style="position:fixed;display:block;top:7px;left:5px;width:80px;height:20px">Fixed</a>
-            <div style="height:410px"></div><a href="/below">Offscreen</a>
+            <section style="margin-left:\(offset)px;height:410px"><div style="padding-left:12px">
+                <a href="/fixed" style="position:fixed;display:block;top:7px;left:\(left);width:80px;height:20px">Fixed</a>
+            </div></section>
+            <a href="/below">Offscreen</a>
             """
         )
         let engine = LayoutEngine(
@@ -300,13 +303,20 @@ struct FocusTargetTests {
             images: [:],
             fonts: [:]
         )
-        let first = engine.paint(scroll: 0).focusTargets
-        let second = engine.paint(scroll: 300).focusTargets
-        #expect(first.first?.rects == second.first?.rects)
-        #expect(first.first?.rects.first?.minY == 7)
-        let below = try #require(first.last?.rects.first)
+        let first = engine.paint(scroll: 0)
+        let second = engine.paint(scroll: 300)
+        let fixed = try #require(first.focusTargets.first?.id)
+        let rect = CGRect(x: x, y: 7, width: 80, height: 20)
+        for (scroll, result) in [(0.0, first), (300.0, second)] {
+            #expect(result.focusTargets.first?.rects == [rect])
+            #expect(result.frames[fixed] == rect)
+            #expect(engine.clientBoxes(scroll: scroll)[fixed]?.rects == [rect])
+            let point = CGPoint(x: rect.maxX - 1, y: rect.midY)
+            #expect(result.hitRegions.last { $0.contains(point) }?.linkHref == "/fixed")
+        }
+        let below = try #require(first.focusTargets.last?.rects.first)
         #expect(below.minY > 400)
-        #expect(second.last?.rects.first?.minY == below.minY - 300)
+        #expect(second.focusTargets.last?.rects.first?.minY == below.minY - 300)
     }
 
     @Test func hitRegionsUseTheDeepestVisibleElementAndActionableAncestors() throws {

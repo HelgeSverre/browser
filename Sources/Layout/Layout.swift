@@ -647,7 +647,9 @@ final class Box {
         case nil, "", "static": positioning = .static
         case "relative": positioning = .relative
         case "absolute": positioning = .absolute
-        case "fixed": positioning = .fixed
+        case "fixed":
+            positioning = .fixed
+            engine.hasFixedBoxes = true
         default: positioning = .other
         }
         let parentSize = parent?.fontSize ?? 16
@@ -739,6 +741,7 @@ final class Engine {
     var canvasProvider: LayoutEngine.CanvasProvider?
     let scrollOffsets: ElementScrollOffsets
     private(set) var hasScrollContainers = false
+    fileprivate var hasFixedBoxes = false
     let fonts: FontBook
     private var matched: [ObjectIdentifier: StyleSheet.MatchedRules] = [:]
     var textMeasurements: [TextMeasurementKey: Double] = [:]
@@ -790,7 +793,10 @@ final class Engine {
     }
 
     func build(_ node: Node, parent: Box? = nil) -> Box {
-        if parent == nil { inlineOutlines.removeAll(keepingCapacity: true) }
+        if parent == nil {
+            inlineOutlines.removeAll(keepingCapacity: true)
+            hasFixedBoxes = false
+        }
         let cascaded = cascadedStyle(for: node, parent: parent)
         let responsiveFont = hasViewportTypography(cascaded)
         let style = resolvedFontSize(in: cascaded, parent: parent)
@@ -1173,6 +1179,7 @@ final class Engine {
     func layoutDocument(_ root: Box) {
         hasScrollContainers = false
         layout(root, width: viewport.width, height: viewport.height)
+        if hasFixedBoxes { positionFixedBoxes(in: root) }
         columnMinimums.removeAll(keepingCapacity: true)
         // Flex and grid can measure an item several times. Clamp positions only
         // against the final geometry, never against a speculative measurement.
@@ -1280,21 +1287,45 @@ final class Engine {
         }
         used = max(minimum, min(used, maximum))
         box.frame.size = CGSize(width: w + extra.width, height: used + extra.height)
-        for child in box.children where child.outOfFlow {
-            position(child, in: box, size: CGSize(width: w, height: used))
+        for child in box.children where child.positioning == .absolute {
+            position(child, in: box, content: box.contentBox(in: box.frame))
         }
         box.overflowExtent.height = box.select != nil && box.node.isListBox ? 0 : max(0, natural - used)
         if box.overflow.scrollable { hasScrollContainers = true }
     }
 
-    func position(_ child: Box, in box: Box, size: CGSize) {
+    // CSS Position §3.5.2 uses the static containing block before scrolling.
+    // Ancestors receive their final origins only after their children have been sized.
+    private func positionFixedBoxes(in root: Box) {
+        var pending = [(root, root.frame)]
+        while let (box, frame) = pending.popLast() {
+            let content = box.contentBox(in: frame)
+            for child in box.children {
+                let fixed = child.positioning == .fixed
+                if fixed { position(child, in: box, content: content) }
+                guard !child.children.isEmpty else { continue }
+                let local =
+                    fixed ? child.frame : child.positionedFrame(at: content.origin, parentSize: frame.size)
+                pending.append((child, local))
+            }
+        }
+    }
+
+    private func position(_ child: Box, in box: Box, content: CGRect) {
         let fixed = child.positioning == .fixed
-        let w = fixed ? viewport.width : size.width + box.padding.horizontal
-        let h = fixed ? viewport.height : size.height + box.padding.vertical
+        let w = fixed ? viewport.width : content.width + box.padding.horizontal
+        let h = fixed ? viewport.height : content.height + box.padding.vertical
         prepare(child, width: w)
         let margin = child.margin
-        let left = child.value("left", w)
-        let right = child.value("right", w)
+        var left = child.value("left", w)
+        var right = child.value("right", w)
+        if fixed, left == nil, right == nil {
+            if box["direction"] == "rtl" {
+                right = w - content.maxX
+            } else {
+                left = content.minX
+            }
+        }
         let top = child.value("top", h)
         let bottom = child.value("bottom", h)
         let width =
