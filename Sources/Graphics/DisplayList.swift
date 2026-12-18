@@ -31,6 +31,94 @@ public struct DisplayList: Sendable {
         self.commands = commands
     }
 
+    package struct Sample: Sendable {
+        package let list: DisplayList
+        package let needsFrame: Bool
+        package let wake: ContinuousClock.Instant?
+        /// In paint order. Only comparable across samples of the same retained list.
+        package let opacities: [Double]
+    }
+
+    private struct Clips {
+        let viewport: CGRect
+        var stack: [CGRect] = []
+
+        var visible: CGRect { stack.last ?? viewport }
+
+        mutating func apply(_ command: DrawCommand) {
+            switch command {
+            case .clip(let rect, _): stack.append(visible.intersection(rect))
+            case .clipOut: stack.append(visible)
+            case .restore: _ = stack.popLast()
+            default: break
+            }
+        }
+    }
+
+    /// Only visible stacking contexts need a scheduled repaint on expiry.
+    /// Clipped groups are checked on the next scroll or style change.
+    package var nextOpacityRelease: ContinuousClock.Instant? {
+        var deadline: ContinuousClock.Instant?
+        func visit(_ commands: [DrawCommand], in viewport: CGRect) {
+            var clips = Clips(viewport: viewport)
+            for command in commands {
+                guard case .group(let bounds, let effects, let children) = command else {
+                    clips.apply(command)
+                    continue
+                }
+                let visible = clips.visible.intersection(bounds)
+                guard !visible.isEmpty else { continue }
+                if let end = effects.opacityRelease { deadline = min(deadline ?? end, end) }
+                visit(children, in: visible.applying(effects.transform.inverted()))
+            }
+        }
+        visit(commands, in: CGRect(origin: .zero, size: size))
+        return deadline
+    }
+
+    /// Freeze all groups at one instant, including groups in embedded lists.
+    /// Copy only arrays along paths to an effect. The retained list stays live.
+    package func sampled(at time: ContinuousClock.Instant) -> Sample {
+        var needsFrame = false
+        var wake: ContinuousClock.Instant?
+        var opacities: [Double] = []
+        func sample(_ commands: inout [DrawCommand], in viewport: CGRect) -> Bool {
+            var changed = false
+            var clips = Clips(viewport: viewport)
+            for index in commands.indices {
+                switch commands[index] {
+                case .group(let bounds, var effects, var children):
+                    let area = clips.visible.intersection(bounds)
+                    let effect = effects.opacityEffect
+                    if let effect {
+                        let value = effect(time)
+                        effects.opacity = min(1, max(0, value.opacity))
+                        effects.opacityEffect = nil
+                        effects.opacityRelease = nil
+                        if !area.isEmpty {
+                            opacities.append(effects.opacity)
+                            needsFrame = needsFrame || value.needsFrame
+                            if let deadline = value.wake {
+                                wake = min(wake ?? deadline, deadline)
+                            }
+                        }
+                    }
+                    let local = effects.opacity > 0 ? area.applying(effects.transform.inverted()) : .null
+                    if sample(&children, in: local) || effect != nil {
+                        commands[index] = .group(bounds: bounds, effects: effects, commands: children)
+                        changed = true
+                    }
+                default:
+                    clips.apply(commands[index])
+                }
+            }
+            return changed
+        }
+        var list = self
+        _ = sample(&list.commands, in: CGRect(origin: .zero, size: size))
+        return Sample(list: list, needsFrame: needsFrame, wake: wake, opacities: opacities)
+    }
+
     /// Paint a child coordinate space without letting it escape its viewport
     /// or the caller's visible content area.
     public mutating func append(_ child: DisplayList, at origin: CGPoint, clippedTo clip: CGRect) {
@@ -44,9 +132,25 @@ public struct DisplayList: Sendable {
     }
 }
 
+package struct OpacityFrame: Sendable {
+    package let opacity: Double
+    package let needsFrame: Bool
+    package let wake: ContinuousClock.Instant?
+
+    package init(opacity: Double, needsFrame: Bool, wake: ContinuousClock.Instant? = nil) {
+        self.opacity = opacity
+        self.needsFrame = needsFrame
+        self.wake = wake
+    }
+}
+
+package typealias OpacityEffect = @Sendable (ContinuousClock.Instant) -> OpacityFrame
+
 /// Apply each premultiplied sRGB transform in order, then composite at the group opacity.
 public struct GroupEffects: Sendable {
-    public let opacity: Double
+    public fileprivate(set) var opacity: Double
+    package var opacityEffect: OpacityEffect?
+    package var opacityRelease: ContinuousClock.Instant?
     package let filters: [simd_float4x4]
     package var mask: ImageMask?
     package var transform = CGAffineTransform.identity
@@ -69,8 +173,9 @@ public struct GroupEffects: Sendable {
         self.init(opacity: opacity, filters: [])
     }
 
-    package init(opacity: Double, filters: [simd_float4x4]) {
+    package init(opacity: Double, filters: [simd_float4x4], opacityEffect: OpacityEffect? = nil) {
         self.opacity = min(1, max(0, opacity))
+        self.opacityEffect = opacityEffect
         self.filters = filters
     }
 }

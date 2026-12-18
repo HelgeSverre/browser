@@ -24,6 +24,12 @@ struct CustomPropertyResolver {
         return resolve(name, cycleStart: &cycleStart)
     }
 
+    mutating func substituting(_ value: String) -> String? {
+        guard value.contains("(") else { return value }
+        var cycleStart: Int?
+        return substitute(value, cycleStart: &cycleStart)
+    }
+
     /// A back edge keeps every member of the component pending until its
     /// earliest dependency finishes. A sibling can still point into that
     /// cycle, even after the first recursive call has returned.
