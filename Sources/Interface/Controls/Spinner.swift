@@ -12,7 +12,7 @@ public enum SpinnerStyle {
     }
 }
 
-/// A ring with a turning quarter arc, shown while something loads.
+/// A ring with a turning arc, shown while something loads.
 public final class Spinner: KitView {
     public var side: CGFloat {
         didSet {
@@ -26,7 +26,7 @@ public final class Spinner: KitView {
         didSet { updateAnimation() }
     }
 
-    /// Nil or zero keeps the indeterminate spinner until the first milestone.
+    /// The arc grows with progress and turns until complete. Nil or zero shows a quarter arc.
     public var progress: Double? {
         didSet {
             guard progress != oldValue else { return }
@@ -102,7 +102,7 @@ public final class Spinner: KitView {
     private func updateAnimation() {
         let key = "turn"
         let turns =
-            isAnimating && window != nil && (progress ?? 0) == 0
+            isAnimating && window != nil && (progress ?? 0) < 1
             && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         guard turns else {
             arc.removeAnimation(forKey: key)
