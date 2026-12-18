@@ -206,7 +206,7 @@ final class DocumentScriptLoader {
         case .inline(let text):
             source = text
         }
-        guard policy.allowsInlineScript else { throw BrowserSessionError.policyRejected }
+        guard policy.allowsInlineScript(nonce: script.nonce) else { throw BrowserSessionError.policyRejected }
         defer { nextInlineIdentity += 1 }
         let identity = "inline-module:\(nextInlineIdentity)"
         try map.register(
@@ -217,7 +217,8 @@ final class DocumentScriptLoader {
                 JSSourcePosition(address: base.absoluteString, line: $0.line, column: $0.column)
             },
             credentials: credentials,
-            policy: policy.referrerPolicy
+            policy: policy.referrerPolicy,
+            nonce: script.nonce
         )
         return identity
     }
@@ -225,6 +226,7 @@ final class DocumentScriptLoader {
     func prepareDependencies(
         of identity: String,
         integrity: String = "",
+        nonce: String? = nil,
         credentials: ScriptCredentials,
         policy: ScriptPolicy,
         resources: inout Resources
@@ -232,7 +234,8 @@ final class DocumentScriptLoader {
         let parent = ModuleMap.Referrer(
             base: resources.base,
             credentials: credentials,
-            policy: policy.referrerPolicy
+            policy: policy.referrerPolicy,
+            nonce: nonce
         )
         let graph = ModuleMap.Graph(identity, from: parent)
         try await withThrowingTaskGroup(of: ModuleMap.Reply.self) { group in

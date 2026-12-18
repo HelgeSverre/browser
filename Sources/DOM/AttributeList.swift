@@ -28,6 +28,8 @@ package struct AttributeList {
     }
 
     package private(set) var entries: [Entry] = []
+    /// CSP checks the parse error even though only the first attribute survives.
+    package var hadDuplicateAttribute = false
     private var indices: [String: Int] = [:]
 
     package init(_ values: [String: String] = [:]) {

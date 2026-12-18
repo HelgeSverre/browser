@@ -751,6 +751,10 @@ public final class Page {
             inlineFrameContext.sandboxedOrigin
             || sandboxPolicies.contains { !$0.contains("allow-same-origin") }
         let elements = document.descendants
+        document.hidesNonces = !policyHeaders.isEmpty
+        if document.hidesNonces {
+            for element in elements { element.hideNonce() }
+        }
         if permitsScripting || elements.contains(where: { $0.isTextEntryControl || $0.isRangeInput }) {
             clientGeometry = ClientGeometry(viewport: viewport) { [weak self] viewport in
                 self?.buildLayout(
@@ -1745,7 +1749,7 @@ public final class Page {
                 bridge.processImportMap(script)
                 return true
             }
-            guard bridge.policy.allowsInlineScript else {
+            guard bridge.policy.allowsInlineScript(nonce: script.nonce) else {
                 record(.scriptPolicyRejected)
                 return true
             }
@@ -1773,6 +1777,7 @@ public final class Page {
             try await executeModule(
                 entry,
                 integrity: script.integrity,
+                nonce: script.nonce,
                 credentials: credentials,
                 using: bridge,
                 policy: policy,
@@ -1795,7 +1800,7 @@ public final class Page {
                 return
             }
         case .inline(let text):
-            guard policy.allowsInlineScript else {
+            guard policy.allowsInlineScript(nonce: script.nonce) else {
                 record(.scriptPolicyRejected)
                 return
             }
@@ -1818,6 +1823,7 @@ public final class Page {
     private func executeModule(
         _ prepared: Result<String, Error>,
         integrity: String,
+        nonce: String?,
         credentials: ScriptCredentials,
         using bridge: ScriptBridge,
         policy: ScriptPolicy,
@@ -1829,6 +1835,7 @@ public final class Page {
             try await moduleLoader.prepareDependencies(
                 of: entry,
                 integrity: integrity,
+                nonce: nonce,
                 credentials: credentials,
                 policy: policy,
                 resources: &resources

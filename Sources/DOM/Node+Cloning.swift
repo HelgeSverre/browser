@@ -36,6 +36,9 @@ extension Node {
             copy.ownerDocument = document
             copy.checkedState = source.checkedState
             copy.valueState = source.valueState
+            if source.cryptographicNonce != copy.cryptographicNonce {
+                copy.cryptographicNonce = source.cryptographicNonce
+            }
             copy.prefix = source.prefix
             copy.quirksMode = source.quirksMode
             copy.doctypeIdentifiers = source.doctypeIdentifiers

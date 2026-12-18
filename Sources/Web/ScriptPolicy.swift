@@ -3,8 +3,8 @@ import Networking
 
 /// CSP checks for scripts, inline handlers, fonts, images, media and script-initiated connections.
 ///
-/// All policies must allow each request. Nonce, hash and strict-dynamic sources
-/// require verification before they can authorize a script.
+/// All policies must allow each request. Each policy can independently
+/// authorize a script by its nonce or by an applicable URL source.
 struct ScriptPolicy: Sendable {
     var network: DocumentNetwork?
     var blobURLs = BlobURLStore.Environment()
@@ -179,8 +179,8 @@ struct ScriptPolicy: Sendable {
         connectionLists.allSatisfy { $0.allowsExternal(url, documentURL: documentURL, resolvedBlob: true) }
     }
 
-    var allowsInlineScript: Bool {
-        sourceLists.allSatisfy(\.allowsInline)
+    func allowsInlineScript(nonce: String?) -> Bool {
+        sourceLists.allSatisfy { $0.matchesNonce(nonce) || $0.allowsInline }
     }
 
     var allowsInlineEventHandler: Bool {
@@ -189,11 +189,13 @@ struct ScriptPolicy: Sendable {
 
     /// CORS requests are checked at every hop by the session. Opaque classic
     /// scripts additionally depend on the embedding and MIME restrictions.
-    func externalScriptRequestPolicy(for kind: ScriptKind) -> ResourceRequestPolicy {
+    func externalScriptRequestPolicy(for kind: ScriptKind, nonce: String? = nil) -> ResourceRequestPolicy {
         ResourceRequestPolicy(
             checkRequest: { url in
                 if case .classic = kind, url.scheme?.caseInsensitiveCompare("data") == .orderedSame {
-                    return sourceLists.allSatisfy { $0.allowsExternal(url, documentURL: documentURL) }
+                    return sourceLists.allSatisfy {
+                        $0.allowsScript(url, documentURL: documentURL, nonce: nonce)
+                    }
                 }
                 let permitsRemote: Bool =
                     switch kind {
@@ -207,7 +209,7 @@ struct ScriptPolicy: Sendable {
                             && documentURL.isWebAddress && url.isWebAddress
                             && url.user == nil && url.password == nil)
                 else { return false }
-                return sourceLists.allSatisfy { $0.allowsExternal(url, documentURL: documentURL) }
+                return sourceLists.allSatisfy { $0.allowsScript(url, documentURL: documentURL, nonce: nonce) }
             },
             checkResponse: { response in
                 if case .module = kind {
@@ -261,6 +263,24 @@ struct ScriptPolicy: Sendable {
 
 struct CSPSourceList: Sendable, Equatable {
     let tokens: [String]
+
+    /// CSP §6.7.2.3. The base64-value grammar constrains the alphabet, but
+    /// the comparison is case-sensitive and does not decode the payload.
+    func matchesNonce(_ nonce: String?) -> Bool {
+        guard let nonce, nonce.wholeMatch(of: /[a-zA-Z0-9+\/_-]+={0,2}/) != nil else { return false }
+        return tokens.contains { source in
+            source.hasSuffix("'") && source.prefix(7).lowercased() == "'nonce-"
+                && source.dropFirst(7).dropLast().utf8.elementsEqual(nonce.utf8)
+        }
+    }
+
+    func allowsScript(_ url: URL, documentURL: URL, nonce: String?) -> Bool {
+        if matchesNonce(nonce) { return true }
+        // URL sources cannot authorize parser scripts under strict-dynamic.
+        // Propagation of trust to dynamically inserted scripts is unsupported.
+        guard !tokens.contains(where: { $0.lowercased() == "'strict-dynamic'" }) else { return false }
+        return tokens.contains { cspSourceMatches($0, url: url, documentURL: documentURL) }
+    }
 
     var allowsInline: Bool {
         guard !requiresUnsupportedAuthorization else { return false }
