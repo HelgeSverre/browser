@@ -712,7 +712,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `language/statements/for-of` | 182 | 215 | 132 | 0 |
 | `language/statements/for-of/dstr` | 569 | 940 | 155 | 0 |
 | `language/statements/for/dstr` | 285 | 474 | 96 | 0 |
-| `language/statements/function` | 261 | 403 | 2 | 2 |
+| `language/statements/function` | 261 | 405 | 2 | 0 |
 | `language/statements/function/dstr` | 186 | 316 | 56 | 0 |
 | `language/statements/function/early-errors` | 4 | 8 | 0 | 0 |
 | `language/statements/function/forbidden-ext/b1` | 2 | 2 | 0 | 0 |
@@ -741,7 +741,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `language/types/string` | 24 | 48 | 0 | 0 |
 | `language/types/undefined` | 8 | 15 | 0 | 0 |
 | `language/white-space` | 67 | 134 | 0 | 0 |
-| **Total** | 32537 | 53627 | 9176 | 127 |
+| **Total** | 32537 | 53629 | 9176 | 125 |
 
 ## Skipped
 
@@ -782,7 +782,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 
 | Category | Scenarios |
 | --- | ---: |
-| limit | 94 |
+| limit | 92 |
 | assertion | 15 |
 | exception: ReferenceError | 14 |
 | exception: SyntaxError | 2 |

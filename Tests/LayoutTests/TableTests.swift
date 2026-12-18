@@ -207,12 +207,12 @@ struct TableTests {
 
     @Test(
         "automatic table columns distribute width between word and full-content measures",
-        arguments: [1.0, 2.0]
+        arguments: [(19, 1.0), (19, 2.0), (17, 1.25), (17, 1.2)]
     )
-    func distributesAutomaticColumnsBetweenIntrinsicMeasures(scale: Double) {
+    func distributesAutomaticColumnsBetweenIntrinsicMeasures(size: Int, scale: Double) {
         let prefix = "alpha beta gamma delta "
         let prose = prefix + "epsilon zeta"
-        let table = Node(tag: "table", attributes: ["style": "font:17px/22px Menlo"])
+        let table = Node(tag: "table", attributes: ["style": "font:\(size)px/22px Menlo"])
         let row = Node(tag: "tr")
         for text in [prose, "side"] {
             let cell = Node(tag: "td", attributes: ["style": "padding:0"])
@@ -224,13 +224,14 @@ struct TableTests {
         let engine = makeEngine(scale: scale)
         let tableBox = engine.build(table)
         let cells = tableBox.children[0].children
+        let units = CGFloat(64 * scale)
         func measure(_ text: String, in cell: Box) -> CGFloat {
             let advance = engine.textWidth(text, box: cell.children[0])
-            return CGFloat(ceil(advance * 64) / 64)
+            return ceil(CGFloat(advance) * units)
         }
-        let wordWidth = measure(prefix + "epsilon", in: cells[0]) - measure(prefix, in: cells[0])
-        let fullWidth = measure(prose, in: cells[0])
-        let sideWidth = measure("side", in: cells[1])
+        let wordWidth = (measure(prefix + "epsilon", in: cells[0]) - measure(prefix, in: cells[0])) / units
+        let fullWidth = measure(prose, in: cells[0]) / units
+        let sideWidth = measure("side", in: cells[1]) / units
 
         _ = engine.table(tableBox, width: 1)
         #expect(cells[0].frame.width == wordWidth)

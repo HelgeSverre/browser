@@ -7,13 +7,21 @@ struct ChromeCDPCapture {
         do {
             try await run()
         } catch {
-            FileHandle.standardError.write(Data("error: \(error)\n".utf8))
+            FileHandle.standardError.write(Data("error: \(error.localizedDescription)\n".utf8))
             Foundation.exit(EXIT_FAILURE)
         }
     }
 
     private static func run() async throws {
         var arguments = Array(CommandLine.arguments.dropFirst())
+        var scale = 1.0
+        if let index = arguments.firstIndex(of: "--scale") {
+            guard index + 1 < arguments.count, let value = Double(arguments[index + 1]),
+                value.isFinite, value > 0
+            else { throw CaptureError.usage }
+            scale = value
+            arguments.removeSubrange(index...index + 1)
+        }
         let classic = arguments.last == "--classic-scrollbars"
         if classic { arguments.removeLast() }
         guard arguments.count == 3 || arguments.count == 5,
@@ -37,7 +45,7 @@ struct ChromeCDPCapture {
             classic ? "--disable-features=OverlayScrollbar" : "--enable-features=OverlayScrollbar",
             "--force-prefers-reduced-motion", "--window-size=1280,900",
         ]
-        try await ChromeDevToolsClient.withBrowser(arguments: flags) { client in
+        try await ChromeDevToolsClient.withBrowser(arguments: flags, deviceScaleFactor: scale) { client in
             let sessionID = try await client.attachPage(width: width, height: height)
             try await capture(
                 fixtureURL,
@@ -142,7 +150,7 @@ struct ChromeCDPCapture {
             "fixture": fixtureURL.lastPathComponent,
             "browserVersion": browserVersion,
             "viewport": [
-                "width": width, "height": height, "deviceScaleFactor": 1,
+                "width": width, "height": height, "deviceScaleFactor": client.deviceScaleFactor,
                 "classicScrollbars": classic, "colorScheme": "light", "reducedMotion": "reduce",
                 "colorProfile": "sRGB",
             ],
@@ -162,7 +170,7 @@ struct ChromeCDPCapture {
         var errorDescription: String? {
             switch self {
             case .usage:
-                "usage: chrome-cdp fixture.html screenshot.png frame.json [width height] [--classic-scrollbars]"
+                "usage: chrome-cdp fixture.html screenshot.png frame.json [width height] [--scale factor] [--classic-scrollbars]"
             case .invalidScreenshot: "Chrome returned an invalid PNG payload"
             }
         }

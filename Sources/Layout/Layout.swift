@@ -7,10 +7,25 @@ import Platform
 
 // Preserve fractional values until a CSS length becomes a layout distance.
 extension Double {
-    func layoutUnit(_ rounding: FloatingPointRoundingRule = .towardZero, scale: Double = 1) -> Double {
+    func layoutUnit(
+        _ rounding: FloatingPointRoundingRule = .towardZero,
+        scale: Double = 1,
+        from start: Double = 0
+    ) -> Double {
         let units = 64 * scale
-        let scaled = self * units
-        return scaled.isFinite ? scaled.rounded(rounding) / units : self
+        func position(_ value: Double) -> Double {
+            let scaled = value * units
+            // At fractional scales a grid position converted to CSS pixels can
+            // multiply back to just above the same unit. Keep that position.
+            if rounding == .up {
+                let lower = scaled.rounded(.down)
+                if lower / units == value { return lower }
+            }
+            return scaled.rounded(rounding)
+        }
+        // Subtract whole units before converting the distance to CSS pixels.
+        let distance = position(self) - position(start)
+        return distance.isFinite ? distance / units : self - start
     }
 }
 

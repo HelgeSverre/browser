@@ -3,24 +3,13 @@ import Testing
 
 @testable import JavaScript
 
-/// Collects results from the concurrent runs of the corpus.
-private final class ResultCollector: @unchecked Sendable {
-    private let lock = NSLock()
-    private var results: [Test262Corpus.Result] = []
-    private var errors: [String] = []
-
-    func add(_ batch: [Test262Corpus.Result]) { lock.withLock { results.append(contentsOf: batch) } }
-    func fail(_ message: String) { lock.withLock { errors.append(message) } }
-    var collected: ([Test262Corpus.Result], [String]) { lock.withLock { (results, errors) } }
-}
-
 @Suite("Pinned Test262 corpus")
 struct Test262ConformanceTests {
     private let corpus = Test262Corpus.pinned
 
     /// Runs every pinned test in each of its modes. `TEST262_FILTER` restricts the run to paths that
     /// contain its value and prints each outcome.
-    private func runCorpus(filter: String?) throws -> [Test262Corpus.Result] {
+    private func runCorpus(filter: String?) async throws -> [Test262Corpus.Result] {
         let environment = ProcessInfo.processInfo.environment
         let moduleOnly = environment["TEST262_MODULES"] != nil
         let candidates = try moduleOnly ? corpus.moduleTestPaths() : corpus.testPaths()
@@ -28,35 +17,37 @@ struct Test262ConformanceTests {
             filter == nil || filter?.isEmpty == true || $0.contains(filter ?? "")
         }
         guard !paths.isEmpty else { return [] }
-        let collector = ResultCollector()
         let corpus = corpus
         let workerCount = min(paths.count, ProcessInfo.processInfo.activeProcessorCount)
-        DispatchQueue.concurrentPerform(iterations: workerCount) { worker in
-            let runner = Test262Runner(
-                harnessDirectory: corpus.harnessDirectory,
-                testDirectory: corpus.testDirectory
-            )
-            var batch: [Test262Corpus.Result] = []
-            for index in stride(from: worker, to: paths.count, by: workerCount) {
-                let path = paths[index]
-                do { batch.append(contentsOf: try corpus.run(path, using: runner)) } catch {
-                    collector.fail("\(path): \(error)")
+        var results = [Test262Corpus.Result]()
+        try await withThrowingTaskGroup(of: [Test262Corpus.Result].self) { workers in
+            for worker in 0..<workerCount {
+                workers.addTask {
+                    try await Test262Corpus.onDocumentStack {
+                        let runner = Test262Runner(
+                            harnessDirectory: corpus.harnessDirectory,
+                            testDirectory: corpus.testDirectory
+                        )
+                        var batch = [Test262Corpus.Result]()
+                        for index in stride(from: worker, to: paths.count, by: workerCount) {
+                            batch.append(contentsOf: try corpus.run(paths[index], using: runner))
+                        }
+                        return batch
+                    }
                 }
             }
-            collector.add(batch)
+            for try await batch in workers { results.append(contentsOf: batch) }
         }
-        let (results, errors) = collector.collected
-        for error in errors { Issue.record("could not run \(error)") }
         return results.sorted {
             ($0.scenario.path, $0.scenario.mode.rawValue) < ($1.scenario.path, $1.scenario.mode.rawValue)
         }
     }
 
     @Test("every scenario passes, is skipped for a stated reason, or is a recorded failure")
-    func corpusMatchesRecordedExpectations() throws {
+    func corpusMatchesRecordedExpectations() async throws {
         let environment = ProcessInfo.processInfo.environment
         let filter = environment["TEST262_FILTER"]
-        let results = try runCorpus(filter: filter)
+        let results = try await runCorpus(filter: filter)
         #expect(!results.isEmpty)
 
         if filter != nil || environment["TEST262_MODULES"] != nil {
