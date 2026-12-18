@@ -397,26 +397,29 @@ struct NavigationSessionTests {
     }
 
     @Test(arguments: [false, true])
-    func crossOriginCallbackErrorsRequireCORSForDetails(cors: Bool) async throws {
+    func crossOriginCallbackErrorsFollowEachFetchOfTheSameURL(corsFirst: Bool) async throws {
         let session = BrowserSession(configuration: configuration())
         let page = Page(
             html: """
-                <script>
+                <title>start</title><script>
                   window.onerror = (message, filename, line, column, error) => {
                     if (message === "Script error." && !filename && !line && !column && error === null)
-                      document.title = "muted";
+                      document.title += "/muted";
                     if (error instanceof Error && filename === "https://assets.example.test/throw.js")
-                      document.title = error.message;
+                      document.title += "/" + error.name;
                     return true;
                   };
                 </script>
-                <script \(cors ? "crossorigin" : "") src="//assets.example.test/throw.js"></script>
+                <script \(corsFirst ? "crossorigin" : "") src="//assets.example.test/throw.js"></script>
+                <script \(corsFirst ? "" : "crossorigin") src="//assets.example.test/throw.js"></script>
                 """,
             url: URL(string: "https://origin.example.test/")!
         )
         try await page.prepare(session: session)
-        _ = try await page.runDueTask(session: session)
-        #expect(page.title == (cors ? "sample" : "muted"))
+        for _ in 0..<4 { _ = try await page.runDueTask(session: session) }
+        let visible = "/Error/TypeError"
+        let hidden = "/muted/muted"
+        #expect(page.title == "start" + (corsFirst ? visible + hidden : hidden + visible))
         #expect(page.diagnostics.isEmpty)
     }
 
@@ -702,7 +705,12 @@ private final class NavigationProtocol: URLProtocol, @unchecked Sendable {
                 url,
                 200,
                 ["Content-Type": "text/javascript", "Access-Control-Allow-Origin": "*"],
-                Data("setTimeout(() => { throw new Error('sample'); }, 0);".utf8)
+                Data(
+                    """
+                    setTimeout(() => { throw new Error('sample'); }, 0);
+                    setTimeout(() => null.value, 0);
+                    """.utf8
+                )
             )
         case (_, "/cors.js"):
             let origin = request.value(forHTTPHeaderField: "Origin") ?? "-"

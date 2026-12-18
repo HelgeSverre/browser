@@ -1579,7 +1579,8 @@ public final class Page {
                 performScriptOperation {
                     try bridge.evaluate(
                         String(decoding: response.data, as: UTF8.self),
-                        sourceName: bridge.scriptSource(response)
+                        sourceName: response.url.absoluteString,
+                        sourceStart: bridge.scriptStart(response)
                     )
                 }
             }
@@ -1679,12 +1680,14 @@ public final class Page {
         guard case .classic = script.kind else { return }
         let source: String
         let sourceName: String
+        let start: JSSourcePosition?
         switch script.source {
         case .external(let path):
             do {
                 let response = try await resources.script(path, script: script, policy: policy)
                 source = String(decoding: response.data, as: UTF8.self)
-                sourceName = bridge.scriptSource(response)
+                sourceName = response.url.absoluteString
+                start = bridge.scriptStart(response)
             } catch {
                 try Task.checkCancellation()
                 recordScriptLoadFailure(error)
@@ -1697,15 +1700,15 @@ public final class Page {
             }
             source = text
             sourceName = linkBaseURL.absoluteString
+            start = script.sourceStart.map {
+                JSSourcePosition(address: url.absoluteString, line: $0.line, column: $0.column)
+            }
         }
         try await runTask(using: bridge, session: resources.session, currentScript: node) {
             bridge.parserInsertion = insertion
             defer {
                 insertion?.write("", final: true)
                 bridge.parserInsertion = nil
-            }
-            let start = script.sourceStart.map {
-                JSSourcePosition(address: url.absoluteString, line: $0.line, column: $0.column)
             }
             try bridge.evaluate(source, sourceName: sourceName, sourceStart: start)
         }

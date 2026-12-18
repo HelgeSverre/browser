@@ -72,7 +72,7 @@ final class ScriptBridge {
     var mediaEvents: [ObjectIdentifier: (media: String, matches: Bool)] = [:]
     private var mediaQueryLists: [ScriptMediaQueryList] = []
     private var reportingError = false
-    private var mutedScripts: Set<String> = []
+    private var hasOpaqueScript = false
     var reportHandlerDiagnostic: (PageDiagnostic) -> Void = { _ in }
     var reportFailure: (Error, JSExceptionDetails?) -> Void = { _, _ in }
     private lazy var mutationObservers = MutationObserverInstaller(bridge: self)
@@ -238,17 +238,15 @@ final class ScriptBridge {
         }
     }
 
-    func scriptSource(_ response: Response) -> String {
-        let address = response.url.absoluteString
-        // Keep the fetch decision for callbacks that outlive their script.
-        // Redirects can make a same-origin final URL opaque.
-        if !response.isCORS && response.url.isWebAddress
+    func scriptStart(_ response: Response) -> JSSourcePosition {
+        // Attach the fetch decision to the parsed code. Two callbacks with
+        // identical source URLs can have different disclosure requirements.
+        let muted =
+            !response.isCORS && response.url.isWebAddress
             && (policy.opaqueOrigin || response.crossedOrigin
                 || !matchesCSPOrigin(response.url, location.url))
-        {
-            mutedScripts.insert(address)
-        }
-        return address
+        if muted { hasOpaqueScript = true }
+        return JSSourcePosition(address: response.url.absoluteString, redactErrors: muted)
     }
 
     func reportException(_ error: Error) {
@@ -260,7 +258,8 @@ final class ScriptBridge {
     private func reportThrownValue(_ value: JSValue) {
         let details = context.takeExceptionDetails()
         let position = details?.frames.lazy.compactMap(\.position).first
-        let muted = position.map { mutedScripts.contains($0.address) } ?? !mutedScripts.isEmpty
+        // An unlocated throw cannot safely be attributed to a public source.
+        let muted = position?.redactErrors ?? hasOpaqueScript
         let info: ScriptErrorInfo =
             muted
             ? .muted
