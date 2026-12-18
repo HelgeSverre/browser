@@ -12,6 +12,13 @@ section:first-of-type b { background:transparent }
 section:nth-of-type(n+3) > div > div { width:50%; box-sizing:border-box; border-spacing:4px 3px; padding:4px }
 section:nth-of-type(n+3) b { border:0 }
 section:nth-of-type(n+3) b:first-child { width:25% }
+table { border-spacing:0 }
+td { padding:0; background:#0f7480 }
+td + td { background:#7445c7 }
+td + td + td { background:#2f5fd0 }
+td span { display:block; width:10px; height:24px }
+td + td span { width:20px }
+td + td + td span { width:30px }
 </style>
 <section title="Transparent cells reveal column and row group layers"><div><div>
 <span><span></span><span></span></span>
@@ -31,3 +38,7 @@ section:nth-of-type(n+3) b:first-child { width:25% }
 <div style="border-collapse:collapse"><div>
 <div><b></b><b></b></div><div><b></b><b></b></div>
 </div></div></div></section>
+<section title="Fractional and exact proportional column shares"><div>
+<table style="width:101px"><tr><td><span></span></td><td><span></span></td><td><span></span></td></tr></table>
+<table style="width:102px"><tr><td><span></span></td><td><span></span></td><td><span></span></td></tr></table>
+</div></section>
