@@ -70,12 +70,117 @@ struct ScriptStreamsTests {
     private func check(_ program: String) throws {
         let context = JSContext()
         defer { context.invalidate() }
-        ScriptStreams.install(in: context)
+        ScriptBlob.install(in: context, streams: ScriptStreams.install(in: context))
         try context.evaluate("let passed = false;\n" + program)
         let checkpoint = try context.performMicrotaskCheckpoint()
         #expect(checkpoint.uncaughtErrors.isEmpty)
         #expect(checkpoint.pendingJobs == 0)
         #expect(try context.evaluate("passed").description == "true")
+    }
+
+    @Test func byteReadsTransferTheWholeBufferAndPreserveViewBoundaries() throws {
+        try check(
+            """
+            (async () => {
+              const stream = new Blob(["abcde"]).stream();
+              const reader = stream.getReader({mode: "byob"});
+              const dest = new Uint8Array([8, 7, 6, 5, 4, 3, 2, 1]);
+              const view = new Uint16Array(dest.buffer, 2, 2);
+              Object.defineProperty(view, "constructor", {get() { throw 1; }});
+              const pending = reader.read(view);
+              const detached = dest.byteLength === 0;
+              const first = await pending;
+              const tail = await reader.read(new DataView(first.value.buffer, 1, 3));
+              const bytes = new Uint8Array(tail.value.buffer);
+              const end = await reader.read(new Uint16Array(2));
+              await reader.closed;
+              passed = reader instanceof ReadableStreamBYOBReader && detached && !first.done &&
+                first.value instanceof Uint16Array && !tail.done && tail.value instanceof DataView &&
+                tail.value.byteOffset === 1 && tail.value.byteLength === 1 &&
+                [...bytes].join() === "8,101,97,98,99,100,2,1" &&
+                end.done && end.value instanceof Uint16Array && end.value.length === 0;
+            })();
+            """
+        )
+    }
+
+    @Test func byteReaderChecksBrandsAndMinimumBeforeTransferring() throws {
+        try check(
+            """
+            function typeError(f) { try { f(); } catch (e) { return e instanceof TypeError; } }
+            const stream = new Blob().stream(), r = new ReadableStreamBYOBReader(stream);
+            const view = new Uint16Array(1);
+            const bad = e => e instanceof TypeError;
+            const checks = [
+              typeError(() => new ReadableStream().getReader({mode: "byob"})),
+              typeError(() => new ReadableStreamBYOBReader(new Blob().textStream())),
+              typeError(() => stream.getReader()),
+              ReadableStreamDefaultReader.prototype.read.call(r).catch(bad),
+              r.read(view.buffer).catch(bad), r.read(new Uint8Array()).catch(bad),
+              r.read(view, {min: 0}).catch(bad), r.read(view, {min: 2}).catch(e => e instanceof RangeError),
+              view.byteLength === 2, r.read(view).then(x => x.done && x.value.byteLength === 0),
+              r.read(view).catch(bad)
+            ];
+            r.releaseLock();
+            checks.push(!stream.locked, r.read(new Uint8Array(1)).catch(bad));
+            Promise.all(checks).then(results => passed = results.every(x => x === true));
+            """
+        )
+    }
+
+    @Test func byteSourceRespondsAcrossPullsAndQueuesPartialElements() throws {
+        try check(
+            """
+            let turn = 0;
+            const stream = new ReadableStream({
+              type: "bytes",
+              pull(c) {
+                const req = c.byobRequest, v = req.view;
+                if (turn++ === 0) {
+                  v[0] = 5;
+                  req.respond(1);
+                } else {
+                  v[0] = 4; v[1] = 3; v[2] = 2; v[3] = 1;
+                  req.respondWithNewView(new DataView(v.buffer, v.byteOffset, 4));
+                  c.close();
+                }
+                if (v.byteLength !== 0 || req.view !== null) throw 1;
+              }
+            });
+            (async () => {
+              const r = stream.getReader({mode: "byob"});
+              const first = await r.read(new Uint16Array(3), {min: 2});
+              r.releaseLock();
+              const next = stream.getReader(), tail = await next.read();
+              passed = first.value.length === 2 && [...new Uint8Array(first.value.buffer)].join() === "5,4,3,2,1,0"
+                && tail.value[0] === 1 && (await next.read()).done;
+            })();
+            """
+        )
+    }
+
+    @Test func byteReadsSettleOnReleaseCancelAndError() throws {
+        try check(
+            """
+            let c, cancelled;
+            const reason = {};
+            const stream = new ReadableStream({type: "bytes", start(x) { c = x; }, cancel(x) { cancelled = x; }});
+            const r = stream.getReader({mode: "byob"});
+            const checks = [r.read(new Uint8Array(3)).catch(e => e instanceof TypeError)];
+            const req = c.byobRequest;
+            r.releaseLock();
+            const next = new ReadableStreamBYOBReader(stream);
+            checks.push(next.read(new Uint8Array(3)).then(x => !x.done && x.value[0] === 9));
+            req.view[0] = 9;
+            req.respond(1);
+            checks.push(next.read(new Uint8Array(3)).then(x => x.done && x.value === undefined));
+            checks.push(next.cancel(reason).then(() => cancelled === reason && c.byobRequest === null));
+            const failed = new ReadableStream({type: "bytes", pull(x) { x.error(reason); }});
+            const last = failed.getReader({mode: "byob"});
+            checks.push(last.read(new Uint8Array(1)).catch(e => e === reason), last.closed.catch(e => e === reason));
+            Promise.all(checks).then(results => passed = results.every(x => x === true));
+            """
+        )
     }
 
     @Test func locksAndBrandsSurviveAliasingAndRelease() throws {
