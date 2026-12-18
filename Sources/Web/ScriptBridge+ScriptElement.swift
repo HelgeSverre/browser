@@ -31,7 +31,7 @@ extension ScriptBridge {
                     let node = try scriptElement(receiver)
                     try set(self, node, value)
                     needsLayout = true
-                    if name == "src" || name == "textContent" || name == "text" || name == "innerText" {
+                    if name == "src" || name == "text" || name == "innerText" {
                         prepareInsertedScript(node)
                     }
                 }
@@ -89,24 +89,20 @@ extension ScriptBridge {
             }
         )
 
-        for key in ["text", "textContent", "innerText"] {
-            property(
-                key,
-                get: { _, node in .string(key == "text" ? node.childTextContent : node.textContent) },
-                set: { bridge, node, value in
-                    let text: String
-                    switch (key, value) {
-                    case ("textContent", .null), ("textContent", .undefined), ("innerText", .null): text = ""
-                    default: text = try bridge.context.string(value)
-                    }
-                    if key == "innerText" {
-                        try node.replaceScriptInnerText(text)
-                    } else {
-                        node.textContent = text
-                    }
-                }
-            )
-        }
+        property(
+            "text",
+            get: { _, node in .domString(node.domChildTextContent) },
+            set: { bridge, node, value in node.domTextContent = try bridge.context.domString(value) }
+        )
+        property(
+            "innerText",
+            get: { _, node in .domString(node.domTextContent) },
+            set: { bridge, node, value in
+                let text: String
+                if case .null = value { text = "" } else { text = try bridge.context.string(value) }
+                try node.replaceScriptInnerText(text)
+            }
+        )
     }
 
     private func scriptElement(_ value: JSValue) throws -> Node {

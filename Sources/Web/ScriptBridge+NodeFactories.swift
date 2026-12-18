@@ -1,0 +1,132 @@
+import DOM
+import JavaScript
+import Networking
+
+/// A windowless document inherits the creator's origin, independently of its URL.
+final class DocumentImplementation {
+    let document: Node
+    let origin: HTTPOrigin?
+    let address: String
+
+    init(document: Node, origin: HTTPOrigin?, address: String) {
+        self.document = document
+        self.origin = origin
+        self.address = address
+    }
+
+    static func from(_ value: JSValue) throws -> DocumentImplementation {
+        guard case .object(let object) = value, let creator = object.hostState as? Self else {
+            throw JSError.type("Expected a DOMImplementation")
+        }
+        return creator
+    }
+}
+
+extension ScriptBridge {
+    private func namespace(_ value: JSValue) throws -> NodeNamespace {
+        switch value {
+        case .null, .undefined: .other(nil)
+        default: NodeNamespace(uri: try context.string(value))
+        }
+    }
+
+    func installDOMImplementation(_ interface: JSHostInterface) {
+        interface.method("createHTMLDocument", length: 0) { [weak self] receiver, arguments in
+            guard let self else { return .undefined }
+            let creator = try DocumentImplementation.from(receiver)
+            let title: String?
+            switch arguments.first {
+            case nil, .undefined?: title = nil
+            case let value?: title = try context.string(value)
+            }
+            return wrapNewDocument(.htmlDocument(title: title), origin: creator.origin)
+        }
+        interface.method("createDocumentType", length: 3) { [weak self] receiver, arguments in
+            guard let self else { return .undefined }
+            let owner = try DocumentImplementation.from(receiver).document
+            guard arguments.count >= 3 else { throw JSError.type("Expected a name and two identifiers") }
+            let name = try context.domString(arguments[0])
+            let publicID = try context.domString(arguments[1])
+            let systemID = try context.domString(arguments[2])
+            do {
+                return wrapNewNode(
+                    try owner.createDocumentType(name: name, publicID: publicID, systemID: systemID)
+                )
+            } catch let error as Node.CreationError {
+                throw JSHostException(error.rawValue, "Invalid doctype name")
+            }
+        }
+        interface.method("createDocument", length: 2) { [weak self] receiver, arguments in
+            guard let self else { return .undefined }
+            let creator = try DocumentImplementation.from(receiver)
+            guard arguments.count >= 2 else { throw JSError.type("Expected a namespace and qualified name") }
+            let ns = try namespace(arguments[0])
+            let name: String
+            if case .null = arguments[1] { name = "" } else { name = try context.string(arguments[1]) }
+            let doctype: Node?
+            switch arguments.dropFirst(2).first {
+            case nil, .undefined?, .null?: doctype = nil
+            case let value?:
+                let node = try wrappedNode(from: value)
+                guard node.tag == "#doctype" else { throw JSError.type("Expected a DocumentType") }
+                doctype = node
+            }
+            do {
+                let document = try Node.xmlDocument(namespace: ns, name: name, doctype: doctype)
+                return wrapNewDocument(document, origin: creator.origin)
+            } catch let error as Node.CreationError {
+                throw JSHostException(error.rawValue, "Invalid element name or namespace")
+            }
+        }
+    }
+
+    func installNodeFactories(on prototype: JSHostInterface) {
+        for (method, length) in [("createElement", 1), ("createElementNS", 2)] {
+            prototype.method(method, length: length) { [weak self] receiver, arguments in
+                guard let self else { return .undefined }
+                let owner = try wrappedParent(receiver, as: .document)
+                guard arguments.count >= length else { throw JSError.type("Missing element name") }
+                let ns = method == "createElementNS" ? try namespace(arguments[0]) : nil
+                let name = try context.string(arguments[length - 1])
+                do {
+                    return customElements.create(try owner.createElement(named: name, namespace: ns))
+                } catch let error as Node.CreationError {
+                    throw JSHostException(error.rawValue, "Invalid element name or namespace")
+                }
+            }
+        }
+        for (method, tag) in [("createTextNode", "#text"), ("createComment", "#comment")] {
+            prototype.method(method, length: 1) { [weak self] receiver, arguments in
+                guard let self else { return .undefined }
+                let owner = try wrappedParent(receiver, as: .document)
+                guard let value = arguments.first else { throw JSError.type("Missing text") }
+                let node = Node(tag: tag, domData: try context.domString(value))
+                node.ownerDocument = owner
+                return wrapNewNode(node)
+            }
+        }
+        prototype.method("createCDATASection", length: 1) { [weak self] receiver, arguments in
+            guard let self else { return .undefined }
+            let owner = try wrappedParent(receiver, as: .document)
+            guard let value = arguments.first else { throw JSError.type("Missing CDATA") }
+            let data = try context.domString(value)
+            do {
+                return wrapNewNode(try owner.createCDATASection(data))
+            } catch let error as Node.CreationError {
+                throw JSHostException(error.rawValue, "Cannot create a CDATA section")
+            }
+        }
+        prototype.method("createProcessingInstruction", length: 2) { [weak self] receiver, arguments in
+            guard let self else { return .undefined }
+            let owner = try wrappedParent(receiver, as: .document)
+            guard arguments.count >= 2 else { throw JSError.type("Expected a target and data") }
+            let target = try context.domString(arguments[0])
+            let data = try context.domString(arguments[1])
+            do {
+                return wrapNewNode(try owner.createProcessingInstruction(target: target, data: data))
+            } catch let error as Node.CreationError {
+                throw JSHostException(error.rawValue, "Invalid processing instruction")
+            }
+        }
+    }
+}

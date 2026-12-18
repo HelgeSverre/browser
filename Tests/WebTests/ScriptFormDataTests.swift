@@ -7,6 +7,140 @@ import Testing
 struct ScriptFormDataTests {
     private let url = URL(string: "https://example.test/")!
 
+    @Test func requestSubmitChecksTheSubmitterBeforeDispatchAndRespectsCancellation() async throws {
+        let page = Page(
+            html: """
+                <form><button type=button></button><input type=submit disabled name=n></form>
+                <button></button>
+                <script>
+                const form = document.forms[0], [plain, send] = form.elements, log = [];
+                for (const invalid of [1, plain, document.querySelectorAll("button")[1]]) {
+                    try { form.requestSubmit(invalid); } catch(e) { log.push(e.name); }
+                }
+                const synthetic = new SubmitEvent("go", {submitter: plain});
+                if (synthetic.submitter === plain && new SubmitEvent("go").submitter === null)
+                    log.push("synthetic");
+                form.onsubmit = e => {
+                    if (e instanceof SubmitEvent && e.isTrusted && e.bubbles && e.cancelable)
+                        log.push(e.submitter === send ? "button" : e.submitter === null ? "none" : "other");
+                    if (e.submitter === null) e.preventDefault();
+                };
+                form.onformdata = e => log.push(e.formData.has("n"));
+                form.requestSubmit(null);
+                send.click();
+                form.requestSubmit(send);
+                form.remove();
+                form.requestSubmit();
+
+                const host = document.createElement("div");
+                document.body.append(host);
+                const shadow = host.attachShadow({mode: "open"});
+                shadow.append(form);
+                form.onsubmit = null;
+                shadow.addEventListener("submit", e => {
+                    e.preventDefault();
+                    log.push(e.composed ? e.submitter === send ? "button" : "composed" : "local");
+                });
+                document.addEventListener("submit", () => log.push("outside"));
+                form.requestSubmit();
+                form.requestSubmit(send);
+                send.disabled = false;
+                send.click();
+                form.dispatchEvent(new SubmitEvent("submit", {composed: true, bubbles: true}));
+                document.title = log.join();
+                </script>
+                """,
+            url: url
+        )
+        defer { page.close() }
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(
+            page.title
+                == "TypeError,TypeError,NotFoundError,synthetic,none,button,false,local,button,button,composed,outside"
+        )
+    }
+
+    @Test func requestedSubmissionSnapshotsOverridesAndEntriesAfterSubmitListeners() async throws {
+        let page = Page(
+            html: """
+                <button form=f name=a value=early formnovalidate></button>
+                <form id=f target=_blank><input required name=b><button name=c></button></form>
+                <script>
+                const form = document.forms[0], [send, field, other] = form.elements, log = [];
+                field.oninvalid = () => { log.push("invalid"); form.requestSubmit(send); };
+                form.onsubmit = e => {
+                    log.push(e.submitter === send);
+                    send.formAction = "/chosen";
+                    send.formMethod = "POST";
+                    send.formEnctype = "text/plain";
+                    send.formTarget = "_self";
+                    field.value = "filled";
+                    other.click();
+                };
+                form.onformdata = e => {
+                    log.push("data");
+                    form.requestSubmit();
+                    e.formData.append("d", "last");
+                };
+                form.requestSubmit();
+                setTimeout(() => {
+                    form.requestSubmit(send);
+                    send.formAction = "/late";
+                    document.title = log.join();
+                }, 0);
+                </script>
+                """,
+            url: url
+        )
+        defer { page.close() }
+        let session = BrowserSession()
+        try await page.prepare(session: session)
+        let update = try await page.runDueTask(session: session)
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "invalid,true,data")
+        guard case .submit(let navigation) = update?.navigation else {
+            Issue.record("Expected the submit button's override")
+            return
+        }
+        #expect(navigation.url.absoluteString == "https://example.test/chosen")
+        #expect(navigation.post?.contentType == "text/plain")
+        #expect(navigation.post?.data == Data("a=early\r\nb=filled\r\nd=last\r\n".utf8))
+    }
+
+    @Test func directSubmissionInsideACanceledSubmitSkipsValidationAndSubmitter() async throws {
+        let page = Page(
+            html: """
+                <form><input name=a required><button name=b formnovalidate formaction=/unused></button></form>
+                <script>
+                const form = document.forms[0], button = form.elements[1], log = [];
+                button.onclick = () => { log.push("click"); return false; };
+                button.click();
+                button.onclick = null;
+                form.onsubmit = e => {
+                    log.push(e.submitter === button);
+                    form.submit();
+                    return false;
+                };
+                form.onformdata = () => log.push("data");
+                setTimeout(() => { button.click(); document.title = log.join(); }, 0);
+                </script>
+                """,
+            url: url
+        )
+        defer { page.close() }
+        let session = BrowserSession()
+        try await page.prepare(session: session)
+        let update = try await page.runDueTask(session: session)
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "click,true,data")
+        guard case .submit(let navigation) = update?.navigation else {
+            Issue.record("Expected direct submission")
+            return
+        }
+        #expect(navigation.url.absoluteString == "https://example.test/?a=")
+    }
+
     @Test func constructorCopiesTheEntryListAfterDispatch() async throws {
         let page = Page(
             html: #"""

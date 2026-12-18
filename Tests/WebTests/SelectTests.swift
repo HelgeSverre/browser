@@ -196,6 +196,13 @@ import Web
                 const wrap = document.createElement('div');
                 wrap.append(group);
                 other.append(wrap);
+                other.required = true;
+                b.value = '';
+                const validity = other.validity;
+                wrap.prepend(b);
+                const wrapped = validity.valueMissing && other.matches(':invalid');
+                group.append(b);
+                const grouped = validity.valid && other.checkValidity();
                 for (const tag of ['select', 'hr', 'option', 'datalist', 'selectedcontent', 'optgroup']) {
                   const parent = document.createElement(tag);
                   parent.append(document.createElement('option'));
@@ -203,10 +210,10 @@ import Web
                 }
                 const after = list === s.options && list.item(1) === null && !list.b &&
                     other.options[0] === b && b.index === 0 && other.length === 2;
-                document.title = [initial, after, ...[...list].map(o => o.value)].join();
+                document.title = [initial, wrapped, grouped, after, ...[...list].map(o => o.value)].join();
                 """
         )
-        #expect(result == "true,true,A")
+        #expect(result == "true,true,true,true,A")
     }
 
     @Test func indexedOptionsMutateTheOwningParentWithoutInputEvents() async throws {

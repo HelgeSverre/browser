@@ -40,7 +40,7 @@ package struct ShadowRootOptions {
     }
 }
 
-/// A mutable node in an HTML document tree.
+/// A mutable node in a document tree.
 ///
 /// Nodes carry tree data and event listeners. CSS, layout, paint and JavaScript
 /// state belong to their own layers and reference this model through stable DOM
@@ -72,6 +72,11 @@ public final class Node: DOMEventTarget {
     var hasExplicitRadioOwners = false
     var selectionDirty = false
     var valueState: ControlValue?
+    package var customValidity: DOMString = "" {
+        didSet {
+            if (oldValue == "") != (customValidity == "") { formControlStateChanged() }
+        }
+    }
     var selectionState: TextControlSelection?
     public var children: [Node] {
         didSet { nodeDocument?.selectorRevision &+= 1 }
@@ -83,16 +88,7 @@ public final class Node: DOMEventTarget {
     }
     /// A parsed document's mode is fixed even if script removes or replaces its doctype.
     package var quirksMode = false
-    package final class DoctypeIdentifiers {
-        package let publicID: String
-        package let systemID: String
-
-        package init(publicID: String, systemID: String) {
-            self.publicID = publicID
-            self.systemID = systemID
-        }
-    }
-    package var doctypeIdentifiers: DoctypeIdentifiers?
+    var xmlMetadata: XMLMetadata?
     package private(set) var templateContents: Node?
     package var nodeDocument: Node? { tag == "#document" ? self : ownerDocument }
 
@@ -116,6 +112,7 @@ public final class Node: DOMEventTarget {
         if isTemplateDocument { return self }
         if let inertDocument { return inertDocument }
         let owner = Node(tag: "#document")
+        owner.xmlMetadata = xmlMetadata
         owner.isTemplateDocument = true
         inertDocument = owner
         return owner
@@ -128,6 +125,9 @@ public final class Node: DOMEventTarget {
     package var didAdoptElement: ((Node) -> Void)?
     package var textSelectionDidChange: ((_ control: Node, _ explicit: Bool) -> Void)?
     package var focusLabeledControl: ((Node) -> Void)?
+    package var submitForm: ((Node, FormSubmissionTrigger) -> Void)?
+    package var compilePattern: ((DOMString) -> ((DOMString) -> Bool)?)?
+    package var isAbsoluteURL: ((String) -> Bool)?
 
     // Tentative activation must already be visible to synchronous style and
     // geometry reads. Only committed changes invalidate the retained layout.
@@ -181,17 +181,19 @@ public final class Node: DOMEventTarget {
         return event.type == "load" ? nil : documentWindow
     }
 
-    /// Character data for text and comment nodes.
+    /// Scalar projection for parsers, layout and rendering.
     public var data: String {
+        get { domData.text }
+        set { domData = .unicode(newValue) }
+    }
+
+    package var domData: DOMString {
         didSet {
-            if tag == "#text", let parent, parent.tag == "textarea", parent.valueState == nil {
+            if isText, let parent, parent.tag == "textarea", parent.valueState == nil {
                 parent.clampTextSelection()
             }
-            guard oldValue != data else { return }
-            nodeDocument?.selectorRevision &+= 1
-            queueMutation(
-                DOMMutation(type: .characterData, target: self, oldValue: .unicode(oldValue))
-            )
+            if oldValue != domData { nodeDocument?.selectorRevision &+= 1 }
+            queueMutation(DOMMutation(type: .characterData, target: self, oldValue: oldValue))
         }
     }
 
@@ -204,18 +206,27 @@ public final class Node: DOMEventTarget {
         self.init(tag: tag, namespace: namespace, attributes: AttributeList(attributes), data: data)
     }
 
-    package init(
+    package convenience init(
         tag: String,
         namespace: NodeNamespace = .html,
         attributes: AttributeList,
         data: String = ""
+    ) {
+        self.init(tag: tag, namespace: namespace, attributes: attributes, domData: .unicode(data))
+    }
+
+    package init(
+        tag: String,
+        namespace: NodeNamespace = .html,
+        attributes: AttributeList = AttributeList(),
+        domData: DOMString
     ) {
         self.tag = tag
         self.namespace = namespace
         self.isElement = !tag.hasPrefix("#")
         self.attributeList = attributes
         self.children = []
-        self.data = data
+        self.domData = domData
         super.init()
         checkedState.checked = namespace == .html && tag == "input" && attributes["checked"] != nil
         selected = namespace == .html && tag == "option" && attributes["selected"] != nil
@@ -256,7 +267,7 @@ public final class Node: DOMEventTarget {
     }
 
     private func attributeKey(_ name: String) -> String {
-        namespace == .html ? name.asciiLowercased : name
+        usesHTMLCasing ? name.asciiLowercased : name
     }
 
     /// The image used as the replaced content of an HTML element.
@@ -395,17 +406,23 @@ public final class Node: DOMEventTarget {
         return additions.reversed().filter { moved.insert(ObjectIdentifier($0)).inserted }.reversed()
     }
 
+    /// Include hosts of both shadow roots and template contents in cycle checks.
+    package func isHostIncludingInclusiveAncestor(of node: Node) -> Bool {
+        var ancestor: Node? = node
+        while let current = ancestor {
+            if current === self { return true }
+            ancestor = current.parent ?? current.documentFragmentHost
+        }
+        return false
+    }
+
     @discardableResult
     package func insertChildren(_ nodes: [Node], at position: ChildInsertion = .before(nil))
         throws(InsertionError) -> [Node]
     {
-        guard isParentNode else { throw .hierarchyRequest }
         // DOM §4.2.3 checks cycles before the reference child's parentage.
-        var ancestor: Node? = self
-        while let current = ancestor {
-            if nodes.contains(where: { $0 === current }) { throw .hierarchyRequest }
-            ancestor = current.parent ?? current.documentFragmentHost
-        }
+        guard isParentNode, !nodes.contains(where: { $0.isHostIncludingInclusiveAncestor(of: self) })
+        else { throw .hierarchyRequest }
         if case .before(let sibling?) = position, sibling.parent !== self { throw .notFound }
         if case .replace(let child) = position, child.parent !== self { throw .notFound }
         let additions = Self.insertionNodes(nodes)
@@ -442,7 +459,7 @@ public final class Node: DOMEventTarget {
             var hasDoctype = false
             var hasElement = false
             for node in result {
-                if node.tag == "#text" { throw .hierarchyRequest }
+                if node.isText { throw .hierarchyRequest }
                 if node.tag == "#doctype" {
                     guard !hasDoctype, !hasElement else { throw .hierarchyRequest }
                     hasDoctype = true
@@ -488,14 +505,7 @@ public final class Node: DOMEventTarget {
                 return false
             }
         }
-        // A node cannot become its own descendant. Rejecting the mutation keeps
-        // traversal, layout and lifetime management finite even for callers
-        // outside the parser.
-        var ancestor: Node? = self
-        while let current = ancestor {
-            if current === child { return false }
-            ancestor = current.parent ?? current.documentFragmentHost
-        }
+        guard !child.isHostIncludingInclusiveAncestor(of: self) else { return false }
         updateChildren(adding: [child])
         return true
     }
@@ -588,9 +598,10 @@ public final class Node: DOMEventTarget {
         return document
     }
 
-    package enum ElementNameError: String, Error {
+    package enum CreationError: String, Error {
         case invalidCharacter = "InvalidCharacterError"
         case namespace = "NamespaceError"
+        case notSupported = "NotSupportedError"
     }
 
     /// DOM §1.4. Both namespace-aware constructors split at the first colon.
@@ -598,7 +609,7 @@ public final class Node: DOMEventTarget {
         _ name: String,
         namespace: String?,
         attribute: Bool
-    ) throws(ElementNameError) -> QualifiedName {
+    ) throws(CreationError) -> QualifiedName {
         var prefix: String?
         var localName = name
         if let colon = name.utf8.firstIndex(of: 58) {
@@ -620,17 +631,19 @@ public final class Node: DOMEventTarget {
         return result
     }
 
-    package static func element(named name: String, namespace: NodeNamespace? = nil) throws(ElementNameError)
+    package func createElement(named name: String, namespace: NodeNamespace? = nil) throws(CreationError)
         -> Node
     {
         let parts: QualifiedName
         if let namespace {
-            parts = try validatedName(name, namespace: namespace.uri, attribute: false)
+            parts = try Self.validatedName(name, namespace: namespace.uri, attribute: false)
         } else {
-            guard isValidElementName(name) else { throw .invalidCharacter }
-            parts = QualifiedName(name.asciiLowercased)
+            guard Self.isValidElementName(name) else { throw .invalidCharacter }
+            parts = QualifiedName(isHTMLDocument ? name.asciiLowercased : name)
         }
-        let node = Node(tag: parts.localName, namespace: namespace ?? .html)
+        let defaultNamespace: NodeNamespace = isHTMLDocument || contentType == .xhtml ? .html : .other(nil)
+        let node = Node(tag: parts.localName, namespace: namespace ?? defaultNamespace)
+        node.ownerDocument = self
         node.prefix = parts.prefix
         node.forceAsync = node.namespace == .html && node.tag == "script"
         return node
@@ -701,35 +714,44 @@ public final class Node: DOMEventTarget {
     }
 
     /// The DOM child text content includes only direct Text children, in tree order.
-    package var childTextContent: String {
-        children.lazy.filter { $0.tag == "#text" }.map(\.data).joined()
+    package var childTextContent: String { domChildTextContent.text }
+
+    package var domChildTextContent: DOMString {
+        var result = DOMString.Builder()
+        for child in children where child.isText { result.append(child.domData) }
+        return result.value
     }
 
     /// The concatenated text descendants. Setting it replaces existing children
     /// with one text node, matching the useful DOM-facing `textContent` shape.
     public var textContent: String {
+        get { domTextContent.text }
+        set { domTextContent = .unicode(newValue) }
+    }
+
+    package var domTextContent: DOMString {
         get {
-            if tag == "#text" || tag == "#comment" {
-                return data
+            if isCharacterData {
+                return domData
             }
-            var result = ""
+            var result = DOMString.Builder()
             var pending = Array(children.reversed())
             while let node = pending.popLast() {
-                if node.tag == "#text" {
-                    result += node.data
-                } else if node.tag != "#comment" {
+                if node.isText {
+                    result.append(node.domData)
+                } else if !node.children.isEmpty {
                     pending.append(contentsOf: node.children.reversed())
                 }
             }
-            return result
+            return result.value
         }
         set {
-            if tag == "#text" || tag == "#comment" {
-                data = newValue
+            if isCharacterData {
+                domData = newValue
                 return
             }
             updateChildren(
-                adding: newValue.isEmpty ? [] : [Node(tag: "#text", data: newValue)],
+                adding: newValue == "" ? [] : [Node(tag: "#text", domData: newValue)],
                 removing: children
             )
         }
