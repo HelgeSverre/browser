@@ -74,27 +74,34 @@ extension ScriptBridge {
 
     func postMessage(_ arguments: [JSValue], to destination: WindowDocument?) throws {
         let second = arguments.dropFirst().first ?? .undefined
-        let raw: String
+        let explicitOrigin: String?
         let transfer: JSCloneTransfer
         switch second {
         case .object where arguments.count == 2:
-            let value = try context.property("targetOrigin", of: second)
-            if case .undefined = value { raw = "/" } else { raw = try context.string(value) }
+            explicitOrigin = nil
             transfer = .options(second)
         case .undefined where arguments.count <= 2, .null where arguments.count <= 2:
-            raw = "/"
+            explicitOrigin = "/"
             transfer = .sequence(.undefined)
         default:
-            raw = try context.string(second)
+            explicitOrigin = try context.string(second)
             transfer = .sequence(arguments.dropFirst(2).first ?? .undefined)
         }
-        // Web IDL converts the full transfer sequence before HTML parses the
-        // target origin. Neither step may run a getter on the message itself.
+        // Web IDL converts inherited dictionary members first. Read
+        // WindowPostMessageOptions.targetOrigin only after the inherited
+        // transfer sequence, then validate the origin before serialization.
         var targetOrigin: WindowOrigin?
         try context.cloneMessage(
             arguments,
             transfer: transfer,
             beforeSerialization: {
+                let raw: String
+                if let explicitOrigin {
+                    raw = explicitOrigin
+                } else {
+                    let value = try context.property("targetOrigin", of: second)
+                    if case .undefined = value { raw = "/" } else { raw = try context.string(value) }
+                }
                 switch raw {
                 case "*": break
                 case "/": targetOrigin = windowDocument.origin

@@ -493,6 +493,18 @@ struct FramePolicyTests {
                 let result = '';
                 try { w.postMessage(0, {targetOrigin:'bad url', get transfer() { throw sentinel; }}); }
                 catch (e) { if (e === sentinel) result += 'getter'; }
+                const options = Object.create({
+                  get transfer() {
+                    result += ':transfer';
+                    return { [Symbol.iterator]() {
+                      return { next() { result += ':next'; return {done:true}; } };
+                    }};
+                  }
+                });
+                Object.defineProperty(options, 'targetOrigin', {
+                  get() { result += ':target'; return '*'; }
+                });
+                w.postMessage(0, options);
                 try { w.postMessage({get x(){ throw sentinel; }}, undefined, [buffer]); }
                 catch (e) { result += ':' + e.name; }
                 document.title = result + ':' + buffer.byteLength;
@@ -502,7 +514,7 @@ struct FramePolicyTests {
         )
         defer { page.close() }
         try await page.prepare(session: BrowserSession())
-        #expect(page.title == "getter:SyntaxError:1")
+        #expect(page.title == "getter:transfer:next:target:SyntaxError:1")
     }
 
     @Test func windowProxiesSurviveNavigationButCloseOnRemoval() async throws {
