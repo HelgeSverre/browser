@@ -1,8 +1,9 @@
 import Foundation
 import JavaScript
+import Networking
 
-/// The value copied into a provisional Page. Only immutable, serialized state
-/// crosses the boundary between a tab and a document realm.
+/// A provisional page copies the entries but shares the top-level storage map.
+/// No JavaScript values cross the boundary between a tab and a document realm.
 package struct NavigationHistory: Sendable {
     package struct Entry: Equatable, Sendable {
         package let url: URL
@@ -18,7 +19,11 @@ package struct NavigationHistory: Sendable {
     private var index = -1
     private(set) var revision: UInt64 = 0
 
-    package init() {}
+    let sessionStorage: LocalStorage
+
+    package init(opener: NavigationHistory? = nil) {
+        sessionStorage = opener?.sessionStorage.copy() ?? LocalStorage()
+    }
 
     var length: Int { entries.count }
     package var current: Entry? { entry(offset: 0) }

@@ -63,7 +63,7 @@ extension BrowserWindow {
             showing: address == nil ? tab.page ?? .start : nil,
             placement: .sameGroup
         )
-        if let address { copy.open(address) }
+        if let address { copy.open(address, opener: tab) }
         return copy
     }
 

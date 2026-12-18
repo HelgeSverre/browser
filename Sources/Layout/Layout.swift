@@ -658,6 +658,7 @@ final class Box {
         }
     }
     var frame = CGRect.zero
+    var flowOffsetY = 0.0
     let overflow: Overflow
     var overflowExtent = CGSize.zero
     var scrollOffset = CGPoint.zero
@@ -674,7 +675,7 @@ final class Box {
     var firstBaseline: Double? {
         if let firstFlexBaseline { return firstFlexBaseline }
         if let textControlBaseline { return textControlBaseline }
-        let top = border.top + padding.top
+        let top = border.top + padding.top + flowOffsetY
         if let baseline = lines.textBaseline() { return top + baseline }
         for child in children where !child.outOfFlow {
             if let baseline = child.firstBaseline { return top + child.frame.minY + baseline }
@@ -1473,6 +1474,9 @@ final class Engine {
         let maximum = limits.upperBound - extra.height
         let fixed = specifiedHeight ?? ratio?.height(forWidth: outer)
         let h = forcedHeightIsDefinite ? fixed.map { max(minimum, min($0 - extra.height, maximum)) } : nil
+        let flowButton =
+            box.node.tag == "button" && box.node.namespace == .html
+            && !box.isFlex && !box.isGrid && !box.isTable
         var natural = 0.0
         if box.node.tag == "#text" {
             natural = inline([.box(box, nil)], in: box, y: 0, width: w)
@@ -1491,7 +1495,7 @@ final class Engine {
         } else if box.isTable {
             natural = table(box, width: w)
         } else {
-            natural = blockWithFloats(box, width: w, height: h, parent: parent)
+            natural = blockWithFloats(box, width: w, height: h, parent: flowButton ? nil : parent)
             if box.select != nil, box.children.isEmpty {
                 natural = box.lineHeight
             }
@@ -1505,6 +1509,9 @@ final class Engine {
         }
         used = max(minimum, min(used, maximum))
         box.frame.size = CGSize(width: w + extra.width, height: used + extra.height)
+        // HTML buttons center their anonymous flow box when it fits. Flex and
+        // grid buttons distribute the available space in their own layout.
+        if flowButton { box.flowOffsetY = max(0, (used - natural) / 2) }
         box.overflowExtent.height = box.select != nil && box.node.isListBox ? 0 : max(0, natural - used)
         if box.overflow.scrollable { hasScrollContainers = true }
     }
@@ -1515,7 +1522,7 @@ final class Engine {
         let initial = CGRect(origin: .zero, size: viewport)
         var pending = [(root, root.frame, initial)]
         while let (box, frame, inherited) = pending.popLast() {
-            let content = box.contentBox(in: frame)
+            let content = box.flowContent(in: frame)
             let containingBlock =
                 box.positioning != .static || box.establishesFixedContainingBlock
                 ? frame.inset(by: box.border) : inherited

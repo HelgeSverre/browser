@@ -1492,7 +1492,7 @@ private struct InlineLineAccumulator {
         }
         if box.display == "inline-block", !box.overflow.clipsY {
             if let baseline = box.lines.textBaseline(last: true) {
-                return box.margin.top + box.padding.top + box.border.top + baseline
+                return box.margin.top + box.padding.top + box.border.top + box.flowOffsetY + baseline
             }
         }
         return height + box.margin.vertical

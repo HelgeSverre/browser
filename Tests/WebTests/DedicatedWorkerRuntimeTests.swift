@@ -75,6 +75,10 @@ struct DedicatedWorkerRuntimeTests {
         }
         #expect(await first.run("label") == .value("first-job"))
         #expect(await second.run("typeof label") == .value("undefined"))
+        #expect(
+            await second.run("[typeof sessionStorage, typeof Storage, typeof StorageEvent].join()")
+                == .value("undefined,undefined,undefined")
+        )
     }
 
     @Test(arguments: ["while (true) {}", "btoa('a'.repeat(1024))", "atob('AAAA'.repeat(256))"])

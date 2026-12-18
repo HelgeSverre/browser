@@ -7,17 +7,18 @@ import Testing
 @Suite struct LocalStorageTests {
     private let origin = URL(string: "https://a.example.test/")!
 
-    @Test func storagePropertiesAndMethodsUseTheSameOrderedStrings() async throws {
+    @Test(arguments: ["localStorage", "sessionStorage"])
+    func storagePropertiesAndMethodsUseTheSameOrderedStrings(_ property: String) async throws {
         let page = Page(
             html: #"""
                 <script>
-                  const s = localStorage;
+                  const s = \#(property);
                   s.setItem(null, 3);
                   s.b = false;
                   s.setItem("null", "first");
                   s.setItem("length", "hidden");
                   s.setItem("getItem", "also hidden");
-                  if (window.localStorage === s && s instanceof Storage && s.length === 4 &&
+                  if (window.\#(property) === s && s instanceof Storage && s.length === 4 &&
                       s.getItem("length") === "hidden" && s.getItem("getItem") === "also hidden" &&
                       s.key(4294967297.5) === "b" && s.key(-1) === null && s.b === "false") {
                     document.title = Object.keys(s).join(",") + "|" + s.null;
@@ -93,12 +94,13 @@ import Testing
         }
     }
 
-    @Test func opaqueOrSandboxedOriginsThrowOnAccess() async throws {
+    @Test(arguments: ["localStorage", "sessionStorage"])
+    func opaqueOrSandboxedOriginsThrowOnAccess(_ property: String) async throws {
         for url in [origin, URL(string: "data:text/html,example")!] {
             let page = Page(
                 html: """
                     <script>
-                      try { localStorage; } catch (e) {
+                      try { \(property); } catch (e) {
                         if (e instanceof DOMException) document.title = e.name + "/" + e.code;
                       }
                     </script>
@@ -113,11 +115,65 @@ import Testing
         }
     }
 
-    @Test func rejectedWritesLeaveAllStorageEntriesIntact() async throws {
+    @Test func storageEventsUseTheRecipientsAreaAndSkipUnchangedValues() async throws {
+        let session = BrowserSession()
+        let peer = Page(
+            html: """
+                <title>events</title><script>
+                const empty = new StorageEvent('storage');
+                let invalid = false;
+                try { new StorageEvent('storage', {storageArea:{}}) } catch (e) { invalid = e instanceof TypeError; }
+                if (invalid && empty.key === null && empty.newValue === null &&
+                    empty.oldValue === null && empty.storageArea === null && empty.url === '')
+                  window.onstorage = e => {
+                    if (e instanceof StorageEvent && e.isTrusted && !e.bubbles && !e.cancelable &&
+                        e.target === window && e.storageArea === localStorage && e.url === location.href + '#writer')
+                      document.title += '/' + e.key + ':' + e.oldValue + ':' + e.newValue;
+                  };
+                </script>
+                """,
+            url: origin
+        )
+        try await peer.prepare(session: session)
+        let (signals, wake) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        defer { wake.finish() }
+        #expect(peer.observeTasks(wake, waitForPaint: true).fetching)
+        let writer = Page(
+            html: """
+                <title>writer</title><script>
+                onstorage = () => document.title = 'self';
+                history.replaceState(null, '', '#writer');
+                sessionStorage.x = 'other';
+                localStorage.x = 1;
+                localStorage.setItem('x','1');
+                localStorage.x = 2;
+                delete localStorage.x;
+                localStorage.removeItem('x');
+                localStorage.y = 3;
+                localStorage.clear();
+                localStorage.clear();
+                </script>
+                """,
+            url: origin
+        )
+        try await writer.prepare(session: session)
+        wake.finish()
+        var iterator = signals.makeAsyncIterator()
+        #expect(await iterator.next() != nil)
+        #expect(peer.title == "events")
+        while try await peer.runDueTask(session: session) != nil {}
+        while try await writer.runDueTask(session: session) != nil {}
+        #expect(peer.title == "events/x:null:1/x:1:2/x:2:null/y:null:3/null:null:null")
+        #expect(writer.title == "writer")
+        #expect(peer.diagnostics.isEmpty && writer.diagnostics.isEmpty)
+    }
+
+    @Test(arguments: ["localStorage", "sessionStorage"])
+    func rejectedWritesLeaveAllStorageEntriesIntact(_ property: String) async throws {
         let page = Page(
             html: """
                 <script>
-                  const s = localStorage;
+                  const s = \(property);
                   s.saved = "old";
                   const large = "a".repeat(5 * 1024 * 512);
                   let errors = 0;

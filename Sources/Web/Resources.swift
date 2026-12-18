@@ -159,15 +159,19 @@ struct Resources: Sendable {
 
     /// Modules arrive with absolute request URLs, resolved from their referrer.
     /// The document module map performs identity reuse before this request is made.
-    func module(_ request: ModuleMap.Request, policy: ScriptPolicy) async throws -> Response {
+    func module(_ request: ModuleMap.Request, policy: ScriptPolicy, integrity: String) async throws
+        -> Response
+    {
         let parent = request.referrer
-        return try await loadScript(
+        let response = try await loadScript(
             request.url,
             kind: .module(parent.credentials),
             policy: policy,
             initiator: parent.base,
             referrer: (parent.base, parent.policy)
         )
+        try response.verifyScriptIntegrity(integrity, from: base)
+        return response
     }
 
     private func loadScript(

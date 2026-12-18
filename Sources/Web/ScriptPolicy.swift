@@ -198,7 +198,7 @@ struct ScriptPolicy: Sendable {
                 let permitsRemote: Bool =
                     switch kind {
                     case .classic(.noCORS): embedderPolicy != "credentialless"
-                    case .classic(.sameOriginOnly): false
+                    case .classic(.sameOriginOnly), .importMap: false
                     case .classic(.cors), .module: true
                     }
                 guard

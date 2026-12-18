@@ -658,6 +658,92 @@ struct ResourceLoadingTests {
         #expect(page.diagnostics.isEmpty)
     }
 
+    @Test("Import maps use the document base, longest prefixes and the referrer's most specific scope")
+    func scopedModuleSpecifiers() async throws {
+        let session = moduleSession()
+        let page = Page(
+            html: """
+                <base href="/views/pane/">
+                <script type=importmap>
+                {
+                  "imports":{"lib/":"/missing/", "lib/theme/":"/", "value":"/missing.js"},
+                  "scopes":{
+                    "../":{"value":null, "alias":"../../shared.js"},
+                    "./":{"value":"/shared.js", "./old.js":"/shared.js"}
+                  }
+                }
+                </script>
+                <script>window.loadValue = () => import('value');</script>
+                <script type=module>
+                import * as shared from 'value';
+                if (import.meta.resolve('alias') === import.meta.resolve('./dir/../old.js'))
+                    Promise.all([loadValue(), import('lib/theme/shared.js')]).then(([a,b]) => {
+                        if (a === shared && b === shared) document.title = shared.shared;
+                    });
+                </script>
+                """,
+            url: URL(string: "https://modules.example.test/document")!
+        )
+        try await page.prepare(session: session)
+        try await drainImports(on: page, session: session)
+        #expect(page.title == "shared")
+        #expect(page.diagnostics.isEmpty)
+        #expect(ModuleLoadingProtocol.paths == ["/shared.js"])
+    }
+
+    @Test("Later maps add names without replacing previous mappings or prepared static imports")
+    func multipleImportMaps() async throws {
+        let session = moduleSession()
+        let page = Page(
+            html: """
+                <script type=importmap>{"imports":{"original":"./shared.js"}}</script>
+                <script type=module>
+                    import {shared} from './shared.js';
+                    document.title = shared;
+                </script>
+                <script>
+                    const map = document.createElement('script');
+                    map.type = 'importmap';
+                    map.text = JSON.stringify({imports:{
+                        original:null, './shared.js':'./active.js', next:'./shared.js'
+                    }});
+                    document.head.append(map);
+                </script>
+                <script type=module>
+                    if (import.meta.resolve('original') === import.meta.resolve('./shared.js'))
+                        import('next').then(ns => document.title += '/' + ns.shared);
+                </script>
+                """,
+            url: URL(string: "https://modules.example.test/document")!
+        )
+        try await page.prepare(session: session)
+        try await drainImports(on: page, session: session)
+        #expect(page.title == "shared/shared")
+        #expect(page.diagnostics.isEmpty)
+        #expect(ModuleLoadingProtocol.paths == ["/shared.js"])
+    }
+
+    @Test("Invalid maps are atomic and a later map cannot rescue a previous unresolved import")
+    func importMapOrder() async throws {
+        let session = moduleSession()
+        let page = Page(
+            html: """
+                <script type=importmap src="/active.js"></script>
+                <script type=importmap>{"imports":{"later":"/active.js"},}</script>
+                <script type=importmap>{"imports":{"later":"/active.js"},"scopes":{"/":[]}}</script>
+                <script type=module>import 'later'; document.title = 'early';</script>
+                <script type=importmap>{"imports":{"later":"/shared.js"}}</script>
+                <script type=module>import {shared} from 'later'; document.title += shared;</script>
+                """,
+            url: URL(string: "https://modules.example.test/document")!
+        )
+        try await page.prepare(session: session)
+        #expect(page.title == "shared")
+        #expect(ModuleLoadingProtocol.paths == ["/shared.js"])
+        #expect(page.diagnostics.contains(.scriptSyntaxFailure))
+        #expect(page.diagnostics.contains(.resourceLoadFailure))
+    }
+
     @Test("A deferred import uses the final script URL and document cookies", arguments: ["", "type=module"])
     func dynamicImportsUseDocumentModuleMap(_ attributes: String) async throws {
         let session = moduleSession()
@@ -762,6 +848,11 @@ struct ResourceLoadingTests {
 
     @Test(arguments: [
         ("bare", "TypeError", []),
+        ("./blocked.js", "TypeError", []),
+        ("bad/target", "TypeError", []),
+        ("pkg/%2e%2e/active.js", "TypeError", []),
+        ("remote", "TypeError", []),
+        ("untrusted", "TypeError", ["/active.js"]),
         ("https://blocked.example.test/value.js", "TypeError", []),
         ("./not-script.js", "TypeError", ["/not-script.js"]),
         ("./throw.js", "custom", ["/throw.js"]),
@@ -774,6 +865,12 @@ struct ResourceLoadingTests {
         let session = moduleSession()
         let page = Page(
             html: """
+                <script type=importmap>
+                {"imports":{
+                    "./blocked.js":"./active.js", "bad/":"/file", "pkg/":"/dir/",
+                    "remote":"https://blocked.example.test/value.js", "untrusted":"./active.js"
+                }, "scopes":{"/":{"./blocked.js":null}}, "integrity":{"/active.js":"sha256-AAAA"}}
+                </script>
                 <script>
                 import('\(specifier)').catch(e => {
                     document.title += e.name;
