@@ -78,8 +78,23 @@ struct ScrollContent: Sendable {
     }
 }
 
+/// Between document paints only opacity can change in this immutable list.
+/// A delayed effect can sleep until its deadline unless another effect is active.
+struct WindowAnimation: Sendable {
+    fileprivate let source: DisplayList
+    fileprivate let opacities: [Double]
+    let wake: ContinuousClock.Instant?
+
+    fileprivate init?(_ source: DisplayList, sample: DisplayList.Sample) {
+        guard sample.needsFrame || sample.wake != nil else { return nil }
+        self.source = source
+        opacities = sample.opacities
+        wake = sample.needsFrame ? nil : sample.wake
+    }
+}
+
 /// Serializes all draws to one window surface independently of script and
-/// layout. A scroll between commits uses only the last immutable frame.
+/// layout. Scroll and animation between commits use only the last immutable frame.
 actor WindowCompositor {
     private var renderer: MetalRenderer?
 
@@ -88,23 +103,51 @@ actor WindowCompositor {
     {
         try Task.checkCancellation()
         var frame = frame
+        var commands = list
+        if target != nil, let offset = scrolling?.beginRendering(), offset != frame.request.scroll,
+            let adjusted = frame.scrolling?.position(&frame, at: offset)
+        {
+            commands = adjusted
+        }
+        (frame.image, frame.animation) = try render(
+            commands,
+            scale: frame.request.rasterScale,
+            target: target
+        )
+        return frame
+    }
+
+    func render(
+        _ list: DisplayList,
+        scale: Double,
+        target: WindowTarget?,
+        at time: ContinuousClock.Instant? = nil
+    ) throws -> (image: CGImage?, animation: WindowAnimation?) {
+        try Task.checkCancellation()
+        let sample = list.sampled(at: time ?? .now)
+        let image = try renderSampled(sample.list, scale: scale, target: target)
+        return (image, WindowAnimation(list, sample: sample))
+    }
+
+    /// A step may last for many refreshes. Advance the schedule even when
+    /// the visible samples match and no new drawable is needed.
+    func advance(_ previous: WindowAnimation, at time: ContinuousClock.Instant? = nil)
+        -> (list: DisplayList?, animation: WindowAnimation?)
+    {
+        let sample = previous.source.sampled(at: time ?? .now)
+        let list = sample.opacities == previous.opacities ? nil : sample.list
+        return (list, WindowAnimation(previous.source, sample: sample))
+    }
+
+    func renderSampled(_ list: DisplayList, scale: Double, target: WindowTarget?) throws -> CGImage? {
+        try Task.checkCancellation()
         if let target {
-            let commands: DisplayList
-            if let offset = scrolling?.beginRendering(), offset != frame.request.scroll,
-                let content = frame.scrolling,
-                let adjusted = content.position(&frame, at: offset)
-            {
-                commands = adjusted
-            } else {
-                commands = list
-            }
             let gpu = try renderer ?? MetalRenderer(displaying: target)
             renderer = gpu
-            try gpu.render(commands, scale: frame.request.rasterScale, into: target)
-        } else {
-            frame.image = try SoftwareRenderer.render(list, scale: frame.request.rasterScale)
+            try gpu.renderSampled(list, scale: scale, into: target)
+            return nil
         }
-        return frame
+        return try SoftwareRenderer.renderSampled(list, scale: scale)
     }
 
     func scroll(_ frame: Frame, to offset: Double, target: WindowTarget, during update: ScrollUpdate) throws

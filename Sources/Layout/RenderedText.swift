@@ -215,7 +215,7 @@ final class RenderedText {
             let id = ObjectIdentifier(box.node)
             guard !box.isGenerated, let frame = frames[id],
                 !box.isHidden,
-                box.groupEffects?.opacity != 0
+                box.groupEffects?.isAlwaysTransparent != true
             else { return }
             let fixed = fixed || box.positioning == .fixed
             var clip = box.positioning == .fixed ? CGRect(origin: .zero, size: viewport) : clip

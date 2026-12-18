@@ -4,6 +4,85 @@ import Testing
 import Web
 
 @Suite struct ControlValueTests {
+    @Test func reflectedAttributesAndLiveValuesKeepCodeUnitsUntilFormEntryCreation() async throws {
+        let page = Page(
+            html: #"""
+                <form><input></form>
+                <script>
+                const form = document.forms[0], field = form.elements[0];
+                const high = "\uD800", low = "\uDC01", repaired = "\uFFFD";
+                field.name = {toString() { return "k" + high; }};
+                const name = field.getAttributeNode("name");
+                field.value = low + "\nX";
+                const data = new FormData(form);
+                const checks = [
+                  field.name === "k" + high && name.value === field.name,
+                  field.value === low + "X",
+                  data.get("k" + repaired) === repaired + "X"
+                ];
+                field.setAttribute("value", high);
+                field.setRangeText("!", 1, 2);
+                checks.push(field.value === low + "!" && field.defaultValue === high);
+                form.reset();
+                checks.push(field.value === high);
+                field.setRangeText(low, 1, 1, "end");
+                checks.push(field.value === high + low && field.selectionStart === 2);
+                const observer = new MutationObserver(() => {});
+                observer.observe(field, {attributes: true, attributeOldValue: true});
+                field.removeAttribute("name");
+                checks.push(name.value === "k" + high && field.name === "" &&
+                  observer.takeRecords()[0].oldValue === name.value);
+                name.value = low;
+                field.setAttributeNode(name);
+                checks.push(field.name === low && field.cloneNode().getAttribute("name") === low);
+                field.name = repaired;
+                field.value = "ok";
+                checks.push(name.value === repaired && field.value === "ok");
+                document.title = checks.join();
+                </script>
+                """#,
+            url: URL(string: "https://example.org/")!
+        )
+        defer { page.close() }
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "true,true,true,true,true,true,true,true,true")
+    }
+
+    @Test func controlSanitizationPreservesSurrogatesAndDistinctRadioNames() async throws {
+        let page = Page(
+            html: #"""
+                <form><input type=email multiple><textarea></textarea><input type=radio><input type=radio></form>
+                <script>
+                const [field, area, a, b] = document.forms[0].elements;
+                const left = "\uD803", right = "\uDFFF", pair = left + right;
+                field.value = " " + left + " , " + right + " ";
+                const log = [field.value === left + "," + right];
+                field.type = "text";
+                field.value = left + "\r\n" + right;
+                area.value = left + "\r\n" + right;
+                log.push(field.value === pair, area.value === left + "\n" + right);
+                a.name = left;
+                b.name = right;
+                a.checked = b.checked = true;
+                log.push(a.checked && b.checked);
+                a.name = b.name = "group";
+                a.value = left;
+                b.value = right;
+                const group = document.forms[0].elements.namedItem("group");
+                group.value = right;
+                log.push(b.checked && group.value === right);
+                document.title = log.join();
+                </script>
+                """#,
+            url: URL(string: "https://example.org/")!
+        )
+        defer { page.close() }
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "true,true,true,true,true")
+    }
+
     @Test func replacementUsesNormalizedUTF16OffsetsAndPreservesSelection() async throws {
         let page = Page(
             html: #"""

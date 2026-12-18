@@ -1144,6 +1144,31 @@ struct ViewportTests {
         try await run(viewport, window, file)
     }
 
+    @Test nonisolated func unchangedOpacityStepsNeedNoNewDrawable() async throws {
+        let start = ContinuousClock.now
+        let page = Page(
+            html: """
+                <style>
+                @keyframes reveal { from {opacity:0} to {opacity:1} }
+                div { height:8px; background:green; animation:reveal 2s steps(2,end) forwards }
+                </style><div></div>
+                """,
+            url: try #require(URL(string: "https://example.test/"))
+        )
+        defer { page.close() }
+        try await page.prepare(session: .init(), scripting: false, now: { start })
+        let list = page.makeLayout(viewport: CGSize(width: 80, height: 40)).paint(scroll: 0).displayList
+        let compositor = WindowCompositor()
+        let initial = try await compositor.render(list, scale: 1, target: nil, at: start)
+        let first = try #require(initial.animation)
+        let same = await compositor.advance(first, at: start + .milliseconds(500))
+        #expect(same.list == nil)
+        let middle = await compositor.advance(try #require(same.animation), at: start + .seconds(1))
+        #expect(middle.list != nil)
+        let final = await compositor.advance(try #require(middle.animation), at: start + .seconds(2))
+        #expect(final.list != nil && final.animation == nil)
+    }
+
     @Test func scrollingDuringLayoutMovesTargetsButKeepsFixedControlsInPlace() async throws {
         try await withSelectionPage(
             """

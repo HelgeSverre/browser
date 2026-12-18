@@ -12,6 +12,7 @@ final class ClientGeometry {
         layout?.usesStyleAttribute(name) ?? true
     }
     private var measurement: LayoutEngine?
+    private var textChange: (parent: Node, previous: [Node])?
     private(set) var viewport: LayoutViewport?
     private var boxes: [ObjectIdentifier: ClientBox]?
     var didScroll: ((Node?) -> Void)?
@@ -40,6 +41,7 @@ final class ClientGeometry {
     func didPresent(_ layout: LayoutEngine, viewport: LayoutViewport) {
         let previous = self.viewport?.scroll
         measurement = nil
+        textChange = nil
         self.layout = layout
         self.viewport = viewport
         boxes = nil
@@ -47,11 +49,34 @@ final class ClientGeometry {
         resizeObservers?.presented(layout)
     }
 
-    func invalidate() {
+    func invalidate(changingChildrenOf parent: Node? = nil, previous: [Node]? = nil) {
         layout = nil
-        measurement = nil
         boxes = nil
         resizeObservers?.invalidated = true
+        // Only a provisional layout can be reflowed in place. Remember the
+        // original children across textContent writes and detached insertions.
+        if let parent, measurement != nil {
+            if textChange?.parent === parent { return }
+            if textChange == nil, let previous, parent.isElement,
+                parent.root(composed: false).tag == "#document",
+                parent.elementAncestors.allSatisfy(Self.isOrdinaryContent),
+                previous.allSatisfy({ child in
+                    child.tag == "#text"
+                        || (Self.isOrdinaryContent(child)
+                            && child.children.allSatisfy { $0.tag == "#text" })
+                })
+            {
+                textChange = (parent, previous)
+                return
+            }
+        }
+        textChange = nil
+        measurement = nil
+    }
+
+    private static func isOrdinaryContent(_ node: Node) -> Bool {
+        node.namespace == .html && node.shadowRoot == nil && !node.isListedControl
+            && !node.isStyleSheetOwner && !["script", "slot", "option"].contains(node.tag)
     }
 
     /// Publish fresh measurements to image load handlers even if the next
@@ -71,13 +96,32 @@ final class ClientGeometry {
         currentLayout()?.resizeBoxes(for: targets) ?? [:]
     }
 
+    func generatedSize(for node: Node, pseudoElement: String) -> CGSize? {
+        currentLayout()?.generatedSize(for: node, pseudoElement: pseudoElement)
+    }
+
     func frameViewports() -> [ObjectIdentifier: LayoutViewport] {
         currentLayout()?.embeddedViewports() ?? [:]
     }
 
     private func currentLayout() -> LayoutEngine? {
         if let layout { return layout }
-        if let measurement { return measurement }
+        if let measurement {
+            guard let change = textChange else { return measurement }
+            textChange = nil
+            // A different text slot, element order or identity could change
+            // :empty, sibling and ancestor selector matches anywhere in the tree.
+            let children = change.parent.children
+            if children.count == change.previous.count,
+                zip(children, change.previous).allSatisfy({ current, old in
+                    current === old || (current.tag == "#text" && old.tag == "#text")
+                })
+            {
+                measurement.reflowText(in: change.parent)
+                return measurement
+            }
+            self.measurement = nil
+        }
         guard let viewport else { return nil }
         // Consecutive script reads and writes can share a synchronous measurement
         // until a style change, resize or real paint replaces it.

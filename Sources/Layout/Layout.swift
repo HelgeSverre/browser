@@ -80,6 +80,20 @@ public final class LayoutEngine {
         root.resizeBoxes(for: targets, scale: engine.scale)
     }
 
+    /// CSSOM resolves a generated box's physical dimensions before transforms.
+    /// Its parent in the box tree can differ from its originating element.
+    package func generatedSize(for node: Node, pseudoElement: String) -> CGSize? {
+        var pending = [root]
+        while let box = pending.popLast() {
+            if box.pseudoElement == pseudoElement, box.node.parent === node {
+                guard !box.isInlineContainer, box.display != "contents" else { return nil }
+                return box["box-sizing"] == "border-box" ? box.frame.size : box.contentBox(in: box.frame).size
+            }
+            if !box.isGenerated { pending.append(contentsOf: box.children) }
+        }
+        return nil
+    }
+
     /// Report the initial layout and subsequent reflows even for clipped
     /// frames, which never request an embedded display list.
     package var didLayoutEmbeddedViewports: (([ObjectIdentifier: LayoutViewport]) -> Void)? {
@@ -187,10 +201,12 @@ public final class LayoutEngine {
 
     package init(
         _ tree: PreparedLayout,
+        timeline: DocumentTimeline = DocumentTimeline(),
         requestFonts: ((Set<String>) -> Void)? = nil,
         embeddedContentProvider: EmbeddedContentProvider? = nil
     ) {
         engine = tree.engine
+        engine.timeline = timeline
         root = tree.root
         engine.requestFonts = requestFonts
         self.embeddedContentProvider = embeddedContentProvider
@@ -198,6 +214,15 @@ public final class LayoutEngine {
         interactionCandidates = tree.root.node.flatTreeDescendants.filter(\.canReceiveInteraction)
         engine.layoutDocument(root)
         userActionMatcher = engine.sheet.userActionMatcher(in: tree.root.node)
+    }
+
+    /// Rebuild the edited element's boxes to bind the new text nodes. Other
+    /// elements keep their cascade, but line breaks can affect the whole flow.
+    package func reflowText(in element: Node) {
+        textIndex = nil
+        engine.textMeasurements.removeAll(keepingCapacity: true)
+        root = engine.reflow(root, rebuilding: element)
+        engine.layoutDocument(root)
     }
 
     /// Image arrivals don't change selector matches. Keep the cascade even
@@ -250,6 +275,7 @@ public final class LayoutEngine {
         ScrollSnapshot, LayoutResult
     )? {
         guard contentHeight > engine.viewport.height, contentHeight.isFinite else { return nil }
+        expireEffects()
         let recording = ScrollSnapshot.Recording(
             size: CGSize(width: engine.viewport.width, height: contentHeight),
             viewport: engine.viewport,
@@ -286,6 +312,7 @@ public final class LayoutEngine {
         palette: SelectionPalette = .fallback,
         publishesGeometry: Bool = true
     ) -> LayoutResult {
+        expireEffects()
         let observer = publishesGeometry ? paintObserver?() : nil
         let result = engine.paint(
             root,
@@ -298,7 +325,10 @@ public final class LayoutEngine {
             controlSelectionPalette: palette,
             observesGeometry: observer != nil
         )
-        if publishesGeometry { scrollPorts = result.scrollPorts }
+        if publishesGeometry {
+            scrollPorts = result.scrollPorts
+            engine.timeline?.didPaint(result.displayList)
+        }
         if publishesGeometry, let didPresent {
             didPresent(
                 self,
@@ -418,7 +448,9 @@ public final class LayoutEngine {
         }
         // Selection colors are resolved when painting the highlighted range,
         // independently of the normal box styles compared above.
-        guard !update.previous.isEmpty else { return engine.sheet.hasSelectionRules ? .paint : .unchanged }
+        guard !update.previous.isEmpty || update.effectsChanged else {
+            return engine.sheet.hasSelectionRules ? .paint : .unchanged
+        }
         textIndex = nil
         return .paint
     }
@@ -496,7 +528,12 @@ public final class LayoutEngine {
         renderedText().fragments(for: selection, scroll: scroll)
     }
 
+    private func expireEffects() {
+        if engine.expireEffects(in: root) { textIndex = nil }
+    }
+
     private func renderedText() -> RenderedText {
+        expireEffects()
         if let textIndex { return textIndex }
         let index = RenderedText(
             root: root,
@@ -596,6 +633,7 @@ final class Box {
         || style["border-bottom-right-radius"] != nil || style["border-bottom-left-radius"] != nil
 
     let pseudoElement: String?
+    var opacityEffect: (sample: OpacityEffect, release: ContinuousClock.Instant?)?
     var cascadedStyle: [String: String]
     var style: [String: String]
     let usedUserSelect: UsedUserSelect
@@ -658,6 +696,7 @@ final class Box {
         }
     }
     var frame = CGRect.zero
+    var tableBackgrounds: [TableBackground] = []
     var flowOffsetY = 0.0
     let overflow: Overflow
     var overflowExtent = CGSize.zero
@@ -907,6 +946,7 @@ final class Engine {
     var scale: Double
     var scrollbarStyle: ScrollbarStyle = .overlay
     var sheet: StyleSheet
+    var timeline: DocumentTimeline?
     var images: [String: DecodedImage]
     var imageProvider: ((Node) -> DecodedImage?)?
     var canvasProvider: LayoutEngine.CanvasProvider?
@@ -917,6 +957,21 @@ final class Engine {
     fileprivate var hasPositionedBoxes = false
     private(set) var positionedOrder: PositionedOrder?
     var scrollGeometry: ScrollGeometry?
+
+    func expireEffects(in root: Box) -> Bool {
+        guard let timeline else { return false }
+        switch timeline.expireEffects(in: root) {
+        case .unchanged: return false
+        case .rebuild:
+            // Inline groups are baked into line commands during layout.
+            layoutDocument(root)
+            return true
+        case .paint: break
+        }
+        scrollGeometry = nil
+        if hasPositionedBoxes { positionedOrder = PositionedOrder(root: root) }
+        return true
+    }
     var fonts: FontBook
     var requestFonts: ((Set<String>) -> Void)?
     private var matched: [ObjectIdentifier: StyleSheet.MatchedRules] = [:]
@@ -955,8 +1010,8 @@ final class Engine {
         value.isFinite && value > 0 ? value : 1
     }
 
-    func reflow(_ box: Box, parent: Box? = nil) -> Box {
-        if box.hasViewportTypography || box.childrenBeforeFlattening != nil {
+    func reflow(_ box: Box, parent: Box? = nil, rebuilding element: Node? = nil) -> Box {
+        if box.node === element || box.hasViewportTypography || box.childrenBeforeFlattening != nil {
             return build(box.node, parent: parent)
         }
         box.viewport = viewport
@@ -967,7 +1022,7 @@ final class Engine {
         box.interactionFragments.removeAll(keepingCapacity: true)
         box.decoratedInlines.removeAll(keepingCapacity: true)
         for index in box.children.indices {
-            box.children[index] = reflow(box.children[index], parent: box)
+            box.children[index] = reflow(box.children[index], parent: box, rebuilding: element)
         }
         return box
     }
@@ -1135,6 +1190,7 @@ final class Engine {
 
     fileprivate struct PaintStyleUpdate {
         let attributesChanged: Bool
+        var effectsChanged = false
         var invalidatedSVG = Set<ObjectIdentifier>()
         var previous: [(box: Box, style: [String: String], cascaded: [String: String], color: Color)] = []
 
@@ -1206,7 +1262,16 @@ final class Engine {
             return false
         }
         // Opacity and filter can change stacking contexts without reflow.
-        if parent == nil, hasPositionedBoxes { positionedOrder = PositionedOrder(root: box) }
+        if parent == nil {
+            if let timeline {
+                switch timeline.update(box, sheet: sheet) {
+                case .rebuild: return false
+                case .paint: update.effectsChanged = true
+                case .unchanged: break
+                }
+            }
+            if hasPositionedBoxes { positionedOrder = PositionedOrder(root: box) }
+        }
         return true
     }
 
@@ -1257,7 +1322,7 @@ final class Engine {
         }
         box.margin = edges("margin")
         box.border = edges("border")
-        box.padding = edges("padding")
+        box.padding = box.hasCollapsedBorders ? Edges() : edges("padding")
         box.select?.addInsets(to: &box.padding)
     }
 
@@ -1390,6 +1455,7 @@ final class Engine {
 
     func layoutDocument(_ root: Box) {
         scrollGeometry = nil
+        timeline?.update(root, sheet: sheet)
         hasScrollContainers = false
         layout(root, width: viewport.width, height: viewport.height)
         if hasAbsoluteBoxes || hasFixedBoxes { positionOutOfFlowBoxes(in: root) }

@@ -111,7 +111,7 @@ extension Box {
             && dimension("height", 0, percentagesAreAuto: true) != nil
     }
 
-    fileprivate func visitStyleTree(_ body: (Box) -> Void) {
+    func visitStyleTree(_ body: (Box) -> Void) {
         var stack = [self]
         while let box = stack.popLast() {
             body(box)

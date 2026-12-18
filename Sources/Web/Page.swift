@@ -57,7 +57,8 @@ public final class Page {
     private(set) var screenMetrics = ScreenMetrics(size: .zero)
     private var viewportWidth: Double = 0
     private var computedStyleInputs: (selectors: UInt64, sheets: UInt64, width: Double) = (0, 0, 0)
-    private var computedStyles: [ObjectIdentifier: [String: String]] = [:]
+    private var computedStyles: [DocumentTimeline.Target: [String: String]] = [:]
+    private var hiddenStyleRoots = Set<ObjectIdentifier>()
     private let scrollOffsets = ElementScrollOffsets()
     package var workerScriptLoader: WorkerScriptLoader?
     private(set) var framePolicy: ScriptPolicy?
@@ -66,6 +67,7 @@ public final class Page {
     var plannedSubmissions = [PlannedSubmission]()
     private(set) var sandboxedOrigin = false
     private(set) var frameClock: @Sendable () -> ContinuousClock.Instant = { .now }
+    private var timeline = DocumentTimeline()
     private var timeOrigin: ContinuousClock.Instant?
     let inlineFrameContext: InlineFrameContext
     var inlineFrames: [ObjectIdentifier: InlineFrameDocument] = [:]
@@ -170,25 +172,65 @@ public final class Page {
     /// Resolves the element's author and user-agent cascade at the current
     /// viewport. Script-visible computed style reads the same cascade that
     /// layout will use for its next paint.
-    private func computedStyle(for node: Node) -> [String: String] {
+    private func computedStyle(for node: Node, pseudoElement: String? = nil) -> [String: String] {
         let inputs = (document.selectorRevision, authorSheets.revision, viewportWidth)
         if computedStyleInputs != inputs {
             computedStyles.removeAll(keepingCapacity: true)
+            hiddenStyleRoots.removeAll(keepingCapacity: true)
             computedStyleInputs = inputs
         }
-        let id = ObjectIdentifier(node)
-        if let cached = computedStyles[id] { return cached }
+        let id = DocumentTimeline.Target(node, pseudo: pseudoElement)
+        if let cached = computedStyles[id] {
+            return timeline.computedStyle(for: node, pseudo: pseudoElement, base: cached)
+        }
         var inherited: [String: String] = [:]
         let sheet = styleSheet
-        for ancestor in node.flatTreeElementAncestors.reversed() {
-            inherited = sheet.style(for: ancestor, inheriting: inherited)
+        var hiddenRoot: Node?
+        if let pseudoElement {
+            let origin = computedStyle(for: node)
+            if !hiddenStyleRoots.isEmpty {
+                hiddenRoot = node.flatTreeElementAncestors.first {
+                    hiddenStyleRoots.contains(ObjectIdentifier($0))
+                }
+            }
+            inherited = sheet.style(for: sheet.match(node, pseudoElement: pseudoElement), inheriting: origin)
+            if pseudoElement == "before" || pseudoElement == "after" {
+                let parent = origin["display"] ?? "inline"
+                let position = inherited["position"] ?? "static"
+                if ["flex", "inline-flex", "grid", "inline-grid"].contains(parent)
+                    || position == "absolute" || position == "fixed"
+                {
+                    switch inherited["display"] ?? "inline" {
+                    case "inline", "inline-block": inherited["display"] = "block"
+                    case "inline-flex": inherited["display"] = "flex"
+                    case "inline-grid": inherited["display"] = "grid"
+                    case "inline-table": inherited["display"] = "table"
+                    default: break
+                    }
+                }
+            }
+        } else {
+            for ancestor in node.flatTreeElementAncestors.reversed() {
+                inherited = sheet.style(for: ancestor, inheriting: inherited)
+                if hiddenRoot == nil, inherited["display"] == "none" || ancestor["hidden"] != nil {
+                    hiddenRoot = ancestor
+                }
+            }
         }
         // Only the connected tree guarantees that removal invalidates the
         // identifier before another node can reuse it.
         if node.root(composed: false) === document {
             computedStyles[id] = inherited
         }
-        return inherited
+        guard node.root(composed: true) === document else { return inherited }
+        if let hiddenRoot {
+            if hiddenStyleRoots.insert(ObjectIdentifier(hiddenRoot)).inserted {
+                timeline.discardSubtree(hiddenRoot)
+            }
+            return inherited
+        }
+        timeline.updateStyle(for: node, pseudo: pseudoElement, style: inherited, sheet: sheet)
+        return timeline.computedStyle(for: node, pseudo: pseudoElement, base: inherited)
     }
     public private(set) var images: [String: DecodedImage] = [:]
     private var responsiveImages: [ResponsiveImage: DecodedImage] = [:]
@@ -288,6 +330,7 @@ public final class Page {
         responsiveImages.removeAll()
         audio.close()
         computedStyles.removeAll()
+        hiddenStyleRoots.removeAll()
         console.close()
         promptResources = nil
         scripts?.close()
@@ -367,6 +410,7 @@ public final class Page {
         let target = LayoutViewport(size: viewport, scale: scale, scrollbarStyle: scrollbarStyle)
         return LayoutEngine(
             layoutTree(for: target),
+            timeline: timeline,
             requestFonts: { [weak documentFonts] in documentFonts?.request($0) },
             embeddedContentProvider: { [weak self] id, size, scale, scrollbarStyle in
                 self?.inlineFrames[id]?.displayList(
@@ -419,6 +463,10 @@ public final class Page {
     }
 
     public typealias ProgressHandler = @Sendable (LoadProgress) async -> Void
+
+    /// A view may show immutable paint commands while the new document is still
+    /// private to its loader. Input and history belong to the committed page.
+    package typealias LoadingPreview = @MainActor @Sendable (DisplayList, Double) -> Void
 
     /// A successful handoff leaves the previous document in place.
     public struct DownloadStarted: Error {
@@ -475,6 +523,7 @@ public final class Page {
         replacing entry: NavigationHistory.Entry? = nil,
         restoring: Bool = false,
         observeIcons: Bool = false,
+        preview: LoadingPreview? = nil,
         waitingFor completion: LoadCompletion = .interactive,
         isolation: isolated (any Actor)? = #isolation,
         progress: @escaping ProgressHandler = { _ in }
@@ -499,6 +548,7 @@ public final class Page {
                 screen: screen,
                 downloadFolder: downloadFolder,
                 progress: progress,
+                preview: target == url ? preview : nil,
                 navigation: attempt,
                 history: history,
                 replacing: entry,
@@ -545,6 +595,7 @@ public final class Page {
         screen: ScreenMetrics?,
         downloadFolder: URL?,
         progress: @escaping ProgressHandler,
+        preview: LoadingPreview?,
         navigation: NetworkLog.Navigation?,
         history: NavigationHistory,
         replacing entry: NavigationHistory.Entry?,
@@ -601,6 +652,7 @@ public final class Page {
             viewport: viewport,
             screen: screen,
             network: network,
+            preview: response.url == url ? preview : nil,
             progress: progress,
             timeOrigin: timeOrigin,
             waitingFor: completion
@@ -643,6 +695,7 @@ public final class Page {
         viewport: LayoutViewport?,
         screen: ScreenMetrics?,
         network: DocumentNetwork,
+        preview: LoadingPreview? = nil,
         progress: ProgressHandler = { _ in },
         timeOrigin: ContinuousClock.Instant,
         waitingFor completion: LoadCompletion = .interactive,
@@ -658,6 +711,7 @@ public final class Page {
                 referrerHeaders: response.headerValues(for: "Referrer-Policy"),
                 embedderPolicy: response.headerValues(for: "Cross-Origin-Embedder-Policy").first,
                 network: network,
+                preview: preview,
                 progress: progress,
                 timeOrigin: timeOrigin,
                 waitingFor: completion,
@@ -675,6 +729,7 @@ public final class Page {
         referrerHeaders: [String],
         embedderPolicy: String?,
         network: DocumentNetwork,
+        preview: LoadingPreview? = nil,
         progress: ProgressHandler = { _ in },
         timeOrigin: ContinuousClock.Instant? = nil,
         waitingFor completion: LoadCompletion = .interactive,
@@ -710,6 +765,7 @@ public final class Page {
             scrollOffsets.didScroll = { [weak clientGeometry] node in clientGeometry?.elementDidScroll(node) }
         }
         frameClock = now
+        timeline = DocumentTimeline(now: now)
         self.timeOrigin = timeOrigin ?? now()
         var resources = Resources(base: url, session: session, network: network)
         // A fresh console must see warnings even when preparing the same DOM again.
@@ -836,6 +892,32 @@ public final class Page {
             linkedSheetPreparation = LinkedSheetPreparation(inputs, viewportWidth: viewportWidth)
         }
         defer { linkedSheetPreparation = nil }
+        // Parser scripts and the interactive readystatechange handler have
+        // run. A deferred download can still hold DOMContentLoaded indefinitely.
+        // Use the normal layout and timeline but install no paint observers.
+        if let preview, case .interactive = completion, let viewport,
+            viewport.size.width > 0, viewport.size.height > 0,
+            location.pending == nil, navigation == nil,
+            deferred.contains(where: { node, script, _ in
+                guard case .external(let path) = script.source else { return false }
+                return !path.isEmpty && node.nodeDocument === document
+            }),
+            let body = document.firstElementChild?.children.first(where: { $0.tag == "body" }),
+            body.children.contains(where: { child in
+                if child.isElement { return child.tag != "script" && child.tag != "style" }
+                return child.tag == "#text" && child.data.contains { !$0.isWhitespace }
+            })
+        {
+            try Task.checkCancellation()
+            let layout = buildLayout(
+                viewport: viewport.size,
+                scale: viewport.scale,
+                scrollbarStyle: viewport.scrollbarStyle
+            )
+            let list = layout.paint(scroll: viewport.scroll).displayList
+            try Task.checkCancellation()
+            await preview(list, viewport.scale)
+        }
         if let bridge {
             for (node, script, policy) in deferred where node.nodeDocument === document {
                 try await execute(
@@ -942,7 +1024,9 @@ public final class Page {
             audio: audio,
             clientGeometry: clientGeometry,
             screen: screenMetrics,
-            computedStyle: { [weak self] node in self?.computedStyle(for: node) ?? [:] },
+            computedStyle: { [weak self] node, pseudo in
+                self?.computedStyle(for: node, pseudoElement: pseudo) ?? [:]
+            },
             workerScriptLoader: workerScriptLoader
         )
         bridge.submitForm = { [weak self, weak bridge] form in
@@ -1064,6 +1148,7 @@ public final class Page {
 
     private enum TaskSource {
         case document
+        case animation
         case fonts
         case preload
         case frame(InlineFrameDocument)
@@ -1074,6 +1159,9 @@ public final class Page {
     /// Evaluate the next event from each source without keeping a second queue.
     private var nextTask: (source: TaskSource, deadline: ContinuousClock.Instant)? {
         var next = scripts?.nextTaskDeadline.map { (source: TaskSource.document, deadline: $0) }
+        if let time = timeline.nextPaintDeadline, next.map({ time < $0.deadline }) ?? true {
+            next = (.animation, time)
+        }
         if let time = documentFonts?.nextDeadline, next.map({ time < $0.deadline }) ?? true {
             next = (.fonts, time)
         }
@@ -1227,6 +1315,22 @@ public final class Page {
             guard let task = nextTask, task.deadline <= frameClock() else { return nil }
             switch task.source {
             case .document: break
+            case .animation:
+                timeline.requestRepaint()
+                return TaskUpdate(
+                    needsLayout: false,
+                    needsPaint: true,
+                    styleAttributesChanged: false,
+                    userActions: [],
+                    focus: nil,
+                    canceled: false,
+                    handledKeyboardActivation: false,
+                    selectPicker: nil,
+                    clipboardText: nil,
+                    title: nil,
+                    navigation: nil,
+                    link: nil
+                )
             case .preload:
                 guard let event = documentFonts?.preloads.take() else { return nil }
                 if !event.success { record(.resourceLoadFailure) }

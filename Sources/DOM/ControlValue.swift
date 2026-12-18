@@ -1,12 +1,10 @@
-import Foundation
-
 /// A missing entry tracks the markup default. A clean entry can differ from
 /// that default after a type or range change without setting the dirty flag.
 final class ControlValue {
-    let raw: String
+    let raw: DOMString
     let dirty: Bool
 
-    init(raw: String, dirty: Bool) {
+    init(raw: DOMString, dirty: Bool) {
         self.raw = raw
         self.dirty = dirty
     }
@@ -37,10 +35,7 @@ extension Node {
     /// A textarea exposes LF in its API value. Single-line editors remove
     /// both CR and LF before computing the inserted length and caret offset.
     package func normalizedLineBreaks(in text: String) -> String {
-        guard tag == "textarea" else { return text.withoutNewlines }
-        guard text.utf8.contains(13) else { return text }
-        return text.replacingOccurrences(of: "\r\n", with: "\n")
-            .replacingOccurrences(of: "\r", with: "\n")
+        DOMString.unicode(text).normalizingLineBreaks(multiline: tag == "textarea").text
     }
 
     private static func inputType(for attribute: String?) -> String {
@@ -54,29 +49,31 @@ extension Node {
         }
     }
 
-    package var defaultControlValue: String {
+    package var defaultControlValue: DOMString {
         get {
-            guard tag == "textarea" else { return self["value"] ?? "" }
-            return childTextContent
+            guard tag == "textarea" else { return attributeList[dom: QualifiedName("value")] ?? "" }
+            return .unicode(childTextContent)
         }
         set {
             if tag == "textarea" {
-                textContent = newValue
+                textContent = newValue.text
             } else {
-                setAttribute("value", value: newValue)
+                updateAttribute(QualifiedName("value"), value: newValue)
             }
         }
     }
 
     /// HTML §4.10.5.4. A value write leaves the default untouched in value mode.
-    package var controlValue: String {
+    package var controlValue: String { domControlValue.text }
+
+    package var domControlValue: DOMString {
         if tag == "textarea" {
-            return normalizedLineBreaks(in: valueState?.raw ?? defaultControlValue)
+            return (valueState?.raw ?? defaultControlValue).normalizingLineBreaks(multiline: true)
         }
         let type = inputType
         switch ValueMode(type) {
         case .attribute: return defaultControlValue
-        case .defaultOn: return self["value"] ?? "on"
+        case .defaultOn: return attributeList[dom: QualifiedName("value")] ?? "on"
         case .filename: return ""
         case .value: return valueState?.raw ?? sanitized(defaultControlValue, for: type)
         }
@@ -86,15 +83,20 @@ extension Node {
     /// not dispatch editing events, even when sanitization changes the value.
     @discardableResult
     package func setControlValue(_ value: String) -> Bool {
+        setDOMControlValue(.unicode(value))
+    }
+
+    @discardableResult
+    package func setDOMControlValue(_ value: DOMString) -> Bool {
         if tag == "textarea" {
             writeControlText(value, moveCursor: true)
             return true
         }
         let type = inputType
         switch ValueMode(type) {
-        case .filename: return value.isEmpty
+        case .filename: return value == ""
         case .attribute, .defaultOn:
-            let changed = self["value"]?.utf8.elementsEqual(value.utf8) != true
+            let changed = attributeList[dom: QualifiedName("value")] != value
             defaultControlValue = value
             if changed { formControlStateChanged() }
         case .value:
@@ -106,11 +108,11 @@ extension Node {
     /// A range replacement computes its own final selection, avoiding any
     /// observable move to the end between the old and new ranges.
     @discardableResult
-    func writeControlText(_ value: String, moveCursor: Bool) -> Bool {
-        let old = controlValue
+    func writeControlText(_ value: DOMString, moveCursor: Bool) -> Bool {
+        let old = domControlValue
         let raw = tag == "textarea" ? value : sanitized(value, for: inputType)
         valueState = ControlValue(raw: raw, dirty: true)
-        guard !controlValue.utf8.elementsEqual(old.utf8) else { return false }
+        guard domControlValue != old else { return false }
         if moveCursor { moveTextCursorToEnd() }
         formControlStateChanged()
         return true
@@ -127,7 +129,7 @@ extension Node {
             let wasDirty = valueState?.dirty == true
             let prior = valueState?.raw ?? sanitized(defaultControlValue, for: oldType)
             valueState = nil
-            if oldMode == .value, newMode == .attribute || newMode == .defaultOn, !prior.isEmpty {
+            if oldMode == .value, newMode == .attribute || newMode == .defaultOn, prior != "" {
                 defaultControlValue = prior
             } else if oldMode == .value, newMode == .value, wasDirty {
                 valueState = ControlValue(raw: sanitized(prior, for: type), dirty: true)
@@ -161,13 +163,13 @@ extension Node {
     package func editRange(_ proposed: Double) -> Bool {
         let next = rangeValue(current: String(proposed)).serialized
         guard next != controlValue else { return false }
-        valueState = ControlValue(raw: next, dirty: true)
+        valueState = ControlValue(raw: .unicode(next), dirty: true)
         formControlStateChanged()
         return true
     }
 
     package var rangeValue: RangeInputValue {
-        rangeValue(current: valueState?.raw)
+        rangeValue(current: valueState?.raw.text)
     }
 
     private func rangeValue(current: String?) -> RangeInputValue {
@@ -180,38 +182,54 @@ extension Node {
         )
     }
 
-    private func sanitized(_ value: String, for type: String) -> String {
+    private func sanitized(_ value: DOMString, for type: String) -> DOMString {
         switch type {
-        case "text", "search", "password", "tel": return value.withoutNewlines
-        case "url": return value.withoutNewlines.trimmingASCIIWhitespace
-        case "email":
-            let address = value.withoutNewlines
-            guard self["multiple"] != nil else { return address.trimmingASCIIWhitespace }
-            return address.utf8.split(separator: 44, omittingEmptySubsequences: false)
-                .map { String(decoding: $0, as: UTF8.self).trimmingASCIIWhitespace }
-                .joined(separator: ",")
-        case "number": return HTMLNumber.parse(value, strict: true) == nil ? "" : value
-        case "range": return rangeValue(current: value).serialized
+        case "text", "search", "password", "tel": return value.normalizingLineBreaks(multiline: false)
+        case "url", "email":
+            let address = value.normalizingLineBreaks(multiline: false)
+            return address.trimmingAddresses(multiple: type == "email" && self["multiple"] != nil)
+        case "number": return HTMLNumber.parse(value.text, strict: true) == nil ? "" : value
+        case "range": return .unicode(rangeValue(current: value.text).serialized)
         case "color":
+            let value = value.text
             guard value.utf8.count == 7, value.first == "#",
                 value.dropFirst().allSatisfy({ $0.isASCII && $0.isHexDigit })
             else { return "#000000" }
-            return value.asciiLowercased
+            return .unicode(value.asciiLowercased)
         default: return value
         }
     }
 }
 
-extension String {
-    fileprivate var withoutNewlines: String {
-        guard utf8.contains(10) || utf8.contains(13) else { return self }
-        return String(decoding: utf8.filter { $0 != 10 && $0 != 13 }, as: UTF8.self)
+extension DOMString {
+    fileprivate func normalizingLineBreaks(multiline: Bool) -> DOMString {
+        switch self {
+        case .unicode(let text):
+            guard text.utf8.contains(13) || (!multiline && text.utf8.contains(10)) else { return self }
+        case .unpaired(let units):
+            guard units.contains(13) || (!multiline && units.contains(10)) else { return self }
+        }
+        // Stripping a newline can join a high and a low surrogate into a pair.
+        let units = utf16
+        if !multiline { return DOMString(utf16: units.filter { $0 != 10 && $0 != 13 }) }
+        var result: [UInt16] = []
+        for (index, unit) in units.enumerated() {
+            if unit == 10, index > 0, units[index - 1] == 13 { continue }
+            result.append(unit == 13 ? 10 : unit)
+        }
+        return DOMString(utf16: result)
     }
 
-    fileprivate var trimmingASCIIWhitespace: String {
-        var bytes = utf8[...]
-        while let first = bytes.first, isHTMLSpace(first) { bytes.removeFirst() }
-        while let last = bytes.last, isHTMLSpace(last) { bytes.removeLast() }
-        return String(decoding: bytes, as: UTF8.self)
+    fileprivate func trimmingAddresses(multiple: Bool) -> DOMString {
+        func trimmed(_ slice: ArraySlice<UInt16>) -> ArraySlice<UInt16> {
+            var units = slice
+            while let first = units.first, isHTMLSpace(UInt8(clamping: first)) { units.removeFirst() }
+            while let last = units.last, isHTMLSpace(UInt8(clamping: last)) { units.removeLast() }
+            return units
+        }
+        if case .unicode(let text) = self, !text.utf8.contains(where: isHTMLSpace) { return self }
+        if !multiple { return DOMString(utf16: Array(trimmed(utf16[...]))) }
+        let parts = utf16.split(separator: 44, omittingEmptySubsequences: false)
+        return DOMString(utf16: Array(parts.map(trimmed).joined(separator: [44])))
     }
 }

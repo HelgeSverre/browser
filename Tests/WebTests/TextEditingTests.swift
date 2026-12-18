@@ -368,6 +368,20 @@ import Testing
         #expect(field.controlValue.isEmpty)
     }
 
+    @Test func nativeEditDistinguishesAReplacementCharacterFromAnUnpairedSurrogate() throws {
+        let field = Node(tag: "input")
+        let editor = TextEditing()
+        var log: [String] = []
+        for name in ["input", "change"] {
+            _ = field.addEventListener(name) { log.append($0.type) }
+        }
+        field.setDOMControlValue(.unpaired([0xDC00, 0xD801]))
+        _ = try editor.perform(.insert("\u{FFFD}", replacing: 0..<1, composing: false), in: field) { true }
+        editor.commit(field)
+        #expect(field.domControlValue == .unpaired([0xFFFD, 0xD801]))
+        #expect(log == ["input", "change"])
+    }
+
     @Test func cancelableEditsCommitOnceBeforeBlur() async throws {
         let page = Page(
             html: """

@@ -10,6 +10,7 @@ let package = Package(
         .executable(name: "js", targets: ["JavaScriptShell"]),
         .executable(name: "Snapshot", targets: ["Snapshot"]),
         .executable(name: "SpecGen", targets: ["SpecGen"]),
+        .executable(name: "WebAPIInventory", targets: ["WebAPIInventory"]),
         .executable(name: "Gallery", targets: ["Gallery"]),
     ],
     targets: [
@@ -68,6 +69,9 @@ let package = Package(
             ]
         ),
         .executableTarget(name: "SpecGen", dependencies: ["Commands"]),
+        .executableTarget(
+            name: "WebAPIInventory", dependencies: ["Commands", "DOM", "Networking", "Web"]
+        ),
         .target(name: "ConformanceSupport", dependencies: ["Networking"], path: "Tests/ConformanceSupport"),
         .testTarget(name: "BenchmarkTests", dependencies: ["Benchmarks"]),
         .testTarget(name: "CommandsTests", dependencies: ["Commands"]),
@@ -75,6 +79,7 @@ let package = Package(
         .testTarget(name: "JavaScriptShellTests", dependencies: ["JavaScriptShell"]),
         .testTarget(name: "SnapshotTests", dependencies: ["Snapshot", "PixelTest"]),
         .testTarget(name: "SpecGenTests", dependencies: ["SpecGen"]),
+        .testTarget(name: "WebAPIInventoryTests", dependencies: ["WebAPIInventory"]),
         .testTarget(name: "HTMLTests", dependencies: ["HTML", "DOM"]),
         .testTarget(name: "CSSTests", dependencies: ["CSS", "DOM"]),
         .testTarget(

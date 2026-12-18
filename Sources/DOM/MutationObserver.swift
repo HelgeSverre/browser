@@ -15,7 +15,7 @@ package struct DOMMutation {
     package let attribute: QualifiedName?
     package var attributeName: String? { attribute?.localName }
     package var attributeNamespace: String? { attribute?.namespace }
-    package let oldValue: String?
+    package let oldValue: DOMString?
     package let addedNodes: [Node]
     package let removedNodes: [Node]
     package let previousSibling: Node?
@@ -25,7 +25,7 @@ package struct DOMMutation {
         type: DOMMutationType,
         target: Node,
         attribute: QualifiedName? = nil,
-        oldValue: String? = nil,
+        oldValue: DOMString? = nil,
         addedNodes: [Node] = [],
         removedNodes: [Node] = [],
         previousSibling: Node? = nil,
@@ -41,7 +41,7 @@ package struct DOMMutation {
         self.nextSibling = nextSibling
     }
 
-    func setting(oldValue: String?) -> Self {
+    func setting(oldValue: DOMString?) -> Self {
         Self(
             type: type,
             target: target,
@@ -170,7 +170,7 @@ extension Node {
     }
 
     package func queueMutation(_ mutation: DOMMutation) {
-        var interested: [(observer: any DOMMutationObserver, oldValue: String?)] = []
+        var interested: [(observer: any DOMMutationObserver, oldValue: DOMString?)] = []
         var indexes: [ObjectIdentifier: Int] = [:]
         var ancestor: Node? = mutation.target
         while let current = ancestor {
@@ -178,7 +178,7 @@ extension Node {
                 guard mutationMatches(mutation, at: current, options: registration.options) else { continue }
                 let observer = registration.observer
                 let id = ObjectIdentifier(observer)
-                let oldValue: String? =
+                let oldValue: DOMString? =
                     switch mutation.type {
                     case .attributes where registration.options.attributeOldValue: mutation.oldValue
                     case .characterData where registration.options.characterDataOldValue: mutation.oldValue
