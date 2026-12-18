@@ -150,6 +150,24 @@ public final class Node: DOMEventTarget {
         case unprepared, parserInserted, parserStarted, started
     }
     package var scriptState: ScriptState = .unprepared
+    package var hidesNonces = false
+    private var nonceOverride: DOMString?
+
+    /// HTML §2.5.6. The IDL setter updates only the internal nonce. A later
+    /// content attribute mutation makes that attribute authoritative again.
+    package var cryptographicNonce: DOMString {
+        get { nonceOverride ?? attributeList[dom: QualifiedName("nonce")] ?? "" }
+        set { nonceOverride = newValue }
+    }
+
+    package func hideNonce() {
+        guard namespace == .html || namespace == .svg || namespace == .mathML,
+            let value = attributeList["nonce"], !value.isEmpty
+        else { return }
+        let original = cryptographicNonce
+        updateAttribute(QualifiedName("nonce"), value: "")
+        cryptographicNonce = original
+    }
     package var forceAsync = false
     /// First character after the opening tag of a parser-inserted raw text element.
     package var sourceStart: (line: Int, column: Int)?
@@ -520,6 +538,14 @@ public final class Node: DOMEventTarget {
                 nextSibling: next
             )
         )
+        if let document = nodeDocument, document.hidesNonces, root(composed: true) === document {
+            var connected = added
+            while let node = connected.popLast() {
+                node.hideNonce()
+                connected.append(contentsOf: node.children)
+                if let shadow = node.shadowRoot { connected.append(shadow) }
+            }
+        }
     }
 
     private func detachChild(at index: Int) {
@@ -676,6 +702,7 @@ public final class Node: DOMEventTarget {
             if key == "slot" { parent?.shadowRoot?.assignSlots() }
             if key == "name" && tag == "slot" { root(composed: false).assignSlots() }
             if key == "async", oldValue == nil { forceAsync = false }
+            if key == "nonce" { nonceOverride = nil }
             let presenceChanged = oldValue == nil || value == nil
             selectionAttributeChanged(key, presenceChanged: presenceChanged)
             inputAttributeChanged(key, presenceChanged: presenceChanged)

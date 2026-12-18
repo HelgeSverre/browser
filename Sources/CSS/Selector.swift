@@ -568,6 +568,13 @@ private enum Condition: Sendable {
     }
 }
 
+/// Consume one CSS identifier with the same escapes and name grammar as selectors.
+func cssIdentifier(_ text: String) -> String? {
+    var parser = SelectorParser(input: Array(text), depth: 0, allowsHas: true)
+    guard let name = parser.identifier(), parser.next == nil else { return nil }
+    return name
+}
+
 /// Cursor over a single complex selector. Invalid predicates fail closed.
 private struct SelectorParser {
     let input: [Character]
@@ -817,7 +824,7 @@ private struct SelectorParser {
         return true
     }
 
-    private mutating func identifier() -> String? {
+    mutating func identifier() -> String? {
         guard startsIdentifier() else { return nil }
         var name = ""
         while let c = next {

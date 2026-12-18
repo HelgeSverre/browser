@@ -80,6 +80,40 @@ struct GridTests {
         #expect(second.frame.width == 200)
     }
 
+    @Test("Intrinsic grids share one fraction across columns", arguments: [false, true])
+    func intrinsicFractions(inFlex: Bool) {
+        let document = HTMLParser.parse(
+            """
+            <main><div style="grid-template-columns:repeat(3,minmax(0,1fr))"><b></b><b></b><b></b></div></main>
+            <main><div style="grid-template-columns:1fr 2fr"><b></b><b></b></div></main>
+            <main><div style="grid-template-columns:36px 1fr 2fr"><b style="grid-column:2 / 4;width:102px"></b></div></main>
+            <main><div style="grid-template-columns:repeat(3,1fr);width:204px"><b></b><b></b><b></b></div></main>
+            <main><div style="grid-template-columns:12px 20px"><b></b><b></b></div></main>
+            <main><div style="grid-template-columns:auto auto 1fr">
+                <b style="grid-column:2/4;width:80px"></b><b style="grid-column:1/3;width:60px"></b>
+            </div></main>
+            <main><div style="grid-template-columns:minmax(auto,20px) 1fr">
+                <b style="width:auto"><i style="display:block;width:36px"></i></b><b></b>
+            </div></main>
+            """
+        )
+        let result = LayoutEngine.render(
+            document,
+            css: """
+                main { display:\(inFlex ? "flex" : "block") }
+                div { display:grid; column-gap:12px; width:\(inFlex ? "auto" : "max-content") }
+                b { width:24px; height:10px }
+                b+b { width:48px }
+                b+b+b { width:16px }
+                """,
+            viewport: CGSize(width: 360, height: 140)
+        )
+        let widths = document.descendants.filter { $0.tag == "div" }.compactMap {
+            result.frames[ObjectIdentifier($0)]?.width
+        }
+        #expect(widths == [168, 84, 150, 204, 44, 116, 80])
+    }
+
     @Test(
         "percentage tracks resolve against the container before gaps",
         arguments: [200.0, 320.0],

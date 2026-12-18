@@ -147,15 +147,34 @@ extension ScriptBridge {
             processImportMap(script)
             return
         }
-        guard case .classic = script.kind, case .external(let source) = script.source else { return }
-        // Capture both the URL and fetch settings before later mutations.
-        let address = source.isEmpty ? "" : URLRecord.parse(source, base: documentBaseURL)?.href ?? ""
-        scriptLoader.enqueue(script, element: node, address: address, base: location.url, policy: policy)
+        guard case .classic = script.kind else { return }
+        switch script.source {
+        case .external(let source):
+            // Capture both the URL and fetch settings before later mutations.
+            let address = source.isEmpty ? "" : URLRecord.parse(source, base: documentBaseURL)?.href ?? ""
+            scriptLoader.enqueue(script, element: node, address: address, base: location.url, policy: policy)
+        case .inline(let text):
+            guard policy.allowsInlineScript(nonce: script.nonce) else {
+                reportHandlerDiagnostic(.scriptPolicyRejected)
+                return
+            }
+            // Insertion runs a classic script synchronously. Preparation has
+            // already marked it started, including during nested DOM operations.
+            runWithCheckpoint(at: node) {
+                do {
+                    try evaluate(text, sourceName: documentBaseURL?.href)
+                } catch let error as JSSyntaxDiagnostic {
+                    reportHandlerDiagnostic(error.unsupported ? .unsupportedScript : .scriptSyntaxFailure)
+                } catch {
+                    reportException(error)
+                }
+            }
+        }
     }
 
     func processImportMap(_ script: DocumentScript) {
         guard case .inline(let source) = script.source, let base = documentBaseURL else { return }
-        guard policy.allowsInlineScript else {
+        guard policy.allowsInlineScript(nonce: script.nonce) else {
             reportHandlerDiagnostic(.scriptPolicyRejected)
             return
         }

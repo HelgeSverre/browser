@@ -51,6 +51,10 @@ public enum RenderingError: Error, LocalizedError, Sendable {
 public enum SoftwareRenderer {
     /// Renders a display list into a standard sRGB, premultiplied-RGBA image.
     public static func render(_ list: DisplayList, scale: Double = 1) throws -> CGImage {
+        try renderSampled(list.sampled(at: .now).list, scale: scale)
+    }
+
+    package static func renderSampled(_ list: DisplayList, scale: Double) throws -> CGImage {
         try rasterize(list, scale: scale).makeImage()
     }
 
@@ -98,13 +102,18 @@ final class SoftwarePass {
 
     init(scale: Double) { self.scale = scale }
 
-    func rasterize(_ commands: [DrawCommand], in bounds: CGRect) throws -> Raster {
+    func rasterize(_ commands: [DrawCommand], in bounds: CGRect, plainLayer: Bool = false) throws -> Raster {
         try SoftwareRenderer.bitmap(in: bounds, scale: scale) { context in
-            try paint(commands, in: context, bitmapOrigin: bounds.origin)
+            try paint(commands, in: context, bitmapOrigin: bounds.origin, plainLayer: plainLayer)
         }
     }
 
-    private func paint(_ commands: [DrawCommand], in context: CGContext, bitmapOrigin: CGPoint?) throws {
+    private func paint(
+        _ commands: [DrawCommand],
+        in context: CGContext,
+        bitmapOrigin: CGPoint?,
+        plainLayer: Bool = false
+    ) throws {
         var clips: [BitmapClip] = []
         var opaque = false
         defer {
@@ -112,7 +121,11 @@ final class SoftwarePass {
         }
 
         for command in commands {
-            switch command {
+            let isolated = command.isolatedText(
+                underIntegralClip: bitmapOrigin != nil && clips.allSatisfy { $0 == .integral }
+                    ? context.boundingBoxOfClipPath : nil
+            )
+            switch isolated ?? command {
             case .fill(let rect, let color, let radii):
                 context.saveGState()
                 context.setFillColor(color.cgColor)
@@ -171,7 +184,8 @@ final class SoftwarePass {
                         into: context,
                         origin: bitmapOrigin,
                         clips: clips,
-                        opaque: opaque
+                        checkOpacity: !opaque && !plainLayer && isolated == nil,
+                        isolated: isolated != nil
                     )
                 {
                     continue
@@ -272,18 +286,18 @@ final class SoftwarePass {
                         if let coverage { context.clip(to: target, mask: coverage) }
                         context.draw(image, in: target)
                     }
-                } else if effects.filters.isEmpty {
+                } else if effects.filters.isEmpty && !effects.isPlainLayer {
                     context.clip(to: rect)
                     context.beginTransparencyLayer(auxiliaryInfo: nil)
                     defer { context.endTransparencyLayer() }
                     try paint(commands, in: context, bitmapOrigin: nil)
                 } else {
-                    var layer = try rasterize(commands, in: allocation)
+                    var layer = try rasterize(commands, in: allocation, plainLayer: effects.isPlainLayer)
                     if let bitmapOrigin, clips.allSatisfy({ $0 == .integral }) {
                         let position = allocation.offsetBy(dx: -bitmapOrigin.x, dy: -bitmapOrigin.y).origin
                         if layer.composite(into: context, at: position, blend: effects.blend) { continue }
                     }
-                    layer.apply(effects)
+                    if !effects.filters.isEmpty { layer.apply(effects) }
                     let image = try layer.makeImage()
                     withFlippedRect(rect, in: context) {
                         context.interpolationQuality = .none
@@ -392,11 +406,15 @@ public final class MetalRenderer {
     /// Renders an off-screen RGBA8 image, tiling when it exceeds one texture.
     public func render(_ list: DisplayList, scale: Double = 1) throws -> CGImage {
         guard format == .rgba8Unorm else { throw RenderingError.textureCreationFailed }
-        return try compositor.render(list, scale: scale)
+        return try compositor.render(list.sampled(at: .now).list, scale: scale)
     }
 
     /// Draw into the window's swap chain without a CPU image or readback.
     public func render(_ list: DisplayList, scale: Double, into target: WindowTarget) throws {
+        try renderSampled(list.sampled(at: .now).list, scale: scale, into: target)
+    }
+
+    package func renderSampled(_ list: DisplayList, scale: Double, into target: WindowTarget) throws {
         guard format == target.texture.pixelFormat else { throw RenderingError.textureCreationFailed }
         try compositor.render(list, scale: scale, into: target.texture)
     }
@@ -661,13 +679,16 @@ public final class MetalRenderer {
           #if !FRAMEBUFFER_FETCH
             float4 destination = backdrop.read(uint2(input.position.xy));
           #endif
-            if (uniforms.kind == \(RenderKind.glyphMask.rawValue) && destination.a == 1.0) {
+            bool isolated = uniforms.kind == \(RenderKind.isolatedGlyphMask.rawValue);
+            if (isolated || uniforms.kind == \(RenderKind.layerGlyphMask.rawValue) ||
+                (uniforms.kind == \(RenderKind.glyphMask.rawValue) && destination.a == 1.0)) {
                 // The alpha of the text texture is coverage. Scale the straight ink
-                // and opaque backdrop separately before adding the two byte values.
+                // and backdrop separately before adding the two byte values.
                 uint a = uint(round(src.a * 255.0));
                 uint4 ink = uint4(round(saturate(uniforms.color) * 255.0));
                 uint4 bg = uint4(round(destination * 255.0));
-                return float4(((ink * (a + 1u)) >> 8u) + ((bg * (256u - a)) >> 8u)) / 255.0;
+                uint4 backdropPart = isolated ? (bg * (255u - a) + 127u) / 255u : (bg * (256u - a)) >> 8u;
+                return float4(((ink * (a + 1u)) >> 8u) + backdropPart) / 255.0;
             }
             if (uniforms.kind == \(RenderKind.maskTexture.rawValue)) {
                 uint4 fg = uint4(round(src * 255.0));
@@ -721,6 +742,8 @@ enum RenderKind: Int32 {
     case groupTexture = 7
     case nearestImageTexture = 8
     case glyphMask = 9
+    case layerGlyphMask = 10
+    case isolatedGlyphMask = 11
 }
 
 func pixelRect(_ rect: CGRect, scale: Double) -> CGRect {

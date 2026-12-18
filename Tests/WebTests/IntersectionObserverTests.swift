@@ -77,7 +77,8 @@ import Web
     @Test(arguments: ["ltr", "rtl"])
     func scrollWritesClampToThePaddedExtentAndSurviveReflow(direction: String) async throws {
         let dx = direction == "rtl" ? -12.5 : 12.5
-        let x = direction == "rtl" ? -10.5 : -5.5
+        let applied = direction == "rtl" ? -12 : 13
+        let x = direction == "rtl" ? -11 : -6
         let page = Page(
             html: """
                 <!doctype html><style>
@@ -100,7 +101,7 @@ import Web
         )
         try await page.prepare(session: session, viewport: .init(size: viewport))
         #expect(page.diagnostics.isEmpty)
-        let initial = "40,100,90,60,\(dx),\(x),-58"
+        let initial = "40,100,90,60,\(applied),\(x),-58"
         #expect(page.title == initial)
         let layout = page.makeLayout(viewport: viewport, scale: 2)
         let child = ObjectIdentifier(try #require(page.document.descendants.first { $0.tag == "div" }))
@@ -110,6 +111,40 @@ import Web
         _ = try await page.runDueTask(session: session)
         #expect(page.title == initial + "/60")
         #expect(page.nextTaskDeadline == nil)
+    }
+
+    @Test(arguments: [1.0, 2.0])
+    func fractionalScrollWritesUseTheBackingPixelGrid(scale: Double) async throws {
+        let page = Page(
+            html: """
+                <!doctype html><style>
+                  body { margin:0 }
+                  section { width:40.375px; height:40px; overflow:auto }
+                  div { width:47.625px; height:47.625px }
+                </style><section><div></div></section><script>
+                  const port = document.querySelector("section"), child = port.firstElementChild;
+                  const log = [];
+                  for (const sign of [1, -1]) {
+                    port.style.setProperty("direction", sign === 1 ? "ltr" : "rtl");
+                    port.scrollLeft = sign * 0.5;
+                    log.push(port.scrollLeft);
+                    port.scrollLeft = sign * 100;
+                    port.scrollTop = 100;
+                    const rect = child.getBoundingClientRect();
+                    log.push(port.scrollLeft, port.scrollTop, rect.x, rect.y, rect.width);
+                  }
+                  document.title = log.join();
+                </script>
+                """,
+            url: url
+        )
+        try await page.prepare(session: session, viewport: .init(size: viewport, scale: scale))
+        #expect(page.diagnostics.isEmpty)
+        let expected =
+            scale == 1
+            ? "1,8,8,-8,-8,47.625,0,-7,8,-0.25,-8,47.625"
+            : "0.5,7,7.5,-7,-7.5,47.625,-0.5,-7,7.5,-0.25,-7.5,47.625"
+        #expect(page.title == expected)
     }
 
     @Test func scrollWritesRepaintRetainedBoxesOnlyWhenMoved() async throws {

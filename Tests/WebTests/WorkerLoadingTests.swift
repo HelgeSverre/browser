@@ -154,10 +154,12 @@ struct WorkerLoadingTests {
         let page = try await load(
             """
             const code = `
+              const original = origin;
+              self.origin = "shadow";
               let relative = false;
               try { new Request("./item"); relative = true; } catch {}
               fetch("https://scripts.example.test/api/data").then(r => r.status, e => e.name)
-                .then(result => postMessage(relative ? "relative" : origin + "|" + result));
+                .then(result => postMessage(relative ? "relative" : [original, origin, result].join("|")));
             `;
             const worker = new Worker(URL.createObjectURL(new Blob([code])));
             worker.onmessage = e => document.title = e.data;
@@ -166,7 +168,7 @@ struct WorkerLoadingTests {
         )
         let origin = policy == "sandbox allow-scripts" ? "null" : "https://scripts.example.test"
         let allowed = policy == "connect-src 'self'"
-        try await drain(page, until: origin + (allowed ? "|200" : "|TypeError"))
+        try await drain(page, until: origin + "|shadow" + (allowed ? "|200" : "|TypeError"))
         #expect(
             WorkerTransport.requests.withLock { $0.compactMap { $0.url?.path } }
                 == (allowed ? ["/api/data"] : [])
@@ -339,6 +341,11 @@ struct WorkerLoadingTests {
     }
 
     @Test(arguments: [false, true])
+    func headersIterateLiveGuardedPairsInBothRealms(inWorker: Bool) async throws {
+        try await runChecks(WorkerTransport.headerChecks, worker: inWorker ? "headers.js" : nil)
+    }
+
+    @Test(arguments: [false, true])
     func responseMethodsConsumeOnlyTheirReceiver(inWorker: Bool) async throws {
         try await runChecks(WorkerTransport.bodyChecks, worker: inWorker ? "bodies.js" : nil)
     }
@@ -441,9 +448,9 @@ struct WorkerLoadingTests {
             })}).headers;
             guarded.delete("content-type");
             const requests = [
-              new Request("detail", {method:"put"}),
-              new Request("https://other.example.test/dir/public.txt", {method:"POST", body:"x"}),
-              new Request("https://other.example.test/dir/public.txt", {headers:{"X-Value":"x"}})
+              new Request("detail", {method:"put", integrity:"unsupported"}),
+              new Request("https://other.example.test/dir/public.txt", {method:"POST", body:"x", mode:"same-origin"}),
+              new Request("leave", {method:"POST", body:"x", redirect:"manual"})
             ];
             Promise.all([fetch("detail", options).catch(e => e === token),
               ...requests.map(r => fetch(r).catch(e => e instanceof TypeError))])
@@ -534,6 +541,38 @@ struct WorkerLoadingTests {
         }
         stream.client?.urlProtocolDidFinishLoading(stream)
         try await waitForTitle(page, ending == .complete ? "reading/import/9" : "readingCompileError")
+    }
+
+    @Test(arguments: [false, true])
+    func requestResponseTypesAndRedirectsInBothRealms(inWorker: Bool) async throws {
+        try await runChecks(WorkerTransport.xhrChecks, worker: inWorker ? "xhr.js" : nil)
+    }
+
+    @Test func workerRequestUsesFinalScriptBaseAndChecksRedirectPolicy() async throws {
+        let page = try await load("new Worker('xhr-redirect.js').onmessage = e => document.title = e.data")
+        try await drain(page, until: "passed")
+        #expect(
+            WorkerTransport.requests.withLock { $0.compactMap { $0.url?.path } } == [
+                "/dir/xhr-redirect.js", "/api/xhr.js", "/api/data", "/dir/leave",
+            ]
+        )
+    }
+
+    @Test(arguments: ["abort", "timeout", "close"])
+    func workerRequestCancelsActiveResponse(_ action: String) async throws {
+        let page = try await load(
+            """
+            const w = new Worker("xhr-cancel.js");
+            w.onmessage = e => document.title = e.data;
+            w.postMessage("\(action)");
+            """
+        )
+        defer {
+            page.close()
+            WorkerTransport.held.withLock { $0 = nil }
+        }
+        try await waitForTitle(page, action == "close" ? "closing" : "\(action)/4/0//loadend")
+        try await waitForCancellation()
     }
 
     @Test(arguments: [Ending.complete, .disconnected, .closed], ["GET", "POST"])
@@ -781,7 +820,9 @@ struct WorkerLoadingTests {
         )
         try await drain(page, until: "loadstart/1/error/4/loadend/4")
         let paths = WorkerTransport.requests.withLock { $0.compactMap { $0.url?.path } }
-        #expect(paths == (["leave", "preserve"].contains(destination) ? ["/dir/" + destination] : []))
+        let initial = ["leave", "preserve"].contains(destination) ? ["/dir/" + destination] : []
+        // The remote wildcard response cannot be read with credentials.
+        #expect(paths == initial + (destination == "empty" ? [] : ["/dir/public.txt"]))
     }
 
     @Test func textPostDistinguishesAnEmptyStringFromNoBodyAndResetsHeaders() async throws {
@@ -908,7 +949,7 @@ struct WorkerLoadingTests {
     }
 
     @Test(arguments: [false, true])
-    func requestHeadersRequiringPreflightStopBeforeTheCrossOriginHop(redirect: Bool) async throws {
+    func requestHeadersRequiringPreflightStopAfterDeniedOptions(redirect: Bool) async throws {
         let page = try await load(
             """
             const x = new XMLHttpRequest();
@@ -921,7 +962,10 @@ struct WorkerLoadingTests {
         )
         try await drain(page, until: "blocked/0")
         let requests = WorkerTransport.requests.withLock { $0 }
-        #expect(requests.compactMap { $0.url?.path } == (redirect ? ["/dir/leave"] : []))
+        #expect(requests.map(\.httpMethod) == (redirect ? ["GET", "OPTIONS"] : ["OPTIONS"]))
+        #expect(requests.last?.url?.path == "/dir/public.txt")
+        #expect(requests.last?.value(forHTTPHeaderField: "Access-Control-Request-Headers") == "x-sample")
+        #expect(requests.last?.value(forHTTPHeaderField: "X-Sample") == nil)
         if redirect { #expect(requests.first?.value(forHTTPHeaderField: "X-Sample") == "one") }
     }
 
@@ -952,12 +996,80 @@ struct WorkerLoadingTests {
         #expect(records.first?.requestHeaders["range"] == ["bytes=0-4"])
     }
 
+    @Test func preflightPermissionsFollowTheOutermostSiteAcrossFrames() async throws {
+        let parent = URL(string: "https://frame.example.test/")!
+        for top in ["https://first.test/", "https://other.first.test/", "https://second.test/"] {
+            let page = Page(
+                html: """
+                    <script>
+                    fetch("https://other.example.test/dir/update", {method:"PUT"})
+                      .then(r => document.title = String(r.status));
+                    </script>
+                    """,
+                url: document,
+                scripting: true,
+                navigationContext: .sameSite,
+                inlineFrameContext: .init(ancestorURLs: [parent, URL(string: top)!], sandboxedOrigin: false)
+            )
+            try await page.prepare(session: session)
+            try await drain(page, until: "200")
+        }
+        let methods = WorkerTransport.requests.withLock { $0.map(\.httpMethod) }
+        #expect(methods == ["OPTIONS", "PUT", "PUT", "OPTIONS", "PUT"])
+    }
+
+    @Test func opaqueFetchAndXHRDoNotAssumeTheDocumentURLOrigin() async throws {
+        let page = try await load(
+            """
+            const xhr = new Promise(resolve => {
+              const x = new XMLHttpRequest();
+              x.open("GET", "detail");
+              x.setRequestHeader("X-Sample", "1");
+              x.onloadend = () => resolve(x.status);
+              x.send();
+            });
+            const result = r => r.status, failed = e => e.name;
+            Promise.all([xhr, fetch("detail").then(result, failed),
+              fetch("detail", {mode: "same-origin"}).then(result, failed)])
+              .then(values => document.title = values.join("/"));
+            """,
+            policy: ["sandbox allow-scripts"]
+        )
+        try await drain(page, until: "0/TypeError/TypeError")
+        #expect(WorkerTransport.requests.withLock { $0.isEmpty })
+    }
+
+    @Test func preflightChecksMethodCaseBeforeSendingFetchAndXHR() async throws {
+        let page = try await load(
+            """
+            const url = "https://other.example.test/dir/update";
+            const x = new XMLHttpRequest();
+            x.open("put", url);
+            x.onload = async () => {
+              const response = await fetch(url, {method: "custom"});
+              try { await fetch(url, {method: "CUSTOM"}); }
+              catch (error) { document.title = [x.status, response.status, error.name].join("/"); }
+            };
+            x.send("data");
+            """
+        )
+        try await drain(page, until: "200/200/TypeError")
+        let requests = WorkerTransport.requests.withLock { $0 }
+        #expect(requests.map(\.httpMethod) == ["OPTIONS", "PUT", "custom", "OPTIONS"])
+        #expect(requests.first?.value(forHTTPHeaderField: "Access-Control-Request-Method") == "PUT")
+        #expect(requests.first?.value(forHTTPHeaderField: "Access-Control-Request-Headers") == nil)
+        #expect(requests.last?.value(forHTTPHeaderField: "Access-Control-Request-Method") == "CUSTOM")
+        #expect(
+            requests.allSatisfy { $0.value(forHTTPHeaderField: "Referer") == "https://scripts.example.test/" }
+        )
+    }
+
     @Test func requestStateAndUnsupportedModesRejectBeforeNetworking() async throws {
         let page = try await load(
             """
             const x = new XMLHttpRequest(), errors = [];
             for (const run of [() => x.send(), () => x.open("GET", "detail", false),
-                () => x.open("PUT", "detail"), () => x.open("POST", "detail", true, "user"),
+                () => x.open("POST", "detail", true, "user"),
                 () => x.open("TRACE", "detail"),
                 () => x.open("G ET", "detail"), () => x.open("GET", "https://[")]) {
               try { run(); } catch (e) { errors.push(e.name); }
@@ -974,7 +1086,7 @@ struct WorkerLoadingTests {
         defer { page.close() }
         #expect(
             page.title
-                == "InvalidStateError/InvalidAccessError/NotSupportedError/NotSupportedError/"
+                == "InvalidStateError/InvalidAccessError/NotSupportedError/"
                 + "SecurityError/SyntaxError/SyntaxError/InvalidStateError/0"
         )
         #expect(WorkerTransport.requests.withLock { $0.isEmpty })
@@ -1086,7 +1198,8 @@ struct WorkerLoadingTests {
     }
 
     @Test(arguments: [
-        "pending.js", "wait.js", "wait-module.js", "wait-dynamic.js", "wait-fetch.js", "burst.js",
+        "pending.js", "wait.js", "wait-module.js", "wait-dynamic.js", "wait-fetch.js", "wait-xhr.js",
+        "burst.js",
         "parent.js",
     ])
     func ownerShutdownCancelsNetworkRequests(_ entry: String) async throws {
@@ -1109,7 +1222,7 @@ struct WorkerLoadingTests {
                 try await Task.sleep(for: .milliseconds(1))
             }
             #expect(workers.hasBlockedWorker)
-        } else if entry == "wait-dynamic.js" || entry == "wait-fetch.js" {
+        } else if entry == "wait-dynamic.js" || entry == "wait-fetch.js" || entry == "wait-xhr.js" {
             while page.title != "responsive", ContinuousClock.now < deadline {
                 if try await page.runDueTask(session: session) == nil {
                     try await Task.sleep(for: .milliseconds(1))
@@ -1154,10 +1267,82 @@ private final class WorkerTransport: URLProtocol, @unchecked Sendable {
         """
     }
 
+    static let xhrChecks = reporting(
+        """
+          const x = new XMLHttpRequest();
+          const read = (path, type) => new Promise((resolve, reject) => {
+            x.open("GET", path);
+            x.responseType = type;
+            if (typeof document === "undefined") {
+              x.responseType = "document";
+              if ("responseXML" in x || x.responseType !== type) reject("worker document");
+            }
+            x.onerror = () => reject("network");
+            x.onload = event => resolve(event);
+            x.send();
+          });
+          const pending = read("binary", "arraybuffer");
+          if (x.response !== null) return "early bytes";
+          const e = await pending;
+          const bytes = new Uint8Array(x.response);
+          if (!(e instanceof ProgressEvent) || e.target !== x || e.loaded !== 2 ||
+              !(x.response instanceof ArrayBuffer) || x.response !== x.response ||
+              bytes.length !== 2 || bytes[0] !== 128 || bytes[1] !== 0) return "bytes";
+          try { x.responseText; return "read text"; }
+          catch (e) { if (e.name !== "InvalidStateError") throw e; }
+          await read("binary", "blob");
+          if (x.response.type !== "application/octet-stream" || x.response.size !== 2 ||
+              x.response !== x.response) return "blob";
+          await read("detail", "json");
+          if (x.response !== null || x.status !== 404) return "invalid json";
+          await read("leave", "text");
+          if (!x.responseURL.endsWith("/dir/public.txt") || x.response !== "value" ||
+              x.getResponseHeader("X-Hidden") !== null || x.getResponseHeader("X-Visible") !== "ok")
+            return "redirect";
+          return "passed";
+        """
+    )
+
+    static let headerChecks = reporting(
+        """
+          const headers = new Headers([["Z", "last"], ["a", "1"], ["A", "2"],
+            ["Set-Cookie", "b=2"], ["set-cookie", "a=1"]]);
+          const marker = {};
+          const custom = new Headers();
+          custom[Symbol.iterator] = function*() { yield ["short"]; throw marker; };
+          for (const make of [
+            () => new Headers(custom),
+            () => new Request("detail", {headers: [["short"]], get method() { throw marker; }}),
+            () => new Response(null, {headers: [["a", "b", "c"]], get status() { throw marker; }})
+          ]) {
+            try { make(); return "missing error"; }
+            catch (error) { if (error !== marker) return "conversion order"; }
+          }
+          const copy = new Headers(headers);
+          if ([...copy.keys()].join() !== "a,set-cookie,set-cookie,z" ||
+              copy.getSetCookie().join() !== "b=2,a=1") return "order";
+          for (const list of [new Request("detail", {headers}).headers, new Response(null, {headers}).headers]) {
+            const seen = [];
+            list.forEach(function(value, name, owner) {
+              if (this !== seen || owner !== list) throw new Error("receiver");
+              this.push(name + "=" + value);
+              if (name === "a") {
+                owner.set("B", "added");
+                owner.delete("z");
+                owner.append("Set-Cookie", "c=3");
+              }
+            }, seen);
+            if (seen.join("/") !== "a=1, 2/b=added" || list.getSetCookie().length) return "mutation";
+          }
+          return "passed";
+        """
+    )
+
     static let requestChecks = reporting(
         """
-          const controller = new AbortController();
-          const original = new Request("./a/../detail", {method: "get", signal: controller.signal,
+          const controller = new AbortController(), fallback = new AbortController();
+          const signal = AbortSignal.any([fallback.signal, controller.signal]);
+          const original = new Request("./a/../detail", {method: "get", signal,
             headers: {"X-Value": "old", Cookie: "private"}});
           if (!(original instanceof Request) || original.method !== "GET" ||
               original.url !== "https://scripts.example.test/dir/detail" || original.mode !== "cors" ||
@@ -1170,7 +1355,8 @@ private final class WorkerTransport: URLProtocol, @unchecked Sendable {
           const token = {};
           const cancelled = fetch(copy).catch(e => e);
           controller.abort(token);
-          if (await cancelled !== token || original.signal.reason !== token || !copy.signal.aborted ||
+          fallback.abort("late");
+          if (await cancelled !== token || original.signal.reason !== token || copy.signal.reason !== token ||
               await fetch(original).catch(e => e) !== token) return "abort";
           const response = await fetch(copy, {signal: null, headers: {"X-Value": "new"},
             credentials: "omit", referrerPolicy: "no-referrer"});
@@ -1396,6 +1582,48 @@ private final class WorkerTransport: URLProtocol, @unchecked Sendable {
             headers["Content-Type"] = "application/wasm"
             binary = Data(repeating: 0, count: 16 * 1024 * 1024)
         case "/dir/response.js": body = Self.constructorChecks
+        case "/dir/headers.js": body = Self.headerChecks
+        case "/dir/xhr.js": body = Self.xhrChecks
+        case "/dir/xhr-redirect.js":
+            status = 302
+            headers["Location"] = "/api/xhr.js"
+        case "/api/xhr.js":
+            headers["Content-Security-Policy"] = "connect-src 'self'"
+            body = Self.reporting(
+                """
+                  const x = new XMLHttpRequest();
+                  x.open("GET", "data");
+                  x.responseType = "json";
+                  await new Promise(resolve => { x.onloadend = resolve; x.send(); });
+                  if (x.response.number !== 7 || x.response !== x.response) return "json";
+                  x.open("GET", "../dir/leave");
+                  const event = await new Promise(resolve => { x.onerror = x.onload = resolve; x.send(); });
+                  return event.type === "error" && !x.status && !x.responseURL && x.response === null
+                    ? "passed" : "policy";
+                """
+            )
+        case "/dir/xhr-cancel.js":
+            body = """
+                onmessage = ({data}) => {
+                  const x = new XMLHttpRequest(), events = [];
+                  x.open("GET", "held.txt");
+                  x.onprogress = () => {
+                    if (data === "abort") x.abort();
+                    if (data === "timeout") x.timeout = 50;
+                    if (data === "close") { postMessage("closing"); close(); }
+                  };
+                  x.onabort = x.ontimeout = e => events.push(e.type, x.readyState, x.status, x.response);
+                  x.onloadend = e => { events.push(e.type); postMessage(events.join("/")); };
+                  x.send();
+                };
+                """
+        case "/dir/wait-xhr.js":
+            body = """
+                const x = new XMLHttpRequest();
+                x.open("GET", "pending.js");
+                x.send();
+                onmessage = () => postMessage("responsive");
+                """
         case "/dir/request.js": body = Self.requestChecks
         case "/dir/wasm.js": body = Self.wasmChecks
         case "/dir/callback.wasm", "/dir/unavailable":
@@ -1423,6 +1651,8 @@ private final class WorkerTransport: URLProtocol, @unchecked Sendable {
         case "/dir/leave", "/dir/preserve":
             status = url.path == "/dir/leave" ? 302 : 307
             headers["Location"] = "https://other.example.test/dir/public.txt"
+        case "/dir/update":
+            headers = ["Access-Control-Allow-Origin": "*", "Access-Control-Allow-Methods": "PUT, custom"]
         case "/dir/public.txt":
             headers = [
                 "Access-Control-Allow-Origin": "*", "Access-Control-Expose-Headers": "X-Visible",

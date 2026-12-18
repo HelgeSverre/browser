@@ -49,6 +49,13 @@ final class TabPages: URLProtocol, @unchecked Sendable {
         let cookie = request.value(forHTTPHeaderField: "Cookie") ?? "missing"
         let body: String =
             switch url.path {
+            case "/pending-module":
+                """
+                <title>Pending</title>
+                <style>p { background: teal }</style>
+                <p>Opening</p>
+                <script type="module" src="/slow"></script>
+                """
             case "/fixed-text":
                 "<b style='position:fixed;top:20px;right:32px'>word</b>"
             case "/ticking":
@@ -303,6 +310,13 @@ final class TabPages: URLProtocol, @unchecked Sendable {
                 """
             case "/private":
                 "unshared"
+            case "/visibility":
+                """
+                <script>
+                  document.title = document.visibilityState;
+                  document.onvisibilitychange = () => document.title += '/' + document.visibilityState;
+                </script>
+                """
             case "/control":
                 """
                 <title>Control</title><button>Action</button>

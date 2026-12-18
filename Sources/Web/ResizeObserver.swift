@@ -223,7 +223,7 @@ final class ResizeObservers {
                 }
                 guard !entries.isEmpty else { continue }
                 do {
-                    try bridge.context.invoke(
+                    try bridge.events.invoke(
                         observer.callback,
                         this: .object(object),
                         arguments: [bridge.context.makeArray(entries), .object(object)]
@@ -241,7 +241,7 @@ final class ResizeObservers {
         if skipped {
             let message = "ResizeObserver loop completed with undelivered notifications."
             let info = ScriptErrorInfo(message: message, filename: "", line: 0, column: 0)
-            if try bridge.events.dispatchError(info, on: bridge.window) {
+            if try bridge.dispatchWindowError(info) {
                 bridge.reportException(JSError.host(message))
             }
             // Repainting after this task can happen before a pending animation

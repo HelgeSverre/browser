@@ -12,11 +12,13 @@ import XCTest
 
 final class RendererTests: XCTestCase {
     func testScrollBetweenPaintsKeepsFixedLayersInFrontOfClippedContent() throws {
+        let lines = (0..<20).map { "row\($0)" }.joined(separator: "\n")
         let layout = LayoutEngine(
             HTMLParser.parse(
                 """
                 <header></header><main><div></div></main><aside><i></i></aside>
                 <svg width="16" height="16"><rect width="12" height="12" fill="blue"/></svg>
+                <pre>\(lines)</pre>
                 """
             ),
             css: """
@@ -27,6 +29,8 @@ final class RendererTests: XCTestCase {
                 aside { position:absolute; top:166px; width:16px; height:44px; transform:rotate(180deg) }
                 i { display:block; height:8px; background:green }
                 svg { position:absolute; top:258px; left:4px }
+                pre { position:absolute; top:0; left:22px; width:16px; margin:0;
+                      overflow:auto; font:10px/15px Menlo }
                 """,
             viewport: CGSize(width: 40, height: 36),
             images: [:],
@@ -1055,6 +1059,82 @@ final class RendererTests: XCTestCase {
         }
     }
 
+    func testSampledOpacityFreezesNestedGroupsAndStopsOffscreen() throws {
+        let start = ContinuousClock.now - .seconds(2)
+        let end = start + .seconds(1)
+        let bounds = CGRect(x: 0, y: 0, width: 2, height: 2)
+        var effects = GroupEffects(opacity: 0)
+        effects.opacityEffect = { time in
+            OpacityFrame(opacity: time < end ? 0.5 : 1, needsFrame: time < end)
+        }
+        let child = DrawCommand.group(
+            bounds: bounds,
+            effects: effects,
+            commands: [.fill(bounds, [1, 0, 0, 1], radius: 0)]
+        )
+        var list = DisplayList(size: CGSize(width: 4, height: 2))
+        list.append(
+            DisplayList(
+                size: bounds.size,
+                commands: [
+                    .group(bounds: bounds, effects: GroupEffects(opacity: 0.5), commands: [child])
+                ]
+            ),
+            at: CGPoint(x: 2, y: 0),
+            clippedTo: CGRect(origin: .zero, size: list.size)
+        )
+        let first = list.sampled(at: start)
+        let last = list.sampled(at: end)
+        XCTAssertTrue(first.needsFrame)
+        XCTAssertFalse(last.needsFrame)
+        // Rendering a frozen sample later must preserve that sample's time.
+        XCTAssertFalse(first.list.sampled(at: end).needsFrame)
+        let metal = try MTLCreateSystemDefaultDevice().map { _ in try MetalRenderer() }
+        for (sample, value) in [(first.list, UInt8(64)), (last.list, 128)] {
+            let image = try SoftwareRenderer.render(sample)
+            XCTAssertEqual(pixel(image, x: 2, y: 0), [value, 0, 0, value])
+            if let metal {
+                XCTAssertEqual(rgbaBytes(try metal.render(sample)), rgbaBytes(image))
+            }
+        }
+        XCTAssertEqual(pixel(try SoftwareRenderer.render(list), x: 2, y: 0), [128, 0, 0, 128])
+        if let metal {
+            XCTAssertEqual(pixel(try metal.render(list), x: 2, y: 0), [128, 0, 0, 128])
+        }
+        list.size.width = 1
+        XCTAssertFalse(list.sampled(at: start).needsFrame)
+    }
+
+    func testSampledOpacityWaitsForTheFirstVisibleChange() {
+        let start = ContinuousClock.now
+        let bounds = CGRect(x: 0, y: 0, width: 8, height: 4)
+        func delayed(_ delay: Duration, x: Double) -> DrawCommand {
+            let box = CGRect(x: x, y: 0, width: 2, height: 2)
+            let deadline = start + delay
+            var effects = GroupEffects(opacity: 0)
+            effects.opacityEffect = { time in
+                time < deadline
+                    ? OpacityFrame(opacity: 0, needsFrame: false, wake: deadline)
+                    : OpacityFrame(opacity: 1, needsFrame: false)
+            }
+            return .group(bounds: box, effects: effects, commands: [.fill(box, [1, 0, 0, 1], radius: 0)])
+        }
+        let list = DisplayList(
+            size: bounds.size,
+            commands: [
+                delayed(.seconds(3), x: 2), delayed(.seconds(2), x: 0),
+                .clip(bounds.insetBy(dx: 2, dy: 0), radius: 0), delayed(.seconds(1), x: 6), .restore,
+            ]
+        )
+        let waiting = list.sampled(at: start)
+        XCTAssertFalse(waiting.needsFrame)
+        XCTAssertEqual(waiting.wake, start + .seconds(2))
+        let second = list.sampled(at: start + .seconds(2))
+        XCTAssertEqual(second.wake, start + .seconds(3))
+        XCTAssertEqual(second.opacities, [0, 1])
+        XCTAssertNil(list.sampled(at: start + .seconds(3)).wake)
+    }
+
     func testOpacityGroupKeepsItsOriginAtAFractionalBackingScale() throws {
         let origin = 2.0 / 3.0
         let list = DisplayList(
@@ -1312,7 +1392,96 @@ final class RendererTests: XCTestCase {
                         XCTAssertTrue(try rgbaBytes(renderer.render(list, scale: scale)) == expected)
                     }
                 }
+
+                // Accumulate overlapping glyphs on clear pixels. The layer is
+                // then composited over the page with a single rounded blend.
+                for runs in [[glyphs], [glyphs, glyphs]] {
+                    let group = DrawCommand.group(
+                        bounds: CGRect(origin: .zero, size: size),
+                        effects: GroupEffects(opacity: 1),
+                        commands: runs
+                    )
+                    let isolated = coverage.indices.map { i -> UInt8 in
+                        let channel = i % 4
+                        let a = Int(coverage[i - channel + 3])
+                        func layer(_ value: UInt8) -> Int {
+                            let source = Int(value) * (a + 1) / 256
+                            return runs.count == 1 ? source : source + source * (256 - a) / 256
+                        }
+                        return UInt8(
+                            layer(ink[channel]) + (Int(background[channel]) * (255 - layer(255)) + 127) / 255
+                        )
+                    }
+                    // The glyphs extend past the rounded clip, but the inner
+                    // rectangle cuts off their ink before either corner.
+                    let rounded = DrawCommand.clip(CGRect(x: 0, y: 0, width: 24, height: 24), radius: 2)
+                    for commands: [DrawCommand] in [
+                        [fill, clip, group, .restore],
+                        [fill, rounded, clip, group, .restore, .restore],
+                    ] {
+                        let list = DisplayList(size: size, commands: commands)
+                        XCTAssertTrue(try rgbaBytes(SoftwareRenderer.render(list, scale: scale)) == isolated)
+                        if let renderer {
+                            XCTAssertTrue(try rgbaBytes(renderer.render(list, scale: scale)) == isolated)
+                        }
+                    }
+                }
             }
+        }
+    }
+
+    func testOnlyScrollableTextWithoutAnOpaqueBackingBlendsSeparately() throws {
+        let renderer = MTLCreateSystemDefaultDevice() == nil ? nil : try MetalRenderer()
+        func render(_ overflow: String, width: Int = 64, style: String = "", offset: Double = 0) throws
+            -> [UInt8]
+        {
+            let document = HTMLParser.parse("<div><span>Fig</span></div>")
+            let layout = LayoutEngine(
+                document,
+                css: """
+                    body { margin:0; background:#152637; color:#afd349; font:17px/24px Verdana }
+                    div { width:40px; overflow:\(overflow) }
+                    span { display:block; width:\(width)px }
+                    \(style)
+                    """,
+                viewport: CGSize(width: 44, height: 24),
+                images: [:],
+                fonts: [:],
+                scale: 1
+            )
+            if offset != 0 {
+                _ = layout.paint(scroll: 0)
+                let box = try XCTUnwrap(document.descendants.first { $0.tag == "div" })
+                XCTAssertEqual(
+                    layout.scroll(at: ObjectIdentifier(box), by: CGVector(dx: offset, dy: 0)),
+                    .zero
+                )
+            }
+            let list = layout.paint(scroll: 0).displayList
+            let bytes = rgbaBytes(try SoftwareRenderer.render(list))
+            if let renderer { XCTAssertTrue(try rgbaBytes(renderer.render(list)) == bytes) }
+            return bytes
+        }
+        let direct = try render("hidden")
+        XCTAssertTrue(try render("auto", width: 40) == direct)
+        XCTAssertTrue(try render("auto", style: "span { width:40.375px }") == direct)
+        XCTAssertTrue(try render("auto", style: "div { background:#152637 }") == direct)
+        XCTAssertTrue(try render("auto", style: "span { background:#152637 }") == direct)
+        let isolated = try render("auto")
+        XCTAssertFalse(isolated == direct)
+        XCTAssertTrue(try render("scroll") == isolated)
+        // Rotating around the port center brings the far edge into view.
+        // Keep the text at the same distance from that edge in both ports.
+        let rotation = "div { transform:rotate(180deg) }"
+        let narrow = try render("auto", style: rotation + "span { margin-left:14px }")
+        let wide = try render("auto", style: rotation + "div { width:80px } span { margin-left:54px }")
+        XCTAssertTrue(wide == narrow)
+        let shifted = try render("auto", offset: 7)
+        for row in 0..<24 {
+            let start = row * 44 * 4
+            XCTAssertTrue(
+                shifted[start..<(start + 33 * 4)].elementsEqual(isolated[(start + 7 * 4)..<(start + 40 * 4)])
+            )
         }
     }
 

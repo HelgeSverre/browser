@@ -89,6 +89,13 @@ package struct JSHostException: Error {
     }
 }
 
+/// A host can represent another global's exception type without sharing objects
+/// between interpreters or consulting a script-replaceable constructor.
+package struct JSHostExceptionType {
+    package let constructor: JSObject
+    package let error: (JSHostException) -> any Error
+}
+
 public enum JSError: Error, Equatable, CustomStringConvertible, Sendable {
     case syntax(String)
     case reference(String)
@@ -660,13 +667,15 @@ public final class JSContext {
 
     /// Publish a realm-local error type for native bindings. Treat the constructor
     /// as a public name only. Throwing must never execute script that replaced it.
+    @discardableResult
     package func installHostException(
         _ name: String,
+        publish: Bool = true,
         constants: [(String, JSValue)],
         attributes: [(String, (JSHostException) -> JSValue)],
         initialize: @escaping ([JSValue], (JSValue) throws -> String) throws -> JSHostException
-    ) {
-        guard !invalidated else { return }
+    ) -> JSHostExceptionType? {
+        guard !invalidated else { return nil }
         let prototype = interpreter.makeObject(prototype: interpreter.errorPrototype)
         interpreter.defineTag(prototype, name)
         let slots = attributes.map { (JSPrivateName($0.0), $0.1) }
@@ -685,8 +694,11 @@ public final class JSContext {
             return object
         }
 
-        interpreter.makeHostException = { vm, exception in make(vm, exception, prototype) }
-        let constructor = interpreter.constructor(name, 0, prototype: prototype) { vm, _, arguments, target in
+        let constructor = interpreter.makeConstructor(name, 0, prototype: prototype) {
+            vm,
+            _,
+            arguments,
+            target in
             guard let target else { throw JSError.type("\(name) requires 'new'") }
             let instancePrototype = try vm.prototype(forNew: target, default: prototype)
             let exception = try initialize(arguments, vm.toString)
@@ -696,6 +708,14 @@ public final class JSContext {
             let property = JSProperty(slot: .data(value), writable: false, configurable: false)
             prototype.defineOwn(key, property)
             constructor.defineOwn(key, property)
+        }
+        if publish {
+            interpreter.makeHostException = { vm, exception in make(vm, exception, prototype) }
+            interpreter.globalObject.defineOwn(name, .hidden(.object(constructor)))
+        }
+        return JSHostExceptionType(constructor: constructor) { [weak interpreter] exception in
+            guard let interpreter else { return exception }
+            return JSThrow(value: .object(make(interpreter, exception, prototype)))
         }
     }
 

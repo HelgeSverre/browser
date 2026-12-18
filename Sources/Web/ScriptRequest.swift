@@ -124,11 +124,11 @@ final class ScriptRequest: JSReferenceHolder {
             throw JSError.type("Invalid referrer policy")
         }
         let parent = try dictionary.field("signal") ?? source?.signal ?? .null
-        let sourceSignal: ScriptAbortSignal?
+        let sourceSignal: ScriptAbortSignal.Parent?
         if case .null = parent {
             sourceSignal = nil
         } else {
-            sourceSignal = try ScriptAbortSignal.require(parent, in: context)
+            sourceSignal = try ScriptAbortSignal.Parent(parent, in: context)
         }
         if let window = try dictionary.field("window") {
             guard case .null = window else { throw JSError.type("Invalid request window") }
@@ -172,14 +172,14 @@ final class ScriptRequest: JSReferenceHolder {
         else { throw JSError.type("Invalid request mode") }
         self.options = options
         headers = try ScriptHeaders(
-            fields ?? source?.headers.entries ?? [],
+            fields?.get() ?? source?.headers.entries ?? [],
             guardKind: options.mode == "no-cors" ? .noCORS : .request
         )
         guard !["GET", "HEAD"].contains(options.method) || (!streaming && body == nil && source?.body == nil)
         else {
             throw JSError.type("GET and HEAD requests cannot have a body")
         }
-        signal = try ScriptAbortSignal.dependent(on: sourceSignal, in: context, events: events)
+        signal = ScriptAbortSignal.dependent(on: sourceSignal.map { [$0] } ?? [], in: context, events: events)
         if streaming {
             guard duplex != nil, !options.keepalive, options.mode != "no-cors" else {
                 throw JSError.type("Invalid streaming request options")

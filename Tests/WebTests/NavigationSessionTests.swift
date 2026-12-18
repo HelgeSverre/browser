@@ -269,6 +269,107 @@ struct NavigationSessionTests {
         #expect(await session.documentCookie(for: URL(string: "https://destination.example.test/")!).isEmpty)
     }
 
+    @Test(arguments: [
+        ("", "https://assets.example.test/allowed.js", "https://assets.example.test", true),
+        ("type=module", "https://assets.example.test/site.js?cors", "https://assets.example.test", true),
+        ("nonce=wrong", "/allowed.js", "'self'", true),
+        ("nonce=AbC", "https://assets.example.test/allowed.js", "", true),
+        ("nonce=AbC", "/allowed.js", "'strict-dynamic'", true),
+        ("type=module nonce=AbC", "/graph.js", "", true),
+        ("type=module nonce=AbC", "https://assets.example.test/allowed.js", "", false),
+        ("nonce=abc", "/allowed.js", "", false),
+        ("nonce=abc", "/allowed.js", "'nonce-abc'X", false),
+        ("nonce='in.valid'", "/allowed.js", "'nonce-in.valid'", false),
+        ("nonce=AbC nonce=other", "/allowed.js", "", false),
+        ("nonce=AbC data-info='<StYle'", "/allowed.js", "", false),
+        ("", "/script-hop", "'self'", false),
+        ("", "/allowed.js", "'self' 'strict-dynamic'", false),
+        ("nonce=AbC", "/raw.js", "", false),
+    ])
+    func scriptNoncesAndURLSourcesAreIndependentAlternatives(
+        _ attributes: String,
+        _ path: String,
+        _ sources: String,
+        _ allowed: Bool
+    ) async throws {
+        let page = Page(
+            html: "<title>initial</title><script src='\(path)' \(attributes)></script>",
+            url: URL(string: "https://origin.example.test/")!
+        )
+        defer { page.close() }
+        try await page.prepare(
+            session: BrowserSession(configuration: configuration()),
+            policyHeaders: ["script-src 'nonce-AbC' \(sources)"]
+        )
+        #expect((page.title != "initial") == allowed)
+        #expect(page.diagnostics == (allowed ? [] : [.scriptPolicyRejected]))
+    }
+
+    @Test func inlineScriptNoncesRespectEveryPolicyAndLeaveHandlersBlocked() async throws {
+        let page = Page(
+            html: """
+                <title>initial</title>
+                <script nonce="Qx+/=">document.title = 'first'</script>
+                <script nonce="Qx+/=" type=importmap>{"imports":{"label":"/label.js"}}</script>
+                <script>document.title = 'missing'</script>
+                <script nonce="qx+/=">document.title = 'case'</script>
+                <script nonce=other>document.title = 'other'</script>
+                <script nonce="Qx+/=" type=module>
+                  if (import.meta.resolve("label").endsWith("/label.js")) document.title += '/module';
+                </script>
+                <body nonce="Qx+/=" onload="document.title = 'handler'"></body>
+                """,
+            url: URL(string: "https://origin.example.test/")!
+        )
+        defer { page.close() }
+        try await page.prepare(
+            session: BrowserSession(configuration: configuration()),
+            policyHeaders: [
+                "default-src 'nonce-Qx+/=' 'nonce-other' 'unsafe-inline'",
+                "script-src 'nonce-Qx+/=' 'unsafe-inline'",
+            ]
+        )
+        #expect(page.title == "first/module")
+        #expect(page.diagnostics == [.scriptPolicyRejected])
+    }
+
+    @Test(arguments: [true, false])
+    func nonceAttributeHidingAndSynchronousClassicExecution(_ header: Bool) async throws {
+        let policy = "script-src 'nonce-good'"
+        let meta = header ? "" : "<meta http-equiv=\"Content-Security-Policy\" content=\"\(policy)\">"
+        let page = Page(
+            html: """
+                \(meta)<script nonce=good>
+                const outer = document.currentScript;
+                const log = [outer.nonce, outer.getAttribute("nonce"), outer.matches("[nonce=good]")];
+                const s = document.createElement("script");
+                s.setAttribute("nonce", "original");
+                s.nonce = "good";
+                s.text = "log.push(document.currentScript === s, s.getAttribute('nonce'))";
+                document.head.appendChild(s);
+                log.push(document.currentScript === outer, s.cloneNode().nonce);
+                document.head.append(s, s.cloneNode(true));
+                const blocked = document.createElement("script");
+                blocked.nonce = "good";
+                blocked.removeAttribute("nonce");
+                blocked.setAttribute("nonce", "different");
+                blocked.text = "log.push('unexpected')";
+                document.head.appendChild(blocked);
+                blocked.nonce = "good";
+                document.head.appendChild(blocked);
+                document.title = log.join("/");
+                </script>
+                """,
+            url: URL(string: "https://origin.example.test/")!
+        )
+        defer { page.close() }
+        try await page.prepare(session: BrowserSession(), policyHeaders: header ? [policy] : [])
+        #expect(
+            page.title == (header ? "good//false/true//true/good" : "good/good/true/true/original/true/good")
+        )
+        #expect(page.diagnostics == [.scriptPolicyRejected])
+    }
+
     @Test func contentPolicyCanAuthorizeAnExternalClassicScript() async throws {
         let session = BrowserSession(configuration: configuration())
         let page = try await Page.load(
@@ -394,6 +495,33 @@ struct NavigationSessionTests {
         try await page.prepare(session: BrowserSession(configuration: configuration()))
         #expect(page.title == (matches ? "external!" : "initial"))
         #expect(page.diagnostics == (matches ? [] : [.scriptPolicyRejected]))
+    }
+
+    @Test(arguments: [false, true])
+    func crossOriginCallbackErrorsFollowEachFetchOfTheSameURL(corsFirst: Bool) async throws {
+        let session = BrowserSession(configuration: configuration())
+        let page = Page(
+            html: """
+                <title>start</title><script>
+                  window.onerror = (message, filename, line, column, error) => {
+                    if (message === "Script error." && !filename && !line && !column && error === null)
+                      document.title += "/muted";
+                    if (error instanceof Error && filename === "https://assets.example.test/throw.js")
+                      document.title += "/" + error.name;
+                    return true;
+                  };
+                </script>
+                <script \(corsFirst ? "crossorigin" : "") src="//assets.example.test/throw.js"></script>
+                <script \(corsFirst ? "" : "crossorigin") src="//assets.example.test/throw.js"></script>
+                """,
+            url: URL(string: "https://origin.example.test/")!
+        )
+        try await page.prepare(session: session)
+        for _ in 0..<4 { _ = try await page.runDueTask(session: session) }
+        let visible = "/Error/TypeError"
+        let hidden = "/muted/muted"
+        #expect(page.title == "start" + (corsFirst ? visible + hidden : hidden + visible))
+        #expect(page.diagnostics.isEmpty)
     }
 
     @Test func classicScriptsSkipHTTPErrorBodiesAndContinueWithLocalData() async throws {
@@ -673,6 +801,18 @@ private final class NavigationProtocol: URLProtocol, @unchecked Sendable {
             )
         case (_, "/redirect-script"):
             result = response(url, 302, ["Location": "https://assets.example.test/cors.js"])
+        case (_, "/throw.js"):
+            result = response(
+                url,
+                200,
+                ["Content-Type": "text/javascript", "Access-Control-Allow-Origin": "*"],
+                Data(
+                    """
+                    setTimeout(() => { throw new Error('sample'); }, 0);
+                    setTimeout(() => null.value, 0);
+                    """.utf8
+                )
+            )
         case (_, "/cors.js"):
             let origin = request.value(forHTTPHeaderField: "Origin") ?? "-"
             let cookie = request.value(forHTTPHeaderField: "Cookie") ?? "-"

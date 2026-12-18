@@ -1,5 +1,6 @@
 import DOM
 import Foundation
+import Graphics
 
 /// A document keeps positions across layout tree replacements without retaining removed nodes.
 package final class ElementScrollOffsets {
@@ -104,14 +105,14 @@ extension Box {
         if select != nil, node.isListBox {
             desired.y += offsets.revealRow(in: self, viewport: CGRect(origin: previous, size: used))
         }
-        scrollOffset = clampedOffset(desired)
+        setScrollOffset(desired)
         if offsets.caretToReveal === node, let field = textGeometry, let selection = node.textSelection {
             offsets.caretToReveal = nil
             let active =
                 selection.direction == .backward ? selection.range.lowerBound : selection.range.upperBound
             let caret = field.caret(from: active, origin: scrolledContent(in: frame).origin)
             let delta = caret.rect.revealOffset(in: contentBox(in: frame))
-            scrollOffset = clampedOffset(CGPoint(x: scrollOffset.x + delta.dx, y: scrollOffset.y + delta.dy))
+            setScrollOffset(CGPoint(x: scrollOffset.x + delta.dx, y: scrollOffset.y + delta.dy))
         }
         if scrollOffset != previous { offsets[node] = scrollOffset }
     }
@@ -128,12 +129,33 @@ extension Box {
         return CGPoint(x: fromRight ? overflowExtent.width : 0, y: fromBottom ? overflowExtent.height : 0)
     }
 
-    func clampedOffset(_ point: CGPoint) -> CGPoint {
+    /// The far edge of each signed scroll range. Fractional overflow may
+    /// leave no movement at all after snapping to the backing pixel grid.
+    fileprivate var scrollLimit: CGPoint {
+        guard overflowExtent != .zero else { return .zero }
         let origin = scrollOrigin
+        let port = frame.inset(by: border).size
+        // Scrollable area and padding box snap independently to backing
+        // pixels. On a reversed axis, keep the fractional layout origin
+        // while restricting negative offsets to whole pixels inside it.
+        func limit(origin: CGFloat, extent: CGFloat, size: CGFloat) -> CGFloat {
+            if origin > 0 { return -floor(origin * scale) / scale }
+            return (size + extent).snapped(to: scale) - size.snapped(to: scale)
+        }
         return CGPoint(
-            x: min(max(-origin.x, point.x), overflowExtent.width - origin.x),
-            y: min(max(-origin.y, point.y), overflowExtent.height - origin.y)
+            x: limit(origin: origin.x, extent: overflowExtent.width, size: port.width),
+            y: limit(origin: origin.y, extent: overflowExtent.height, size: port.height)
         )
+    }
+
+    func setScrollOffset(_ point: CGPoint, wheel: Bool = false) {
+        let limit = scrollLimit
+        func clamp(_ value: CGFloat, to edge: CGFloat) -> CGFloat {
+            edge < 0 ? min(0, max(edge, value)) : min(edge, max(0, value))
+        }
+        let position = CGPoint(x: clamp(point.x, to: limit.x), y: clamp(point.y, to: limit.y))
+        scrollOffset = CGPoint(x: position.x.snapped(to: scale), y: position.y.snapped(to: scale))
+        wheelOffset = wheel ? position : scrollOffset
     }
 
     func flowContent(in frame: CGRect) -> CGRect {
@@ -155,16 +177,18 @@ final class ScrollPort {
     let bounds: CGRect
     let parent: ScrollPort?
     let clip: CGRect
+    let hasScrollableOverflow: Bool
     let acceptsWheel: Bool
 
     init(box: Box, bounds: CGRect, parent: ScrollPort?) {
         self.box = box
         self.bounds = bounds
         self.parent = parent
-        acceptsWheel =
-            box.overflow.allowsWheelX && box.overflowExtent.width > 0
-            || box.overflow.allowsWheelY && box.overflowExtent.height > 0
-            || parent?.acceptsWheel == true
+        let limit = box.scrollLimit
+        hasScrollableOverflow =
+            box.overflow.allowsWheelX && limit.x != 0
+            || box.overflow.allowsWheelY && limit.y != 0
+        acceptsWheel = hasScrollableOverflow || parent?.acceptsWheel == true
         clip = parent?.clip.intersection(bounds) ?? bounds
     }
 

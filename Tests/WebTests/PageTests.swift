@@ -615,13 +615,15 @@ import Web
         let page = Page(
             html: """
                 <style>
-                  main { white-space: pre; line-height: 20px }
-                  main:empty { height: 7px }
-                  main:has(> i) + aside { height: 11px }
+                  main { line-height: 20px }
+                  section, div { display: contents }
+                  section { white-space: pre }
+                  article:empty { height: 7px }
+                  article:has(> i) + aside { height: 11px }
                 </style>
-                <main>a<i>!</i></main><aside></aside>
+                <main><section><div><article>a<i>!</i></article><aside></aside></div></section></main>
                 <script>
-                  const box = document.querySelector('main'), suffix = box.lastChild;
+                  const box = document.querySelector('article'), suffix = box.lastChild;
                   const sibling = box.nextElementSibling;
                   const values = [box.offsetHeight, sibling.offsetHeight];
                   box.textContent = 'b\\nc';
@@ -633,6 +635,11 @@ import Web
                   values.push(box.offsetHeight);
                   box.textContent = '';
                   values.push(box.offsetHeight);
+                  const wrapper = box.parentNode, outer = document.querySelector('main');
+                  wrapper.textContent = 'x';
+                  values.push(outer.offsetHeight);
+                  wrapper.textContent = 'y\\nz';
+                  values.push(outer.offsetHeight);
                   document.title = values.join(',');
                 </script>
                 """,
@@ -643,7 +650,7 @@ import Web
             viewport: .init(size: CGSize(width: 200, height: 100))
         )
         #expect(page.diagnostics.isEmpty)
-        #expect(page.title == "20,11,40,11,20,0,40,7")
+        #expect(page.title == "20,11,40,11,20,0,40,7,20,40")
     }
 
     @Test func nestedShadowHostsCascadeAcrossContextsAndInheritCustomProperties() async throws {
@@ -860,6 +867,25 @@ import Web
         #expect(page.title == "rgb(0, 0, 255)|rgb(255, 0, 0)/2|rgb(0, 128, 0)/green|rgb(0, 0, 255)|1")
     }
 
+    @Test func onlyTheActiveDocumentStartsVisible() async throws {
+        let page = Page(
+            html: """
+                <script>
+                  const detached = document.implementation.createHTMLDocument('');
+                  const parsed = new DOMParser().parseFromString('<p>text', 'text/html');
+                  document.hidden = true;
+                  document.visibilityState = 'hidden';
+                  document.title = [document, detached, parsed]
+                    .map(d => d.visibilityState + '/' + d.hidden).join(' ');
+                </script>
+                """,
+            url: origin
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "visible/false hidden/true hidden/true")
+    }
+
     @Test func screenIsIndependentOfWindowResize() async throws {
         let page = Page(
             html: """
@@ -1054,7 +1080,7 @@ import Web
         #expect(page.diagnostics.isEmpty)
     }
 
-    @Test func scriptMutatesTheDocumentTreeAndAttributesWithoutExecutingInsertedScripts() async throws {
+    @Test func scriptMutatesTheDocumentTreeAndAttributesWithInertFragmentScripts() async throws {
         let page = Page(
             html: """
                 <style>#created.live { height: 27px; background: #00ff00 }</style>
@@ -1082,9 +1108,9 @@ import Web
                       moved.parentNode === source && transient.parentNode === null &&
                       created.hasAttribute('class') && attributeRemoved && created.getAttribute('missing') === null &&
                       created.querySelector('i') === null) document.title = created.textContent;
-                  let injected = document.createElement('script');
-                  injected.textContent = "document.title = 'unexpected'";
-                  document.body.appendChild(injected);
+                  const fragment = document.createElement('div');
+                  fragment.innerHTML = "<script>document.title = 'unexpected'<" + "/script>";
+                  document.body.appendChild(fragment.firstChild);
                 </script>
                 """,
             url: origin
@@ -1776,6 +1802,9 @@ import Web
                 <title>start</title><p>old</p><script>
                   setTimeout(() => document.title += "T", 0);
                   let first;
+                  addEventListener("error", event => {
+                    if (event.error.message === "sample") document.title += "E";
+                  });
                   window.requestAnimationFrame(function (now) {
                     "use strict";
                     if (this === undefined && now >= 100 && now < 200) first = now;
@@ -1792,7 +1821,7 @@ import Web
                   const later = requestAnimationFrame(unexpected);
                   const other = requestAnimationFrame(unexpected);
                   requestAnimationFrame(now => {
-                    if (now === first && document.title === "startTAM") document.title += "B";
+                    if (now === first && document.title === "startTAEM") document.title += "B";
                     document.querySelector("p").textContent = "new";
                   });
                 </script>
@@ -1806,13 +1835,14 @@ import Web
         clock.withLock { $0 = frame + .milliseconds(100) }
         let update = try #require(try await page.runDueTask(session: session))
         #expect(update.needsLayout)
-        #expect(update.title == "startTAMB")
+        #expect(update.title == "startTAEMB")
         #expect(page.document.descendants.first { $0.tag == "p" }?.textContent == "new")
         #expect(page.diagnostics == [.scriptRuntimeFailure])
+        #expect(page.console.snapshot.map(\.message) == ["sample"])
         #expect(try await page.runDueTask(session: session) == nil)
         let next = try #require(page.nextTaskDeadline)
         clock.withLock { $0 = next }
-        #expect(try await page.runDueTask(session: session)?.title == "startTAMBC")
+        #expect(try await page.runDueTask(session: session)?.title == "startTAEMBC")
         #expect(page.nextTaskDeadline != nil)
         page.close()
         clock.withLock { $0 += .seconds(1) }
@@ -1839,6 +1869,30 @@ import Web
         #expect(page.title == "TypeError,TypeError")
         #expect(page.diagnostics.isEmpty)
         #expect(page.nextTaskDeadline == nil)
+    }
+
+    @Test func postedMessagesYieldToVisibilityChangesAndTimeouts() async throws {
+        let session = BrowserSession()
+        let page = Page(
+            html: """
+                <script>
+                  let remaining = 4;
+                  onmessage = () => {
+                    if (--remaining) postMessage(null, '*');
+                    else document.title = document.visibilityState + '/' + signal.aborted;
+                  };
+                  postMessage(null, '*');
+                  const signal = AbortSignal.timeout(0);
+                </script>
+                """,
+            url: origin
+        )
+        let instant = ContinuousClock.now
+        try await page.prepare(session: session, now: { instant })
+        page.updateVisibility(hidden: true)
+        while try await page.runDueTask(session: session) != nil {}
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "hidden/true")
     }
 
     @Test func overdueRenderingCanProceedBetweenPostedMessages() async throws {

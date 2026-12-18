@@ -346,23 +346,35 @@ import Web
         #expect(page.diagnostics.isEmpty)
     }
 
-    @Test(arguments: [("x-grid", "cellspacing", "6", 6), ("x-cell", "valign", "bottom", 12)])
-    func customTableAttributesMoveCellContent(tag: String, name: String, value: String, delta: Int)
-        async throws
-    {
+    @Test(arguments: [false, true], [false, true])
+    func tablePresentationHintsAndAttributeSelectors(native: Bool, styled: Bool) async throws {
+        let (table, row, cell) = native ? ("table", "tr", "td") : ("x-grid", "section", "x-cell")
+        let rules =
+            styled
+            ? """
+            [cellspacing="6"] { border-spacing: 4px }
+            [valign="bottom"] { vertical-align: middle }
+            """ : ""
         let page = Page(
             html: """
                 <style>
+                  body { margin: 0 }
                   x-grid { display: table }
                   section { display: table-row }
-                  x-cell, aside { display: table-cell }
+                  x-cell, td { display: table-cell; padding: 0 }
                   div { height: 8px }
-                  aside { height: 20px }
+                  .tall { height: 20px }
+                  \(rules)
                 </style>
-                <x-grid><section><aside></aside></section>
-                  <section><x-cell><div></div></x-cell><aside></aside></section></x-grid>
+                <\(table) cellspacing="6">
+                  <\(row)><\(cell) class="tall"></\(cell)></\(row)>
+                  <\(row)><\(cell) valign="bottom"><div></div></\(cell)><\(cell) class="tall"></\(cell)></\(row)>
+                </\(table)>
                 <script>
-                  setTimeout(() => document.querySelector('\(tag)').setAttribute('\(name)', '\(value)'), 0);
+                  setTimeout(() => {
+                    document.querySelector('[cellspacing]').setAttribute('cellspacing', '0');
+                    setTimeout(() => document.querySelector('[valign]').setAttribute('valign', 'top'), 0);
+                  }, 0);
                 </script>
                 """,
             url: url
@@ -372,11 +384,17 @@ import Web
         let content = try #require(page.document.descendants.first { $0.tag == "div" })
         let viewport = CGSize(width: 120, height: 80)
         var layout: LayoutEngine? = page.makeLayout(viewport: viewport)
-        let top = try #require(layout?.paint(scroll: 0).frames[ObjectIdentifier(content)]?.minY)
-        let update = try #require(try await page.runDueTask(session: session))
-        _ = update.applyLayout(to: &layout)
-        let current = layout ?? page.makeLayout(viewport: viewport)
-        #expect(current.paint(scroll: 0).frames[ObjectIdentifier(content)]?.minY == top + CGFloat(delta))
+        // The second row follows two gutters. Its 8px child has 12px of free space.
+        let spacing: CGFloat = styled ? 4 : (native ? 6 : 0)
+        let offset: CGFloat = styled ? 6 : (native ? 12 : 0)
+        let id = ObjectIdentifier(content)
+        #expect(layout?.paint(scroll: 0).frames[id]?.minY == 20 + 2 * spacing + offset)
+        for top in [20 + offset, 20] {
+            let update = try #require(try await page.runDueTask(session: session))
+            #expect(update.applyLayout(to: &layout) == (native || styled))
+            if layout == nil { layout = page.makeLayout(viewport: viewport) }
+            #expect(layout?.paint(scroll: 0).frames[id]?.minY == top)
+        }
         #expect(page.diagnostics.isEmpty)
     }
 

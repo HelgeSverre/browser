@@ -22,7 +22,14 @@ final class ScriptBridge {
     let audio: DocumentAudio
     let animationFrames: ScriptAnimationFrames
     private let performance: PerformanceTimeline
-    let messages: ScriptMessageQueue
+    private var preferDueTimer = false
+    let windowDocument: WindowDocument
+    let windowProxies = NSMapTable<WindowIdentity, JSObject>(
+        keyOptions: [.weakMemory, .objectPointerPersonality],
+        valueOptions: .strongMemory
+    )
+    var frameWindow: ((Node) -> WindowIdentity?)?
+
     let storageEvents = DocumentInbox<StorageEventTask>()
     var storageObjects: [StorageEndpoint: JSObject] = [:]
     private var selectionEvents: [(target: Node, type: String)] = []
@@ -61,6 +68,7 @@ final class ScriptBridge {
     private var scrollDeadline: ContinuousClock.Instant?
     let rectangles: RectangleInterfaces
     let screen: ScriptScreen
+    var documentHidden = false
     var titleChanged = false
     let windowTarget: DOMEventTarget
     var window: JSObject { context.globalObject }
@@ -76,9 +84,11 @@ final class ScriptBridge {
     var eventListeners: ScriptEventListeners { events.listeners }
     var mediaEvents: [ObjectIdentifier: (media: String, matches: Bool)] = [:]
     private var mediaQueryLists: [ScriptMediaQueryList] = []
-    var reportingHandlerError = false
+    private var reportingError = false
+    private var hasOpaqueScript = false
     var reportHandlerDiagnostic: (PageDiagnostic) -> Void = { _ in }
-    var reportException: (Error) -> Void = { _ in }
+    enum FailureOrigin { case host, uncaught }
+    var reportFailure: (Error, JSExceptionDetails?, FailureOrigin) -> Void = { _, _, _ in }
     private lazy var mutationObservers = MutationObserverInstaller(bridge: self)
     lazy var intersectionObservers = IntersectionObservers(bridge: self)
     lazy var resizeObservers = ResizeObservers(bridge: self)
@@ -109,6 +119,7 @@ final class ScriptBridge {
     init(
         document: Node,
         windowTarget: DOMEventTarget = DOMEventTarget(),
+        windowDocument: WindowDocument? = nil,
         authorSheets: DocumentStyleSheets,
         url: URL,
         location: DocumentLocation? = nil,
@@ -139,11 +150,19 @@ final class ScriptBridge {
         datasetPrototype = context.installHostInterface("DOMStringMap")
         rectangles = RectangleInterfaces(context)
         ruleInterfaces = RuleInterfaces(context)
-        messages = ScriptMessageQueue()
+        self.windowDocument =
+            windowDocument
+            ?? WindowDocument(
+                window: WindowIdentity(),
+                origin: WindowOrigin(url, sandboxed: policy.opaqueOrigin)
+            )
+        if windowDocument == nil { self.windowDocument.window.activate(self.windowDocument) }
+
         events = EventInterfaces(context: context, clock: clock)
         history = ScriptHistory(location: location, context: context, events: events, now: now)
         let shared = WebGlobals.installShared(
             in: context,
+            rectanglePrototype: rectangles.mutable,
             events: events,
             clock: clock,
             fetches: fetches,
@@ -158,6 +177,7 @@ final class ScriptBridge {
         events.installNativeProperties = { [weak self] in self?.installEventProperties(on: $0, for: $1) }
         events.afterCallback = { [weak self] in self?.checkpoint() }
         events.reportException = { [weak self] in self?.reportException($0) }
+        events.reportThrownValue = { [weak self] in self?.reportThrownValue($0) }
         context.promiseRejectionTracker = { [weak self] event in
             guard let self else { return }
             rejections.track(event) { reason in
@@ -173,13 +193,13 @@ final class ScriptBridge {
         }
         context.hostObjectCache = self
         objects[ObjectIdentifier(windowTarget)] = window
-        window["document"] = bind(document, to: host, origin: HTTPOrigin(location.url))
+        window["document"] = bind(document, to: host, origin: self.windowDocument.origin.httpOrigin)
         _ = customElements
         installDOMParser()
         _ = mutationObservers
         _ = intersectionObservers
         _ = resizeObservers
-        for name in ["window", "self", "frames", "parent", "top"] {
+        for name in ["window", "self", "frames"] {
             window.defineAccessor(name) { [weak window] in window.map(JSValue.object) ?? .undefined }
         }
         window["opener"] = .null
@@ -209,10 +229,9 @@ final class ScriptBridge {
         installComputedStyle()
         animationFrames.install(in: context)
         installMessaging()
-        fetches.install(in: context) { [weak self] in
+        fetches.install(in: context, isWindow: true) { [weak self] in
             (self?.location.url ?? url, { [weak self] in self?.documentBaseURL }, self?.policy ?? policy)
         }
-        ScriptXMLHttpRequest.install(in: self)
         workers = WorkerHost(
             context: context,
             base: url,
@@ -223,11 +242,19 @@ final class ScriptBridge {
         host.defineAccessor("defaultView", getter: { [weak window] in window.map(JSValue.object) ?? .null })
         host.defineAccessor("currentScript") { [weak self] in self?.wrap(self?.currentScript) ?? .null }
         host.defineAccessor("readyState", getter: { [weak self] in .string(self?.readyState.rawValue ?? "") })
-        host.defineAccessor(
+        host.defineThrowingAccessor(
             "cookie",
-            getter: { [weak self] in .string(self?.cookies?.value ?? "") },
+            getter: { [weak self] in
+                if self?.policy.opaqueOrigin == true {
+                    throw JSHostException("SecurityError", "Opaque origin")
+                }
+                return .string(self?.cookies?.value ?? "")
+            },
             setter: { [weak self] value in
                 guard let self else { return }
+                guard !self.policy.opaqueOrigin else {
+                    throw JSHostException("SecurityError", "Opaque origin")
+                }
                 writes.append(value.description)
                 cookies?.set(value.description)
             }
@@ -236,7 +263,54 @@ final class ScriptBridge {
 
     func evaluate(_ source: String, sourceName: String? = nil, sourceStart: JSSourcePosition? = nil) throws {
         _ = scriptLoader
-        try context.evaluate(source, sourceName: sourceName, sourceStart: sourceStart)
+        _ = try context.reportingExceptions(to: events.reportThrownValue) {
+            try context.evaluate(source, sourceName: sourceName, sourceStart: sourceStart)
+        }
+    }
+
+    func scriptStart(_ response: Response) -> JSSourcePosition {
+        // Attach the fetch decision to the parsed code. Two callbacks with
+        // identical source URLs can have different disclosure requirements.
+        let muted =
+            !response.isCORS && response.url.isWebAddress
+            && (policy.opaqueOrigin || response.crossedOrigin
+                || !matchesCSPOrigin(response.url, location.url))
+        if muted { hasOpaqueScript = true }
+        return JSSourcePosition(address: response.url.absoluteString, redactErrors: muted)
+    }
+
+    func reportException(_ error: Error) {
+        reportFailure(error, context.takeExceptionDetails(), .host)
+    }
+
+    /// HTML report an exception. Save the original stack before a listener
+    /// can throw. A nested failure goes to the console without another event.
+    private func reportThrownValue(_ value: JSValue) {
+        let details = context.takeExceptionDetails()
+        let position = details?.frames.lazy.compactMap(\.position).first
+        // An unlocated throw cannot safely be attributed to a public source.
+        let muted = position?.redactErrors ?? hasOpaqueScript
+        let info: ScriptErrorInfo =
+            muted
+            ? .muted
+            : .describe(
+                value,
+                filename: position?.address ?? location.url.absoluteString,
+                position: position
+            )
+        do {
+            if try !dispatchWindowError(info, error: muted ? .null : value) { return }
+        } catch {
+            reportException(error)
+        }
+        reportFailure(value.redactedError, details, .uncaught)
+    }
+
+    func dispatchWindowError(_ info: ScriptErrorInfo, error: JSValue = .null) throws -> Bool {
+        guard !reportingError else { return true }
+        reportingError = true
+        defer { reportingError = false }
+        return try events.dispatchError(info, on: window, error: error)
     }
 
     /// HTML restores currentScript after script cleanup, including the
@@ -274,7 +348,7 @@ final class ScriptBridge {
         if let event = audio.nextDeadline { deadline = min(deadline ?? event, event) }
         if let ready = history.nextDeadline { deadline = min(deadline ?? ready, ready) }
         if let ready = storageEvents.nextDeadline { deadline = min(deadline ?? ready, ready) }
-        if !selectionEvents.isEmpty || imageRequests.hasEvents || messages.hasPending
+        if !selectionEvents.isEmpty || imageRequests.hasEvents || windowDocument.inbox.nextDeadline != nil
             || workers?.hasEvents == true
         {
             let now = timers.now()
@@ -317,7 +391,7 @@ final class ScriptBridge {
             for target in targets {
                 try target.dispatchEvent(DOMEvent(type: "scroll", bubbles: target === document))
             }
-            animationFrames.run(in: self)
+            animationFrames.run(in: context, events: events)
             return
         }
         if let ready = resizeObservers.deadline, ready == next {
@@ -348,11 +422,19 @@ final class ScriptBridge {
             try imageRequests.deliver()
             return
         }
-        if messages.hasPending {
-            try messages.deliver(events: events, source: window, at: location.url)
-            return
+        // Alternate when both queues are ready so a stream of messages
+        // cannot starve timers or native tasks, and vice versa.
+        if !preferDueTimer || !timers.isDue {
+            if windowDocument.inbox.nextDeadline != nil {
+                preferDueTimer = true
+                try deliverMessage()
+                return
+            }
+            if try workers?.deliverNext() == true {
+                preferDueTimer = true
+                return
+            }
         }
-        if try workers?.deliverNext() == true { return }
         if try scriptLoader.deliver(before: timers.nextDeadline, now: timers.now(), execute: execute) {
             return
         }
@@ -361,18 +443,26 @@ final class ScriptBridge {
         {
             try audio.deliver(in: self, session: session)
         } else if try !fetches.deliver(before: timers.nextDeadline, now: timers.now(), in: context) {
-            try timers.runNext(in: context)
+            preferDueTimer = false
+            _ = try context.reportingExceptions(to: events.reportThrownValue) {
+                try timers.runNext(in: context)
+                return .undefined
+            }
         }
     }
 
     /// Native callbacks may finish with an empty script stack even while
     /// event dispatch continues. A nested callback returns to its caller first.
     func checkpoint() {
-        guard !context.isExecuting else { return }
+        guard !context.isExecuting, !reportingError else { return }
         defer { if needsLayout { reconcileStyleLinks() } }
         do {
             if needsLayout { try audio.reconcile(in: context) }
-            let result = try context.performMicrotaskCheckpoint { reportException($0) }
+            let result = try context.withExceptionCapture { take in
+                try context.performMicrotaskCheckpoint { error in
+                    if let value = take() { reportThrownValue(value) } else { reportException(error) }
+                }
+            }
             if result.pendingJobs == 0 {
                 for rejection in rejections.drain() { reportException(rejection) }
             }
@@ -398,7 +488,10 @@ final class ScriptBridge {
         _ = rejections.drain()
         timers.cancelAll()
         animationFrames.cancelAll()
-        messages.cancelAll()
+        windowDocument.listening.store(false, ordering: .releasing)
+        windowDocument.inbox.removeAll { _ in true }
+        windowProxies.removeAllObjects()
+
         closeStorage()
         fetches.cancelAll()
         workers?.close()
@@ -480,8 +573,11 @@ final class ScriptBridge {
 
     func parseHTMLDocument(_ source: String) -> JSValue {
         let parsed = parseInertHTML(source)
-        let url = location.url
-        return bind(parsed, origin: HTTPOrigin(url), address: url.absoluteString)
+        return bind(
+            parsed,
+            origin: windowDocument.origin.httpOrigin,
+            address: location.documentURL.absoluteString
+        )
     }
 
     func parseInertHTML(_ source: String, fragmentContext: Node? = nil) -> Node {
@@ -699,7 +795,7 @@ extension Node {
         case "class", "style", "id", "name", "slot", "is", "part", "exportparts",
             "hidden", "inert", "contenteditable", "tabindex", "autofocus", "disabled",
             "dir", "lang", "title", "role", "width", "height",
-            "colspan", "rowspan", "span", "cellspacing", "valign",
+            "colspan", "rowspan", "span",
             "popover", "draggable", "accesskey", "translate", "form":
             return false
         default: return true

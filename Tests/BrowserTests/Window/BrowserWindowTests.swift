@@ -7,6 +7,36 @@ import Testing
 
 /// Window cases share the viewport suite, so every AppKit test in the target runs in one series.
 extension ViewportTests {
+    @Test func pendingModuleCanPaintWithoutCommittingHistoryOrAcceptingInput() async throws {
+        let browser = makeBrowser()
+        defer {
+            TabPages.finishRead()
+            for tab in browser.tabs { tab.close() }
+        }
+        let (_, tab) = try openWindow(browser)
+        let start = tab.current
+        tab.open(try #require(URL(string: "https://example.test/pending-module")))
+        try await waitFor { TabPages.readPending && !tab.viewport.isHidden }
+        #expect(tab.viewport.hasLoadingPreview)
+        #expect(tab.load == .loading)
+        #expect(tab.current == start)
+        #expect(tab.viewport.frameData == nil)
+        #expect(tab.viewport.pageTasks == nil)
+        #expect(tab.console == nil)
+
+        let next = try #require(URL(string: "https://example.test/control"))
+        tab.open(next)
+        #expect(tab.viewport.isHidden)
+        #expect(!tab.viewport.hasLoadingPreview)
+        await settle(tab)
+        #expect(tab.current == next)
+        #expect(tab.title == "Control")
+        #expect(tab.viewport.frameData != nil)
+        try await waitFor { !TabPages.readPending }
+        tab.previous()
+        #expect(tab.current == start)
+    }
+
     @Test(arguments: [false, true])
     func muteButtonTracksTheOwningDocumentWithoutSelectingItsTab(pinned: Bool) async throws {
         let browser = makeBrowser()
@@ -209,6 +239,41 @@ extension ViewportTests {
         #expect(rejections == 1)
         front.viewport.moveFocus(.forward)
         #expect(window.window?.firstResponder is NSTextView)
+    }
+
+    @Test func documentVisibilityFollowsTabSelectionAndWindowOcclusion() async throws {
+        let browser = makeBrowser()
+        let controller = BrowserWindow(
+            browser: browser,
+            session: TabPages.session(),
+            profile: browser.profile
+        )
+        defer { controller.close() }
+        // Supply AppKit's occlusion states without ordering a window on screen.
+        controller.occlusionState = .visible
+        let first = controller.openTab()
+        let second = controller.openTab(beside: first, selected: false)
+        await load("/visibility", in: first)
+        await load("/visibility", in: second)
+        #expect(first.title == "visible")
+        #expect(second.title == "hidden")
+
+        controller.select(second)
+        controller.select(first)
+        await settle(first)
+        await settle(second)
+        #expect(first.title == "visible/hidden/visible")
+        #expect(second.title == "hidden/visible/hidden")
+
+        controller.windowDidChangeOcclusionState(
+            Notification(name: NSWindow.didChangeOcclusionStateNotification, object: controller.window)
+        )
+        await settle(first)
+        #expect(first.title == "visible/hidden/visible/hidden")
+        controller.occlusionState = .visible
+        await settle(first)
+        #expect(first.title == "visible/hidden/visible/hidden/visible")
+        #expect(second.title == "hidden/visible/hidden")
     }
 
     @Test func pageFocusSurvivesSwitchingToAnotherTabAndBack() async throws {

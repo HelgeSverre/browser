@@ -5,18 +5,17 @@ import Layout
 import Networking
 
 enum InlineFrameSource: Equatable {
-    case blank(sandbox: String?)
-    case srcdoc(String, sandbox: String?)
-    case external(String, sandbox: String?)
+    case blank
+    case srcdoc(String)
+    case external(String)
 
     init(_ element: Node) {
-        let sandbox = element["sandbox"]
         if let srcdoc = element["srcdoc"] {
-            self = .srcdoc(srcdoc, sandbox: sandbox)
+            self = .srcdoc(srcdoc)
         } else if let src = element["src"], !src.isEmpty, src.lowercased() != "about:blank" {
-            self = .external(src, sandbox: sandbox)
+            self = .external(src)
         } else {
-            self = .blank(sandbox: sandbox)
+            self = .blank
         }
     }
 }
@@ -39,16 +38,30 @@ final class InlineFrameDocument {
         page.isLoadPending ? nil : inlineLoad ?? navigation?.ready
     }
 
-    init(source: InlineFrameSource, element: Node, parent: Page, inheritedBaseURL: URL) {
+    private static func context(for element: Node, parent: Page, window: WindowIdentity?)
+        -> InlineFrameContext
+    {
         let sandbox = FrameSandbox.parse(element["sandbox"])
-        let context = parent.inlineFrameContext.descendant(
+        var context = parent.inlineFrameContext.descendant(
             embeddedBy: parent.url,
             sandboxedOrigin: parent.sandboxedOrigin || sandbox?.preservesOrigin != true,
             allowsForms: parent.permitsForms && sandbox?.allowsForms == true,
             name: element["name"] ?? "",
             sessionStorage: parent.sessionStorage
         )
-        let markup = if case .srcdoc(let value, _) = source { value } else { "" }
+        context.window = window ?? WindowIdentity(embedder: parent.windowDocument)
+        return context
+    }
+
+    init(
+        source: InlineFrameSource,
+        element: Node,
+        parent: Page,
+        inheritedBaseURL: URL,
+        window: WindowIdentity?
+    ) {
+        let context = Self.context(for: element, parent: parent, window: window)
+        let markup = if case .srcdoc(let value) = source { value } else { "" }
         self.element = element
         self.source = source
         page = Page(
@@ -57,8 +70,10 @@ final class InlineFrameDocument {
             scripting: false,
             navigationContext: parent.navigationContext,
             inlineFrameContext: context,
+            visibility: parent.visibility,
             inheritedBaseURL: inheritedBaseURL
         )
+        page.activateWindow()
         page.prepareInlineFrameDocument()
     }
 
@@ -70,16 +85,29 @@ final class InlineFrameDocument {
     ) {
         guard !closed, !started || submission != nil else { return }
         started = true
-        let url: URL
+        let destinationSource: FrameNavigation.Source
         if let submission {
             inlineLoad = nil
-            url = submission.url
-        } else if case .external(let reference, _) = source,
-            let destination = URL(string: reference, relativeTo: parent.url)?.absoluteURL,
+            destinationSource = .network(submission.url)
+        } else if case .external(let reference) = source,
+            let destination = URL(string: reference, relativeTo: parent.linkBaseURL)?.absoluteURL,
             destination.isWebAddress,
             !page.inlineFrameContext.ancestorURLs.contains(where: { $0.hasSameDocumentURL(as: destination) })
         {
-            url = destination
+            destinationSource = .network(destination)
+        } else if case .srcdoc(let html) = source, parent.permitsScripting,
+            FrameSandbox.parse(element["sandbox"])?.allowsScripts == true,
+            let policy = parent.framePolicy,
+            page.document.descendants.contains(where: {
+                $0.tag == "script" || $0.tag == "iframe" || ScriptBridge.hasContentHandler($0)
+            })
+        {
+            destinationSource = .inline(
+                html,
+                base: parent.linkBaseURL,
+                policy: policy,
+                navigation: parent.navigationContext
+            )
         } else {
             inlineLoad = parent.frameClock()
             return
@@ -96,13 +124,14 @@ final class InlineFrameDocument {
             submission: submission
         )
         navigation = FrameNavigation(
-            url: url,
+            source: destinationSource,
             policy: policy,
-            context: page.inlineFrameContext,
+            context: Self.context(for: element, parent: parent, window: page.windowDocument.window),
             session: session,
             scripting: parent.permitsScripting,
             viewport: viewport ?? initialViewport(),
             screen: parent.screenMetrics,
+            visibility: parent.visibility,
             now: parent.frameClock
         )
     }
@@ -117,7 +146,9 @@ final class InlineFrameDocument {
         if let prepared, let child = prepared.takePage() {
             page.close()
             page = child
+            page.activateWindow()
             page.updateScreen(parent.screenMetrics)
+            page.updateVisibility(hidden: parent.visibility.hidden)
             layout = nil
             painted = nil
             scroll = 0
@@ -192,11 +223,31 @@ final class InlineFrameDocument {
     deinit { close() }
 }
 
+/// Frame teardown happens at removal, including the removal step of an
+/// insertion. A later connectivity check would miss moves within one document.
+private final class FrameRemovals: DOMMutationObserver {
+    weak var page: Page?
+
+    init(page: Page) { self.page = page }
+
+    func registerTransientMutationNode(_ node: Node) {
+        node.removeTransientMutationRegistrations(for: self)
+    }
+
+    func enqueueMutation(_ mutation: DOMMutation) {
+        guard let page, !mutation.removedNodes.isEmpty else { return }
+        for (id, frame) in page.inlineFrames
+        where mutation.removedNodes.contains(where: { $0.contains(frame.element) }) {
+            page.inlineFrames.removeValue(forKey: id)?.close()
+        }
+    }
+}
+
 extension Page {
     package var inlineFrameCount: Int { inlineFrames.count }
 
-    /// Inline documents deliberately activate only local style elements. They
-    /// never fetch resources or run scripts before embedding policies exist.
+    /// The provisional document can paint local styles before embedding
+    /// policies exist. Scripted srcdoc uses the navigation path once they do.
     func prepareInlineFrameDocument() {
         let elements = document.descendants
         authorSheets.begin(elements)
@@ -205,14 +256,30 @@ extension Page {
         }
     }
 
+    func activateWindow() {
+        windowDocument.activate(at: frameClock())
+    }
+
     func closeInlineFrames() {
+        if let frameRemovalRegistration {
+            document.removeMutationRegistration(frameRemovalRegistration)
+            self.frameRemovalRegistration = nil
+        }
         plannedSubmissions.removeAll()
         for child in inlineFrames.values { child.close() }
         inlineFrames.removeAll()
+        windowDocument.frames = []
     }
 
     func synchronizeInlineFrames(in elements: [Node]) {
         let frames = elements.filter { $0.namespace == .html && $0.tag == "iframe" }
+        if frameRemovalRegistration == nil, !frames.isEmpty {
+            frameRemovalRegistration =
+                document.observeMutations(
+                    FrameRemovals(page: self),
+                    options: .init(childList: true, subtree: true)
+                ).registration
+        }
         let active = Set(frames.map(ObjectIdentifier.init))
         let stale = inlineFrames.keys.filter { !active.contains($0) }
         for id in stale {
@@ -223,13 +290,18 @@ extension Page {
             let id = ObjectIdentifier(frame)
             let source = InlineFrameSource(frame)
             guard inlineFrames[id]?.source != source else { continue }
+            let identity = inlineFrames[id]?.page.windowDocument.window
             inlineFrames.removeValue(forKey: id)?.close()
             inlineFrames[id] = InlineFrameDocument(
                 source: source,
                 element: frame,
                 parent: self,
-                inheritedBaseURL: inheritedBaseURL
+                inheritedBaseURL: inheritedBaseURL,
+                window: identity
             )
+        }
+        windowDocument.frames = frames.compactMap {
+            inlineFrames[ObjectIdentifier($0)]?.page.windowDocument.window
         }
     }
 

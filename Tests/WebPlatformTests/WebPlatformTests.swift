@@ -14,7 +14,8 @@ struct WebPlatformTests {
     func run(_ test: Manifest.Test) async throws {
         let session = OfflineTransport.session()
         let page = try await load(test.path, session: session)
-        defer { finish(page) }
+        var completed: Report?
+        defer { finish(page, report: completed) }
         if let reference = test.reference {
             let expected = try await load(reference, session: session)
             defer { finish(expected) }
@@ -25,6 +26,7 @@ struct WebPlatformTests {
             print("\(test.path) — \(difference.count) differing pixels")
         } else {
             let report = try await completion(of: page, session: session)
+            completed = report
             #expect(report.status == 0, Comment(rawValue: report.message ?? "Harness error"))
             try #require(!report.tests.isEmpty, "No subtests were reported")
             let failures = report.tests.filter { $0.status != 0 }
@@ -97,6 +99,7 @@ struct WebPlatformTests {
                 <script src="/resources/testharness.js"></script>
                 <script src="/resources/testharnessreport.js"></script>
                 <script>
+                  setup({allow_uncaught_exception: true});
                   test(() => assert_equals(2, 3), "failing assertion");
                   async_test(t => { setTimeout(t.step_func_done(() => assert_true(true)), 0); }, "timer");
                 </script>
@@ -108,6 +111,49 @@ struct WebPlatformTests {
         let report = try await completion(of: page, session: session)
         #expect(report.status == 0)
         #expect(report.tests.map(\.status) == [1, 0])
+        #expect(report.allowsUncaught)
+        #expect(report.unexpected([.scriptRuntimeFailure], hostFailure: false) == [.scriptRuntimeFailure])
+    }
+
+    @Test("Only an opted-in passing harness can expect a callback exception", arguments: [true, false])
+    func callbackErrors(allow: Bool) async throws {
+        let session = OfflineTransport.session()
+        let page = Page(
+            html: """
+                <script src="/resources/testharness.js"></script>
+                <script src="/resources/testharnessreport.js"></script>
+                <script>
+                  setup({allow_uncaught_exception: true});
+                  if (!\(allow)) setup(() => {}, {allow_uncaught_exception: false});
+                  setup({explicit_done: true});
+                  async_test(t => {
+                    addEventListener("error", t.step_func_done(e => {
+                      assert_equals(e.error, 7);
+                      done();
+                    }));
+                    setTimeout(() => { throw 7; }, 0);
+                  }, "callback");
+                </script>
+                """,
+            url: OfflineTransport.origin
+        )
+        defer { page.close() }
+        try await page.prepare(session: session, viewport: .init(size: viewport))
+        let report = try await completion(of: page, session: session)
+        #expect(report.allowsUncaught == allow)
+        #expect((report.status == 0) == allow)
+        #expect(page.diagnostics == [.scriptRuntimeFailure])
+        #expect(!page.hasHostRuntimeFailure)
+        #expect(
+            report.unexpected(page.diagnostics, hostFailure: page.hasHostRuntimeFailure)
+                == (allow ? [] : [.scriptRuntimeFailure])
+        )
+        #expect(report.unexpected(page.diagnostics, hostFailure: true) == [.scriptRuntimeFailure])
+        #expect(
+            report.unexpected([.scriptResourceLimit, .resourceLoadFailure], hostFailure: false) == [
+                .scriptResourceLimit, .resourceLoadFailure,
+            ]
+        )
     }
 
     @Test("A missing fixture cannot satisfy a rejection assertion")
@@ -138,8 +184,10 @@ struct WebPlatformTests {
     }
 
     /// Check diagnostics and outstanding resource failures even when no report arrived.
-    private func finish(_ page: Page) {
-        #expect(page.diagnostics.isEmpty, "\(page.url) \(page.diagnostics)")
+    private func finish(_ page: Page, report: Report? = nil) {
+        let unexpected =
+            report?.unexpected(page.diagnostics, hostFailure: page.hasHostRuntimeFailure) ?? page.diagnostics
+        #expect(unexpected.isEmpty, "\(page.url) \(unexpected)")
         page.close()
         #expect(throws: Never.self) { try OfflineTransport.checkResources() }
     }
@@ -190,7 +238,15 @@ struct WebPlatformTests {
     private struct Report: Decodable {
         let status: Int
         let message: String?
+        let allowsUncaught: Bool
         let tests: [Subtest]
+
+        func unexpected(_ diagnostics: [PageDiagnostic], hostFailure: Bool) -> [PageDiagnostic] {
+            guard !hostFailure, allowsUncaught, status == 0, !tests.isEmpty,
+                tests.allSatisfy({ $0.status == 0 })
+            else { return diagnostics }
+            return diagnostics.filter { $0 != .scriptRuntimeFailure }
+        }
 
         struct Subtest: Decodable {
             let name: String

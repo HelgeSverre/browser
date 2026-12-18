@@ -25,15 +25,35 @@ final class OfflineTransport: OfflineFixtureTransport, @unchecked Sendable {
             return Data(
                 """
                 setup({output: false});
-                add_completion_callback(function(tests, status) {
-                    document.title = JSON.stringify({
-                        status: status.status,
-                        message: status.message,
-                        tests: tests.map(function(t) {
-                            return {name: t.name, status: t.status, message: t.message};
-                        })
+                (function() {
+                    let allowsUncaught = false;
+                    // testharness keeps explicit options across setup calls,
+                    // but the start callback receives only the last object.
+                    function remember(properties) {
+                        if (properties && Object.prototype.hasOwnProperty.call(properties, "allow_uncaught_exception"))
+                            allowsUncaught = properties.allow_uncaught_exception === true;
+                    }
+                    const configure = setup;
+                    function trackSetup(first, second) {
+                        remember(arguments.length === 2 ? second : first);
+                        return configure.apply(this, arguments);
+                    }
+                    window.setup = trackSetup;
+                    add_start_callback(remember);
+                    add_result_callback(function() {
+                        if (window.setup === trackSetup) window.setup = configure;
                     });
-                });
+                    add_completion_callback(function(tests, status) {
+                        document.title = JSON.stringify({
+                            status: status.status,
+                            message: status.message,
+                            allowsUncaught: allowsUncaught,
+                            tests: tests.map(function(t) {
+                                return {name: t.name, status: t.status, message: t.message};
+                            })
+                        });
+                    });
+                })();
                 """.utf8
             )
         }

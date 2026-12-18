@@ -496,12 +496,13 @@ struct ResourceLoadingTests {
         #expect(log.snapshot.last?.navigationID == current.navigationID)
     }
 
-    @Test func postBodiesCannotFollowRedirectsToAnotherOrigin() async throws {
+    @Test(arguments: ["same-origin", "cors"])
+    func crossOriginPostRedirectRespectsRequestMode(mode: String) async throws {
         let session = moduleSession()
         let page = Page(
             html: """
                 <script>
-                  fetch('/move-away', {method: 'POST', body: 'private'})
+                  fetch('/move-away', {method: 'POST', mode: '\(mode)', body: 'private'})
                     .catch(error => document.title = error.name);
                 </script>
                 """,
@@ -510,12 +511,15 @@ struct ResourceLoadingTests {
         try await page.prepare(session: session)
         try await drainImports(on: page, session: session)
         #expect(page.title == "TypeError")
-        #expect(ModuleLoadingProtocol.paths == ["/move-away"])
+        // A CORS request can follow the redirect, but its response lacks permission.
+        let expected = mode == "cors" ? ["/move-away", "/blocked"] : ["/move-away"]
+        #expect(ModuleLoadingProtocol.paths == expected)
     }
 
-    @Test func bufferedFetchPostsPreserveTheRequestBytesAndMediaType() async throws {
+    @Test func bufferedFetchUploadsPreserveTheRequestBytesAndMediaType() async throws {
         try await withLoopbackServer { line, headers, body in
-            guard line.hasPrefix("POST /echo ") else { return ("400 Bad Request", "") }
+            let untypedPut = line.hasPrefix("PUT /echo ") && headers["content-type"] == nil
+            guard line.hasPrefix("POST /echo ") || untypedPut else { return ("400 Bad Request", "") }
             let type = headers["content-type"] ?? ""
             return ("200 OK\r\nContent-Type: \(type)", body)
         } run: { url in
@@ -536,7 +540,8 @@ struct ResourceLoadingTests {
                         {body: new URLSearchParams({x:"a b"})},
                         {body: new Blob(["y"], {type:"text/csv"})},
                         {body: "{}", headers: {"Content-Type":"application/json"}},
-                        {body: new Uint8Array([65, 0, 66]).subarray(1)}
+                        {body: new Uint8Array([65, 0, 66]).subarray(1)},
+                        {method: "PUT", body: new Uint8Array([67])}
                       ]) {
                         const reply = await fetch("/echo", {method:"POST", ...init});
                         const type = reply.headers.get("content-type") || "";
@@ -553,13 +558,16 @@ struct ResourceLoadingTests {
             try await drainImports(on: page, session: session)
             #expect(
                 page.title
-                    == "original|café|application/x-www-form-urlencoded;charset=UTF-8|x=a+b|text/csv|y|application/json|{}||0,66"
+                    == "original|café|application/x-www-form-urlencoded;charset=UTF-8|x=a+b|text/csv|y|application/json|{}||0,66||67"
             )
         }
     }
 
-    @Test(arguments: [301, 302, 303], [false, true])
-    func fetchMethodFollowsTheRequestAcrossRedirects(rewrite: Int, xhr: Bool) async throws {
+    enum RequestAPI: CaseIterable { case fetch, xhr, workerXHR }
+
+    @Test(arguments: [301, 302, 303], RequestAPI.allCases)
+    func fetchMethodFollowsTheRequestAcrossRedirects(rewrite: Int, api: RequestAPI) async throws {
+        let xhr = api != .fetch
         let script =
             xhr
             ? """
@@ -567,13 +575,20 @@ struct ResourceLoadingTests {
             x.open('pOsT', '/a', true);
             x.setRequestHeader('Content-Type', 'text/csv;charset=us-ascii');
             x.setRequestHeader('Content-Language', 'en');
-            x.onload = () => document.title = x.status;
+            x.onload = () => { \(api == .workerXHR ? "postMessage(x.status)" : "document.title = x.status") };
             x.send({ toString() { return 'café'; } });
             """
             : "fetch('/a',{method:'POST',body:'hello'}).then(r=>document.title=r.status)"
+        let entry =
+            api == .workerXHR
+            ? "const w = new Worker('/worker.js'); w.onmessage = e => { document.title = e.data; w.terminate(); }"
+            : script
         try await withLoopbackServer { line, headers, body in
             if line.hasPrefix("GET / ") {
-                return ("200 OK\r\nContent-Type: text/html", "<script>\(script)</script>")
+                return ("200 OK\r\nContent-Type: text/html", "<script>\(entry)</script>")
+            }
+            if line.hasPrefix("GET /worker.js ") {
+                return ("200 OK\r\nContent-Type: text/javascript; charset=utf-8", script)
             }
             if line.hasPrefix("GET /result "), body.isEmpty, headers["content-type"] == nil,
                 headers["content-language"] == nil
