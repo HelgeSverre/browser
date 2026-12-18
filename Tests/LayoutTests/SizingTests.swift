@@ -90,7 +90,8 @@ import Testing
         #expect(widths == expected.map { CGFloat($0) })
     }
 
-    @Test func htmlDimensionHintsAcceptNumbersWhereCSSLengthsDoNot() throws {
+    @Test(arguments: ["content-box", "border-box"])
+    func imageDimensionHintsRespectBoxSizingAndValidCSS(boxSizing: String) throws {
         let document = HTMLParser.parse(
             """
             <img width="46" height="12" style="width:37">
@@ -99,13 +100,20 @@ import Testing
         )
         let result = LayoutEngine.render(
             document,
-            css: "body { margin:0 } img { display:block }",
+            css: """
+                body { margin:0 }
+                img { display:block; box-sizing:\(boxSizing); padding:2px 4px; border:1px solid }
+                """,
             viewport: CGSize(width: 240, height: 120)
         )
         let sizes = document.descendants.filter { $0.tag == "img" }.compactMap {
             result.frames[ObjectIdentifier($0)]?.size
         }
-        #expect(sizes == [CGSize(width: 46, height: 12), CGSize(width: 60, height: 18)])
+        if boxSizing == "content-box" {
+            #expect(sizes == [CGSize(width: 56, height: 18), CGSize(width: 70, height: 24)])
+        } else {
+            #expect(sizes == [CGSize(width: 46, height: 12), CGSize(width: 60, height: 18)])
+        }
     }
 
     @Test(

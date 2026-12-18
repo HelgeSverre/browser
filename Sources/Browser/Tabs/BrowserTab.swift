@@ -388,6 +388,7 @@ final class BrowserTab: Hashable {
         let startingAddressInteraction = addressInteraction
         let initialViewport = viewport.initialLayoutViewport
         let initialScreen = viewport.initialScreenMetrics
+        let preferences = viewport.clientHintPreferences
         let preview = loadingPreview(for: url)
         loading = Task { [weak self, content = viewport.content, history] in
             do {
@@ -396,6 +397,7 @@ final class BrowserTab: Hashable {
                     action: action,
                     viewport: initialViewport,
                     screen: initialScreen,
+                    preferences: preferences,
                     history: history,
                     replacing: entry,
                     downloadFolder: folder,

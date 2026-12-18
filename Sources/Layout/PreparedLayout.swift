@@ -18,7 +18,7 @@ package final class PreparedLayout {
         scale: Double,
         scrollbarStyle: ScrollbarStyle,
         scrollOffsets: ElementScrollOffsets,
-        imageProvider: ((Node) -> DecodedImage?)? = nil,
+        imageProvider: LayoutEngine.ImageProvider? = nil,
         canvasProvider: LayoutEngine.CanvasProvider? = nil
     ) {
         engine = Engine(
@@ -66,7 +66,10 @@ package final class PreparedLayout {
         for box in selects { box.select = SelectControl(box, engine: engine) }
     }
 
-    package func updateImages(_ images: [String: DecodedImage], provider: @escaping (Node) -> DecodedImage?) {
+    package func updateImages(
+        _ images: [String: DecodedImage],
+        provider: @escaping LayoutEngine.ImageProvider
+    ) {
         if engine.updateImages(in: root, images: images, provider: provider) == .rebuild {
             root = engine.build(root.node)
         }
@@ -79,14 +82,14 @@ extension Engine {
     func updateImages(
         in root: Box,
         images: [String: DecodedImage],
-        provider: @escaping (Node) -> DecodedImage?
+        provider: @escaping LayoutEngine.ImageProvider
     ) -> ImageUpdate {
         self.images = images
         imageProvider = provider
-        guard !images.isEmpty else { return .paint }
         var update = ImageUpdate.paint
         root.visitStyleTree { box in
-            guard let image = provider(box.node) ?? box.node.imageSource.flatMap({ images[$0] }) else {
+            let resolved = box.node.tag == "img" ? provider(box.node, viewport).image : nil
+            guard let image = resolved ?? box.node.imageSource.flatMap({ images[$0] }) else {
                 return
             }
             let previous = box.image?.naturalSize

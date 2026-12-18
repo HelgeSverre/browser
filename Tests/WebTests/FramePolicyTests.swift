@@ -250,6 +250,8 @@ struct FramePolicyTests {
         frame.element.attributes["style"] = "width:25%"
         _ = page.layout(viewport: size)
         _ = page.layout(viewport: size)
+        try await drainImports(on: page, session: session)
+        #expect(FramePolicyProtocol.requests.withLock { $0.last } == "child.example.test/resized")
         #expect(frame.page.title == "160x40@640/80x40@640")
         page.updateScreen(ScreenMetrics(size: CGSize(width: 480, height: 640), angle: 90))
         while try await page.runDueTask(session: session) != nil {}
@@ -494,6 +496,187 @@ struct FramePolicyTests {
         #expect(page.title == "start:load:null:file:///assets/item")
     }
 
+    @Test(arguments: [false, true])
+    func frameNavigationUsesParentPolicyAndSubresourcesRequireDelegation(_ delegated: Bool) async throws {
+        FramePolicyProtocol.reset()
+        let session = BrowserSession(configuration: FramePolicyProtocol.configuration())
+        let url = embedder.appendingPathComponent(delegated ? "allow" : "deny")
+        let log = NetworkLog()
+        log.isRecording = true
+        let page = try await Page.load(
+            url,
+            session: session,
+            viewport: .init(size: .init(width: 640, height: 480), scale: 1.5),
+            preferences: .init(dark: true, reducedMotion: false, reducedTransparency: true),
+            networkLog: log,
+            waitingFor: .windowLoad()
+        )
+        defer { page.close() }
+        while page.nextTaskDeadline != nil { _ = try await page.runDueTask(session: session) }
+        let requests = log.snapshot
+        func headers(_ path: String) throws -> [String: [String]] {
+            try #require(requests.first { $0.address.hasSuffix(path) }).requestHeaders
+        }
+        let frame = try headers("/embedded")
+        #expect(frame["sec-ch-ua-arch"] != nil)
+        #expect(frame["sec-ch-ua-mobile"] == nil)
+        #expect(frame["sec-ch-viewport-width"] == nil)
+        let child = try headers("/child.css")
+        #expect((child["sec-ch-ua-arch"] != nil) == delegated)
+        #expect(child["sec-ch-ua-mobile"] == nil)
+        #expect(child["sec-ch-ua-bitness"] == nil)
+        let top = try headers("/parent.css")
+        #expect(top["sec-ch-viewport-width"] == ["640"])
+        #expect(top["sec-ch-dpr"] == ["1.5"])
+        #expect(top["sec-ch-prefers-color-scheme"] == ["\"dark\""])
+        #expect(top["sec-ch-prefers-reduced-transparency"] == ["\"reduce\""])
+        #expect(page.title == "brands,mobile,platform")
+        let next = try await session.navigate(to: URL(string: "https://child.example.test/other")!)
+        #expect(next.acceptedClientHints.isEmpty)
+    }
+
+    @Test(arguments: [false, true])
+    func frameFetchUsesTheActiveDocumentsBaseAndPolicy(_ dynamic: Bool) async throws {
+        FramePolicyProtocol.reset()
+        let session = BrowserSession(configuration: FramePolicyProtocol.configuration())
+        let page = Page(
+            html: """
+                <iframe src="/view\(dynamic ? "?dynamic" : "")" allow="ch-ua-mobile 'none'"></iframe>
+                <script>
+                const child = document.querySelector("iframe");
+                async function read() {
+                  const request = child.contentWindow.fetch;
+                  const reason = {};
+                  try { await request("cancelled", {signal: AbortSignal.abort(reason)}); return; }
+                  catch (error) { if (error !== reason) return; }
+                  const response = await request("result");
+                  if (request !== child.contentWindow.fetch || !(response instanceof Response)) return;
+                  const text = await response.text();
+                  try { await request("https://other.example.test/blocked"); }
+                  catch (e) { document.title = text + ":" + e.name; }
+                }
+                child.onload = () => \(dynamic ? "child.contentWindow.postMessage('move', '*')" : "read()");
+                onmessage = read;
+                </script>
+                """,
+            url: embedder
+        )
+        defer { page.close() }
+        try await page.prepare(session: session, policyHeaders: ["connect-src 'none'"])
+        try await drainImports(on: page, session: session)
+        let path = dynamic ? "/moved/result" : "/assets/result"
+        #expect(page.title == "restricted:TypeError")
+        #expect(
+            FramePolicyProtocol.requests.withLock { $0 } == [
+                "embedder.example.test/view", "embedder.example.test" + path,
+            ]
+        )
+        #expect(
+            FramePolicyProtocol.headers.withLock { $0[path] } == "https://embedder.example.test/"
+                + (dynamic ? "updated" : "view")
+        )
+    }
+
+    @Test func initialFrameFetchInheritsTheParentBaseAndRechecksAfterCoercion() async throws {
+        FramePolicyProtocol.reset()
+        let session = BrowserSession(configuration: FramePolicyProtocol.configuration())
+        let page = Page(
+            html: """
+                <base href="/initial/"><iframe allow="ch-ua-mobile 'none'"></iframe>
+                <script>
+                const frame = document.querySelector("iframe");
+                const request = frame.contentWindow.fetch;
+                request("result").then(r => r.text()).then(text => {
+                  request({toString() { frame.remove(); return "detached" }})
+                    .catch(e => document.title = text + ":" + e.name);
+                });
+                </script>
+                """,
+            url: embedder
+        )
+        defer { page.close() }
+        try await page.prepare(session: session)
+        try await drainImports(on: page, session: session)
+        #expect(page.title == "restricted:TypeError")
+        #expect(FramePolicyProtocol.requests.withLock { $0 } == ["embedder.example.test/initial/result"])
+    }
+
+    @Test func savedFetchCannotFollowAWindowAcrossDocuments() async throws {
+        FramePolicyProtocol.reset()
+        let session = BrowserSession(configuration: FramePolicyProtocol.configuration())
+        let page = Page(
+            html: """
+                <title>start</title><iframe src=/one></iframe><script>
+                const frame = document.querySelector("iframe");
+                let saved;
+                frame.onload = async () => {
+                  if (!saved) {
+                    saved = frame.contentWindow.fetch;
+                    frame.src = "/two";
+                    return;
+                  }
+                  if (frame.getAttribute("src") === "/two") {
+                    if (saved === frame.contentWindow.fetch) return;
+                    try { await saved("/stale"); }
+                    catch { document.title += ":stale"; }
+                    frame.src = "https://child.example.test/next";
+                  } else {
+                    try { frame.contentWindow.fetch; }
+                    catch (e) { document.title += ":" + e.name; }
+                  }
+                };
+                </script>
+                """,
+            url: embedder
+        )
+        defer { page.close() }
+        try await page.prepare(session: session)
+        try await drainImports(on: page, session: session)
+        #expect(page.title == "start:stale:SecurityError")
+        #expect(
+            FramePolicyProtocol.requests.withLock { $0 } == [
+                "embedder.example.test/one", "embedder.example.test/two", "child.example.test/next",
+            ]
+        )
+    }
+
+    @Test func detachingTheFetchClientCancelsItsTransfer() async throws {
+        FramePolicyProtocol.reset()
+        let session = BrowserSession(configuration: FramePolicyProtocol.configuration())
+        let page = Page(
+            html: """
+                <title>start</title><iframe src=/one></iframe><script>
+                const frame = document.querySelector("iframe");
+                frame.onload = () => frame.contentWindow.fetch("/held")
+                  .catch(e => document.title = e.name);
+                </script>
+                """,
+            url: embedder
+        )
+        defer { page.close() }
+        try await page.prepare(session: session)
+        let end = ContinuousClock.now + .seconds(3)
+        while !FramePolicyProtocol.requests.withLock({ $0.contains("embedder.example.test/held") }),
+            ContinuousClock.now < end
+        {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        try #require(FramePolicyProtocol.requests.withLock { $0.contains("embedder.example.test/held") })
+        _ = try await page.evaluateConsole(
+            "document.querySelector('iframe').remove()",
+            in: page.console,
+            session: session
+        )
+        try #require(page.inlineFrameCount == 0)
+        try await drainImports(on: page, session: session)
+        // URLProtocol.stopLoading runs independently of promise rejection.
+        while !FramePolicyProtocol.cancelled.withLock({ $0 }), ContinuousClock.now < end {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(FramePolicyProtocol.cancelled.withLock { $0 })
+        #expect(page.title == "TypeError")
+    }
+
     @Test func movingAFrameDiscardsItsBrowsingContext() async throws {
         let page = Page(
             html: """
@@ -732,6 +915,81 @@ struct FramePolicyTests {
         #expect(FramePolicyProtocol.submissions.withLock { $0 } == ["GET /save?q=updated"])
     }
 
+    @Test(arguments: ["load", "message"])
+    func locationNavigationKeepsTheFrameAndItsDeclaredOrigin(_ event: String) async throws {
+        FramePolicyProtocol.reset()
+        let session = BrowserSession(configuration: FramePolicyProtocol.configuration())
+        let page = Page(
+            html: """
+                <iframe src="https://child.example.test/forward?\(event)" allow=ch-ua-high-entropy-values></iframe>
+                <script>
+                const frame = document.querySelector("iframe"), proxy = frame.contentWindow;
+                frame.onload = () => {
+                  if (frame.contentWindow !== proxy || proxy.closed) return;
+                  try { document.title = proxy.origin; }
+                  catch { proxy.postMessage("continue", "*"); }
+                };
+                </script>
+                """,
+            url: embedder
+        )
+        defer { page.close() }
+        try await page.prepare(session: session)
+        let frame = try #require(page.inlineFrames.values.first)
+        if event == "message" {
+            let update = try await page.runDueTask(session: session)
+            #expect(update?.navigation == nil)
+            let end = ContinuousClock.now + .seconds(4)
+            while frame.isLoading, ContinuousClock.now < end {
+                if try await page.runDueTask(session: session) == nil {
+                    try await Task.sleep(for: .milliseconds(5))
+                }
+            }
+        }
+        #expect(page.title == "https://embedder.example.test")
+        #expect(page.url == embedder)
+        #expect(frame.page.url.path == "/arrived")
+        #expect(frame.page.framePolicy?.network?.clientHints.policy?.allowsHighEntropyValues == false)
+        #expect(page.nextTaskDeadline == nil)
+        #expect(
+            FramePolicyProtocol.requests.withLock { $0 } == [
+                "child.example.test/forward", "embedder.example.test/arrived",
+            ]
+        )
+        #expect(FramePolicyProtocol.headers.withLock { $0["/arrived"] } == "https://child.example.test/")
+    }
+
+    @Test func pendingScriptInOldFrameDoesNotBlockReplacement() async throws {
+        FramePolicyProtocol.reset()
+        let session = BrowserSession(configuration: FramePolicyProtocol.configuration())
+        let page = try await Page.load(
+            embedder.appendingPathComponent("pending"),
+            session: session,
+            waitingFor: .windowLoad(timeout: .seconds(4))
+        )
+        defer { page.close() }
+        #expect(page.inlineFrames.values.first?.page.url.path == "/arrived")
+        #expect(page.nextTaskDeadline == nil)
+    }
+
+    @Test(arguments: ["frame-src 'self'", "frame-src https://child.example.test"])
+    func childLocationStillChecksEmbeddingPolicies(_ policy: String) async throws {
+        FramePolicyProtocol.reset()
+        let session = BrowserSession(configuration: FramePolicyProtocol.configuration())
+        let page = Page(
+            html: """
+                <iframe srcdoc="<script>location.assign('https://child.example.test/deny')</script>"></iframe>
+                """,
+            url: embedder
+        )
+        defer { page.close() }
+        try await page.prepare(session: session, policyHeaders: [policy])
+        let requests = FramePolicyProtocol.requests.withLock { $0 }
+        #expect(requests == (policy == "frame-src 'self'" ? [] : ["child.example.test/deny"]))
+        #expect(page.inlineFrames.values.first?.page.url == embedder)
+        #expect(page.nextTaskDeadline == nil)
+    }
+
     @Test("The iframe referrer attribute takes priority over document policy")
     func frameRequestReferrer() async throws {
         FramePolicyProtocol.reset()
@@ -815,6 +1073,26 @@ private final class FramePolicyProtocol: URLProtocol, @unchecked Sendable {
         guard url.path != "/held" else { return }
         let response: HTTPURLResponse
         switch (url.host, url.path) {
+        case ("embedder.example.test", "/document/allow"), ("embedder.example.test", "/document/deny"):
+            response = makeResponse(
+                url,
+                200,
+                [
+                    "Content-Type": "text/html",
+                    "Accept-CH": "Sec-CH-UA-Arch, Sec-CH-Viewport-Width, Sec-CH-DPR, "
+                        + "Sec-CH-Prefers-Color-Scheme, Sec-CH-Prefers-Reduced-Transparency",
+                    "Permissions-Policy":
+                        #"ch-ua-arch=(self "https://child.example.test"), ch-ua-mobile=(), ch-ua-high-entropy-values=()"#,
+                ]
+            )
+        case ("child.example.test", "/embedded"):
+            response = makeResponse(
+                url,
+                200,
+                ["Content-Type": "text/html", "Accept-CH": "Sec-CH-UA-Bitness"]
+            )
+        case (_, "/child.css"), (_, "/parent.css"):
+            response = makeResponse(url, 200, ["Content-Type": "text/css"])
         case ("child.example.test", "/redirect"):
             response = makeResponse(url, 302, ["Location": "https://blocked.example.test/final"])
         case ("child.example.test", "/redirect-referrer"):
@@ -867,6 +1145,44 @@ private final class FramePolicyProtocol: URLProtocol, @unchecked Sendable {
             response = makeResponse(url, 200)
         }
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        if url.path == "/document/allow" || url.path == "/document/deny" {
+            let allow = url.lastPathComponent == "allow" ? "allow=ch-ua-arch" : ""
+            let html = """
+                <link rel=stylesheet href=/parent.css>
+                <script>onmessage = event => document.title = event.data</script>
+                <iframe src=https://child.example.test/embedded \(allow)></iframe>
+                """
+            client?.urlProtocol(self, didLoad: Data(html.utf8))
+        }
+        if url.path == "/embedded" {
+            let html = """
+                <link rel=stylesheet href=/child.css>
+                <script>navigator.userAgentData.getHighEntropyValues(['architecture']).then(
+                  values => parent.postMessage(Object.keys(values).sort().join(','), '*')
+                )</script>
+                """
+            client?.urlProtocol(self, didLoad: Data(html.utf8))
+        }
+        if url.path == "/view" {
+            var html = """
+                <meta http-equiv="Content-Security-Policy" content="connect-src 'self'">
+                <base href="/assets/">
+                """
+            if url.query == "dynamic" {
+                html += """
+                    <script>onmessage = () => {
+                      document.querySelector("base").setAttribute("href", "/moved/");
+                      history.replaceState(null, "", "/updated");
+                      parent.postMessage("ready", "*");
+                    }</script>
+                    """
+            }
+            client?.urlProtocol(self, didLoad: Data(html.utf8))
+        }
+        if url.lastPathComponent == "result" {
+            let restricted = request.value(forHTTPHeaderField: "sec-ch-ua-mobile") == nil
+            client?.urlProtocol(self, didLoad: Data((restricted ? "restricted" : "enabled").utf8))
+        }
         if url.path == "/notify" {
             let html = "<script>top.postMessage('ready', '*')</script>"
             client?.urlProtocol(self, didLoad: Data(html.utf8))
@@ -886,6 +1202,29 @@ private final class FramePolicyProtocol: URLProtocol, @unchecked Sendable {
                   const port = e.ports[0];
                   e.source.postMessage(port ? e.data.value : e.data, e.origin);
                   if (port && port === e.data.port) port.postMessage('port');
+                };
+                </script>
+                """
+            client?.urlProtocol(self, didLoad: Data(html.utf8))
+        }
+        if url.path == "/document/pending" {
+            let html = """
+                <iframe srcdoc="<script>
+                    const pending = document.createElement('script');
+                    pending.src = '/held';
+                    document.head.appendChild(pending);
+                    location.href = '/arrived';
+                </script>"></iframe>
+                """
+            client?.urlProtocol(self, didLoad: Data(html.utf8))
+        }
+        if url.path == "/forward" {
+            let html = """
+                <script>
+                window.on\(url.query == "message" ? "message" : "load") = () => {
+                    setTimeout(() => parent.postMessage("stale", "*"), 60000);
+                    document.location = "/superseded";
+                    location.replace("https://embedder.example.test/arrived");
                 };
                 </script>
                 """
@@ -962,7 +1301,10 @@ private final class FramePolicyProtocol: URLProtocol, @unchecked Sendable {
                   function size() { return innerWidth + 'x' + innerHeight + '@' + screen.width; }
                   screen.orientation.onchange = () => document.title += '/' + size();
                   document.title = size();
-                  window.addEventListener('resize', () => document.title += '/' + size());
+                  window.addEventListener('resize', () => {
+                    document.title += '/' + size();
+                    fetch('/resized');
+                  });
                 </script>
                 """
             client?.urlProtocol(self, didLoad: Data(html.utf8))

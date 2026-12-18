@@ -333,6 +333,142 @@ final class BrowserSessionTests: XCTestCase {
         super.tearDown()
     }
 
+    func testCriticalClientHintsRestartTheOriginalNavigationOnlyOnce() async throws {
+        let start = URL(string: "https://first.example.test/start")!
+        let final = URL(string: "https://second.example.test/end")!
+        let session = BrowserSession(configuration: configuration())
+        let requests = Mutex<[URLRequest]>([])
+        StubURLProtocol.handler = { request in
+            let count = requests.withLock {
+                $0.append(request)
+                return $0.count
+            }
+            if request.url == start { return response(start, 302, ["Location": final.absoluteString]) }
+            let hint = count <= 2 ? "Sec-CH-UA-Arch" : "Sec-CH-UA-Bitness"
+            return response(final, 200, ["Accept-CH": hint, "Critical-CH": hint])
+        }
+        let document = try await session.navigate(to: start)
+        XCTAssertEqual(document.acceptedClientHints, [.uaBitness])
+        XCTAssertEqual(document.url, final)
+        XCTAssertTrue(document.redirected)
+        let sent = requests.withLock { $0 }
+        XCTAssertEqual(sent.compactMap(\.url), [start, final, start, final])
+        XCTAssertTrue(sent.dropLast().allSatisfy { $0.value(forHTTPHeaderField: "Sec-CH-UA-Arch") == nil })
+        XCTAssertNotNil(sent.last?.value(forHTTPHeaderField: "Sec-CH-UA-Arch"))
+        XCTAssertTrue(sent.allSatisfy { $0.value(forHTTPHeaderField: "Sec-CH-UA") != nil })
+    }
+
+    func testClientHintsApplyPerRedirectAndStayOutOfPreflight() async throws {
+        let client = URL(string: "https://a.example.test/")!
+        let remote = URL(string: "https://b.example.test/resource")!
+        let session = BrowserSession(configuration: configuration())
+        let context = ClientHintContext(policy: ClientHintPolicy(url: client), requested: [.uaArch])
+        let methods = Mutex<[String]>([])
+        StubURLProtocol.handler = { request in
+            let url = request.url!
+            methods.withLock { $0.append(request.httpMethod!) }
+            if url == client {
+                XCTAssertNotNil(request.value(forHTTPHeaderField: "Sec-CH-UA-Arch"))
+                return response(url, 302, ["Location": remote.absoluteString])
+            }
+            XCTAssertNil(request.value(forHTTPHeaderField: "Sec-CH-UA-Arch"))
+            XCTAssertNil(request.value(forHTTPHeaderField: "DPR"))
+            var fields = ["Access-Control-Allow-Origin": "*", "Accept-CH": "Sec-CH-UA-Arch"]
+            if request.httpMethod == "OPTIONS" {
+                XCTAssertNil(request.value(forHTTPHeaderField: "Sec-CH-UA"))
+                XCTAssertEqual(request.value(forHTTPHeaderField: "Access-Control-Request-Headers"), "x-test")
+                fields["Access-Control-Allow-Headers"] = "X-Test"
+            } else {
+                XCTAssertNotNil(request.value(forHTTPHeaderField: "Sec-CH-UA"))
+            }
+            return response(url, 200, fields)
+        }
+        var headers = AuthorRequestHeaders()
+        for name in [
+            "DPR", "Save-Data", "Device-Memory", "Width", "Viewport-Width", "Sec-CH-UA-Arch", "X-Test",
+        ] {
+            headers.combine(try XCTUnwrap(FetchHeader(name: name, value: "spoof")))
+        }
+        let stream = try await session.fetchScriptStream(
+            client,
+            from: client,
+            headers: headers,
+            clientHints: context
+        )
+        XCTAssertTrue(stream.head.isCORS)
+        XCTAssertEqual(methods.withLock { $0 }, ["GET", "OPTIONS", "GET"])
+    }
+
+    func testOnlyCredentialedSameOriginSubresourcesCanClearClientHints() async throws {
+        let first = URL(string: "https://app.example.test/")!
+        let other = URL(string: "https://remote.example.test/")!
+        let session = BrowserSession(configuration: configuration())
+        StubURLProtocol.handler = { request in
+            let url = request.url!
+            if url.path == "/grant" { return response(url, 200, ["Accept-CH": "Sec-CH-UA-Arch"]) }
+            if url.path == "/clear" {
+                var fields = ["Clear-Site-Data": "\"clientHints\""]
+                fields["Access-Control-Allow-Origin"] = request.value(forHTTPHeaderField: "Origin")
+                fields["Access-Control-Allow-Credentials"] = "true"
+                return response(url, 200, fields)
+            }
+            return response(url, 200, [:])
+        }
+        _ = try await session.navigate(to: first.appending(path: "grant"))
+        let clear = first.appending(path: "clear")
+        _ = try await session.fetchForScript(clear, from: first, credentials: .omit)
+        _ = try await session.fetchForScript(clear, from: other, credentials: .include)
+        _ = try await session.fetchScriptStream(clear, from: first, topLevel: other)
+        let parent = ClientHintPolicy(url: other)
+        let frame = ClientHintPolicy(
+            url: first,
+            inherited: parent.inherited(for: first, allow: nil, src: first)
+        )
+        _ = try await session.fetch(clear, topLevel: first, clientHints: ClientHintContext(policy: frame))
+        let retained = try await session.navigate(to: first)
+        XCTAssertEqual(retained.acceptedClientHints, [.uaArch])
+        _ = try await session.fetchForScript(clear, from: first)
+        let cleared = try await session.navigate(to: first)
+        XCTAssertTrue(cleared.acceptedClientHints.isEmpty)
+    }
+
+    func testOnlyTopLevelSecureNavigationsNegotiateClientHints() async throws {
+        let url = URL(string: "https://app.example.test/page")!
+        let session = BrowserSession(configuration: configuration())
+        let requests = Mutex<[URLRequest]>([])
+        StubURLProtocol.handler = { request in
+            requests.withLock { $0.append(request) }
+            return response(
+                request.url!,
+                200,
+                ["Accept-CH": "Sec-CH-UA-Arch", "Critical-CH": "Sec-CH-UA-Arch"]
+            )
+        }
+        var restricted = ClientHintContext.navigation
+        restricted.isSecureContext = false
+        let denied = try await session.navigate(to: url, clientHints: restricted)
+        XCTAssertTrue(denied.acceptedClientHints.isEmpty)
+        let insecure = try await session.navigate(to: URL(string: "http://app.example.test/")!)
+        XCTAssertTrue(insecure.acceptedClientHints.isEmpty)
+        var worker = ClientHintContext(policy: ClientHintPolicy(url: url), requested: [.uaArch])
+        worker.isWorkerRequest = true
+        _ = try await session.fetchForScript(url, from: url, clientHints: worker)
+        _ = try await session.fetch(url, topLevel: url)
+        let context = ClientHintContext(policy: ClientHintPolicy(url: url))
+        let image = try await session.fetch(url, topLevel: url, clientHints: context)
+        XCTAssertTrue(image.acceptedClientHints.isEmpty)
+        let sent = requests.withLock { $0 }
+        XCTAssertEqual(
+            sent.map { $0.value(forHTTPHeaderField: "Sec-CH-UA") != nil },
+            [false, false, false, false, true]
+        )
+        StubURLProtocol.handler = { request in
+            XCTAssertNil(request.value(forHTTPHeaderField: "Sec-CH-UA-Arch"))
+            return response(url, 200, [:])
+        }
+        _ = try await session.navigate(to: url)
+    }
+
     func testCachedResponseTransfersNoBytes() async throws {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.requestCachePolicy = .returnCacheDataDontLoad
@@ -630,7 +766,7 @@ final class BrowserSessionTests: XCTestCase {
                 )
                 return first
                     ? response(url, status, ["Location": "/done", "Set-Cookie": "lax=1; SameSite=Lax"])
-                    : response(url, 200, [:])
+                    : response(url, 200, ["Accept-CH": "Sec-CH-UA-Arch", "Critical-CH": "Sec-CH-UA-Arch"])
             }
             let log = NetworkLog()
             log.isRecording = true
@@ -641,6 +777,7 @@ final class BrowserSessionTests: XCTestCase {
                 formPost: form
             )
             XCTAssertEqual(result.navigationContext, .crossSite)
+            XCTAssertEqual(result.acceptedClientHints, [.uaArch])
             XCTAssertEqual(log.snapshot.map(\.method), ["POST", preservesPost ? "POST" : "GET"])
             XCTAssertEqual(
                 log.snapshot.last?.requestHeaders["content-type"],

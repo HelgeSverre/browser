@@ -152,7 +152,7 @@ extension ScriptBridge {
         case .external(let source):
             // Capture both the URL and fetch settings before later mutations.
             let address = source.isEmpty ? "" : URLRecord.parse(source, base: documentBaseURL)?.href ?? ""
-            scriptLoader.enqueue(script, element: node, address: address, base: location.url, policy: policy)
+            loader.enqueue(script, element: node, address: address, base: location.url, policy: policy)
         case .inline(let text):
             guard policy.allowsInlineScript(nonce: script.nonce) else {
                 reportHandlerDiagnostic(.scriptPolicyRejected)
@@ -179,7 +179,7 @@ extension ScriptBridge {
             return
         }
         do {
-            try scriptLoader.registerImportMap(source, base: base)
+            try modules.registerImportMap(source, base: base)
         } catch JSError.syntax {
             reportHandlerDiagnostic(.scriptSyntaxFailure)
         } catch {

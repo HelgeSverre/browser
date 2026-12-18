@@ -5,6 +5,14 @@ import Testing
 
 @Suite("CSS cascade")
 struct StyleSheetTests {
+    @Test func mediaSerializationPreservesRangeTokens() throws {
+        let rule = try #require(
+            StyleSheet.cssRule("@media (width<=600px), (width < = 600px) {}", viewportWidth: 320)
+        )
+        #expect(rule.mediaText == "(width <= 600px), (width < = 600px)")
+        #expect(rule.mediaQueries.map { MediaQuery($0).matches(viewportWidth: 320) } == [true, false])
+    }
+
     @Test func animationListsCascadeAsLonghandsAfterVariableSubstitution() {
         let sheet = StyleSheet(
             """

@@ -7,13 +7,17 @@ enum Navigator: String {
     case window = "Navigator"
     case worker = "WorkerNavigator"
 
-    func install(in context: JSContext) {
+    func install(
+        in context: JSContext,
+        timers: ScriptTimers,
+        isSecureContext: Bool,
+        allowsHighEntropyValues: Bool
+    ) {
         let preferred = Locale.preferredLanguages
         let languages = preferred.isEmpty ? [Locale.current.identifier(.bcp47)] : preferred
         // Use the realm's intrinsic before any script can replace Object.freeze.
         let frozen = Result {
-            let object = context.globalObject["Object"] ?? .undefined
-            let freeze = try context.callback(from: context.property("freeze", of: object))
+            let freeze = try context.objectFreeze().get()
             let array = try context.makeArray(languages.map(JSValue.string))
             return try context.invoke(freeze, arguments: [array])
         }
@@ -37,6 +41,15 @@ enum Navigator: String {
             attribute("languages") { try frozen.get() }
             // HTML reports online unless the environment is known to be offline.
             attribute("onLine") { .boolean(true) }
+            let data = NavigatorUAData.install(
+                in: context,
+                timers: timers,
+                allowsHighEntropyValues: allowsHighEntropyValues
+            )
+            if isSecureContext {
+                attribute("userAgentData") { try data.get() }
+                attribute("deviceMemory") { .number(ClientHintPreferences.deviceMemory) }
+            }
             if self == .window {
                 attribute("vendor") { .string("") }
                 context.setGlobal("clientInformation", value: .object(navigator))

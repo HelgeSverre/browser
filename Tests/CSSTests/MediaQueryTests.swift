@@ -4,6 +4,29 @@ import Testing
 
 @Suite("Viewport media queries")
 struct MediaQueryTests {
+    @Test func defaultDisplayPreferences() {
+        for feature in ["prefers-reduced-motion", "prefers-reduced-transparency", "prefers-contrast"] {
+            #expect(MediaQuery("(\(feature): no-preference)").matches(viewportWidth: 360))
+            #expect(MediaQuery("not (\(feature))").matches(viewportWidth: 360))
+            #expect(!MediaQuery("not (\(feature): none)").matches(viewportWidth: 360))
+        }
+        #expect(
+            MediaQuery("(prefers-color-scheme) and (prefers-color-scheme: light)").matches(viewportWidth: 360)
+        )
+        #expect(!MediaQuery("not (prefers-color-scheme: no-preference)").matches(viewportWidth: 360))
+        #expect(MediaQuery("(forced-colors: none)").matches(viewportWidth: 360))
+        #expect(MediaQuery("not (forced-colors)").matches(viewportWidth: 360))
+        #expect(!MediaQuery("not (forced-colors: more)").matches(viewportWidth: 360))
+        for value in ["less", "custom", "more"] {
+            #expect(MediaQuery("not (prefers-contrast: \(value))").matches(viewportWidth: 360))
+        }
+        let contrast = MediaQuery(
+            "(prefers-contrast) and (prefers-contrast: more) and (forced-colors: none)",
+            preferences: .init(increasedContrast: true)
+        )
+        #expect(contrast.matches(viewportWidth: 360))
+    }
+
     @Test("legacy minimum and maximum width conditions include their boundaries")
     func legacyBounds() {
         #expect(MediaQuery("(min-width: 40em)").matches(viewportWidth: 640))
@@ -23,6 +46,8 @@ struct MediaQueryTests {
 
     @Test("comma alternatives, media types, only, not, and intersections are evaluated")
     func alternativesAndOperators() {
+        #expect(MediaQuery(" ").matches(viewportWidth: 800))
+        #expect(!MediaQuery("print, ").matches(viewportWidth: 800))
         #expect(MediaQuery("print, screen and (width >= 50em)").matches(viewportWidth: 800))
         #expect(!MediaQuery("print, screen and (width > 50em)").matches(viewportWidth: 800))
         #expect(MediaQuery("only screen and (min-width: 1px)").matches(viewportWidth: 800))

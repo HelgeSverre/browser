@@ -496,13 +496,13 @@ struct ResourceLoadingTests {
         #expect(log.snapshot.last?.navigationID == current.navigationID)
     }
 
-    @Test(arguments: ["same-origin", "cors"])
-    func crossOriginPostRedirectRespectsRequestMode(mode: String) async throws {
+    @Test(arguments: ["same-origin", "cors"], ["default", "no-store"])
+    func crossOriginPostRedirectRespectsRequestMode(mode: String, cache: String) async throws {
         let session = moduleSession()
         let page = Page(
             html: """
                 <script>
-                  fetch('/move-away', {method: 'POST', mode: '\(mode)', body: 'private'})
+                  fetch('/move-away', {method: 'POST', mode: '\(mode)', cache: '\(cache)', body: 'private'})
                     .catch(error => document.title = error.name);
                 </script>
                 """,
@@ -514,6 +514,49 @@ struct ResourceLoadingTests {
         // A CORS request can follow the redirect, but its response lacks permission.
         let expected = mode == "cors" ? ["/move-away", "/blocked"] : ["/move-away"]
         #expect(ModuleLoadingProtocol.paths == expected)
+        // The browser's cache directives must not trigger a CORS preflight.
+        #expect(ModuleLoadingProtocol.requests.withLock { $0.allSatisfy { $0.httpMethod == "POST" } })
+    }
+
+    @Test func noStoreFetchBypassesTheCacheAcrossRedirectsWithoutReplacingAnEntry() async throws {
+        let visits = Mutex(0)
+        try await withLoopbackServer { line, headers, _ in
+            let control = headers["cache-control"] ?? "-"
+            let pragma = headers["pragma"] ?? "-"
+            if line.hasPrefix("GET /start ") {
+                guard control == "no-cache", pragma == "no-cache" else { return ("400 Bad Request", "") }
+                return ("307 Temporary Redirect\r\nLocation: /item", "")
+            }
+            let visit = visits.withLock {
+                $0 += 1
+                return $0
+            }
+            return ("200 OK\r\nCache-Control: max-age=600", "\(visit):\(control)/\(pragma)")
+        } run: { url in
+            let session = BrowserSession()
+            let page = Page(
+                html: """
+                    <script>
+                    (async () => {
+                      const read = async (...args) => (await fetch(...args)).text();
+                      const request = new Request('/start', {cache: 'no-store'});
+                      const headers = {'Cache-Control': 'max-age=99', Pragma: 'custom'};
+                      document.title = [
+                        await read('/item'),
+                        await read(request.clone()),
+                        await read('/item', {cache: 'no-store', headers}),
+                        await read('/item')
+                      ].join('|');
+                    })().catch(e => document.title = e.name);
+                    </script>
+                    """,
+                url: url
+            )
+            defer { page.close() }
+            try await page.prepare(session: session)
+            try await drainImports(on: page, session: session)
+            #expect(page.title == "1:-/-|2:no-cache/no-cache|3:max-age=99/custom|1:-/-")
+        }
     }
 
     @Test func bufferedFetchUploadsPreserveTheRequestBytesAndMediaType() async throws {

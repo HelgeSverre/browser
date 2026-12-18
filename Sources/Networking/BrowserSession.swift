@@ -38,6 +38,8 @@ public struct Response: Sendable {
     /// Fetch's internal response policy applies even when CORS does not expose the header to script.
     package let referrerPolicy: ReferrerPolicy?
     public let navigationContext: NavigationContext
+    package fileprivate(set) var navigationTiming: NavigationFetchTiming?
+    package var acceptedClientHints: Set<ClientHint> = []
     package fileprivate(set) var redirected = false
     package fileprivate(set) var crossedOrigin = false
     package fileprivate(set) var isCORS = false
@@ -139,19 +141,15 @@ public struct CookieView: Sendable {
 /// shared cookie store.
 public actor BrowserSession {
     /// Shared by HTTP requests and the document and worker navigator bindings.
-    package static let platform = "macOS"
-    package static let userAgent: String = {
-        let bundle = Bundle.main
-        guard bundle.object(forInfoDictionaryKey: "CFBundleName") as? String == "Browser",
-            let version = bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
-        else { return "Browser (\(platform))" }
-        return "Browser/\(version) (\(platform))"
-    }()
+    package static let platform = UserAgentIdentity.current.platform
+    package static let userAgent = UserAgentIdentity.current.userAgent
 
     // Fetch's HTTP-redirect fetch algorithm rejects the next hop after twenty redirects.
     private static let maximumRedirects = 20
     private let session: URLSession
     private var cookieStore = CookieStore()
+    private var clientHints = ClientHintStore()
+    private let networkHints = NetworkHints()
     private var preflights = CORSPreflightCache()
     /// Each loader paces its queue using the session's connection setting.
     /// URLSession still manages connections and multiplexing for each host.
@@ -170,6 +168,7 @@ public actor BrowserSession {
         copied.httpShouldSetCookies = false
         copied.httpCookieStorage = nil
         copied.urlCredentialStorage = nil
+        if let cache = copied.urlCache { copied.urlCache = SessionCache(cache) }
         // A nonpositive value must not leave queued work unable to start.
         requestConcurrency = max(1, copied.httpMaximumConnectionsPerHost)
         session = URLSession(configuration: copied)
@@ -253,7 +252,9 @@ public actor BrowserSession {
         maxBytes: Int = .max,
         inspector: NetworkLog.Source? = nil,
         formPost: FormPost? = nil,
-        opaqueInitiator: Bool = false
+        opaqueInitiator: Bool = false,
+        clientHints: ClientHintContext? = nil,
+        timingForDocument: Bool = false
     ) async throws -> Response {
         // An off-site child cannot submit with the top-level document's
         // SameSite privileges, even when the action points back to that site.
@@ -274,11 +275,14 @@ public actor BrowserSession {
             site: site,
             secureContext: secureContext ?? topLevel,
             kind: topLevel == nil ? .navigation : .subresource,
+            topLevel: opaqueInitiator ? nil : topLevel,
             requestPolicy: requestPolicy,
             form: formPost.map { FormRequest($0, from: initiator) },
             referrer: initiator.map { RequestReferrer($0, policy: referrerPolicy) },
             maxBytes: maxBytes,
-            inspector: inspector
+            inspector: inspector,
+            clientHints: clientHints,
+            timingForDocument: timingForDocument
         ).response
     }
 
@@ -294,7 +298,8 @@ public actor BrowserSession {
         inspector: NetworkLog.Source? = nil,
         referrerPolicy: ReferrerPolicy? = nil,
         formPost: FormPost? = nil,
-        opaqueInitiator: Bool = false
+        opaqueInitiator: Bool = false,
+        clientHints: ClientHintContext? = nil
     ) async throws -> Response {
         // RFC 6265bis §5.2.1 uses the sandboxed document's URL for its
         // cookie site. An opaque origin sends Origin: null and no Referer.
@@ -318,7 +323,8 @@ public actor BrowserSession {
             form: formPost.map { FormRequest($0, from: provenance.initiator) },
             referrer: referrer,
             downloadFolder: downloadFolder,
-            inspector: inspector
+            inspector: inspector,
+            clientHints: clientHints
         ).response
     }
 
@@ -329,7 +335,8 @@ public actor BrowserSession {
         from documentURL: URL,
         credentials: ScriptCredentials = .sameOrigin,
         requestPolicy: ResourceRequestPolicy? = nil,
-        inspector: NetworkLog.Source? = nil
+        inspector: NetworkLog.Source? = nil,
+        clientHints: ClientHintContext? = nil
     ) async throws -> Response {
         try await fetchScriptResource(
             url,
@@ -337,7 +344,8 @@ public actor BrowserSession {
             credentials: credentials,
             referrer: nil,
             requestPolicy: requestPolicy,
-            inspector: inspector
+            inspector: inspector,
+            clientHints: clientHints
         )
     }
 
@@ -351,7 +359,8 @@ public actor BrowserSession {
         requestPolicy: ResourceRequestPolicy?,
         opaqueImport: Bool = false,
         method: FetchMethod = .get,
-        inspector: NetworkLog.Source? = nil
+        inspector: NetworkLog.Source? = nil,
+        clientHints: ClientHintContext? = nil
     ) async throws -> Response {
         try await scriptRequest(
             url,
@@ -361,7 +370,8 @@ public actor BrowserSession {
             requestPolicy: requestPolicy,
             opaqueImport: opaqueImport,
             method: method,
-            inspector: inspector
+            inspector: inspector,
+            clientHints: clientHints
         ).response
     }
 
@@ -376,8 +386,10 @@ public actor BrowserSession {
         requestPolicy: ResourceRequestPolicy? = nil,
         method: FetchMethod = .get,
         headers: AuthorRequestHeaders = .init(),
+        cacheMode: FetchCacheMode = .default,
         inspector: NetworkLog.Source? = nil,
-        maxBytes: Int = .max
+        maxBytes: Int = .max,
+        clientHints: ClientHintContext? = nil
     ) async throws -> ResponseStream {
         let transfer = try await scriptRequest(
             url,
@@ -389,9 +401,11 @@ public actor BrowserSession {
             opaqueImport: false,
             method: method,
             headers: headers,
+            cacheMode: cacheMode,
             inspector: inspector,
             streaming: true,
-            maxBytes: maxBytes
+            maxBytes: maxBytes,
+            clientHints: clientHints
         )
         return ResponseStream(
             head: transfer.response,
@@ -417,9 +431,11 @@ public actor BrowserSession {
         opaqueImport: Bool,
         method: FetchMethod,
         headers: AuthorRequestHeaders = .init(),
+        cacheMode: FetchCacheMode = .default,
         inspector: NetworkLog.Source?,
         streaming: Bool = false,
-        maxBytes: Int = .max
+        maxBytes: Int = .max,
+        clientHints: ClientHintContext? = nil
     ) async throws -> Transfer {
         let script: ScriptRequest
         do {
@@ -427,6 +443,7 @@ public actor BrowserSession {
                 documentURL: owner,
                 topLevel: topLevel,
                 credentials: opaqueImport ? .sameOrigin : credentials,
+                cacheMode: cacheMode,
                 method: opaqueImport ? .get : method,
                 headers: opaqueImport ? .init() : headers
             )
@@ -439,13 +456,15 @@ public actor BrowserSession {
             site: owner,
             secureContext: owner,
             kind: .subresource,
+            topLevel: topLevel ?? owner,
             requestPolicy: requestPolicy,
             script: script,
             referrer: referrer,
             opaqueImport: opaqueImport,
             streaming: streaming,
             maxBytes: maxBytes,
-            inspector: inspector
+            inspector: inspector,
+            clientHints: clientHints
         )
     }
 
@@ -454,6 +473,7 @@ public actor BrowserSession {
         site: URL?,
         secureContext: URL?,
         kind: RequestKind,
+        topLevel: URL? = nil,
         cachePolicy: URLRequest.CachePolicy = .useProtocolCachePolicy,
         requestPolicy: ResourceRequestPolicy?,
         script: ScriptRequest? = nil,
@@ -463,17 +483,25 @@ public actor BrowserSession {
         downloadFolder: URL? = nil,
         streaming: Bool = false,
         maxBytes: Int = .max,
-        inspector: NetworkLog.Source?
+        inspector: NetworkLog.Source?,
+        clientHints context: ClientHintContext?,
+        timingForDocument: Bool = false
     ) async throws -> Transfer {
         let cookieSite = site.flatMap(schemefulSite)
         let requiresHTTPS = kind == .subresource && secureContext?.scheme?.lowercased() == "https"
+        var hints = context ?? (kind == .navigation ? .navigation : nil)
+        hints?.network = networkHints
+        let document = kind == .navigation || timingForDocument
+        var restartTime: ContinuousClock.Instant?
+        var redirectStart: ContinuousClock.Instant?
+        var redirectEnd: ContinuousClock.Instant?
         var current = url
         var crossedSite = cookieSite == nil
         var redirects = 0
         var crossedOrigin = false
         var script = script
         var form = form
-        var referrer = referrer
+        var currentReferrer = referrer
         while true {
             let method = script?.method.name ?? (form?.post == nil ? "GET" : "POST")
             var hop: NetworkLog.Hop?
@@ -492,7 +520,10 @@ public actor BrowserSession {
                 let cookieContext: CookieContext =
                     crossedSite ? kind.crossSiteContext(for: method) : .sameSite
                 guard requestPolicy?.allows(current) ?? true else { throw BrowserSessionError.policyRejected }
-                var request = URLRequest(url: current, cachePolicy: cachePolicy)
+                var request = URLRequest(
+                    url: current,
+                    cachePolicy: restartTime != nil ? .reloadIgnoringLocalCacheData : cachePolicy
+                )
                 request.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
                 request.httpShouldHandleCookies = false
                 if !opaqueImport, let script {
@@ -501,7 +532,7 @@ public actor BrowserSession {
                     // method from the one the caller requested and the server authorized.
                     guard request.httpMethod == method else { throw BrowserSessionError.policyRejected }
                 }
-                let referer = referrer?.header(for: current)
+                let referer = currentReferrer?.header(for: current)
                 if let script, let check {
                     preflight = check
                     if !preflights.allows(check) {
@@ -520,7 +551,7 @@ public actor BrowserSession {
                 hop = inspector?.begin(current, method: method)
                 try Task.checkCancellation()
                 let sendsCredentials = script?.sendsCredentials ?? true
-                try form?.apply(to: &request, target: current, policy: referrer?.policy ?? .noReferrer)
+                try form?.apply(to: &request, target: current, policy: currentReferrer?.policy ?? .noReferrer)
                 if let header = referer {
                     request.setValue(header, forHTTPHeaderField: "Referer")
                 }
@@ -529,15 +560,28 @@ public actor BrowserSession {
                 {
                     request.setValue(header, forHTTPHeaderField: "Cookie")
                 }
+                // Recompute user-agent fields after preflight for each target. Only
+                // navigations consult the session cache. Other requests use the
+                // originating document's settings, including delegated permissions.
+                if let hints {
+                    let persisted = kind == .navigation ? clientHints.hints(for: current) : []
+                    for (hint, value) in hints.sent(for: current, persisted: persisted) {
+                        request.setValue(value, forHTTPHeaderField: hint.rawValue)
+                    }
+                }
                 hop?.prepare(&request)
                 let collector = ResponseCollector(
                     limit: max(0, maxBytes),
                     downloadFolder: downloadFolder,
                     transfers: downloadTransfers,
                     hop: hop,
-                    streaming: streaming
+                    streaming: streaming,
+                    allowCaching: script?.cacheMode != .noStore,
+                    networkHints: hints?.network,
+                    timingForDocument: document
                 )
                 let task = session.dataTask(with: request)
+                let fetchStart = ContinuousClock.now
                 let result = try await collector.load(task)
                 let http = result.response
                 let awaitingDecision = streaming || result.pending != nil
@@ -560,6 +604,47 @@ public actor BrowserSession {
                     throw BrowserSessionError.policyRejected
                 }
                 if sendsCredentials { cookieStore.receive(cookies, for: current, context: cookieContext) }
+                let hintNavigation =
+                    kind == .navigation && hints?.isSecureContext == true
+                    && hints?.isWorkerRequest == false
+                if hintNavigation && (http.isDownload || response.status == 401 || response.status == 407) {
+                    // Clear-Site-Data §3.2 applies to credentialed network responses
+                    // even when the response cannot opt in or restart navigation.
+                    if result.transaction?.resourceFetchType != .localCache {
+                        clientHints.clearIfRequested(by: response)
+                    }
+                } else if hintNavigation, let hints {
+                    let restart = clientHints.update(
+                        from: response,
+                        sent: request,
+                        available: hints.available(for: current)
+                    )
+                    // Client Hints Infrastructure §4.2 restarts the entire navigation
+                    // once. Never replay a POST, even after it redirected to GET.
+                    if restart && restartTime == nil && form == nil,
+                        session.configuration.requestCachePolicy != .returnCacheDataDontLoad
+                    {
+                        hop?.finish(received ?? response)
+                        restartTime = .now
+                        redirectStart = nil
+                        redirectEnd = nil
+                        current = url
+                        currentReferrer = referrer
+                        crossedSite = cookieSite == nil
+                        crossedOrigin = false
+                        redirects = 0
+                        continue
+                    }
+                    response.acceptedClientHints = clientHints.hints(for: current)
+                } else if response.headers["clear-site-data"] != nil, sendsCredentials, !crossedOrigin,
+                    script?.originHeader == nil, hints?.isSecureContext != false,
+                    hints?.policy?.isFirstParty != false,
+                    let origin = topLevel.flatMap(HTTPOrigin.init),
+                    secureContext.flatMap(HTTPOrigin.init) == origin, HTTPOrigin(current) == origin
+                {
+                    // An embedded origin cannot change its top-level opt-in.
+                    clientHints.clearIfRequested(by: response)
+                }
                 if let script, !opaqueImport {
                     response.headers = try script.exposedHeaders(fields)
                     response.isCORS = script.originHeader != nil
@@ -567,6 +652,16 @@ public actor BrowserSession {
                 guard let redirected = redirectURL(from: http, relativeTo: current) else {
                     response.redirected = redirects > 0
                     response.crossedOrigin = crossedOrigin
+                    if document, !awaitingDecision {
+                        response.navigationTiming = NavigationFetchTiming(
+                            restart: restartTime,
+                            redirectStart: crossedOrigin ? nil : redirectStart,
+                            redirectEnd: crossedOrigin ? nil : redirectEnd,
+                            redirectCount: crossedOrigin ? 0 : redirects,
+                            fetchStart: fetchStart,
+                            result: result
+                        )
+                    }
                     if awaitingDecision {
                         // Hand off only after policy and cookie processing. The collector
                         // owns the inspector hop until the body finishes or is cancelled.
@@ -580,6 +675,8 @@ public actor BrowserSession {
                     return Transfer(response: response, task: task, collector: collector)
                 }
                 redirects += 1
+                if redirectStart == nil { redirectStart = fetchStart }
+                redirectEnd = result.responseEnd
                 if (method == "POST" && [301, 302].contains(response.status))
                     || (response.status == 303 && method != "GET" && method != "HEAD")
                 {
@@ -587,7 +684,7 @@ public actor BrowserSession {
                     form?.post = nil
                 }
                 form?.redirect(from: current, to: redirected)
-                if let policy = response.referrerPolicy { referrer?.policy = policy }
+                if let policy = response.referrerPolicy { currentReferrer?.policy = policy }
                 guard redirects <= Self.maximumRedirects else { throw BrowserSessionError.tooManyRedirects }
                 crossedOrigin = crossedOrigin || HTTPOrigin(current) != HTTPOrigin(redirected)
                 hop?.finish(received ?? response)
@@ -1054,4 +1151,57 @@ private func splitCombinedSetCookie(_ text: String) -> [String] {
     }
     result.append(String(text[start...]).trimmingCharacters(in: .whitespaces))
     return result.filter { !$0.isEmpty }
+}
+
+/// Clear Site Data §3.2 only processes network responses. Filter the cached
+/// copy on read, before URLSession can merge it with a 304 or deliver a
+/// streaming head. Transaction metrics arrive too late for those responses.
+private final class SessionCache: URLCache, @unchecked Sendable {
+    private let backing: URLCache
+
+    init(_ backing: URLCache) {
+        self.backing = backing
+        super.init(memoryCapacity: backing.memoryCapacity, diskCapacity: 0, diskPath: nil)
+    }
+
+    override func storeCachedResponse(_ response: CachedURLResponse, for task: URLSessionDataTask) {
+        backing.storeCachedResponse(response, for: task)
+    }
+
+    override func removeCachedResponse(for task: URLSessionDataTask) {
+        backing.removeCachedResponse(for: task)
+    }
+
+    override func getCachedResponse(
+        for task: URLSessionDataTask,
+        completionHandler: @escaping @Sendable (CachedURLResponse?) -> Void
+    ) {
+        backing.getCachedResponse(for: task) { cached in
+            guard let cached, let http = cached.response as? HTTPURLResponse, let url = http.url,
+                let clear = http.value(forHTTPHeaderField: "Clear-Site-Data"),
+                ClientHintStore.requestsClear([clear]),
+                let fields = http.allHeaderFields as? [String: String]
+            else { return completionHandler(cached) }
+            // The clear also invalidates negotiation from that same response.
+            let filtered = fields.filter {
+                !["clear-site-data", "accept-ch", "critical-ch"].contains($0.key.lowercased())
+            }
+            guard
+                let response = HTTPURLResponse(
+                    url: url,
+                    statusCode: http.statusCode,
+                    httpVersion: nil,
+                    headerFields: filtered
+                )
+            else { return completionHandler(nil) }
+            completionHandler(
+                CachedURLResponse(
+                    response: response,
+                    data: cached.data,
+                    userInfo: cached.userInfo,
+                    storagePolicy: cached.storagePolicy
+                )
+            )
+        }
+    }
 }

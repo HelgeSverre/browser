@@ -162,6 +162,8 @@ private final class WorkerEndpoint {
         console = request.policy.network?.console
         runtime = DedicatedWorkerRuntime(
             isSecureContext: request.policy.isSecureContext,
+            allowsHighEntropyValues: request.policy.network?.clientHints.policy?.allowsHighEntropyValues
+                ?? true,
             storageKey: interfaces.ports.storageKey,
             console: console,
             hasDocumentOwner: hasDocumentOwner,

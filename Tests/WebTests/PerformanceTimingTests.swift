@@ -9,6 +9,44 @@ import Testing
     let session = BrowserSession()
     let origin = URL(string: "https://example.org/")!
 
+    @Test func navigationTimingFollowsTheDocumentAcrossRestartAndReload() async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [TimingProtocol.self]
+        let session = BrowserSession(configuration: configuration)
+        for reload in [false, true] {
+            let page = try await Page.load(
+                reload ? origin : origin.appending(path: "start"),
+                source: reload ? .userReload(.sameSite) : .direct,
+                session: session
+            )
+            defer { page.close() }
+            #expect(page.diagnostics.isEmpty)
+            #expect(page.title == "start/dom/load")
+            _ = try await page.evaluateConsole(
+                """
+                const snapshot = nav.toJSON();
+                const restarted = 0 < nav.criticalCHRestart && nav.criticalCHRestart <= nav.redirectStart &&
+                  nav.redirectCount === 1 && nav.redirectStart <= nav.redirectEnd && nav.redirectEnd <= nav.fetchStart;
+                const m = performance.mark("x", { startTime: 0 });
+                performance.measure("interval", "domInteractive", "loadEventEnd");
+                const all = performance.getEntries();
+                performance.clearMarks();
+                performance.clearMeasures();
+                if (snapshot.name === location.href && snapshot.entryType === "navigation" &&
+                    snapshot.criticalCHRestart === nav.criticalCHRestart &&
+                    snapshot.loadEventEnd >= nav.loadEventStart && snapshot.duration === nav.loadEventEnd &&
+                    all[0] === nav && all[1] === m && performance.getEntries().length === 1 &&
+                    performance.getEntriesByName(location.href, "navigation")[0] === nav &&
+                    !performance.getEntriesByName(location.href, "mark").length)
+                  document.title = nav.type + "/" + (restarted ? "restart" : String(nav.criticalCHRestart));
+                """,
+                in: page.console,
+                session: session
+            )
+            #expect(page.title == (reload ? "reload/0" : "navigate/restart"))
+        }
+    }
+
     @Test func lateScriptAndFramesUseTheDocumentClock() async throws {
         let clock = Mutex(ContinuousClock.now)
         let page = Page(html: "<title>ready</title>", url: origin)
@@ -142,11 +180,65 @@ import Testing
             """
             const p = self.performance;
             const mark = p.mark("navigationStart");
-            p.timeOrigin > 0 && mark.startTime >= 0 && mark.startTime <= p.now()
+            p.timeOrigin > 0 && mark.startTime >= 0 && mark.startTime <= p.now() &&
+              typeof PerformanceNavigationTiming === "undefined" && !p.getEntriesByType("navigation").length
             """
         )
         #expect(result == .value("true"))
         #expect(await worker.run("performance.getEntries()[0] === mark") == .value("true"))
         #expect(await DedicatedWorkerRuntime().run("performance.getEntries().length") == .value("0"))
+    }
+}
+
+private final class TimingProtocol: URLProtocol, @unchecked Sendable {
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func stopLoading() {}
+    override func startLoading() {
+        if request.url?.path == "/start" {
+            let redirect = HTTPURLResponse(
+                url: request.url!,
+                statusCode: 302,
+                httpVersion: nil,
+                headerFields: ["Location": "/"]
+            )!
+            client?.urlProtocol(self, didReceive: redirect, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocolDidFinishLoading(self)
+            return
+        }
+        let response = HTTPURLResponse(
+            url: request.url!,
+            statusCode: 200,
+            httpVersion: nil,
+            headerFields: [
+                "Content-Type": "text/html",
+                "Accept-CH": "Sec-CH-UA-Arch",
+                "Critical-CH": "Sec-CH-UA-Arch",
+            ]
+        )!
+        let body = """
+            <script>
+              const nav = performance.getEntriesByType("navigation")[0];
+              nav.criticalCHRestart = -1;
+              if (nav instanceof PerformanceNavigationTiming && nav instanceof PerformanceResourceTiming &&
+                  nav instanceof PerformanceEntry && nav.name === location.href && nav.startTime === 0 &&
+                  nav.duration === 0 && nav.domInteractive === 0 && nav.initiatorType === "navigation" &&
+                  nav.responseStatus === 200 && nav.responseEnd >= nav.responseStart &&
+                  nav.responseStart >= nav.requestStart && nav.requestStart >= nav.fetchStart)
+                document.title = "start";
+              document.addEventListener("DOMContentLoaded", () => {
+                if (nav.domInteractive >= nav.responseEnd && nav.domContentLoadedEventStart >= nav.domInteractive &&
+                    nav.domContentLoadedEventEnd === 0 && nav.domComplete === 0) document.title += "/dom";
+              });
+              addEventListener("load", () => {
+                if (nav.domContentLoadedEventEnd >= nav.domContentLoadedEventStart &&
+                    nav.domComplete >= nav.domContentLoadedEventEnd && nav.loadEventStart >= nav.domComplete &&
+                    nav.loadEventEnd === 0) document.title += "/load";
+              });
+            </script>
+            """
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(body.utf8))
+        client?.urlProtocolDidFinishLoading(self)
     }
 }

@@ -2,25 +2,75 @@ import CSS
 import DOM
 import Foundation
 import Graphics
+import ImageIO
 import Layout
+import UniformTypeIdentifiers
 
 /// A source set is chosen per element, even when several elements share
 /// the same fallback URL. Keep the DOM attributes and decoded image intact.
-struct ResponsiveImage: Hashable {
+struct ResponsiveImage: Equatable {
     let fallback: String?
     let srcset: String
     let sizes: String?
+    private let sources: [Source]
+
+    private struct Source: Equatable {
+        let srcset: String
+        let sizes: String?
+        let type: String?
+        let media: String?
+        let width: String?
+        let height: String?
+
+        init?(_ node: Node) {
+            guard node.tag == "source", node.namespace == .html, let srcset = node["srcset"] else {
+                return nil
+            }
+            self.srcset = srcset
+            sizes = node["sizes"]
+            type = node["type"]
+            media = node["media"]
+            width = node["width"]
+            height = node["height"]
+        }
+
+        private static let decoders = Set(CGImageSourceCopyTypeIdentifiers() as? [String] ?? [])
+
+        func matches(width: Double, preferences: MediaPreferences) -> Bool {
+            if let media, !media.asciiWhitespaceCollapsed.isEmpty,
+                !MediaQuery(media, preferences: preferences).matches(viewportWidth: width)
+            {
+                return false
+            }
+            guard let type else { return true }
+            let mime = type.prefix { $0 != ";" }.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if mime == "image/svg+xml" { return true }
+            guard mime.hasPrefix("image/"), let identifier = UTType(mimeType: mime)?.identifier else {
+                return false
+            }
+            return Self.decoders.contains(identifier)
+        }
+    }
 
     init?(_ node: Node) {
-        guard node.tag == "img", node.namespace == .html, let sources = node["srcset"] else { return nil }
+        guard node.tag == "img", node.namespace == .html else { return nil }
+        if let parent = node.parent, parent.tag == "picture", parent.namespace == .html {
+            sources = parent.children.prefix { $0 !== node }.compactMap(Source.init)
+        } else {
+            sources = []
+        }
+        guard !sources.isEmpty || node["srcset"] != nil || (node["sizes"] != nil && node["src"] != nil)
+        else { return nil }
         fallback = node.imageSource
-        srcset = sources
+        srcset = node["srcset"] ?? ""
         sizes = node["sizes"]
     }
 
     struct Candidate {
         let url: String
         let density: Double
+        let imageWidth: Int?
+        var dimensions: LayoutEngine.ImageDimensions?
 
         func adjusted(_ image: DecodedImage) -> DecodedImage {
             guard density != 1 else { return image }
@@ -33,9 +83,39 @@ struct ResponsiveImage: Hashable {
         }
     }
 
-    func select(for viewport: LayoutViewport?) -> Candidate? {
+    func select(for viewport: LayoutViewport?, preferences: MediaPreferences, autoWidth: Double?)
+        -> Candidate?
+    {
         let scale = viewport?.scale ?? 1
-        let width = sourceSize(in: viewport?.size ?? .zero)
+        let size = viewport?.size ?? .zero
+        func choose(_ set: String, sizes: String?, fallback: String?) -> Candidate? {
+            let explicit = sourceSize(sizes, in: size, preferences: preferences, autoWidth: autoWidth)
+            return candidate(
+                in: set,
+                fallback: fallback,
+                width: explicit ?? size.width,
+                scale: scale,
+                imageWidth: explicit.flatMap { Int(exactly: ($0 * scale).rounded(.up)) }
+            )
+        }
+        for source in sources where source.matches(width: size.width, preferences: preferences) {
+            if var candidate = choose(source.srcset, sizes: source.sizes ?? sizes, fallback: nil) {
+                if source.width != nil || source.height != nil {
+                    candidate.dimensions = (source.width, source.height)
+                }
+                return candidate
+            }
+        }
+        return choose(srcset, sizes: sizes, fallback: fallback)
+    }
+
+    private func candidate(
+        in srcset: String,
+        fallback: String?,
+        width: Double,
+        scale: Double,
+        imageWidth: Int?
+    ) -> Candidate? {
         var best: Candidate?
         var includeFallback = true
         // Prefer the least dense adequate candidate, otherwise the densest.
@@ -48,7 +128,7 @@ struct ResponsiveImage: Hashable {
                     return
                 }
             }
-            best = Candidate(url: url, density: density)
+            best = Candidate(url: url, density: density, imageWidth: imageWidth)
         }
 
         // HTML §4.8.4.3.10. Commas can be part of a URL (including data URLs).
@@ -119,19 +199,31 @@ struct ResponsiveImage: Hashable {
         }
     }
 
-    private func sourceSize(in viewport: CGSize) -> Double {
+    // The default 100vw participates in candidate selection. Only a
+    // matching sizes entry can supply a responsive image width hint.
+    private func sourceSize(
+        _ sizes: String?,
+        in viewport: CGSize,
+        preferences: MediaPreferences,
+        autoWidth: Double?
+    ) -> Double? {
+        guard let sizes else { return nil }
         let lengths = CSSLength(fontSize: 16, viewport: viewport)
-        for entry in splitTopLevel(sizes ?? "", separator: ",") {
+        for entry in splitTopLevel(sizes, separator: ",") {
             var parts = splitWhitespace(entry)
+            if parts.count == 1, parts[0].asciiLowercased == "auto", let autoWidth {
+                return autoWidth
+            }
             guard let length = parts.popLast(), !length.contains("%"),
                 let size = lengths.resolve(length, basis: viewport.width), size >= 0
             else { continue }
             if parts.isEmpty
-                || MediaQuery(parts.joined(separator: " ")).matches(viewportWidth: viewport.width)
+                || MediaQuery(parts.joined(separator: " "), preferences: preferences)
+                    .matches(viewportWidth: viewport.width)
             {
                 return size
             }
         }
-        return viewport.width
+        return nil
     }
 }

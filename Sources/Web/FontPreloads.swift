@@ -49,8 +49,10 @@ final class FontPreloads {
         available.removeAll()
     }
 
-    private static func eligible(_ node: Node, width: Double) -> Bool {
-        if let media = node["media"], !media.isEmpty, !MediaQuery(media).matches(viewportWidth: width) {
+    private static func eligible(_ node: Node, width: Double, preferences: MediaPreferences) -> Bool {
+        if let media = node["media"], !media.isEmpty,
+            !MediaQuery(media, preferences: preferences).matches(viewportWidth: width)
+        {
             return false
         }
         guard let type = node["type"], !type.isEmpty else { return true }
@@ -66,7 +68,7 @@ final class FontPreloads {
     func discover(_ node: Node, base: URL, width: Double, policy: ScriptPolicy) {
         guard node["as"]?.asciiLowercased == "font",
             let link = DocumentStyleSheets.Link(node, relation: .preload),
-            Self.eligible(node, width: width),
+            Self.eligible(node, width: width, preferences: policy.mediaPreferences),
             let url = URLRecord.resolve(link.href, relativeTo: base)
         else { return }
         let id = ObjectIdentifier(node)
@@ -103,7 +105,8 @@ final class FontPreloads {
         for node in nodes {
             let id = ObjectIdentifier(node)
             if let old = previous[id],
-                DocumentStyleSheets.Link(node, relation: .preload)?.href == old.href
+                DocumentStyleSheets.Link(node, relation: .preload)?.href == old.href,
+                Self.eligible(node, width: width, preferences: policy.mediaPreferences)
             {
                 previous.removeValue(forKey: id)
             }

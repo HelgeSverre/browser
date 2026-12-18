@@ -4,19 +4,39 @@ import JavaScript
 /// The buffer is in insertion order. Named measures resolve the last mark
 /// recorded, even when explicit start times would put a different mark last.
 final class PerformanceTimeline {
-    private enum Kind: String { case mark, measure }
+    private enum Kind: String { case mark, measure, navigation }
 
     private final class Entry {
         let kind: Kind
         let name: String
         let start: Double
-        let duration: Double
+        private let measuredDuration: Double
+        let navigation: NavigationTiming?
+        var duration: Double { navigation?.duration ?? measuredDuration }
 
         init(_ kind: Kind, name: String, start: Double, duration: Double = 0) {
             self.kind = kind
             self.name = name
             self.start = start
-            self.duration = duration
+            measuredDuration = duration
+            navigation = nil
+        }
+
+        init(_ navigation: NavigationTiming) {
+            kind = .navigation
+            name = navigation.name
+            start = 0
+            measuredDuration = 0
+            self.navigation = navigation
+        }
+
+        func json(in context: JSContext) throws -> JSObject {
+            let result = try context.makeObject()
+            result["name"] = .string(name)
+            result["entryType"] = .string(kind.rawValue)
+            result["startTime"] = .number(start)
+            result["duration"] = .number(duration)
+            return result
         }
 
         func matches(_ name: String?) -> Bool {
@@ -39,6 +59,7 @@ final class PerformanceTimeline {
     private var entries: [(value: Entry, object: JSObject)] = []
     private let entryPrototype: JSObject
     private let measurePrototype: JSObject
+    private var navigationPrototype: JSObject?
 
     init(context: JSContext, events: EventInterfaces, clock: PerformanceClock, isWindow: Bool) {
         self.context = context
@@ -52,12 +73,8 @@ final class PerformanceTimeline {
             interface.method("toJSON", length: 0) { [weak context] receiver, _ in
                 let entry = try Entry.read(receiver)
                 guard let context, case .object(let object) = receiver else { return .undefined }
-                let result = try context.makeObject()
-                result["name"] = .string(entry.name)
-                result["entryType"] = .string(entry.kind.rawValue)
-                result["startTime"] = .number(entry.start)
-                result["duration"] = .number(entry.duration)
-                result["detail"] = detail[object]
+                let result = try entry.json(in: context)
+                if entry.navigation == nil { result["detail"] = detail[object] }
                 return .object(result)
             }
         }
@@ -66,7 +83,52 @@ final class PerformanceTimeline {
             Self.installDetail($0, kind: .measure, detail: detail)
         }
         _ = markPrototype
+        if isWindow {
+            let resource = installTimingInterface(
+                "PerformanceResourceTiming",
+                inheriting: entryPrototype,
+                fields: NavigationTiming.resourceFields
+            )
+            navigationPrototype = installTimingInterface(
+                "PerformanceNavigationTiming",
+                inheriting: resource,
+                fields: NavigationTiming.navigationFields
+            )
+        }
         installPerformance(inheriting: events.targetPrototype)
+    }
+
+    private func installTimingInterface(_ name: String, inheriting parent: JSObject, fields: [String])
+        -> JSObject
+    {
+        context.installHostInterface(name, inheriting: parent) { [weak context] interface in
+            func timing(_ receiver: JSValue) throws -> NavigationTiming {
+                guard let timing = try Entry.read(receiver).navigation else {
+                    throw JSError.type("Expected a " + name)
+                }
+                return timing
+            }
+            for field in fields {
+                interface.getter(field) { try timing($0).value(for: field) }
+            }
+            interface.method("toJSON", length: 0) { receiver, _ in
+                let navigation = try timing(receiver)
+                guard let context else { return .undefined }
+                let result = try Entry.read(receiver).json(in: context)
+                for field in NavigationTiming.resourceFields + NavigationTiming.navigationFields {
+                    result[field] = navigation.value(for: field)
+                }
+                return .object(result)
+            }
+        }
+    }
+
+    func recordNavigation(_ timing: NavigationTiming) {
+        guard let navigationPrototype, entries.first?.value.navigation == nil else { return }
+        let entry = Entry(timing)
+        let object = context.makeHostObject(prototype: navigationPrototype)
+        object.hostState = entry
+        entries.insert((entry, object), at: 0)
     }
 
     private static func installDetail(_ interface: JSHostInterface, kind: Kind, detail: JSHostSlot) {
@@ -244,6 +306,12 @@ final class PerformanceTimeline {
             if Self.timingNames.contains(name) {
                 guard isWindow else { throw JSError.type("No navigation timing in workers") }
                 if name == "navigationStart" { return 0 }
+                if let timing = entries.first?.value.navigation,
+                    case .number(let time) = timing.value(for: name),
+                    time > 0
+                {
+                    return time
+                }
                 throw JSHostException("InvalidAccessError", "Unavailable navigation timing")
             }
             guard let mark = entries.last(where: { $0.value.kind == .mark && $0.value.matches(name) }) else {

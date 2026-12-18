@@ -81,7 +81,7 @@ final class ClientGeometry {
 
     /// Publish fresh measurements to image load handlers even if the next
     /// paint has not run yet. Never update a provisional script measurement.
-    func refreshImages(_ images: [String: DecodedImage], provider: @escaping (Node) -> DecodedImage?)
+    func refreshImages(_ images: [String: DecodedImage], provider: @escaping LayoutEngine.ImageProvider)
         -> ObjectIdentifier?
     {
         guard let layout else { return nil }

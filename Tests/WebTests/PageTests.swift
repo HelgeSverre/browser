@@ -927,7 +927,7 @@ import Web
         #expect(page.title == initial)
         _ = page.layout(viewport: CGSize(width: 300, height: 160), scale: 2)
         let resized = initial + "/300:800:2"
-        #expect(page.title == resized)
+        #expect(try await page.runDueTask(session: session)?.title == resized)
         #expect(try await page.runDueTask(session: session) == nil)
         let portrait = ScreenMetrics(size: CGSize(width: 600, height: 800), angle: 90)
         page.updateScreen(portrait)
@@ -967,15 +967,20 @@ import Web
             url: origin
         )
         let size = CGSize(width: 240, height: 120)
-        try await page.prepare(session: BrowserSession(), viewport: initialViewport ? .init(size: size) : nil)
+        let session = BrowserSession()
+        try await page.prepare(session: session, viewport: initialViewport ? .init(size: size) : nil)
         let initial = initialViewport ? "240x120" : "0x0"
         #expect(page.title == initial)
         _ = page.layout(viewport: size)
         _ = page.layout(viewport: size, scale: 2)
+        while try await page.runDueTask(session: session) != nil {}
         #expect(page.title == initial)
-        #expect(page.viewportDidResize(to: CGSize(width: 240, height: 90), scale: 2))
         _ = page.layout(viewport: CGSize(width: 240, height: 90), scale: 2)
+        let update = try await page.runDueTask(session: session)
+        #expect(update?.title == initial + "/240x90:false")
+        #expect(update?.styleAttributesChanged == true)
         _ = page.layout(viewport: CGSize(width: 180, height: 80))
+        _ = try await page.runDueTask(session: session)
         #expect(page.title == initial + "/240x90:false/180x80:true")
         #expect(page.document.descendants.first { $0.tag == "body" }?["data-height"] == "90")
         #expect(page.diagnostics.isEmpty)
@@ -1010,17 +1015,23 @@ import Web
                 """,
             url: origin
         )
-        try await page.prepare(
-            session: BrowserSession(),
-            viewport: .init(size: CGSize(width: 600, height: 200))
-        )
+        let session = BrowserSession()
+        try await page.prepare(session: session, viewport: .init(size: CGSize(width: 600, height: 200)))
         #expect(page.title == "initial")
 
-        #expect(page.viewportDidResize(to: CGSize(width: 400, height: 100)) == false)
-        #expect(page.title == "initial:false:(min-width: 500px):true:true:true:true")
-        #expect(page.viewportDidResize(to: CGSize(width: 300, height: 100)) == false)
-        #expect(page.title == "initial:false:(min-width: 500px):true:true:true:true")
-        #expect(page.viewportDidResize(to: CGSize(width: 600, height: 100)) == false)
+        _ = page.viewportDidResize(to: CGSize(width: 400, height: 100))
+        _ = page.viewportDidResize(to: CGSize(width: 600, height: 100))
+        #expect(try await page.runDueTask(session: session)?.title == nil)
+        #expect(page.title == "initial")
+        _ = page.viewportDidResize(to: CGSize(width: 400, height: 100))
+        #expect(page.title == "initial")
+        let update = try await page.runDueTask(session: session)
+        #expect(update?.title == "initial:false:(min-width: 500px):true:true:true:true")
+        #expect(update?.needsLayout == false)
+        for width in [300, 600] {
+            _ = page.viewportDidResize(to: CGSize(width: width, height: 100))
+            #expect(try await page.runDueTask(session: session)?.title == nil)
+        }
         #expect(page.title == "initial:false:(min-width: 500px):true:true:true:true")
 
         page.close()
@@ -1043,13 +1054,13 @@ import Web
                 """,
             url: origin
         )
-        try await page.prepare(
-            session: BrowserSession(),
-            viewport: .init(size: CGSize(width: 600, height: 200))
-        )
-        #expect(page.viewportDidResize(to: CGSize(width: 400, height: 100)))
+        let session = BrowserSession()
+        try await page.prepare(session: session, viewport: .init(size: CGSize(width: 600, height: 200)))
+        _ = page.viewportDidResize(to: CGSize(width: 400, height: 100))
+        #expect(try await page.runDueTask(session: session)?.needsLayout == true)
         #expect(page.document.descendants.first { $0["id"] == "target" }?.textContent == "600,200,400,100")
-        #expect(page.viewportDidResize(to: CGSize(width: 300, height: 100)) == false)
+        _ = page.viewportDidResize(to: CGSize(width: 300, height: 100))
+        #expect(try await page.runDueTask(session: session) == nil)
     }
 
     @Test func selectorsUseDocumentOrderScopeAndStableNodeIdentity() async throws {
@@ -2290,6 +2301,178 @@ import Web
         #expect(result.frames[ObjectIdentifier(image)]?.size == CGSize(width: 6, height: 4))
     }
 
+    @Test(arguments: [false, true])
+    func onlyAutoSizesUsesTheMeasuredContentBox(auto: Bool) async throws {
+        let small = try pngURL(imageContext(width: 40, height: 20))
+        let large = try pngURL(imageContext(width: 60, height: 30))
+        let page = Page(
+            html: """
+                <style>body { margin: 0 } img { padding: 5px; box-sizing: border-box }</style>
+                <img loading="lazy" width="50" \(auto ? "sizes=auto" : "") srcset="\(small) 40w, \(large) 60w">
+                """,
+            url: origin
+        )
+        defer { page.close() }
+        try await page.prepare(
+            session: BrowserSession(),
+            scripting: false,
+            viewport: .init(size: CGSize(width: 50, height: 40))
+        )
+        // The default source size is 100vw even when the content box is narrower.
+        #expect(Array(page.images.keys) == [auto ? small : large])
+    }
+
+    @Test(arguments: ["default", "blocked", "Width", "Sec-CH-Width"])
+    func imageWidthHintsVarySharedRequestsOnlyAfterOptIn(mode: String) async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [ImageWidthProtocol.self]
+        let network = NetworkLog()
+        network.isRecording = true
+        let viewport = LayoutViewport(size: CGSize(width: 101, height: 80), scale: 1.5)
+        let page = try await Page.load(
+            origin.appendingPathComponent(mode),
+            session: BrowserSession(configuration: configuration),
+            viewport: viewport,
+            networkLog: network,
+            waitingFor: .windowLoad()
+        )
+        let enabled = mode == "Width" || mode == "Sec-CH-Width"
+        let widths = enabled ? [17, 17, 153, 1, 2, 2, 31, 17] : Array(repeating: 2, count: 8)
+        #expect(page.title == widths.map(String.init).joined(separator: ","))
+        let result = page.layout(viewport: viewport.size, scale: viewport.scale)
+        let images = page.document.descendants.filter { $0.tag == "img" }
+        #expect(images.compactMap { result.frames[ObjectIdentifier($0)]?.width } == widths.map(CGFloat.init))
+        #expect(network.snapshot.filter { $0.kind == .image }.count == (enabled ? 5 : 1))
+    }
+
+    @Test func pictureAndAutoSizesUseTheSelectedSourceAndRenderedWidth() async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [ImageWidthProtocol.self]
+        let viewport = LayoutViewport(size: CGSize(width: 320, height: 160), scale: 1.5)
+        let page = try await Page.load(
+            origin.appendingPathComponent("responsive"),
+            session: BrowserSession(configuration: configuration),
+            viewport: viewport,
+            waitingFor: .windowLoad()
+        )
+        // The image's natural width echoes ceil(source size × scale) + 1.
+        #expect(page.title == "76,61,34,22,13,19,25,28,2")
+        let result = page.layout(viewport: viewport.size, scale: viewport.scale)
+        let images = page.document.descendants.filter { $0.tag == "img" }
+        // Padding adds four pixels to the frame without increasing the hint.
+        #expect(images.prefix(3).compactMap { result.frames[ObjectIdentifier($0)]?.width } == [54, 40, 22])
+        #expect(result.frames[ObjectIdentifier(images[2])]?.height == 16)
+    }
+
+    @Test func changingRenderedOrPictureSizeReselectsTheImageVariant() async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [ImageWidthProtocol.self]
+        let session = BrowserSession(configuration: configuration)
+        let page = Page(
+            html: """
+                <meta http-equiv="Delegate-CH" content="Sec-CH-Width">
+                <picture><source srcset="/tile"><img sizes=auto width=30></picture>
+                <script>
+                  const img = document.querySelector("img");
+                  if (img.loading === "eager") img.loading = "LAZY";
+                  img.onload = () => {
+                    if (img.loading === "lazy") document.title += img.naturalWidth + ",";
+                    if (img.naturalWidth === 31) img.style.width = "20px";
+                    else if (img.naturalWidth === 21) document.querySelector("source").setAttribute("sizes", "12px");
+                  };
+                </script>
+                """,
+            url: origin
+        )
+        try await page.prepare(session: session, viewport: .init(size: CGSize(width: 100, height: 100)))
+        try await drainImports(on: page, session: session)
+        #expect(page.title == "31,21,13,")
+    }
+
+    @Test(arguments: [false, true])
+    func responsiveImagesTrackViewportAndScaleWithoutInput(scripting: Bool) async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [ImageWidthProtocol.self]
+        let session = BrowserSession(configuration: configuration)
+        let network = NetworkLog()
+        network.isRecording = true
+        let page = Page(
+            html: """
+                <meta http-equiv="Delegate-CH" content="Sec-CH-Width">
+                <picture>
+                  <source media="(min-width: 200px)" srcset="/wide/tile" sizes="20vw">
+                  <img src="/small/tile" sizes="10vw">
+                </picture>
+                <script>
+                  const image = document.querySelector("img");
+                  image.onload = () => document.title += new URL(image.currentSrc).pathname + image.naturalWidth;
+                </script>
+                """,
+            url: origin
+        )
+        defer { page.close() }
+        let narrow = CGSize(width: 100, height: 80)
+        let wide = CGSize(width: 250, height: 80)
+        try await page.prepare(
+            session: session,
+            scripting: scripting,
+            viewport: .init(size: narrow),
+            networkLog: network
+        )
+        try await drainImports(on: page, session: session)
+        let image = try #require(page.document.descendants.first { $0.tag == "img" })
+        func width(_ size: CGSize, scale: Double = 1) -> CGFloat? {
+            page.layout(viewport: size, scale: scale).frames[ObjectIdentifier(image)]?.width
+        }
+        #expect(width(narrow) == 11)
+        #expect(width(wide) == 11)
+        try await drainImports(on: page, session: session)
+        #expect(width(wide) == 51)
+        _ = page.viewportDidResize(to: wide, scale: 2)
+        try await drainImports(on: page, session: session)
+        #expect(width(wide, scale: 2) == 101)
+        _ = page.viewportDidResize(to: .init(width: wide.width, height: 90), scale: 2)
+        try await drainImports(on: page, session: session)
+        #expect(network.snapshot.filter { $0.kind == .image }.count == 3)
+        if scripting { #expect(page.title == "/small/tile11/wide/tile51/wide/tile101") }
+    }
+
+    @Test func responsiveImagesKeepVisiblePixelsWhenAReplacementFails() async throws {
+        let session = BrowserSession()
+        let bitmap = try pngURL(imageContext(width: 20, height: 10))
+        let page = Page(
+            html: """
+                <picture>
+                  <source media="(prefers-color-scheme: dark)" srcset="data:image/png,invalid">
+                  <img srcset="\(bitmap) 20w" sizes="50vw">
+                </picture>
+                <script>
+                  const image = document.querySelector("img");
+                  image.onload = () => document.title += image.naturalWidth + ",";
+                  image.onerror = () => document.title += "error";
+                </script>
+                """,
+            url: origin
+        )
+        defer { page.close() }
+        let size = CGSize(width: 120, height: 100)
+        try await page.prepare(session: session, viewport: .init(size: CGSize(width: 80, height: 100)))
+        try await drainImports(on: page, session: session)
+        // A new density at the same URL reuses the decoded bitmap.
+        _ = page.viewportDidResize(to: size)
+        try await drainImports(on: page, session: session)
+        #expect(page.title == "40,60,")
+        _ = page.viewportDidResize(
+            to: size,
+            preferences: .init(dark: true, reducedMotion: false, reducedTransparency: false)
+        )
+        try await drainImports(on: page, session: session)
+        let image = try #require(page.document.descendants.first { $0.tag == "img" })
+        #expect(page.layout(viewport: size).frames[ObjectIdentifier(image)]?.width == 60)
+        #expect(page.diagnostics.contains(.resourceLoadFailure))
+        #expect(page.title == "40,60,")
+    }
+
     @Test func smallImagesLeaveRoomForLaterScriptLoads() async throws {
         let strips = try (1...72).map { try pngURL(imageContext(width: 1, height: $0)) }
         let later = try pngURL(imageContext(width: 2, height: 3))
@@ -2904,5 +3087,86 @@ import Web
         #expect(iframe.parent?.remove(iframe) == true)
         _ = page.layout(viewport: viewport)
         #expect(try await page.runDueTask(session: BrowserSession(), input: up) == nil)
+    }
+}
+
+private final class ImageWidthProtocol: URLProtocol, @unchecked Sendable {
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func stopLoading() {}
+
+    override func startLoading() {
+        let url = request.url!
+        var headers = ["Content-Type": "text/html"]
+        var status = 200
+        let body: String
+        if url.lastPathComponent == "tile" {
+            headers = ["Content-Type": "image/svg+xml", "Vary": "Sec-CH-Width, Width"]
+            let hint =
+                request.value(forHTTPHeaderField: "Sec-CH-Width")
+                ?? request.value(forHTTPHeaderField: "Width")
+            let width = hint.flatMap(Int.init) ?? 1
+            body = "<svg xmlns='http://www.w3.org/2000/svg' width='\(width + 1)' height='2'></svg>"
+        } else if url.lastPathComponent == "redirect" {
+            status = 302
+            headers["Location"] =
+                url.host == "example.org" ? "https://other.test/tile" : "https://example.org/tile"
+            body = ""
+        } else if url.lastPathComponent == "responsive" {
+            headers["Accept-CH"] = "Sec-CH-Width"
+            body = """
+                <style>div { width:100px } div img { width:50%; padding:2px }</style>
+                <div><img loading=lazy sizes=auto width=300 srcset="/tile 50w"></div>
+                <picture>
+                  <source srcset="/fail" media="(max-width: 200px)">
+                  <source srcset="/fail" type="image/unsupported">
+                  <source srcset="/fail -1w">
+                  <source srcset="/tile 40w" sizes=auto type="image/svg+xml" width=22>
+                  <img loading=lazy sizes="auto, 7px" width=100 style="width:40px" src="/fail">
+                </picture>
+                <picture><source srcset="/tile" width=22 height=16><img loading=lazy sizes=auto width=90></picture>
+                <picture><source srcset="/tile" sizes=14px><img sizes=6px></picture>
+                <picture><source srcset="/tile"><img sizes=8px></picture>
+                <img sizes="auto, 12px" src="/tile">
+                <img loading=lazy sizes="auto, 16px" style="display:none" src="/tile">
+                <img sizes=18px src="https://other.test/redirect">
+                <img sizes=20px src="/redirect">
+                <script>
+                  window.onload = () => {
+                    document.title = Array.from(document.querySelectorAll("img"), i => i.naturalWidth).join();
+                  };
+                </script>
+                """
+        } else {
+            switch url.lastPathComponent {
+            case "blocked":
+                headers["Accept-CH"] = "Sec-CH-Width, Width"
+                headers["Permissions-Policy"] = "ch-width=()"
+            case "Width", "Sec-CH-Width": headers["Accept-CH"] = url.lastPathComponent
+            default: break
+            }
+            body = """
+                <style>img { display:block } body { width:200px; background:url(/tile) }</style>
+                <img src="/tile" sizes="10vw">
+                <img srcset="/tile 1x" sizes="(min-width: 100px) calc(8px + 2.25px), 4px">
+                <img src="/tile" sizes="100vw"><img src="/tile" sizes="0px">
+                <img src="/tile"><img src="/tile" sizes="50%, (min-width: 200px) 1px">
+                <script>
+                  for (const size of ["20px", "10vw"]) {
+                    const image = new Image();
+                    image.sizes = size;
+                    image.src = "/tile";
+                    document.body.append(image);
+                  }
+                  window.onload = () => {
+                    document.title = Array.from(document.querySelectorAll("img"), i => i.naturalWidth).join();
+                  };
+                </script>
+                """
+        }
+        let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: headers)!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(body.utf8))
+        client?.urlProtocolDidFinishLoading(self)
     }
 }

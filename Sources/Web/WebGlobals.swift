@@ -18,7 +18,8 @@ enum WebGlobals {
         fetches: ScriptFetches,
         timers: ScriptTimers,
         isWindow: Bool,
-        isSecureContext: Bool
+        isSecureContext: Bool,
+        allowsHighEntropyValues: Bool = true
     ) -> SharedSubsystems {
         DOMException.install(in: context)
         let point = DOMPoint.install(in: context, isWindow: isWindow)
@@ -36,7 +37,12 @@ enum WebGlobals {
             isWindow: isWindow
         )
         install(in: context, isSecureContext: isSecureContext)
-        (isWindow ? Navigator.window : Navigator.worker).install(in: context)
+        (isWindow ? Navigator.window : Navigator.worker).install(
+            in: context,
+            timers: timers,
+            isSecureContext: isSecureContext,
+            allowsHighEntropyValues: allowsHighEntropyValues
+        )
         URLBindings.install(in: context, fetches: fetches)
         fetches.now = timers.now
         fetches.installStreams(in: context, events: events)
