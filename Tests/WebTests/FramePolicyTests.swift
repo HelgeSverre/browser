@@ -250,6 +250,8 @@ struct FramePolicyTests {
         frame.element.attributes["style"] = "width:25%"
         _ = page.layout(viewport: size)
         _ = page.layout(viewport: size)
+        try await drainImports(on: page, session: session)
+        #expect(FramePolicyProtocol.requests.withLock { $0.last } == "child.example.test/resized")
         #expect(frame.page.title == "160x40@640/80x40@640")
         page.updateScreen(ScreenMetrics(size: CGSize(width: 480, height: 640), angle: 90))
         while try await page.runDueTask(session: session) != nil {}
@@ -1263,7 +1265,10 @@ private final class FramePolicyProtocol: URLProtocol, @unchecked Sendable {
                   function size() { return innerWidth + 'x' + innerHeight + '@' + screen.width; }
                   screen.orientation.onchange = () => document.title += '/' + size();
                   document.title = size();
-                  window.addEventListener('resize', () => document.title += '/' + size());
+                  window.addEventListener('resize', () => {
+                    document.title += '/' + size();
+                    fetch('/resized');
+                  });
                 </script>
                 """
             client?.urlProtocol(self, didLoad: Data(html.utf8))

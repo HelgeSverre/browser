@@ -927,7 +927,7 @@ import Web
         #expect(page.title == initial)
         _ = page.layout(viewport: CGSize(width: 300, height: 160), scale: 2)
         let resized = initial + "/300:800:2"
-        #expect(page.title == resized)
+        #expect(try await page.runDueTask(session: session)?.title == resized)
         #expect(try await page.runDueTask(session: session) == nil)
         let portrait = ScreenMetrics(size: CGSize(width: 600, height: 800), angle: 90)
         page.updateScreen(portrait)
@@ -967,15 +967,20 @@ import Web
             url: origin
         )
         let size = CGSize(width: 240, height: 120)
-        try await page.prepare(session: BrowserSession(), viewport: initialViewport ? .init(size: size) : nil)
+        let session = BrowserSession()
+        try await page.prepare(session: session, viewport: initialViewport ? .init(size: size) : nil)
         let initial = initialViewport ? "240x120" : "0x0"
         #expect(page.title == initial)
         _ = page.layout(viewport: size)
         _ = page.layout(viewport: size, scale: 2)
+        while try await page.runDueTask(session: session) != nil {}
         #expect(page.title == initial)
-        #expect(page.viewportDidResize(to: CGSize(width: 240, height: 90), scale: 2))
         _ = page.layout(viewport: CGSize(width: 240, height: 90), scale: 2)
+        let update = try await page.runDueTask(session: session)
+        #expect(update?.title == initial + "/240x90:false")
+        #expect(update?.styleAttributesChanged == true)
         _ = page.layout(viewport: CGSize(width: 180, height: 80))
+        _ = try await page.runDueTask(session: session)
         #expect(page.title == initial + "/240x90:false/180x80:true")
         #expect(page.document.descendants.first { $0.tag == "body" }?["data-height"] == "90")
         #expect(page.diagnostics.isEmpty)
@@ -1010,17 +1015,23 @@ import Web
                 """,
             url: origin
         )
-        try await page.prepare(
-            session: BrowserSession(),
-            viewport: .init(size: CGSize(width: 600, height: 200))
-        )
+        let session = BrowserSession()
+        try await page.prepare(session: session, viewport: .init(size: CGSize(width: 600, height: 200)))
         #expect(page.title == "initial")
 
-        #expect(page.viewportDidResize(to: CGSize(width: 400, height: 100)) == false)
-        #expect(page.title == "initial:false:(min-width: 500px):true:true:true:true")
-        #expect(page.viewportDidResize(to: CGSize(width: 300, height: 100)) == false)
-        #expect(page.title == "initial:false:(min-width: 500px):true:true:true:true")
-        #expect(page.viewportDidResize(to: CGSize(width: 600, height: 100)) == false)
+        _ = page.viewportDidResize(to: CGSize(width: 400, height: 100))
+        _ = page.viewportDidResize(to: CGSize(width: 600, height: 100))
+        #expect(try await page.runDueTask(session: session)?.title == nil)
+        #expect(page.title == "initial")
+        _ = page.viewportDidResize(to: CGSize(width: 400, height: 100))
+        #expect(page.title == "initial")
+        let update = try await page.runDueTask(session: session)
+        #expect(update?.title == "initial:false:(min-width: 500px):true:true:true:true")
+        #expect(update?.needsLayout == false)
+        for width in [300, 600] {
+            _ = page.viewportDidResize(to: CGSize(width: width, height: 100))
+            #expect(try await page.runDueTask(session: session)?.title == nil)
+        }
         #expect(page.title == "initial:false:(min-width: 500px):true:true:true:true")
 
         page.close()
@@ -1043,13 +1054,13 @@ import Web
                 """,
             url: origin
         )
-        try await page.prepare(
-            session: BrowserSession(),
-            viewport: .init(size: CGSize(width: 600, height: 200))
-        )
-        #expect(page.viewportDidResize(to: CGSize(width: 400, height: 100)))
+        let session = BrowserSession()
+        try await page.prepare(session: session, viewport: .init(size: CGSize(width: 600, height: 200)))
+        _ = page.viewportDidResize(to: CGSize(width: 400, height: 100))
+        #expect(try await page.runDueTask(session: session)?.needsLayout == true)
         #expect(page.document.descendants.first { $0["id"] == "target" }?.textContent == "600,200,400,100")
-        #expect(page.viewportDidResize(to: CGSize(width: 300, height: 100)) == false)
+        _ = page.viewportDidResize(to: CGSize(width: 300, height: 100))
+        #expect(try await page.runDueTask(session: session) == nil)
     }
 
     @Test func selectorsUseDocumentOrderScopeAndStableNodeIdentity() async throws {

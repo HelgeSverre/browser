@@ -24,19 +24,27 @@ final class ScriptMediaQueryList {
     let target = DOMEventTarget()
     let object: JSObject
     private(set) var matches: Bool
+    private var reportedMatches: Bool
 
     init(source: String, viewportWidth: Double, preferences: MediaPreferences, object: JSObject) {
         self.object = object
         media = source.trimmingCharacters(in: .whitespacesAndNewlines)
         query = MediaQuery(source, preferences: preferences)
         matches = query.matches(viewportWidth: viewportWidth)
+        reportedMatches = matches
     }
 
-    func update(width: Double, preferences: MediaPreferences?) -> Bool {
+    func update(width: Double, preferences: MediaPreferences?) {
         if let preferences { query = MediaQuery(media, preferences: preferences) }
-        let previous = matches
         matches = query.matches(viewportWidth: width)
-        return matches != previous
+    }
+
+    var hasChange: Bool { reportedMatches != matches }
+
+    func takeChange() -> Bool {
+        guard hasChange else { return false }
+        reportedMatches = matches
+        return true
     }
 }
 

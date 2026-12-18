@@ -64,6 +64,7 @@ final class DocumentImages {
     private var revision: UInt64?
 
     var hasEvents: Bool { !events.isEmpty }
+    var hasResponsiveImages: Bool { current.values.contains { $0.responsive != nil } }
 
     func visitPendingNodes(_ visit: (Node) -> Void) {
         for group in pending.values {

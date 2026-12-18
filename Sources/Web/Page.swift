@@ -1299,25 +1299,26 @@ public final class Page {
         for child in inlineFrames.values { child.page.updateScreen(screen) }
     }
 
-    /// The embedding surface calls this before reflow so queries and their
-    /// listeners observe the same viewport used for the following paint.
+    /// Update geometry and media matches before reflow. Listener mutations
+    /// are reported by the subsequent document task.
     package func viewportDidResize(
         to size: CGSize,
         scale: Double = 1,
         scrollbarStyle: ScrollbarStyle = .overlay,
         preferences: ClientHintPreferences? = nil
     ) -> Bool {
-        let previous = clientGeometry?.viewport?.size
+        let previous = clientGeometry?.viewport
         documentNetwork?.clientHints.setViewport(size, scale: scale)
         clientGeometry?.resize(to: size, scale: scale, scrollbarStyle: scrollbarStyle)
         let widthChanged = viewportWidth != size.width
         viewportWidth = size.width
-        if updatePreferences(preferences, resizedFrom: previous == size ? nil : previous) { return true }
+        let resizedFrom = previous?.size == size ? nil : previous?.size
+        if updatePreferences(preferences, resizedFrom: resizedFrom) { return true }
         if widthChanged { updateMediaLinks() }
-        guard previous != size, let scripts else { return false }
-        return withScriptCancellation(using: scripts) {
-            scripts.viewportDidResize(from: previous)
+        if previous?.size != size || previous?.scale != scale {
+            scripts?.mediaEnvironmentDidChange(resizedFrom: resizedFrom)
         }
+        return false
     }
 
     private func updateMediaLinks() {
@@ -1342,11 +1343,7 @@ public final class Page {
         clientGeometry?.invalidate()
         updateMediaLinks()
         for child in inlineFrames.values { child.updatePreferences(values) }
-        if let scripts {
-            _ = withScriptCancellation(using: scripts) {
-                scripts.viewportDidResize(from: previous, preferencesChanged: true)
-            }
-        }
+        scripts?.mediaEnvironmentDidChange(resizedFrom: previous, preferencesChanged: true)
         return true
     }
 

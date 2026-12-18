@@ -85,6 +85,8 @@ final class ScriptBridge {
     var eventListeners: ScriptEventListeners { events.listeners }
     var mediaEvents: [ObjectIdentifier: (media: String, matches: Bool)] = [:]
     private var mediaQueryLists: [ScriptMediaQueryList] = []
+    private var mediaUpdateQueued = false
+    private var resizeFrom: CGSize?
     private var reportingError = false
     private var hasOpaqueScript = false
     var reportHandlerDiagnostic: (PageDiagnostic) -> Void = { _ in }
@@ -530,14 +532,30 @@ final class ScriptBridge {
         }
     }
 
-    func viewportDidResize(from previous: CGSize?, preferencesChanged: Bool = false) -> Bool {
+    /// Coalesce changes until the document gets a turn. Even without event
+    /// listeners the commit can select new images for this viewport or scale.
+    func mediaEnvironmentDidChange(resizedFrom previous: CGSize?, preferencesChanged: Bool = false) {
         let width = viewportWidth
-        let widthChanged = Double(previous?.width ?? 0) != width
-        let preferences = preferencesChanged ? policy.mediaPreferences : nil
-        let changed =
-            widthChanged || preferencesChanged
-            ? mediaQueryLists.filter { $0.update(width: width, preferences: preferences) } : []
-        if previous != nil {
+        if previous?.width != CGFloat(width) || preferencesChanged {
+            let preferences = preferencesChanged ? policy.mediaPreferences : nil
+            for list in mediaQueryLists { list.update(width: width, preferences: preferences) }
+        }
+        if resizeFrom == nil, eventListeners.observes("resize") { resizeFrom = previous }
+        guard !mediaUpdateQueued else { return }
+        guard
+            resizeFrom != nil || mediaQueryLists.contains(where: \.hasChange)
+                || imageRequests.hasResponsiveImages
+        else { return }
+        mediaUpdateQueued = true
+        timers.queueTask(for: document) { [weak self] _ in self?.dispatchMediaChanges() }
+    }
+
+    private func dispatchMediaChanges() {
+        mediaUpdateQueued = false
+        let previous = resizeFrom
+        resizeFrom = nil
+        let changed = mediaQueryLists.filter { $0.takeChange() }
+        if let previous, previous != clientGeometry?.viewport?.size {
             do {
                 try windowTarget.dispatchEvent(DOMEvent(type: "resize"))
             } catch {
@@ -554,10 +572,6 @@ final class ScriptBridge {
                 reportException(error)
             }
         }
-        let requiresLayout = needsLayout || styleAttributesChanged
-        needsLayout = false
-        styleAttributesChanged = false
-        return requiresLayout
     }
 
     func appendMediaQueryList(_ list: ScriptMediaQueryList) {
