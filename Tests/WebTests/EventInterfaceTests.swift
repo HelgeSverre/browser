@@ -2,6 +2,7 @@ import DOM
 import Foundation
 import JavaScript
 import Networking
+import Synchronization
 import Testing
 
 @testable import Web
@@ -858,6 +859,49 @@ import Testing
         #expect(order == "left,right,first:one,last:one")
         context.collectCycles()
         #expect(tracked == nil)
+    }
+
+    @Test func timeoutSignalsUseTheDocumentClockAndStopOnClose() async throws {
+        let clock = Mutex(ContinuousClock.now)
+        let session = BrowserSession()
+        let page = Page(
+            html: """
+                <title>ready</title><script>
+                  const log = [];
+                  for (const value of [-1, Infinity, NaN, 2 ** 53]) {
+                    try { AbortSignal.timeout(value); } catch (e) { log.push(e.name); }
+                  }
+                  const late = AbortSignal.timeout(2 ** 32);
+                  late.onabort = () => document.title = "late";
+                  (() => {
+                    const obsolete = AbortSignal.timeout(1);
+                    obsolete.onabort = () => document.title = "obsolete";
+                    obsolete.onabort = null;
+                  })();
+                  AbortSignal.timeout(-0.5).onabort = () => document.title = log.join();
+                  AbortSignal.any([AbortSignal.timeout("2.9")]).onabort = e => {
+                    const reason = e.target.reason;
+                    document.title = reason.name + ":" + (reason.code === DOMException.TIMEOUT_ERR);
+                  };
+                </script>
+                """,
+            url: url
+        )
+        try await page.prepare(session: session, now: { clock.withLock { $0 } })
+        #expect(page.title == "ready")
+        let bridge = try #require(page.scripts)
+        bridge.context.collectCycles()
+        _ = try await page.runDueTask(session: session)
+        #expect(page.title == "TypeError,TypeError,TypeError,TypeError")
+        #expect(try await page.runDueTask(session: session) == nil)
+        #expect(page.nextTaskDeadline == clock.withLock { $0 + .milliseconds(2) })
+        clock.withLock { $0 += .milliseconds(2) }
+        _ = try await page.runDueTask(session: session)
+        #expect(page.title == "TimeoutError:true")
+        #expect(page.nextTaskDeadline == clock.withLock { $0 + .milliseconds(4_294_967_294) })
+        page.close()
+        #expect(bridge.timers.nextDeadline == nil)
+        #expect(page.diagnostics.isEmpty)
     }
 
     @Test func abortUsesIntrinsicPrototypesAndChecksReceivers() async throws {
