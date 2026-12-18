@@ -32,6 +32,7 @@ private final class CanvasContext: DOMMutationObserver {
     weak var node: Node?
     private weak var registration: DOMMutationRegistration?
     var bitmap: CanvasBitmap?
+    var originClean = true
 
     init(node: Node) {
         self.node = node
@@ -48,6 +49,7 @@ private final class CanvasContext: DOMMutationObserver {
 
     func enqueueMutation(_ mutation: DOMMutation) {
         bitmap = nil
+        originClean = true
     }
 
     func registerTransientMutationNode(_ node: Node) {}
@@ -183,6 +185,11 @@ final class CanvasBindings {
                 _ = try CanvasContext.from(receiver)
                 return try bridge?.canvases.createImageData(arguments) ?? .undefined
             }
+            context.method("drawImage", length: 3) { [weak bridge] receiver, arguments in
+                let target = try CanvasContext.from(receiver)
+                try bridge?.canvases.drawImage(arguments, into: target)
+                return .undefined
+            }
             context.method("getImageData", length: 4) { [weak bridge] receiver, arguments in
                 let target = try CanvasContext.from(receiver)
                 return try bridge?.canvases.getImageData(arguments, from: target) ?? .undefined
@@ -289,6 +296,12 @@ final class CanvasBindings {
         let height = try coordinate(arguments[3])
         let context = bridge.context
         try ImageData.validateSettings(arguments.dropFirst(4).first, in: context)
+        guard width != 0, height != 0 else {
+            throw JSHostException("IndexSizeError", "ImageData dimensions must be nonzero")
+        }
+        guard target.originClean else {
+            throw JSHostException("SecurityError", "Canvas bitmap is not origin-clean")
+        }
         let object = context.makeHostObject(prototype: imagePrototype)
         object.hostState = try ImageData(
             width: abs(width),
@@ -299,6 +312,72 @@ final class CanvasBindings {
             y: y + min(0, height)
         )
         return .object(object)
+    }
+
+    private func drawImage(_ arguments: [JSValue], into target: CanvasContext) throws {
+        guard arguments.count == 3 || arguments.count == 5 || arguments.count >= 9 else {
+            throw JSError.type("Expected an image and destination, optionally a source rectangle")
+        }
+        let node = try bridge.wrappedElement(from: arguments[0])
+        guard node.namespace == .html, node.tag == "img" || node.tag == "canvas" else {
+            throw JSError.type("Expected an image or canvas")
+        }
+        let values = try arguments.dropFirst().prefix(8).map { try bridge.context.number($0) }
+        guard values.allSatisfy(\.isFinite), let canvas = target.node else { return }
+
+        let image: CGImage?
+        let natural: CGSize
+        let clean: Bool
+        if node.tag == "canvas" {
+            natural = CanvasDimensions(node).size
+            guard natural.width > 0, natural.height > 0 else {
+                throw JSHostException("InvalidStateError", "Empty source canvas")
+            }
+            guard let source = contexts[ObjectIdentifier(node)]?.hostState as? CanvasContext else { return }
+            clean = source.originClean
+            image = source.bitmap?.image
+        } else {
+            guard let selection = bridge.imageRequests.selection(for: node) else { return }
+            if selection.state == .broken {
+                throw JSHostException("InvalidStateError", "Broken source image")
+            }
+            guard selection.state == .available, let source = selection.image else { return }
+            image = source.bitmap
+            natural = source.naturalSize
+            clean = source.originClean
+        }
+
+        let source =
+            values.count == 8
+            ? CGRect(x: values[0], y: values[1], width: values[2], height: values[3]).standardized
+            : CGRect(origin: .zero, size: natural)
+        let i = values.count == 8 ? 4 : 0
+        let destination = CGRect(
+            x: values[i],
+            y: values[i + 1],
+            width: values.count == 2 ? natural.width : values[i + 2],
+            height: values.count == 2 ? natural.height : values[i + 3]
+        ).standardized
+        guard !source.isEmpty, !destination.isEmpty else { return }
+        let scaleX = destination.width / source.width
+        let scaleY = destination.height / source.height
+        let full = CGRect(
+            x: destination.minX - source.minX * scaleX,
+            y: destination.minY - source.minY * scaleY,
+            width: natural.width * scaleX,
+            height: natural.height * scaleY
+        )
+        guard full.minX.isFinite, full.minY.isFinite, full.maxX.isFinite, full.maxY.isFinite,
+            full.intersects(destination)
+        else { return }
+        if !clean { target.originClean = false }
+        guard let image else { return }
+        let size = CanvasDimensions(canvas)
+        guard let bitmap = target.bitmap ?? CanvasBitmap(width: size.width, height: size.height),
+            bitmap.draw(image, in: full, clippedTo: destination)
+        else { return }
+        target.bitmap = bitmap
+        bridge.needsLayout = true
     }
 
     private func putImageData(_ arguments: [JSValue], into target: CanvasContext) throws {

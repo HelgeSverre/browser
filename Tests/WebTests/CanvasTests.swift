@@ -124,4 +124,76 @@ import Web
         )
         #expect(page.diagnostics.isEmpty)
     }
+
+    @Test func canvasReadbackTracksImageRedirectsAndResetsWithTheBitmap() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [CanvasImageProtocol.self]
+        let session = BrowserSession(configuration: config)
+        let page = Page(
+            html: """
+                <img src="/pixel"><img src="/redirect"><img src="https://other.test/pixel">
+                <canvas width=1 height=1></canvas>
+                """,
+            url: url
+        )
+        try await page.prepare(session: session)
+        _ = try await page.evaluateConsole(
+            """
+            const c = document.querySelector("canvas"), ctx = c.getContext("2d");
+            const results = [];
+            function read(source = ctx) {
+              try { return Array.from(source.getImageData(0, 0, 1, 1).data).join(); }
+              catch (error) { return error.name; }
+            }
+            for (const img of document.querySelectorAll("img")) {
+              ctx.drawImage(img, 0, 0);
+              const copy = document.createElement('canvas').getContext('2d');
+              copy.drawImage(c, 0, 0, 1, 1, 0, 0, 1, 1);
+              results.push(read(), read(copy));
+              ctx.putImageData(ctx.createImageData(1, 1), 0, 0);
+              results.push(read());
+              c.width = c.width;
+              results.push(read());
+            }
+            document.title = results.join("|");
+            """,
+            in: page.console,
+            session: session
+        )
+        let denied = "SecurityError|SecurityError|SecurityError|0,0,0,0"
+        #expect(page.title == "255,0,0,128|255,0,0,128|0,0,0,0|0,0,0,0|\(denied)|\(denied)")
+        #expect(page.diagnostics.isEmpty)
+    }
+}
+
+private final class CanvasImageProtocol: URLProtocol, @unchecked Sendable {
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func stopLoading() {}
+    override func startLoading() {
+        guard let url = request.url else { return }
+        let destination: String? =
+            switch url.path {
+            case "/redirect": "https://other.test/back"
+            case "/back": "https://example.org/pixel"
+            default: nil
+            }
+        let headers = destination.map { ["Location": $0] } ?? ["Content-Type": "image/svg+xml"]
+        let response = HTTPURLResponse(
+            url: url,
+            statusCode: destination == nil ? 200 : 302,
+            httpVersion: nil,
+            headerFields: headers
+        )!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        if destination == nil {
+            let svg = """
+                <svg xmlns="http://www.w3.org/2000/svg" width="1" height="1">
+                  <rect width="1" height="1" fill="red" fill-opacity="0.5"/>
+                </svg>
+                """
+            client?.urlProtocol(self, didLoad: Data(svg.utf8))
+        }
+        client?.urlProtocolDidFinishLoading(self)
+    }
 }
