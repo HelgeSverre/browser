@@ -52,6 +52,8 @@ struct LocationComponents {
 final class DocumentLocation {
     var history: NavigationHistory
     var url: URL { history.current!.url }
+    let inheritedBaseURL: URL?
+    var documentURL: URL { inheritedBaseURL == nil ? url : URL(string: "about:srcdoc")! }
     var pending: DocumentNavigation?
     enum Scroll {
         case position(Double)
@@ -61,7 +63,8 @@ final class DocumentLocation {
     var fragmentChanged: ((URL, URL) -> Void)?
     private(set) var rejected = false
 
-    init(url: URL) {
+    init(url: URL, inheritedBaseURL: URL? = nil) {
+        self.inheritedBaseURL = inheritedBaseURL
         history = NavigationHistory()
         history.commit(url)
         pendingScroll = url.fragment(percentEncoded: true).map(Scroll.fragment)
@@ -93,28 +96,47 @@ final class DocumentLocation {
             object.defineAccessor("location", getter: { .object(location) }, setter: navigate)
         }
         for key in ["URL", "documentURI"] {
-            document.defineAccessor(key, getter: { [self] in .string(url.absoluteString) })
+            document.defineAccessor(key, getter: { [self] in .string(documentURL.absoluteString) })
         }
-        location.defineAccessor("href", getter: { [self] in .string(url.absoluteString) }, setter: navigate)
-        location.defineHostFunction("toString") { [self] _ in .string(url.absoluteString) }
+        location.defineAccessor(
+            "href",
+            getter: { [self] in .string(documentURL.absoluteString) },
+            setter: navigate
+        )
+        location.defineHostFunction("toString") { [self] _ in .string(documentURL.absoluteString) }
         location.defineAccessor(
             "hash",
-            getter: { [self] in .string(LocationComponents(url).hash) },
+            getter: { [self] in .string(LocationComponents(documentURL).hash) },
             setter: { [weak self] value in
                 guard let self else { return }
                 let fragment = value.description
                 let target = fragment.hasPrefix("#") ? fragment : "#" + fragment
-                let current = url.fragment(percentEncoded: true)
+                let current = documentURL.fragment(percentEncoded: true)
                 if target != "#" + (current ?? "") || current == nil { request(target) }
             }
         )
-        location.defineAccessor("protocol", getter: { [self] in .string(LocationComponents(url).protocol) })
-        location.defineAccessor("hostname", getter: { [self] in .string(LocationComponents(url).hostname) })
-        location.defineAccessor("port", getter: { [self] in .string(LocationComponents(url).port) })
-        location.defineAccessor("host", getter: { [self] in .string(LocationComponents(url).host) })
-        location.defineAccessor("origin", getter: { [self] in .string(LocationComponents(url).origin) })
-        location.defineAccessor("pathname", getter: { [self] in .string(LocationComponents(url).pathname) })
-        location.defineAccessor("search", getter: { [self] in .string(LocationComponents(url).search) })
+        location.defineAccessor(
+            "protocol",
+            getter: { [self] in .string(LocationComponents(documentURL).protocol) }
+        )
+        location.defineAccessor(
+            "hostname",
+            getter: { [self] in .string(LocationComponents(documentURL).hostname) }
+        )
+        location.defineAccessor("port", getter: { [self] in .string(LocationComponents(documentURL).port) })
+        location.defineAccessor("host", getter: { [self] in .string(LocationComponents(documentURL).host) })
+        location.defineAccessor(
+            "origin",
+            getter: { [self] in .string(LocationComponents(documentURL).origin) }
+        )
+        location.defineAccessor(
+            "pathname",
+            getter: { [self] in .string(LocationComponents(documentURL).pathname) }
+        )
+        location.defineAccessor(
+            "search",
+            getter: { [self] in .string(LocationComponents(documentURL).search) }
+        )
         for name in ["assign", "replace"] {
             location.defineHostFunction(name) { [weak self] args in
                 guard let value = args.first else { throw JSError.type("Missing URL argument") }

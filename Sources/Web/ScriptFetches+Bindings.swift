@@ -5,6 +5,7 @@ import Networking
 extension ScriptFetches {
     func install(
         in context: JSContext,
+        isWindow: Bool,
         referrerPolicy: ReferrerPolicy? = nil,
         settings: @escaping () -> ScriptRequest.Settings
     ) {
@@ -13,6 +14,13 @@ extension ScriptFetches {
         }
         blobURLs = settings().policy.blobURLs
         ScriptWebSocket.install(in: context, events: events, fetches: self, settings: settings)
+        ScriptXMLHttpRequest.install(
+            in: context,
+            events: events,
+            fetches: self,
+            isWindow: isWindow,
+            settings: settings
+        )
         let headers = ScriptHeaders.install(in: context)
         installResponse(in: context, headers: headers, bodyPrototypes: bodyPrototypes)
         ScriptRequest.install(
@@ -35,12 +43,13 @@ extension ScriptFetches {
                     streams: streams,
                     settings: settings
                 )
+                let client = settings()
                 try request.start(
                     promise,
                     with: self,
                     in: context,
-                    settings: settings(),
-                    defaultPolicy: referrerPolicy
+                    settings: client,
+                    defaultPolicy: referrerPolicy ?? client.policy.referrerPolicy
                 )
             } catch {
                 try context.reject(promise, because: error)

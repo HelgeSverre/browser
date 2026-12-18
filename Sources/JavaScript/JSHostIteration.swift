@@ -20,12 +20,18 @@ extension JSContext {
 
     /// Visit own enumerable properties in order, allowing each conversion to
     /// change the properties that come after it.
-    package func forEachRecordEntry(_ object: JSObject, _ body: (String, JSValue) throws -> Void) throws {
+    package func forEachRecordEntry(
+        _ object: JSObject,
+        validatingKey validate: (String) throws -> Void,
+        _ body: (String, JSValue) throws -> Void
+    ) throws {
         try requireLive()
         for key in try interpreter.ownPropertyKeys(object) {
             try interpreter.step()
             guard try interpreter.getOwnProperty(object, key)?.enumerable == true else { continue }
             let name = try interpreter.toString(key.value)
+            // A failed key conversion must not invoke the property's getter.
+            try validate(name)
             try body(name, interpreter.get(object, key))
         }
     }

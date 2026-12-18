@@ -13,7 +13,7 @@ public final class Page {
     public let document: Node
     private let location: DocumentLocation
     public var url: URL { location.url }
-    private let inheritedBaseURL: URL?
+    private var inheritedBaseURL: URL? { location.inheritedBaseURL }
     var baseHref: String?
 
     var linkBaseURL: URL {
@@ -70,7 +70,9 @@ public final class Page {
     private var timeline = DocumentTimeline()
     private var timeOrigin: ContinuousClock.Instant?
     let inlineFrameContext: InlineFrameContext
+    private(set) var windowDocument: WindowDocument
     var inlineFrames: [ObjectIdentifier: InlineFrameDocument] = [:]
+    var frameRemovalRegistration: DOMMutationRegistration?
 
     private var styleSheet: StyleSheet {
         let snapshot = authorSheets.current
@@ -291,10 +293,17 @@ public final class Page {
         authorSheets = DocumentStyleSheets(document: document)
         interaction = DocumentInteraction(document: document)
         self.scriptingEnabled = scripting
-        location = DocumentLocation(url: url)
+        location = DocumentLocation(url: url, inheritedBaseURL: inheritedBaseURL)
         self.navigationContext = navigationContext
         self.inlineFrameContext = inlineFrameContext
-        self.inheritedBaseURL = inheritedBaseURL
+        windowDocument = WindowDocument(
+            window: inlineFrameContext.window ?? WindowIdentity(),
+            origin: inlineFrameContext.origin(
+                for: url,
+                inheriting: inheritedBaseURL != nil,
+                sandboxed: inlineFrameContext.sandboxedOrigin
+            )
+        )
         document.selectorStateDidChange = { [weak self] requiresLayout in
             self?.clientGeometry?.invalidate()
             if requiresLayout { self?.formControlsChanged = true }
@@ -333,6 +342,7 @@ public final class Page {
         hiddenStyleRoots.removeAll()
         console.close()
         promptResources = nil
+        windowDocument.window.detach(windowDocument)
         scripts?.close()
         scripts = nil
         clientGeometry = nil
@@ -691,6 +701,7 @@ public final class Page {
 
     func prepare(
         response: Response,
+        inheritedPolicy: ScriptPolicy? = nil,
         session: BrowserSession,
         viewport: LayoutViewport?,
         screen: ScreenMetrics?,
@@ -705,6 +716,7 @@ public final class Page {
             try await prepare(
                 session: session,
                 scripting: scriptingEnabled,
+                inheritedPolicy: inheritedPolicy,
                 viewport: viewport,
                 screen: screen,
                 policyHeaders: response.headerValues(for: "Content-Security-Policy"),
@@ -723,6 +735,7 @@ public final class Page {
     private func prepare(
         session: BrowserSession,
         scripting: Bool,
+        inheritedPolicy: ScriptPolicy? = nil,
         viewport: LayoutViewport?,
         screen: ScreenMetrics?,
         policyHeaders: [String],
@@ -750,6 +763,15 @@ public final class Page {
         sandboxedOrigin =
             inlineFrameContext.sandboxedOrigin
             || sandboxPolicies.contains { !$0.contains("allow-same-origin") }
+        windowDocument = WindowDocument(
+            window: windowDocument.window,
+            origin: inlineFrameContext.origin(
+                for: url,
+                inheriting: inheritedBaseURL != nil,
+                sandboxed: sandboxedOrigin
+            )
+        )
+        if inlineFrameContext.window == nil { activateWindow() }
         let elements = document.descendants
         document.hidesNonces = !policyHeaders.isEmpty
         if document.hidesNonces {
@@ -781,12 +803,14 @@ public final class Page {
             && elements.contains {
                 ($0.tag == "script" && $0.scriptKind != nil) || ScriptBridge.hasContentHandler($0)
             }
-        var policy = ScriptPolicy(
-            documentURL: url,
-            headerValues: policyHeaders,
-            embedderPolicy: embedderPolicy,
-            ancestorURLs: inlineFrameContext.ancestorURLs
-        )
+        var policy =
+            inheritedPolicy
+            ?? ScriptPolicy(
+                documentURL: url,
+                headerValues: policyHeaders,
+                embedderPolicy: embedderPolicy,
+                ancestorURLs: inlineFrameContext.ancestorURLs
+            )
         policy.network = network
         policy.opaqueOrigin = sandboxedOrigin
         if !sandboxedOrigin {
@@ -998,7 +1022,7 @@ public final class Page {
     private func styleSheet(for node: Node, response: Response) -> DocumentStyleSheets.Sheet {
         let original = String(decoding: response.data, as: UTF8.self)
         let source = Self.rebaseStyleSheet(original, at: response.url)
-        let sameOrigin = !response.crossedOrigin && matchesCSPOrigin(response.url, url)
+        let sameOrigin = !sandboxedOrigin && !response.crossedOrigin && matchesCSPOrigin(response.url, url)
         return DocumentStyleSheets.Sheet(
             node: node,
             source: source,
@@ -1018,6 +1042,7 @@ public final class Page {
         let bridge = ScriptBridge(
             document: document,
             windowTarget: windowTarget,
+            windowDocument: windowDocument,
             authorSheets: authorSheets,
             url: url,
             location: location,
@@ -1033,6 +1058,11 @@ public final class Page {
             },
             workerScriptLoader: workerScriptLoader
         )
+        bridge.frameWindow = { [weak self] frame in
+            guard let self, frame.root(composed: false) === document else { return nil }
+            if inlineFrames[ObjectIdentifier(frame)] == nil { synchronizeDocument() }
+            return inlineFrames[ObjectIdentifier(frame)]?.page.windowDocument.window
+        }
         bridge.submitForm = { [weak self, weak bridge] form in
             guard let bridge else { return }
             try self?.planSubmission(form, bridge: bridge)
@@ -1246,6 +1276,7 @@ public final class Page {
         var fetching = documentFonts?.isLoading == true
         if let scripts {
             scripts.fetches.observe(wake)
+            scripts.windowDocument.inbox.observe { wake.yield() }
             scripts.storageEvents.observe { wake.yield() }
             scripts.workers?.observe(wake)
             scripts.scriptLoader.observe(wake)
