@@ -25,13 +25,15 @@ extension Response {
 
 /// Fetch extracts the last valid type, carrying a charset across repeated essences.
 /// MIME Sniffing preserves the order and case of the first value for each parameter.
-private struct MediaType {
-    let essence: String
+package struct MediaType {
+    package let essence: String
     private var parameters: [(name: String, value: String)] = []
 
     var charset: String? { parameters.first { $0.name == "charset" }?.value }
 
-    static func extract(from values: [String]) -> Self? {
+    package var boundary: String? { parameters.first { $0.name == "boundary" }?.value }
+
+    package static func extract(from values: [String]) -> Self? {
         var selected: Self?
         var charset: String?
         for value in values {

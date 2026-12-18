@@ -65,6 +65,10 @@ enum ScriptStreams {
             return endpoint[object] != nil
         }
 
+        func stream(_ value: JSValue) throws -> ScriptStream {
+            try endpoint.stream(value)
+        }
+
         func buffered(_ bytes: Data, in context: JSContext) throws -> (JSValue, ScriptStream) {
             try buffered(chunk: nil, bytes: bytes, in: context)
         }

@@ -6,6 +6,13 @@ final class ScriptBlob: JSImmutableClone {
     let bytes: Data
     let type: String
     private let file: FileInfo?
+    var name: String? { file?.name }
+
+    struct Prototypes {
+        let blob: JSObject
+        let file: JSObject
+        let formData: JSObject
+    }
 
     var structuredCloneByteCount: Int {
         bytes.count + type.utf8.count + (file.map { $0.name.utf8.count + MemoryLayout<Double>.size } ?? 0)
@@ -76,6 +83,21 @@ final class ScriptBlob: JSImmutableClone {
         self.type = type
     }
 
+    convenience init(bytes: Data, type: String, name: String, lastModified: Double? = nil) {
+        let time = lastModified ?? (Date().timeIntervalSince1970 * 1000).rounded(.down)
+        self.init(bytes: bytes, type: type, file: FileInfo(name: name, lastModified: time))
+    }
+
+    func asFile(named filename: String?) -> ScriptBlob {
+        if file != nil && filename == nil { return self }
+        return ScriptBlob(
+            bytes: bytes,
+            type: type,
+            name: filename ?? "blob",
+            lastModified: file?.lastModified
+        )
+    }
+
     private static func normalizedType(_ type: String) -> String {
         type.utf8.allSatisfy { (0x20...0x7E).contains($0) } ? type.lowercased() : ""
     }
@@ -131,13 +153,11 @@ final class ScriptBlob: JSImmutableClone {
             try context.hostIterationStep()
             bytes.append(try part.snapshot(in: context, nativeEndings: nativeEndings))
         }
-        let file = name.map {
-            FileInfo(
-                name: $0,
-                lastModified: lastModified ?? (Date().timeIntervalSince1970 * 1000).rounded(.down)
-            )
+        if let name {
+            self.init(bytes: bytes, type: Self.normalizedType(type), name: name, lastModified: lastModified)
+        } else {
+            self.init(bytes: bytes, type: Self.normalizedType(type))
         }
-        self.init(bytes: bytes, type: Self.normalizedType(type), file: file)
     }
 
     static func require(_ receiver: JSValue) throws -> ScriptBlob {
@@ -169,7 +189,7 @@ final class ScriptBlob: JSImmutableClone {
     }
 
     @discardableResult
-    static func install(in context: JSContext, streams: ScriptStreams.Readable) -> JSObject {
+    static func install(in context: JSContext, streams: ScriptStreams.Readable) -> Prototypes {
         let interface = context.installHostInterface("Blob", length: 0) { [weak context] object, args in
             guard let context else { throw JSError.host("Context closed") }
             object.hostState = try ScriptBlob(args, in: context)
@@ -206,6 +226,7 @@ final class ScriptBlob: JSImmutableClone {
             let text = ScriptBodyInit.decodeText(try require(receiver).bytes)
             return try streams.buffered(chunk: text.isEmpty ? nil : .string(text), in: context).0
         }
-        return prototype
+        let formData = ScriptFormData.install(in: context, filePrototype: file.prototype)
+        return Prototypes(blob: prototype, file: file.prototype, formData: formData)
     }
 }

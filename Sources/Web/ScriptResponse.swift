@@ -9,7 +9,10 @@ final class ScriptResponse {
     /// of any properties that script shadows on its wrapper.
     final class State: JSReferenceHolder {
         var abortError: JSStoredError?
-        func visitReferences(_ graph: inout JSReferenceGraph) { abortError?.visitReferences(&graph) }
+        func visitReferences(_ graph: inout JSReferenceGraph) {
+            abortError?.visitReferences(&graph)
+            if case .readable(let body) = content { body.visitReferences(&graph) }
+        }
 
         let status: Int
         fileprivate let statusText: String
@@ -21,6 +24,7 @@ final class ScriptResponse {
             case null
             case bytes(Data)
             case stream(ScriptFetches.Body)
+            case readable(ScriptFetchBody)
             case used
         }
         private var content = Content.null
@@ -42,8 +46,10 @@ final class ScriptResponse {
             self.fetches = fetches
         }
 
-        fileprivate init(_ args: [JSValue], in context: JSContext) throws {
-            let body = try ScriptBodyInit(args.first ?? .null, in: context)
+        fileprivate init(_ args: [JSValue], streams: ScriptStreams.Readable, in context: JSContext) throws {
+            let input = args.first ?? .null
+            let streaming = streams.contains(input)
+            let body = try streaming ? nil : ScriptBodyInit(input, in: context)
             var entries: [(name: String, value: String)] = []
             var code = 200
             var message = ""
@@ -74,18 +80,63 @@ final class ScriptResponse {
             url = ""
             redirected = false
             headers = try ScriptHeaders(entries)
-            if let body {
-                guard !Response.isNullBodyStatus(code) else {
-                    throw JSError.type("Response status does not allow a body")
-                }
+            if (streaming || body != nil) && Response.isNullBodyStatus(code) {
+                throw JSError.type("Response status does not allow a body")
+            }
+            if streaming {
+                content = .readable(try ScriptFetchBody(input, using: streams))
+            } else if let body {
                 content = .bytes(try body.extract(in: context, headers: headers))
             }
+        }
+
+        fileprivate init(cloning source: State, streams: ScriptStreams.Readable, in context: JSContext) throws
+        {
+            status = source.status
+            statusText = source.statusText
+            type = source.type
+            url = source.url
+            redirected = source.redirected
+            headers = ScriptHeaders(copying: source.headers)
+            if var body = try source.readable(using: streams, in: context) {
+                let copy = try body.clone(using: streams)
+                source.content = .readable(body)
+                content = .readable(copy)
+            }
+        }
+
+        /// Keep native reads (including streaming compilation) off the JS heap until
+        /// script asks for a stream or cloning requires two independent branches.
+        fileprivate func readable(using streams: ScriptStreams.Readable, in context: JSContext) throws
+            -> ScriptFetchBody?
+        {
+            let body: ScriptFetchBody
+            switch content {
+            case .null: return nil
+            case .readable(let current): return current
+            case .bytes(let bytes):
+                body = try ScriptFetchBody(streams.buffered(bytes, in: context))
+            case .stream(let input):
+                guard let fetches else { throw JSError.host("Context closed") }
+                body = try ScriptFetchBody(streams.create(byteStream: true, in: context))
+                if let abortError {
+                    try body.stream.fail(abortError.error)
+                } else {
+                    try fetches.connect(input, to: body.stream)
+                }
+            case .used:
+                body = try ScriptFetchBody(streams.buffered(Data(), in: context))
+                try body.stream.consumeBufferedBody()
+            }
+            content = .readable(body)
+            return body
         }
 
         var ok: Bool { (200..<300).contains(status) }
         var contentType: String? { headers.get("content-type") }
         var isUsed: Bool {
             if case .used = content { return true }
+            if case .readable(let body) = content { return body.stream.disturbed }
             return false
         }
 
@@ -96,6 +147,8 @@ final class ScriptResponse {
             switch content {
             case .null:
                 try complete(.success(Data()))
+            case .readable(let body):
+                try body.consume(into: compilation, complete: complete)
             case .stream(let body):
                 guard let fetches else { throw JSError.host("Context closed") }
                 content = .used
@@ -135,13 +188,28 @@ final class ScriptResponse {
 
     private let prototype: JSObject
 
-    init(in context: JSContext, headers headerPrototype: JSObject, blobPrototype: JSObject) {
+    init(
+        in context: JSContext,
+        streams: ScriptStreams.Readable,
+        headers headerPrototype: JSObject,
+        bodyPrototypes: ScriptBlob.Prototypes
+    ) {
         let interface = context.installHostInterface("Response", length: 0) {
             [weak context] object, arguments in
             guard let context else { throw JSError.host("Context closed") }
-            object.hostState = try State(arguments, in: context)
+            object.hostState = try State(arguments, streams: streams, in: context)
         }
         prototype = interface.prototype
+        interface.getter("body") { [weak context] receiver in
+            guard let context else { throw JSError.host("Context closed") }
+            return try Self.require(receiver).readable(using: streams, in: context)?.value ?? .null
+        }
+        interface.method("clone", length: 0) { [weak context, weak prototype] receiver, _ in
+            guard let context, let prototype else { throw JSError.host("Context closed") }
+            let copy = context.makeHostObject(prototype: prototype)
+            copy.hostState = try State(cloning: Self.require(receiver), streams: streams, in: context)
+            return .object(copy)
+        }
         interface.getter("statusText") { .string(try Self.require($0).statusText) }
         interface.getter("url") { .string(try Self.require($0).url) }
         interface.getter("status") { .number(Double(try Self.require($0).status)) }
@@ -152,7 +220,7 @@ final class ScriptResponse {
         ScriptHeaders.installGetter(on: interface, prototype: headerPrototype, in: context) {
             try Self.require($0).headers
         }
-        ScriptBodyInit.installReaders(on: interface, in: context, blobPrototype: blobPrototype) {
+        ScriptBodyInit.installReaders(on: interface, in: context, bodyPrototypes: bodyPrototypes) {
             receiver,
             complete in
             let response = try Self.require(receiver)

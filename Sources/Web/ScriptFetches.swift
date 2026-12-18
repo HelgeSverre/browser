@@ -36,13 +36,15 @@ final class ScriptFetches {
     /// A single reader can attach before or after EOF. Coalescing notifications
     /// bounds the queue even when an unclaimed body arrives in tiny fragments.
     final class Body: Sendable {
+        let id: Int
         let now: @Sendable () -> ContinuousClock.Instant
         private let buffer = Mutex(Data())
         private let signal = AsyncThrowingStream<Void, any Error>.makeStream(
             bufferingPolicy: .bufferingNewest(1)
         )
 
-        init(now: @escaping @Sendable () -> ContinuousClock.Instant) {
+        init(id: Int, now: @escaping @Sendable () -> ContinuousClock.Instant) {
+            self.id = id
             self.now = now
         }
 
@@ -68,10 +70,13 @@ final class ScriptFetches {
             }
         }
 
-        func read(into compilation: WebAssemblyHost.Compilation?) async throws -> Data {
+        func read(into compilation: WebAssemblyHost.Compilation?, chunk: (@Sendable (Data) -> Void)?)
+            async throws -> Data
+        {
             for try await _ in signal.stream {
                 try Task.checkCancellation()
                 if let compilation { compilation.append(take()) }
+                if let chunk { chunk(take()) }
             }
             try Task.checkCancellation()
             return take()
@@ -81,6 +86,7 @@ final class ScriptFetches {
     struct Reader {
         let compilation: WebAssemblyHost.Compilation?
         let task: Task<Void, Never>
+        let chunk: ((Data) throws -> Void)?
         let complete: (Result<Data, any Error>) throws -> Void
     }
 
@@ -89,6 +95,7 @@ final class ScriptFetches {
         case progress(Body)
         case finished(success: Bool)
         case read(Data?)
+        case chunk(Data)
         case socket(ScriptWebSocket.Update)
     }
 
@@ -135,7 +142,7 @@ final class ScriptFetches {
     var now: @Sendable () -> ContinuousClock.Instant = { .now }
     private(set) weak var events: EventInterfaces?
     private(set) var streams: ScriptStreams.Readable?
-    private(set) var blobPrototype: JSObject?
+    private(set) var bodyPrototypes: ScriptBlob.Prototypes?
     private var aborts: [Int: FetchAbort] = [:]
     private var nextID = 0
     private(set) var readers: [Int: Reader] = [:]
@@ -162,11 +169,17 @@ final class ScriptFetches {
         self.events = events
         let readable = ScriptStreams.install(in: context)
         streams = readable
-        blobPrototype = ScriptBlob.install(in: context, streams: readable)
+        bodyPrototypes = ScriptBlob.install(in: context, streams: readable)
     }
 
-    func installResponse(in context: JSContext, headers: JSObject, blobPrototype: JSObject) {
-        response = ScriptResponse(in: context, headers: headers, blobPrototype: blobPrototype)
+    func installResponse(in context: JSContext, headers: JSObject, bodyPrototypes: ScriptBlob.Prototypes) {
+        guard let streams else { preconditionFailure("Install streams before Response") }
+        response = ScriptResponse(
+            in: context,
+            streams: streams,
+            headers: headers,
+            bodyPrototypes: bodyPrototypes
+        )
     }
 
     private final class FetchAbort: AbortAlgorithm {
@@ -176,6 +189,7 @@ final class ScriptFetches {
         private let id: Int
         weak var state: ScriptResponse.State?
         weak var body: Body?
+        weak var stream: ScriptStream?
 
         init(_ signal: JSValue, for id: Int, fetches: ScriptFetches, in context: JSContext) {
             self.signal = signal
@@ -201,6 +215,7 @@ final class ScriptFetches {
             } else {
                 state?.abortError = .thrown(reason)
                 body?.finish(CancellationError())
+                try stream?.fail(JSStoredError.thrown(reason).error)
             }
         }
     }
@@ -304,7 +319,7 @@ final class ScriptFetches {
             let request = pending.removeFirst()
             if request.notifyChunks && deadlines.expired(request.id, at: now()) { continue }
             active[request.id] = Task { [inbox, deadlines] in
-                let body = Body(now: now)
+                let body = Body(id: request.id, now: now)
                 do {
                     let stream = try await session.fetchScriptStream(
                         request.url,
@@ -338,18 +353,63 @@ final class ScriptFetches {
         }
     }
 
+    @discardableResult
     func read(
         _ body: Body,
         into compilation: WebAssemblyHost.Compilation?,
+        chunk: ((Data) throws -> Void)? = nil,
         complete: @escaping (Result<Data, any Error>) throws -> Void
-    ) {
+    ) -> Int {
         nextID &+= 1
         let id = nextID
+        let progress: (@Sendable (Data) -> Void)?
+        if chunk != nil {
+            progress = { [inbox] data in
+                if !data.isEmpty { inbox.post(Reply(id: id, delivery: .chunk(data)), at: body.now()) }
+            }
+        } else {
+            progress = nil
+        }
         let task = Task { [inbox] in
-            let bytes = try? await body.read(into: compilation)
+            let bytes = try? await body.read(into: compilation, chunk: progress)
             inbox.post(Reply(id: id, delivery: .read(bytes)), at: body.now())
         }
-        readers[id] = Reader(compilation: compilation, task: task, complete: complete)
+        readers[id] = Reader(compilation: compilation, task: task, chunk: chunk, complete: complete)
+        return id
+    }
+
+    /// The original stream remains the only transport reader after a tee.
+    /// Its cancel algorithm runs once both live branches have cancelled.
+    func connect(_ body: Body, to stream: ScriptStream) throws {
+        let owner = try stream.controller
+        aborts[body.id]?.stream = stream
+        let reader = read(body, into: nil) { data in
+            guard stream.readError == nil, !stream.readClosed else { return }
+            try stream.enqueue(stream.context.makeUint8Array(copying: Array(data)))
+        } complete: { result in
+            guard let stream = owner.hostState as? ScriptStream,
+                stream.readError == nil, !stream.readClosed
+            else { return }
+            switch result {
+            case .failure(let error): try stream.fail(error)
+            case .success:
+                do {
+                    try stream.closeReadable()
+                    if stream.readClosed, let bytes = stream.bytes,
+                        let view = try bytes.takeView(in: stream.context)
+                    {
+                        try bytes.respond(0, with: stream.context.bufferView(view), in: stream)
+                    }
+                } catch {
+                    try stream.fail(error)
+                }
+            }
+        }
+        stream.cancelSource = { [weak self] in
+            self?.cancel(body.id)
+            self?.readers.removeValue(forKey: reader)?.task.cancel()
+            self?.inbox.removeAll { $0.id == reader }
+        }
     }
 
     func deliver(
@@ -373,13 +433,13 @@ final class ScriptFetches {
         }
         switch reply.delivery {
         case .socket(let update):
-            if let entry = sockets[reply.id], let object = entry.object, let events, let blobPrototype {
+            if let entry = sockets[reply.id], let object = entry.object, let events, let bodyPrototypes {
                 try entry.socket?.deliver(
                     update,
                     on: object,
                     in: context,
                     events: events,
-                    blobPrototype: blobPrototype
+                    blobPrototype: bodyPrototypes.blob
                 )
             }
         case .head(let head, let body):
@@ -406,6 +466,8 @@ final class ScriptFetches {
             case .promise(let promise): try context.reject(promise, typeError: "Failed to fetch")
             case nil: break
             }
+        case .chunk(let bytes):
+            try readers[reply.id]?.chunk?(bytes)
         case .read(let bytes):
             guard let reader = readers.removeValue(forKey: reply.id) else { return false }
             if let bytes {

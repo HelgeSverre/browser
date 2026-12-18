@@ -83,6 +83,8 @@ final class StreamPipe: AbortAlgorithm {
         // Dictionary getters can lock either end or throw. Convert before acquiring either lock.
         let settings = try Options(options, in: source.context)
         let pipe = try StreamPipe(source, sink, options: settings, handled: handled)
+        // Piping disturbs the source even when backpressure prevents the first read.
+        source.disturbed = true
         do {
             try pipe.begin()
         } catch {

@@ -947,7 +947,7 @@ public final class Page {
         )
         bridge.submitForm = { [weak self, weak bridge] form in
             guard let bridge else { return }
-            self?.planSubmission(form, policy: bridge.policy)
+            try self?.planSubmission(form, bridge: bridge)
         }
         func area(_ store: LocalStorage) -> LocalStorage.Area? {
             sandboxedOrigin ? nil : store.area(for: url, ancestors: inlineFrameContext.ancestorURLs)

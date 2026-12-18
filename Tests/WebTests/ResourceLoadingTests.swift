@@ -513,6 +513,51 @@ struct ResourceLoadingTests {
         #expect(ModuleLoadingProtocol.paths == ["/move-away"])
     }
 
+    @Test func bufferedFetchPostsPreserveTheRequestBytesAndMediaType() async throws {
+        try await withLoopbackServer { line, headers, body in
+            guard line.hasPrefix("POST /echo ") else { return ("400 Bad Request", "") }
+            let type = headers["content-type"] ?? ""
+            return ("200 OK\r\nContent-Type: \(type)", body)
+        } run: { url in
+            let session = BrowserSession()
+            let page = Page(
+                html: #"""
+                    <script>
+                    (async () => {
+                      const fields = new FormData();
+                      fields.append("label", "original");
+                      fields.append("file", new Blob(["café"]), "note");
+                      const request = new Request("/echo", {method:"POST", body:fields});
+                      fields.set("label", "changed");
+                      const response = await fetch(request.clone());
+                      const parsed = await response.formData();
+                      const values = [parsed.get("label"), await parsed.get("file").text()];
+                      for (const init of [
+                        {body: new URLSearchParams({x:"a b"})},
+                        {body: new Blob(["y"], {type:"text/csv"})},
+                        {body: "{}", headers: {"Content-Type":"application/json"}},
+                        {body: new Uint8Array([65, 0, 66]).subarray(1)}
+                      ]) {
+                        const reply = await fetch("/echo", {method:"POST", ...init});
+                        const type = reply.headers.get("content-type") || "";
+                        values.push(type, type ? await reply.text() : [...await reply.bytes()].join());
+                      }
+                      document.title = values.join("|");
+                    })().catch(e => document.title = String(e));
+                    </script>
+                    """#,
+                url: url
+            )
+            defer { page.close() }
+            try await page.prepare(session: session)
+            try await drainImports(on: page, session: session)
+            #expect(
+                page.title
+                    == "original|café|application/x-www-form-urlencoded;charset=UTF-8|x=a+b|text/csv|y|application/json|{}||0,66"
+            )
+        }
+    }
+
     @Test(arguments: [301, 302, 303], [false, true])
     func fetchMethodFollowsTheRequestAcrossRedirects(rewrite: Int, xhr: Bool) async throws {
         let script =

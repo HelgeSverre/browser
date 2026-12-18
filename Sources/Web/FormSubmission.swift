@@ -27,7 +27,7 @@ struct FormSubmission: Sendable {
     let target: String
     let post: FormPost?
 
-    init?(form: Node, documentURL: URL, baseURL: URL) {
+    init?(form: Node, documentURL: URL, baseURL: URL, entries: [FormEntry]? = nil) {
         let method = form.formMethod
         guard method != .dialog else { return nil }
         let action = form["action"] ?? ""
@@ -38,7 +38,7 @@ struct FormSubmission: Sendable {
             ), ["http:", "https:"].contains(address.get(.protocol))
         else { return nil }
 
-        let entries = Self.entries(of: form)
+        let entries = entries ?? Self.entries(of: form)
         if method == .post {
             post = Self.body(entries, type: form.formEnctype)
         } else {
@@ -56,45 +56,43 @@ struct FormSubmission: Sendable {
             ? "_blank" : target
     }
 
-    private struct Entry {
-        let name: String
-        let value: String
-        let emptyFile: Bool
-
-        init(_ name: String, _ value: String, emptyFile: Bool = false) {
-            self.name = Self.normalize(name)
-            self.value = Self.normalize(value)
-            self.emptyFile = emptyFile
-        }
-
-        private static func normalize(_ text: String) -> String {
-            guard text.utf8.contains(13) || text.utf8.contains(10) else { return text }
-            return text.replacingOccurrences(of: "\r\n", with: "\n")
-                .replacingOccurrences(of: "\r", with: "\n")
-                .replacingOccurrences(of: "\n", with: "\r\n")
-        }
-    }
-
-    private static func entries(of form: Node) -> [Entry] {
-        var entries: [Entry] = []
-        for field in form.formControls {
-            guard let name = field["name"], !name.isEmpty, !field.isDisabledFormControl,
+    static func entries(of form: Node, submitter: Node? = nil) -> [FormEntry] {
+        var entries: [FormEntry] = []
+        for field in form.formControls(includingImage: submitter) {
+            guard !field.isDisabledFormControl,
                 !field.elementAncestors.contains(where: { $0.namespace == .html && $0.tag == "datalist" })
             else { continue }
+            let name = field["name"] ?? ""
+            if field === submitter, field.tag == "input", field.inputType == "image" {
+                let prefix = name.isEmpty ? "" : name + "."
+                entries.append(FormEntry(prefix + "x", "0"))
+                entries.append(FormEntry(prefix + "y", "0"))
+                continue
+            }
+            guard !name.isEmpty else { continue }
             switch field.tag {
+            case "button":
+                if field === submitter { entries.append(FormEntry(name, field["value"] ?? "")) }
+                continue
             case "select":
                 for option in field.options where option.optionSelected && !option.optionDisabled {
-                    entries.append(Entry(name, option.optionValue))
+                    entries.append(FormEntry(name, option.optionValue))
                 }
                 continue
             case "input":
                 switch field.inputType {
-                case "button", "reset", "submit": continue
+                case "button", "reset": continue
+                case "submit" where field !== submitter: continue
                 case "checkbox", "radio":
                     guard field.inputChecked else { continue }
                 case "file":
                     // File controls currently expose only an empty selection.
-                    entries.append(Entry(name, "", emptyFile: true))
+                    entries.append(
+                        FormEntry(
+                            name,
+                            file: ScriptBlob(bytes: Data(), type: "application/octet-stream", name: "")
+                        )
+                    )
                     continue
                 default: break
                 }
@@ -103,14 +101,14 @@ struct FormSubmission: Sendable {
             }
             let isCharsetField =
                 field.tag == "input" && field.inputType == "hidden" && name.asciiLowercased == "_charset_"
-            entries.append(Entry(name, isCharsetField ? "UTF-8" : field.controlValue))
+            entries.append(FormEntry(name, isCharsetField ? "UTF-8" : field.controlValue))
             if let dirname = field["dirname"], !dirname.isEmpty,
                 field.tag == "textarea"
-                    || ["hidden", "text", "search", "tel", "url", "email", "password"].contains(
+                    || ["hidden", "text", "search", "tel", "url", "email", "password", "submit"].contains(
                         field.inputType
                     )
             {
-                entries.append(Entry(dirname, direction(of: field)))
+                entries.append(FormEntry(dirname, direction(of: field)))
             }
         }
         return entries
@@ -134,38 +132,24 @@ struct FormSubmission: Sendable {
         return "ltr"
     }
 
-    private static func urlEncoded(_ entries: [Entry]) -> String {
+    private static func urlEncoded(_ entries: [FormEntry]) -> String {
         let query = URLQuery()
-        query.pairs = entries.map { ($0.name, $0.value) }
+        query.pairs = entries.map(\.normalizedPair)
         return query.serialized
     }
 
-    private static func body(_ entries: [Entry], type: Enctype) -> FormPost {
+    private static func body(_ entries: [FormEntry], type: Enctype) -> FormPost {
         var data = Data()
-        var contentType = type.rawValue
         switch type {
         case .urlEncoded:
             data = Data(urlEncoded(entries).utf8)
         case .plain:
-            for entry in entries {
+            for item in entries {
+                let entry = item.normalizedPair
                 data.append(contentsOf: "\(entry.name)=\(entry.value)\r\n".utf8)
             }
-        case .multipart:
-            let boundary = UUID().uuidString
-            contentType += "; boundary=\(boundary)"
-            for entry in entries {
-                let name = entry.name.replacingOccurrences(of: "\r\n", with: "%0D%0A", options: .literal)
-                    .replacingOccurrences(of: "\"", with: "%22", options: .literal)
-                data.append(
-                    contentsOf: "--\(boundary)\r\nContent-Disposition: form-data; name=\"\(name)\"".utf8
-                )
-                if entry.emptyFile {
-                    data.append(contentsOf: "; filename=\"\"\r\nContent-Type: application/octet-stream".utf8)
-                }
-                data.append(contentsOf: "\r\n\r\n\(entry.value)\r\n".utf8)
-            }
-            data.append(contentsOf: "--\(boundary)--\r\n".utf8)
+        case .multipart: return FormDataCodec.multipart(entries)
         }
-        return FormPost(data: data, contentType: contentType)
+        return FormPost(data: data, contentType: type.rawValue)
     }
 }
