@@ -8,6 +8,7 @@ package struct DocumentLink: Sendable {
     package let href: String
     package let target: String?
     let base: URL
+    package var opensWithOpener = false
 
     /// Defer URL parsing until a link is hovered or activated.
     package var destination: URL? {
@@ -149,7 +150,7 @@ final class DocumentInteraction {
 
     struct Result {
         var changes: UserActionState = []
-        var link: (href: String, target: String?)?
+        var link: (href: String, target: String?, opener: Bool)?
         var canceled = false
         var handledKeyboardActivation = false
         var selectPicker: SelectPicker?
@@ -366,13 +367,19 @@ final class DocumentInteraction {
         return pendingChanges
     }
 
-    private func activate(_ node: Node, mouse: MouseEventDetails) throws -> (href: String, target: String?)? {
+    private func activate(_ node: Node, mouse: MouseEventDetails) throws
+        -> (href: String, target: String?, opener: Bool)?
+    {
         let link = node.flatTreeElementAncestors.first { $0.tag == "a" && $0["href"] != nil }
         guard try send(mouse.button == 0 ? "click" : "auxclick", to: node, mouse: mouse),
             let link, let href = link["href"], !link.excludedFromInteraction,
             link.flatTreeElementAncestors.last?.parent === document
         else { return nil }
-        return (href, link["target"])
+        let relations = (link["rel"] ?? "").asciiLowercased.asciiWhitespaceCollapsed.split(separator: " ")
+        let opener =
+            relations.contains("opener") && !relations.contains("noopener")
+            && !relations.contains("noreferrer")
+        return (href, link["target"], opener)
     }
 
     private func releasePress(cancelRange: Bool = true) {

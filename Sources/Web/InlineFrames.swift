@@ -45,7 +45,8 @@ final class InlineFrameDocument {
             embeddedBy: parent.url,
             sandboxedOrigin: parent.sandboxedOrigin || sandbox?.preservesOrigin != true,
             allowsForms: parent.permitsForms && sandbox?.allowsForms == true,
-            name: element["name"] ?? ""
+            name: element["name"] ?? "",
+            sessionStorage: parent.sessionStorage
         )
         let markup = if case .srcdoc(let value, _) = source { value } else { "" }
         self.element = element

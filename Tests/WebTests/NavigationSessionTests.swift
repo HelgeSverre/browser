@@ -12,6 +12,38 @@ private let scriptSHA512 =
 
 @Suite("Page navigation session")
 struct NavigationSessionTests {
+    @Test func sessionStorageFollowsTheTabAcrossOriginsReloadsAndTraversal() async throws {
+        let session = BrowserSession(configuration: configuration())
+        let url = URL(string: "https://origin.example.test/session")!
+        let other = URL(string: "https://other.example.test/session")!
+        let first = try await Page.load(url, session: session, history: NavigationHistory())
+        #expect(first.title == "1")
+        let copy = NavigationHistory(opener: first.history)
+        let entry = try #require(first.history.current)
+        let reloaded = try await Page.load(
+            url,
+            session: session,
+            history: first.history,
+            replacing: entry,
+            restoring: true
+        )
+        #expect(reloaded.title == "2")
+        let away = try await Page.load(other, session: session, history: reloaded.history)
+        #expect(away.title == "1")
+        let back = try await Page.load(
+            url,
+            session: session,
+            history: away.history,
+            replacing: entry,
+            restoring: true
+        )
+        #expect(back.title == "3")
+        let child = try await Page.load(url, session: session, history: copy)
+        #expect(child.title == "2")
+        let independent = try await Page.load(url, session: session, history: NavigationHistory())
+        #expect(independent.title == "1")
+    }
+
     @Test func historyStateIsClonedAndTraversalRunsInOrder() async throws {
         let session = BrowserSession()
         let page = Page(
@@ -549,6 +581,15 @@ private final class NavigationProtocol: URLProtocol, @unchecked Sendable {
             response(url, 200, ["Content-Type": "text/html"], Data(source.utf8))
         }
         switch (url.host, url.path) {
+        case (_, "/session"):
+            result = page(
+                """
+                <script>
+                  sessionStorage.count = Number(sessionStorage.count || 0) + 1;
+                  document.title = sessionStorage.count;
+                </script>
+                """
+            )
         case ("source.example.test", "/script-cross-site"):
             result = page("<script>location.href = 'https://target.other.test/strict'</script>")
         case ("origin.example.test", let path) where path.hasPrefix("/script/"):

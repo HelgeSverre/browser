@@ -181,6 +181,31 @@ struct FramePolicyTests {
         #expect(try await embedded(child, headers: ["sandbox allow-scripts allow-same-origin"]) == "private")
     }
 
+    @Test func sessionStorageIsSharedWithSameOriginFramesAndNotifiesOtherWindows() async throws {
+        FramePolicyProtocol.reset()
+        let session = BrowserSession(configuration: FramePolicyProtocol.configuration())
+        let page = Page(
+            html: """
+                <title>top</title><script>
+                  sessionStorage.count = 'parent';
+                  window.addEventListener('storage', e => {
+                    if (e.storageArea === sessionStorage && e.key === 'count' &&
+                        e.url === location.origin + '/session')
+                      document.title += '/' + e.oldValue + '/' + e.newValue;
+                  });
+                </script>
+                <iframe src="/session"></iframe>
+                <iframe src="https://other.test/session"></iframe>
+                """,
+            url: embedder
+        )
+        try await page.prepare(session: session)
+        while try await page.runDueTask(session: session) != nil {}
+        #expect(page.title == "top/parent/child")
+        #expect(page.inlineFrames.values.map { $0.page.title }.sorted() == ["empty", "parent"])
+        #expect(page.diagnostics.isEmpty)
+    }
+
     @Test(arguments: [0, 120])
     func childWindowUsesItsOwnContentBoxBeforeFirstPaintAndOnResize(offset: Int) async throws {
         FramePolicyProtocol.reset()
@@ -585,6 +610,16 @@ private final class FramePolicyProtocol: URLProtocol, @unchecked Sendable {
                     history.pushState(1, '', '/child-state');
                     document.title = 'timer';
                   }, 0);
+                </script>
+                """
+            client?.urlProtocol(self, didLoad: Data(html.utf8))
+        }
+        if url.path == "/session" {
+            let html = """
+                <script>
+                  document.title = sessionStorage.count || 'empty';
+                  sessionStorage.count = 'child';
+                  onstorage = () => document.title = 'self';
                 </script>
                 """
             client?.urlProtocol(self, didLoad: Data(html.utf8))

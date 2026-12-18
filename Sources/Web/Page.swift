@@ -25,6 +25,7 @@ public final class Page {
     }
 
     package var history: NavigationHistory { location.history }
+    var sessionStorage: LocalStorage { inlineFrameContext.sessionStorage ?? history.sessionStorage }
     public let navigationContext: NavigationContext
     private let scriptingEnabled: Bool
     private let interaction: DocumentInteraction
@@ -934,10 +935,10 @@ public final class Page {
             guard let bridge else { return }
             self?.planSubmission(form, policy: bridge.policy)
         }
-        bridge.installLocalStorage(
-            sandboxedOrigin
-                ? nil : session.localStorage.area(for: url, ancestors: inlineFrameContext.ancestorURLs)
-        )
+        func area(_ store: LocalStorage) -> LocalStorage.Area? {
+            sandboxedOrigin ? nil : store.area(for: url, ancestors: inlineFrameContext.ancestorURLs)
+        }
+        bridge.installStorage(local: area(session.localStorage), session: area(sessionStorage))
         try console.install(in: bridge.context)
         bridge.reportHandlerDiagnostic = { [weak self] in self?.record($0) }
         bridge.reportException = { [weak self] in self?.recordRuntimeFailure($0) }
@@ -1140,6 +1141,7 @@ public final class Page {
         var fetching = documentFonts?.isLoading == true
         if let scripts {
             scripts.fetches.observe(wake)
+            scripts.storageEvents.observe { wake.yield() }
             scripts.workers?.observe(wake)
             scripts.scriptLoader.observe(wake)
             let hasAudio = audio.observeTasks(wake)
@@ -1152,7 +1154,7 @@ public final class Page {
                 scripts.resizeObservers.wake = wake
                 fetching =
                     fetching || scripts.intersectionObservers.hasTargets || scripts.resizeObservers.hasTargets
-                    || scripts.eventListeners.observes("scroll")
+                    || scripts.eventListeners.observes("scroll") || scripts.eventListeners.observes("storage")
             }
         }
         for child in inlineFrames.values {
@@ -1341,7 +1343,14 @@ public final class Page {
             clipboardText: outcome.clipboardText,
             title: scripts?.titleChanged == true ? title : nil,
             navigation: location.takeRequest(),
-            link: outcome.link.map { DocumentLink(href: $0.href, target: $0.target, base: linkBaseURL) },
+            link: outcome.link.map {
+                DocumentLink(
+                    href: $0.href,
+                    target: $0.target,
+                    base: linkBaseURL,
+                    opensWithOpener: $0.opener && !sandboxedOrigin
+                )
+            },
             sourceEntry: sourceEntry,
             history: revision == history.revision ? nil : history,
             scrollToFragment: location.scrollToFragment

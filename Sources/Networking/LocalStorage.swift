@@ -16,11 +16,18 @@ struct StoragePartition: Hashable, Sendable {
     }
 }
 
-/// Synchronous operations from different document realms share the session's map.
+/// A storage map belongs to either a browsing session or one top-level history.
 /// No script callbacks, including argument conversions, run under this lock.
 package final class LocalStorage: Sendable {
-    // The Storage Standard recommends 5 MiB per localStorage bottle.
+    // The Storage Standard recommends 5 MiB for both web storage endpoints.
     private static let bucketBytes = 5 * 1024 * 1024
+
+    package struct Change: Sendable {
+        package let key: String?
+        package let oldValue: String?
+        package let newValue: String?
+        package let url: URL
+    }
 
     // Swift String equality folds canonically equivalent spellings. Storage
     // keys must distinguish the exact sequence of code units instead.
@@ -37,7 +44,7 @@ package final class LocalStorage: Sendable {
         }
     }
 
-    private final class Bucket {
+    private struct Bucket: Sendable {
         var keys: [Name] = []
         var values: [Name: String] = [:]
         var bytes = 0
@@ -45,6 +52,7 @@ package final class LocalStorage: Sendable {
 
     private struct State {
         var buckets: [StoragePartition: Bucket] = [:]
+        var listeners: [StoragePartition: [ObjectIdentifier: @Sendable (Change) -> Void]] = [:]
     }
 
     private let state = Mutex(State())
@@ -52,6 +60,17 @@ package final class LocalStorage: Sendable {
     package func area(for url: URL, ancestors: [URL]) -> Area? {
         guard let partition = StoragePartition(url, ancestors: ancestors) else { return nil }
         return Area(store: self, partition: partition)
+    }
+
+    package init() {}
+
+    /// An auxiliary top-level context starts with a snapshot, without sharing
+    /// subsequent mutations or registrations with its opener.
+    package func copy() -> LocalStorage {
+        let result = LocalStorage()
+        let buckets = state.withLock { $0.buckets }
+        result.state.withLock { $0.buckets = buckets }
+        return result
     }
 
     /// Handles remain live across clear and removal.
@@ -83,40 +102,65 @@ package final class LocalStorage: Sendable {
             store.state.withLock { $0.buckets[partition]?.values[Name(text: key)] }
         }
 
-        package func set(_ key: String, to value: String) -> Bool {
+        deinit { stopObserving() }
+
+        /// The sink may only enqueue a task. Posting under the store lock
+        /// preserves mutation order even for writers on different executors.
+        package func observe(_ enqueue: @escaping @Sendable (Change) -> Void) {
+            store.state.withLock { $0.listeners[partition, default: [:]][ObjectIdentifier(self)] = enqueue }
+        }
+
+        package func stopObserving() {
+            store.state.withLock { state in
+                state.listeners[partition]?[ObjectIdentifier(self)] = nil
+                if state.listeners[partition]?.isEmpty == true { state.listeners[partition] = nil }
+            }
+        }
+
+        private func broadcast(_ change: Change, in state: State) {
+            guard let sinks = state.listeners[partition] else { return }
+            for (id, enqueue) in sinks where id != ObjectIdentifier(self) { enqueue(change) }
+        }
+
+        package func set(_ key: String, to value: String, from source: URL? = nil) -> Bool {
             let valueBytes = value.utf16.count * 2
             let size = key.utf16.count * 2 + valueBytes
             guard size <= bucketBytes else { return false }
             let name = Name(text: key)
             return store.state.withLock { state in
-                let bucket = state.buckets[partition] ?? Bucket()
-                let old = bucket.values[name]
+                let old = state.buckets[partition]?.values[name]
+                if let old, old.utf8.elementsEqual(value.utf8) { return true }
                 let delta = old.map { valueBytes - $0.utf16.count * 2 } ?? size
-                guard bucket.bytes + delta <= bucketBytes else { return false }
-                if old == nil { bucket.keys.append(name) }
-                bucket.values[name] = value
-                bucket.bytes += delta
-                state.buckets[partition] = bucket
+                guard (state.buckets[partition]?.bytes ?? 0) + delta <= bucketBytes else { return false }
+                if old == nil { state.buckets[partition, default: Bucket()].keys.append(name) }
+                state.buckets[partition]?.values[name] = value
+                state.buckets[partition]?.bytes += delta
+                if let source {
+                    broadcast(Change(key: key, oldValue: old, newValue: value, url: source), in: state)
+                }
                 return true
             }
         }
 
-        package func remove(_ key: String) {
+        package func remove(_ key: String, from source: URL? = nil) {
             let name = Name(text: key)
             store.state.withLock { state in
-                guard let bucket = state.buckets[partition],
-                    let value = bucket.values.removeValue(forKey: name)
+                guard let value = state.buckets[partition]?.values.removeValue(forKey: name)
                 else { return }
                 let size = (key.utf16.count + value.utf16.count) * 2
-                bucket.bytes -= size
-                bucket.keys.removeAll { $0 == name }
-                if bucket.keys.isEmpty { state.buckets[partition] = nil }
+                state.buckets[partition]?.bytes -= size
+                state.buckets[partition]?.keys.removeAll { $0 == name }
+                if state.buckets[partition]?.keys.isEmpty == true { state.buckets[partition] = nil }
+                if let source {
+                    broadcast(Change(key: key, oldValue: value, newValue: nil, url: source), in: state)
+                }
             }
         }
 
-        package func clear() {
+        package func clear(from source: URL? = nil) {
             store.state.withLock { state in
-                state.buckets[partition] = nil
+                guard state.buckets.removeValue(forKey: partition) != nil, let source else { return }
+                broadcast(Change(key: nil, oldValue: nil, newValue: nil, url: source), in: state)
             }
         }
     }

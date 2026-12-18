@@ -18,6 +18,7 @@ final class EventInterfaces {
     private let oldURL = EventAttribute("oldURL")
     private let newURL = EventAttribute("newURL")
     private let errorFields = ErrorEventFields()
+    private let storageFields = StorageEventFields()
     private let wrappers = NSMapTable<DOMEvent, JSObject>(
         keyOptions: [.weakMemory, .objectPointerPersonality],
         valueOptions: .weakMemory
@@ -39,6 +40,7 @@ final class EventInterfaces {
     private lazy var messagePrototype = installEvent("MessageEvent")
     private lazy var errorPrototype = installEvent("ErrorEvent")
     private lazy var hashChangePrototype = installEvent("HashChangeEvent")
+    private lazy var storagePrototype = installEvent("StorageEvent")
     private lazy var customPrototype = installEvent("CustomEvent")
     private lazy var progressPrototype = installEvent("ProgressEvent")
     private(set) lazy var targetPrototype = installTarget()
@@ -87,6 +89,7 @@ final class EventInterfaces {
         _ = errorPrototype
         if isWindow {
             _ = hashChangePrototype
+            _ = storagePrototype
             _ = transferPrototype
             _ = clipboardPrototype
             _ = compositionPrototype
@@ -187,6 +190,19 @@ final class EventInterfaces {
         }
     }
 
+    func dispatchStorage(
+        on receiver: JSObject,
+        area: JSObject,
+        key: String?,
+        old: String?,
+        new: String?,
+        url: String
+    ) throws {
+        try dispatch(DOMEvent(type: "storage"), on: receiver, prototype: storagePrototype) { object in
+            storageFields.initialize(object, area: .object(area), key: key, old: old, new: new, url: url)
+        }
+    }
+
     func dispatchProgress(_ type: String, on receiver: JSObject, loaded: Int, total: Int) throws {
         try dispatch(DOMEvent(type: type), on: receiver, prototype: progressPrototype) { object in
             Self.progress(object, computable: total > 0, loaded: Double(loaded), total: Double(total))
@@ -281,6 +297,7 @@ final class EventInterfaces {
     private func installEvent(_ name: String) -> JSObject {
         let custom = name == "CustomEvent"
         let message = name == "MessageEvent"
+        let storage = name == "StorageEvent"
         let inheritsUI = ["InputEvent", "MouseEvent", "CompositionEvent", "KeyboardEvent"].contains(name)
         let ui = inheritsUI || name == "UIEvent"
         let interface = context.installHostInterface(
@@ -306,6 +323,17 @@ final class EventInterfaces {
             )
             event.composed = try member("composed").isTruthy
             event.isTrusted = false
+            if storage {
+                try storageFields.initialize(
+                    object,
+                    in: context,
+                    key: member("key"),
+                    new: member("newValue"),
+                    old: member("oldValue"),
+                    area: member("storageArea"),
+                    url: member("url")
+                )
+            }
             if name == "HashChangeEvent" {
                 newURL.slot[object] = .string(try context.eventString(member("newURL")))
                 oldURL.slot[object] = .string(try context.eventString(member("oldURL")))
@@ -388,14 +416,26 @@ final class EventInterfaces {
             let event = try Self.event(receiver)
             guard let self, case .object(let object) = receiver, !custom || detail[object] != nil,
                 !message || messageFields.isMessage(object),
+                !storage || storageFields.isStorageEvent(object),
                 let first = arguments.first
             else {
                 throw JSError.type("Invalid event initialization")
             }
             let type = try context.string(first)
             guard !event.dispatching else { return .undefined }
+            func argument(_ index: Int) -> JSValue { arguments.dropFirst(index).first ?? .undefined }
+            if storage {
+                try storageFields.initialize(
+                    object,
+                    in: context,
+                    key: argument(3),
+                    new: argument(5),
+                    old: argument(4),
+                    area: argument(7),
+                    url: argument(6)
+                )
+            }
             if message {
-                func argument(_ index: Int) -> JSValue { arguments.dropFirst(index).first ?? .undefined }
                 let origin = try context.eventString(argument(4))
                 let lastEventID = try context.eventString(argument(5))
                 let source = try messageFields.validateSource(argument(6), in: context)
@@ -421,6 +461,8 @@ final class EventInterfaces {
         }
         if message {
             messageFields.install(on: interface)
+        } else if storage {
+            storageFields.install(on: interface)
         } else if custom {
             interface.getter("detail") { [detail] value in
                 guard case .object(let object) = value, let result = detail[object] else {

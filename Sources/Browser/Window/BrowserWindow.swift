@@ -434,8 +434,12 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, TabHost {
         }
     }
 
-    func tab(_ tab: BrowserTab, opensTabFor url: URL, from source: URL, selected: Bool) {
-        openTab(beside: tab, selected: selected, showing: nil).open(url, from: source)
+    func tab(_ tab: BrowserTab, opensTabFor url: URL, from source: URL, selected: Bool, withOpener: Bool) {
+        openTab(beside: tab, selected: selected, showing: nil).open(
+            url,
+            from: source,
+            opener: withOpener ? tab : nil
+        )
     }
 
     func tabRejectedInput(_ tab: BrowserTab) {
