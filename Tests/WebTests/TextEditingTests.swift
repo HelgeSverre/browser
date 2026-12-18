@@ -106,6 +106,64 @@ import Testing
         #expect(address.controlValue == "q")
     }
 
+    @Test(arguments: [false, true])
+    func delayedPointerUsesDisplayedScrollWithoutRewindingThePage(scripting: Bool) async throws {
+        let page = Page(
+            html: """
+                <style>
+                body { margin:0; height:400px }
+                textarea { display:block; font:16px/20px monospace; width:170px; height:90px }
+                </style>
+                <textarea>abc
+                def
+                ghi</textarea>
+                <script>
+                const field = document.querySelector('textarea');
+                field.addEventListener("mousedown", () => {
+                  document.title = [scrollY, field.getBoundingClientRect().top].join();
+                });
+                field.addEventListener("mouseup", () => scrollTo(0, 15));
+                </script>
+                """,
+            url: URL(string: "https://example.org/")!
+        )
+        defer { page.close() }
+        let session = BrowserSession()
+        let viewport = CGSize(width: 320, height: 120)
+        try await page.prepare(
+            session: session,
+            scripting: scripting,
+            viewport: LayoutViewport(size: viewport)
+        )
+        let area = try #require(page.document.descendants.first { $0.tag == "textarea" })
+        let id = ObjectIdentifier(area)
+        let layout = page.makeLayout(viewport: viewport)
+        _ = layout.paint(scroll: 40)
+        let geometry = try #require(page.clientGeometry)
+        #expect(geometry.box(for: area)?.rects.first?.minY == -40)
+        let caret = try #require(layout.textControlPosition(in: area, from: 5, movingByLines: 0, scroll: 20))
+        func point(_ phase: DocumentInput.PointerPhase) async throws {
+            var mouse = MouseEventDetails()
+            mouse.buttons = phase == .up ? 0 : 1
+            mouse.clientX = caret.rect.midX
+            mouse.clientY = caret.rect.midY
+            var input = DocumentInput(
+                documentID: ObjectIdentifier(page.document),
+                action: .pointer(phase, target: id, focus: id, mouse: mouse)
+            )
+            input.presentedScroll = 20
+            _ = try await page.runDueTask(session: session, input: input)
+        }
+        try await point(.down)
+        #expect(area.textSelection?.range == 5..<5)
+        if scripting { #expect(page.title == "20,-20") }
+        #expect(geometry.viewport?.scroll == 40)
+        #expect(geometry.box(for: area)?.rects.first?.minY == -40)
+        try await point(.up)
+        #expect(geometry.viewport?.scroll == (scripting ? 15 : 40))
+        #expect(page.takeRequestedScroll() == (scripting ? 15 : nil))
+    }
+
     @Test func multipleClicksAndDragsSelectWholeUnitsInBothDirections() async throws {
         let page = Page(
             html: """

@@ -120,16 +120,31 @@ final class ClientGeometry {
             max(0, layout.contentHeight - viewport.size.height)
         )
         guard offset != viewport.scroll else { return false }
+        requestedScroll = offset
+        setViewportScroll(offset)
+        didScroll?(nil)
+        return true
+    }
+
+    /// A queued pointer may have been hit-tested at a different scroll position.
+    /// Use it for event handlers and caret placement without dispatching a scroll
+    /// or undoing a newer paint. A script's own scroll request still takes effect.
+    func withPresentedScroll<Result>(_ offset: Double, _ operation: () throws -> Result) rethrows -> Result {
+        guard let viewport, offset != viewport.scroll else { return try operation() }
+        setViewportScroll(offset)
+        defer { setViewportScroll(requestedScroll ?? viewport.scroll) }
+        return try operation()
+    }
+
+    private func setViewportScroll(_ offset: Double) {
+        guard let viewport, offset != viewport.scroll else { return }
         self.viewport = LayoutViewport(
             size: viewport.size,
             scroll: offset,
             scale: viewport.scale,
             scrollbarStyle: viewport.scrollbarStyle
         )
-        requestedScroll = offset
         boxes = nil
-        didScroll?(nil)
-        return true
     }
 
     func takeRequestedScroll() -> Double? {

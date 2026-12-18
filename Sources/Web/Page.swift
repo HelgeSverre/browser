@@ -1210,6 +1210,13 @@ public final class Page {
         )
     }
 
+    private func handleInput(_ input: DocumentInput) throws -> DocumentInteraction.Result {
+        guard let scroll = input.presentedScroll, let clientGeometry else {
+            return try interaction.handle(input)
+        }
+        return try clientGeometry.withPresentedScroll(scroll) { try interaction.handle(input) }
+    }
+
     private func runDocumentTask(
         session: BrowserSession,
         input: DocumentInput? = nil,
@@ -1240,7 +1247,7 @@ public final class Page {
                 } else if let input {
                     audio.activated = input.action.activatesMedia
                     defer { audio.activated = false }
-                    outcome = try interaction.handle(input)
+                    outcome = try handleInput(input)
                 } else if let arrival {
                     try arrival.finishNavigation(screen: screenMetrics)
                 } else if let preload {
@@ -1262,7 +1269,7 @@ public final class Page {
             try await commit(writes, using: bridge, session: session)
             guard scripts === bridge else { return nil }
         } else if let input {
-            outcome = try interaction.handle(input)
+            outcome = try handleInput(input)
             focus = interaction.focus.takeChange()
         } else if let arrival {
             try arrival.finishNavigation(screen: screenMetrics)
