@@ -212,9 +212,9 @@ extension Array {
 }
 
 extension Dictionary {
-    /// Gives this dictionary storage that no other value shares. Writing an entry requires that.
+    /// Reserving the current count guarantees unique storage without rewriting an entry.
     mutating func claimStorage() {
-        if let entry = first { updateValue(entry.value, forKey: entry.key) }
+        if !isEmpty { reserveCapacity(count) }
     }
 }
 
