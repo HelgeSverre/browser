@@ -20,9 +20,36 @@ public struct ClientHintContext: Sendable {
         self.requested = requested
     }
 
-    /// A hint is critical only if another request could actually supply it.
-    func available(for url: URL) -> [ClientHint: String] {
-        guard isSecureContext, !isWorkerRequest, HTTPOrigin(url)?.scheme == "https" else { return [:] }
+    private static let defaults = UserAgentIdentity.current.headers.filter { $0.key.isDefault }
+
+    /// Most requests have no opt-in. Avoid calculating and serializing the
+    /// environment for those requests, while still consulting Low Data Mode.
+    package func sent(for url: URL, persisted: Set<ClientHint>) -> [ClientHint: String] {
+        guard isSecureContext, !isWorkerRequest, let target = HTTPOrigin(url), target.scheme == "https"
+        else { return [:] }
+        var values: [ClientHint: String]
+        if requested.isEmpty && persisted.isEmpty {
+            values = Self.defaults
+            if network?.savesData == true { values[.saveData] = "on" }
+        } else {
+            values = fields(for: url).filter { hint, _ in
+                hint.isDefault || requested.contains(hint) || persisted.contains(hint)
+            }
+        }
+        guard let policy else { return values }
+        return values.filter { policy.allowsFeature($0.key.featureName, for: target) }
+    }
+
+    /// Only an eligible, available field can cause a navigation restart.
+    func available(for url: URL) -> Set<ClientHint> {
+        guard isSecureContext, !isWorkerRequest, let target = HTTPOrigin(url), target.scheme == "https"
+        else { return [] }
+        return Set(
+            fields(for: url).keys.filter { policy?.allowsFeature($0.featureName, for: target) != false }
+        )
+    }
+
+    private func fields(for url: URL) -> [ClientHint: String] {
         var values = UserAgentIdentity.current.headers
         if let network {
             values.merge(network.headers(for: url)) { _, value in value }
@@ -50,13 +77,6 @@ public struct ClientHintContext: Sendable {
             values[.width] = width
             values[.legacyWidth] = width
         }
-        guard let policy else { return values }
-        return values.filter { policy.allows($0.key, for: url) }
-    }
-
-    package func sent(for url: URL, persisted: Set<ClientHint>) -> [ClientHint: String] {
-        available(for: url).filter { hint, _ in
-            hint.isDefault || requested.contains(hint) || persisted.contains(hint)
-        }
+        return values
     }
 }

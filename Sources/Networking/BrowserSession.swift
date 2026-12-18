@@ -616,7 +616,7 @@ public actor BrowserSession {
                     let restart = clientHints.update(
                         from: response,
                         sent: request,
-                        available: Set(hints.available(for: current).keys)
+                        available: hints.available(for: current)
                     )
                     // Client Hints Infrastructure §4.2 restarts the entire navigation
                     // once. Never replay a POST, even after it redirected to GET.
