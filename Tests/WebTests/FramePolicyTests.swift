@@ -468,6 +468,45 @@ struct FramePolicyTests {
         #expect(page.title == "start:load:null:file:///assets/item")
     }
 
+    @Test(arguments: [false, true])
+    func frameNavigationUsesParentPolicyAndSubresourcesRequireDelegation(_ delegated: Bool) async throws {
+        FramePolicyProtocol.reset()
+        let session = BrowserSession(configuration: FramePolicyProtocol.configuration())
+        let url = embedder.appendingPathComponent(delegated ? "allow" : "deny")
+        let log = NetworkLog()
+        log.isRecording = true
+        let page = try await Page.load(
+            url,
+            session: session,
+            viewport: .init(size: .init(width: 640, height: 480), scale: 1.5),
+            preferences: .init(dark: true, reducedMotion: false, reducedTransparency: true),
+            networkLog: log,
+            waitingFor: .windowLoad()
+        )
+        defer { page.close() }
+        while page.nextTaskDeadline != nil { _ = try await page.runDueTask(session: session) }
+        let requests = log.snapshot
+        func headers(_ path: String) throws -> [String: [String]] {
+            try #require(requests.first { $0.address.hasSuffix(path) }).requestHeaders
+        }
+        let frame = try headers("/embedded")
+        #expect(frame["sec-ch-ua-arch"] != nil)
+        #expect(frame["sec-ch-ua-mobile"] == nil)
+        #expect(frame["sec-ch-viewport-width"] == nil)
+        let child = try headers("/child.css")
+        #expect((child["sec-ch-ua-arch"] != nil) == delegated)
+        #expect(child["sec-ch-ua-mobile"] == nil)
+        #expect(child["sec-ch-ua-bitness"] == nil)
+        let top = try headers("/parent.css")
+        #expect(top["sec-ch-viewport-width"] == ["640"])
+        #expect(top["sec-ch-dpr"] == ["1.5"])
+        #expect(top["sec-ch-prefers-color-scheme"] == ["\"dark\""])
+        #expect(top["sec-ch-prefers-reduced-transparency"] == ["\"reduce\""])
+        #expect(page.title == "brands,mobile,platform")
+        let next = try await session.navigate(to: URL(string: "https://child.example.test/other")!)
+        #expect(next.acceptedClientHints.isEmpty)
+    }
+
     @Test func movingAFrameDiscardsItsBrowsingContext() async throws {
         let page = Page(
             html: """
@@ -753,6 +792,26 @@ private final class FramePolicyProtocol: URLProtocol, @unchecked Sendable {
         guard url.path != "/held" else { return }
         let response: HTTPURLResponse
         switch (url.host, url.path) {
+        case ("embedder.example.test", "/document/allow"), ("embedder.example.test", "/document/deny"):
+            response = makeResponse(
+                url,
+                200,
+                [
+                    "Content-Type": "text/html",
+                    "Accept-CH": "Sec-CH-UA-Arch, Sec-CH-Viewport-Width, Sec-CH-DPR, "
+                        + "Sec-CH-Prefers-Color-Scheme, Sec-CH-Prefers-Reduced-Transparency",
+                    "Permissions-Policy":
+                        #"ch-ua-arch=(self "https://child.example.test"), ch-ua-mobile=(), ch-ua-high-entropy-values=()"#,
+                ]
+            )
+        case ("child.example.test", "/embedded"):
+            response = makeResponse(
+                url,
+                200,
+                ["Content-Type": "text/html", "Accept-CH": "Sec-CH-UA-Bitness"]
+            )
+        case (_, "/child.css"), (_, "/parent.css"):
+            response = makeResponse(url, 200, ["Content-Type": "text/css"])
         case ("child.example.test", "/redirect"):
             response = makeResponse(url, 302, ["Location": "https://blocked.example.test/final"])
         case ("child.example.test", "/redirect-referrer"):
@@ -805,6 +864,24 @@ private final class FramePolicyProtocol: URLProtocol, @unchecked Sendable {
             response = makeResponse(url, 200)
         }
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        if url.path == "/document/allow" || url.path == "/document/deny" {
+            let allow = url.lastPathComponent == "allow" ? "allow=ch-ua-arch" : ""
+            let html = """
+                <link rel=stylesheet href=/parent.css>
+                <script>onmessage = event => document.title = event.data</script>
+                <iframe src=https://child.example.test/embedded \(allow)></iframe>
+                """
+            client?.urlProtocol(self, didLoad: Data(html.utf8))
+        }
+        if url.path == "/embedded" {
+            let html = """
+                <link rel=stylesheet href=/child.css>
+                <script>navigator.userAgentData.getHighEntropyValues(['architecture']).then(
+                  values => parent.postMessage(Object.keys(values).sort().join(','), '*')
+                )</script>
+                """
+            client?.urlProtocol(self, didLoad: Data(html.utf8))
+        }
         if url.path == "/notify" {
             let html = "<script>top.postMessage('ready', '*')</script>"
             client?.urlProtocol(self, didLoad: Data(html.utf8))
