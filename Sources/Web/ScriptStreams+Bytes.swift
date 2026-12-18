@@ -40,6 +40,7 @@ final class StreamBytes {
 
     private struct PullInto {
         var bytes: [UInt8]
+        let bufferLength: Int
         let offset: Int
         let length: Int
         let kind: JSBufferView.Kind
@@ -103,6 +104,9 @@ final class StreamBytes {
         )
         let object = context.makeHostObject(prototype: prototype)
         object.hostState = try StreamByteRequest(owner: stream.controller, view: view)
+        // Give the source sole ownership while it fills the view. Otherwise a
+        // one-byte write would copy the entire backing store on every pull.
+        pending[0].bytes = []
         request = .object(object)
         return .object(object)
     }
@@ -132,6 +136,7 @@ final class StreamBytes {
         if let view {
             let descriptor = PullInto(
                 bytes: try view.transfer(),
+                bufferLength: view.bufferByteLength,
                 offset: view.byteOffset,
                 length: view.byteLength,
                 kind: view.kind,
@@ -143,6 +148,10 @@ final class StreamBytes {
                 return promise.value
             }
             pending.append(descriptor)
+            if pending.count > 1 {
+                stream.reads.append(promise)
+                return promise.value
+            }
         } else if stream.readClosed {
             try stream.deliver(promise)
             return promise.value
@@ -150,6 +159,7 @@ final class StreamBytes {
             pending.append(
                 PullInto(
                     bytes: try context.allocateBufferBytes(autoAllocate),
+                    bufferLength: autoAllocate,
                     offset: 0,
                     length: autoAllocate,
                     kind: .typedArray(.uint8),
@@ -171,22 +181,24 @@ final class StreamBytes {
             pending[0].bytes = try stream.context.bufferView(current.view).transfer()
             invalidate()
         }
-        if pending.first?.released == true { try recoverReleased(in: stream) }
+        if pending.first?.released == true { recoverReleased(in: stream) }
         let range = view.byteOffset..<(view.byteOffset + view.byteLength)
-        try append(bytes, range: range, in: stream)
-        try drain(stream)
+        append(bytes, range: range, in: stream)
+        // An explicit enqueue replaces the default reader's allocation. A
+        // response to a released request still fills the new reader's buffer.
+        try drain(stream, enqueuing: true)
     }
 
-    func append(_ bytes: [UInt8], range: Range<Int>? = nil, in stream: ScriptStream) throws {
+    func append(_ bytes: [UInt8], range: Range<Int>? = nil, in stream: ScriptStream) {
         let range = range ?? bytes.indices
         guard !range.isEmpty else { return }
         queue.append(Chunk(bytes: bytes, range: range))
         stream.readSize += Double(range.count)
     }
 
-    private func recoverReleased(in stream: ScriptStream) throws {
+    private func recoverReleased(in stream: ScriptStream) {
         let head = pending.removeFirst()
-        try append(Array(head.bytes[head.offset..<head.position]), in: stream)
+        append(Array(head.bytes[head.offset..<head.position]), in: stream)
     }
 
     func respond(_ count: Int, with view: JSBufferView, in stream: ScriptStream) throws {
@@ -194,7 +206,7 @@ final class StreamBytes {
             throw JSError.type("Invalid response for byte stream state")
         }
         guard count <= head.remaining, view.byteOffset == head.position,
-            view.bufferByteLength == head.bytes.count
+            view.bufferByteLength == head.bufferLength
         else {
             throw JSError.range("Response is outside the requested buffer")
         }
@@ -215,13 +227,13 @@ final class StreamBytes {
         }
         pending[0].filled += count
         if head.released {
-            try recoverReleased(in: stream)
+            recoverReleased(in: stream)
         } else if pending[0].filled >= head.minimum {
             var filled = pending.removeFirst()
             let end = filled.position
             filled.filled -= filled.remainder
-            try append(Array(filled.bytes[filled.position..<end]), in: stream)
-            try stream.deliver(stream.reads.removeFirst(), filled.result(in: stream.context), done: false)
+            append(Array(filled.bytes[filled.position..<end]), in: stream)
+            return try drain(stream, first: filled.result(in: stream.context))
         }
         try drain(stream)
     }
@@ -251,10 +263,14 @@ final class StreamBytes {
         return ready
     }
 
-    private func drain(_ stream: ScriptStream) throws {
+    private func drain(_ stream: ScriptStream, first: JSValue? = nil, enqueuing: Bool = false) throws {
+        // Resolving a read can invoke Object.prototype.then. Finish processing
+        // every available descriptor before exposing the queue to script.
+        var results: [(JSHostPromise, JSValue)] = []
+        if let first { results.append((stream.reads.removeFirst(), first)) }
         while !queue.isEmpty, !stream.reads.isEmpty {
             let result: JSValue
-            if stream.reader?.byob == true {
+            if !pending.isEmpty && (!enqueuing || stream.reader?.byob == true) {
                 guard fill(in: stream) else {
                     if stream.readClosing {
                         try stream.fail(stream.context.hostError("TypeError", "Insufficient bytes for read"))
@@ -273,8 +289,10 @@ final class StreamBytes {
                     byteLength: chunk.range.count
                 )
             }
-            let promise = stream.reads.removeFirst()
+            results.append((stream.reads.removeFirst(), result))
             if stream.readClosing && queue.isEmpty { try stream.closeReadable() }
+        }
+        for (promise, result) in results {
             try stream.deliver(promise, result, done: false)
         }
         try stream.pullIfNeeded()

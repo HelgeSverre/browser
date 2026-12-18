@@ -83,7 +83,7 @@ enum ScriptStreams {
                 bufferedBytes: bytes != nil
             )
             if let bytes, !bytes.isEmpty {
-                try stream.bytes?.append(Array(bytes), in: stream)
+                stream.bytes?.append(Array(bytes), in: stream)
             }
             if let chunk { try stream.enqueue(chunk) }
             try stream.closeReadable()
@@ -93,7 +93,16 @@ enum ScriptStreams {
 
     @discardableResult
     static func install(in context: JSContext) -> Readable {
-        installCountStrategy(in: context)
+        installStrategy(
+            "CountQueuingStrategy",
+            in: context,
+            size: context.makeHostFunction("size", length: 0) { _ in .number(1) }
+        )
+        let byteSize = context.makeHostFunction("size", length: 1) { [weak context] args in
+            guard let context else { throw JSError.host("Context closed") }
+            return try context.property("byteLength", of: args.first ?? .undefined)
+        }
+        installStrategy("ByteLengthQueuingStrategy", in: context, size: byteSize)
         let readSlot = JSHostSlot("readable controller")
         let writeSlot = JSHostSlot("writable controller")
         let read = installReadable(in: context, endpoint: readSlot, destination: writeSlot)
@@ -118,10 +127,9 @@ enum ScriptStreams {
         return Readable(prototype: read, endpoint: readSlot)
     }
 
-    private static func installCountStrategy(in context: JSContext) {
+    private static func installStrategy(_ name: String, in context: JSContext, size: JSObject) {
         let mark = JSHostSlot("highWaterMark")
-        let size = context.makeHostFunction("size", length: 0) { _ in .number(1) }
-        let strategy = context.installHostInterface("CountQueuingStrategy", length: 1) {
+        let strategy = context.installHostInterface(name, length: 1) {
             [weak context] object, args in
             guard let context, case .object(let options) = args.first else {
                 throw JSError.type("Expected queuing strategy options")

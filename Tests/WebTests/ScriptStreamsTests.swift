@@ -159,18 +159,57 @@ struct ScriptStreamsTests {
         )
     }
 
-    @Test func byteReadsSettleOnReleaseCancelAndError() throws {
+    @Test func byteQueueFillsPendingViewsBeforeResolvingReads() throws {
+        try check(
+            """
+            let c, drained;
+            const stream = new ReadableStream({type: "bytes", start(x) { c = x; }});
+            const r = stream.getReader({mode: "byob"});
+            const first = r.read(new Uint8Array(1)), second = r.read(new Uint8Array(1));
+            Object.defineProperty(Object.prototype, "then", {
+              configurable: true,
+              get() { if (drained === undefined) drained = c.byobRequest === null; }
+            });
+            c.enqueue(new Uint8Array([3, 4]));
+            delete Object.prototype.then;
+            Promise.all([first, second]).then(([a, b]) => {
+              passed = drained && a.value[0] === 3 && b.value[0] === 4;
+            });
+            """
+        )
+    }
+
+    @Test func byteLengthStrategyMeasuresDefaultStreamsOnly() throws {
+        try check(
+            """
+            const strategy = new ByteLengthQueuingStrategy({highWaterMark: 4});
+            let remaining;
+            new ReadableStream({ start(c) {
+              c.enqueue({byteLength: 3});
+              remaining = c.desiredSize;
+            } }, strategy);
+            try { new ReadableStream({type: "bytes"}, strategy); }
+            catch (e) { passed = remaining === 1 && e instanceof RangeError; }
+            """
+        )
+    }
+
+    @Test(arguments: [true, false])
+    func byteReadsSettleOnReleaseCancelAndError(_ automatic: Bool) throws {
         try check(
             """
             let c, cancelled;
             const reason = {};
-            const stream = new ReadableStream({type: "bytes", start(x) { c = x; }, cancel(x) { cancelled = x; }});
+            const stream = new ReadableStream({
+              type: "bytes", autoAllocateChunkSize: 5, start(x) { c = x; }, cancel(x) { cancelled = x; }
+            });
             const r = stream.getReader({mode: "byob"});
             const checks = [r.read(new Uint8Array(3)).catch(e => e instanceof TypeError)];
             const req = c.byobRequest;
             r.releaseLock();
-            const next = new ReadableStreamBYOBReader(stream);
-            checks.push(next.read(new Uint8Array(3)).then(x => !x.done && x.value[0] === 9));
+            const next = \(automatic) ? stream.getReader() : new ReadableStreamBYOBReader(stream);
+            checks.push(next.read(new Uint8Array(3)).then(x => !x.done && x.value[0] === 9
+              && x.value.buffer.byteLength === (\(automatic) ? 5 : 3)));
             req.view[0] = 9;
             req.respond(1);
             checks.push(next.read(new Uint8Array(3)).then(x => x.done && x.value === undefined));
@@ -347,6 +386,12 @@ struct ScriptStreamsTests {
     }
 
     @Test(arguments: [
+        """
+        const source = new ReadableStream({
+          type: "bytes", start(c) { track(c); }, pull(c) { c.byobRequest.view.self = c; }
+        });
+        source.getReader({mode: "byob"}).read(new Uint8Array(1));
+        """,
         "new ReadableStream({ start(c) { track(c); c.error(c); } })",
         """
         const source = new ReadableStream({ start(c) { track(c); } });
