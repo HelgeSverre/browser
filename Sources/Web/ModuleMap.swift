@@ -60,11 +60,13 @@ final class ModuleMap {
         credentials: ScriptCredentials,
         policy: ReferrerPolicy
     ) throws {
+        let metadata = context.moduleMetadata(base: base, resolver: resolver)
+        if base.scheme == "blob" { metadata["url"] = .string(identity) }
         let record = try context.parseModule(
             source,
             sourceName: identity,
             sourceStart: sourceStart,
-            importMeta: context.moduleMetadata(base: base, resolver: resolver)
+            importMeta: metadata
         )
         // Static imports resolve when the script is prepared. Linking and
         // graph traversal must use those same identities after later maps.

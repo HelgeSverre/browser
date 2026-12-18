@@ -3,6 +3,7 @@ extension JSParser {
 
     /// Parses the parameter list and body of a function. The `function` keyword and name are consumed.
     func function(
+        start: Int? = nil,
         name: String?,
         isMethod: Bool,
         kind: JSFunctionNode.Kind = .normal,
@@ -50,6 +51,7 @@ extension JSParser {
             inner.allowsYield = isGenerator
             guard consume("{") else { throw JSSyntaxFailure("expected function body") }
             try finish(node, state: inner)
+            if let start { node.source = .script(tokens.source(in: start..<index)) }
             return node
         }
     }
@@ -117,11 +119,12 @@ extension JSParser {
     // MARK: Classes
 
     func classDeclaration() throws -> JSStatement {
+        let start = index
         advance()
         guard case .identifier(let name) = current.kind else {
             throw JSSyntaxFailure("expected class name")
         }
-        let node = try classDefinition(name: try classBindingName(name))
+        let node = try classDefinition(start: start, name: try classBindingName(name))
         try declareLexical(name, isConstant: false)
         return .classDeclaration(node)
     }
@@ -137,7 +140,7 @@ extension JSParser {
     }
 
     /// Parses a class after its optional name. All of a class definition is strict mode code.
-    func classDefinition(name: String?) throws -> JSClassNode {
+    func classDefinition(start: Int, name: String?) throws -> JSClassNode {
         let wasStrict = state.strict
         state.strict = true
         defer { state.strict = wasStrict }
@@ -180,6 +183,7 @@ extension JSParser {
                         advance()
                     }
                 }
+                let methodStart = index
                 let isAsync = consumeAsyncMethodPrefix()
                 let isGenerator = consume("*")
                 var kind = JSClassMember.Kind.method
@@ -265,7 +269,13 @@ extension JSParser {
                 if privateName == nil, isStatic, fixedName == "prototype" {
                     throw JSSyntaxFailure("a class cannot have a static member named 'prototype'")
                 }
-                let node = try function(name: nil, isMethod: true, isAsync: isAsync, isGenerator: isGenerator)
+                let node = try function(
+                    start: methodStart,
+                    name: nil,
+                    isMethod: true,
+                    isAsync: isAsync,
+                    isGenerator: isGenerator
+                )
                 let count = node.formals?.count ?? node.parameters.count
                 if kind != .method {
                     guard count == (kind == .getter ? 0 : 1), node.formals?.contains(where: \.isRest) != true
@@ -288,6 +298,7 @@ extension JSParser {
             let node = JSClassNode(
                 constructor: constructor ?? defaultConstructor(name, derived: heritage != nil)
             )
+            node.constructor.source = .script(tokens.source(in: start..<index))
             node.name = name
             node.heritage = heritage
             node.members = members
@@ -338,7 +349,7 @@ extension JSParser {
     private func arrowParameters(of node: JSFunctionNode) throws -> Bool {
         let start = index
         let candidate = ArrowCandidate(
-            offset: tokens.tokenStarts[start],
+            offset: tokens.tokenRanges[start].lowerBound,
             awaitReserved: state.isAsync,
             yieldReserved: state.isGenerator,
             strict: state.strict
@@ -433,6 +444,7 @@ extension JSParser {
                 node.body = [.return(try assignment(allowIn: allowIn))]
                 try finishDeclarations(of: node, state: inner, top: top)
             }
+            node.source = .script(tokens.source(in: start..<index))
             return .function(node)
         }
     }

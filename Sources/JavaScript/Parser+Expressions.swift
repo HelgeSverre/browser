@@ -355,7 +355,6 @@ extension JSParser {
         switch current.kind {
         case .keyword("function"): return try functionExpression()
         case .identifier("async") where startsAsyncFunction:
-            advance()
             return try functionExpression(isAsync: true)
         case .keyword("class"): return try classExpression()
         case .keyword("super"): return try superProperty()
@@ -394,6 +393,8 @@ extension JSParser {
     }
 
     private func functionExpression(isAsync: Bool = false) throws -> JSExpression {
+        let start = index
+        if isAsync { advance() }
         advance()
         let isGenerator = consume("*")
         var name: String?
@@ -405,16 +406,23 @@ extension JSParser {
             name = value
             advance()
         }
-        let node = try function(name: name, isMethod: false, isAsync: isAsync, isGenerator: isGenerator)
+        let node = try function(
+            start: start,
+            name: name,
+            isMethod: false,
+            isAsync: isAsync,
+            isGenerator: isGenerator
+        )
         node.bindsOwnName = name != nil
         return .function(node)
     }
 
     private func classExpression() throws -> JSExpression {
+        let start = index
         advance()
         var name: String?
         if case .identifier(let value) = current.kind { name = try classBindingName(value) }
-        return .class(try classDefinition(name: name))
+        return .class(try classDefinition(start: start, name: name))
     }
 
     private func superProperty() throws -> JSExpression {
@@ -533,6 +541,7 @@ extension JSParser {
                 if !isPunctuator("}") { try expect(",") }
                 continue
             }
+            let methodStart = index
             let isAsync = consumeAsyncMethodPrefix()
             let isGenerator = consume("*")
             var kind = JSPropertyNode.Kind.value
@@ -553,7 +562,7 @@ extension JSParser {
                 throw JSSyntaxFailure("expected '(' after a method name")
             }
             if kind != .value {
-                let node = try function(name: nil, isMethod: true)
+                let node = try function(start: methodStart, name: nil, isMethod: true)
                 node.inferredName = fixedName.map { (kind == .getter ? "get " : "set ") + $0 }
                 let count = node.formals?.count ?? node.parameters.count
                 guard count == (kind == .getter ? 0 : 1), node.formals?.contains(where: \.isRest) != true
@@ -562,7 +571,13 @@ extension JSParser {
                 }
                 properties.append(JSPropertyNode(key: key, kind: kind, value: .function(node)))
             } else if isPunctuator("(") {
-                let node = try function(name: nil, isMethod: true, isAsync: isAsync, isGenerator: isGenerator)
+                let node = try function(
+                    start: methodStart,
+                    name: nil,
+                    isMethod: true,
+                    isAsync: isAsync,
+                    isGenerator: isGenerator
+                )
                 node.inferredName = fixedName
                 properties.append(JSPropertyNode(key: key, kind: .value, value: .function(node)))
             } else if consume(":") {

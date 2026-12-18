@@ -135,7 +135,7 @@ final class ScriptResponse {
 
     private let prototype: JSObject
 
-    init(in context: JSContext, headers headerPrototype: JSObject) {
+    init(in context: JSContext, headers headerPrototype: JSObject, blobPrototype: JSObject) {
         let interface = context.installHostInterface("Response", length: 0) {
             [weak context] object, arguments in
             guard let context else { throw JSError.host("Context closed") }
@@ -152,8 +152,11 @@ final class ScriptResponse {
         ScriptHeaders.installGetter(on: interface, prototype: headerPrototype, in: context) {
             try Self.require($0).headers
         }
-        ScriptBodyInit.installReaders(on: interface, in: context) { receiver, complete in
-            try Self.require(receiver).consume(complete: complete)
+        ScriptBodyInit.installReaders(on: interface, in: context, blobPrototype: blobPrototype) {
+            receiver,
+            complete in
+            let response = try Self.require(receiver)
+            try response.consume { try complete($0, response.contentType) }
         }
     }
 

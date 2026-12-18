@@ -10,6 +10,7 @@ package struct NavigationHistory: Sendable {
         let document: UUID
         let state: JSStructuredClone?
         private let id = UUID()
+        fileprivate var scroll: Double?
 
         package static func == (lhs: Self, rhs: Self) -> Bool { lhs.id == rhs.id }
     }
@@ -26,6 +27,15 @@ package struct NavigationHistory: Sendable {
 
     var length: Int { entries.count }
     package var current: Entry? { entry(offset: 0) }
+    /// Presentation updates the current entry without changing its identity or History.state.
+    var scroll: Double? {
+        get { current?.scroll }
+        set {
+            guard entries.indices.contains(index), entries[index].scroll != newValue else { return }
+            entries[index].scroll = newValue
+        }
+    }
+
     package var previous: Entry? { entry(offset: -1) }
     package var next: Entry? { entry(offset: 1) }
 
@@ -57,7 +67,7 @@ package struct NavigationHistory: Sendable {
 
     mutating func update(_ url: URL, state: JSStructuredClone?, replace: Bool) {
         guard let current else { return }
-        let entry = Entry(url: url, document: current.document, state: state)
+        let entry = Entry(url: url, document: current.document, state: state, scroll: current.scroll)
         if replace {
             entries[index] = entry
         } else {

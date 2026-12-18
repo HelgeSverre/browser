@@ -14,6 +14,7 @@ struct StorageEventTask: Sendable {
 
 extension ScriptBridge {
     func installStorage(local: LocalStorage.Area?, session: LocalStorage.Area?) {
+        if let local { events.ports.storageKey = local.storageKey }
         let location = location
         let prototype = context.installHostInterface("Storage") { interface in
             interface.getter("length") { receiver in

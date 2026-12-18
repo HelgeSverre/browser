@@ -163,7 +163,10 @@ final class InlineFrameDocument {
         self.viewport = LayoutViewport(size: viewport, scale: scale, scrollbarStyle: scrollbarStyle)
         guard let layout else { preconditionFailure("inline frame layout was not created") }
         let contentHeight = layout.contentHeight
-        scroll = min(max(0, page.takeRequestedScroll() ?? scroll), max(0, contentHeight - viewport.height))
+        scroll = min(
+            max(0, page.takeRequestedScroll(in: layout) ?? scroll),
+            max(0, contentHeight - viewport.height)
+        )
         let result = layout.paint(scroll: scroll)
         painted = result
         return result

@@ -1,3 +1,4 @@
+import JavaScript
 import Testing
 
 @testable import Web
@@ -28,6 +29,29 @@ struct DedicatedWorkerRuntimeTests {
         #expect(result == .value("true"))
         #expect(await worker.run("self.navigator === n && n.label === 'local'") == .value("true"))
         #expect(await DedicatedWorkerRuntime().run("typeof navigator.label") == .value("undefined"))
+    }
+
+    @Test func nativeEventsDrainMicrotasksBetweenListenersButNestedDispatchDoesNot() async throws {
+        let context = JSContext()
+        let worker = DedicatedWorkerRuntime()
+        defer {
+            context.invalidate()
+            worker.terminate()
+        }
+        _ = await worker.run(
+            """
+            const order = [];
+            addEventListener("message", () => {
+              order.push("first");
+              queueMicrotask(() => order.push("job"));
+            });
+            addEventListener("message", () => order.push("second"));
+            dispatchEvent(new Event("message"));
+            """
+        )
+        worker.post(try context.serializeStructuredClone(.null))
+        let result = await worker.run("order.join()")
+        #expect(result == .value("first,second,job,first,job,second"))
     }
 
     @Test func workerGlobalsAndMicrotasksStayIsolated() async {
