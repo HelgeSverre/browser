@@ -47,6 +47,7 @@ enum BookmarksPanelLayout {
                 return TreeNode(
                     id: bookmark.id,
                     title: BookmarkLook.title(of: bookmark),
+                    url: bookmark.url,
                     leading: BookmarkLook.leading(of: bookmark, image: bookmark.url.flatMap(icon)),
                     children: bookmark.isFolder ? nodes(in: bookmark.id, path: place) : nil,
                     identifier: place

@@ -526,6 +526,8 @@ extension ViewportTests {
         #expect(window.address.keyView.accessibilityIdentifier().isEmpty)
         #expect(tabItems.map { $0.accessibilitySubrole() } == [.tabButtonSubrole, .tabButtonSubrole])
         #expect(tabItems.map { $0.accessibilityValue() as? Int } == [0, 1])
+        #expect(tabItems.map { $0.isAccessibilitySelected() } == [false, true])
+        #expect(window.tabStrip.accessibilitySelectedChildren()?.first as? NSObject === stripItems[1])
         #expect((strip as? NSAccessibilityProtocol)?.accessibilityValue() as? String == "New Tab")
 
         #expect(
@@ -536,11 +538,16 @@ extension ViewportTests {
                 Seen(identifier: "address-bar", role: .group, label: "Address bar"),
                 Seen(identifier: "downloads", role: .button, label: "Downloads"),
                 Seen(identifier: "bookmarks-panel-toggle", role: .button, label: "Bookmarks Panel"),
-                Seen(identifier: "menu", role: .button, label: "Menu"),
+                Seen(identifier: "menu", role: .menuButton, label: "Menu"),
             ]
         )
         let enabled = children(of: toolbar).map { ($0 as? NSAccessibilityProtocol)?.isAccessibilityEnabled() }
         #expect(enabled == [false, false, true, true, true, true, true])
+        #expect(window.toolbar.reload.accessibilityHelp() == "⌘R")
+        #expect(window.toolbar.more.accessibilityPerformShowMenu())
+        #expect(window.toolbar.more.accessibilityShownMenu() != nil)
+        KitMenu.dismiss()
+        #expect(window.toolbar.more.accessibilityShownMenu() == nil)
         let bar = children(of: toolbar)[3]
         #expect(
             children(of: bar).map(seen) == [
@@ -555,6 +562,7 @@ extension ViewportTests {
         #expect(tabItems[0].accessibilityPerformPress())
         #expect(window.strip.selected == first.id)
         #expect((strip as? NSAccessibilityProtocol)?.accessibilityValue() as? String == "First")
+        #expect(window.tabStrip.accessibilitySelectedChildren()?.first as? NSObject === stripItems[0])
         #expect(field?.accessibilityValue() as? String == "https://example.test/start")
 
         // Its menu opens without a pointer too, once the request has returned: the commands a

@@ -352,6 +352,7 @@ public final class TabItem: InteractiveView, TooltipOwner {
     public override func accessibilitySubrole() -> NSAccessibility.Subrole? { .tabButtonSubrole }
     public override func accessibilityLabel() -> String? { title }
     public override func accessibilityValue() -> Any? { isSelected ? 1 : 0 }
+    public override func isAccessibilitySelected() -> Bool { isSelected }
 
     public override func accessibilityChildren() -> [Any]? {
         var children: [NSView] = []

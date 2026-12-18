@@ -595,6 +595,8 @@ struct ControlTests {
             rows.allSatisfy { $0.accessibilityRole() == .row && $0.accessibilitySubrole() == .outlineRow }
         )
         #expect(rows.map { $0.accessibilityDisclosureLevel() } == [0, 1, 1, 0])
+        let disclose = #selector(NSView.setAccessibilityDisclosed(_:))
+        #expect(rows.map { $0.isAccessibilitySelectorAllowed(disclose) } == [true, false, true, false])
         #expect(rows.map { $0.isAccessibilityDisclosed() } == [true, false, false, false])
         #expect(rows.map { $0.isAccessibilitySelected() } == [false, true, false, false])
         #expect((tree.accessibilitySelectedChildren() as? [NSView])?.first === rows[1])

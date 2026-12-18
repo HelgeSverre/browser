@@ -26,6 +26,8 @@ public struct ListRow {
     public var check: Check
     /// Shows a mark at the end for a row that opens another list.
     public var showsDisclosure: Bool
+    /// Additional context for assistive technology, such as a bookmark's destination.
+    public var help: String?
     public var isEnabled: Bool
 
     public init(
@@ -39,6 +41,7 @@ public struct ListRow {
         showsDisclosure: Bool = false,
         isEnabled: Bool = true,
         indentation: Int = 0,
+        help: String? = nil,
         identifier: String? = nil
     ) {
         self.id = id
@@ -51,6 +54,7 @@ public struct ListRow {
         self.indentation = indentation
         self.check = check
         self.showsDisclosure = showsDisclosure
+        self.help = help
         self.isEnabled = isEnabled
     }
 }
@@ -174,7 +178,27 @@ public final class ListPanel: InteractiveView {
             needsDisplay = true
             // The owner may open a panel beside the row, so it is in place before the owner hears.
             if !highlightFollowsPointer, let highlightedID { scrollToRow(highlightedID) }
+            if window?.isVisible == true {
+                NSAccessibility.post(element: self, notification: .selectedChildrenChanged)
+                if semantics == .menu, !highlightFollowsPointer,
+                    let selected = rowViews.first(where: \.isHighlighted)
+                {
+                    NSAccessibility.post(element: selected, notification: .focusedUIElementChanged)
+                }
+            }
             onHighlight?(highlightedID)
+            if semantics == .list, !highlightFollowsPointer, window?.isVisible == true,
+                let row = rowViews.first(where: \.isHighlighted)
+            {
+                // A suggestion can replace text in a focused field. Let the field finish
+                // reporting its edit before speaking the selected result.
+                Task { @MainActor [weak self, weak row] in
+                    guard let self, let row, row.superview === self, row.isHighlighted,
+                        let title = row.accessibilityLabel()
+                    else { return }
+                    announceForAccessibility(title)
+                }
+            }
         }
     }
 
@@ -533,6 +557,7 @@ public final class ListPanel: InteractiveView {
     }
 
     public override func accessibilityLabel() -> String? { label }
+
     /// Every row from top to bottom, including rows scrolled out of view. Separators and the scroll
     /// indicator are decoration.
     public override func accessibilityChildren() -> [Any]? { rowViews }
@@ -718,7 +743,21 @@ public final class ListPanel: InteractiveView {
             [row.title, row.detail, row.trailing].compactMap { $0 }.joined(separator: ", ")
         }
 
-        override func accessibilityHelp() -> String? { row.shortcut ?? super.accessibilityHelp() }
+        override func accessibilityHelp() -> String? {
+            if row.showsDisclosure { return "Opens a submenu" }
+            return row.help ?? row.shortcut ?? super.accessibilityHelp()
+        }
+
+        override func isAccessibilitySelectorAllowed(_ selector: Selector) -> Bool {
+            if selector == #selector(accessibilityPerformShowMenu) {
+                return row.showsDisclosure && row.isEnabled
+            }
+            return super.isAccessibilitySelectorAllowed(selector)
+        }
+
+        override func accessibilityPerformShowMenu() -> Bool {
+            row.showsDisclosure && accessibilityPerformPress()
+        }
 
         override func accessibilityPerformPress() -> Bool {
             guard row.isEnabled else { return false }

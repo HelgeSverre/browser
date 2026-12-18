@@ -109,8 +109,13 @@ struct PanelTests {
         #expect(list.highlightedID == AnyHashable(0))
         #expect(popover.surface.accessibilityIdentifier() == "suggestions")
         #expect(popover.surface.accessibilityLabel() == "Suggestions")
+        // The child window is announced before any of its contents.
+        #expect(popover.window.accessibilityRole() == .popover)
+        #expect(popover.window.accessibilitySubrole() == nil)
+        #expect(popover.window.accessibilityTitle() == "Suggestions")
         popover.label = "Address suggestions"
         #expect(popover.surface.accessibilityLabel() == "Address suggestions")
+        #expect(popover.window.accessibilityTitle() == "Address suggestions")
 
         // The surface is as wide as asked, under the field, with room for the shadow around it.
         let surface = popover.window.convertToScreen(popover.surface.frame)

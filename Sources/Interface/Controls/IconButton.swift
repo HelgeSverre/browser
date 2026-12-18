@@ -94,6 +94,9 @@ public final class IconButton: KitControl {
         }
     }
 
+    /// A menu button supports Show Menu in addition to its regular press action.
+    public var opensMenu = false
+
     public var isOn = false {
         didSet { needsDisplay = true }
     }
@@ -139,5 +142,16 @@ public final class IconButton: KitControl {
     }
 
     public override func accessibilityLabel() -> String? { label }
+    public override func accessibilityRole() -> NSAccessibility.Role? { opensMenu ? .menuButton : .button }
+
+    public override func isAccessibilitySelectorAllowed(_ selector: Selector) -> Bool {
+        if selector == #selector(accessibilityPerformShowMenu) { return opensMenu && isEnabled }
+        return super.isAccessibilitySelectorAllowed(selector)
+    }
+
+    public override func accessibilityPerformShowMenu() -> Bool {
+        guard opensMenu && isEnabled else { return false }
+        return accessibilityShownMenu() != nil || accessibilityPerformPress()
+    }
     public override func accessibilityValue() -> Any? { isOn ? 1 : 0 }
 }

@@ -70,10 +70,15 @@ final class FindBar: NSView {
         needsLayout = true
         previous.isEnabled = results?.currentIndex != nil
         next.isEnabled = previous.isEnabled
+        let previousCount = count.text
         if let results, let index = results.currentIndex {
             count.text = "\(index + 1) of \(results.matches.count)"
         } else {
             count.text = field.text.isEmpty || results == nil ? "" : "No matches"
+        }
+        if count.text != previousCount, !count.text.isEmpty {
+            NSAccessibility.post(element: count, notification: .valueChanged)
+            count.announceForAccessibility(count.text)
         }
     }
 

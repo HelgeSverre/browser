@@ -76,6 +76,7 @@ public final class PopoverPanel: NSObject {
             defer: true
         )
         super.init()
+        panel.surface = surface
         panel.allowsKey = mode == .interactive
         panel.isReleasedWhenClosed = false
         panel.isOpaque = false
@@ -140,6 +141,15 @@ public final class PopoverPanel: NSObject {
         observe(parent: parent, anchor: anchor)
         if mode == .interactive { savedResponder = Self.restorableResponder(of: parent) }
         parent.addChildWindow(panel, ordered: .above)
+        if let menu = panel.menuView {
+            anchor.setAccessibilityShownMenu(menu)
+            NSAccessibility.post(
+                element: menu,
+                notification: .init(rawValue: kAXMenuOpenedNotification as String)
+            )
+            // VoiceOver reports the item count on opening a custom menu, but omits its name.
+            menu.announceForAccessibility(menu.label, priority: .high)
+        }
         if mode == .interactive {
             panel.makeKey()
             if let initialFirstResponder { panel.makeFirstResponder(initialFirstResponder) }
@@ -188,6 +198,13 @@ public final class PopoverPanel: NSObject {
         let parent = parent
         // When another window took key status, it keeps it.
         let wasKey = panel.isKeyWindow
+        if let menu = panel.menuView {
+            if anchor?.accessibilityShownMenu() as? NSView === menu { anchor?.setAccessibilityShownMenu(nil) }
+            NSAccessibility.post(
+                element: menu,
+                notification: .init(rawValue: kAXMenuClosedNotification as String)
+            )
+        }
         parent?.removeChildWindow(panel)
         panel.orderOut(nil)
         if mode == .interactive, let parent {
@@ -306,11 +323,28 @@ public final class PopoverPanel: NSObject {
 
     /// The borderless window. A borderless window refuses key status unless it is told otherwise.
     private final class Window: NSPanel {
+        weak var surface: PanelSurface?
         var allowsKey = false
         var onEscape: (() -> Void)?
 
         override var canBecomeKey: Bool { allowsKey }
         override var canBecomeMain: Bool { false }
+
+        // AppKit announces the child window before its views. A borderless NSPanel would
+        // otherwise present as an untitled system dialog, even for a passive menu.
+        override func accessibilityTitle() -> String? { surface?.accessibilityLabel() }
+        override func accessibilitySubrole() -> NSAccessibility.Subrole? { nil }
+
+        var menuView: ListPanel? {
+            surface?.accessibilityChildren()?.lazy.compactMap { $0 as? ListPanel }.first {
+                $0.semantics == .menu
+            }
+        }
+
+        override func accessibilityRole() -> NSAccessibility.Role? {
+            if surface?.kind == .tooltip { return .helpTag }
+            return menuView == nil ? .popover : .menu
+        }
 
         override func sendEvent(_ event: NSEvent) {
             // Escape closes the panel whatever view has focus in it.
