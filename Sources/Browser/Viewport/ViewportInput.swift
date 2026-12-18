@@ -9,6 +9,7 @@ import Web
 @MainActor
 struct ViewportInput {
     enum Action {
+        case visibility(hidden: Bool)
         case key(NSEvent)
         case document(DocumentInput, ViewportSelection.Pointer?)
         case selection(ViewportSelection.Command, documentID: ObjectIdentifier)

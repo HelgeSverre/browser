@@ -117,7 +117,9 @@ extension ScriptBridge {
             }
             return bridge.handlerTarget(type, on: node)
         }
-        for type in Self.globalEventHandlerTypes {
+        let types =
+            document ? Self.globalEventHandlerTypes + ["visibilitychange"] : Self.globalEventHandlerTypes
+        for type in types {
             interface.accessor(
                 "on" + type,
                 get: { [weak self] receiver in

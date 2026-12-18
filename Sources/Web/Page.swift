@@ -7,9 +7,24 @@ import ImageIO
 import JavaScript
 import Layout
 import Networking
+import Synchronization
 
 /// Page-local resources and DOM. No device state or global browsing history.
 public final class Page {
+    /// Navigations can finish in a different tab state than they started in.
+    /// A new realm samples this shared state once, before its first script.
+    /// Standalone pages and conformance harnesses start in the foreground.
+    package final class Visibility: Sendable {
+        private let state = Mutex(false)
+        package init() {}
+        package var hidden: Bool {
+            get { state.withLock { $0 } }
+            set { state.withLock { $0 = newValue } }
+        }
+    }
+
+    let visibility: Visibility
+    private var requestedHidden = false
     public let document: Node
     private let location: DocumentLocation
     public var url: URL { location.url }
@@ -243,8 +258,10 @@ public final class Page {
         scripting: Bool,
         navigationContext: NavigationContext,
         inlineFrameContext: InlineFrameContext,
+        visibility: Visibility = Visibility(),
         inheritedBaseURL: URL? = nil
     ) {
+        self.visibility = visibility
         self.document = HTMLParser.parse(html, scriptingEnabled: scripting)
         authorSheets = DocumentStyleSheets(document: document)
         interaction = DocumentInteraction(document: document)
@@ -468,6 +485,7 @@ public final class Page {
         scripting: Bool = true,
         viewport: LayoutViewport? = nil,
         screen: ScreenMetrics? = nil,
+        visibility: Visibility = Visibility(),
         downloadFolder: URL? = nil,
         networkLog: NetworkLog? = nil,
         history: NavigationHistory,
@@ -497,6 +515,7 @@ public final class Page {
                 scripting: scripting,
                 viewport: viewport,
                 screen: screen,
+                visibility: visibility,
                 downloadFolder: downloadFolder,
                 progress: progress,
                 navigation: attempt,
@@ -543,6 +562,7 @@ public final class Page {
         scripting: Bool,
         viewport: LayoutViewport?,
         screen: ScreenMetrics?,
+        visibility: Visibility,
         downloadFolder: URL?,
         progress: @escaping ProgressHandler,
         navigation: NetworkLog.Navigation?,
@@ -588,7 +608,9 @@ public final class Page {
             html: String(decoding: response.data, as: UTF8.self),
             url: response.url,
             scripting: scripting,
-            navigationContext: response.navigationContext
+            navigationContext: response.navigationContext,
+            inlineFrameContext: .root,
+            visibility: visibility
         )
         var provisional = history
         provisional.commit(response.url, replacing: entry, restoring: restoring)
@@ -945,6 +967,8 @@ public final class Page {
             computedStyle: { [weak self] node in self?.computedStyle(for: node) ?? [:] },
             workerScriptLoader: workerScriptLoader
         )
+        requestedHidden = visibility.hidden
+        bridge.documentHidden = requestedHidden
         bridge.submitForm = { [weak self, weak bridge] form in
             guard let bridge else { return }
             try self?.planSubmission(form, bridge: bridge)
@@ -1029,6 +1053,20 @@ public final class Page {
 
     /// After preparation the page may still need document tasks before window.load.
     package var isLoadPending: Bool { scripts?.pendingLoad != nil }
+
+    /// Each active document gets its own task and microtask checkpoint. Keep
+    /// the requested value with the task even if the tab switches back first.
+    package func updateVisibility(hidden: Bool) {
+        if let scripts, requestedHidden != hidden {
+            requestedHidden = hidden
+            scripts.timers.queueTask(for: document) { [weak scripts] _ in
+                guard let scripts else { return }
+                scripts.documentHidden = hidden
+                try scripts.document.dispatchEvent(DOMEvent(type: "visibilitychange", bubbles: true))
+            }
+        }
+        for child in inlineFrames.values { child.page.updateVisibility(hidden: hidden) }
+    }
 
     /// A move to another display can leave every document's viewport unchanged.
     public func updateScreen(_ screen: ScreenMetrics) {

@@ -770,6 +770,25 @@ import Web
         #expect(page.title == "rgb(0, 0, 255)|rgb(255, 0, 0)/2|rgb(0, 128, 0)/green|rgb(0, 0, 255)|1")
     }
 
+    @Test func onlyTheActiveDocumentStartsVisible() async throws {
+        let page = Page(
+            html: """
+                <script>
+                  const detached = document.implementation.createHTMLDocument('');
+                  const parsed = new DOMParser().parseFromString('<p>text', 'text/html');
+                  document.hidden = true;
+                  document.visibilityState = 'hidden';
+                  document.title = [document, detached, parsed]
+                    .map(d => d.visibilityState + '/' + d.hidden).join(' ');
+                </script>
+                """,
+            url: origin
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "visible/false hidden/true hidden/true")
+    }
+
     @Test func screenIsIndependentOfWindowResize() async throws {
         let page = Page(
             html: """

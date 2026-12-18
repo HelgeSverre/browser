@@ -56,6 +56,7 @@ final class ScriptBridge {
     private var scrollDeadline: ContinuousClock.Instant?
     let rectangles: RectangleInterfaces
     let screen: ScriptScreen
+    var documentHidden = false
     var titleChanged = false
     let windowTarget: DOMEventTarget
     var window: JSObject { context.globalObject }

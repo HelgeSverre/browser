@@ -75,6 +75,14 @@ extension ScriptBridge {
     func installDocumentPrototype(_ prototype: JSHostInterface) {
         installParentNodeMethods(on: prototype, for: .document)
         installTreeTraversal(on: prototype)
+        for name in ["hidden", "visibilityState"] {
+            prototype.getter(name) { [weak self] receiver in
+                guard let self else { return .undefined }
+                let owner = try wrappedParent(receiver, as: .document)
+                let hidden = owner !== document || documentHidden
+                return name == "hidden" ? .boolean(hidden) : .string(hidden ? "hidden" : "visible")
+            }
+        }
         prototype.getter("implementation") { [implementation] receiver in
             guard case .object(let object) = receiver, let value = implementation[object] else {
                 throw JSError.type("Expected a Document")

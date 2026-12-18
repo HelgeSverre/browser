@@ -303,6 +303,13 @@ final class TabPages: URLProtocol, @unchecked Sendable {
                 """
             case "/private":
                 "unshared"
+            case "/visibility":
+                """
+                <script>
+                  document.title = document.visibilityState;
+                  document.onvisibilitychange = () => document.title += '/' + document.visibilityState;
+                </script>
+                """
             case "/control":
                 """
                 <title>Control</title><button>Action</button>

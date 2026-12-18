@@ -57,6 +57,7 @@ final class InlineFrameDocument {
             scripting: false,
             navigationContext: parent.navigationContext,
             inlineFrameContext: context,
+            visibility: parent.visibility,
             inheritedBaseURL: inheritedBaseURL
         )
         page.prepareInlineFrameDocument()
@@ -103,6 +104,7 @@ final class InlineFrameDocument {
             scripting: parent.permitsScripting,
             viewport: viewport ?? initialViewport(),
             screen: parent.screenMetrics,
+            visibility: parent.visibility,
             now: parent.frameClock
         )
     }
@@ -118,6 +120,7 @@ final class InlineFrameDocument {
             page.close()
             page = child
             page.updateScreen(parent.screenMetrics)
+            page.updateVisibility(hidden: parent.visibility.hidden)
             layout = nil
             painted = nil
             scroll = 0
