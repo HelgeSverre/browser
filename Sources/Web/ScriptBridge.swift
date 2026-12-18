@@ -49,6 +49,7 @@ final class ScriptBridge {
     var needsPaint = false
     var scrollWake: AsyncStream<Void>.Continuation?
     private var pendingScrolls: [Node] = []
+    private var scrollDeadline: ContinuousClock.Instant?
     let rectangles: RectangleInterfaces
     let screen: ScriptScreen
     var titleChanged = false
@@ -184,7 +185,10 @@ final class ScriptBridge {
             let target = node ?? document
             guard !pendingScrolls.contains(where: { $0 === target }) else { return }
             pendingScrolls.append(target)
-            if pendingScrolls.count == 1 { scrollWake?.yield() }
+            if pendingScrolls.count == 1 {
+                scrollDeadline = timers.now()
+                scrollWake?.yield()
+            }
         }
         installViewportMetrics()
         self.screen.install(in: self)
@@ -250,7 +254,8 @@ final class ScriptBridge {
 
     private var nextNonRenderingDeadline: ContinuousClock.Instant? {
         var deadline = timers.nextDeadline
-        if readyLoad != nil || screen.hasChanges || !pendingScrolls.isEmpty { return timers.now() }
+        if readyLoad != nil || screen.hasChanges { return timers.now() }
+        if let scrollDeadline { deadline = min(deadline ?? scrollDeadline, scrollDeadline) }
         if let ready = intersectionObservers.deadline { deadline = min(deadline ?? ready, ready) }
         if let ready = resizeObservers.deadline { deadline = min(deadline ?? ready, ready) }
         if let reply = fetches.nextDeadline { deadline = min(deadline ?? reply, reply) }
@@ -283,32 +288,34 @@ final class ScriptBridge {
             try screen.dispatchChanges()
             return
         }
-        // CSSOM View coalesces scroll events per target before animation callbacks.
-        if !pendingScrolls.isEmpty {
+        // Give older tasks a turn during continuous scrolling. When rendering
+        // wins, dispatch the coalesced scrolls before the due animation callbacks
+        // in the same opportunity, so another scroll can't postpone those callbacks.
+        let next = nextNonRenderingDeadline
+        let frameFirst =
+            animationFrames.nextDeadline.map { frame in
+                frame <= timers.now()
+                    && (next.map { frame < $0 || (frame == $0 && frame == resizeObservers.deadline) } ?? true)
+            } ?? false
+        if frameFirst || (scrollDeadline != nil && scrollDeadline == next) {
             let targets = pendingScrolls
             pendingScrolls.removeAll()
+            scrollDeadline = nil
             for target in targets {
                 try target.dispatchEvent(DOMEvent(type: "scroll", bubbles: target === document))
             }
-            return
-        }
-        // A stream of messages must not starve an earlier rendering opportunity.
-        if let frame = animationFrames.nextDeadline, frame <= timers.now(),
-            nextNonRenderingDeadline.map({ frame < $0 || (frame == $0 && frame == resizeObservers.deadline) })
-                ?? true
-        {
             animationFrames.run(in: self)
             return
         }
-        if let ready = resizeObservers.deadline, ready == nextNonRenderingDeadline {
+        if let ready = resizeObservers.deadline, ready == next {
             try resizeObservers.deliver()
             return
         }
-        if let ready = intersectionObservers.deadline, ready == nextNonRenderingDeadline {
+        if let ready = intersectionObservers.deadline, ready == next {
             intersectionObservers.deliver()
             return
         }
-        if let ready = history.nextDeadline, ready == nextNonRenderingDeadline {
+        if let ready = history.nextDeadline, ready == next {
             try history.deliver(in: self)
             return
         }
@@ -357,6 +364,7 @@ final class ScriptBridge {
 
     func close() {
         pendingScrolls.removeAll()
+        scrollDeadline = nil
         eventListeners.removeAll()
         mediaQueryLists.removeAll()
         mediaEvents.removeAll()
