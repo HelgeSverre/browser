@@ -915,6 +915,34 @@ import Testing
         #expect(tracked == nil)
     }
 
+    @Test func dependentsKeepTimeoutsCreatedDuringArgumentConversion() async throws {
+        let session = BrowserSession()
+        let page = Page(
+            html: """
+                <script>
+                  let yielded = false;
+                  const signal = AbortSignal.any({
+                    [Symbol.iterator]() { return this },
+                    next() {
+                      if (yielded) return {done: true};
+                      yielded = true;
+                      return {value: AbortSignal.timeout(0)};
+                    }
+                  });
+                  const request = new Request('/', {get signal() { return AbortSignal.timeout(0) }});
+                  signal.onabort = () => document.title += 'iterator/' + signal.reason.name;
+                  request.signal.onabort = () => document.title += ' request/' + request.signal.reason.name;
+                </script>
+                """,
+            url: url
+        )
+        try await page.prepare(session: session)
+        page.scripts?.context.collectCycles()
+        while try await page.runDueTask(session: session) != nil {}
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "iterator/TimeoutError request/TimeoutError")
+    }
+
     @Test func timeoutSignalsUseTheDocumentClockAndStopOnClose() async throws {
         let clock = Mutex(ContinuousClock.now)
         let session = BrowserSession()

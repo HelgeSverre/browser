@@ -119,16 +119,28 @@ final class ScriptAbortSignal: ScriptEventTarget {
         }
     }
 
+    /// A getter or iterator may yield a fresh timeout. The timer holds the
+    /// wrapper weakly until the first follower is registered.
+    struct Parent {
+        private let wrapper: JSValue
+        let signal: ScriptAbortSignal
+
+        init(_ value: JSValue, in context: JSContext) throws {
+            signal = try ScriptAbortSignal.require(value, in: context)
+            wrapper = value
+        }
+    }
+
     /// Follow the original sources directly, in insertion order. Intermediate
     /// signals can disappear without breaking propagation or growing the stack.
     static func dependent(
-        on parents: [ScriptAbortSignal],
+        on parents: [Parent],
         in context: JSContext,
         events: EventInterfaces
     ) -> JSValue {
         let (object, signal) = make(in: context, events: events)
-        if let aborted = parents.first(where: \.aborted) {
-            signal.reason = aborted.reason
+        if let aborted = parents.first(where: \.signal.aborted) {
+            signal.reason = aborted.signal.reason
             return .object(object)
         }
         let entry = signal.observe(object)
@@ -143,12 +155,14 @@ final class ScriptAbortSignal: ScriptEventTarget {
             source.dependents.append(entry)
         }
         for parent in parents {
-            if let roots = parent.sources {
-                for root in roots {
-                    if let source = root.signal { follow(source) }
+            withExtendedLifetime(parent) {
+                if let roots = parent.signal.sources {
+                    for root in roots {
+                        if let source = root.signal { follow(source) }
+                    }
+                } else {
+                    follow(parent.signal)
                 }
-            } else {
-                follow(parent)
             }
         }
         signal.sources = sources
@@ -243,9 +257,9 @@ final class ScriptAbortSignal: ScriptEventTarget {
             constructor["any"] = .object(
                 context.makeHostFunction("any", length: 1) { [weak context, weak events] arguments in
                     guard let context, let events else { throw JSError.host("Signal realm closed") }
-                    var parents: [ScriptAbortSignal] = []
+                    var parents: [Parent] = []
                     let iterable = try context.forEachIterable(arguments.first ?? .undefined) {
-                        parents.append(try require($0, in: context))
+                        parents.append(try Parent($0, in: context))
                     }
                     guard iterable else { throw JSError.type("Expected a sequence of AbortSignals") }
                     return dependent(on: parents, in: context, events: events)
