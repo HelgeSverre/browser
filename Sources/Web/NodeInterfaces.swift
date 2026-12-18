@@ -137,6 +137,12 @@ struct NodeInterfaces {
             }
             elements[kind] = context.installHostInterface(kind.rawValue, inheriting: inherited) { interface in
                 switch kind {
+                case .webHTMLButtonElement, .webHTMLFormElement, .webHTMLInputElement, .webHTMLSelectElement,
+                    .webHTMLTextAreaElement:
+                    bridge.installValidation(interface, kind: kind)
+                default: break
+                }
+                switch kind {
                 case .webHTMLButtonElement, .webHTMLFieldSetElement, .webHTMLFormElement,
                     .webHTMLObjectElement, .webHTMLOutputElement, .webHTMLSelectElement:
                     bridge.installFormPrototype(interface, kind: kind)

@@ -4,6 +4,68 @@ import Testing
 import Web
 
 @Suite struct ControlValueTests {
+    @Test func nonemptyValuesRespectTheInputTypeAndNumberRange() async throws {
+        let page = Page(
+            html: """
+                <form><input type=email multiple value="a@b, bad"><input type=url value=relative>
+                <input type=number min=1 max=6 step=2 value=2><input type=checkbox required></form>
+                <script>
+                const form = document.forms[0], [email, link, number, box] = form.elements;
+                const log = [form.querySelectorAll(":invalid").length];
+                email.value = "a@b, c@example.org";
+                link.value = "https://example.org/";
+                box.checked = true;
+                number.value = "7";
+                log.push(form.querySelectorAll(":invalid").length);
+                number.value = "5";
+                log.push(form.checkValidity());
+                document.title = log.join();
+                </script>
+                """,
+            url: URL(string: "https://example.org/")!
+        )
+        defer { page.close() }
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "4,1,true")
+    }
+
+    @Test func validationUsesCurrentOwnersAndSnapshotsInvalidControlsBeforeDispatch() async throws {
+        let page = Page(
+            html: """
+                <input form=f required><form id=f>
+                <select required><option value="">Pick<option value="">Other</select>
+                <textarea required readonly></textarea><input disabled required>
+                <input type=radio name=g required><input type=radio name=g checked>
+                </form>
+                <script>
+                const form = document.forms[0], [field, list, area, disabled] = form.elements;
+                const log = [form.matches(":invalid"), area.willValidate, disabled.matches(":valid")];
+                field.oninvalid = event => {
+                    log.push(event.bubbles, event.cancelable);
+                    field.value = "filled";
+                    list.selectedIndex = 1;
+                    event.preventDefault();
+                };
+                list.oninvalid = () => log.push("list");
+                log.push(form.checkValidity(), form.matches(":valid"));
+                area.required = false;
+                area.readOnly = false;
+                area.setCustomValidity("fix");
+                log.push(area.checkValidity(), form.matches(":invalid"));
+                area.setCustomValidity("");
+                log.push(form.checkValidity());
+                document.title = log.join();
+                </script>
+                """,
+            url: URL(string: "https://example.org/")!
+        )
+        defer { page.close() }
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "true,false,false,false,true,list,false,true,false,true,true")
+    }
+
     @Test func reflectedAttributesAndLiveValuesKeepCodeUnitsUntilFormEntryCreation() async throws {
         let page = Page(
             html: #"""

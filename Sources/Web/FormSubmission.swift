@@ -58,12 +58,13 @@ struct FormSubmission: Sendable {
 
     static func entries(of form: Node, submitter: Node? = nil) -> [FormEntry] {
         var entries: [FormEntry] = []
-        for field in form.formControls(includingImage: submitter) {
+        for field in form.allFormControls {
             guard !field.isDisabledFormControl,
                 !field.elementAncestors.contains(where: { $0.namespace == .html && $0.tag == "datalist" })
             else { continue }
             let name = field["name"] ?? ""
-            if field === submitter, field.tag == "input", field.inputType == "image" {
+            if field.tag == "input", field.inputType == "image" {
+                guard field === submitter else { continue }
                 let prefix = name.isEmpty ? "" : name + "."
                 entries.append(FormEntry(prefix + "x", "0"))
                 entries.append(FormEntry(prefix + "y", "0"))

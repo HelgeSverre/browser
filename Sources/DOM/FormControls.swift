@@ -28,24 +28,38 @@ extension Node {
     }
 
     package var formControls: [Node] {
-        formControls(includingImage: nil)
+        ownedControls { $0.tag != "input" || $0.inputType != "image" }
     }
 
-    package func formControls(includingImage submitter: Node?) -> [Node] {
+    package var allFormControls: [Node] {
+        ownedControls { _ in true }
+    }
+
+    private func ownedControls(where include: (Node) -> Bool) -> [Node] {
         // All explicit associations to this form resolve the same ID. Check
         // the first match once per read, including possible non-form matches.
         let id = self["id"]
         lazy var ownsID = id.map { firstElementInTree(withID: $0) === self } ?? false
         return root(composed: false).descendants.filter { control in
-            guard control.isListedControl,
-                control === submitter || control.tag != "input" || control.inputType != "image"
-            else {
-                return false
-            }
+            guard control.isListedControl, include(control) else { return false }
             let owner = control.formOwner { reference in
                 id?.utf8.elementsEqual(reference.utf8) == true && ownsID ? self : nil
             }
             return owner === self
+        }
+    }
+
+    package var isFormSubmitter: Bool {
+        guard namespace == .html else { return false }
+        switch tag {
+        case "input": return inputType == "submit" || inputType == "image"
+        case "button":
+            switch self["type"]?.asciiLowercased {
+            case "button", "reset": return false
+            case "submit": return true
+            default: return self["command"] == nil && self["commandfor"] == nil && parent?.tag != "select"
+            }
+        default: return false
         }
     }
 }

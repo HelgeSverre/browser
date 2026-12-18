@@ -132,18 +132,3 @@ final class ScriptFormData: JSReferenceHolder {
         return interface.prototype
     }
 }
-
-extension Node {
-    fileprivate var isFormSubmitter: Bool {
-        switch tag {
-        case "input": return inputType == "submit" || inputType == "image"
-        case "button":
-            switch self["type"]?.asciiLowercased {
-            case "button", "reset": return false
-            case "submit": return true
-            default: return self["command"] == nil && self["commandfor"] == nil && parent?.tag != "select"
-            }
-        default: return false
-        }
-    }
-}
