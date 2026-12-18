@@ -11,7 +11,19 @@ struct Options {
     let list: Bool
     let chrome: Bool
     let profile: Int?
+    let page: URL?
 
+    private static let page = Option<URL>(
+        "page",
+        valueName: "url",
+        help: "Measure a scripted HTTP(S) navigation in fresh sessions at 1280 × 900."
+    ) { value in
+        guard let url = URL(string: value), let scheme = url.scheme?.lowercased(),
+            scheme == "http" || scheme == "https", url.host?.isEmpty == false,
+            url.user == nil, url.password == nil
+        else { return nil }
+        return url
+    }
     private static let filter = Option<String>(
         "filter",
         short: "f",
@@ -33,7 +45,7 @@ struct Options {
     private static let profile = Option<Int>(
         "profile",
         valueName: "seconds",
-        help: "Loop a single filtered workload for an external CPU sampler."
+        help: "Loop a page or a single filtered workload for an external CPU sampler."
     ) { Int($0).flatMap { $0 > 0 ? $0 : nil } }
     private static let output = Option<String>(
         "output",
@@ -54,13 +66,13 @@ struct Options {
     private static let list = Flag("list", help: "List matching workloads.")
     private static let chrome = Flag(
         "chrome",
-        help: "Also time shared script functions in a temporary Chrome profile."
+        help: "Also measure shared script functions or page load events in a temporary Chrome profile."
     )
 
     static let command = Command(
         "Benchmarks",
         summary: "Measure checked browser workloads. Use an optimized build for comparisons.",
-        parameters: [filter, samples, warmups, output, baseline, chrome, profile, compare, list]
+        parameters: [filter, page, samples, warmups, output, baseline, chrome, profile, compare, list]
     )
 
     static func parse(_ arguments: [String], workloads: [Benchmark]) throws(CommandError) -> Options? {
@@ -69,6 +81,10 @@ struct Options {
         let comparison = parsed[compare]?.map { URL(fileURLWithPath: $0) }
         let filters = parsed.values(for: filter)
         let profile = parsed[profile]
+        let page = parsed[page]
+        if page != nil, comparison != nil || parsed[list] || !filters.isEmpty {
+            throw parsed.error("Use --page without --filter, --compare or --list.")
+        }
         let reportOptions = parsed[output] != nil || parsed[baseline] != nil || parsed[chrome]
         if comparison != nil || parsed[list] {
             guard !reportOptions, parsed[samples] == nil, parsed[warmups] == nil, profile == nil,
@@ -76,21 +92,20 @@ struct Options {
             else { throw parsed.error("Use --compare by itself or --list with optional filters.") }
         }
         if profile != nil && (reportOptions || parsed[samples] != nil) {
-            throw parsed.error("Use --profile with one filter and optional warm-ups.")
+            throw parsed.error("Use --profile with one filter or page and optional warm-ups.")
         }
         if filters.contains("") { throw parsed.error("A filter must not be empty.") }
         for prefix in filters where !workloads.contains(where: { $0.name.hasPrefix(prefix) }) {
             throw parsed.error("No workload matching '\(prefix)'. See --list.")
         }
         let selected = workloads.filter { task in
-            filters.isEmpty || filters.contains { task.name.hasPrefix($0) }
+            page == nil && (filters.isEmpty || filters.contains { task.name.hasPrefix($0) })
         }
-        if profile != nil && selected.count != 1 {
+        if profile != nil && page == nil && selected.count != 1 {
             throw parsed.error("Profiling requires exactly one workload.")
         }
-        if parsed[chrome]
-            && !ScriptBenchmarks.shared.contains(where: { item in selected.contains { $0.name == item.name } }
-            )
+        if parsed[chrome], page == nil,
+            !ScriptBenchmarks.shared.contains(where: { item in selected.contains { $0.name == item.name } })
         {
             throw parsed.error("No selected workload has a Chrome equivalent.")
         }
@@ -103,7 +118,8 @@ struct Options {
             comparison: comparison,
             list: parsed[list],
             chrome: parsed[chrome],
-            profile: profile
+            profile: profile,
+            page: page
         )
     }
 }

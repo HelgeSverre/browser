@@ -28,15 +28,16 @@ package enum Runner {
             warmups: options.warmups,
             samples: options.samples
         )
+        if let url = options.page {
+            try await PageBenchmark.run(url, options: options, report: &report)
+            if options.profile != nil { return }
+        }
         for task in options.selected {
             do {
                 let trial = try await task.prepare()
                 for _ in 0..<options.warmups { _ = try await trial.sample() }
                 if let seconds = options.profile {
-                    let pid = ProcessInfo.processInfo.processIdentifier
-                    FileHandle.standardError.write(Data("Profiling \(task.name) in PID \(pid)\n".utf8))
-                    let end = ContinuousClock.now.advanced(by: .seconds(seconds))
-                    repeat { _ = try await trial.sample() } while ContinuousClock.now < end
+                    try await profile(task.name, seconds: seconds) { _ = try await trial.sample() }
                     return
                 }
                 var times: [Double] = []
@@ -60,7 +61,7 @@ package enum Runner {
                 throw BenchmarkError.invalidResult("\(task.name) — \(error)")
             }
         }
-        if options.chrome {
+        if options.chrome, options.page == nil {
             let scripts = ScriptBenchmarks.shared.filter { item in
                 report.measurements.contains { $0.name == item.name }
             }
@@ -73,5 +74,12 @@ package enum Runner {
         let description = try report.describe(relativeTo: baseline)
         if let output = options.output { try report.write(to: output) }
         print(description)
+    }
+
+    static func profile(_ name: String, seconds: Int, sample: () async throws -> Void) async throws {
+        let pid = ProcessInfo.processInfo.processIdentifier
+        FileHandle.standardError.write(Data("Profiling \(name) in PID \(pid)\n".utf8))
+        let end = ContinuousClock.now.advanced(by: .seconds(seconds))
+        repeat { try await sample() } while ContinuousClock.now < end
     }
 }

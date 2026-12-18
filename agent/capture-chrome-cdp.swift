@@ -30,43 +30,39 @@ struct ChromeCDPCapture {
         }
         let screenshotURL = URL(fileURLWithPath: arguments[1]).standardizedFileURL
         let frameDumpURL = URL(fileURLWithPath: arguments[2]).standardizedFileURL
-        let chromeURL = URL(fileURLWithPath: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
-        guard FileManager.default.isExecutableFile(atPath: chromeURL.path) else {
-            throw CaptureError.chromeNotFound(chromeURL.path)
+        let flags = [
+            // Cross-origin frames can bypass CDP. Block network resolution for the whole profile too.
+            "--no-proxy-server", "--host-resolver-rules=MAP * ~NOTFOUND",
+            "--disable-gpu", "--hide-scrollbars", "--num-raster-threads=1",
+            classic ? "--disable-features=OverlayScrollbar" : "--enable-features=OverlayScrollbar",
+            "--force-prefers-reduced-motion", "--window-size=1280,900",
+        ]
+        try await ChromeDevToolsClient.withBrowser(arguments: flags) { client in
+            let sessionID = try await client.attachPage(width: width, height: height)
+            try await capture(
+                fixtureURL,
+                screenshotURL,
+                frameDumpURL,
+                width,
+                height,
+                classic: classic,
+                client: client,
+                sessionID: sessionID
+            )
         }
+    }
 
-        let profileURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("browser-cdp-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: profileURL, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: profileURL) }
-        let chrome = try launchChrome(at: chromeURL, profileURL: profileURL, classicScrollbars: classic)
-
-        defer {
-            if chrome.isRunning { chrome.terminate() }
-            chrome.waitUntilExit()
-        }
-
-        let endpoint = try await devToolsEndpoint(for: chrome, profileURL: profileURL)
-        let client = ChromeDevToolsClient(webSocketURL: endpoint)
-        defer { client.close() }
-
+    private static func capture(
+        _ fixtureURL: URL,
+        _ screenshotURL: URL,
+        _ frameDumpURL: URL,
+        _ width: Int,
+        _ height: Int,
+        classic: Bool,
+        client: ChromeDevToolsClient,
+        sessionID: String
+    ) async throws {
         let browserVersion = try await client.call("Browser.getVersion")
-        let target = try await client.call("Target.createTarget", parameters: ["url": "about:blank"])
-        let targetID = try target.string("targetId")
-        let attachment = try await client.call(
-            "Target.attachToTarget",
-            parameters: ["targetId": targetID, "flatten": true]
-        )
-        let sessionID = try attachment.string("sessionId")
-
-        _ = try await client.call("Page.enable", sessionID: sessionID)
-        _ = try await client.call(
-            "Emulation.setDeviceMetricsOverride",
-            parameters: [
-                "width": width, "height": height, "deviceScaleFactor": 1, "mobile": false,
-            ],
-            sessionID: sessionID
-        )
         _ = try await client.call(
             "Emulation.setEmulatedMedia",
             parameters: [
@@ -91,13 +87,7 @@ struct ChromeCDPCapture {
             ],
             sessionID: sessionID
         )
-        let navigation = try await client.call(
-            "Page.navigate",
-            parameters: ["url": fixtureURL.absoluteString],
-            sessionID: sessionID
-        )
-        if let error = navigation["errorText"] as? String { throw CaptureError.protocolError(error) }
-        try await client.waitForEvent("Page.loadEventFired", sessionID: sessionID)
+        try await client.navigate(to: fixtureURL, sessionID: sessionID)
         let ready = try await client.call(
             "Runtime.evaluate",
             parameters: [
@@ -116,7 +106,7 @@ struct ChromeCDPCapture {
             ],
             sessionID: sessionID
         )
-        if ready["exceptionDetails"] != nil { throw CaptureError.protocolError("Page preparation failed") }
+        if ready["exceptionDetails"] != nil { throw DevToolsError.protocolError("Page preparation failed") }
 
         let metrics = try await client.call("Page.getLayoutMetrics", sessionID: sessionID)
         let snapshot = try await client.call(
@@ -166,144 +156,15 @@ struct ChromeCDPCapture {
         try dumpData.write(to: frameDumpURL, options: .atomic)
     }
 
-    private static func launchChrome(at chromeURL: URL, profileURL: URL, classicScrollbars: Bool) throws
-        -> Process
-    {
-        let process = Process()
-        process.executableURL = chromeURL
-        process.arguments = [
-            "--headless=new", "--remote-debugging-port=0", "--disable-background-networking",
-            // Cross-origin frame navigations can bypass the page's CDP session.
-            // Fail resolution in the entire profile, without forwarding to a system proxy.
-            "--no-proxy-server", "--host-resolver-rules=MAP * ~NOTFOUND",
-            "--user-data-dir=\(profileURL.path)", "--disable-gpu", "--hide-scrollbars",
-            classicScrollbars ? "--disable-features=OverlayScrollbar" : "--enable-features=OverlayScrollbar",
-            // Forcing every compositor stage can stall requestAnimationFrame
-            // while Chrome displays a blocked cross-origin frame.
-            "--num-raster-threads=1",
-            "--force-color-profile=srgb", "--force-device-scale-factor=1",
-            "--force-prefers-reduced-motion", "--window-size=1280,900", "about:blank",
-        ]
-        process.standardOutput = FileHandle.nullDevice
-        process.standardError = FileHandle.nullDevice
-        try process.run()
-        return process
-    }
+    private enum CaptureError: LocalizedError {
+        case usage, invalidScreenshot
 
-    private static func devToolsEndpoint(for chrome: Process, profileURL: URL) async throws -> URL {
-        // Chrome writes the port and browser socket path to its temporary profile.
-        let activePortURL = profileURL.appendingPathComponent("DevToolsActivePort")
-        while chrome.isRunning {
-            if let text = try? String(contentsOf: activePortURL, encoding: .utf8) {
-                let lines = text.split(separator: "\n")
-                if lines.count >= 2, let port = UInt16(lines[0]), lines[1].hasPrefix("/devtools/browser/"),
-                    let endpoint = URL(string: "ws://127.0.0.1:\(port)\(lines[1])")
-                {
-                    return endpoint
-                }
-            }
-            try await Task.sleep(for: .milliseconds(100))
-        }
-        throw CaptureError.devToolsDidNotStart
-    }
-}
-
-private final class ChromeDevToolsClient {
-    private let session: URLSession
-    private let socket: URLSessionWebSocketTask
-    private var nextIdentifier = 0
-    private var loadedSessions = Set<String>()
-
-    init(webSocketURL: URL) {
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.connectionProxyDictionary = [:]
-        session = URLSession(configuration: configuration)
-        socket = session.webSocketTask(with: webSocketURL)
-        socket.maximumMessageSize = .max
-        socket.resume()
-    }
-
-    func close() {
-        socket.cancel(with: .normalClosure, reason: nil)
-        session.invalidateAndCancel()
-    }
-
-    func call(_ method: String, parameters: [String: Any] = [:], sessionID: String? = nil) async throws
-        -> [String: Any]
-    {
-        if method == "Page.navigate", let sessionID { loadedSessions.remove(sessionID) }
-        nextIdentifier += 1
-        let identifier = nextIdentifier
-        var request: [String: Any] = ["id": identifier, "method": method, "params": parameters]
-        if let sessionID { request["sessionId"] = sessionID }
-        let data = try JSONSerialization.data(withJSONObject: request, options: [.sortedKeys])
-        try await socket.send(.string(String(decoding: data, as: UTF8.self)))
-
-        while true {
-            let response = try await receiveObject()
-            if response["method"] as? String == "Page.loadEventFired",
-                let session = response["sessionId"] as? String
-            {
-                loadedSessions.insert(session)
-            }
-            guard response["id"] as? Int == identifier else { continue }
-            if let error = response["error"] {
-                throw CaptureError.protocolError(String(describing: error))
-            }
-            guard let result = response["result"] as? [String: Any] else {
-                throw CaptureError.malformedProtocolResponse
-            }
-            return result
-        }
-    }
-
-    func waitForEvent(_ method: String, sessionID: String) async throws {
-        if method == "Page.loadEventFired", loadedSessions.remove(sessionID) != nil { return }
-        while true {
-            let message = try await receiveObject()
-            if message["method"] as? String == method, message["sessionId"] as? String == sessionID {
-                return
+        var errorDescription: String? {
+            switch self {
+            case .usage:
+                "usage: chrome-cdp fixture.html screenshot.png frame.json [width height] [--classic-scrollbars]"
+            case .invalidScreenshot: "Chrome returned an invalid PNG payload"
             }
         }
-    }
-
-    private func receiveObject() async throws -> [String: Any] {
-        let data: Data
-        switch try await socket.receive() {
-        case .data(let bytes): data = bytes
-        case .string(let text): data = Data(text.utf8)
-        @unknown default: throw CaptureError.malformedProtocolResponse
-        }
-        guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            throw CaptureError.malformedProtocolResponse
-        }
-        return object
-    }
-}
-
-private enum CaptureError: LocalizedError {
-    case usage
-    case chromeNotFound(String)
-    case devToolsDidNotStart
-    case invalidScreenshot
-    case malformedProtocolResponse
-    case protocolError(String)
-
-    var errorDescription: String? {
-        switch self {
-        case .usage:
-            "usage: chrome-cdp fixture.html screenshot.png frame.json [width height] [--classic-scrollbars]"
-        case .chromeNotFound(let path): "Google Chrome was not found at \(path)"
-        case .devToolsDidNotStart: "Chrome DevTools did not start"
-        case .invalidScreenshot: "Chrome returned an invalid PNG payload"
-        case .malformedProtocolResponse: "Chrome returned an invalid DevTools Protocol response"
-        case .protocolError(let message): "Chrome DevTools Protocol error: \(message)"
-        }
-    }
-}
-extension Dictionary where Key == String, Value == Any {
-    fileprivate func string(_ key: String) throws -> String {
-        guard let value = self[key] as? String else { throw CaptureError.malformedProtocolResponse }
-        return value
     }
 }

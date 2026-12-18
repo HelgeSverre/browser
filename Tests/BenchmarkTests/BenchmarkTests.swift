@@ -34,6 +34,14 @@ struct BenchmarkTests {
         let otherBuild = try old.describe(relativeTo: report(configuration: "debug"))
         #expect(otherBuild.contains("Incompatible environment"))
         #expect(!otherBuild.contains("+0.0%"))
+
+        let url = try #require(URL(string: "https://example.test/"))
+        var page = report()
+        page.page = .init(url: url, destination: url, title: "Title", width: 1280, height: 900)
+        let changed = try page.describe(relativeTo: old)
+        #expect(changed.contains("Different pages"))
+        #expect(!changed.contains("+0.0%"))
+        #expect(try page.describe(relativeTo: page).contains("+0.0%"))
     }
 
     @Test func validatesRawSamplesAndExternalResultsBeforeComparison() throws {
@@ -66,7 +74,13 @@ struct BenchmarkTests {
         )
         #expect(valid?.selected.map(\.name) == tasks.map(\.name).filter { $0.hasPrefix("js.") })
         #expect(valid?.samples == 1001 && valid?.warmups == 101)
+        let page = try #require(
+            try Options.parse(["--page", "https://example.test/", "--chrome"], workloads: tasks)
+        )
+        #expect(page.page?.host == "example.test" && page.selected.isEmpty && page.chrome)
         for arguments in [
+            ["--page", "missing"], ["--page", "file:///tmp"], ["--page", "https://example.test", "--list"],
+            ["--page", "https://example.test", "-f", "js."],
             ["-n0"], ["--warmups", "-2"], ["--filter", "missing."],
             ["--profile", "5"], ["-f", "css.", "--chrome"], ["--list", "-o", "out"],
             ["--compare", "old", "new", "-n4"],

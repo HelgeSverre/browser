@@ -108,6 +108,7 @@ struct Report: Codable {
     var measurements: [WorkloadResult] = []
     var skipped: [String: String] = [:]
     var chrome: ChromeReference?
+    var page: PageBenchmark.Identity?
 
     static func read(_ file: URL) throws -> Report {
         let report = try JSONDecoder().decode(Report.self, from: Data(contentsOf: file))
