@@ -35,6 +35,7 @@ final class ScriptStream: JSReferenceHolder {
 
     let readable: StreamStrategy
     let bytes: StreamBytes?
+    var tee: StreamTee?
     var reader: StreamReader?
     var reads: [JSHostPromise] = []
     var chunks: [StreamChunk] = []
@@ -75,6 +76,7 @@ final class ScriptStream: JSReferenceHolder {
         reads.claimStorage()
         writes.claimStorage()
         graph.visit(record: reader)
+        graph.visit(record: tee)
         graph.visit(bytes?.request)
         graph.visit(record: writer)
         for request in reads { graph.visit(request) }
@@ -96,7 +98,7 @@ final class ScriptStream: JSReferenceHolder {
         controller: JSObject,
         arguments: [JSValue],
         context: JSContext,
-        bufferedBytes: Bool = false
+        byteStream: Bool = false
     ) throws {
         self.kind = kind
         realm = context
@@ -116,7 +118,7 @@ final class ScriptStream: JSReferenceHolder {
             context: context
         )
         let source = arguments.first ?? .undefined
-        var byteMode = bufferedBytes
+        var byteMode = byteStream
         var allocation: Int?
         switch source {
         case .null, .undefined: break
@@ -196,6 +198,13 @@ final class ScriptStream: JSReferenceHolder {
     }
 
     func invoke(_ name: String, _ arguments: [JSValue]) throws -> JSValue {
+        if let tee {
+            if name == "pull" {
+                try tee.pull(from: self)
+                return .undefined
+            }
+            if name == "cancel" { return try tee.cancel(self, reason: arguments.first ?? .undefined) }
+        }
         let object = try controller
         guard let method = methods[name]?[object] else {
             if name == "transform", let value = arguments.first { try enqueue(value) }
@@ -213,6 +222,7 @@ final class ScriptStream: JSReferenceHolder {
         if let name {
             methods.removeValue(forKey: name)?[owner] = nil
         } else {
+            tee = nil
             for slot in methods.values { slot[owner] = nil }
             methods.removeAll()
         }

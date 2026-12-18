@@ -68,7 +68,7 @@ final class StreamPipe: AbortAlgorithm {
         result = try source.context.makePromise(handled: handled)
         guard source.reader == nil, sink.writer == nil else { throw JSError.type("Stream is locked") }
         reader = try StreamReader(stream: source)
-        reader.piping = true
+        reader.internalRead = true
         do {
             writer = try StreamWriter(stream: sink)
         } catch {

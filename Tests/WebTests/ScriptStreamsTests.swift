@@ -412,6 +412,12 @@ struct ScriptStreamsTests {
         input.pipeTo(output).then(() => input);
         """,
         """
+        const source = new ReadableStream({ start(c) { track(c); } });
+        const [a, b] = source.tee();
+        a.cancel(b);
+        b.getReader().read().then(() => source);
+        """,
+        """
         let controller;
         const pair = new TransformStream({
           start(c) { track(c); controller = c; c.gate = new Promise(() => {}); },
