@@ -69,6 +69,7 @@ actor Content {
     private var paintedLayout: LayoutEngine?
     private var textSelection = ViewportSelection()
     nonisolated let compositor = WindowCompositor()
+    nonisolated let visibility = Page.Visibility()
     /// Whether a task of the document is running, and who waits for it to end.
     private var runsTask = false
     private var taskWaiters: [CheckedContinuation<Void, Never>] = []
@@ -153,6 +154,7 @@ actor Content {
             session: session,
             viewport: viewport,
             screen: screen,
+            visibility: visibility,
             downloadFolder: downloadFolder,
             networkLog: networkLog,
             history: history,
@@ -233,12 +235,14 @@ actor Content {
 
     func nextTask(
         input: DocumentInput? = nil,
-        selection: ViewportSelection.Pointer? = nil
+        selection: ViewportSelection.Pointer? = nil,
+        visibilityChange: Bool? = nil
     ) async throws -> Page.TaskUpdate? {
         await beginTask()
         defer { endTask() }
         try Task.checkCancellation()
         guard let current = page else { return nil }
+        if let visibilityChange { current.updateVisibility(hidden: visibilityChange) }
         var input = input
         let previousSelection = textSelection.range
         var selectionChange: ViewportSelection.Change?

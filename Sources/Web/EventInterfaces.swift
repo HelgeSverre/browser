@@ -40,6 +40,14 @@ final class EventInterfaces {
     var reportException: (Error) -> Void = { _ in }
     var reportThrownValue: ((JSValue) -> Void)?
 
+    /// Host-delivered callbacks report a throw to their own global and
+    /// continue the enclosing delivery algorithm.
+    func invoke(_ callback: JSCallback, this receiver: JSValue = .undefined, arguments: [JSValue]) throws {
+        _ = try context.reportingExceptions(to: reportThrownValue) {
+            try context.invoke(callback, this: receiver, arguments: arguments)
+        }
+    }
+
     private(set) lazy var eventPrototype = installEvent("Event")
     private lazy var uiPrototype = installEvent("UIEvent")
     private lazy var compositionPrototype = installEvent("CompositionEvent")
