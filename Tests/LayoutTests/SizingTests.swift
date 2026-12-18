@@ -31,6 +31,42 @@ import Testing
         #expect(second.minY == first.maxY)
     }
 
+    @Test(
+        "A fit-content maximum caps auto and definite block widths",
+        arguments: [
+            (44, [34, 46, 85, 34, 42]),
+            (68, [58, 58, 85, 56, 42]),
+            (116, [70, 70, 85, 56, 42]),
+        ]
+    )
+    func fitContentMaximum(available: Int, expected: [Int]) {
+        let document = HTMLParser.parse(
+            """
+            <div><b></b><i></i></div>
+            <div style="width:140px"><b></b><i></i></div>
+            <div style="box-sizing:border-box; min-width:85px"><b></b><i></i></div>
+            <div style="max-width:46px"><b></b><i></i></div>
+            <div style="width:32px"><b></b><i></i></div>
+            """
+        )
+        // The two inline blocks can wrap. Including padding and borders,
+        // the minimum content needs 46px and the unbroken line needs 70px.
+        let result = LayoutEngine.render(
+            document,
+            css: """
+                body { margin:0 }
+                div { margin:0 5px; padding:4px; border:1px solid; max-width:fit-content }
+                b, i { display:inline-block; width:36px; height:4px }
+                i { width:24px }
+                """,
+            viewport: CGSize(width: available, height: 300)
+        )
+        let widths = document.descendants.filter { $0.tag == "div" }.compactMap {
+            result.frames[ObjectIdentifier($0)]?.width
+        }
+        #expect(widths == expected.map { CGFloat($0) })
+    }
+
     @Test func htmlDimensionHintsAcceptNumbersWhereCSSLengthsDoNot() throws {
         let document = HTMLParser.parse(
             """

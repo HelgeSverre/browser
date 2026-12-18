@@ -1155,16 +1155,22 @@ final class Engine {
         return max(box.dimension("min-width", width) ?? 0, min(preferred + box.extras.width, maximum))
     }
 
-    /// Fit the available space between the min- and max-content widths.
+    /// Fit a prepared box to its content. A fit-content maximum must measure
+    /// the content independently of the preferred width it will constrain.
     private func shrinkToFit(
         _ box: Box,
         width: Double,
         available: Double,
         percentagesAreAuto: Bool = false
     ) -> Double {
-        let maximum = intrinsic(box, width: width, percentagesAreAuto: percentagesAreAuto, maxContent: true)
+        let maximum = intrinsicContentWidth(
+            of: box,
+            width: width,
+            percentagesAreAuto: percentagesAreAuto,
+            maxContent: true
+        )
         guard available < maximum else { return maximum }
-        return min(max(minimumIntrinsicWidth(of: box, width: width), available), maximum)
+        return min(max(minimumContentWidth(of: box, width: width), available), maximum)
     }
 
     func minimumIntrinsicWidth(of box: Box, width: Double) -> Double {
@@ -1247,11 +1253,12 @@ final class Engine {
         let transferredWidth = specifiedHeight.flatMap { ratio?.width(forHeight: $0) }
         let specifiedWidth =
             forcedWidth ?? preferred ?? box.dimension("width", width) ?? (stretch.width ? available : nil)
+        lazy var fittedWidth = shrinkToFit(box, width: width, available: available, percentagesAreAuto: true)
         var outer: Double
         if let resolved = specifiedWidth ?? transferredWidth {
             outer = resolved
         } else if fitContentWidth {
-            outer = shrinkToFit(box, width: width, available: available, percentagesAreAuto: true)
+            outer = fittedWidth
         } else if box.isTable || box.display.hasPrefix("inline-") || box.isReplaced
             || box.select != nil || box.node.tag == "img" || box.usesNativeRange || box.usesTextControl
         {
@@ -1261,10 +1268,12 @@ final class Engine {
             outer = available
         }
         if forcedWidth == nil {
-            outer = max(
-                box.dimension("min-width", width) ?? 0,
-                min(outer, box.dimension("max-width", width) ?? outer)
-            )
+            if let maximum = box.style["max-width"] {
+                let limit =
+                    maximum == "fit-content" ? fittedWidth : box.dimension("max-width", width) ?? outer
+                outer = min(outer, limit)
+            }
+            outer = max(box.dimension("min-width", width) ?? 0, outer)
         }
         let w = max(0, outer - extra.width)
         if parent != nil {
