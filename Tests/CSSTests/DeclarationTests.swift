@@ -58,11 +58,13 @@ struct DeclarationTests {
         let style = StyleSheet.inlineStyle(
             """
             font-weight: +4.2e2; font-weight: 0xA; font-weight: 7.e2;
+            font-width: calc(4e1% * 2); font-width: calc(50% + 1em);
             width: .5em; width: 1e+em;
             opacity: 5E+1%; opacity: 1e999
             """
         )
         #expect(style.value(for: "font-weight") == "420")
+        #expect(style.value(for: "font-width") == "calc(80%)")
         #expect(style.value(for: "width") == "0.5em")
         #expect(style.value(for: "opacity") == "0.5")
     }

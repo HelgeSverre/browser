@@ -51,92 +51,90 @@ package struct CSSLength {
     /// For a percentage-only property the expression must stay independent
     /// of font and viewport units. A basis of 100 preserves percentage units.
     static func calculatedPercentage(_ value: String) -> Double? {
+        let context = CSSLength(fontSize: 0, viewport: .zero, rootFontSize: 0)
         var parser = LengthExpressionParser(
-            fontSize: 0,
-            rootFontSize: 0,
-            zeroAdvance: nil,
-            viewport: .zero,
-            percentageBasis: 100
+            value,
+            context: context,
+            percentageBasis: 100,
+            percentagesOnly: true
         )
-        guard case .length(let result) = parser.parse(value, percentagesOnly: true),
-            result.isFinite
-        else { return nil }
+        guard case .length(let result) = parser.parse(), result.isFinite else { return nil }
         return result
     }
 
     /// Preserve a number-valued calculation for properties such as line-height.
     package func evaluate(_ value: String, basis: Double) -> Value? {
         guard !value.isEmpty else { return nil }
-        var parser = LengthExpressionParser(
-            fontSize: fontSize,
-            rootFontSize: rootFontSize,
-            zeroAdvance: zeroAdvance,
-            viewport: viewport,
-            percentageBasis: basis
-        )
-        guard let result = parser.parse(value), result.rawValue.isFinite else { return nil }
+        // Bare dimensions don't need the stack check or expression grammar.
+        if let number = numberPrefix(value),
+            let result = dimension(number.value, unit: String(value[number.end...]), percentageBasis: basis)
+        {
+            return result.rawValue.isFinite ? result : nil
+        }
+        var parser = LengthExpressionParser(value, context: self, percentageBasis: basis)
+        guard let result = parser.parse(), result.rawValue.isFinite else { return nil }
         return result
+    }
+
+    fileprivate func dimension(_ value: Double, unit: String, percentageBasis: Double) -> Value? {
+        switch unit.lowercased() {
+        case "": return .number(value)
+        case "px": return .length(value)
+        case "%": return .length(value * percentageBasis / 100)
+        case "em": return .length(value * fontSize)
+        case "rem": return .length(value * rootFontSize)
+        case "ex", "rex": return .length(value * fontSize * 0.5)
+        case "ch": return .length(value * (zeroAdvance ?? fontSize * 0.5))
+        case "rch", "ic", "ric": return .length(value * fontSize * 0.5)
+        case "lh", "rlh": return .length(value * fontSize * 1.2)
+        case "vw": return .length(value * viewport.width / 100)
+        case "vh": return .length(value * viewport.height / 100)
+        case "vmin": return .length(value * min(viewport.width, viewport.height) / 100)
+        case "vmax": return .length(value * max(viewport.width, viewport.height) / 100)
+        case "cm": return .length(value * 96 / 2.54)
+        case "mm": return .length(value * 96 / 25.4)
+        case "q": return .length(value * 96 / 101.6)
+        case "in": return .length(value * 96)
+        case "pt": return .length(value * 96 / 72)
+        case "pc": return .length(value * 16)
+        default: return nil
+        }
     }
 }
 
 private struct LengthExpressionParser {
     private let stack = NativeStackLimit()
     typealias Value = CSSLength.Value
-    private enum Token: Equatable {
-        case number(Double, String)
-        case symbol(Character)
-        case identifier(String)
-        case end
-    }
-    private var tokens: [Token] = []
-    private var index = 0
-    private let fontSize: Double
-    private let rootFontSize: Double
-    private let zeroAdvance: Double?
-    private let viewport: CGSize
+    private var input: Substring.UnicodeScalarView
+    private let percentagesOnly: Bool
+    private let context: CSSLength
     private let percentageBasis: Double
 
-    init(
-        fontSize: Double,
-        rootFontSize: Double,
-        zeroAdvance: Double?,
-        viewport: CGSize,
-        percentageBasis: Double
-    ) {
-        self.fontSize = fontSize
-        self.rootFontSize = rootFontSize
-        self.zeroAdvance = zeroAdvance
-        self.viewport = viewport
+    init(_ input: String, context: CSSLength, percentageBasis: Double, percentagesOnly: Bool = false) {
+        self.input = input.unicodeScalars[...]
+        self.percentagesOnly = percentagesOnly
+        self.context = context
         self.percentageBasis = percentageBasis
     }
 
-    private var hasOnlyNumbersAndPercentages: Bool {
-        for case .number(_, let unit) in tokens where !unit.isEmpty && unit != "%" { return false }
-        return true
-    }
-
-    mutating func parse(_ input: String, percentagesOnly: Bool = false) -> Value? {
-        // A bare number or dimension needs no expression tokens. Let the
-        // full parser handle operators, whitespace and unknown suffixes.
-        if !percentagesOnly, let number = numberPrefix(input),
-            let result = dimension(number.value, unit: String(input[number.end...]))
-        {
-            return result
-        }
-        tokens = Self.tokenize(input) + [.end]
-        if percentagesOnly && !hasOnlyNumbersAndPercentages { return nil }
+    // Consume scalars as the grammar needs them, leaving the next operator
+    // or argument separator in place for the calling production.
+    mutating func parse() -> Value? {
+        skipWhitespace()
         let result = expression()
-        return peek == .end ? result : nil
+        return input.isEmpty ? result : nil
     }
 
-    private var peek: Token { tokens[index] }
-    private mutating func consume() -> Token {
-        defer { index += 1 }
-        return tokens[index]
+    private mutating func skipWhitespace() {
+        guard input.first?.properties.isWhitespace == true else { return }
+        // Skip complete whitespace characters, including any combining marks.
+        input = Substring(input).drop(while: \.isWhitespace).unicodeScalars
     }
-    private mutating func accept(_ character: Character) -> Bool {
-        guard peek == .symbol(character) else { return false }
-        index += 1
+
+    private mutating func accept(_ symbol: Unicode.Scalar) -> Bool {
+        guard input.first == symbol else { return false }
+        input.removeFirst()
+        skipWhitespace()
         return true
     }
 
@@ -181,19 +179,46 @@ private struct LengthExpressionParser {
             let value = expression()
             return accept(")") ? value : nil
         }
-        // Never consume `.end`. Besides making malformed declarations benign,
-        // this means all callers can reliably inspect the final token.
-        switch peek {
-        case .number(let value, let unit):
-            index += 1
-            return dimension(value, unit: unit)
-        case .identifier(let name):
-            index += 1
-            guard accept("(") else { return nil }
-            return function(name)
-        default: return nil
-        }
+        guard let first = input.first else { return nil }
+        if "0"..."9" ~= first || first == "." { return number() }
+        let name = input.prefix(while: Self.isLetter)
+        guard !name.isEmpty else { return nil }
+        input = input[name.endIndex...]
+        skipWhitespace()
+        guard accept("(") else { return nil }
+        return function(String(name).lowercased())
     }
+
+    private static func isLetter(_ scalar: Unicode.Scalar) -> Bool {
+        "a"..."z" ~= scalar || "A"..."Z" ~= scalar
+    }
+
+    private mutating func number() -> Value? {
+        let start = input
+        var sawExponent = false
+        while let next = input.first {
+            if "0"..."9" ~= next || next == "." {
+                input.removeFirst()
+            } else if !sawExponent && (next == "e" || next == "E") {
+                // Leave the e of units like em intact unless an exponent follows.
+                var exponent = input.dropFirst()
+                if exponent.first == "+" || exponent.first == "-" { exponent.removeFirst() }
+                guard let digit = exponent.first, "0"..."9" ~= digit else { break }
+                input = exponent
+                sawExponent = true
+            } else {
+                break
+            }
+        }
+        guard let number = Double(Substring(start[..<input.startIndex])) else { return nil }
+        let unit = input.prefix { Self.isLetter($0) || $0 == "%" }
+        input = input[unit.endIndex...]
+        skipWhitespace()
+        let suffix = String(unit)
+        if percentagesOnly && !suffix.isEmpty && suffix != "%" { return nil }
+        return context.dimension(number, unit: suffix, percentageBasis: percentageBasis)
+    }
+
     private mutating func function(_ name: String) -> Value? {
         switch name {
         case "calc":
@@ -220,31 +245,6 @@ private struct LengthExpressionParser {
         default: return nil
         }
     }
-    private func dimension(_ value: Double, unit: String) -> Value? {
-        switch unit.lowercased() {
-        case "": return .number(value)
-        case "px": return .length(value)
-        case "%": return .length(value * percentageBasis / 100)
-        case "em": return .length(value * fontSize)
-        case "rem": return .length(value * rootFontSize)
-        case "ex", "rex": return .length(value * fontSize * 0.5)
-        case "ch": return .length(value * (zeroAdvance ?? fontSize * 0.5))
-        case "rch", "ic", "ric": return .length(value * fontSize * 0.5)
-        case "lh", "rlh": return .length(value * fontSize * 1.2)
-        case "vw": return .length(value * viewport.width / 100)
-        case "vh": return .length(value * viewport.height / 100)
-        case "vmin": return .length(value * min(viewport.width, viewport.height) / 100)
-        case "vmax": return .length(value * max(viewport.width, viewport.height) / 100)
-        case "cm": return .length(value * 96 / 2.54)
-        case "mm": return .length(value * 96 / 25.4)
-        case "q": return .length(value * 96 / 101.6)
-        case "in": return .length(value * 96)
-        case "pt": return .length(value * 96 / 72)
-        case "pc": return .length(value * 16)
-        default: return nil
-        }
-    }
-
     private func map(_ value: Value, _ transform: (Double) -> Double) -> Value {
         switch value {
         case .number(let raw): return .number(transform(raw))
@@ -276,73 +276,5 @@ private struct LengthExpressionParser {
             return .length(length * factor)
         default: return nil
         }
-    }
-    private static func tokenize(_ string: String) -> [Token] {
-        let characters = Array(string.lowercased())
-        var output: [Token] = []
-        var position = 0
-        while position < characters.count {
-            let character = characters[position]
-            if character.isWhitespace {
-                position += 1
-                continue
-            }
-            if "+-*/(),".contains(character) {
-                output.append(.symbol(character))
-                position += 1
-                continue
-            }
-            if character.isNumber || character == "." {
-                let start = position
-                var sawExponent = false
-                position += 1
-                while position < characters.count {
-                    let next = characters[position]
-                    if next.isNumber || next == "." {
-                        position += 1
-                    } else if (next == "e" || next == "E") && !sawExponent
-                        && validExponent(in: characters, at: position)
-                    {
-                        sawExponent = true
-                        position += 1
-                        if position < characters.count && "+-".contains(characters[position]) {
-                            position += 1
-                        }
-                    } else {
-                        break
-                    }
-                }
-                let number = Double(String(characters[start..<position]))
-                let unitStart = position
-                while position < characters.count,
-                    characters[position].isLetter || characters[position] == "%"
-                { position += 1 }
-                if let number {
-                    output.append(.number(number, String(characters[unitStart..<position])))
-                } else {
-                    return []
-                }
-                continue
-            }
-            if character.isLetter || character == "-" {
-                let start = position
-                position += 1
-                while position < characters.count,
-                    characters[position].isLetter || characters[position] == "-"
-                { position += 1 }
-                output.append(.identifier(String(characters[start..<position])))
-                continue
-            }
-            return []
-        }
-        return output
-    }
-
-    /// `e` begins an exponent only when it is followed by exponent digits.
-    /// In particular it must remain part of the `em` unit in `2em`.
-    private static func validExponent(in characters: [Character], at position: Int) -> Bool {
-        var next = position + 1
-        if next < characters.count && "+-".contains(characters[next]) { next += 1 }
-        return next < characters.count && characters[next].isNumber
     }
 }
