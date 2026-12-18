@@ -43,9 +43,7 @@ public struct LayoutResult {
     var scrollPorts: [ObjectIdentifier: ScrollPort] = [:]
     package var hitRegions: [HitRegion] = []
     package var listBoxes: [ListBoxSnapshot] = []
-    /// Ancestor clipping in viewport coordinates, before applying the observer root.
-    /// An absent entry has no clip. A null entry has no intersection.
-    package var ancestorClips: [ObjectIdentifier: CGRect] = [:]
+    package var ancestorClips = ObservationClips()
     package var programmaticFocusTargets: [FocusTarget] = []
 }
 
