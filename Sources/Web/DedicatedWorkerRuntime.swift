@@ -95,9 +95,12 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
         private func finish(_ result: String, in context: JSContext, stopped: () -> Bool) throws
             -> DedicatedWorkerTaskResult
         {
-            while true {
-                if stopped() { return .terminated }
-                if closeRequested { return .value(result) }
+            try checkpoint(in: context, stopped: stopped)
+            return stopped() ? .terminated : .value(result)
+        }
+
+        private func checkpoint(in context: JSContext, stopped: () -> Bool) throws {
+            while !stopped(), !closeRequested {
                 var failure: JSError?
                 let checkpoint = try context.withExceptionCapture { take in
                     try context.performMicrotaskCheckpoint { error in
@@ -108,8 +111,8 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
                         }
                     }
                 }
-                if let failure { return .failure(failure) }
-                if checkpoint.pendingJobs == 0 || checkpoint.jobsRun == 0 { return .value(result) }
+                if let failure { throw failure }
+                if checkpoint.pendingJobs == 0 || checkpoint.jobsRun == 0 { return }
             }
         }
 
@@ -228,6 +231,16 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
             context.enableSourceTracking()
             context.setInterruptionCheck(stopped)
             let interfaces = EventInterfaces(context: context, clock: clock, isWindow: false)
+            // Native events return to an empty script stack after each listener.
+            // Nested dispatch returns to the calling script first.
+            interfaces.afterCallback = { [weak self, weak context, weak interfaces] in
+                guard let self, let context, !context.isExecuting, !reportingError else { return }
+                do {
+                    try checkpoint(in: context, stopped: stopped)
+                } catch {
+                    interfaces?.reportException(error)
+                }
+            }
             interfaces.reportThrownValue = { [weak self] in self?.report($0) }
             interfaces.reportException = { [weak self] error in
                 if let error = error as? JSError { self?.reportFailure(error) }
