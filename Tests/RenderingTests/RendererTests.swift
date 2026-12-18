@@ -583,6 +583,43 @@ final class RendererTests: XCTestCase {
         XCTAssertEqual(rgbaBytes(try MetalRenderer().render(list)), rgbaBytes(image))
     }
 
+    func testInlineSVGUsesCSSPixelsBeforeBackingScaleAndRounding() throws {
+        let layout = LayoutEngine(
+            HTMLParser.parse(
+                """
+                <svg viewBox="0 0 7 4"><path d="M0 0H4V4H0Z"/></svg>
+                <svg><rect width="7" height="7"/></svg>
+                """
+            ),
+            css: "body { margin:0 } svg { display:block; width:25%; height:7px }",
+            viewport: CGSize(width: 49, height: 14),
+            images: [:],
+            fonts: [:]
+        )
+        for scale in [1, 2] {
+            // At 12.25 × 7 CSS pixels the viewBox fits exactly. Both shapes
+            // cover the same seven CSS pixels from the left edge.
+            layout.resize(to: CGSize(width: 49, height: 14), scale: Double(scale))
+            let list = layout.paint(scroll: 0).displayList
+            let software = try SoftwareRenderer.render(list, scale: Double(scale))
+            for y in [3, 10] {
+                XCTAssertEqual(pixel(software, x: 0, y: y * scale), [0, 0, 0, 255])
+                XCTAssertEqual(pixel(software, x: 7 * scale - 1, y: y * scale), [0, 0, 0, 255])
+                XCTAssertEqual(pixel(software, x: 7 * scale, y: y * scale), [255, 255, 255, 255])
+            }
+            // At 1× the wider viewport still needs 13 backing pixels, but
+            // centering the viewBox moves the path right by a quarter pixel.
+            layout.resize(to: CGSize(width: 51, height: 14))
+            let wider = try SoftwareRenderer.render(layout.paint(scroll: 0).displayList, scale: Double(scale))
+            XCTAssertGreaterThan(pixel(wider, x: 0, y: 3 * scale)[0], 0)
+            XCTAssertEqual(pixel(wider, x: 0, y: 10 * scale), [0, 0, 0, 255])
+            if MTLCreateSystemDefaultDevice() != nil {
+                let metal = try MetalRenderer().render(list, scale: Double(scale))
+                XCTAssertEqual(rgbaBytes(metal), rgbaBytes(software))
+            }
+        }
+    }
+
     func testInlineSVGPaintVariablesFollowTheCascade() throws {
         let document = HTMLParser.parse(
             """

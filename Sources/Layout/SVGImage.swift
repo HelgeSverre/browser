@@ -53,15 +53,16 @@ package enum SVGImage {
 
     static func rasterize(
         _ node: Node,
-        size: CGSize,
+        size viewport: CGSize,
+        scale: Double = 1,
         currentColor: Color,
         sheet: StyleSheet,
         rootStyle: [String: String]? = nil,
         fallbackSize: CGSize? = nil
     ) -> CGImage? {
         guard node.tag == "svg",
-            let width = Int(exactly: size.width.rounded(.up)), width > 0,
-            let height = Int(exactly: size.height.rounded(.up)), height > 0,
+            let width = Int(exactly: (viewport.width * scale).rounded(.up)), width > 0,
+            let height = Int(exactly: (viewport.height * scale).rounded(.up)), height > 0,
             width <= Int.max / 4 / height,
             let space = CGColorSpace(name: CGColorSpace.sRGB),
             let context = CGContext(
@@ -75,11 +76,10 @@ package enum SVGImage {
             )
         else { return nil }
 
-        // SVG geometry uses a top-left origin. CGImage also interprets the first
-        // bitmap row as topmost, so establish that coordinate system once.
+        // SVG 2 §8.4. The initial coordinate system uses CSS pixels. Only
+        // the bitmap allocation rounds up, never the viewport for viewBox.
         context.translateBy(x: 0, y: CGFloat(height))
-        context.scaleBy(x: 1, y: -1)
-        let viewport = CGSize(width: Double(width), height: Double(height))
+        context.scaleBy(x: scale, y: -scale)
         // Without a viewBox a standalone image is scaled from its declared dimensions.
         let fallback = fallbackSize ?? viewport
         let viewBox =
