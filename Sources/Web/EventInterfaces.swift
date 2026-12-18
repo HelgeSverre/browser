@@ -171,9 +171,20 @@ final class EventInterfaces {
         }
     }
 
-    func dispatchProgress(_ type: String, on receiver: JSObject, loaded: Int, total: Int) throws {
+    func dispatchProgress(
+        _ type: String,
+        on receiver: JSObject,
+        loaded: Int,
+        total: Int,
+        lengthComputable: Bool? = nil
+    ) throws {
         try dispatch(DOMEvent(type: type), on: receiver, prototype: progressPrototype) { object in
-            Self.progress(object, computable: total > 0, loaded: Double(loaded), total: Double(total))
+            Self.progress(
+                object,
+                computable: lengthComputable ?? (total > 0),
+                loaded: Double(loaded),
+                total: Double(total)
+            )
         }
     }
 

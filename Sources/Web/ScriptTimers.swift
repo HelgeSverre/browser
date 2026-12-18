@@ -2,13 +2,26 @@ import JavaScript
 
 /// Each global owns a timer queue. Only the embedding event loop sleeps.
 final class ScriptTimers {
-    private struct Entry {
+    private struct Timer {
         let id: Int32
         let callback: JSCallback
         let arguments: [JSValue]
         let interval: Int32?
-        let deadline: ContinuousClock.Instant
         let level: Int
+    }
+
+    private struct Entry {
+        enum Action {
+            case timer(Timer)
+            case task(ObjectIdentifier, (JSContext) throws -> Void)
+        }
+        let action: Action
+        let deadline: ContinuousClock.Instant
+
+        var id: Int32? {
+            if case .timer(let timer) = action { return timer.id }
+            return nil
+        }
     }
 
     let now: @Sendable () -> ContinuousClock.Instant
@@ -38,13 +51,31 @@ final class ScriptTimers {
         if let index = pending.firstIndex(where: { $0.id == id }) { pending.remove(at: index) }
     }
 
+    /// Native tasks share the realm's event loop but have no script-visible
+    /// timer ID, repetition or timer nesting delay.
+    func queueTask(for owner: AnyObject, _ callback: @escaping (JSContext) throws -> Void) {
+        insert(Entry(action: .task(ObjectIdentifier(owner), callback), deadline: now()))
+    }
+
+    func cancelTasks(for owner: AnyObject) {
+        pending.removeAll {
+            guard case .task(let id, _) = $0.action else { return false }
+            return id == ObjectIdentifier(owner)
+        }
+    }
+
     func cancelAll() {
         pending.removeAll()
         runningID = nil
     }
 
     func runNext(in context: JSContext) throws {
-        guard isDue, let task = pending.popLast() else { return }
+        guard isDue, let entry = pending.popLast() else { return }
+        let task: Timer
+        switch entry.action {
+        case .timer(let timer): task = timer
+        case .task(_, let callback): return try callback(context)
+        }
         runningID = task.id
         nesting = task.level
         defer {
@@ -68,16 +99,19 @@ final class ScriptTimers {
         // to repeating timers and to timers installed from another callback.
         let milliseconds = max(nesting > 5 ? 4 : 0, delay)
         let deadline = now().advanced(by: .milliseconds(milliseconds))
-        let task = Entry(
+        let timer = Timer(
             id: id,
             callback: callback,
             arguments: arguments,
             interval: repeats ? milliseconds : nil,
-            deadline: deadline,
             level: min(nesting + 1, 6)
         )
+        insert(Entry(action: .timer(timer), deadline: deadline))
+    }
+
+    private func insert(_ task: Entry) {
         // Earliest first on removal. Insert before ties so equal deadlines are FIFO.
-        let index = pending.firstIndex { $0.deadline <= deadline } ?? pending.endIndex
+        let index = pending.firstIndex { $0.deadline <= task.deadline } ?? pending.endIndex
         pending.insert(task, at: index)
     }
 }
