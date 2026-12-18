@@ -16,6 +16,7 @@ struct ViewportInput {
 
     let action: Action
     var disposition: Viewport.LinkDisposition?
+    var textUpdate: UUID?
 
     var isMove: Bool {
         if case .document(let input, nil) = action, case .pointer(.move, _, _, _) = input.action {
@@ -101,7 +102,7 @@ extension NSEvent {
             case kVK_DownArrow: ("ArrowDown", "ArrowDown")
             case kVK_LeftArrow: ("ArrowLeft", "ArrowLeft")
             case kVK_RightArrow: ("ArrowRight", "ArrowRight")
-            default: (characters ?? "", "")
+            default: (characters == "" && modifierFlags.contains(.option) ? "Dead" : characters ?? "", "")
             }
         var details = KeyboardEventDetails(key: names.0, code: names.1)
         details.isRepeat = isARepeat

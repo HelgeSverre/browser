@@ -70,7 +70,8 @@ final class Viewport: NSView, NSMenuItemValidation {
     private var pauses = 0
     private var recheckTasks = false
     private var inputs: [ViewportInput] = []
-    private var applyingDefault = false
+    private var defaultIndex: Int?
+    private(set) var pendingText: PendingTextInput?
     private var activeMenu: SelectMenu?
     var showSelectMenu: (SelectMenu, CGRect, NSView) -> Void = { $0.show(at: $1, in: $2) }
     private var revision: UInt64 = 0
@@ -78,7 +79,13 @@ final class Viewport: NSView, NSMenuItemValidation {
     private var active: FrameRequest?
     private var selectionPalette: SelectionPalette?
     private var scroll = 0.0
-    private(set) var focusedTargetID: ObjectIdentifier?
+    private(set) var focusedTargetID: ObjectIdentifier? {
+        willSet {
+            guard newValue != focusedTargetID else { return }
+            if hasMarkedText() { inputContext?.discardMarkedText() }
+            pendingText = nil
+        }
+    }
     private var focusedDocumentID: ObjectIdentifier?
     private var focusVisible = false
     private var focusSuspended = false
@@ -170,7 +177,9 @@ final class Viewport: NSView, NSMenuItemValidation {
     }
 
     func pausePageTasks() {
+        if hasMarkedText() { inputContext?.discardMarkedText() }
         inputPaused = true
+        pendingText = nil
         activeMenu?.menu.cancelTracking()
         pauses += 1
         inputs.removeAll()
@@ -203,10 +212,12 @@ final class Viewport: NSView, NSMenuItemValidation {
                     case .key(let key):
                         // A preceding Tab or pointer event can move focus while this key waits.
                         guard let frame = frameData else { continue }
-                        input = DocumentInput(
+                        var request = DocumentInput(
                             documentID: focusedDocumentID ?? frame.documentID,
                             action: .key(key.keyDetails, down: key.type == .keyDown)
                         )
+                        if shouldInterpret(key) { request.nativeTextTarget = focusedTargetID }
+                        input = request
                         selection = nil
                     case .selection(let command, let documentID):
                         guard frameData?.documentID == documentID else { continue }
@@ -236,6 +247,16 @@ final class Viewport: NSView, NSMenuItemValidation {
                     if let text = update.clipboardText { writeSelectionToPasteboard(text) }
                     apply(update, documentID: input?.documentID)
                     guard !Task.isCancelled, update.navigation == nil else { continue }
+                    if let token = event?.textUpdate, token == pendingText?.id {
+                        await drawing?.value
+                        guard !Task.isCancelled else { return }
+                        if token == pendingText?.id {
+                            let wasMarked = hasMarkedText()
+                            pendingText = nil
+                            if wasMarked && !hasMarkedText() { inputContext?.discardMarkedText() }
+                            inputContext?.invalidateCharacterCoordinates()
+                        }
+                    }
                     if let picker = update.selectPicker, let input {
                         await drawing?.value
                         guard !Task.isCancelled else { return }
@@ -247,9 +268,13 @@ final class Viewport: NSView, NSMenuItemValidation {
                     {
                         if update.needsLayout { await drawing?.value }
                         guard !Task.isCancelled else { return }
-                        applyingDefault = true
-                        performKeyDefault(key)
-                        applyingDefault = false
+                        defaultIndex = 0
+                        if let target = input?.nativeTextTarget {
+                            if focusedTargetID == target, acceptsNativeInput { interpretKeyEvents([key]) }
+                        } else {
+                            performKeyDefault(key)
+                        }
+                        defaultIndex = nil
                     }
                 }
             } catch {
@@ -286,9 +311,9 @@ final class Viewport: NSView, NSMenuItemValidation {
                 selection: .cancel
             )
         }
-        applyingDefault = true
+        defaultIndex = 0
         enqueue(.select(picker.id, index: choice), documentID: documentID)
-        applyingDefault = false
+        defaultIndex = nil
     }
 
     /// Show what a task of the document changed, and tell the tab.
@@ -417,6 +442,7 @@ final class Viewport: NSView, NSMenuItemValidation {
     /// focused element, so no blur is dispatched; only the focus ring is hidden.
     /// Losing first responder is a real blur again after `resumeFocus()`.
     func suspendFocus() {
+        finishNativeInput()
         focusSuspended = true
         focusOverlay.isHidden = true
         if window?.firstResponder === self { window?.makeFirstResponder(nil) }
@@ -475,9 +501,11 @@ final class Viewport: NSView, NSMenuItemValidation {
 
     private func enqueue(_ event: ViewportInput) {
         guard hasPage, !inputPaused else { return }
-        if applyingDefault {
-            // Finish this default action before a queued key or pointer release.
-            inputs.insert(event, at: 0)
+        if let index = defaultIndex {
+            // Preserve callback order if interpreting a key produces multiple
+            // edits. All belong before the next queued key or pointer release.
+            inputs.insert(event, at: index)
+            defaultIndex = index + 1
         } else if event.isMove, inputs.last?.isMove == true {
             inputs[inputs.count - 1] = event
         } else {
@@ -492,6 +520,7 @@ final class Viewport: NSView, NSMenuItemValidation {
     override func mouseDragged(with event: NSEvent) { track(event, phase: .move) }
 
     func windowDidResignKey() {
+        finishNativeInput()
         activeMenu?.menu.cancelTracking()
         focusOverlay.isHidden = true
         scroller.trackEdge(at: nil)
@@ -701,9 +730,48 @@ final class Viewport: NSView, NSMenuItemValidation {
         return frameData?.listBoxes.first { $0.id == focusedTargetID }
     }
 
-    private var focusedTextControl: FocusTarget? {
+    var focusedTextControl: FocusTarget? {
         guard let field = focusedControl, field.acceptsTextInput else { return nil }
         return field
+    }
+
+    var acceptsNativeInput: Bool {
+        hasPage && !inputPaused && !focusSuspended && window?.firstResponder === self
+    }
+
+    private func shouldInterpret(_ event: NSEvent) -> Bool {
+        guard event.type == .keyDown, acceptsNativeInput, focusedTextControl?.textInput?.editable == true,
+            event.modifierFlags.intersection([.command, .control]).isEmpty
+        else { return false }
+        // Leave movement, selection and deletion with the HTML editor unless
+        // the input method has an active candidate or conversion to handle.
+        return hasMarkedText() || event.keyDetails.code.isEmpty || event.keyDetails.code == "Space"
+    }
+
+    func sendText(_ command: DocumentInput.EditingCommand, update: PendingTextInput) {
+        guard let documentID = focusedDocumentID else { return }
+        pendingText = update
+        let request = DocumentInput(documentID: documentID, action: .edit(command, target: update.target))
+        enqueue(ViewportInput(action: .document(request, nil), textUpdate: update.id))
+    }
+
+    private func finishNativeInput() {
+        guard hasMarkedText() else { return }
+        unmarkText()
+        inputContext?.discardMarkedText()
+    }
+
+    override func insertNewline(_ sender: Any?) {
+        if hasMarkedText() { finishNativeInput() } else { super.insertNewline(sender) }
+    }
+
+    override func cancelOperation(_ sender: Any?) {
+        if hasMarkedText() {
+            setMarkedText("", selectedRange: NSRange(location: 0, length: 0), replacementRange: markedRange())
+            inputContext?.discardMarkedText()
+        } else {
+            super.cancelOperation(sender)
+        }
     }
 
     private func selectionTarget(for command: ViewportSelection.Command) -> ObjectIdentifier? {
@@ -879,7 +947,9 @@ final class Viewport: NSView, NSMenuItemValidation {
 
     private func present(_ frame: Frame, on drawable: (any CAMetalDrawable)?) {
         let previous = frameData?.request
+        let wasMarked = hasMarkedText()
         frameData = frame
+        if wasMarked && !hasMarkedText() { inputContext?.discardMarkedText() }
         if let change = frame.focus { applyFocus(change) }
         if pending == nil { scroll = frame.request.scroll }
         CATransaction.begin()
@@ -895,6 +965,7 @@ final class Viewport: NSView, NSMenuItemValidation {
         CATransaction.commit()
         scroller.synchronize(in: bounds, range: scrollRange, offset: scroll)
         updatePointer(in: frame, previous: previous)
+        if focusedTextControl != nil { inputContext?.invalidateCharacterCoordinates() }
         if frame.request.search == search { onSearchResults?(frame.searchResults) }
         // Resize listeners in any document can schedule work during layout.
         if frame.taskDeadlineChanged && !inputPaused {
