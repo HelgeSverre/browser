@@ -130,7 +130,7 @@ final class ScriptHistory {
             }
             let old = location.url
             location.history.commit(target.url, replacing: target, restoring: true)
-            if old.fragment != target.url.fragment { location.scrollToFragment = target.url.fragment ?? "" }
+            location.restoreScroll()
             try notify(from: old, to: target.url, pop: true, in: bridge)
         case .notify(let old, let new, let pop):
             try notify(from: old, to: new, pop: pop, in: bridge)

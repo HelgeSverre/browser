@@ -310,13 +310,14 @@ public final class Page {
             }
             return observers.update
         }
-        if let clientGeometry {
-            layout.didPresent = clientGeometry.didPresent
-            if !inlineFrames.isEmpty {
-                layout.didLayoutEmbeddedViewports = { [weak self] viewports in
-                    for (id, viewport) in viewports {
-                        self?.inlineFrames[id]?.resize(to: viewport)
-                    }
+        layout.didPresent = { [weak self] layout, viewport in
+            self?.location.history.scroll = viewport.scroll
+            self?.clientGeometry?.didPresent(layout, viewport: viewport)
+        }
+        if clientGeometry != nil, !inlineFrames.isEmpty {
+            layout.didLayoutEmbeddedViewports = { [weak self] viewports in
+                for (id, viewport) in viewports {
+                    self?.inlineFrames[id]?.resize(to: viewport)
                 }
             }
         }
@@ -384,6 +385,17 @@ public final class Page {
         clientGeometry?.takeRequestedScroll()
     }
 
+    package func takeRequestedScroll(in layout: LayoutEngine, explicit: Double? = nil) -> Double? {
+        defer { location.pendingScroll = nil }
+        if let requested = takeRequestedScroll() ?? explicit { return requested }
+        switch location.pendingScroll {
+        case .position(let offset): return offset
+        case .fragment(let fragment):
+            return layout.fragmentScrollOffset(fragment, from: history.scroll ?? 0)
+        case nil: return nil
+        }
+    }
+
     public func layout(
         viewport: CGSize,
         scroll: Double? = nil,
@@ -392,7 +404,8 @@ public final class Page {
     ) -> LayoutResult {
         let layout = makeLayout(viewport: viewport, scale: scale, scrollbarStyle: scrollbarStyle)
         let offset =
-            takeRequestedScroll() ?? scroll ?? url.fragment.map { layout.scrollOffset(forFragment: $0) } ?? 0
+            takeRequestedScroll(in: layout, explicit: scroll)
+            ?? url.fragment(percentEncoded: true).map { layout.fragmentScrollOffset($0, from: 0) } ?? 0
         return layout.paint(scroll: offset)
     }
 
@@ -579,6 +592,7 @@ public final class Page {
         var provisional = history
         provisional.commit(response.url, replacing: entry, restoring: restoring)
         page.location.history = provisional
+        page.location.restoreScroll()
         await progress(.parsed)
         try await page.prepare(
             response: response,
@@ -860,7 +874,6 @@ public final class Page {
         }
         startFrameNavigations(using: session)
         if let request = location.takeRequest() { navigation = request }
-        location.scrollToFragment = nil
         if bridge?.location.rejected == true { record(.navigationPolicyRejected) }
         if permitsScripting && bridge == nil { promptResources = resources }
         bridge?.scriptLoader.resources = resources
@@ -971,7 +984,6 @@ public final class Page {
         package let link: DocumentLink?
         package var sourceEntry: NavigationHistory.Entry?
         package var history: NavigationHistory?
-        package var scrollToFragment: String?
 
         /// Apply document changes to the retained layout and report whether the frame needs painting.
         package func applyLayout(to layout: inout LayoutEngine?) -> Bool {
@@ -1313,11 +1325,11 @@ public final class Page {
         // A write measured after a mutation may have updated only a provisional
         // layout. Reflow the retained tree from the shared offsets in that case.
         let measuredScroll = scrolled && clientGeometry?.hasPresentedLayout != true
-        defer { location.scrollToFragment = nil }
         return TaskUpdate(
             needsLayout: arrival != nil || scripts?.needsLayout == true || formControlsChanged
                 || measuredScroll,
-            needsPaint: scrolled || scripts?.needsPaint == true || refreshedLayout != nil,
+            needsPaint: scrolled || scripts?.needsPaint == true || refreshedLayout != nil
+                || location.pendingScroll != nil,
             refreshedLayout: refreshedLayout,
             styleAttributesChanged: styleAttributesChanged,
             userActions: outcome.changes,
@@ -1330,8 +1342,7 @@ public final class Page {
             navigation: location.takeRequest(),
             link: outcome.link.map { DocumentLink(href: $0.href, target: $0.target, base: linkBaseURL) },
             sourceEntry: sourceEntry,
-            history: revision == history.revision ? nil : history,
-            scrollToFragment: location.scrollToFragment
+            history: revision == history.revision ? nil : history
         )
     }
 
@@ -1376,6 +1387,7 @@ public final class Page {
         guard target.document == history.current?.document, history.contains(target) else { return false }
         let old = url
         location.history.commit(target.url, replacing: target, restoring: true)
+        location.restoreScroll()
         scripts?.history.didTraverse(from: old)
         return true
     }

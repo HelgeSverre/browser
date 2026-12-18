@@ -51,6 +51,29 @@ package enum SVGImage {
         return CGSize(width: width, height: height)
     }
 
+    /// SVG 2 §8.12. Two definite dimensions supply the natural ratio.
+    /// Percentages size the viewport but cannot supply intrinsic dimensions.
+    /// Default object dimensions fill missing axes without creating a ratio.
+    static func inlineDimensions(_ node: Node, lengths: CSSLength) -> (size: CGSize, ratio: Double?) {
+        func definite(_ axis: String) -> Double? {
+            guard let raw = node[axis], let text = svgPresentationValue(raw, for: axis),
+                !text.contains("%"), let value = lengths.resolve(text, basis: 0)
+            else { return nil }
+            return max(0, value)
+        }
+        let width = definite("width")
+        let height = definite("height")
+        if let width, let height, width > 0, height > 0 {
+            return (CGSize(width: width, height: height), width / height)
+        }
+        if let viewBox = ViewBox(node["viewBox"]) {
+            let ratio = viewBox.width / viewBox.height
+            let w = width ?? height.map { $0 * ratio } ?? viewBox.width
+            return (CGSize(width: w, height: height ?? w / ratio), ratio)
+        }
+        return (CGSize(width: width ?? 300, height: height ?? 150), nil)
+    }
+
     static func rasterize(
         _ node: Node,
         size viewport: CGSize,
