@@ -5,6 +5,36 @@ import Testing
 import Web
 
 @Suite struct ControlValueTests {
+    @Test func temporalConstraintsUseCalendarStepsAndPermitRangesAcrossMidnight() async throws {
+        let page = Page(
+            html: """
+                <form>
+                <input type=date min=2024-02-28 step=2 value=2024-03-01>
+                <input type=week value=2020-W53>
+                <input type=month min=2023-12 step=2 value=2024-01>
+                <input type=time min=23:00 max=01:00 value=00:15>
+                <input type=datetime-local value="2024-02-29 14:30:00.000">
+                </form>
+                <script>
+                const [date, week, month, time, local] = document.forms[0].elements;
+                const log = [date.validity.valid, week.value, month.validity.stepMismatch,
+                    time.validity.valid, local.value];
+                date.value = "2023-02-29";
+                week.value = "2021-W53";
+                time.value = "12:00";
+                log.push(date.value === "", week.value === "",
+                    time.validity.rangeUnderflow && time.validity.rangeOverflow);
+                document.title = log.join();
+                </script>
+                """,
+            url: URL(string: "https://example.org/")!
+        )
+        defer { page.close() }
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "true,2020-W53,true,true,2024-02-29T14:30,true,true,true")
+    }
+
     @Test func patternsMatchWholeValuesAndEachEmailAddress() async throws {
         let page = Page(
             html: #"""

@@ -99,8 +99,8 @@ extension Node {
                 }
             } else if isTextEntryControl {
                 failures.formUnion(textFailures(value, type: type))
-            } else if type == "number", let number = HTMLNumber.parse(value.text) {
-                failures.formUnion(numericFailures(number))
+            } else {
+                failures.formUnion(numericFailures(value.text, type: type))
             }
         }
         return failures
@@ -160,16 +160,29 @@ extension Node {
         return failures
     }
 
-    private func numericFailures(_ value: Double) -> ConstraintFailures {
-        let minimum = HTMLNumber.parse(self["min"])
-        let maximum = HTMLNumber.parse(self["max"])
+    private func numericFailures(_ text: String, type: String) -> ConstraintFailures {
+        func units(_ value: String?) -> Double? {
+            guard let value else { return nil }
+            if type == "number" { return HTMLNumber.parse(value) }
+            return TemporalInput(value, type: type)?.units
+        }
+        guard let value = units(text) else { return [] }
+        let minimum = units(self["min"])
+        let maximum = units(self["max"])
         var failures: ConstraintFailures = []
-        if let minimum, value < minimum { failures.insert(.rangeUnderflow) }
-        if let maximum, value > maximum { failures.insert(.rangeOverflow) }
+        if type == "time", let minimum, let maximum, minimum > maximum {
+            // A reversed time interval crosses midnight. Values in the
+            // excluded gap are both below the minimum and above the maximum.
+            if value > maximum && value < minimum { failures.formUnion([.rangeUnderflow, .rangeOverflow]) }
+        } else {
+            if let minimum, value < minimum { failures.insert(.rangeUnderflow) }
+            if let maximum, value > maximum { failures.insert(.rangeOverflow) }
+        }
         guard self["step"]?.asciiLowercased != "any" else { return failures }
-        let base = minimum ?? HTMLNumber.parse(self["value"]) ?? 0
-        let requested = HTMLNumber.parse(self["step"]) ?? 1
-        let step = requested > 0 ? requested : 1
+        let base = minimum ?? units(self["value"]) ?? 0
+        let fallback: Double = type == "time" || type == "datetime-local" ? 60 : 1
+        let requested = HTMLNumber.parse(self["step"]) ?? fallback
+        let step = requested > 0 ? requested : fallback
         if !Self.isStepAligned(value, base: base, step: step) { failures.insert(.stepMismatch) }
         return failures
     }

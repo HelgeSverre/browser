@@ -195,6 +195,8 @@ extension Node {
             let address = value.normalizingLineBreaks(multiline: false)
             return address.trimmingAddresses(multiple: type == "email" && self["multiple"] != nil)
         case "number": return HTMLNumber.parse(value.text, strict: true) == nil ? "" : value
+        case "date", "time", "datetime-local", "week", "month":
+            return .unicode(TemporalInput(value.text, type: type)?.serialized ?? "")
         case "range": return .unicode(rangeValue(current: value.text).serialized)
         case "color":
             let value = value.text
