@@ -31,9 +31,11 @@ enum DOMException {
         (25, "DATA_CLONE_ERR", "DataCloneError"),
     ]
 
-    static func install(in context: JSContext) {
+    @discardableResult
+    static func install(in context: JSContext, publish: Bool = true) -> JSHostExceptionType? {
         context.installHostException(
             "DOMException",
+            publish: publish,
             constants: codes.map { ($0.constant, .number(Double($0.value))) },
             attributes: [
                 ("name", { .string($0.name) }),

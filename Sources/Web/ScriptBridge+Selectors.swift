@@ -213,16 +213,33 @@ extension ScriptBridge {
     }
 
     func installWindowNames() {
+        window.defineAccessor("length") { [weak self] in .number(Double(self?.frameElements.count ?? 0)) }
         context.installGlobalNames(
             keys: { [weak self] in self?.documentNames.keys.sorted() ?? [] },
             value: { [weak self] name in
-                guard let self, let matches = documentNames[name], let first = matches.first else {
+                guard let self else { return nil }
+                if let index = JSObject.arrayIndex(name) {
+                    let frames = frameElements
+                    if frames.indices.contains(index), let identity = frameWindow?(frames[index]) {
+                        return try? proxy(for: identity)
+                    }
+                }
+                guard let matches = documentNames[name], let first = matches.first else {
                     return nil
+                }
+                if let child = matches.first(where: { $0.tag == "iframe" && $0["name"] == name }),
+                    let identity = frameWindow?(child)
+                {
+                    return try? proxy(for: identity)
                 }
                 if matches.count == 1 { return wrap(first) }
                 return makeCollection { [weak self] in self?.documentNames[name] ?? [] }
             }
         )
+    }
+
+    private var frameElements: [Node] {
+        document.descendants.filter { $0.namespace == .html && $0.tag == "iframe" }
     }
 
     private var documentNames: [String: [Node]] {
@@ -231,7 +248,7 @@ extension ScriptBridge {
         for node in document.descendants where node.namespace == .html {
             let id = node["id"]
             if let id, !id.isEmpty { names[id, default: []].append(node) }
-            if ["embed", "form", "img", "object"].contains(node.tag),
+            if ["embed", "form", "iframe", "img", "object"].contains(node.tag),
                 let name = node["name"], !name.isEmpty, name != id
             {
                 names[name, default: []].append(node)

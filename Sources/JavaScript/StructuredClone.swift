@@ -127,11 +127,13 @@ extension JSContext {
         transfer: JSCloneTransfer,
         excluding source: JSObject? = nil,
         limits: JSStructuredCloneLimits = .default,
+        beforeSerialization: () throws -> Void = {},
         accept: (JSStructuredClone) throws -> Result
     ) throws -> Result {
         try requireLive()
         return try interpreter.withActivation {
             let list = try transferList(transfer, maximumCount: limits.maximumNodes)
+            try beforeSerialization()
             if let source, list.contains(where: { $0 === source }) {
                 throw JSStructuredCloneError.unsupportedValue
             }
