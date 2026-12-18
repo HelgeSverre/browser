@@ -40,7 +40,10 @@ struct TableTests {
 
     @Test("legacy column hints participate in fixed layout")
     func honorsColumnWidths() {
-        let table = Node(tag: "table", attributes: ["width": "240", "cellspacing": "4"])
+        let table = Node(
+            tag: "table",
+            attributes: ["width": "240", "cellspacing": "4", "style": "table-layout:fixed"]
+        )
         let columns = Node(tag: "colgroup")
         columns.append(Node(tag: "col", attributes: ["width": "80"]))
         columns.append(Node(tag: "col"))
@@ -57,11 +60,51 @@ struct TableTests {
         let engine = makeEngine()
         let tableBox = engine.build(table)
         _ = engine.table(tableBox, width: 240)
-        let cells = tableBox.children.last!.children
+        let rowBox = tableBox.children.last!
+        let cells = rowBox.children
+        #expect(rowBox.frame.origin == CGPoint(x: 4, y: 4))
         #expect(cells[0].frame.minX == 0)
         #expect(cells[0].frame.width >= 80)
         #expect(cells[1].frame.minX == cells[0].frame.maxX + 4)
-        #expect(cells[0].frame.width + cells[1].frame.width + 4 == 240)
+        #expect(cells[0].frame.width + cells[1].frame.width + 3 * 4 == 240)
+    }
+
+    @Test(
+        "Use the resolved content width once for percentage tracks",
+        arguments: ["fixed", "auto"],
+        [false, true]
+    )
+    func percentageTrackBudget(layout: String, collapse: Bool) throws {
+        let document = HTMLParser.parse(
+            """
+            <table><tr><td rowspan="2" style="width:25%"></td><td></td><td></td></tr>
+            <tr><td colspan="2"></td></tr></table>
+            """
+        )
+        let result = LayoutEngine.render(
+            document,
+            css: """
+                body { margin:0 }
+                table { width:50%; table-layout:\(layout); border-spacing:4px 3px; padding:4px;
+                    \(collapse ? "border-collapse:collapse" : "border:2px solid") }
+                td { padding:0; height:10px }
+                """,
+            viewport: CGSize(width: 400, height: 100)
+        )
+        let table = try #require(document.descendants.first { $0.tag == "table" })
+        let cells = document.descendants.filter { $0.tag == "td" }.compactMap {
+            result.frames[ObjectIdentifier($0)]
+        }
+        try #require(cells.count == 4)
+        // Two 2px borders, two 4px padding edges and four 4px gutters leave 172px.
+        let first =
+            collapse ? CGRect(x: 0, y: 0, width: 50, height: 20) : CGRect(x: 10, y: 9, width: 43, height: 23)
+        #expect(cells[0] == first)
+        #expect(cells[3].minX == cells[1].minX)
+        #expect(cells[3].maxX == cells[2].maxX)
+        #expect(cells[3].maxX == 200 - first.minX)
+        #expect(cells[3].maxY == first.maxY)
+        #expect(result.frames[ObjectIdentifier(table)]?.height == first.maxY + first.minY)
     }
 
     @Test("colspan reserves adjacent columns and rowspan reserves later rows")
@@ -199,6 +242,8 @@ struct TableTests {
         }
         let cells = frames("td")
         try #require(cells.count == 7)
+        let inset = -CGFloat(gap)
+        #expect(frames("table") == [cells[0].union(cells[6]).insetBy(dx: inset, dy: inset)])
         let groups = frames("colgroup")
         #expect(groups == [cells[0].union(cells[4]), cells[2].union(cells[5])])
         #expect(frames("col") == [cells[2].union(cells[5])])

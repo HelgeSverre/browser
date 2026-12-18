@@ -1281,7 +1281,7 @@ final class Engine {
         }
         box.margin = edges("margin")
         box.border = edges("border")
-        box.padding = edges("padding")
+        box.padding = box.hasCollapsedBorders ? Edges() : edges("padding")
         box.select?.addInsets(to: &box.padding)
     }
 
