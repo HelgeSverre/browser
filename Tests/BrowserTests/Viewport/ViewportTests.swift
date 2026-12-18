@@ -1144,6 +1144,34 @@ struct ViewportTests {
         try await run(viewport, window, file)
     }
 
+    @Test func scrollingDuringLayoutMovesTargetsButKeepsFixedControlsInPlace() async throws {
+        try await withSelectionPage(
+            """
+            <style>
+            body { margin:0; height:500px }
+            a { display:block; height:24px; width:60px; border-radius:10px }
+            #top { position:fixed; top:0; z-index:1 }
+            div { height:180px }
+            </style>
+            <a id=top href="#a">One</a><div></div><a href="#b"></a>
+            """
+        ) { viewport, _, _ in
+            viewport.scroll(by: 20)
+            await viewport.drawing?.value
+            var preview = try #require(viewport.frameData)
+            let content = try #require(preview.scrolling)
+            _ = try #require(content.position(&preview, at: 140.1))
+            #expect(preview.request.scroll == 140)
+            #expect(preview.hit(at: CGPoint(x: 14, y: 10))?.linkDestination?.fragment == "a")
+            #expect(preview.hit(at: CGPoint(x: 24, y: 50))?.linkDestination?.fragment == "b")
+            #expect(preview.hit(at: CGPoint(x: 1, y: 41))?.linkDestination == nil)
+            viewport.scroll(by: 120)
+            await viewport.drawing?.value
+            #expect(preview.links == viewport.frameData?.links)
+            #expect(preview.focusTargets == viewport.frameData?.focusTargets)
+        }
+    }
+
     @Test func staticStylesFollowAStationaryPointerWhenScrolling() async throws {
         let browser = makeBrowser()
         let tab = browser.openTab()

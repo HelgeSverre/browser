@@ -212,6 +212,7 @@ struct Selector: Sendable {
     let indexKey: String
     let pseudoElement: String?
     let userActions: UserActionState
+    let attributeNames: Set<String>
 
     init(_ source: String) { self.init(source, depth: 0) }
 
@@ -286,6 +287,7 @@ struct Selector: Sendable {
         components = parts
         pseudoElement = parser.pseudoElement
         userActions = parser.userActions
+        attributeNames = parser.attributeNames
         indexKey = parts.last?.key ?? "*"
         specificity = parts.reduce(0) { addingSpecificity($0, $1.specificity) }
     }
@@ -562,6 +564,7 @@ private struct SelectorParser {
     var index = 0
     var pseudoElement: String?
     var userActions: UserActionState = []
+    var attributeNames = Set<String>()
     var next: Character? { index < input.count ? input[index] : nil }
     var serialized: String?
 
@@ -584,6 +587,15 @@ private struct SelectorParser {
         guard let name = parser.identifier(), name.hasPrefix("--") else { return false }
         parser.skipWhitespace()
         return parser.next == ":"
+    }
+
+    // Repeated nesting selectors share their parent list. Merge each compiled
+    // selector's dependencies without walking all paths through its parents.
+    private mutating func includeDependencies(of selectors: [Selector]) {
+        for selector in selectors {
+            userActions.formUnion(selector.userActions)
+            attributeNames.formUnion(selector.attributeNames)
+        }
     }
 
     mutating func parse(relative: Bool) -> [Compound] {
@@ -623,7 +635,7 @@ private struct SelectorParser {
                     part.addSpecificity(100)
                 case "&":
                     guard let parents, !parents.isEmpty else { return [] }
-                    for parent in parents { userActions.formUnion(parent.userActions) }
+                    includeDependencies(of: parents)
                     part.conditions.append(.alternatives(parents, negated: false))
                     part.addSpecificity(parents.lazy.map(\.specificity).max() ?? 0)
                 case ":":
@@ -646,7 +658,7 @@ private struct SelectorParser {
                                 parents: parents
                             )
                             guard name != "not" || !list.isEmpty else { return [] }
-                            for selector in list { userActions.formUnion(selector.userActions) }
+                            includeDependencies(of: list)
                             part.conditions.append(.alternatives(list, negated: name == "not"))
                             if name != "where" {
                                 part.addSpecificity(list.lazy.map(\.specificity).max() ?? 0)
@@ -663,6 +675,7 @@ private struct SelectorParser {
                             if name == "host" {
                                 part.conditions.append(.host(parts[0]))
                                 userActions.formUnion(nested.userActions)
+                                attributeNames.formUnion(nested.attributeNames)
                             } else {
                                 part.conditions.append(.never)
                             }
@@ -677,7 +690,7 @@ private struct SelectorParser {
                                 parents: parents
                             )
                             guard !list.isEmpty else { return [] }
-                            for selector in list { userActions.formUnion(selector.userActions) }
+                            includeDependencies(of: list)
                             part.conditions.append(.has(list))
                             part.addSpecificity(list.lazy.map(\.specificity).max() ?? 0)
                         } else if ["lang", "dir", "state", "nth-col", "nth-last-col"].contains(name) {
@@ -839,6 +852,7 @@ private struct SelectorParser {
     private mutating func attribute() -> Condition? {
         skipWhitespace()
         guard let name = identifier() else { return nil }
+        attributeNames.insert(name.asciiLowercased)
         skipWhitespace()
         if take("]") { return .attribute(name, "", "", insensitive: false) }
         if next == nil { return .attribute(name, "", "", insensitive: false) }

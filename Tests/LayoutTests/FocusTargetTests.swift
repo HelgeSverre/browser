@@ -59,6 +59,26 @@ struct FocusTargetTests {
         #expect(wide.first?.rects.count == 1)
     }
 
+    @Test(arguments: ["static", "relative"])
+    func nestedOverflowRemainsInteractiveWhenBothParentsScrollOutOfView(_ position: String) throws {
+        let document = parse("<section><article><a href='/a'>link</a></article></section>")
+        let engine = LayoutEngine(
+            document,
+            css: """
+                body { margin:0; height:300px }
+                section, article { height:10px; position:\(position) }
+                a { display:block; height:200px; background:red }
+                """,
+            viewport: CGSize(width: 40, height: 40),
+            images: [:],
+            fonts: [:]
+        )
+        let link = try #require(engine.paint(scroll: 0).links.first)
+        let scrolled = engine.paint(scroll: 100)
+        #expect(scrolled.hitRegions.last?.nodeID == link.nodeID)
+        #expect(scrolled.hitRegions.last?.rect.height == 40)
+    }
+
     @Test func wheelClipsAndMovesOnlyScrollableContents() throws {
         let document = parse("<div><a href='/a'>one</a><a href='/b'>two</a><i></i></div>")
         let engine = LayoutEngine(
@@ -214,7 +234,7 @@ struct FocusTargetTests {
 
     @Test func nestedTranslationsMoveLocalPaintAndUnsnappedFocusTogether() {
         let document = parse("<div><a href='/go'></a></div>")
-        let result = LayoutEngine.render(
+        let engine = LayoutEngine(
             document,
             css: """
                 body { margin: 0 }
@@ -223,12 +243,18 @@ struct FocusTargetTests {
                 a { display: block; height: 6px; translate: 0 .375px; background: red }
                 """,
             viewport: CGSize(width: 30, height: 20),
-            scroll: 1
+            images: [:],
+            fonts: [:]
         )
 
+        let offscreen = engine.paint(scroll: 30)
+        #expect(offscreen.hitRegions.allSatisfy { $0.linkHref == nil })
+        let result = engine.paint(scroll: 1)
         let target = CGRect(x: 3.35, y: 3.625, width: 11, height: 6)
         #expect(result.focusTargets.first?.rects == [target])
         #expect(result.links.first?.rect == target)
+        #expect(result.hitRegions.last { $0.contains(CGPoint(x: 6, y: 6)) }?.linkHref == "/go")
+        #expect(engine.paint(scroll: 30).focusTargets == offscreen.focusTargets)
         // Local box edges snap to pixels before ancestor and child translations.
         let commands = result.displayList.commands
         #expect(

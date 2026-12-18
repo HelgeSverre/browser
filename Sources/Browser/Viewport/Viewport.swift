@@ -7,8 +7,8 @@ import Rendering
 import Web
 
 /// Keep the last rendered bitmap at its natural point size until reflow finishes.
-/// Only one paint runs at a time. During a long drag the newest geometry replaces
-/// pending work, without cancelling every intermediate frame before presentation.
+/// One document update runs at a time. During reflow the compositor can
+/// continue to scroll the last committed frame at its natural scale.
 @MainActor
 final class Viewport: NSView, NSMenuItemValidation {
     override var isFlipped: Bool { true }
@@ -77,6 +77,8 @@ final class Viewport: NSView, NSMenuItemValidation {
     private var revision: UInt64 = 0
     private var pending: FrameRequest?
     private var active: FrameRequest?
+    private var scrollUpdate: ScrollUpdate?
+    private var scrolling: Task<Void, Never>?
     private var selectionPalette: SelectionPalette?
     private var scroll = 0.0
     private(set) var focusedTargetID: ObjectIdentifier? {
@@ -153,6 +155,9 @@ final class Viewport: NSView, NSMenuItemValidation {
         drawing?.cancel()
         drawing = nil
         active = nil
+        scrollUpdate = nil
+        scrolling?.cancel()
+        scrolling = nil
         pending = nil
         scroll = 0
         frameData = nil
@@ -488,15 +493,11 @@ final class Viewport: NSView, NSMenuItemValidation {
         selection: ViewportSelection.Pointer? = nil
     ) {
         guard let frame = frameData else { return }
-        enqueue(
-            ViewportInput(
-                action: .document(
-                    DocumentInput(documentID: documentID ?? frame.documentID, action: action),
-                    selection
-                ),
-                disposition: disposition
-            )
-        )
+        var input = DocumentInput(documentID: documentID ?? frame.documentID, action: action)
+        if case .pointer = action, input.documentID == frame.documentID {
+            input.presentedScroll = frame.request.scroll
+        }
+        enqueue(ViewportInput(action: .document(input, selection), disposition: disposition))
     }
 
     private func enqueue(_ event: ViewportInput) {
@@ -676,7 +677,7 @@ final class Viewport: NSView, NSMenuItemValidation {
         }
         // A hover rule can hide its own target. Do not feed the resulting
         // layout back into an unlimited series of synthetic boundary events.
-        guard !retargetedPointer, hit?.nodeID != hoveredTargetID else { return }
+        guard isCurrent(frame), !retargetedPointer, hit?.nodeID != hoveredTargetID else { return }
         hoveredTargetID = hit?.nodeID
         retargetedPointer = true
         let mouse = frame.cssMouse(pointer)
@@ -901,7 +902,7 @@ final class Viewport: NSView, NSMenuItemValidation {
         request.revealSearch = request.shouldRevealSearch(after: frameData)
         request.revealTarget = target ?? pending?.revealTarget.flatMap { $0 == focusedTargetID ? $0 : nil }
         if let active {
-            pending = active == request ? nil : request
+            pending = active == request && scrollUpdate?.latest == nil ? nil : request
             return
         }
         if frameData?.request == request {
@@ -916,20 +917,63 @@ final class Viewport: NSView, NSMenuItemValidation {
             while let request = pending {
                 pending = nil
                 active = request
+                let update = ScrollUpdate(from: frameData, to: request)
+                scrollUpdate = update
                 do {
                     let drawable = drawable(for: request)
                     let frame = try await withTaskExecutorPreference(DocumentExecutor.shared) {
-                        try await content.frame(for: request, target: drawable.map(WindowTarget.init))
+                        try await content.frame(
+                            for: request,
+                            target: drawable.map(WindowTarget.init),
+                            scrolling: update
+                        )
                     }
                     guard !Task.isCancelled else { return }
+                    scrolling?.cancel()
+                    scrolling = nil
                     if let frame { present(frame, on: drawable) }
                 } catch {
                     guard !Task.isCancelled else { return }
                     onError(error)
                 }
+                scrollUpdate = nil
                 active = nil
             }
             drawing = nil
+        }
+    }
+
+    /// Keep coalescing ordinary document requests for layout, observers and
+    /// scroll events. Only the intermediate window presentation can bypass it.
+    private func presentScroll() {
+        guard let update = scrollUpdate, let active, active.size == bounds.size, active.zoom == zoom,
+            active.revealTarget == nil, !active.revealSearch
+        else { return }
+        update.move(to: scroll)
+        guard !update.isRendering, scrolling == nil, let frame = frameData, frame.scrolling != nil,
+            frame.request.size == active.size, frame.request.scale == active.scale,
+            frame.request.zoom == active.zoom, frame.request.search == active.search
+        else { return }
+        scrolling = Task { [weak self] in
+            guard let self else { return }
+            defer { if !Task.isCancelled { scrolling = nil } }
+            var displayed = frame.request.scroll
+            while !Task.isCancelled, !update.isRendering, let request = pending, request.scroll != displayed,
+                request.size == active.size, request.scale == active.scale, request.zoom == active.zoom,
+                request.search == active.search, request.revealTarget == nil, !request.revealSearch,
+                let drawable = drawable(for: request)
+            {
+                guard
+                    let preview = try? await content.compositor.scroll(
+                        frame,
+                        to: request.scroll,
+                        target: WindowTarget(drawable),
+                        during: update
+                    ), !Task.isCancelled
+                else { return }
+                displayed = request.scroll
+                present(preview, on: drawable)
+            }
         }
     }
 
@@ -945,12 +989,18 @@ final class Viewport: NSView, NSMenuItemValidation {
         return gpu.nextDrawable()
     }
 
+    /// A document task may change focus or the DOM while Metal is drawing.
+    /// Only a current paint can initiate another document change.
+    private func isCurrent(_ frame: Frame) -> Bool {
+        !frame.isScrollPreview && frame.request.revision == revision
+    }
+
     private func present(_ frame: Frame, on drawable: (any CAMetalDrawable)?) {
         let previous = frameData?.request
         let wasMarked = hasMarkedText()
         frameData = frame
         if wasMarked && !hasMarkedText() { inputContext?.discardMarkedText() }
-        if let change = frame.focus { applyFocus(change) }
+        if let change = frame.focus, frame.request.revision == revision { applyFocus(change) }
         if pending == nil { scroll = frame.request.scroll }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -997,6 +1047,7 @@ final class Viewport: NSView, NSMenuItemValidation {
         scroller.synchronize(in: bounds, range: scrollRange, offset: offset)
         scroller.reveal()
         requestFrame()
+        presentScroll()
     }
 
     private func clearFocus() {
@@ -1042,10 +1093,14 @@ final class Viewport: NSView, NSMenuItemValidation {
             return
         }
         guard let target = frame.programmaticFocusTargets.first(where: { $0.id == id }) else {
+            if !isCurrent(frame) {
+                focusOverlay.isHidden = true
+                return
+            }
             clearFocus()
             return
         }
-        if revealFocus {
+        if revealFocus && isCurrent(frame) {
             revealFocus = false
             if let clip = target.scrollClip, clip.isNull || target.bounds.revealOffset(in: clip) != .zero {
                 focusOverlay.isHidden = true

@@ -5,7 +5,7 @@ import Graphics
 /// A clickable fragment and its HTML browsing context target.
 public struct LinkRegion: Sendable, Equatable {
     public let nodeID: ObjectIdentifier
-    public let rect: CGRect
+    public package(set) var rect: CGRect
     public let href: String
     public let target: String?
 }
@@ -42,6 +42,17 @@ public struct FocusTarget: Sendable, Identifiable, Equatable {
     package var textInput: TextInput?
     package var acceptsTextInput: Bool { textInput != nil }
     package var bounds: CGRect { rects.reduce(CGRect.null) { $0.union($1) } }
+
+    package func offset(by point: CGPoint, clippedTo clip: CGRect? = nil) -> Self {
+        var result = self
+        result.rects = rects.map { $0.offsetBy(dx: point.x, dy: point.y) }
+        let local = scrollClip?.offsetBy(dx: point.x, dy: point.y)
+        result.scrollClip = clip.map { local?.intersection($0) ?? $0 } ?? local
+        if let input = textInput, clip != nil || !input.lines.isEmpty {
+            result.textInput?.origin = CGPoint(x: input.origin.x + point.x, y: input.origin.y + point.y)
+        }
+        return result
+    }
 
     public init(id: ObjectIdentifier, href: String?, target: String? = nil, rects: [CGRect], tabIndex: Int?) {
         self.id = id
@@ -102,9 +113,12 @@ package struct HitRegion: Sendable {
 /// for pointer targeting and link activation.
 struct InteractionGeometry {
     private let inlineOutlines: Set<ObjectIdentifier>
+    private let candidates: Set<ObjectIdentifier>
+    private var translation = 0.0
 
-    init(inlineOutlines: Set<ObjectIdentifier>) {
+    init(inlineOutlines: Set<ObjectIdentifier>, candidates: [Node]) {
         self.inlineOutlines = inlineOutlines
+        self.candidates = Set(candidates.map(ObjectIdentifier.init))
     }
 
     private struct Rendered {
@@ -136,6 +150,15 @@ struct InteractionGeometry {
     private var styles: [ObjectIdentifier: InteractionStyle] = [:]
     private var hits: [RecordedHit] = []
 
+    /// Keep the layout's fragment ownership and tab order. Only hit tests and
+    /// the focused text control depend on which part of the document is shown.
+    mutating func prepareForScroll(by delta: Double) {
+        translation = delta
+        hits = []
+        textLines = []
+        textOrigin = .zero
+    }
+
     mutating func record(
         _ node: Node,
         bounds: CGRect,
@@ -147,7 +170,7 @@ struct InteractionGeometry {
         guard !node.tag.hasPrefix("#") else { return }
         let id = ObjectIdentifier(node)
         styles[id] = InteractionStyle(cursor: cursor, pointerEvents: pointerEvents, visibility: visibility)
-        guard node.canReceiveInteraction else { return }
+        guard candidates.contains(id) else { return }
         guard !bounds.isEmpty else { return }
         if rendered.updateValue(Rendered(rect: bounds, usesOwnBounds: usesOwnBounds), forKey: id) == nil,
             painted.insert(id).inserted
@@ -165,7 +188,7 @@ struct InteractionGeometry {
             current = owner.flatTreeParent
             let id = ObjectIdentifier(owner)
             if owner !== node, decoratedAncestors.contains(id) { continue }
-            guard owner.canReceiveInteraction || inlineOutlines.contains(id) else { continue }
+            guard candidates.contains(id) || inlineOutlines.contains(id) else { continue }
             fragments[id, default: []].appendFragment(fragment)
             if painted.insert(id).inserted { paintOrder.append(id) }
         }
@@ -281,13 +304,17 @@ struct InteractionGeometry {
         let id = ObjectIdentifier(target)
         let fragments = fragments[id] ?? []
         if let rendered = rendered[id], rendered.usesOwnBounds || fragments.isEmpty {
-            return [rendered.rect]
+            return [rendered.rect.offsetBy(dx: 0, dy: translation)]
         }
-        return fragments
+        return shifted(fragments)
+    }
+
+    private func shifted(_ rects: [CGRect]) -> [CGRect] {
+        translation == 0 ? rects : rects.map { $0.offsetBy(dx: 0, dy: translation) }
     }
 
     func outlineRects(for box: Box, bounds: CGRect) -> [CGRect] {
-        if box.display == "inline", let runs = fragments[ObjectIdentifier(box.node)] { return runs }
+        if box.display == "inline", let runs = fragments[ObjectIdentifier(box.node)] { return shifted(runs) }
         return [bounds]
     }
 

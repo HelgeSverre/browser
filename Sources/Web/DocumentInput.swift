@@ -44,6 +44,8 @@ package struct DocumentInput: Sendable {
 
     package let documentID: ObjectIdentifier
     package let action: Action
+    /// A compositor scroll can move the pointer target ahead of document paint.
+    package var presentedScroll: Double?
     /// The native input manager supplies the default edit after uncanceled keydown.
     package var nativeTextTarget: ObjectIdentifier?
     package var suppressesClick = false
@@ -78,6 +80,23 @@ package struct DocumentHitRegion: Sendable {
 
     package var cursor: String { boundary?.region.cursor ?? "auto" }
     package var hasWheelTarget: Bool { boundary?.region.hasWheelTarget == true }
+
+    /// Root scrolling translates the boundary of the element, including its
+    /// curved clips. The event's client coordinates stay relative to the window.
+    package func offset(by dy: Double, clippedTo viewport: CGRect) -> Self? {
+        let visible = rect.offsetBy(dx: 0, dy: dy).intersection(viewport)
+        guard !visible.isEmpty, let boundary else { return nil }
+        return Self(
+            documentID: documentID,
+            nodeID: nodeID,
+            focusID: focusID,
+            rect: visible,
+            viewportOrigin: viewportOrigin,
+            linkBase: linkBase,
+            boundary: Boundary(region: boundary.region, origin: CGPoint(x: 0, y: dy)),
+            containingFrameBoundaries: containingFrameBoundaries
+        )
+    }
 
     package var linkDestination: URL? {
         guard let href = boundary?.region.linkHref, let linkBase else { return nil }

@@ -153,7 +153,8 @@ struct UserActionInvalidationTests {
     }
 
     @Test(arguments: [
-        "p { display: none } main[data-state] p { display: block }",
+        "p { display: none } body:has(> main:is([data-state])) p { display: block }",
+        "main[data-state] { && > p { height: 30px } }",
         "main::before { content: attr(data-state) }",
         "main[data-state] { background-image: url(sample.png) }",
         "main { font-size: 16px } main[data-state] { font-size: 10vw }",
@@ -169,8 +170,30 @@ struct UserActionInvalidationTests {
             fonts: [:]
         )
 
+        #expect(engine.usesStyleAttribute("data-state"))
         main.setAttribute("data-state", value: "ready")
         #expect(engine.updateAttributeStyles() == .rebuild)
+    }
+
+    @Test func attributeThatOnlyChangesSelectionRepaintsHighlightedText() throws {
+        let document = HTMLParser.parse("<x-note>copy</x-note>")
+        let note = try #require(document.descendants.first { $0.tag == "x-note" })
+        let engine = LayoutEngine(
+            document,
+            css: "x-note[status]::selection { background-color: lime }",
+            viewport: CGSize(width: 120, height: 80),
+            images: [:],
+            fonts: [:]
+        )
+        let selection = try #require(engine.selectAllText())
+        let initial = engine.paint(scroll: 0, selection: selection, palette: .fallback)
+        #expect(fillColor(SelectionPalette.fallback.background, in: initial.displayList.commands))
+
+        #expect(engine.usesStyleAttribute("status"))
+        note.setAttribute("status", value: "ready")
+        #expect(engine.updateAttributeStyles() == .paint)
+        let updated = engine.paint(scroll: 0, selection: selection, palette: .fallback)
+        #expect(fillColor(Color(0, 1, 0, 1), in: updated.displayList.commands))
     }
 
     @Test func attributeLayoutFallbackLeavesPreviouslyPaintedStylesIntact() throws {

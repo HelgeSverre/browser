@@ -11,6 +11,40 @@ import XCTest
 @testable import Rendering
 
 final class RendererTests: XCTestCase {
+    func testScrollBetweenPaintsKeepsFixedLayersInFrontOfClippedContent() throws {
+        let layout = LayoutEngine(
+            HTMLParser.parse(
+                """
+                <header></header><main><div></div></main><aside><i></i></aside>
+                <svg width="16" height="16"><rect width="12" height="12" fill="blue"/></svg>
+                """
+            ),
+            css: """
+                body { margin:0; height:300px; position:relative; padding-top:112.25px; background:#ffe }
+                header { position:fixed; top:4px; width:21px; height:9px; background:blue }
+                main { overflow:hidden; border-radius:9px; width:36px; height:28px }
+                div { height:60px; background:linear-gradient(red, green) }
+                aside { position:absolute; top:166px; width:16px; height:44px; transform:rotate(180deg) }
+                i { display:block; height:8px; background:green }
+                svg { position:absolute; top:258px; left:4px }
+                """,
+            viewport: CGSize(width: 40, height: 36),
+            images: [:],
+            fonts: [:],
+            scale: 2
+        )
+        let (snapshot, _) = try XCTUnwrap(layout.scrollSnapshot(palette: .fallback))
+        XCTAssertNil(snapshot.displayList(at: 110.25))
+        XCTAssertNil(snapshot.displayList(at: 196), "A clipped rotation depends on the visible descendants")
+        XCTAssertNil(snapshot.displayList(at: 246), "An offscreen vector still needs its first rasterization")
+        let (nearby, _) = try XCTUnwrap(layout.scrollSnapshot(near: 224, palette: .fallback))
+        for (scene, offset) in [(snapshot, 110.5), (nearby, 246), (snapshot, 88)] {
+            let view = try SoftwareRenderer.render(XCTUnwrap(scene.displayList(at: offset)), scale: 2)
+            let expected = try SoftwareRenderer.render(layout.paint(scroll: offset).displayList, scale: 2)
+            XCTAssertTrue(rgbaBytes(view) == rgbaBytes(expected), "Scroll at \(offset)")
+        }
+    }
+
     func testImageToneCurveBeforeReduction() throws {
         // Keep sRGB primaries and give the three channels a simple ICC gamma of 2.
         let space = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))

@@ -121,24 +121,31 @@ extension Engine {
         embeddedContentProvider: LayoutEngine.EmbeddedContentProvider?,
         selection: SelectionPaint? = nil,
         controlSelectionPalette: SelectionPalette = .fallback,
-        observesGeometry: Bool = false
+        observesGeometry: Bool = false,
+        recording: ScrollSnapshot.Recording? = nil
     ) -> LayoutResult {
         let pass = PaintPass(
             engine: self,
             root: root,
+            scroll: scroll,
+            candidates: candidates,
             canvasHeight: canvasHeight,
             scale: scale,
             embeddedContentProvider: embeddedContentProvider,
             selection: selection,
             controlSelectionPalette: controlSelectionPalette,
-            observesGeometry: observesGeometry
+            observesGeometry: observesGeometry,
+            recording: recording
         )
-        return pass.run(root: root, scroll: scroll, candidates: candidates)
+        return pass.run()
     }
 }
 
 private final class PaintPass {
     private let engine: Engine
+    private let root: Box
+    private let scroll: Double
+    private let candidates: [Node]
     private let canvas: CGRect
     private let scale: Double
     private let embeddedContentProvider: LayoutEngine.EmbeddedContentProvider?
@@ -150,6 +157,12 @@ private final class PaintPass {
     private let viewportSpace: PaintSpace
     private let stack = NativeStackLimit()
     private let order: PositionedOrder?
+    private let recording: ScrollSnapshot.Recording?
+    private let retained: ScrollGeometry?
+    private let collecting: Bool
+    private let visible: CGRect
+    private var bands: [ObjectIdentifier: ScrollGeometry.Band] = [:]
+    private var parents: [Box] = []
 
     private var result: LayoutResult
     private var interactions: InteractionGeometry
@@ -161,14 +174,21 @@ private final class PaintPass {
     init(
         engine: Engine,
         root: Box,
+        scroll: Double,
+        candidates: [Node],
         canvasHeight: Double?,
         scale: Double,
         embeddedContentProvider: LayoutEngine.EmbeddedContentProvider?,
         selection: SelectionPaint?,
         controlSelectionPalette: SelectionPalette,
-        observesGeometry: Bool
+        observesGeometry: Bool,
+        recording: ScrollSnapshot.Recording?
     ) {
         self.engine = engine
+        self.root = root
+        self.scroll = scroll
+        self.candidates = candidates
+        self.recording = recording
         canvas = CGRect(
             x: 0,
             y: 0,
@@ -180,21 +200,41 @@ private final class PaintPass {
         self.selection = selection
         self.controlSelectionPalette = controlSelectionPalette
         self.observesGeometry = observesGeometry
+        // Fixed descendants do not follow the document translation. Selection
+        // and full-page captures can also change what a line paints.
+        let canReuse = !engine.hasFixedBoxes && selection == nil && canvasHeight == nil
+        let retained =
+            canReuse
+            ? engine.scrollGeometry.flatMap {
+                $0.revision == root.node.selectorRevision && $0.observed == observesGeometry ? $0 : nil
+            } : nil
+        self.retained = retained
+        collecting = canReuse && retained == nil
+        let delta = (retained?.scroll ?? scroll) - scroll
+        // Snapping either edge can cross the viewport boundary by one device pixel.
+        visible = canvas.offsetBy(dx: 0, dy: -delta).insetBy(dx: 0, dy: -1 / scale)
         result = LayoutResult(
             displayList: DisplayList(size: canvas.size),
-            frames: [:],
+            frames: retained?.frames.mapValues { $0.offsetBy(dx: 0, dy: delta) } ?? [:],
             embeddedViewports: [:],
             contentHeight: root.frame.height,
             links: []
         )
-        interactions = InteractionGeometry(inlineOutlines: engine.inlineOutlines)
+        interactions =
+            retained?.interactions
+            ?? InteractionGeometry(inlineOutlines: engine.inlineOutlines, candidates: candidates)
         html = root.children.first { $0.node.tag == "html" }
         canvasSource = html?.hasBackground != true ? html?.children.first { $0.node.tag == "body" } : html
         viewportSpace = PaintSpace(scale: scale)
         order = engine.positionedOrder
+        if let retained {
+            result.ancestorClips = retained.clips.mapValues { $0.offsetBy(dx: 0, dy: delta) }
+            result.overridesNativeFocus = retained.overridesNativeFocus
+            interactions.prepareForScroll(by: delta)
+        }
     }
 
-    func run(root: Box, scroll: Double, candidates: [Node]) -> LayoutResult {
+    func run() -> LayoutResult {
         result.displayList.commands.append(.fill(canvas, Color(repeating: 1), radius: 0))
         if let source = canvasSource, let html {
             // The propagated body background uses the root's positioning box.
@@ -205,6 +245,7 @@ private final class PaintPass {
                 in: viewportSpace,
                 radii: .zero,
                 root: html,
+                recording: recording,
                 commands: &result.displayList.commands
             )
         }
@@ -214,7 +255,7 @@ private final class PaintPass {
             in: viewportSpace,
             clippingTo: HitClip(bounds: canvas),
             fixedClip: HitClip(bounds: canvas),
-            observationClips: observesGeometry ? ObservationClips() : nil
+            observationClips: observesGeometry && retained == nil ? ObservationClips() : nil
         )
         // Non-atomic inline boxes are flattened by line layout. Their client
         // bounds are the union of fragments owned by them and their children.
@@ -222,6 +263,20 @@ private final class PaintPass {
             result.frames[id] = bounds
         }
         interactions.apply(to: &result, candidates: candidates)
+        if collecting {
+            ScrollGeometry.Band.includeDescendants(of: parents, in: &bands)
+            interactions.prepareForScroll(by: 0)
+            engine.scrollGeometry = ScrollGeometry(
+                scroll: scroll,
+                revision: root.node.selectorRevision,
+                observed: observesGeometry,
+                frames: result.frames,
+                clips: result.ancestorClips,
+                overridesNativeFocus: result.overridesNativeFocus,
+                interactions: interactions,
+                bands: bands
+            )
+        }
         return result
     }
 
@@ -238,7 +293,7 @@ private final class PaintPass {
         overflowClips: [DrawCommand] = [],
         flow inheritedFlow: FlowPaint? = nil
     ) {
-        guard stack.hasSpace else { return }
+        guard stack.hasSpace, recording?.supported != false else { return }
         let space = parent.translated(by: box)
         let local = box.positionedFrame(
             at: point,
@@ -246,6 +301,10 @@ private final class PaintPass {
                 box.node.parent.flatMap { result.frames[ObjectIdentifier($0)]?.size } ?? engine.viewport
         )
         let rect = space.map(local)
+        if let recording, !recording.accepts(box, rect: rect) { return }
+        let enteredFixed = box.positioning == .fixed && recording?.inFixedLayer == false
+        if enteredFixed { recording?.inFixedLayer = true }
+        defer { if enteredFixed { recording?.inFixedLayer = false } }
         let bounds = space.snapped(local)
         let port =
             box.isScrollContainer && box.overflowExtent != .zero
@@ -254,7 +313,7 @@ private final class PaintPass {
         if !box.isGenerated {
             let id = ObjectIdentifier(box.node)
             if let port { result.scrollPorts[id] = port }
-            result.frames[id] = rect
+            if retained == nil { result.frames[id] = rect }
             if let observationClips {
                 if !observationClips.bounds.isInfinite {
                     result.ancestorClips[id] = observationClips.bounds
@@ -265,7 +324,7 @@ private final class PaintPass {
         let cursor = box["cursor"]
         let pointerEvents = box["pointer-events"]
         let visibility = box["visibility"].isEmpty ? inheritedVisibility : box["visibility"]
-        if !box.isGenerated {
+        if retained == nil, !box.isGenerated {
             interactions.record(
                 box.node,
                 bounds: rect,
@@ -276,6 +335,8 @@ private final class PaintPass {
             )
         }
         if Box.isVisibilityHidden(visibility) { return }
+        // Enter every parent before its ordinary and deferred descendants.
+        if collecting, !box.children.isEmpty { parents.append(box) }
         if box.select != nil, box.node.isListBox {
             result.listBoxes.append(ListBoxSnapshot(box, rect: rect))
         }
@@ -301,7 +362,8 @@ private final class PaintPass {
                 .clip(clipPath.isEmpty ? .zero : space.snapped(clipPath), radii: .zero)
             )
         }
-        let effects = engine.groupEffects(for: box, rect: local, space: space)
+        let imageStart = recording?.uncachedImages.count ?? 0
+        let effects = engine.groupEffects(for: box, rect: local, space: space, recording: recording)
         let textVisible = ancestorTextVisible && effects?.opacity != 0
         // While selecting or scrolling horizontally, expose the original
         // line, including the part normally covered by the ellipsis.
@@ -317,8 +379,25 @@ private final class PaintPass {
             if !elidedAtomics.isEmpty, elidedAtomics.contains(ObjectIdentifier(box)) {
                 result.displayList.commands.removeSubrange(start...)
             } else if let effects {
-                result.displayList.commands.isolate(effects, from: start, clippedTo: canvas)
+                if let recording, !effects.transform.isIdentity {
+                    for i in imageStart..<recording.uncachedImages.count {
+                        recording.uncachedImages[i] = recording.uncachedImages[i].applying(
+                            effects.transform
+                        )
+                    }
+                }
+                result.displayList.commands.isolate(
+                    effects,
+                    from: start,
+                    clippedTo: canvas,
+                    recording: recording
+                )
             }
+            recording?.record(
+                box,
+                commands: start..<result.displayList.commands.count,
+                isolated: effects != nil || clipPath != nil || box.ellipsized != nil
+            )
         }
         if !rect.isEmpty {
             paintDecorations(box, local: local, bounds: bounds, radii: radii, in: space)
@@ -370,6 +449,7 @@ private final class PaintPass {
         func paintChild(_ child: Box, flow: FlowPaint? = nil) {
             let fixed = child.positioning == .fixed
             let id = ObjectIdentifier(child)
+            if retained?.bands[id]?.misses(visible) == true { return }
             let delayed = order?.deferred.contains(id) == true
             func paint() {
                 visit(
@@ -439,7 +519,10 @@ private final class PaintPass {
             for child in box.childrenInPaintOrder { paintChild(child) }
         }
         if clip { result.displayList.commands.append(.restore) }
-        if let positioned {
+        if collecting, port == nil, layers == nil, effects == nil {
+            bands[ObjectIdentifier(box)] = ScrollGeometry.Band(box: box, rect: rect, origin: origin)
+        }
+        if let positioned, !deferred.isEmpty {
             // An auto-level ancestor can enqueue further entries in this order.
             for id in positioned { deferred.removeValue(forKey: id)?() }
         }
@@ -482,6 +565,7 @@ private final class PaintPass {
                 rect: local,
                 in: space,
                 radii: radii,
+                recording: recording,
                 commands: &result.displayList.commands
             )
         }
@@ -522,11 +606,13 @@ private final class PaintPass {
         }
         for (fragment, target) in box.interactionFragments {
             let rect = fragment.offsetBy(dx: origin.x, dy: origin.y)
-            interactions.record(target, fragment: rect, decoratedAncestors: box.decoratedInlines)
+            if retained == nil {
+                interactions.record(target, fragment: rect, decoratedAncestors: box.decoratedInlines)
+            }
             if let port {
                 box.forEachInlineAncestor(of: target) { result.scrollPorts[$0] = port }
             }
-            if observesGeometry, !rect.isEmpty {
+            if observesGeometry, retained == nil, !rect.isEmpty {
                 box.forEachInlineAncestor(of: target) { id in
                     inlineBounds[id] = inlineBounds[id]?.union(rect) ?? rect
                 }
@@ -610,7 +696,47 @@ private final class PaintPass {
         cursor: String,
         pointerEvents: String
     ) {
-        if box.node.tag == "svg", rect.intersects(canvas) {
+        paintImage(box, rect: rect, content: content, in: space)
+        if let control = box.select, rect.intersects(canvas),
+            let indicator = control.indicatorCommand(
+                in: bounds.inset(by: box.border),
+                color: box.color,
+                scale: scale
+            )
+        {
+            result.displayList.commands.append(indicator)
+        }
+        if box.node.tag == "iframe", !box.isGenerated,
+            space.map(content).intersects(contentClip.bounds),
+            let child = embeddedContentProvider?(
+                ObjectIdentifier(box.node),
+                content.size,
+                scale,
+                engine.scrollbarStyle
+            )
+        {
+            result.displayList.append(child, at: origin, clippedTo: contentClip.bounds)
+            interactions.recordHit(
+                box.node,
+                bounds: space.map(content),
+                clippingTo: contentClip,
+                cursor: cursor,
+                pointerEvents: pointerEvents,
+                containsEmbeddedContent: true
+            )
+        }
+    }
+
+    private func paintImage(_ box: Box, rect: CGRect, content: CGRect, in space: PaintSpace) {
+        guard box.image != nil || box.node.tag == "svg", rect.intersects(canvas) else { return }
+        if let recording,
+            box.image?.rasterize != nil
+                || (box.node.tag == "svg" && box.image?.naturalSize != content.size),
+            recording.shouldDeferImage(in: rect)
+        {
+            return
+        }
+        if box.node.tag == "svg" {
             // A scale change rebuilds the box. During reflow distinct
             // CSS viewport sizes can share the same bitmap dimensions.
             if box.image?.naturalSize != content.size {
@@ -638,7 +764,7 @@ private final class PaintPass {
                     clippedTo: clip
                 )
             }
-        } else if let image = box.image, rect.intersects(canvas) {
+        } else if let image = box.image {
             let fitted = box.objectRect(image.naturalSize, in: content)
             let destination = space.snapped(fitted)
             let clip = space.snapped(content)
@@ -669,34 +795,6 @@ private final class PaintPass {
                     clippedTo: clip
                 )
             }
-        }
-        if let control = box.select, rect.intersects(canvas),
-            let indicator = control.indicatorCommand(
-                in: bounds.inset(by: box.border),
-                color: box.color,
-                scale: scale
-            )
-        {
-            result.displayList.commands.append(indicator)
-        }
-        if box.node.tag == "iframe", !box.isGenerated,
-            space.map(content).intersects(contentClip.bounds),
-            let child = embeddedContentProvider?(
-                ObjectIdentifier(box.node),
-                content.size,
-                scale,
-                engine.scrollbarStyle
-            )
-        {
-            result.displayList.append(child, at: origin, clippedTo: contentClip.bounds)
-            interactions.recordHit(
-                box.node,
-                bounds: space.map(content),
-                clippingTo: contentClip,
-                cursor: cursor,
-                pointerEvents: pointerEvents,
-                containsEmbeddedContent: true
-            )
         }
     }
 
@@ -844,7 +942,12 @@ extension Box {
 }
 
 extension Engine {
-    fileprivate func groupEffects(for box: Box, rect: CGRect, space: PaintSpace) -> GroupEffects? {
+    fileprivate func groupEffects(
+        for box: Box,
+        rect: CGRect,
+        space: PaintSpace,
+        recording: ScrollSnapshot.Recording?
+    ) -> GroupEffects? {
         let base = box.groupEffects
         let angle = box.rotation
         guard box.hasImageMask || angle != nil else { return base }
@@ -879,6 +982,12 @@ extension Engine {
                     repeatValue: repeatValue
                 )
             else { return GroupEffects(opacity: 0) }
+            if let recording, source.rasterize != nil,
+                recording.shouldDeferImage(in: clip.applying(effects.transform))
+            {
+                // The mask clips the entire group, including overflowing children.
+                return GroupEffects(opacity: 0)
+            }
             effects.mask = ImageMask(
                 image: source.bitmap(for: geometry.pattern.size, scale: scale),
                 bounds: geometry.bounds,
@@ -917,7 +1026,12 @@ extension Box {
 }
 
 extension Array where Element == DrawCommand {
-    mutating func isolate(_ effects: GroupEffects, from start: Int, clippedTo clip: CGRect = .infinite) {
+    mutating func isolate(
+        _ effects: GroupEffects,
+        from start: Int,
+        clippedTo clip: CGRect = .infinite,
+        recording: ScrollSnapshot.Recording? = nil
+    ) {
         guard start < count else { return }
         guard effects.opacity > 0 else {
             removeSubrange(start...)
@@ -928,7 +1042,9 @@ extension Array where Element == DrawCommand {
         guard var bounds = DrawCommand.paintBounds(of: contents) else { return }
         if let mask = effects.mask { bounds = bounds.intersection(mask.bounds).intersection(mask.clip) }
         guard !bounds.isNull, !bounds.isEmpty else { return }
-        bounds = bounds.applying(effects.transform).intersection(clip)
+        let transformed = bounds.applying(effects.transform)
+        if !effects.transform.isIdentity { recording?.recordRotation(from: bounds, to: transformed) }
+        bounds = transformed.intersection(clip)
         guard !bounds.isNull, !bounds.isEmpty else { return }
         append(.group(bounds: bounds, effects: effects, commands: contents))
     }
