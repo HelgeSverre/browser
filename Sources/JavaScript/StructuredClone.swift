@@ -21,13 +21,36 @@ package struct JSHostTransfer: Sendable, Equatable {
 /// references. Each reconstruction gets a fresh wrapper around the snapshot.
 package protocol JSImmutableClone: AnyObject, Sendable {
     var structuredCloneByteCount: Int { get }
+    var structuredCloneSnapshot: Self { get }
+}
+
+extension JSImmutableClone {
+    package var structuredCloneSnapshot: Self { self }
+}
+
+/// Internal references to views and snapshot-backed objects participate in
+/// the same graph as the caller's other references to those objects.
+package protocol JSHostCloneSource: JSReferenceHolder {
+    var structuredCloneReferences: [JSValue] { get }
+    var structuredCloneMetadata: any JSHostCloneMetadata { get }
+}
+
+extension JSHostCloneSource {
+    package func visitReferences(_ graph: inout JSReferenceGraph) {
+        for reference in structuredCloneReferences { graph.visit(reference) }
+    }
+}
+
+package protocol JSHostCloneMetadata: JSImmutableClone {
+    func restore(references: [JSValue], in context: JSContext) throws -> AnyObject
 }
 
 package struct JSHostClone: Sendable, Equatable {
     let state: any JSImmutableClone
+    let references: [Int]
 
     package static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.state === rhs.state
+        lhs.state === rhs.state && lhs.references == rhs.references
     }
 }
 
@@ -127,11 +150,13 @@ extension JSContext {
         transfer: JSCloneTransfer,
         excluding source: JSObject? = nil,
         limits: JSStructuredCloneLimits = .default,
+        beforeSerialization: () throws -> Void = {},
         accept: (JSStructuredClone) throws -> Result
     ) throws -> Result {
         try requireLive()
         return try interpreter.withActivation {
             let list = try transferList(transfer, maximumCount: limits.maximumNodes)
+            try beforeSerialization()
             if let source, list.contains(where: { $0 === source }) {
                 throw JSStructuredCloneError.unsupportedValue
             }
@@ -353,14 +378,26 @@ final class JSStructuredCloneSerializer {
         case .array:
             break
         case .ordinary:
-            if let state = object.hostState as? any JSImmutableClone {
-                try charge(bytes: state.structuredCloneByteCount)
-                return try register(Record(source: object, intrinsic: .hostObject(JSHostClone(state: state))))
+            let host: JSHostClone
+            if let source = object.hostState as? any JSHostCloneSource {
+                let references = try source.structuredCloneReferences.map { value in
+                    guard case .object(let child) = value,
+                        child.typedArray != nil || child.hostState is any JSImmutableClone
+                    else { throw JSStructuredCloneError.unsupportedValue }
+                    return try reference(to: child)
+                }
+                host = JSHostClone(state: source.structuredCloneMetadata, references: references)
+            } else if let state = object.hostState as? any JSImmutableClone {
+                host = JSHostClone(state: state, references: [])
+            } else {
+                let prototype = interpreter.prototype(of: object)
+                guard prototype == nil || prototype === interpreter.objectPrototype else {
+                    throw JSStructuredCloneError.unsupportedValue
+                }
+                break
             }
-            let prototype = interpreter.prototype(of: object)
-            guard prototype == nil || prototype === interpreter.objectPrototype else {
-                throw JSStructuredCloneError.unsupportedValue
-            }
+            try charge(bytes: host.state.structuredCloneByteCount)
+            return try register(Record(source: object, intrinsic: .hostObject(host)))
         default:
             throw JSStructuredCloneError.unsupportedValue
         }
@@ -411,12 +448,17 @@ struct JSStructuredCloneReconstructor {
             case .hostTransfer(let index):
                 objects.append(transfers[index])
             case .hostObject(let host):
-                let state = host.state
+                let state = host.state.structuredCloneSnapshot
                 guard let prototype = context.hostClonePrototypes[ObjectIdentifier(type(of: state))]?(state),
                     prototype.realm === interpreter.realm
                 else { throw JSStructuredCloneError.unsupportedValue }
                 let object = context.makeHostObject(prototype: prototype)
-                object.hostState = state
+                if let metadata = state as? any JSHostCloneMetadata {
+                    let references = host.references.map { JSValue.object(objects[$0]) }
+                    object.hostState = try metadata.restore(references: references, in: context)
+                } else {
+                    object.hostState = state
+                }
                 objects.append(object)
             case .array(let length, _):
                 let array = interpreter.makeArray()
@@ -489,7 +531,10 @@ struct JSStructuredCloneReconstructor {
                     throw JSStructuredCloneError.invalidGraph
                 }
                 continue
-            case .hostObject:
+            case .hostObject(let host):
+                guard host.references.isEmpty || host.state is any JSHostCloneMetadata,
+                    host.references.allSatisfy({ (0..<index).contains($0) })
+                else { throw JSStructuredCloneError.invalidGraph }
                 continue
             case .date(let time):
                 guard time.isNaN || time == JSTime.timeClip(time) else {

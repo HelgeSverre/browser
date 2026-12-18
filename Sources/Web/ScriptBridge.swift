@@ -22,7 +22,13 @@ final class ScriptBridge {
     let audio: DocumentAudio
     let animationFrames: ScriptAnimationFrames
     private let performance: PerformanceTimeline
-    let messages: ScriptMessageQueue
+    let windowDocument: WindowDocument
+    let windowProxies = NSMapTable<WindowIdentity, JSObject>(
+        keyOptions: [.weakMemory, .objectPointerPersonality],
+        valueOptions: .strongMemory
+    )
+    var frameWindow: ((Node) -> WindowIdentity?)?
+
     let storageEvents = DocumentInbox<StorageEventTask>()
     var storageObjects: [StorageEndpoint: JSObject] = [:]
     private var selectionEvents: [(target: Node, type: String)] = []
@@ -110,6 +116,7 @@ final class ScriptBridge {
     init(
         document: Node,
         windowTarget: DOMEventTarget = DOMEventTarget(),
+        windowDocument: WindowDocument? = nil,
         authorSheets: DocumentStyleSheets,
         url: URL,
         location: DocumentLocation? = nil,
@@ -140,11 +147,19 @@ final class ScriptBridge {
         datasetPrototype = context.installHostInterface("DOMStringMap")
         rectangles = RectangleInterfaces(context)
         ruleInterfaces = RuleInterfaces(context)
-        messages = ScriptMessageQueue()
+        self.windowDocument =
+            windowDocument
+            ?? WindowDocument(
+                window: WindowIdentity(),
+                origin: WindowOrigin(url, sandboxed: policy.opaqueOrigin)
+            )
+        if windowDocument == nil { self.windowDocument.window.activate(self.windowDocument) }
+
         events = EventInterfaces(context: context, clock: clock)
         history = ScriptHistory(location: location, context: context, events: events, now: now)
         let shared = WebGlobals.installShared(
             in: context,
+            rectanglePrototype: rectangles.mutable,
             events: events,
             clock: clock,
             fetches: fetches,
@@ -174,13 +189,13 @@ final class ScriptBridge {
         }
         context.hostObjectCache = self
         objects[ObjectIdentifier(windowTarget)] = window
-        window["document"] = bind(document, to: host, origin: HTTPOrigin(location.url))
+        window["document"] = bind(document, to: host, origin: self.windowDocument.origin.httpOrigin)
         _ = customElements
         installDOMParser()
         _ = mutationObservers
         _ = intersectionObservers
         _ = resizeObservers
-        for name in ["window", "self", "frames", "parent", "top"] {
+        for name in ["window", "self", "frames"] {
             window.defineAccessor(name) { [weak window] in window.map(JSValue.object) ?? .undefined }
         }
         window["opener"] = .null
@@ -210,10 +225,9 @@ final class ScriptBridge {
         installComputedStyle()
         animationFrames.install(in: context)
         installMessaging()
-        fetches.install(in: context) { [weak self] in
+        fetches.install(in: context, isWindow: true) { [weak self] in
             (self?.location.url ?? url, { [weak self] in self?.documentBaseURL }, self?.policy ?? policy)
         }
-        ScriptXMLHttpRequest.install(in: self)
         workers = WorkerHost(
             context: context,
             base: url,
@@ -224,11 +238,19 @@ final class ScriptBridge {
         host.defineAccessor("defaultView", getter: { [weak window] in window.map(JSValue.object) ?? .null })
         host.defineAccessor("currentScript") { [weak self] in self?.wrap(self?.currentScript) ?? .null }
         host.defineAccessor("readyState", getter: { [weak self] in .string(self?.readyState.rawValue ?? "") })
-        host.defineAccessor(
+        host.defineThrowingAccessor(
             "cookie",
-            getter: { [weak self] in .string(self?.cookies?.value ?? "") },
+            getter: { [weak self] in
+                if self?.policy.opaqueOrigin == true {
+                    throw JSHostException("SecurityError", "Opaque origin")
+                }
+                return .string(self?.cookies?.value ?? "")
+            },
             setter: { [weak self] value in
                 guard let self else { return }
+                guard !self.policy.opaqueOrigin else {
+                    throw JSHostException("SecurityError", "Opaque origin")
+                }
                 writes.append(value.description)
                 cookies?.set(value.description)
             }
@@ -275,7 +297,7 @@ final class ScriptBridge {
         if let event = audio.nextDeadline { deadline = min(deadline ?? event, event) }
         if let ready = history.nextDeadline { deadline = min(deadline ?? ready, ready) }
         if let ready = storageEvents.nextDeadline { deadline = min(deadline ?? ready, ready) }
-        if !selectionEvents.isEmpty || imageRequests.hasEvents || messages.hasPending
+        if !selectionEvents.isEmpty || imageRequests.hasEvents || windowDocument.inbox.nextDeadline != nil
             || workers?.hasEvents == true
         {
             let now = timers.now()
@@ -349,8 +371,8 @@ final class ScriptBridge {
             try imageRequests.deliver()
             return
         }
-        if messages.hasPending {
-            try messages.deliver(events: events, source: window, at: location.url)
+        if windowDocument.inbox.nextDeadline != nil {
+            try deliverMessage()
             return
         }
         if try workers?.deliverNext() == true { return }
@@ -399,7 +421,10 @@ final class ScriptBridge {
         _ = rejections.drain()
         timers.cancelAll()
         animationFrames.cancelAll()
-        messages.cancelAll()
+        windowDocument.listening.store(false, ordering: .releasing)
+        windowDocument.inbox.removeAll { _ in true }
+        windowProxies.removeAllObjects()
+
         closeStorage()
         fetches.cancelAll()
         workers?.close()
@@ -481,8 +506,11 @@ final class ScriptBridge {
 
     func parseHTMLDocument(_ source: String) -> JSValue {
         let parsed = parseInertHTML(source)
-        let url = location.url
-        return bind(parsed, origin: HTTPOrigin(url), address: url.absoluteString)
+        return bind(
+            parsed,
+            origin: windowDocument.origin.httpOrigin,
+            address: location.documentURL.absoluteString
+        )
     }
 
     func parseInertHTML(_ source: String, fragmentContext: Node? = nil) -> Node {

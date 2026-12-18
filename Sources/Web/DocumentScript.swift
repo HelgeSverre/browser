@@ -111,6 +111,7 @@ struct DocumentScript {
     let sourceStart: (line: Int, column: Int)?
     let deferred: Bool
     let integrity: String
+    let nonce: String?
     let referrerPolicy: ReferrerPolicy?
     var moduleEntry: Result<String, Error>?
 
@@ -118,6 +119,7 @@ struct DocumentScript {
         guard let kind = node.scriptKind else { return nil }
         self.kind = kind
         integrity = node["integrity"] ?? ""
+        nonce = Self.scriptNonce(node)
         referrerPolicy = ReferrerPolicy(rawValue: node["referrerpolicy"]?.asciiLowercased ?? "")
         sourceStart = node["src"] == nil ? node.sourceStart : nil
         source = node["src"].map(Source.external) ?? .inline(node.childTextContent)
@@ -129,6 +131,22 @@ struct DocumentScript {
         case .importMap:
             deferred = false
         }
+    }
+
+    /// CSP §6.7.3.1. A dangling start tag or discarded duplicate can
+    /// absorb a nonce intended for a different element.
+    private static func scriptNonce(_ node: Node) -> String? {
+        let nonce = node.cryptographicNonce.text
+        guard !nonce.isEmpty, !node.attributeList.hadDuplicateAttribute else { return nil }
+        func containsMarkup(_ value: String) -> Bool {
+            guard value.utf8.contains(60) else { return false }
+            let lower = value.asciiLowercased
+            return lower.contains("<link") || lower.contains("<script") || lower.contains("<style")
+        }
+        for entry in node.attributeList.entries {
+            if containsMarkup(entry.name.qualified) || containsMarkup(entry.value) { return nil }
+        }
+        return nonce
     }
 }
 

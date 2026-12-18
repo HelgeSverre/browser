@@ -3,13 +3,13 @@ import Networking
 
 /// CSP checks for scripts, inline handlers, fonts, images, media and script-initiated connections.
 ///
-/// All policies must allow each request. Nonce, hash and strict-dynamic sources
-/// require verification before they can authorize a script.
+/// All policies must allow each request. Each policy can independently
+/// authorize a script by its nonce or by an applicable URL source.
 struct ScriptPolicy: Sendable {
     var network: DocumentNetwork?
     var blobURLs = BlobURLStore.Environment()
     let isSecureContext: Bool
-    let ancestorURLs: [URL]
+    private(set) var ancestorURLs: [URL]
     var opaqueOrigin = false
     private let documentURL: URL
     private var sourceLists: [CSPSourceList] = []
@@ -37,6 +37,14 @@ struct ScriptPolicy: Sendable {
         self.embedderPolicy = embedderPolicy?.split(separator: ";", maxSplits: 1).first?
             .trimmingCharacters(in: .whitespaces)
         for policy in headerValues.flatMap(splitCSPPolicies) { enforce(meta: policy) }
+    }
+
+    /// A srcdoc inherits the policy container but owns a fresh global and URL store.
+    func inheritedByFrame(ancestors: [URL]) -> Self {
+        var copy = self
+        copy.ancestorURLs = ancestors
+        copy.blobURLs = BlobURLStore.Environment()
+        return copy
     }
 
     /// Secure Contexts §3.1. Trust numeric loopback addresses, never a DNS
@@ -100,7 +108,7 @@ struct ScriptPolicy: Sendable {
     private func resourcePolicy(_ lists: [CSPSourceList], cors: Bool) -> ResourceRequestPolicy {
         ResourceRequestPolicy(
             checkRequest: { url in
-                guard url.user == nil, url.password == nil,
+                guard !opaqueOrigin || !cors, url.user == nil, url.password == nil,
                     url.scheme?.lowercased() == "data" || (url.isFileURL && documentURL.isFileURL)
                         || (url.isWebAddress
                             && (cors || embedderPolicy != "credentialless"
@@ -136,8 +144,9 @@ struct ScriptPolicy: Sendable {
     func allowsResolvedBlobScript(_ response: Response, workerEntry: WorkerOptions? = nil) -> Bool {
         let lists = workerEntry == nil ? sourceLists : workerLists
         guard
-            lists.allSatisfy({
-                $0.allowsExternal(response.url, documentURL: documentURL, resolvedBlob: true)
+            lists.allSatisfy({ list in
+                if workerEntry == nil && list.strictDynamic { return false }
+                return list.allowsExternal(response.url, documentURL: documentURL, resolvedBlob: true)
             })
         else { return false }
         // HTML's classic worker MIME check is specific to HTTP(S). Fetch
@@ -149,7 +158,7 @@ struct ScriptPolicy: Sendable {
     var workerEntryPolicy: ResourceRequestPolicy {
         ResourceRequestPolicy(
             checkRequest: { url in
-                url.isWebAddress && matchesCSPOrigin(url, documentURL)
+                !opaqueOrigin && url.isWebAddress && matchesCSPOrigin(url, documentURL)
                     && workerLists.allSatisfy { $0.allowsExternal(url, documentURL: documentURL) }
             },
             checkResponse: { response in
@@ -166,9 +175,11 @@ struct ScriptPolicy: Sendable {
         )
     }
 
-    func connectionPolicy(sameOriginOnly: Bool) -> ResourceRequestPolicy {
+    func connectionPolicy(sameOriginOnly: Bool, webSocket: Bool = false) -> ResourceRequestPolicy {
         ResourceRequestPolicy { url in
-            (!sameOriginOnly || matchesCSPOrigin(url, documentURL))
+            // Fetch derives the CORS client from a URL. Only the WebSocket
+            // transport can supply a separate opaque Origin at present.
+            (!opaqueOrigin || webSocket) && (!sameOriginOnly || matchesCSPOrigin(url, documentURL))
                 && connectionLists.allSatisfy { $0.allowsExternal(url, documentURL: documentURL) }
         }
     }
@@ -179,8 +190,8 @@ struct ScriptPolicy: Sendable {
         connectionLists.allSatisfy { $0.allowsExternal(url, documentURL: documentURL, resolvedBlob: true) }
     }
 
-    var allowsInlineScript: Bool {
-        sourceLists.allSatisfy(\.allowsInline)
+    func allowsInlineScript(nonce: String?) -> Bool {
+        sourceLists.allSatisfy { $0.matchesNonce(nonce) || $0.allowsInline }
     }
 
     var allowsInlineEventHandler: Bool {
@@ -189,12 +200,15 @@ struct ScriptPolicy: Sendable {
 
     /// CORS requests are checked at every hop by the session. Opaque classic
     /// scripts additionally depend on the embedding and MIME restrictions.
-    func externalScriptRequestPolicy(for kind: ScriptKind) -> ResourceRequestPolicy {
+    func externalScriptRequestPolicy(for kind: ScriptKind, nonce: String? = nil) -> ResourceRequestPolicy {
         ResourceRequestPolicy(
             checkRequest: { url in
                 if case .classic = kind, url.scheme?.caseInsensitiveCompare("data") == .orderedSame {
-                    return sourceLists.allSatisfy { $0.allowsExternal(url, documentURL: documentURL) }
+                    return sourceLists.allSatisfy {
+                        $0.allowsScript(url, documentURL: documentURL, nonce: nonce)
+                    }
                 }
+                guard !opaqueOrigin else { return false }
                 let permitsRemote: Bool =
                     switch kind {
                     case .classic(.noCORS): embedderPolicy != "credentialless"
@@ -207,7 +221,7 @@ struct ScriptPolicy: Sendable {
                             && documentURL.isWebAddress && url.isWebAddress
                             && url.user == nil && url.password == nil)
                 else { return false }
-                return sourceLists.allSatisfy { $0.allowsExternal(url, documentURL: documentURL) }
+                return sourceLists.allSatisfy { $0.allowsScript(url, documentURL: documentURL, nonce: nonce) }
             },
             checkResponse: { response in
                 if case .module = kind {
@@ -262,23 +276,58 @@ struct ScriptPolicy: Sendable {
 struct CSPSourceList: Sendable, Equatable {
     let tokens: [String]
 
+    /// CSP §2.3.1. Only complete nonce and hash expressions suppress
+    /// unsafe-inline. Their base64 values are compared without decoding.
+    private static func authorization(_ source: String) -> (kind: String, value: Substring)? {
+        guard source.first == "'", source.last == "'", let dash = source.firstIndex(of: "-") else {
+            return nil
+        }
+        let kind = source[..<dash].dropFirst().lowercased()
+        guard kind == "nonce" || kind == "sha256" || kind == "sha384" || kind == "sha512" else {
+            return nil
+        }
+        let value = source[source.index(after: dash)...].dropLast()
+        let payload = value.utf8.prefix { byte in
+            switch byte {
+            case 65...90, 97...122, 48...57, 43, 47, 45, 95: true
+            default: false
+            }
+        }
+        let padding = value.utf8[payload.endIndex...]
+        guard !payload.isEmpty, padding.count <= 2, padding.allSatisfy({ $0 == 61 }) else { return nil }
+        return (kind, value)
+    }
+
+    fileprivate var strictDynamic: Bool {
+        tokens.contains { $0.lowercased() == "'strict-dynamic'" }
+    }
+
+    func matchesNonce(_ nonce: String?) -> Bool {
+        guard let nonce, !nonce.isEmpty else { return false }
+        return tokens.contains { source in
+            guard let expression = Self.authorization(source), expression.kind == "nonce" else {
+                return false
+            }
+            return expression.value.utf8.elementsEqual(nonce.utf8)
+        }
+    }
+
+    func allowsScript(_ url: URL, documentURL: URL, nonce: String?) -> Bool {
+        if matchesNonce(nonce) { return true }
+        // URL sources cannot authorize parser scripts under strict-dynamic.
+        // Propagation of trust to dynamically inserted scripts is unsupported.
+        return !strictDynamic && allowsExternal(url, documentURL: documentURL)
+    }
+
     var allowsInline: Bool {
-        guard !requiresUnsupportedAuthorization else { return false }
+        guard !strictDynamic, !tokens.contains(where: { Self.authorization($0) != nil }) else { return false }
         return tokens.contains { $0.caseInsensitiveCompare("'unsafe-inline'") == .orderedSame }
     }
 
     func allowsExternal(_ url: URL, documentURL: URL, resolvedBlob: Bool = false) -> Bool {
-        guard !requiresUnsupportedAuthorization else { return false }
-        return tokens.contains {
+        tokens.contains {
             (resolvedBlob && $0.lowercased() == "'self'")
                 || cspSourceMatches($0, url: url, documentURL: documentURL)
-        }
-    }
-
-    private var requiresUnsupportedAuthorization: Bool {
-        tokens.contains {
-            let token = $0.lowercased()
-            return token.hasPrefix("'nonce-") || token.hasPrefix("'sha") || token == "'strict-dynamic'"
         }
     }
 }

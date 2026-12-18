@@ -1061,7 +1061,7 @@ import Web
         #expect(page.diagnostics.isEmpty)
     }
 
-    @Test func scriptMutatesTheDocumentTreeAndAttributesWithoutExecutingInsertedScripts() async throws {
+    @Test func scriptMutatesTheDocumentTreeAndAttributesWithInertFragmentScripts() async throws {
         let page = Page(
             html: """
                 <style>#created.live { height: 27px; background: #00ff00 }</style>
@@ -1089,9 +1089,9 @@ import Web
                       moved.parentNode === source && transient.parentNode === null &&
                       created.hasAttribute('class') && attributeRemoved && created.getAttribute('missing') === null &&
                       created.querySelector('i') === null) document.title = created.textContent;
-                  let injected = document.createElement('script');
-                  injected.textContent = "document.title = 'unexpected'";
-                  document.body.appendChild(injected);
+                  const fragment = document.createElement('div');
+                  fragment.innerHTML = "<script>document.title = 'unexpected'<" + "/script>";
+                  document.body.appendChild(fragment.firstChild);
                 </script>
                 """,
             url: origin

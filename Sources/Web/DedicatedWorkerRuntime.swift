@@ -188,7 +188,7 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
                 policy: { [policy = script.policy] in policy },
                 loader: script.loader
             )
-            fetches.install(in: context, referrerPolicy: script.policy.referrerPolicy) {
+            fetches.install(in: context, isWindow: false, referrerPolicy: script.policy.referrerPolicy) {
                 [base = script.base, client = script.client, policy = script.policy] in
                 (client, { URLRecord.parse(base.absoluteString) }, policy)
             }
@@ -201,7 +201,8 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
                 fetches.observe(wake)
                 fetches.startPending(session: session, now: timers.now)
             }
-            let deadline = timers.nextDeadline
+            var deadline = timers.nextDeadline
+            if let network = fetches.nextDeadline { deadline = min(deadline ?? network, network) }
             if alarmDeadline != deadline {
                 alarm?.cancel()
                 alarmDeadline = deadline
@@ -214,7 +215,7 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
             }
             workers?.observe(wake)
             if let session { workers?.startPending(session: session) }
-            if timers.isDue || fetches.nextDeadline != nil || workers?.hasEvents == true { wake() }
+            if deadline.map({ $0 <= .now }) == true || workers?.hasEvents == true { wake() }
         }
 
         func runReadyTask(in context: JSContext) throws {
@@ -268,8 +269,10 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
                 inheriting: interfaces.targetPrototype
             )
             context.installGlobalInterface("DedicatedWorkerGlobalScope", inheriting: scope)
+            let rectangles = RectangleInterfaces.install(in: context)
             let shared = WebGlobals.installShared(
                 in: context,
+                rectanglePrototype: rectangles.mutable,
                 events: interfaces,
                 clock: clock,
                 fetches: fetches,
@@ -277,6 +280,7 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
                 isWindow: false,
                 isSecureContext: isSecureContext
             )
+            _ = ImageData.install(in: context)
             textEncoding = shared.textEncoding
             webAssembly = shared.webAssembly
             performance = shared.performance
