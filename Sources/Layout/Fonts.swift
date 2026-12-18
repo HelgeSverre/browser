@@ -49,6 +49,9 @@ final class FontBook {
         let rule: FontFaceRule?
     }
     private var pageFaces: [String: [Face]] = [:]
+    // Page faces retain their descriptors. Rules sharing a file can reuse its
+    // axis bounds even when they request different sizes or coordinates.
+    private var pageAxes: [ObjectIdentifier: [VariationAxis]] = [:]
     private var viewportWidth: Double
 
     convenience init(fonts: [String: [Data]]) {
@@ -171,8 +174,18 @@ final class FontBook {
 
     private func pageFont(_ face: Face, size: CGFloat, weight: Double, width: Double, italic: Bool) -> CTFont
     {
-        let base = CTFontCreateWithFontDescriptor(face.descriptors[0], size, nil)
-        if let variable = variableFont(base, descriptor: face.descriptors[0], width: width, weight: weight) {
+        let first = face.descriptors[0]
+        let key = ObjectIdentifier(first)
+        let axes: [VariationAxis]
+        if let cached = pageAxes[key] {
+            axes = cached
+        } else {
+            let base = CTFontCreateWithFontDescriptor(first, size, nil)
+            axes = variationAxes(base)
+            pageAxes[key] = axes
+            if axes.isEmpty && face.descriptors.count == 1 { return base }
+        }
+        if let variable = variableFont(first, axes: axes, size: size, width: width, weight: weight) {
             return variable
         }
         let desiredWeight = Self.coreTextWeight(weight)
@@ -247,42 +260,65 @@ final class FontBook {
 
     private func systemFace(_ font: CTFont, width: Double) -> CTFont {
         guard width != CSSFontWidth.normal else { return font }
-        return variableFont(font, descriptor: CTFontCopyFontDescriptor(font), width: width, weight: nil)
-            ?? font
+        return variableFont(
+            CTFontCopyFontDescriptor(font),
+            axes: variationAxes(font),
+            size: CTFontGetSize(font),
+            width: width,
+            weight: nil
+        ) ?? font
+    }
+
+    private struct VariationAxis {
+        let identifier: NSNumber
+        let minimum: Double
+        let maximum: Double
+    }
+
+    private func variationAxes(_ font: CTFont) -> [VariationAxis] {
+        guard let axes = CTFontCopyVariationAxes(font) as? [[CFString: Any]] else { return [] }
+        return axes.compactMap { axis in
+            guard let identifier = axis[kCTFontVariationAxisIdentifierKey] as? NSNumber,
+                identifier.uint32Value == Self.widthAxisTag || identifier.uint32Value == Self.weightAxisTag,
+                let minimum = axis[kCTFontVariationAxisMinimumValueKey] as? NSNumber,
+                let maximum = axis[kCTFontVariationAxisMaximumValueKey] as? NSNumber
+            else { return nil }
+            return VariationAxis(
+                identifier: identifier,
+                minimum: minimum.doubleValue,
+                maximum: maximum.doubleValue
+            )
+        }
     }
 
     /// A file's first named instance can be condensed even when CSS requests
     /// normal. Start from the original file descriptor: copying the instantiated
     /// font's descriptor can retain named-instance advances at default coordinates.
     private func variableFont(
-        _ base: CTFont,
-        descriptor: CTFontDescriptor,
+        _ descriptor: CTFontDescriptor,
+        axes: [VariationAxis],
+        size: CGFloat,
         width: Double,
         weight: Double?
     ) -> CTFont? {
-        guard let axes = CTFontCopyVariationAxes(base) as? [[CFString: Any]] else { return nil }
         var coordinates: [NSNumber: Double] = [:]
         for axis in axes {
-            guard let identifier = axis[kCTFontVariationAxisIdentifierKey] as? NSNumber,
-                let minimum = axis[kCTFontVariationAxisMinimumValueKey] as? NSNumber,
-                let maximum = axis[kCTFontVariationAxisMaximumValueKey] as? NSNumber
-            else { continue }
             let value: Double
-            switch identifier.uint32Value {
+            switch axis.identifier.uint32Value {
             case Self.widthAxisTag: value = width
             case Self.weightAxisTag:
                 guard let weight else { continue }
                 value = weight
             default: continue
             }
-            coordinates[identifier] = min(maximum.doubleValue, max(minimum.doubleValue, value))
+            coordinates[axis.identifier] = min(axis.maximum, max(axis.minimum, value))
         }
         guard !coordinates.isEmpty else { return nil }
         let adjusted = CTFontDescriptorCreateCopyWithAttributes(
             descriptor,
             [kCTFontVariationAttribute: coordinates] as CFDictionary
         )
-        return CTFontCreateWithFontDescriptor(adjusted, CTFontGetSize(base), nil)
+        return CTFontCreateWithFontDescriptor(adjusted, size, nil)
     }
 
     private static func faceDistance(_ descriptor: CTFontDescriptor, desiredWeight: CGFloat, italic: Bool)

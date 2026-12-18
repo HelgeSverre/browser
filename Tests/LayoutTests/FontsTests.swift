@@ -134,7 +134,7 @@ struct FontsTests {
         let url = try #require(CTFontCopyAttribute(system, kCTFontURLAttribute) as? URL)
         let data = try Data(contentsOf: url)
         let layout = LayoutEngine(
-            HTMLParser.parse("<p>a<span>b</span></p><p>c<i>d</i><em>e</em></p>"),
+            HTMLParser.parse("<p>a<span>b</span></p><p>c<i>d</i><em>e</em><small>f</small></p>"),
             css: """
                 @font-face { font-family: 'Test Face'; src: url(a); font-stretch: 90% expanded }
                 @font-face { font-family: 'Test Face'; src: url(a); font-width: condensed; font-weight: 300 500 }
@@ -143,6 +143,7 @@ struct FontsTests {
                 p + p { font-weight: 625 }
                 i { font-stretch: 117.5%; font-style: normal }
                 em { font-width: 85%; font-style: normal }
+                small { font-size: 13px }
                 """,
             viewport: CGSize(width: 320, height: 100),
             images: [:],
@@ -154,6 +155,7 @@ struct FontsTests {
         var widths: [String: Double] = [:]
         var advances: [String: Double] = [:]
         for case .text(let text, let font, _, _, _) in layout.paint(scroll: 0).displayList.commands {
+            #expect(CTFontGetSize(font) == (text == "f" ? 13 : 19))
             let coordinates = try #require(CTFontCopyVariation(font) as? [NSNumber: NSNumber])
             weights[text] = coordinates[weightAxis]?.doubleValue
             widths[text] = coordinates[widthAxis]?.doubleValue ?? 100
@@ -162,8 +164,8 @@ struct FontsTests {
             )
             advances[text] = CTLineGetTypographicBounds(line, nil, nil, nil)
         }
-        #expect(weights == ["a": 350.5, "b": 700, "c": 625, "d": 625, "e": 500])
-        #expect(widths == ["a": 100, "b": 100, "c": 100, "d": 117.5, "e": 75])
+        #expect(weights == ["a": 350.5, "b": 700, "c": 625, "d": 625, "e": 500, "f": 625])
+        #expect(widths == ["a": 100, "b": 100, "c": 100, "d": 117.5, "e": 75, "f": 100])
         let normal = try #require(advances["c"])
         let condensed = try #require(advances["e"])
         let expanded = try #require(advances["d"])
