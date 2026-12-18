@@ -11,7 +11,7 @@ struct SVGInterfaces {
         let string = context.installHostInterface("SVGAnimatedString") { interface in
             func value(_ receiver: JSValue) throws -> JSValue {
                 let binding = try AnimatedString.from(receiver)
-                return .string(binding.owner.attributeList[binding.attribute] ?? "")
+                return .domString(binding.owner.attributeList[dom: binding.attribute] ?? "")
             }
             interface.accessor(
                 "baseVal",
@@ -19,7 +19,7 @@ struct SVGInterfaces {
                 set: { [weak bridge] receiver, input in
                     guard let bridge else { return }
                     let binding = try AnimatedString.from(receiver)
-                    let text = try bridge.context.string(input)
+                    let text = try bridge.context.domString(input)
                     bridge.changeAttribute(binding.attribute, on: binding.owner, to: text)
                 }
             )

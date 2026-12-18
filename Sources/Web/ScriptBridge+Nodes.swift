@@ -322,12 +322,13 @@ extension ScriptBridge {
             name,
             get: { [weak self] receiver in
                 guard let self else { return .undefined }
-                return .string(try wrappedElement(receiver, as: kind)[attribute] ?? "")
+                let node = try wrappedElement(receiver, as: kind)
+                return .domString(node.attributeList[dom: QualifiedName(attribute)] ?? "")
             },
             set: { [weak self] receiver, value in
                 guard let self else { return }
                 let node = try wrappedElement(receiver, as: kind)
-                node.setAttribute(attribute, value: try context.string(value))
+                node.updateAttribute(QualifiedName(attribute), value: try context.domString(value))
                 attributeDidChange(attribute, on: node)
             }
         )

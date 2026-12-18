@@ -280,7 +280,7 @@ extension Node {
                 guard let match = other.attributeList.entry(named: entry.name),
                     same(entry.name.localName, match.name.localName),
                     same(entry.name.namespace ?? "", match.name.namespace ?? ""),
-                    same(entry.value, match.value)
+                    entry.domValue == match.domValue
                 else { return false }
             }
             return true
