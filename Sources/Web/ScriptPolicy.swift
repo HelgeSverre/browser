@@ -9,7 +9,7 @@ struct ScriptPolicy: Sendable {
     var network: DocumentNetwork?
     var blobURLs = BlobURLStore.Environment()
     let isSecureContext: Bool
-    let ancestorURLs: [URL]
+    private(set) var ancestorURLs: [URL]
     var opaqueOrigin = false
     private let documentURL: URL
     private var sourceLists: [CSPSourceList] = []
@@ -37,6 +37,14 @@ struct ScriptPolicy: Sendable {
         self.embedderPolicy = embedderPolicy?.split(separator: ";", maxSplits: 1).first?
             .trimmingCharacters(in: .whitespaces)
         for policy in headerValues.flatMap(splitCSPPolicies) { enforce(meta: policy) }
+    }
+
+    /// A srcdoc inherits the policy container but owns a fresh global and URL store.
+    func inheritedByFrame(ancestors: [URL]) -> Self {
+        var copy = self
+        copy.ancestorURLs = ancestors
+        copy.blobURLs = BlobURLStore.Environment()
+        return copy
     }
 
     /// Secure Contexts §3.1. Trust numeric loopback addresses, never a DNS
@@ -100,7 +108,7 @@ struct ScriptPolicy: Sendable {
     private func resourcePolicy(_ lists: [CSPSourceList], cors: Bool) -> ResourceRequestPolicy {
         ResourceRequestPolicy(
             checkRequest: { url in
-                guard url.user == nil, url.password == nil,
+                guard !opaqueOrigin || !cors, url.user == nil, url.password == nil,
                     url.scheme?.lowercased() == "data" || (url.isFileURL && documentURL.isFileURL)
                         || (url.isWebAddress
                             && (cors || embedderPolicy != "credentialless"
@@ -149,7 +157,7 @@ struct ScriptPolicy: Sendable {
     var workerEntryPolicy: ResourceRequestPolicy {
         ResourceRequestPolicy(
             checkRequest: { url in
-                url.isWebAddress && matchesCSPOrigin(url, documentURL)
+                !opaqueOrigin && url.isWebAddress && matchesCSPOrigin(url, documentURL)
                     && workerLists.allSatisfy { $0.allowsExternal(url, documentURL: documentURL) }
             },
             checkResponse: { response in
@@ -166,9 +174,11 @@ struct ScriptPolicy: Sendable {
         )
     }
 
-    func connectionPolicy(sameOriginOnly: Bool) -> ResourceRequestPolicy {
+    func connectionPolicy(sameOriginOnly: Bool, webSocket: Bool = false) -> ResourceRequestPolicy {
         ResourceRequestPolicy { url in
-            (!sameOriginOnly || matchesCSPOrigin(url, documentURL))
+            // Fetch derives the CORS client from a URL. Only the WebSocket
+            // transport can supply a separate opaque Origin at present.
+            (!opaqueOrigin || webSocket) && (!sameOriginOnly || matchesCSPOrigin(url, documentURL))
                 && connectionLists.allSatisfy { $0.allowsExternal(url, documentURL: documentURL) }
         }
     }
@@ -195,6 +205,7 @@ struct ScriptPolicy: Sendable {
                 if case .classic = kind, url.scheme?.caseInsensitiveCompare("data") == .orderedSame {
                     return sourceLists.allSatisfy { $0.allowsExternal(url, documentURL: documentURL) }
                 }
+                guard !opaqueOrigin else { return false }
                 let permitsRemote: Bool =
                     switch kind {
                     case .classic(.noCORS): embedderPolicy != "credentialless"

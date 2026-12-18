@@ -11,6 +11,7 @@ final class ScriptFetches {
         let id: Int
         let url: URL
         let client: URL
+        let topLevel: URL
         let referrer: RequestReferrer?
         let method: FetchMethod
         let headers: AuthorRequestHeaders
@@ -253,9 +254,6 @@ final class ScriptFetches {
         sameOriginOnly: Bool = false,
         context: JSContext
     ) -> Int {
-        // Keep the same-origin restriction throughout a POST redirect chain,
-        // even after a redirect changes the method to GET.
-        let sameOriginOnly = sameOriginOnly || method.name == "POST"
         let inspector = policy.network?.source(
             .fetch,
             from: client,
@@ -271,6 +269,7 @@ final class ScriptFetches {
                 id: nextID,
                 url: url,
                 client: client,
+                topLevel: policy.ancestorURLs.last ?? client,
                 referrer: referrer,
                 method: method,
                 headers: headers,
@@ -324,6 +323,7 @@ final class ScriptFetches {
                     let stream = try await session.fetchScriptStream(
                         request.url,
                         from: request.client,
+                        topLevel: request.topLevel,
                         credentials: request.credentials,
                         referrer: request.referrer,
                         requestPolicy: request.policy,
@@ -332,7 +332,7 @@ final class ScriptFetches {
                         inspector: request.inspector
                     )
                     try Task.checkCancellation()
-                    let content: Body? = if case .head = request.method { nil } else { body }
+                    let content: Body? = if request.method == .head { nil } else { body }
                     inbox.post(Reply(id: request.id, delivery: .head(stream.head, content)), at: now())
                     while let chunk = try await stream.next() {
                         if request.notifyChunks && deadlines.expired(request.id, at: now()) {

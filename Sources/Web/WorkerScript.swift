@@ -199,7 +199,7 @@ struct WorkerScript: Sendable {
     ) throws -> JSValue {
         let context = map.context
         installLocation(in: context)
-        context.globalObject.defineAccessor("name") { [name = options.name] in .string(name) }
+        installReplaceable("name", value: options.name, in: context)
         context.setHostFunction("importScripts") { [weak context] arguments in
             guard let context else { throw JSError.host("Worker is closed") }
             let paths = try arguments.map(context.string)
@@ -277,7 +277,17 @@ struct WorkerScript: Sendable {
         location.defineAccessor("origin") { .string(origin) }
         location.defineHostFunction("toString") { _ in .string(record.href) }
         context.globalObject.defineAccessor("location") { .object(location) }
-        context.globalObject.defineAccessor("origin") { .string(origin) }
+        installReplaceable("origin", value: origin, in: context)
+    }
+
+    /// [Replaceable] shadows only the global property. The worker's identity
+    /// and network permissions stay bound to its script.
+    private func installReplaceable(_ name: String, value: String, in context: JSContext) {
+        context.globalObject.defineAccessor(
+            name,
+            getter: { .string(value) },
+            setter: { [weak context] replacement in context?.setGlobal(name, value: replacement) }
+        )
     }
 
     func fetchModule(_ url: URL, from referrer: ModuleMap.Referrer) async throws -> Response {

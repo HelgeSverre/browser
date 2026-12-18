@@ -45,7 +45,7 @@ package struct FetchHeader: Sendable {
 
     private static let forbidden: Set<String> = [
         "accept-charset", "accept-encoding", "access-control-request-headers",
-        "access-control-request-method",
+        "access-control-request-method", "available-dictionary", "dictionary-id",
         "connection", "content-length", "cookie", "cookie2", "date", "dnt", "expect", "host", "keep-alive",
         "origin", "referer", "set-cookie", "te", "trailer", "transfer-encoding", "upgrade", "via",
     ]
@@ -122,26 +122,31 @@ package struct AuthorRequestHeaders: Sendable {
         charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789 *,-.;="
     )
 
-    package var isCORSSafelisted: Bool {
+    package var isCORSSafelisted: Bool { fields.allSatisfy(Self.isSafelisted) }
+
+    var corsUnsafeNames: [String] {
+        fields.compactMap { Self.isSafelisted($0) ? nil : $0.key }.sorted()
+    }
+
+    private static func isSafelisted(_ field: (key: String, value: String)) -> Bool {
+        let (name, value) = field
         // At most five safelisted names, each combined into one ByteString,
         // so the 128-byte individual limit also guarantees the 1024-byte total.
-        fields.allSatisfy { name, value in
-            guard value.utf16.count <= 128 else { return false }
-            switch name {
-            case "accept": return !value.utf8.contains(where: Self.unsafe)
-            case "accept-language", "content-language":
-                return value.unicodeScalars.allSatisfy(Self.language.contains)
-            case "content-type":
-                guard !value.utf8.contains(where: Self.unsafe) else { return false }
-                // Parse a single essence, never the last type in a response list.
-                let essence = value.prefix { $0 != ";" }.trimmingCharacters(in: FetchHeader.whitespace)
-                    .lowercased()
-                return ["text/plain", "multipart/form-data", "application/x-www-form-urlencoded"].contains(
-                    essence
-                )
-            case "range": return Self.singleRange(value, allowWhitespace: false)?.start != nil
-            default: return false
-            }
+        guard value.utf16.count <= 128 else { return false }
+        switch name {
+        case "accept": return !value.utf8.contains(where: Self.unsafe)
+        case "accept-language", "content-language":
+            return value.unicodeScalars.allSatisfy(Self.language.contains)
+        case "content-type":
+            guard !value.utf8.contains(where: Self.unsafe) else { return false }
+            // Parse a single essence, never the last type in a response list.
+            let essence = value.prefix { $0 != ";" }.trimmingCharacters(in: FetchHeader.whitespace)
+                .lowercased()
+            return ["text/plain", "multipart/form-data", "application/x-www-form-urlencoded"].contains(
+                essence
+            )
+        case "range": return Self.singleRange(value, allowWhitespace: false)?.start != nil
+        default: return false
         }
     }
 
