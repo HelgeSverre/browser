@@ -1384,6 +1384,7 @@ final class RendererTests: XCTestCase {
         }
         let direct = try render("hidden")
         XCTAssertTrue(try render("auto", width: 40) == direct)
+        XCTAssertTrue(try render("auto", style: "span { width:40.375px }") == direct)
         XCTAssertTrue(try render("auto", style: "div { background:#152637 }") == direct)
         XCTAssertTrue(try render("auto", style: "span { background:#152637 }") == direct)
         let isolated = try render("auto")

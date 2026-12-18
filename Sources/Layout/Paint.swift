@@ -414,7 +414,7 @@ private final class PaintPass {
                 ? radii.inset(from: local, to: area) : .zero
             let snapped = space.snapped(area)
             let command = DrawCommand.clip(snapped, radii: innerRadii)
-            if port?.box === box, box.hasScrollableOverflow, box.backgroundColor?.w != 1 {
+            if let port, port.box === box, port.hasScrollableOverflow, box.backgroundColor?.w != 1 {
                 scrollLayer = snapped.intersection(canvas)
             }
             result.displayList.commands.append(command)
