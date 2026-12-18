@@ -283,7 +283,7 @@ enum CSSPropertyValue {
         return visitTransforms(input) { _, _ in true } ? input : nil
     }
 
-    fileprivate static func visitTransforms(_ input: String, _ visit: (String, String) -> Bool) -> Bool {
+    static func visitTransforms(_ input: String, _ visit: (String, String) -> Bool) -> Bool {
         var index = input.startIndex
         var found = false
         while index < input.endIndex {
