@@ -589,7 +589,12 @@ struct ControlTests {
         tree.expanded = ["standards"]
         tree.selectedID = "grid"
         #expect(tree.accessibilityRole() == .outline)
-        let rows = try #require(tree.accessibilityChildren() as? [NSView])
+        let rows = try #require(tree.accessibilityRows() as? [NSView])
+        let column = try #require(tree.accessibilityColumns()?.first as? NSAccessibilityElement)
+        let children = try #require(tree.accessibilityChildren())
+        #expect(children.compactMap { $0 as? NSView } == rows)
+        #expect(children.contains { $0 as AnyObject === column })
+        #expect(column.accessibilityRole() == .column)
         #expect(rows.map { $0.accessibilityLabel() } == ["Standards", "Grid layout", "Drafts", "Docs"])
         #expect(
             rows.allSatisfy { $0.accessibilityRole() == .row && $0.accessibilitySubrole() == .outlineRow }
@@ -606,7 +611,9 @@ struct ControlTests {
 
         // A leaf's mark starts where a folder's does at the same level.
         tree.layoutSubtreeIfNeeded()
-        let title = try #require(rows[1].subviews.compactMap { $0 as? Label }.first)
+        let cell = try #require(tree.accessibilityCell(forColumn: 0, row: 1) as? NSView)
+        #expect(cell.accessibilityLabel() == rows[1].accessibilityLabel())
+        let title = try #require(cell.subviews.compactMap { $0 as? Label }.first)
         #expect(title.frame.minX + Label.inset == TreeViewStyle.markX(depth: 1))
     }
 

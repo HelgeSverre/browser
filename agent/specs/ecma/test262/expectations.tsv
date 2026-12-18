@@ -125,5 +125,3 @@ language/statements/class/subclass/builtin-objects/GeneratorFunction/instance-pr
 language/statements/class/subclass/builtin-objects/GeneratorFunction/instance-prototype.js	strict	assertion
 language/statements/class/subclass/builtin-objects/GeneratorFunction/regular-subclassing.js	sloppy	exception: SyntaxError
 language/statements/class/subclass/builtin-objects/GeneratorFunction/regular-subclassing.js	strict	exception: SyntaxError
-language/statements/function/S13.2.1_A1_T1.js	sloppy	limit
-language/statements/function/S13.2.1_A1_T1.js	strict	limit

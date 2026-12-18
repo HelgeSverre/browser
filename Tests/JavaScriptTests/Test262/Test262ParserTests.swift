@@ -38,18 +38,8 @@ struct Test262ParserTests {
         }
         try #require(!paths.isEmpty)
 
-        // Match the document executor's stack. Swift Testing can schedule a test
-        // on a small worker stack that hits the parser's native stack guard early.
-        let result: (total: Int, failed: Int) = try await withCheckedThrowingContinuation { continuation in
-            let thread = Thread {
-                continuation.resume(
-                    with: Result {
-                        try Self.parse(paths, in: directory, scope: scope, proposals: proposals)
-                    }
-                )
-            }
-            thread.stackSize = 8 * 1024 * 1024
-            thread.start()
+        let result = try await Test262Corpus.onDocumentStack {
+            try Self.parse(paths, in: directory, scope: scope, proposals: proposals)
         }
         try #require(result.total > 0)
         #expect(result.failed == 0)
