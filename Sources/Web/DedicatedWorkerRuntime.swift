@@ -154,23 +154,10 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
             let info: ScriptErrorInfo
             let error: JSValue
             if let filename = source {
-                let message: String
-                switch value.inspection {
-                case .error(let name, let text):
-                    message = text.map { name + ": " + jsDisplayText($0) } ?? name
-                case .string(let text): message = jsDisplayText(text)
-                case .object, .array, .function, .proxy: message = "Uncaught exception"
-                default: message = jsDisplayText(value.description)
-                }
-                info = ScriptErrorInfo(
-                    message: message,
-                    filename: filename,
-                    line: UInt32(clamping: position?.line ?? 0),
-                    column: UInt32(clamping: position?.column ?? 0)
-                )
+                info = .describe(value, filename: filename, position: position)
                 error = value
             } else {
-                info = ScriptErrorInfo(message: "Script error.", filename: "", line: 0, column: 0)
+                info = .muted
                 error = .null
             }
             if (try? events.dispatchError(info, error: error)) == true {

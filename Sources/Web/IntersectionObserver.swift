@@ -226,7 +226,7 @@ final class IntersectionObservers {
             }
             do {
                 let entries = try takeRecords(observer, in: bridge)
-                try bridge.context.invoke(
+                try bridge.events.invoke(
                     observer.callback,
                     this: .object(object),
                     arguments: [entries, .object(object)]

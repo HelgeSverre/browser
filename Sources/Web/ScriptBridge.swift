@@ -78,9 +78,10 @@ final class ScriptBridge {
     var eventListeners: ScriptEventListeners { events.listeners }
     var mediaEvents: [ObjectIdentifier: (media: String, matches: Bool)] = [:]
     private var mediaQueryLists: [ScriptMediaQueryList] = []
-    var reportingHandlerError = false
+    private var reportingError = false
+    private var mutedScripts: Set<String> = []
     var reportHandlerDiagnostic: (PageDiagnostic) -> Void = { _ in }
-    var reportException: (Error) -> Void = { _ in }
+    var reportFailure: (Error, JSExceptionDetails?) -> Void = { _, _ in }
     private lazy var mutationObservers = MutationObserverInstaller(bridge: self)
     lazy var intersectionObservers = IntersectionObservers(bridge: self)
     lazy var resizeObservers = ResizeObservers(bridge: self)
@@ -160,6 +161,7 @@ final class ScriptBridge {
         events.installNativeProperties = { [weak self] in self?.installEventProperties(on: $0, for: $1) }
         events.afterCallback = { [weak self] in self?.checkpoint() }
         events.reportException = { [weak self] in self?.reportException($0) }
+        events.reportThrownValue = { [weak self] in self?.reportThrownValue($0) }
         context.promiseRejectionTracker = { [weak self] event in
             guard let self else { return }
             rejections.track(event) { reason in
@@ -238,7 +240,55 @@ final class ScriptBridge {
 
     func evaluate(_ source: String, sourceName: String? = nil, sourceStart: JSSourcePosition? = nil) throws {
         _ = scriptLoader
-        try context.evaluate(source, sourceName: sourceName, sourceStart: sourceStart)
+        _ = try context.reportingExceptions(to: events.reportThrownValue) {
+            try context.evaluate(source, sourceName: sourceName, sourceStart: sourceStart)
+        }
+    }
+
+    func scriptSource(_ response: Response) -> String {
+        let address = response.url.absoluteString
+        // Keep the fetch decision for callbacks that outlive their script.
+        // Redirects can make a same-origin final URL opaque.
+        if !response.isCORS && response.url.isWebAddress
+            && (policy.opaqueOrigin || response.crossedOrigin
+                || !matchesCSPOrigin(response.url, location.url))
+        {
+            mutedScripts.insert(address)
+        }
+        return address
+    }
+
+    func reportException(_ error: Error) {
+        reportFailure(error, context.takeExceptionDetails())
+    }
+
+    /// HTML report an exception. Save the original stack before a listener
+    /// can throw. A nested failure goes to the console without another event.
+    private func reportThrownValue(_ value: JSValue) {
+        let details = context.takeExceptionDetails()
+        let position = details?.frames.lazy.compactMap(\.position).first
+        let muted = position.map { mutedScripts.contains($0.address) } ?? !mutedScripts.isEmpty
+        let info: ScriptErrorInfo =
+            muted
+            ? .muted
+            : .describe(
+                value,
+                filename: position?.address ?? location.url.absoluteString,
+                position: position
+            )
+        do {
+            if try !dispatchWindowError(info, error: muted ? .null : value) { return }
+        } catch {
+            reportException(error)
+        }
+        reportFailure(value.redactedError, details)
+    }
+
+    func dispatchWindowError(_ info: ScriptErrorInfo, error: JSValue = .null) throws -> Bool {
+        guard !reportingError else { return true }
+        reportingError = true
+        defer { reportingError = false }
+        return try events.dispatchError(info, on: window, error: error)
     }
 
     /// HTML restores currentScript after script cleanup, including the
@@ -363,18 +413,25 @@ final class ScriptBridge {
         {
             try audio.deliver(in: self, session: session)
         } else if try !fetches.deliver(before: timers.nextDeadline, now: timers.now(), in: context) {
-            try timers.runNext(in: context)
+            _ = try context.reportingExceptions(to: events.reportThrownValue) {
+                try timers.runNext(in: context)
+                return .undefined
+            }
         }
     }
 
     /// Native callbacks may finish with an empty script stack even while
     /// event dispatch continues. A nested callback returns to its caller first.
     func checkpoint() {
-        guard !context.isExecuting else { return }
+        guard !context.isExecuting, !reportingError else { return }
         defer { if needsLayout { reconcileStyleLinks() } }
         do {
             if needsLayout { try audio.reconcile(in: context) }
-            let result = try context.performMicrotaskCheckpoint { reportException($0) }
+            let result = try context.withExceptionCapture { take in
+                try context.performMicrotaskCheckpoint { error in
+                    if let value = take() { reportThrownValue(value) } else { reportException(error) }
+                }
+            }
             if result.pendingJobs == 0 {
                 for rejection in rejections.drain() { reportException(rejection) }
             }

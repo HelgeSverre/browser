@@ -223,6 +223,60 @@ import Testing
         #expect(page.diagnostics.isEmpty)
     }
 
+    @Test func callbackExceptionsPreserveTheirValuesAndCanBeCanceled() async throws {
+        let session = BrowserSession()
+        let page = Page(
+            html: """
+                <title>x</title><script>
+                  const marker = new TypeError("sample");
+                  window.onerror = function(message, file, line, column, error) {
+                    if (this === window && error === marker && message.includes("TypeError: sample") &&
+                        file === location.href && line > 0 && column > 0) document.title += "h";
+                    return error === marker;
+                  };
+                  addEventListener("error", event => {
+                    if (event instanceof ErrorEvent && event.isTrusted && event.cancelable &&
+                        event.target === window && !event.bubbles && !event.composed) {
+                      if (event.defaultPrevented && event.error === marker) document.title += "e";
+                      if (event.error === null) {
+                        event.preventDefault();
+                        document.title += "n";
+                      }
+                    }
+                  });
+                  queueMicrotask(() => { throw null });
+                  setTimeout(() => { throw marker });
+                  setTimeout(() => document.title += "t");
+                </script>
+                """,
+            url: url
+        )
+        try await page.prepare(session: session)
+        _ = try await page.runDueTask(session: session)
+        _ = try await page.runDueTask(session: session)
+        #expect(page.title == "xnhet")
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.console.snapshot.isEmpty)
+    }
+
+    @Test func errorsDuringErrorReportingDoNotRedispatchOrReplaceTheOriginal() async throws {
+        let page = Page(
+            html: """
+                <title>x</title><script>
+                  window.onerror = () => { document.title += "e"; throw new Error("inner"); };
+                  document.addEventListener("check", () => { throw new RangeError("outer"); });
+                  document.addEventListener("check", () => document.title += "c");
+                  document.dispatchEvent(new Event("check"));
+                </script>
+                """,
+            url: url
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.title == "xec")
+        #expect(page.console.snapshot.map(\.message) == ["inner", "outer"])
+        #expect(page.console.snapshot.map(\.position?.line) == [2, 3])
+    }
+
     @Test func invalidHandlerCanBeReplacedWhileReportingItsSyntaxError() async throws {
         let page = Page(
             html: """

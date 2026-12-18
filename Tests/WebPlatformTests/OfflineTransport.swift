@@ -25,15 +25,22 @@ final class OfflineTransport: OfflineFixtureTransport, @unchecked Sendable {
             return Data(
                 """
                 setup({output: false});
-                add_completion_callback(function(tests, status) {
-                    document.title = JSON.stringify({
-                        status: status.status,
-                        message: status.message,
-                        tests: tests.map(function(t) {
-                            return {name: t.name, status: t.status, message: t.message};
-                        })
+                (function() {
+                    let allowsUncaught = false;
+                    add_start_callback(function(properties) {
+                        allowsUncaught = properties.allow_uncaught_exception === true;
                     });
-                });
+                    add_completion_callback(function(tests, status) {
+                        document.title = JSON.stringify({
+                            status: status.status,
+                            message: status.message,
+                            allowsUncaught: allowsUncaught,
+                            tests: tests.map(function(t) {
+                                return {name: t.name, status: t.status, message: t.message};
+                            })
+                        });
+                    });
+                })();
                 """.utf8
             )
         }

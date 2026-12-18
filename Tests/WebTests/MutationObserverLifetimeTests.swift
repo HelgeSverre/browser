@@ -71,8 +71,9 @@ import Testing
             html: """
                 <script>
                   const target = document.body;
+                  window.onerror = () => { document.title = "reported/"; };
                   const first = new MutationObserver(() => { throw new Error("failed"); });
-                  const second = new MutationObserver(() => { document.title = "delivered"; });
+                  const second = new MutationObserver(() => { document.title += "delivered"; });
                   first.observe(target, { childList: true });
                   second.observe(target, { childList: true });
                   target.append("value");
@@ -82,7 +83,7 @@ import Testing
         )
         try await page.prepare(session: BrowserSession())
         #expect(page.diagnostics == [.scriptRuntimeFailure])
-        #expect(page.title == "delivered")
+        #expect(page.title == "reported/delivered")
     }
 
     @Test func removalQueuesTransientCleanupEvenWithoutChildListRecords() async throws {
