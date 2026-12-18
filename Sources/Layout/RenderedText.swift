@@ -214,7 +214,7 @@ final class RenderedText {
             let initialRun = ordered.count
             let id = ObjectIdentifier(box.node)
             guard !box.isGenerated, let frame = frames[id],
-                !["hidden", "collapse"].contains(box["visibility"]),
+                !box.isHidden,
                 box.groupEffects?.opacity != 0
             else { return }
             let fixed = fixed || box.positioning == .fixed

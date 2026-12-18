@@ -1097,7 +1097,7 @@ private struct InlineLineAccumulator {
                 let paintX = x + paintShift + leading
                 let visibleGroup = !openGroups.contains { $0.group.effects.opacity == 0 }
                 let owner = interactionOwner(for: box.node) ?? interactionOwner(for: container.node)
-                let visible = visibleGroup && !["hidden", "collapse"].contains(box["visibility"])
+                let visible = visibleGroup && !box.isHidden
                 let generated = box.node.parent?.tag == "#generated"
                 var remaining = string.utf8.count
                 let advance = engine.textWidth(string, box: box, spacing: spacing) {
@@ -1208,7 +1208,7 @@ private struct InlineLineAccumulator {
             container.decoratedInlines.insert(ObjectIdentifier(box.node))
             container.interactionFragments.append((rect, owner))
         }
-        guard !["hidden", "collapse"].contains(box["visibility"]) else { return }
+        guard !box.isHidden else { return }
         let space = PaintSpace(scale: engine.scale)
         let painted = rect.offsetBy(dx: shift, dy: 0)
         let radii = box.cornerRadii(in: painted.size, slice: slice)

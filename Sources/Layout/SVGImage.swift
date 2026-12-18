@@ -148,12 +148,12 @@ package enum SVGImage {
         let stroke = style.stroke
         if let fill {
             context.addPath(path)
-            context.setFillColor(svgCGColor(fill.with(alpha: fill.w * style.fillOpacity)))
+            context.setFillColor(fill.with(alpha: fill.w * style.fillOpacity).cgColor)
             context.drawPath(using: style.fillRule == .evenOdd ? .eoFill : .fill)
         }
         if let stroke, style.strokeWidth > 0 {
             context.addPath(path)
-            context.setStrokeColor(svgCGColor(stroke.with(alpha: stroke.w * style.strokeOpacity)))
+            context.setStrokeColor(stroke.with(alpha: stroke.w * style.strokeOpacity).cgColor)
             context.setLineWidth(CGFloat(style.strokeWidth))
             context.setLineCap(style.lineCap)
             context.setLineJoin(style.lineJoin)
@@ -351,15 +351,6 @@ private func svgNumber(_ value: String?) -> Double? {
 
 extension SIMD4 where Scalar == Float {
     fileprivate func with(alpha: Float) -> Color { Color(x, y, z, alpha) }
-}
-
-private func svgCGColor(_ color: Color) -> CGColor {
-    CGColor(
-        srgbRed: CGFloat(max(0, min(1, color.x))),
-        green: CGFloat(max(0, min(1, color.y))),
-        blue: CGFloat(max(0, min(1, color.z))),
-        alpha: CGFloat(max(0, min(1, color.w)))
-    )
 }
 
 private struct Transform {

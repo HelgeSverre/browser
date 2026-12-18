@@ -606,6 +606,19 @@ final class Box {
     }
 
     subscript(_ key: String) -> String { style[key] ?? "" }
+
+    static func isVisibilityHidden(_ visibility: String?) -> Bool {
+        visibility == "hidden" || visibility == "collapse"
+    }
+
+    var isHidden: Bool { Self.isVisibilityHidden(style["visibility"]) }
+
+    func resolvedColor(_ property: String, fallback: Color? = nil) -> Color? {
+        let raw = self[property]
+        guard !raw.isEmpty else { return fallback }
+        if raw.lowercased() == "currentcolor" { return color }
+        return parseColor(raw) ?? fallback
+    }
     var lengths: CSSLength {
         CSSLength(
             fontSize: fontSize,
