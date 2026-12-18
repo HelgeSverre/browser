@@ -84,12 +84,23 @@ extension ScriptBridge {
             return nil
         }
         if node === document { return parent }
-        // Reading the embedded response or its final URL would disclose child state.
-        let url = location.documentURL
-        let base = documentBaseURL.flatMap { URL(string: $0.href) } ?? url
-        let declared = InlineFrameSource(node).declaredURL(relativeTo: base, inheriting: url)
-        let opaque = policy.opaqueOrigin || FrameSandbox.parse(node["sandbox"])?.preservesOrigin != true
-        let inherited = parent.inherited(for: declared, allow: node["allow"], src: declared, opaque: opaque)
-        return ClientHintPolicy(url: declared, inherited: inherited, opaque: opaque)
+        // The declared origin depends only on the attributes, even if the
+        // loader cannot support some of the other sandbox flags.
+        guard !policy.opaqueOrigin else { return nil }
+        if let sandbox = node["sandbox"], !classTokens(sandbox.asciiLowercased).contains("allow-same-origin")
+        {
+            return nil
+        }
+        let declared: URL
+        if case .external(let source) = InlineFrameSource(node),
+            let record = URLRecord.parse(source, base: documentBaseURL)
+        {
+            guard record.origin != "null", let origin = URL(string: record.origin) else { return nil }
+            declared = origin
+        } else {
+            declared = location.documentURL
+        }
+        let inherited = parent.inherited(for: declared, allow: node["allow"], src: declared)
+        return ClientHintPolicy(url: declared, inherited: inherited)
     }
 }

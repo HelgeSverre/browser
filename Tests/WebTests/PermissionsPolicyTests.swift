@@ -45,6 +45,9 @@ struct PermissionsPolicyTests {
                   const frame = document.createElement("iframe"), p = frame.permissionsPolicy;
                   const hint = "ch-ua-arch";
                   const states = [p.getAllowlistForFeature(hint)];
+                  frame.src = URL.createObjectURL(new Blob());
+                  states.push(p.allowsFeature(hint));
+                  URL.revokeObjectURL(frame.src);
                   frame.src = "https://cdn.test/content";
                   states.push(p.allowsFeature(hint));
                   frame.allow = hint;
@@ -53,6 +56,8 @@ struct PermissionsPolicyTests {
                   states.push(p.allowedFeatures().includes(hint));
                   frame.srcdoc = "";
                   states.push(p.getAllowlistForFeature(hint));
+                  frame.sandbox = "allow-popups ALLOW-SAME-ORIGIN";
+                  states.push(p.allowsFeature(hint));
                   frame.sandbox = "allow-scripts";
                   states.push(p.allowedFeatures().length);
                   const doc = document.permissionsPolicy;
@@ -88,6 +93,6 @@ struct PermissionsPolicyTests {
             network: DocumentNetwork(navigation: nil),
             timeOrigin: .now
         )
-        #expect(page.title == "https://page.test|false|https://cdn.test|false|https://page.test|0")
+        #expect(page.title == "https://page.test|true|false|https://cdn.test|false|https://page.test|true|0")
     }
 }
