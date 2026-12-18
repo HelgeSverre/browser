@@ -236,6 +236,7 @@ extension ScriptBridge {
         installShadowHost(on: prototype)
         installElementSelectors(on: prototype)
         installClientRects(on: prototype)
+        installAdjacentInsertion(on: prototype)
         for (name, outer) in [("innerHTML", false), ("outerHTML", true)] {
             prototype.accessor(
                 name,
@@ -279,20 +280,76 @@ extension ScriptBridge {
         }
     }
 
+    private func installAdjacentInsertion(on prototype: JSHostInterface) {
+        enum Content {
+            case node(Node)
+            case html(String)
+        }
+        for method in ["insertAdjacentHTML", "insertAdjacentElement", "insertAdjacentText"] {
+            prototype.method(method, length: 2) { [weak self] receiver, arguments in
+                guard let self else { return .undefined }
+                let element = try wrappedElement(from: receiver)
+                guard arguments.count >= 2 else { throw JSError.type("Missing argument to \(method)") }
+                let position = try context.string(arguments[0]).asciiLowercased
+                // Conversion can move the receiver and takes precedence over position errors.
+                let content: Content
+                switch method {
+                case "insertAdjacentHTML": content = .html(try context.string(arguments[1]))
+                case "insertAdjacentElement": content = .node(try wrappedElement(from: arguments[1]))
+                default: content = .node(Node(tag: "#text", domData: try context.domString(arguments[1])))
+                }
+
+                let parent: Node
+                let insertion: Node.ChildInsertion
+                switch position {
+                case "beforebegin", "afterend":
+                    if case .html = content, element.parent == nil || element.parent?.tag == "#document" {
+                        throw JSHostException("NoModificationAllowedError", "Cannot insert markup here")
+                    }
+                    guard let owner = element.parent else {
+                        return method == "insertAdjacentElement" ? .null : .undefined
+                    }
+                    parent = owner
+                    insertion = .before(position == "beforebegin" ? element : element.nextSibling)
+                case "afterbegin", "beforeend":
+                    parent = element
+                    insertion = position == "afterbegin" ? .prepend : .before(nil)
+                default:
+                    throw JSHostException("SyntaxError", "Invalid adjacent insertion position")
+                }
+
+                let child: Node
+                switch content {
+                case .node(let node): child = node
+                case .html(let source):
+                    child = parseInertHTML(
+                        source,
+                        fragmentContext: markupContext(for: parent, adjacent: true)
+                    )
+                }
+                try insertChildren([child], into: parent, at: insertion)
+                return method == "insertAdjacentElement" ? arguments[1] : .undefined
+            }
+        }
+    }
+
+    /// The HTML fragment parser needs an element context. Adjacent insertion
+    /// also substitutes a body when inserting into an HTML root element.
+    private func markupContext(for parent: Node, adjacent: Bool) -> Node {
+        if parent.isDocumentFragment || (adjacent && parent.namespace == .html && parent.tag == "html") {
+            let body = Node(tag: "body")
+            body.ownerDocument = parent.nodeDocument
+            return body
+        }
+        return parent
+    }
+
     private func replaceMarkup(of element: Node, with source: String) throws {
         guard let parent = element.parent else { return }
         guard parent.tag != "#document" else {
             throw JSHostException("NoModificationAllowedError", "Cannot replace a document element")
         }
-        // HTML §8.5.6. A fragment has no tag to supply the parsing context.
-        let context: Node
-        if parent.isDocumentFragment {
-            context = Node(tag: "body")
-            context.ownerDocument = element.nodeDocument
-        } else {
-            context = parent
-        }
-        let fragment = parseInertHTML(source, fragmentContext: context)
+        let fragment = parseInertHTML(source, fragmentContext: markupContext(for: parent, adjacent: false))
         try insertChildren([fragment], into: parent, at: .replace(element))
     }
 
