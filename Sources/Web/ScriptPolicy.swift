@@ -8,6 +8,7 @@ import Networking
 /// require verification before they can authorize a script.
 struct ScriptPolicy: Sendable {
     var network: DocumentNetwork?
+    var blobURLs = BlobURLStore.Environment()
     let isSecureContext: Bool
     private let documentURL: URL
     private var sourceLists: [CSPSourceList] = []

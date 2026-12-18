@@ -1,17 +1,26 @@
 import Foundation
 import Synchronization
 
+struct StoragePartition: Hashable, Sendable {
+    let origin: String
+    let topLevel: String
+    let crossOriginAncestor: Bool
+
+    init?(_ url: URL, ancestors: [URL]) {
+        guard let origin = HTTPOrigin(url), let top = HTTPOrigin(ancestors.last ?? url) else { return nil }
+        self.origin = origin.serialized
+        topLevel = top.serialized
+        // An intervening third party must not regain first-party access by
+        // embedding a document from the outermost origin.
+        crossOriginAncestor = ancestors.contains { HTTPOrigin($0) != top }
+    }
+}
+
 /// Synchronous operations from different document realms share the session's map.
 /// No script callbacks, including argument conversions, run under this lock.
 package final class LocalStorage: Sendable {
     // The Storage Standard recommends 5 MiB per localStorage bottle.
     private static let bucketBytes = 5 * 1024 * 1024
-
-    fileprivate struct Partition: Hashable {
-        let origin: String
-        let topLevel: String
-        let crossOriginAncestor: Bool
-    }
 
     // Swift String equality folds canonically equivalent spellings. Storage
     // keys must distinguish the exact sequence of code units instead.
@@ -35,29 +44,22 @@ package final class LocalStorage: Sendable {
     }
 
     private struct State {
-        var buckets: [Partition: Bucket] = [:]
+        var buckets: [StoragePartition: Bucket] = [:]
     }
 
     private let state = Mutex(State())
 
     package func area(for url: URL, ancestors: [URL]) -> Area? {
-        guard let origin = HTTPOrigin(url), let top = HTTPOrigin(ancestors.last ?? url) else { return nil }
-        // An intervening third party must not regain first-party access by
-        // embedding a document from the outermost origin.
-        let partition = Partition(
-            origin: origin.serialized,
-            topLevel: top.serialized,
-            crossOriginAncestor: ancestors.contains { HTTPOrigin($0) != top }
-        )
+        guard let partition = StoragePartition(url, ancestors: ancestors) else { return nil }
         return Area(store: self, partition: partition)
     }
 
     /// Handles remain live across clear and removal.
     package final class Area: Sendable {
         private let store: LocalStorage
-        private let partition: Partition
+        private let partition: StoragePartition
 
-        fileprivate init(store: LocalStorage, partition: Partition) {
+        fileprivate init(store: LocalStorage, partition: StoragePartition) {
             self.store = store
             self.partition = partition
         }

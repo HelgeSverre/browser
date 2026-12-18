@@ -156,6 +156,7 @@ public actor BrowserSession {
     /// URLSession still manages connections and multiplexing for each host.
     package nonisolated let requestConcurrency: Int
     package nonisolated let localStorage = LocalStorage()
+    package nonisolated let blobURLs = BlobURLStore()
     package nonisolated let downloadTransfers = DownloadTransfers()
 
     public init() {
