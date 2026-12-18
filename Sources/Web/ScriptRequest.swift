@@ -295,14 +295,10 @@ final class ScriptRequest: JSReferenceHolder {
             options.cache == "default"
         else { throw JSError.type("Unsupported fetch options") }
 
-        // The transport can send a UTF-8 text POST to the same origin.
-        // Never silently turn other requests into a GET or change their content type.
+        // Only buffered uploads can be replayed across redirects by this transport.
         guard body == nil || bytes != nil else { throw JSError.type("Unsupported streaming upload") }
         guard let method = FetchMethod(options.method, body: bytes) else {
             throw JSError.type("Unsupported fetch method")
-        }
-        guard bytes == nil || headers.get("content-type") == FetchHeader.textContentType else {
-            throw JSError.type("Unsupported POST content type")
         }
         let client = settings.client
         let referrer: RequestReferrer?
