@@ -97,7 +97,7 @@ private func skipCSSWhitespace(_ source: String, _ index: inout String.Index) {
     while index < source.endIndex, isCSSWhitespace(source[index]) { index = source.index(after: index) }
 }
 
-private func quotedString(in source: String, from opening: String.Index) -> (
+func quotedString(in source: String, from opening: String.Index) -> (
     value: String, end: String.Index
 )? {
     let quote = source[opening]

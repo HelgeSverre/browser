@@ -8,6 +8,8 @@ public struct StyleSheet: Sendable {
     private let rulesByKey: [String: [SelectorRule]]
     package let fontFaces: [FontFaceRule]
     private let registrationRules: [RegisteredPropertyRule]
+    private let keyframeRules: [KeyframesRule]
+    private var keyframes: [String: KeyframesRule]
     private var registeredProperties: [String: PropertyRegistration]
     package private(set) var userActions: UserActionState = []
     private var generatedElements = Set<String>()
@@ -44,6 +46,7 @@ public struct StyleSheet: Sendable {
         updated.viewportWidth = width
         updated.shadowSheets = shadowSheets.mapValues { $0.resized(to: width) }
         updated.registeredProperties = Self.activeRegistrations(updated.registrationRules, at: width)
+        updated.keyframes = KeyframesRule.active(keyframeRules, at: width)
         return updated
     }
 
@@ -53,6 +56,9 @@ public struct StyleSheet: Sendable {
         guard width != viewportWidth else { return false }
         if shadowSheets.values.contains(where: { $0.mediaChanges(at: width) }) { return true }
         if registeredProperties != Self.activeRegistrations(registrationRules, at: width) { return true }
+        if keyframeRules.contains(where: { $0.media?.matches(viewportWidth) != $0.media?.matches(width) }) {
+            return true
+        }
         return rulesByKey.values.contains { rules in
             rules.contains { rule in
                 guard let media = rule.media else { return false }
@@ -66,6 +72,8 @@ public struct StyleSheet: Sendable {
         let parsed = CSSParser(css, viewportWidth: viewportWidth).parse()
         fontFaces = parsed.fontFaces
         registrationRules = parsed.registrations
+        keyframeRules = parsed.keyframes
+        keyframes = KeyframesRule.active(keyframeRules, at: viewportWidth)
         registeredProperties = Self.activeRegistrations(parsed.registrations, at: viewportWidth)
         rulesByKey = Self.index(parsed.rules, actions: &userActions, generated: &generatedElements)
     }
@@ -101,6 +109,8 @@ public struct StyleSheet: Sendable {
         let ua = CSSParser(userAgentCSS, viewportWidth: viewportWidth).parse(origin: .userAgent)
         fontFaces = ua.fontFaces + author.fontFaces
         registrationRules = ua.registrations + author.registrations
+        keyframeRules = ua.keyframes + author.keyframes
+        keyframes = KeyframesRule.active(keyframeRules, at: viewportWidth)
         registeredProperties = Self.activeRegistrations(registrationRules, at: viewportWidth)
         rulesByKey = Self.index(ua.rules + author.rules, actions: &userActions, generated: &generatedElements)
     }
@@ -282,6 +292,33 @@ public struct StyleSheet: Sendable {
     /// Returns computed textual values. Custom properties are included so a caller can inherit them.
     public func style(for node: Node, inheriting parent: [String: String] = [:]) -> [String: String] {
         style(for: match(node), inheriting: parent)
+    }
+
+    package func opacityAnimations(for node: Node, style: [String: String]) -> [OpacityAnimation] {
+        guard let names = style["animation-name"], names.lowercased() != "none",
+            style["display"]?.lowercased() != "none"
+        else { return [] }
+        // Animation declarations lose to !important. The computed string alone
+        // cannot tell us the priority or the tree scope of the winning name.
+        let matched = match(node)
+        var candidates = cascadeCandidates(for: matched) {
+            $0.name == "opacity" || $0.name == "animation-name" || $0.name == "all"
+        }
+        if let resets = candidates.removeValue(forKey: "all") {
+            candidates["opacity", default: []] += resets
+            candidates["animation-name", default: []] += resets
+        }
+        guard Candidate.winner(candidates["opacity"] ?? [])?.important != true else { return [] }
+        var scope = matched.scope
+        if Candidate.winner(candidates["animation-name"] ?? [])?.fromHost == true {
+            scope = node.shadowRoot.map(ObjectIdentifier.init)
+        }
+        let sheet = scope.flatMap { shadowSheets[$0] } ?? self
+        return Self.animations(
+            style: style,
+            rules: sheet.keyframes,
+            registrations: sheet.registeredProperties
+        )
     }
 
     /// Selector matches depend on the DOM. Keep them separate from media
@@ -539,12 +576,14 @@ public struct StyleSheet: Sendable {
             let inherited = inheritedProperties.contains(name) ? parent[name] : nil
             if declaration.pendingShorthand == nil,
                 name == "image-rendering" || name == "overflow-x" || name == "overflow-y"
-                    || name == "text-overflow"
+                    || name == "text-overflow" || name.hasPrefix("animation-")
+                    || name.hasPrefix("transition-")
             {
                 let resolved = resolver.resolve(name).flatMap { CSSPropertyValue.normalized($0, for: name) }
                 switch resolved {
                 case "initial": result[name] = nil
-                case "inherit", "unset", nil: result[name] = inherited
+                case "inherit": result[name] = parent[name]
+                case "unset", nil: result[name] = inherited
                 default: result[name] = resolved
                 }
                 continue
@@ -807,11 +846,13 @@ struct ParsedStyleSheet: Sendable {
     var styleRules: [CSSRule] = []
     var rules: [Rule] = []
     var registrations: [RegisteredPropertyRule] = []
+    var keyframes: [KeyframesRule] = []
     var fontFaces: [FontFaceRule] = []
 
     static func += (lhs: inout ParsedStyleSheet, rhs: ParsedStyleSheet) {
         lhs.rules += rhs.rules
         lhs.registrations += rhs.registrations
+        lhs.keyframes += rhs.keyframes
         lhs.fontFaces += rhs.fontFaces
     }
 }
@@ -846,6 +887,10 @@ package struct ParsedAuthorStyleSheet: Sendable {
         for i in result.rules.indices where result.rules[i].layer != .unlayered {
             let path = result.rules[i].layer.path.map { ids[$0] }
             result.rules[i].layer = Layer(path: path)
+        }
+        for i in result.keyframes.indices where result.keyframes[i].layer != .unlayered {
+            let path = result.keyframes[i].layer.path.map { ids[$0] }
+            result.keyframes[i].layer = Layer(path: path)
         }
         return result
     }
