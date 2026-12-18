@@ -29,6 +29,7 @@ final class ScriptBridge {
     var workers: WorkerHost?
     var policy: ScriptPolicy
     var submitForm: ((Node) throws -> Void)?
+    var constructingForms = Set<ObjectIdentifier>()
     private var rejections = JSPendingRejections<PageConsole.Rejection>(limit: .max)
     var cachedNames: [String: [Node]]?
     var needsLayout = false {

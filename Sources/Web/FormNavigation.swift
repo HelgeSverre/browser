@@ -37,11 +37,18 @@ struct PlannedSubmission {
 }
 
 extension Page {
-    func planSubmission(_ form: Node, policy: ScriptPolicy) {
+    func planSubmission(_ form: Node, bridge: ScriptBridge) throws {
         guard permitsForms, !url.isFileURL,
-            let submission = FormSubmission(form: form, documentURL: url, baseURL: linkBaseURL)
+            let data = try bridge.constructFormData(form),
+            form.root(composed: true) === document,
+            let submission = FormSubmission(
+                form: form,
+                documentURL: url,
+                baseURL: linkBaseURL,
+                entries: data.entries
+            )
         else { return }
-        let request = FormNavigation(submission, from: self, form: form, policy: policy)
+        let request = FormNavigation(submission, from: self, form: form, policy: bridge.policy)
         guard request.allows(request.url) else { return }
         let frame: Node?
         switch submission.target.asciiLowercased {

@@ -28,12 +28,18 @@ extension Node {
     }
 
     package var formControls: [Node] {
+        formControls(includingImage: nil)
+    }
+
+    package func formControls(includingImage submitter: Node?) -> [Node] {
         // All explicit associations to this form resolve the same ID. Check
         // the first match once per read, including possible non-form matches.
         let id = self["id"]
         lazy var ownsID = id.map { firstElementInTree(withID: $0) === self } ?? false
         return root(composed: false).descendants.filter { control in
-            guard control.isListedControl, control.tag != "input" || control.inputType != "image" else {
+            guard control.isListedControl,
+                control === submitter || control.tag != "input" || control.inputType != "image"
+            else {
                 return false
             }
             let owner = control.formOwner { reference in

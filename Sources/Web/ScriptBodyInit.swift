@@ -7,11 +7,16 @@ import Networking
 enum ScriptBodyInit {
     case part(ScriptBlob.Part)
     case query(URLQuery)
+    case form(ScriptFormData)
 
     init?(_ value: JSValue, in context: JSContext) throws {
         switch value {
         case .undefined, .null: return nil
         case .object(let object):
+            if let form = object.hostState as? ScriptFormData {
+                self = .form(form)
+                return
+            }
             if let query = object.hostState as? URLQuery {
                 self = .query(query)
                 return
@@ -23,6 +28,10 @@ enum ScriptBodyInit {
 
     func extract(in context: JSContext, headers: ScriptHeaders) throws -> Data {
         switch self {
+        case .form(let form):
+            let body = FormDataCodec.multipart(form.entries)
+            try headers.defaultContentType(body.contentType)
+            return body.data
         case .query(let query):
             try headers.defaultContentType("application/x-www-form-urlencoded;charset=UTF-8")
             return Data(query.serialized.utf8)
@@ -40,7 +49,7 @@ enum ScriptBodyInit {
     static func installReaders(
         on interface: JSHostInterface,
         in context: JSContext,
-        blobPrototype: JSObject? = nil,
+        blobPrototype: ScriptBlob.Prototypes? = nil,
         consume:
             @escaping (JSValue, @escaping (Result<Data, any Error>, String?) throws -> Void) throws -> Void
     ) {
@@ -75,11 +84,17 @@ enum ScriptBodyInit {
         install("text") { context, promise, bytes, _ in
             try context.resolve(promise, with: .string(decodeText(bytes)))
         }
-        // Blob shares the byte and text readers. Only Fetch bodies expose blob() and json().
+        // Blob shares the byte and text readers. The remaining readers are specific to Fetch.
         guard let blobPrototype else { return }
+        install("formData") { context, promise, bytes, contentType in
+            let entries = try FormDataCodec.parse(bytes, contentType: contentType)
+            let form = context.makeHostObject(prototype: blobPrototype.formData)
+            form.hostState = ScriptFormData(entries, in: context, filePrototype: blobPrototype.file)
+            try context.resolve(promise, with: .object(form))
+        }
         install("blob") { context, promise, bytes, contentType in
             let type = Response.serializedMediaType(contentType)
-            let blob = ScriptBlob.value(bytes: bytes, type: type, prototype: blobPrototype, in: context)
+            let blob = ScriptBlob.value(bytes: bytes, type: type, prototype: blobPrototype.blob, in: context)
             try context.resolve(promise, with: blob)
         }
         install("json") { context, promise, bytes, _ in

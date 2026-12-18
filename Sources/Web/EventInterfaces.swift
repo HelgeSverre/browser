@@ -22,6 +22,7 @@ final class EventInterfaces {
     private(set) lazy var ports = MessagePorts(context: context, events: self)
     private let uiFields = UIEventFields()
     private let clipboardData = EventAttribute("clipboardData")
+    private let formData = EventAttribute("formData")
     private let oldURL = EventAttribute("oldURL")
     private let newURL = EventAttribute("newURL")
     private let errorFields = ErrorEventFields()
@@ -41,6 +42,7 @@ final class EventInterfaces {
     private lazy var keyboardPrototype = installEvent("KeyboardEvent")
     private lazy var inputPrototype = installEvent("InputEvent")
     private lazy var clipboardPrototype = installEvent("ClipboardEvent")
+    private lazy var formDataPrototype = installEvent("FormDataEvent")
     private lazy var transferPrototype = ScriptDataTransfer.install(in: context)
     private lazy var mousePrototype = installEvent("MouseEvent")
     private lazy var messagePrototype = installEvent("MessageEvent")
@@ -93,6 +95,7 @@ final class EventInterfaces {
         _ = messagePrototype
         _ = errorPrototype
         if isWindow {
+            _ = formDataPrototype
             _ = hashChangePrototype
             _ = transferPrototype
             _ = clipboardPrototype
@@ -191,6 +194,13 @@ final class EventInterfaces {
         try dispatch(event, on: receiver, prototype: hashChangePrototype) { object in
             oldURL.slot[object] = .string(old.absoluteString)
             newURL.slot[object] = .string(new.absoluteString)
+        }
+    }
+
+    func dispatchFormData(_ data: JSValue, on receiver: JSObject) throws {
+        let event = DOMEvent(type: "formdata", bubbles: true)
+        try dispatch(event, on: receiver, prototype: formDataPrototype) { object in
+            formData.slot[object] = data
         }
     }
 
@@ -301,7 +311,7 @@ final class EventInterfaces {
         let ui = inheritsUI || name == "UIEvent"
         let interface = context.installHostInterface(
             name,
-            length: 1,
+            length: name == "FormDataEvent" ? 2 : 1,
             inheriting: name == "Event" ? nil : (inheritsUI ? uiPrototype : eventPrototype)
         ) {
             [weak self] object, arguments in
@@ -322,6 +332,11 @@ final class EventInterfaces {
             )
             event.composed = try member("composed").isTruthy
             event.isTrusted = false
+            if name == "FormDataEvent" {
+                let data = try member("formData")
+                _ = try ScriptFormData.require(data)
+                formData.slot[object] = data
+            }
             if name == "HashChangeEvent" {
                 newURL.slot[object] = .string(try context.eventString(member("newURL")))
                 oldURL.slot[object] = .string(try context.eventString(member("oldURL")))
@@ -386,6 +401,10 @@ final class EventInterfaces {
             return interface.prototype
         }
         if name == "ProgressEvent" { return interface.prototype }
+        if name == "FormDataEvent" {
+            formData.install(on: interface)
+            return interface.prototype
+        }
         if name == "HashChangeEvent" {
             oldURL.install(on: interface)
             newURL.install(on: interface)

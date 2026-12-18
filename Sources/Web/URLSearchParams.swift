@@ -67,71 +67,11 @@ extension URLQuery {
                 return .undefined
             }
         }
-        installIteration(interface, in: context)
+        context.installPairIteration("URLSearchParams", on: interface, require: require) { query, index in
+            guard query.pairs.indices.contains(index) else { return nil }
+            let pair = query.pairs[index]
+            return (pair.name, .string(pair.value))
+        }
         return interface.prototype
-    }
-
-    private final class Cursor {
-        var query: URLQuery?
-        var index = 0
-        let method: String
-
-        init(_ query: URLQuery, method: String) {
-            self.query = query
-            self.method = method
-        }
-    }
-
-    private static func installIteration(_ interface: JSHostInterface, in context: JSContext) {
-        let iterator = context.makeHostIteratorPrototype("URLSearchParams Iterator")
-        iterator.method("next", length: 0) { [weak context] receiver, _ in
-            guard let context, case .object(let object) = receiver, let cursor = object.hostState as? Cursor
-            else {
-                throw JSError.type("Expected a URLSearchParams iterator")
-            }
-            let result = try context.makeObject()
-            if let query = cursor.query, cursor.index < query.pairs.count {
-                let pair = query.pairs[cursor.index]
-                cursor.index += 1
-                result["done"] = .boolean(false)
-                switch cursor.method {
-                case "keys": result["value"] = .string(pair.name)
-                case "values": result["value"] = .string(pair.value)
-                default: result["value"] = try context.makeArray([.string(pair.name), .string(pair.value)])
-                }
-            } else {
-                cursor.query = nil
-                result["done"] = .boolean(true)
-                result["value"] = .undefined
-            }
-            return .object(result)
-        }
-        let prototype = iterator.prototype
-        for method in ["entries", "keys", "values"] {
-            interface.method(method, length: 0) { [weak context] receiver, _ in
-                guard let context else { throw JSError.host("Context closed") }
-                let object = context.makeHostObject(prototype: prototype)
-                object.hostState = Cursor(try require(receiver), method: method)
-                return .object(object)
-            }
-        }
-        context.installIterator(on: interface.prototype, method: "entries")
-        interface.method("forEach", length: 1) { [weak context] receiver, args in
-            guard let context else { throw JSError.host("Context closed") }
-            let query = try require(receiver)
-            let callback = try context.callback(from: args.first ?? .undefined)
-            var index = 0
-            while index < query.pairs.count {
-                try context.hostIterationStep()
-                let pair = query.pairs[index]
-                index += 1
-                _ = try context.invokeCallback(
-                    callback,
-                    this: args.dropFirst().first ?? .undefined,
-                    arguments: [.string(pair.value), .string(pair.name), receiver]
-                )
-            }
-            return .undefined
-        }
     }
 }
