@@ -97,7 +97,12 @@ extension Engine {
                     width = max(width, textWidth(String(cluster), box: box))
                 }
             } else {
-                width = max(width, textWidth(word, box: box))
+                var start = word.startIndex
+                for end in hyphenBreaks(in: word) {
+                    width = max(width, textWidth(String(word[start..<end]), box: box))
+                    start = end
+                }
+                width = max(width, textWidth(String(word[start...]), box: box))
             }
         }
         return width
@@ -374,6 +379,43 @@ private struct InlineWhitespace {
     var wraps: Bool { wrapMode != "nowrap" }
 }
 
+// CSS Text §5.3: visible hyphens are ordinary line break opportunities,
+// including under hyphens:none. Restrict the platform's UAX #14 boundaries
+// to intraword hyphens, keeping word-initial hyphens with the next letter.
+private func hyphenBreaks(in word: String) -> [String.Index] {
+    guard word.unicodeScalars.contains(where: { $0 == "-" || $0 == "\u{2010}" }) else { return [] }
+    guard
+        let tokenizer = CFStringTokenizerCreate(
+            nil,
+            word as CFString,
+            CFRangeMake(0, word.utf16.count),
+            kCFStringTokenizerUnitLineBreak,
+            Locale(identifier: "und") as CFLocale
+        )
+    else { return [] }
+    var breaks: [String.Index] = []
+    for index in word.indices.dropFirst() where word[index] == "-" || word[index] == "\u{2010}" {
+        let after = word.index(after: index)
+        guard after < word.endIndex else { break }
+        let before = word[word.index(before: index)]
+        guard before.isLetter || before.unicodeScalars.first?.properties.generalCategory == .decimalNumber
+        else { continue }
+
+        // CSS allows an alphanumeric prefix followed by a hyphen-minus and
+        // digits, where untailored LB25 would keep a signed number together.
+        let offset = index.utf16Offset(in: word)
+        CFStringTokenizerGoToTokenAtIndex(tokenizer, offset)
+        let token = CFStringTokenizerGetCurrentTokenRange(tokenizer)
+        if token.location + token.length == offset + 1
+            || (word[index] == "-"
+                && word[after].unicodeScalars.first?.properties.generalCategory == .decimalNumber)
+        {
+            breaks.append(after)
+        }
+    }
+    return breaks
+}
+
 private enum InlinePiece {
     case word(String)
     case space(Character?, Character?)
@@ -592,6 +634,19 @@ private struct InlineLineAccumulator {
         }
         let itemWidth = measure(item)
         let doesWrap = engine.whitespaceMode(of: item.box).wraps
+        let kern = item.text == nil ? 0 : engine.kerning(from: precedingText, to: item.text)
+        if doesWrap, used + kern + itemWidth > width, let text = item.text?.text {
+            let breaks = hyphenBreaks(in: text)
+            if !breaks.isEmpty {
+                addHyphenated(item, text: text, ends: breaks + [text.endIndex])
+                return
+            }
+        }
+        addUnbreakable(item, itemWidth: itemWidth, doesWrap: doesWrap, kern: kern)
+    }
+
+    private mutating func addUnbreakable(_ item: InlineItem, itemWidth: Double, doesWrap: Bool, kern: Double)
+    {
         if doesWrap, itemWidth + used > width, width > 0, item.box.canBreakLongWords(),
             items.allSatisfy(\.isOpeningEdge),
             case .text(let text, let box, _, let context, let spacing) = item
@@ -612,7 +667,6 @@ private struct InlineLineAccumulator {
             }
             return
         }
-        let kern = item.text == nil ? 0 : engine.kerning(from: precedingText, to: item.text)
         if doesWrap, !items.isEmpty, used + kern + itemWidth > width {
             if item.isSpace {
                 // A collapsed space at the beginning of a wrapped line is
@@ -621,13 +675,7 @@ private struct InlineLineAccumulator {
                 return
             }
             if let boundary = breakIndex(before: item) {
-                let space = boundary < items.count && items[boundary].isSpace ? items[boundary] : nil
-                let trailing = Array(items[(boundary + (space == nil ? 0 : 1))...])
-                items.removeSubrange(boundary...)
-                used = lineWidth()
-                flush(.soft, space: space)
-                items = trailing
-                used = lineWidth()
+                wrap(at: boundary)
             } else if item.text != nil, item.box.canBreakLongWords() {
                 flush(.soft, then: .none)
             }
@@ -641,6 +689,59 @@ private struct InlineLineAccumulator {
             }
         }
         append(item, width: itemWidth + (items.isEmpty ? 0 : kern))
+    }
+
+    // Shape the entire unbroken span, including all unused opportunities.
+    // Only measure alternative endings when a word overflows the line.
+    private mutating func addHyphenated(_ item: InlineItem, text: String, ends: [String.Index]) {
+        var start = text.startIndex
+        var first = 0
+        while first < ends.count {
+            func fragment(through end: Int) -> InlineItem {
+                .text(
+                    String(text[start..<ends[end]]),
+                    box: item.box,
+                    breakBefore: first == 0 && item.canBreakBefore,
+                    context: item.context,
+                    spacing: item.box.spacing
+                )
+            }
+            let prefix = fragment(through: first)
+            let kern = engine.kerning(from: precedingText, to: prefix.text)
+            let available = width - used - kern
+            if first == 0, measure(prefix) > available, let boundary = breakIndex(before: prefix) {
+                wrap(at: boundary)
+                continue
+            }
+            // Bracket the fitting prefix before bisecting. Measuring every
+            // growing prefix would cache quadratic amounts of shaped text.
+            var last = first
+            var step = 1
+            while last + step < ends.count, measure(fragment(through: last + step)) <= available {
+                last += step
+                step *= 2
+            }
+            var limit = min(last + step, ends.count)
+            while last + 1 < limit {
+                let mid = last + (limit - last) / 2
+                if measure(fragment(through: mid)) <= available { last = mid } else { limit = mid }
+            }
+            let part = fragment(through: last)
+            addUnbreakable(part, itemWidth: measure(part), doesWrap: true, kern: kern)
+            first = last + 1
+            start = ends[last]
+            if first < ends.count { flush(.soft, then: .none) }
+        }
+    }
+
+    private mutating func wrap(at boundary: Int) {
+        let space = boundary < items.count && items[boundary].isSpace ? items[boundary] : nil
+        let trailing = Array(items[(boundary + (space == nil ? 0 : 1))...])
+        items.removeSubrange(boundary...)
+        used = lineWidth()
+        flush(.soft, space: space)
+        items = trailing
+        used = lineWidth()
     }
 
     /// A break before an atomic inline carries its enclosing opening

@@ -530,6 +530,24 @@ struct FlexTests {
         #expect(frame(of: item.children[1], in: result).minY == frame(of: item.children[0], in: result).maxY)
     }
 
+    @Test func visibleHyphensReduceTheFlexMinimumEvenWithBreakWord() {
+        let fixture = flexFixture(
+            container: "display:flex; width:1px; align-items:flex-start; font:16px/20px Menlo",
+            items: ["overflow-wrap:break-word", "", "white-space:nowrap"],
+            contents: ["rain-bow", "rain-", "rain-bow"]
+        )
+        let result = LayoutEngine.render(
+            fixture.document,
+            css: fixture.css,
+            viewport: CGSize(width: 300, height: 200)
+        )
+        let frames = fixture.items.map { frame(of: $0, in: result) }
+        #expect(frames[0].width == frames[1].width)
+        #expect(frames[0].height == 40)
+        #expect(frames[2].width > frames[0].width)
+        #expect(frames[2].height == 20)
+    }
+
     @Test(
         "Only intrinsic word breaks reduce the automatic flex minimum",
         arguments: ["overflow-wrap:anywhere", "word-break:break-all"]

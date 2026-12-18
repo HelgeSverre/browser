@@ -329,6 +329,26 @@ struct InlineTests {
         #expect(try #require(wrapped.last?.origin.y) - #require(wrapped.first?.origin.y) == 20)
     }
 
+    @Test(arguments: ["-", "\u{2010}"])
+    func visibleHyphensWrapAtTheLastFittingOpportunity(hyphen: String) {
+        let word = "ab\(hyphen)cd\(hyphen)ef"
+        let style = "font:16px Menlo; hyphens:none"
+        let lines = render("a \(word)", style: style, width: 80).runs
+        #expect(lines.first?.origin.y == lines.first { $0.text == "ab\(hyphen)cd\(hyphen)" }?.origin.y)
+        #expect(lines.last?.text == "ef")
+        #expect(lines.last?.origin.y != lines.first?.origin.y)
+        #expect(render(word, style: style, width: 80).runs.map(\.text) == [word])
+        #expect(render(word, style: style + ";white-space:nowrap", width: 40).runs.map(\.text) == [word])
+    }
+
+    @Test func intrawordBreaksPreservePrefixesAndMinusSigns() {
+        for text in ["-blue", "(-red)", "-1234", "$-234", "a\u{2011}bee", "ab-\u{2060}cd"] {
+            #expect(wrappedLines(text, "auto", width: 30).count == 1)
+        }
+        #expect(wrappedLines("24-653", "auto", width: 30) == [["24-"], ["653"]])
+        #expect(wrappedLines("abcd-ef", "auto", width: 40) == [["abcd-"], ["ef"]])
+    }
+
     @Test func emergencyWrappingPreservesWholeGraphemes() {
         let word = "e\u{301}👩‍💻z"
         let line = render(word, style: "overflow-wrap:anywhere", width: 1)
