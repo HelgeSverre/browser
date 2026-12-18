@@ -12,15 +12,17 @@ import Web
                 <section style="width:32px"></section>
                 <script>
                   const el = document.querySelector("section");
+                  const style = getComputedStyle(el);
+                  const initial = [style.paddingTop, style.getPropertyValue("padding-right")];
                   el.style.padding = "2px";
                   el.style.border = "1px solid";
                   const outer = el.offsetWidth;
                   el.style.boxSizing = "border-box";
-                  const widths = [outer, el.offsetWidth, el.clientWidth];
+                  const values = [...initial, style.paddingBottom, outer, el.offsetWidth, el.clientWidth];
                   el.style.writingMode = "vertical-rl";
                   el.style.inlineSize = "19px";
                   el.style.blockSize = "8px";
-                  document.title = widths.concat(["writing-mode", "inline-size", "block-size"].map(
+                  document.title = values.concat(["writing-mode", "inline-size", "block-size"].map(
                     name => el.style.getPropertyValue(name))).join();
                 </script>
                 """,
@@ -30,7 +32,7 @@ import Web
             session: BrowserSession(),
             viewport: .init(size: CGSize(width: 120, height: 90))
         )
-        #expect(page.title == "38,32,30,vertical-rl,19px,8px")
+        #expect(page.title == "0px,0px,2px,38,32,30,vertical-rl,19px,8px")
     }
 
     @Test func setPropertyDefaultsPriorityAndTreatsNullAsEmpty() async throws {
