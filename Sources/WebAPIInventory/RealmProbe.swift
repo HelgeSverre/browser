@@ -27,6 +27,9 @@ struct RealmSnapshot: Sendable {
 }
 
 enum RealmProbe {
+    private static let httpsOrigin = URL(string: "https://probe.test/")!
+    private static let httpOrigin = URL(string: "http://probe.test/")!
+
     private enum Failure: Error {
         case noResult(String)
         case wrongSecurityContext
@@ -46,7 +49,7 @@ enum RealmProbe {
             samples: samples ?? InstanceSamples.expressions(worker: worker)
         )
         let session = BrowserSession(configuration: offlineConfiguration())
-        let origin = URL(string: secure ? "https://probe.test/" : "http://probe.test/")!
+        let origin = secure ? httpsOrigin : httpOrigin
         let owner: String
         if worker {
             owner = """
@@ -66,13 +69,14 @@ enum RealmProbe {
                 })();
                 """
         }
-        let page = Page(html: "<!doctype html><body><script>\(owner)</script>", url: origin)
+        // Navigate before installing the probe so the Window has a real timing entry.
+        let page = try await Page.load(origin, session: session)
         defer { page.close() }
         page.workerScriptLoader = { url in
             guard worker, url == origin.appendingPathComponent("probe.js") else { return "" }
             return "postMessage(\(source));"
         }
-        try await page.prepare(session: session, policyHeaders: ["connect-src 'none'"])
+        _ = try await page.evaluateConsole(owner, in: page.console, session: session)
         let body = page.document.descendants.first { $0.tag == "body" }
         if worker {
             let (signals, wake) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
@@ -123,7 +127,23 @@ enum RealmProbe {
         override class func canInit(with request: URLRequest) -> Bool { true }
         override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
         override func startLoading() {
-            client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet))
+            guard let url = request.url, url == httpsOrigin || url == httpOrigin,
+                let response = HTTPURLResponse(
+                    url: url,
+                    statusCode: 200,
+                    httpVersion: nil,
+                    headerFields: [
+                        "Content-Type": "text/html",
+                        "Content-Security-Policy": "connect-src 'none'",
+                    ]
+                )
+            else {
+                client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet))
+                return
+            }
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: Data("<!doctype html><body>".utf8))
+            client?.urlProtocolDidFinishLoading(self)
         }
         override func stopLoading() {}
     }

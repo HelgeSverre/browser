@@ -4,10 +4,11 @@ import Testing
 @testable import WebAPIInventory
 
 struct RealmProbeTests {
-    @Test func blocksOutboundRequests() async throws {
+    @Test(arguments: ["https://probe.test/file", "http://other.test/"])
+    func blocksOutboundRequests(_ address: String) async throws {
         let session = URLSession(configuration: RealmProbe.offlineConfiguration())
         defer { session.invalidateAndCancel() }
-        let url = try #require(URL(string: "https://probe.test/file"))
+        let url = try #require(URL(string: address))
         let error = await #expect(throws: URLError.self) {
             _ = try await session.data(from: url)
         }
@@ -18,9 +19,13 @@ struct RealmProbeTests {
     func capturesActualHostAndSecureContext(worker: Bool, secure: Bool) async throws {
         let snapshot = try await RealmProbe.capture(
             interfaces: [
-                "CloseEvent", "Crypto", "Document", "FormDataEvent", "HTMLInputElement", "Location", "Node",
-                "PerformanceMeasure", "ReadableStreamBYOBRequest", "StorageEvent", "URL", "URLSearchParams",
-                "WebAssembly.Instance", "WebAssembly.Module", "WebSocket", "Worker",
+                "CDATASection", "CSSConditionRule", "CSSMediaRule", "CloseEvent", "Crypto", "Document",
+                "FormDataEvent",
+                "HTMLInputElement", "Location", "MediaList", "NavigatorUAData", "Node", "PerformanceMeasure",
+                "PerformanceNavigationTiming", "PerformanceResourceTiming", "PermissionsPolicy",
+                "ProcessingInstruction", "ReadableStreamBYOBRequest", "StorageEvent",
+                "SubmitEvent", "URL", "URLSearchParams", "UserActivation", "ValidityState",
+                "WebAssembly.Instance", "WebAssembly.Module", "WebSocket", "Worker", "XMLDocument",
             ],
             worker: worker,
             secure: secure
@@ -31,12 +36,20 @@ struct RealmProbeTests {
             #expect(snapshot.global["importScripts"]?.callable == true)
             #expect(snapshot.global["document"] == nil)
             #expect(snapshot.global["Image"] == nil)
+            #expect(snapshot.global["PerformanceNavigationTiming"] == nil)
+            #expect(snapshot.instances["PerformanceNavigationTiming"] == nil)
+            #expect(snapshot.instances["PerformanceResourceTiming"] == nil)
+            #expect(snapshot.instances["UserActivation"] == nil)
         } else {
             #expect(snapshot.global["importScripts"] == nil)
             #expect(snapshot.global["document"] != nil)
             #expect(snapshot.global["Image"]?.callable == true)
             #expect(snapshot.instances["HTMLInputElement"]?["value"] != nil)
             #expect(snapshot.instances["Location"]?["href"]?.own == true)
+            #expect(snapshot.instances["UserActivation"]?["isActive"]?.accessor == true)
+            #expect(snapshot.instances["XMLDocument"]?["createCDATASection"]?.callable == true)
+            #expect(snapshot.instances["CDATASection"]?["data"]?.accessor == true)
+            #expect(snapshot.instances["ProcessingInstruction"]?["target"]?.accessor == true)
             #expect(snapshot.prototypes["Document"]?["nodeType"]?.own == false)
             #expect(snapshot.prototypeParents["Document"] == ["Node"])
             #expect(snapshot.instances["DOMTokenList"]?["supports"]?.callable == true)
@@ -45,13 +58,21 @@ struct RealmProbeTests {
             #expect(snapshot.instances["ResizeObserverSize"]?["inlineSize"] != nil)
             #expect(snapshot.instances["IntersectionObserverEntry"]?["target"] != nil)
             #expect(snapshot.instances["PopStateEvent"]?["state"] != nil)
+            #expect(snapshot.prototypeParents["PerformanceNavigationTiming"] == ["PerformanceResourceTiming"])
+            #expect(snapshot.instances["PerformanceNavigationTiming"]?["criticalCHRestart"]?.accessor == true)
+            #expect(snapshot.instances["PerformanceResourceTiming"]?["responseStatus"]?.accessor == true)
+            #expect(snapshot.sampleMismatches["PerformanceNavigationTiming"] == nil)
+            #expect(snapshot.sampleMismatches["PerformanceResourceTiming"] == nil)
         }
         if secure {
             #expect(snapshot.instances["Crypto"]?["randomUUID"]?.callable == true)
             #expect(snapshot.prototypes["Crypto"]?["randomUUID"]?.own == true)
+            #expect(snapshot.instances["NavigatorUAData"]?["brands"]?.accessor == true)
+            #expect(snapshot.sampleMismatches["NavigatorUAData"] == nil)
         } else {
             #expect(snapshot.instances["Crypto"]?["randomUUID"] == nil)
             #expect(snapshot.prototypes["Crypto"]?["randomUUID"] == nil)
+            #expect(snapshot.instances["NavigatorUAData"] == nil)
         }
         #expect(snapshot.global["WebAssembly"]?.kind == "object")
         #expect(snapshot.global["WebAssembly.Module"]?.callable == true)
@@ -66,6 +87,9 @@ struct RealmProbeTests {
             #expect(snapshot.sampleMismatches["Worker"] == nil)
         }
         for (name, member) in [
+            ("CSSConditionRule", "conditionText"), ("CSSMediaRule", "media"), ("MediaList", "mediaText"),
+            ("PermissionsPolicy", "allowsFeature"),
+            ("SubmitEvent", "submitter"), ("ValidityState", "valid"),
             ("WebSocket", "close"), ("CloseEvent", "code"),
             ("ReadableStreamBYOBRequest", "respond"), ("StorageEvent", "key"), ("FormDataEvent", "formData"),
         ] where snapshot.prototypes[name] != nil {
