@@ -299,7 +299,7 @@ final class ScriptRequest: JSReferenceHolder {
         }
         guard let target = URL(string: url), target.isWebAddress, options.mode != "no-cors",
             options.redirect == "follow", options.integrity.isEmpty, !options.keepalive,
-            options.cache == "default"
+            let cacheMode = FetchCacheMode(rawValue: options.cache)
         else { throw JSError.type("Unsupported fetch options") }
 
         // Only buffered uploads can be replayed across redirects by this transport.
@@ -329,6 +329,7 @@ final class ScriptRequest: JSReferenceHolder {
             referrer: referrer,
             method: method,
             headers: headers.author,
+            cacheMode: cacheMode,
             credentials: options.credentials,
             policy: settings.policy,
             sameOriginOnly: options.mode == "same-origin",

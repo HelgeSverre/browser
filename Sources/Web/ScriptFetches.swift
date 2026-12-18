@@ -15,8 +15,10 @@ final class ScriptFetches {
         let referrer: RequestReferrer?
         let method: FetchMethod
         let headers: AuthorRequestHeaders
+        let cacheMode: FetchCacheMode
         let credentials: ScriptCredentials
         let policy: ResourceRequestPolicy
+        let clientHints: ClientHintContext?
         let inspector: NetworkLog.Source?
         let notifyChunks: Bool
     }
@@ -249,6 +251,7 @@ final class ScriptFetches {
         referrer: RequestReferrer?,
         method: FetchMethod,
         headers: AuthorRequestHeaders = .init(),
+        cacheMode: FetchCacheMode = .default,
         credentials: ScriptCredentials,
         policy: ScriptPolicy,
         sameOriginOnly: Bool = false,
@@ -273,8 +276,10 @@ final class ScriptFetches {
                 referrer: referrer,
                 method: method,
                 headers: headers,
+                cacheMode: cacheMode,
                 credentials: credentials,
                 policy: policy.connectionPolicy(sameOriginOnly: sameOriginOnly),
+                clientHints: policy.network?.clientHints,
                 inspector: inspector,
                 notifyChunks: notifyChunks
             )
@@ -329,7 +334,9 @@ final class ScriptFetches {
                         requestPolicy: request.policy,
                         method: request.method,
                         headers: request.headers,
-                        inspector: request.inspector
+                        cacheMode: request.cacheMode,
+                        inspector: request.inspector,
+                        clientHints: request.clientHints
                     )
                     try Task.checkCancellation()
                     let content: Body? = if request.method == .head { nil } else { body }
