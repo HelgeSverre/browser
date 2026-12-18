@@ -242,19 +242,34 @@ final class DocumentScriptLoader {
             policy: policy.referrerPolicy
         )
         let graph = ModuleMap.Graph(identity, from: parent)
-        while let request = try map.nextRequest(in: graph) {
-            let result: Result<Response, Error>
-            do {
-                result = .success(try await resources.module(request, policy: policy))
-            } catch {
+        try await withThrowingTaskGroup(of: ModuleMap.Reply.self) { group in
+            var available = resources.session.requestConcurrency
+            while true {
                 try Task.checkCancellation()
-                result = .failure(error)
+                while available > 0, let request = try map.takeRequest(in: graph) {
+                    group.addTask { [resources] in
+                        let result: Result<Response, Error>
+                        do {
+                            try Task.checkCancellation()
+                            result = .success(try await resources.module(request, policy: policy))
+                        } catch {
+                            result = .failure(error)
+                        }
+                        return ModuleMap.Reply(request: request, response: result)
+                    }
+                    available -= 1
+                }
+                guard let reply = try await group.next() else { break }
+                try Task.checkCancellation()
+                available += 1
+                // Only the external entry inherits the element's integrity metadata.
+                if reply.request.url.absoluteString == graph.entry,
+                    case .success(let response) = reply.response
+                {
+                    try response.verifyScriptIntegrity(integrity, from: resources.base)
+                }
+                try map.register(reply, in: graph)
             }
-            // Only the external entry inherits the element's integrity metadata.
-            if request.url.absoluteString == graph.entry, case .success(let response) = result {
-                try response.verifyScriptIntegrity(integrity, from: resources.base)
-            }
-            try map.register(result, for: request)
         }
     }
 

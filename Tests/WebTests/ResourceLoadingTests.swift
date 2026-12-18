@@ -599,15 +599,15 @@ struct ResourceLoadingTests {
         try await page.prepare(session: session)
 
         #expect(page.title == "child/shared")
-        #expect(
-            ModuleLoadingProtocol.referrer(of: "/rewritten/child.js")
-                == "https://modules.example.test/rewritten/main.js"
-        )
+        for path in ["/rewritten/child.js", "/shared.js"] {
+            #expect(
+                ModuleLoadingProtocol.referrer(of: path) == "https://modules.example.test/rewritten/main.js"
+            )
+        }
         #expect(page.diagnostics.isEmpty)
-        #expect(
-            ModuleLoadingProtocol.paths
-                == ["/entry.js", "/rewritten/main.js", "/rewritten/child.js", "/shared.js"]
-        )
+        let paths = ModuleLoadingProtocol.paths
+        #expect(paths.prefix(2) == ["/entry.js", "/rewritten/main.js"])
+        #expect(paths.dropFirst(2).sorted() == ["/rewritten/child.js", "/shared.js"])
     }
 
     @Test("Unsupported static attributes fail before fetching a dependency")
@@ -861,23 +861,66 @@ struct ResourceLoadingTests {
         #expect(ModuleLoadingProtocol.paths == ["/fails.js", "/missing.js"])
     }
 
-    @Test("Cancelling a module graph cancels its pending request")
-    func cancellingModuleLoadCancelsRequest() async throws {
+    enum ModuleOutcome: CaseIterable { case success, failure, cancel }
+
+    @Test(
+        "Sibling imports fetch concurrently and evaluate in source order",
+        arguments: ModuleOutcome.allCases
+    )
+    func concurrentSiblingImports(_ outcome: ModuleOutcome) async throws {
         ResourceWindowProtocol.reset()
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [ResourceWindowProtocol.self]
+        configuration.httpMaximumConnectionsPerHost = 2
+        let log = NetworkLog()
+        log.isRecording = true
         let task = Task {
             let page = Page(
-                html: "<script type=module src='/pending.js'></script>",
+                html: """
+                    <title>start/</title><script type=module>
+                      import './first.js'; import './second.js';
+                      document.title += 'entry';
+                    </script>
+                    """,
                 url: URL(string: "https://resources.example.test/")!
             )
-            try await page.prepare(session: BrowserSession(configuration: configuration))
+            try await page.prepare(session: BrowserSession(configuration: configuration), networkLog: log)
+            return (page.title, page.diagnostics)
         }
         defer { task.cancel() }
 
-        try await ResourceWindowProtocol.waitForRequests(1)
-        task.cancel()
-        await #expect(throws: CancellationError.self) { try await task.value }
+        try await ResourceWindowProtocol.waitForRequests(2)
+        let requests = ResourceWindowProtocol.pending.withLock { $0 }
+        let first = try #require(requests.first { $0.path == "/first.js" })
+        let second = try #require(requests.first { $0.path == "/second.js" })
+        switch outcome {
+        case .cancel:
+            task.cancel()
+            await #expect(throws: CancellationError.self) { try await task.value }
+            try await ResourceWindowProtocol.waitForRequests(0)
+        case .failure:
+            second.finish(source: "export const = ;")
+            try await ResourceWindowProtocol.waitForRequests(0)
+            let (title, diagnostics) = try await task.value
+            #expect(title == "start/")
+            #expect(diagnostics == [.scriptSyntaxFailure])
+        case .success:
+            second.finish(source: "import './shared.js'; document.title += 'second/'")
+            try await ResourceWindowProtocol.waitForRequests(2)
+            first.finish(
+                source: "import './sub/../shared.js'; import './tail.js'; document.title += 'first/'"
+            )
+            try await ResourceWindowProtocol.waitForRequests(2)
+            let dependencies = ResourceWindowProtocol.pending.withLock { $0 }
+            try #require(dependencies.first { $0.path == "/tail.js" }).finish(source: "")
+            try #require(dependencies.first { $0.path == "/shared.js" }).finish(
+                source: "document.title += 'shared/'"
+            )
+            let (title, diagnostics) = try await task.value
+            #expect(title == "start/shared/first/second/entry")
+            #expect(diagnostics.isEmpty)
+            #expect(log.snapshot.filter { $0.address.hasSuffix("/shared.js") }.count == 1)
+        }
     }
 
     @Test("A selected CSS image still records a failed request")
@@ -1070,7 +1113,7 @@ private final class ModuleLoadingProtocol: URLProtocol, @unchecked Sendable {
                 (
                     200,
                     ["Content-Type": "text/javascript"],
-                    "import '../entry.js'; export const child = 'child'"
+                    "import '../entry.js'; import '../shared.js'; export const child = 'child'"
                 )
             case "/shared.js": (200, ["Content-Type": "text/javascript"], "export const shared = 'shared'")
             case "/redirect.js": (302, ["Location": "/dir/script.js"], "")
@@ -1116,7 +1159,9 @@ private final class ResourceWindowProtocol: URLProtocol, @unchecked Sendable {
     struct Request: Sendable {
         let id: ObjectIdentifier
         let path: String
-        let finish: @Sendable () -> Void
+        let complete: @Sendable (String?) -> Void
+
+        func finish(source: String? = nil) { complete(source) }
     }
     static let pending = Mutex<[Request]>([])
 
@@ -1161,8 +1206,9 @@ private final class ResourceWindowProtocol: URLProtocol, @unchecked Sendable {
             )
             return
         }
-        let request = Request(id: ObjectIdentifier(self), path: request.url?.path ?? "") { [weak self] in
-            self?.finish()
+        let request = Request(id: ObjectIdentifier(self), path: request.url?.path ?? "") {
+            [weak self] source in
+            self?.finish(source: source)
         }
         Self.pending.withLock { $0.append(request) }
     }
@@ -1172,12 +1218,12 @@ private final class ResourceWindowProtocol: URLProtocol, @unchecked Sendable {
         Self.pending.withLock { $0.removeAll { $0.id == id } }
     }
 
-    func finish() {
+    func finish(source: String?) {
         stopLoading()
         let script = request.url?.pathExtension == "js"
         respond(
             script ? "text/javascript" : "text/css",
-            source: script ? "document.title += document.currentScript.id" : "body {}"
+            source: source ?? (script ? "document.title += document.currentScript.id" : "body {}")
         )
     }
 
