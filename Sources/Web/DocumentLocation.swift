@@ -4,6 +4,7 @@ import Networking
 
 package enum DocumentNavigation: Sendable, Equatable {
     case navigate(URL, replace: Bool = false)
+    case submit(FormNavigation)
     case reload
     case traverse(NavigationHistory.Entry)
 }

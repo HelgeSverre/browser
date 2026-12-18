@@ -8,15 +8,19 @@ enum FrameLoadError: Error, Equatable, Sendable {
 struct FrameSandbox: Equatable, Sendable {
     let allowsScripts: Bool
     let preservesOrigin: Bool
+    let allowsForms: Bool
 
     static func parse(_ value: String?) -> FrameSandbox? {
-        guard let value else { return FrameSandbox(allowsScripts: true, preservesOrigin: true) }
+        guard let value else {
+            return FrameSandbox(allowsScripts: true, preservesOrigin: true, allowsForms: true)
+        }
         let tokens = Set(value.lowercased().split(whereSeparator: { $0.isWhitespace }).map(String.init))
-        let supported = ["allow-same-origin", "allow-scripts"]
+        let supported = ["allow-same-origin", "allow-scripts", "allow-forms"]
         guard tokens.isSubset(of: supported) else { return nil }
         return FrameSandbox(
             allowsScripts: tokens.contains("allow-scripts"),
-            preservesOrigin: tokens.contains("allow-same-origin")
+            preservesOrigin: tokens.contains("allow-same-origin"),
+            allowsForms: tokens.contains("allow-forms")
         )
     }
 }
@@ -31,6 +35,7 @@ struct FramePolicy: Sendable {
     let referrerPolicy: ReferrerPolicy
     private let sourceLists: [CSPSourceList]
     let network: DocumentNetwork?
+    let submission: FormNavigation?
 
     init(
         embedderURL: URL,
@@ -38,31 +43,39 @@ struct FramePolicy: Sendable {
         policy: ScriptPolicy? = nil,
         sandbox: String? = nil,
         topLevelURL: URL? = nil,
-        referrerPolicy: ReferrerPolicy? = nil
+        referrerPolicy: ReferrerPolicy? = nil,
+        submission: FormNavigation? = nil
     ) {
         self.embedderURL = embedderURL
         self.ancestorURLs = ancestorURLs
         self.topLevelURL = topLevelURL ?? ancestorURLs.last ?? embedderURL
         self.sandbox = FrameSandbox.parse(sandbox)
-        self.referrerPolicy = referrerPolicy ?? policy?.referrerPolicy ?? .strictOriginWhenCrossOrigin
+        self.submission = submission
+        self.referrerPolicy =
+            submission?.referrerPolicy ?? referrerPolicy ?? policy?.referrerPolicy
+            ?? .strictOriginWhenCrossOrigin
         network = policy?.network
         sourceLists = policy?.frameSources ?? []
     }
 
     func load(_ url: URL, using session: BrowserSession) async throws -> Response {
-        let inspector = network?.source(.document, from: embedderURL, policy: "Frame policy")
+        let source = submission?.source ?? embedderURL
+        let inspector = network?.source(.document, from: source, policy: "Frame policy")
         guard sandbox != nil else {
-            inspector?.begin(url).fail(BrowserSessionError.policyRejected)
+            inspector?.begin(url, method: submission?.post == nil ? "GET" : "POST").fail(
+                BrowserSessionError.policyRejected
+            )
             throw FrameLoadError.unsupportedSandbox
         }
         return try await session.fetch(
             url,
             topLevel: topLevelURL,
             requestPolicy: requestPolicy,
-            referrer: embedderURL,
+            referrer: source,
             referrerPolicy: referrerPolicy,
-            secureContext: embedderURL,
-            inspector: inspector
+            secureContext: source,
+            inspector: inspector,
+            formPost: submission?.post
         )
     }
 
@@ -76,7 +89,8 @@ struct FramePolicy: Sendable {
     private var embeddingURLs: [URL] { [embedderURL] + ancestorURLs }
 
     private func allowsNavigation(to url: URL) -> Bool {
-        sourceLists.allSatisfy { $0.allowsExternal(url, documentURL: embedderURL) }
+        (submission?.allows(url) ?? true)
+            && sourceLists.allSatisfy { $0.allowsExternal(url, documentURL: embedderURL) }
     }
 
     private func allowsEmbedding(_ response: Response) -> Bool {

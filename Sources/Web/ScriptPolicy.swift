@@ -20,6 +20,7 @@ struct ScriptPolicy: Sendable {
     private var imageLists: [CSPSourceList] = []
     private var workerLists: [CSPSourceList] = []
     private(set) var frameSources: [CSPSourceList] = []
+    private(set) var formActions: [CSPSourceList] = []
     var referrerPolicy: ReferrerPolicy = .strictOriginWhenCrossOrigin
     private let embedderPolicy: String?
 
@@ -53,6 +54,10 @@ struct ScriptPolicy: Sendable {
 
     mutating func enforce(meta value: String) {
         let directives = cspDirectives(in: value)
+        // form-action is a navigation directive and has no default-src fallback.
+        if let actions = directives["form-action"] {
+            formActions.append(CSPSourceList(tokens: actions))
+        }
         if let frames = directives["frame-src"] ?? directives["child-src"] ?? directives["default-src"] {
             frameSources.append(CSPSourceList(tokens: frames))
         }
@@ -243,7 +248,7 @@ struct ScriptPolicy: Sendable {
     ]
 }
 
-struct CSPSourceList: Sendable {
+struct CSPSourceList: Sendable, Equatable {
     let tokens: [String]
 
     var allowsInline: Bool {
