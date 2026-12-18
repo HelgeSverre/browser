@@ -4,23 +4,19 @@ import Foundation
 /// pseudo-element boxes. Unsupported images, counters and quotes decline to
 /// generate a box instead of fabricating a substitute value.
 enum GeneratedContent {
-    static func text(from value: String?, attributes: [String: String]) -> String? {
+    static func text(from value: String?, attribute: (String) -> String?) -> String? {
         guard let value else { return nil }
-        var parser = Parser(value, attributes: attributes)
-        return parser.parse()
+        var parser = Parser(value)
+        return parser.parse(attribute: attribute)
     }
 
     private struct Parser {
         private let input: [Character]
-        private let attributes: [String: String]
         private var position = 0
 
-        init(_ value: String, attributes: [String: String]) {
-            input = Array(value)
-            self.attributes = attributes
-        }
+        init(_ value: String) { input = Array(value) }
 
-        mutating func parse() -> String? {
+        mutating func parse(attribute: (String) -> String?) -> String? {
             skipWhitespace()
             let remaining = String(input[position...]).lowercased()
             if remaining == "none" || remaining == "normal" { return nil }
@@ -34,7 +30,7 @@ enum GeneratedContent {
                     result += string
                 } else if take("attr(") {
                     guard let name = identifier(), take(")") else { return nil }
-                    result += attributes[name.lowercased()] ?? ""
+                    result += attribute(name.lowercased()) ?? ""
                 } else {
                     return nil
                 }

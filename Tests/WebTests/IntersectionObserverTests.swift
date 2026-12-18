@@ -1,6 +1,7 @@
 import Foundation
 import Layout
 import Networking
+import Synchronization
 import Testing
 import Web
 
@@ -413,6 +414,62 @@ import Web
             _ = layout.paint(scroll: 0)
             #expect(try await page.runDueTask(session: session)?.title == expected)
         }
+    }
+
+    @Test func continuedScrollingDoesNotStarvePendingIntersections() async throws {
+        let page = Page(
+            html: """
+                <style>body { margin:0; height:400px } div { height:20px }</style>
+                <title>waiting</title><div></div>
+                <script>
+                window.addEventListener("scroll", () => {});
+                new IntersectionObserver(() => document.title = "seen")
+                  .observe(document.querySelector("div"));
+                </script>
+                """,
+            url: url
+        )
+        try await page.prepare(session: session, viewport: .init(size: viewport))
+        let layout = page.makeLayout(viewport: viewport)
+        for position in [10.0, 20, 30] {
+            _ = layout.paint(scroll: position)
+            _ = try await page.runDueTask(session: session)
+        }
+        #expect(page.title == "seen")
+    }
+
+    @Test func continuedScrollingRunsDueFramesAfterScrollHandlers() async throws {
+        let clock = Mutex(ContinuousClock.now)
+        let page = Page(
+            html: """
+                <style>body { margin:0; height:400px }</style><title>start</title><body>
+                <script>
+                window.addEventListener("scroll", () => {
+                  document.title += "/scroll";
+                  queueMicrotask(() => document.title += scrollY);
+                });
+                function tick() {
+                  document.title += "/frame" + scrollY;
+                  requestAnimationFrame(tick);
+                }
+                requestAnimationFrame(tick);
+                </script>
+                """,
+            url: url
+        )
+        defer { page.close() }
+        try await page.prepare(
+            session: session,
+            viewport: .init(size: viewport),
+            now: { clock.withLock { $0 } }
+        )
+        let layout = page.makeLayout(viewport: viewport)
+        for position in [10.0, 20] {
+            clock.withLock { $0 += .milliseconds(20) }
+            _ = layout.paint(scroll: position)
+            _ = try await page.runDueTask(session: session)
+        }
+        #expect(page.title == "start/scroll10/frame10/scroll20/frame20")
     }
 
     @Test func reportsEdgesAndThresholdsAfterPaintingScrollAndResize() async throws {

@@ -121,17 +121,39 @@ extension Engine {
         embeddedContentProvider: LayoutEngine.EmbeddedContentProvider?,
         selection: SelectionPaint? = nil,
         controlSelectionPalette: SelectionPalette = .fallback,
-        observesGeometry: Bool = false
+        observesGeometry: Bool = false,
+        recording: ScrollSnapshot.Recording? = nil
     ) -> LayoutResult {
         let canvas = CGRect(x: 0, y: 0, width: viewport.width, height: canvasHeight ?? viewport.height)
+        // Fixed descendants do not follow the document translation. Selection
+        // and full-page captures can also change what a line paints.
+        let canReuse = !hasFixedBoxes && selection == nil && canvasHeight == nil
+        let retained =
+            canReuse
+            ? scrollGeometry.flatMap {
+                $0.revision == root.node.selectorRevision && $0.observed == observesGeometry ? $0 : nil
+            } : nil
+        let collecting = canReuse && retained == nil
+        let delta = (retained?.scroll ?? scroll) - scroll
+        // Snapping either edge can cross the viewport boundary by one device pixel.
+        let visible = canvas.offsetBy(dx: 0, dy: -delta).insetBy(dx: 0, dy: -1 / scale)
+        var bands: [ObjectIdentifier: ScrollGeometry.Band] = [:]
+        var parents: [Box] = []
         var result = LayoutResult(
             displayList: DisplayList(size: canvas.size),
-            frames: [:],
+            frames: retained?.frames.mapValues { $0.offsetBy(dx: 0, dy: delta) } ?? [:],
             embeddedViewports: [:],
             contentHeight: root.frame.height,
             links: []
         )
-        var interactions = InteractionGeometry(inlineOutlines: inlineOutlines)
+        var interactions =
+            retained?.interactions
+            ?? InteractionGeometry(inlineOutlines: inlineOutlines, candidates: candidates)
+        if let retained {
+            result.ancestorClips = retained.clips.mapValues { $0.offsetBy(dx: 0, dy: delta) }
+            result.overridesNativeFocus = retained.overridesNativeFocus
+            interactions.prepareForScroll(by: delta)
+        }
         var observedInline = Set<ObjectIdentifier>()
         var elidedAtomics = Set<ObjectIdentifier>()
         var inlineBounds: [ObjectIdentifier: CGRect] = [:]
@@ -156,7 +178,7 @@ extension Engine {
             overflowClips: [DrawCommand] = [],
             flow inheritedFlow: FlowPaint? = nil
         ) {
-            guard stack.hasSpace else { return }
+            guard stack.hasSpace, recording?.supported != false else { return }
             let space = parent.translated(by: box)
             let local = box.positionedFrame(
                 at: point,
@@ -164,6 +186,10 @@ extension Engine {
                     box.node.parent.flatMap { result.frames[ObjectIdentifier($0)]?.size } ?? viewport
             )
             let rect = space.map(local)
+            if let recording, !recording.accepts(box, rect: rect) { return }
+            let enteredFixed = box.positioning == .fixed && recording?.inFixedLayer == false
+            if enteredFixed { recording?.inFixedLayer = true }
+            defer { if enteredFixed { recording?.inFixedLayer = false } }
             let bounds = space.snapped(local)
             let port =
                 box.isScrollContainer && box.overflowExtent != .zero
@@ -172,7 +198,7 @@ extension Engine {
             if !box.isGenerated {
                 let id = ObjectIdentifier(box.node)
                 if let port { result.scrollPorts[id] = port }
-                result.frames[id] = rect
+                if retained == nil { result.frames[id] = rect }
                 if let observationClips {
                     if !observationClips.bounds.isInfinite {
                         result.ancestorClips[id] = observationClips.bounds
@@ -183,7 +209,7 @@ extension Engine {
             let cursor = box["cursor"]
             let pointerEvents = box["pointer-events"]
             let visibility = box["visibility"].isEmpty ? inheritedVisibility : box["visibility"]
-            if !box.isGenerated {
+            if retained == nil, !box.isGenerated {
                 interactions.record(
                     box.node,
                     bounds: rect,
@@ -194,6 +220,8 @@ extension Engine {
                 )
             }
             if ["hidden", "collapse"].contains(visibility) { return }
+            // Enter every parent before its ordinary and deferred descendants.
+            if collecting, !box.children.isEmpty { parents.append(box) }
             if box.select != nil, box.node.isListBox {
                 result.listBoxes.append(ListBoxSnapshot(box, rect: rect))
             }
@@ -219,7 +247,8 @@ extension Engine {
                     .clip(clipPath.isEmpty ? .zero : space.snapped(clipPath), radii: .zero)
                 )
             }
-            let effects = groupEffects(for: box, rect: local, space: space)
+            let imageStart = recording?.uncachedImages.count ?? 0
+            let effects = groupEffects(for: box, rect: local, space: space, recording: recording)
             let textVisible = ancestorTextVisible && effects?.opacity != 0
             // While selecting or scrolling horizontally, expose the original
             // line, including the part normally covered by the ellipsis.
@@ -235,8 +264,25 @@ extension Engine {
                 if !elidedAtomics.isEmpty, elidedAtomics.contains(ObjectIdentifier(box)) {
                     result.displayList.commands.removeSubrange(start...)
                 } else if let effects {
-                    result.displayList.commands.isolate(effects, from: start, clippedTo: canvas)
+                    if let recording, !effects.transform.isIdentity {
+                        for i in imageStart..<recording.uncachedImages.count {
+                            recording.uncachedImages[i] = recording.uncachedImages[i].applying(
+                                effects.transform
+                            )
+                        }
+                    }
+                    result.displayList.commands.isolate(
+                        effects,
+                        from: start,
+                        clippedTo: canvas,
+                        recording: recording
+                    )
                 }
+                recording?.record(
+                    box,
+                    commands: start..<result.displayList.commands.count,
+                    isolated: effects != nil || clipPath != nil || box.ellipsized != nil
+                )
             }
             if !rect.isEmpty {
                 let shadows = box.shadows(in: bounds, radii: radii)
@@ -258,6 +304,7 @@ extension Engine {
                             rect: local,
                             in: space,
                             radii: radii,
+                            recording: recording,
                             commands: &result.displayList.commands
                         )
                     }
@@ -341,11 +388,13 @@ extension Engine {
                 }
                 for (fragment, target) in box.interactionFragments {
                     let rect = fragment.offsetBy(dx: origin.x, dy: origin.y)
-                    interactions.record(target, fragment: rect, decoratedAncestors: box.decoratedInlines)
+                    if retained == nil {
+                        interactions.record(target, fragment: rect, decoratedAncestors: box.decoratedInlines)
+                    }
                     if let port {
                         box.forEachInlineAncestor(of: target) { result.scrollPorts[$0] = port }
                     }
-                    if observesGeometry, !rect.isEmpty {
+                    if observesGeometry, retained == nil, !rect.isEmpty {
                         box.forEachInlineAncestor(of: target) { id in
                             inlineBounds[id] = inlineBounds[id]?.union(rect) ?? rect
                         }
@@ -358,66 +407,77 @@ extension Engine {
                         pointerEvents: pointerEvents
                     )
                 }
-                if box.node.tag == "svg", rect.intersects(canvas) {
-                    // A scale change rebuilds the box. During reflow distinct
-                    // CSS viewport sizes can share the same bitmap dimensions.
-                    if box.image?.naturalSize != content.size {
-                        box.image = SVGImage.rasterize(
-                            box.node,
-                            size: content.size,
-                            scale: scale,
-                            currentColor: box.color,
-                            sheet: sheet,
-                            rootStyle: box.style
-                        ).map { DecodedImage(bitmap: $0, naturalSize: content.size) }
-                    }
-                    if let bitmap = box.image?.bitmap {
-                        // Draw one bitmap pixel per backing pixel. Clip excess
-                        // allocation instead of resampling to the snapped edges.
-                        let clip = space.snapped(content)
-                        let size = CGSize(
-                            width: Double(bitmap.width) / scale,
-                            height: Double(bitmap.height) / scale
-                        )
-                        let destination = CGRect(origin: clip.origin, size: size)
-                        result.displayList.commands.append(
-                            .image(bitmap, destination),
-                            bounds: destination,
-                            clippedTo: clip
-                        )
-                    }
-                } else if let image = box.image, rect.intersects(canvas) {
-                    let fitted = box.objectRect(image.naturalSize, in: content)
-                    let destination = space.snapped(fitted)
-                    let clip = space.snapped(content)
-                    let sampling: BitmapSampling =
-                        switch box["image-rendering"] {
-                        case "pixelated": .pixelated
-                        case "crisp-edges", "optimizespeed": .crispEdges
-                        default: .auto
-                        }
-                    // Resolve the crop from the fitted image's CSS pixel edges.
-                    // Keep the visible area on the same backing grid as its box.
-                    if image.rasterize == nil, case .auto = sampling, !clip.contains(destination),
-                        let command = image.cropped(
-                            in: space.map(fitted.snapped(to: 1)),
-                            visible: destination.intersection(clip),
-                            scale: scale
-                        )
+                func paintImage() {
+                    guard box.image != nil || box.node.tag == "svg", rect.intersects(canvas) else { return }
+                    if let recording,
+                        box.image?.rasterize != nil
+                            || (box.node.tag == "svg" && box.image?.naturalSize != content.size),
+                        recording.shouldDeferImage(in: rect)
                     {
-                        result.displayList.commands.append(command)
-                    } else {
-                        result.displayList.commands.append(
-                            .image(
-                                image.bitmap(for: destination.size, scale: scale),
-                                destination,
-                                sampling: sampling
-                            ),
-                            bounds: destination,
-                            clippedTo: clip
-                        )
+                        return
+                    }
+                    if box.node.tag == "svg" {
+                        // A scale change rebuilds the box. During reflow distinct
+                        // CSS viewport sizes can share the same bitmap dimensions.
+                        if box.image?.naturalSize != content.size {
+                            box.image = SVGImage.rasterize(
+                                box.node,
+                                size: content.size,
+                                scale: scale,
+                                currentColor: box.color,
+                                sheet: sheet,
+                                rootStyle: box.style
+                            ).map { DecodedImage(bitmap: $0, naturalSize: content.size) }
+                        }
+                        if let bitmap = box.image?.bitmap {
+                            // Draw one bitmap pixel per backing pixel. Clip excess
+                            // allocation instead of resampling to the snapped edges.
+                            let clip = space.snapped(content)
+                            let size = CGSize(
+                                width: Double(bitmap.width) / scale,
+                                height: Double(bitmap.height) / scale
+                            )
+                            let destination = CGRect(origin: clip.origin, size: size)
+                            result.displayList.commands.append(
+                                .image(bitmap, destination),
+                                bounds: destination,
+                                clippedTo: clip
+                            )
+                        }
+                    } else if let image = box.image {
+                        let fitted = box.objectRect(image.naturalSize, in: content)
+                        let destination = space.snapped(fitted)
+                        let clip = space.snapped(content)
+                        let sampling: BitmapSampling =
+                            switch box["image-rendering"] {
+                            case "pixelated": .pixelated
+                            case "crisp-edges", "optimizespeed": .crispEdges
+                            default: .auto
+                            }
+                        // Resolve the crop from the fitted image's CSS pixel edges.
+                        // Keep the visible area on the same backing grid as its box.
+                        if image.rasterize == nil, case .auto = sampling, !clip.contains(destination),
+                            let command = image.cropped(
+                                in: space.map(fitted.snapped(to: 1)),
+                                visible: destination.intersection(clip),
+                                scale: scale
+                            )
+                        {
+                            result.displayList.commands.append(command)
+                        } else {
+                            result.displayList.commands.append(
+                                .image(
+                                    image.bitmap(for: destination.size, scale: scale),
+                                    destination,
+                                    sampling: sampling
+                                ),
+                                bounds: destination,
+                                clippedTo: clip
+                            )
+                        }
                     }
                 }
+                paintImage()
                 if let control = box.select, rect.intersects(canvas),
                     let indicator = control.indicatorCommand(
                         in: bounds.inset(by: box.border),
@@ -489,6 +549,7 @@ extension Engine {
             func paintChild(_ child: Box, flow: FlowPaint? = nil) {
                 let fixed = child.positioning == .fixed
                 let id = ObjectIdentifier(child)
+                if retained?.bands[id]?.misses(visible) == true { return }
                 let delayed = order?.deferred.contains(id) == true
                 func paint() {
                     visit(
@@ -558,7 +619,10 @@ extension Engine {
                 for child in box.childrenInPaintOrder { paintChild(child) }
             }
             if clip { result.displayList.commands.append(.restore) }
-            if let positioned {
+            if collecting, port == nil, layers == nil, effects == nil {
+                bands[ObjectIdentifier(box)] = ScrollGeometry.Band(box: box, rect: rect, origin: origin)
+            }
+            if let positioned, !deferred.isEmpty {
                 // An auto-level ancestor can enqueue further entries in this order.
                 for id in positioned { deferred.removeValue(forKey: id)?() }
             }
@@ -584,6 +648,7 @@ extension Engine {
                 in: viewportSpace,
                 radii: .zero,
                 root: html,
+                recording: recording,
                 commands: &result.displayList.commands
             )
         }
@@ -591,7 +656,7 @@ extension Engine {
             root,
             at: CGPoint(x: 0, y: -scroll),
             in: viewportSpace,
-            observationClips: observesGeometry ? ObservationClips() : nil
+            observationClips: observesGeometry && retained == nil ? ObservationClips() : nil
         )
         // Non-atomic inline boxes are flattened by line layout. Their client
         // bounds are the union of fragments owned by them and their children.
@@ -599,6 +664,20 @@ extension Engine {
             result.frames[id] = bounds
         }
         interactions.apply(to: &result, candidates: candidates)
+        if collecting {
+            ScrollGeometry.Band.includeDescendants(of: parents, in: &bands)
+            interactions.prepareForScroll(by: 0)
+            scrollGeometry = ScrollGeometry(
+                scroll: scroll,
+                revision: root.node.selectorRevision,
+                observed: observesGeometry,
+                frames: result.frames,
+                clips: result.ancestorClips,
+                overridesNativeFocus: result.overridesNativeFocus,
+                interactions: interactions,
+                bands: bands
+            )
+        }
         return result
     }
 }
@@ -695,7 +774,12 @@ extension Box {
 }
 
 extension Engine {
-    private func groupEffects(for box: Box, rect: CGRect, space: PaintSpace) -> GroupEffects? {
+    private func groupEffects(
+        for box: Box,
+        rect: CGRect,
+        space: PaintSpace,
+        recording: ScrollSnapshot.Recording?
+    ) -> GroupEffects? {
         let base = box.groupEffects
         let angle = box.rotation
         guard box.hasImageMask || angle != nil else { return base }
@@ -730,6 +814,12 @@ extension Engine {
                     repeatValue: repeatValue
                 )
             else { return GroupEffects(opacity: 0) }
+            if let recording, source.rasterize != nil,
+                recording.shouldDeferImage(in: clip.applying(effects.transform))
+            {
+                // The mask clips the entire group, including overflowing children.
+                return GroupEffects(opacity: 0)
+            }
             effects.mask = ImageMask(
                 image: source.bitmap(for: geometry.pattern.size, scale: scale),
                 bounds: geometry.bounds,
@@ -768,7 +858,12 @@ extension Box {
 }
 
 extension Array where Element == DrawCommand {
-    mutating func isolate(_ effects: GroupEffects, from start: Int, clippedTo clip: CGRect = .infinite) {
+    mutating func isolate(
+        _ effects: GroupEffects,
+        from start: Int,
+        clippedTo clip: CGRect = .infinite,
+        recording: ScrollSnapshot.Recording? = nil
+    ) {
         guard start < count else { return }
         guard effects.opacity > 0 else {
             removeSubrange(start...)
@@ -779,7 +874,9 @@ extension Array where Element == DrawCommand {
         guard var bounds = DrawCommand.paintBounds(of: contents) else { return }
         if let mask = effects.mask { bounds = bounds.intersection(mask.bounds).intersection(mask.clip) }
         guard !bounds.isNull, !bounds.isEmpty else { return }
-        bounds = bounds.applying(effects.transform).intersection(clip)
+        let transformed = bounds.applying(effects.transform)
+        if !effects.transform.isIdentity { recording?.recordRotation(from: bounds, to: transformed) }
+        bounds = transformed.intersection(clip)
         guard !bounds.isNull, !bounds.isEmpty else { return }
         append(.group(bounds: bounds, effects: effects, commands: contents))
     }

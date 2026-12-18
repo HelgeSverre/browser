@@ -42,13 +42,14 @@ extension Engine {
         radii: CornerRadii,
         root: Box? = nil,
         slice: InlineSlice = .whole,
+        recording: ScrollSnapshot.Recording? = nil,
         commands: inout [DrawCommand]
     ) {
         let color = box.backgroundColor
         let image = box["background-image"]
         let hasImages = !image.isEmpty && image != "none"
         guard hasImages || (color?.w ?? 0) > 0 else { return }
-        let canvas = CGRect(origin: .zero, size: viewport)
+        let canvas = recording?.canvas ?? CGRect(origin: .zero, size: viewport)
         let layers = hasImages ? splitTopLevel(image, separator: ",") : ["none"]
         let clips = BackgroundValues(box["background-clip"], initial: "border-box")
 
@@ -77,6 +78,11 @@ extension Engine {
             let positioningBox = (root ?? box).backgroundBox(origins[index], in: rect, slice: slice)
             let area = attachments[index] == "fixed" ? canvas : space.snapped(positioningBox)
             let source = cssResourceURLs(in: layer).first.flatMap { images[$0.value] }
+            if let recording, source?.rasterize != nil,
+                recording.shouldDeferImage(in: bounds)
+            {
+                continue
+            }
             guard
                 let geometry = BackgroundGeometry(
                     box: box,

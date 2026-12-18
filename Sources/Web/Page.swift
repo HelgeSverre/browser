@@ -934,7 +934,7 @@ public final class Page {
         package var needsLayout: Bool
         var needsPaint = false
         var refreshedLayout: ObjectIdentifier?
-        package let dataAttributesChanged: Bool
+        package let styleAttributesChanged: Bool
         package let userActions: UserActionState
         package let focus: FocusChange?
         package let canceled: Bool
@@ -956,10 +956,10 @@ public final class Page {
                 return true
             }
             let repaint = needsPaint || history.map { $0.current?.url != sourceEntry?.url } == true
-            guard let current = layout else { return dataAttributesChanged || repaint }
-            if dataAttributesChanged {
+            guard let current = layout else { return styleAttributesChanged || repaint }
+            if styleAttributesChanged {
                 switch current.updateAttributeStyles() {
-                case .unchanged: return repaint
+                case .unchanged: break
                 case .paint: return true
                 case .rebuild:
                     layout = nil
@@ -1185,7 +1185,7 @@ public final class Page {
                 clientGeometry?.invalidate()
                 return TaskUpdate(
                     needsLayout: true,
-                    dataAttributesChanged: false,
+                    styleAttributesChanged: false,
                     userActions: [],
                     focus: nil,
                     canceled: false,
@@ -1210,6 +1210,13 @@ public final class Page {
         )
     }
 
+    private func handleInput(_ input: DocumentInput) throws -> DocumentInteraction.Result {
+        guard let scroll = input.presentedScroll, let clientGeometry else {
+            return try interaction.handle(input)
+        }
+        return try clientGeometry.withPresentedScroll(scroll) { try interaction.handle(input) }
+    }
+
     private func runDocumentTask(
         session: BrowserSession,
         input: DocumentInput? = nil,
@@ -1232,7 +1239,7 @@ public final class Page {
             bridge.needsLayout = false
             bridge.needsPaint = false
             bridge.scrollChanged = false
-            bridge.dataAttributesChanged = false
+            bridge.styleAttributesChanged = false
             bridge.titleChanged = false
             let writes = performTask(using: bridge, cookies: cookies) {
                 if let prompt {
@@ -1240,7 +1247,7 @@ public final class Page {
                 } else if let input {
                     audio.activated = input.action.activatesMedia
                     defer { audio.activated = false }
-                    outcome = try interaction.handle(input)
+                    outcome = try handleInput(input)
                 } else if let arrival {
                     try arrival.finishNavigation(screen: screenMetrics)
                 } else if let preload {
@@ -1262,7 +1269,7 @@ public final class Page {
             try await commit(writes, using: bridge, session: session)
             guard scripts === bridge else { return nil }
         } else if let input {
-            outcome = try interaction.handle(input)
+            outcome = try handleInput(input)
             focus = interaction.focus.takeChange()
         } else if let arrival {
             try arrival.finishNavigation(screen: screenMetrics)
@@ -1272,8 +1279,8 @@ public final class Page {
         if scripts?.needsLayout == true { startFrameNavigations(using: session) }
         outcome.changes.formUnion(interaction.takePendingChanges())
         if focus != nil { outcome.changes.formUnion([.focus, .focusVisible, .focusWithin]) }
-        let dataAttributesChanged = scripts?.dataAttributesChanged == true
-        scripts?.dataAttributesChanged = false
+        let styleAttributesChanged = scripts?.styleAttributesChanged == true
+        scripts?.styleAttributesChanged = false
         let scrolled = scripts?.scrollChanged == true
         // A write measured after a mutation may have updated only a provisional
         // layout. Reflow the retained tree from the shared offsets in that case.
@@ -1284,7 +1291,7 @@ public final class Page {
                 || measuredScroll,
             needsPaint: scrolled || scripts?.needsPaint == true || refreshedLayout != nil,
             refreshedLayout: refreshedLayout,
-            dataAttributesChanged: dataAttributesChanged,
+            styleAttributesChanged: styleAttributesChanged,
             userActions: outcome.changes,
             focus: focus,
             canceled: outcome.canceled,
@@ -1316,7 +1323,7 @@ public final class Page {
         else { return nil }
         return TaskUpdate(
             needsLayout: child.updateAfterTask(update),
-            dataAttributesChanged: false,
+            styleAttributesChanged: false,
             userActions: [],
             focus: update.focus,
             canceled: update.canceled,
@@ -1743,7 +1750,7 @@ public final class Page {
         withScriptCancellation(using: bridge) {
             bridge.runWithCheckpoint(at: currentScript) { performScriptOperation(operation) }
         }
-        if bridge.dataAttributesChanged && !bridge.needsLayout { interaction.focus.reconcile() }
+        if bridge.styleAttributesChanged && !bridge.needsLayout { interaction.focus.reconcile() }
         if bridge.needsLayout { interaction.reconcile() }
         return bridge.writes
     }

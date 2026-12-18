@@ -298,15 +298,16 @@ import Web
         #expect(page.diagnostics.isEmpty)
     }
 
-    @Test func unusedDataAttributesKeepLayoutAndStayVisibleToScript() async throws {
+    @Test(arguments: [("p", "data-note"), ("x-panel", "status")])
+    func unusedAttributesKeepLayoutAndStayVisibleToScript(tag: String, attribute: String) async throws {
         let page = Page(
             html: """
-                <main><p>sample</p></main>
+                <main><\(tag)>sample</\(tag)></main>
                 <script>
-                  const item = document.querySelector('p');
+                  const item = document.querySelector('\(tag)');
                   setTimeout(() => {
-                    item.setAttribute('data-note', 'ready');
-                    document.title = document.querySelector('[data-note=ready]') === item ? 'found' : 'missing';
+                    item.setAttribute('\(attribute)', 'ready');
+                    document.title = document.querySelector('[\(attribute)=ready]') === item ? 'found' : 'missing';
                   }, 0);
                 </script>
                 """,
@@ -315,11 +316,68 @@ import Web
         let session = BrowserSession()
         try await page.prepare(session: session)
         let original = page.makeLayout(viewport: CGSize(width: 120, height: 80))
+        _ = original.paint(scroll: 0)
         var layout: LayoutEngine? = original
         let update = try #require(try await page.runDueTask(session: session))
         #expect(!update.applyLayout(to: &layout))
         #expect(layout === original)
         #expect(page.title == "found")
+    }
+
+    @Test func focusStillRepaintsWhenASecondMutationLeavesStylesUnchanged() async throws {
+        let page = Page(
+            html: """
+                <input><x-panel></x-panel>
+                <script>
+                  setTimeout(() => {
+                    document.querySelector('input').focus({preventScroll: true});
+                    document.querySelector('x-panel').setAttribute('status', 'ok');
+                  }, 0);
+                </script>
+                """,
+            url: url
+        )
+        let session = BrowserSession()
+        try await page.prepare(session: session)
+        var layout: LayoutEngine? = page.makeLayout(viewport: CGSize(width: 240, height: 80))
+        _ = layout?.paint(scroll: 0)
+        let update = try #require(try await page.runDueTask(session: session))
+        #expect(update.applyLayout(to: &layout))
+        #expect(page.diagnostics.isEmpty)
+    }
+
+    @Test(arguments: [("x-grid", "cellspacing", "6", 6), ("x-cell", "valign", "bottom", 12)])
+    func customTableAttributesMoveCellContent(tag: String, name: String, value: String, delta: Int)
+        async throws
+    {
+        let page = Page(
+            html: """
+                <style>
+                  x-grid { display: table }
+                  section { display: table-row }
+                  x-cell, aside { display: table-cell }
+                  div { height: 8px }
+                  aside { height: 20px }
+                </style>
+                <x-grid><section><aside></aside></section>
+                  <section><x-cell><div></div></x-cell><aside></aside></section></x-grid>
+                <script>
+                  setTimeout(() => document.querySelector('\(tag)').setAttribute('\(name)', '\(value)'), 0);
+                </script>
+                """,
+            url: url
+        )
+        let session = BrowserSession()
+        try await page.prepare(session: session)
+        let content = try #require(page.document.descendants.first { $0.tag == "div" })
+        let viewport = CGSize(width: 120, height: 80)
+        var layout: LayoutEngine? = page.makeLayout(viewport: viewport)
+        let top = try #require(layout?.paint(scroll: 0).frames[ObjectIdentifier(content)]?.minY)
+        let update = try #require(try await page.runDueTask(session: session))
+        _ = update.applyLayout(to: &layout)
+        let current = layout ?? page.makeLayout(viewport: viewport)
+        #expect(current.paint(scroll: 0).frames[ObjectIdentifier(content)]?.minY == top + CGFloat(delta))
+        #expect(page.diagnostics.isEmpty)
     }
 
     @Test func datasetValidatesNamesAndReflectsOnlyStringProperties() async throws {

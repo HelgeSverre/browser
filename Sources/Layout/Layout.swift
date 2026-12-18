@@ -207,6 +207,7 @@ public final class LayoutEngine {
     package func refreshImages(_ images: [String: DecodedImage], provider: @escaping (Node) -> DecodedImage?)
         -> Bool
     {
+        engine.scrollGeometry = nil
         switch engine.updateImages(in: root, images: images, provider: provider) {
         case .paint: return false
         case .reflow: root = engine.reflow(root)
@@ -243,6 +244,32 @@ public final class LayoutEngine {
     /// document. Layout, viewport units and fixed positioning keep using the viewport.
     public func paint(scroll: Double, canvasHeight: Double? = nil) -> LayoutResult {
         paintFrame(scroll: scroll, canvasHeight: canvasHeight)
+    }
+
+    /// This is not a new document presentation. Avoid publishing a fictitious
+    /// scroll to scripts, observers, child documents or input dispatch.
+    package func scrollSnapshot(near scroll: Double = 0, palette: SelectionPalette) -> (
+        ScrollSnapshot, LayoutResult
+    )? {
+        guard contentHeight > engine.viewport.height, contentHeight.isFinite else { return nil }
+        let recording = ScrollSnapshot.Recording(
+            size: CGSize(width: engine.viewport.width, height: contentHeight),
+            viewport: engine.viewport,
+            scroll: scroll
+        )
+        let result = engine.paint(
+            root,
+            scroll: 0,
+            canvasHeight: contentHeight,
+            scale: engine.scale,
+            candidates: interactionCandidates,
+            embeddedContentProvider: nil,
+            controlSelectionPalette: palette,
+            recording: recording
+        )
+        guard recording.supported, result.embeddedViewports.values.allSatisfy(\.isEmpty) else { return nil }
+        let snapshot = ScrollSnapshot(result.displayList, recording: recording, scale: engine.scale)
+        return (snapshot, result)
     }
 
     package func paint(scroll: Double, selection: TextSelection?, palette: SelectionPalette) -> LayoutResult {
@@ -365,6 +392,7 @@ public final class LayoutEngine {
         let next = box.clampedOffset(point)
         guard next != previous else { return .zero }
         box.scrollOffset = next
+        engine.scrollGeometry = nil
         engine.scrollOffsets[box.node] = next
         textIndex = nil
         return CGVector(dx: next.x - previous.x, dy: next.y - previous.y)
@@ -372,7 +400,15 @@ public final class LayoutEngine {
 
     package enum AttributeStyleUpdate { case unchanged, paint, rebuild }
 
-    /// Recheck the whole cascade because data attributes can affect other elements through selectors.
+    private lazy var attributeSelectors = engine.sheet.attributeSelectorNames
+
+    /// For attributes without native semantics, only a selector or a generated
+    /// value can change an existing layout.
+    package func usesStyleAttribute(_ name: String) -> Bool {
+        attributeSelectors.contains(name) || engine.generatedAttributes.contains(name)
+    }
+
+    /// An attribute may affect other elements through selectors.
     package func updateAttributeStyles() -> AttributeStyleUpdate {
         engine.clearMatches()
         userActionMatcher = nil
@@ -382,7 +418,9 @@ public final class LayoutEngine {
             engine.clearMatches()
             return .rebuild
         }
-        guard !update.previous.isEmpty else { return .unchanged }
+        // Selection colors are resolved when painting the highlighted range,
+        // independently of the normal box styles compared above.
+        guard !update.previous.isEmpty else { return engine.sheet.hasSelectionRules ? .paint : .unchanged }
         textIndex = nil
         return .paint
     }
@@ -796,17 +834,22 @@ final class Engine {
     var canvasProvider: LayoutEngine.CanvasProvider?
     let scrollOffsets: ElementScrollOffsets
     private(set) var hasScrollContainers = false
-    fileprivate var hasFixedBoxes = false
+    fileprivate(set) var hasFixedBoxes = false
     fileprivate var hasPositionedBoxes = false
     private(set) var positionedOrder: PositionedOrder?
+    var scrollGeometry: ScrollGeometry?
     var fonts: FontBook
     var requestFonts: ((Set<String>) -> Void)?
     private var matched: [ObjectIdentifier: StyleSheet.MatchedRules] = [:]
     var textMeasurements: [TextMeasurementKey: Double] = [:]
     var columnMinimums: [ObjectIdentifier: (width: Double, height: Double)] = [:]
     private(set) var inlineOutlines = Set<ObjectIdentifier>()
+    private(set) var generatedAttributes = Set<String>()
 
-    func clearMatches() { matched.removeAll(keepingCapacity: true) }
+    func clearMatches() {
+        matched.removeAll(keepingCapacity: true)
+        scrollGeometry = nil
+    }
 
     func originatingStyle(for node: Node, inheriting parent: [String: String]) -> [String: String] {
         let rules = matched[ObjectIdentifier(node)] ?? sheet.match(node)
@@ -853,6 +896,7 @@ final class Engine {
     func build(_ node: Node, parent: Box? = nil) -> Box {
         if parent == nil {
             inlineOutlines.removeAll(keepingCapacity: true)
+            generatedAttributes.removeAll(keepingCapacity: true)
             hasFixedBoxes = false
             hasPositionedBoxes = false
         }
@@ -911,11 +955,18 @@ final class Engine {
         }
     }
 
+    private func generatedText(_ value: String?, on node: Node) -> String? {
+        GeneratedContent.text(from: value) { name in
+            generatedAttributes.insert(name)
+            return node[name]
+        }
+    }
+
     private func buildGenerated(_ pseudoElement: String, for node: Node, parent: Box) -> Box? {
         let rules = sheet.match(node, pseudoElement: pseudoElement)
         guard !rules.isEmpty else { return nil }
         let style = cascadedStyle(for: node, parent: parent, pseudoElement: pseudoElement)
-        guard let content = GeneratedContent.text(from: style["content"], attributes: node.attributes) else {
+        guard let content = generatedText(style["content"], on: node) else {
             return nil
         }
         let generated = Node(tag: "#generated")
@@ -1092,7 +1143,7 @@ final class Engine {
             let style = sheet.style(for: rules, inheriting: box.style)
             let expected =
                 style["display"] == "none"
-                ? nil : GeneratedContent.text(from: style["content"], attributes: box.node.attributes)
+                ? nil : generatedText(style["content"], on: box.node)
             if existing != expected { return false }
         }
         return true
@@ -1256,6 +1307,7 @@ final class Engine {
     }
 
     func layoutDocument(_ root: Box) {
+        scrollGeometry = nil
         hasScrollContainers = false
         layout(root, width: viewport.width, height: viewport.height)
         if hasFixedBoxes { positionFixedBoxes(in: root) }
