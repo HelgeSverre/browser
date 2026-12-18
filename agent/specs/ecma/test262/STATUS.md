@@ -132,7 +132,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `built-ins/Function/prototype/caller` | 1 | 2 | 0 | 0 |
 | `built-ins/Function/prototype/caller-arguments` | 1 | 2 | 0 | 0 |
 | `built-ins/Function/prototype/constructor` | 1 | 2 | 0 | 0 |
-| `built-ins/Function/prototype/toString` | 80 | 144 | 4 | 12 |
+| `built-ins/Function/prototype/toString` | 80 | 154 | 4 | 2 |
 | `built-ins/Infinity` | 6 | 10 | 0 | 0 |
 | `built-ins/JSON` | 6 | 12 | 0 | 0 |
 | `built-ins/JSON/isRawJSON` | 6 | 0 | 12 | 0 |
@@ -741,7 +741,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `language/types/string` | 24 | 48 | 0 | 0 |
 | `language/types/undefined` | 8 | 15 | 0 | 0 |
 | `language/white-space` | 67 | 134 | 0 | 0 |
-| **Total** | 32537 | 53641 | 9176 | 113 |
+| **Total** | 32537 | 53651 | 9176 | 103 |
 
 ## Skipped
 
@@ -783,6 +783,6 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | Category | Scenarios |
 | --- | ---: |
 | limit | 94 |
-| assertion | 15 |
+| assertion | 5 |
 | exception: SyntaxError | 2 |
 | exception: TypeError | 2 |

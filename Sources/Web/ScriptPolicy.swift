@@ -135,6 +135,19 @@ struct ScriptPolicy: Sendable {
         )
     }
 
+    func allowsResolvedBlobScript(_ response: Response, workerEntry: WorkerOptions? = nil) -> Bool {
+        let lists = workerEntry == nil ? sourceLists : workerLists
+        guard
+            lists.allSatisfy({
+                $0.allowsExternal(response.url, documentURL: documentURL, resolvedBlob: true)
+            })
+        else { return false }
+        // HTML's classic worker MIME check is specific to HTTP(S). Fetch
+        // still blocks media and CSV. Modules always require JavaScript.
+        if workerEntry?.module == false { return Self.allowsScriptType(response, opaque: false) }
+        return Self.javaScriptTypes.contains(response.mimeType ?? "")
+    }
+
     var workerEntryPolicy: ResourceRequestPolicy {
         ResourceRequestPolicy(
             checkRequest: { url in

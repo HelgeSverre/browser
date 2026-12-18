@@ -10,7 +10,7 @@ extension JSInterpreter {
         _ body: @escaping JSBuiltinBody
     ) -> JSObject {
         let function = makeObject(prototype: functionPrototype, kind: .function)
-        function.callable = .builtin(body, constructs: constructs)
+        function.callable = .builtin(body, constructs: constructs, initialName: name)
         function.defineOwn(
             "length",
             JSProperty(slot: .data(.number(Double(length))), writable: false, enumerable: false)
@@ -166,7 +166,11 @@ extension JSInterpreter {
     // MARK: Installation
 
     func installIntrinsics() {
-        functionPrototype.callable = .builtin({ _, _, _, _ in .undefined }, constructs: false)
+        functionPrototype.callable = .builtin(
+            { _, _, _, _ in .undefined },
+            constructs: false,
+            initialName: ""
+        )
         functionPrototype.defineOwn(
             "length",
             JSProperty(slot: .data(.number(0)), writable: false, enumerable: false)
@@ -794,12 +798,19 @@ extension JSInterpreter {
             )
             return .object(bound)
         }
-        method(functionPrototype, "toString", 0) { interpreter, this, _, _ in
-            guard case .object(let function) = this, function.callable != nil else {
+        method(functionPrototype, "toString", 0) { _, this, _, _ in
+            guard case .object(let function) = this, let callable = function.callable else {
                 throw JSError.type("Function.prototype.toString requires a function")
             }
-            var name = ""
-            if case .string(let value) = try interpreter.get(function, "name") { name = value.text }
+            if case .user(let node, _) = callable, let source = node.sourceText {
+                return .string(source)
+            }
+            // Bound functions and proxies do not expose their targets or consult a name getter.
+            let name: String
+            switch callable {
+            case .builtin(_, _, let initialName), .host(let initialName): name = initialName
+            default: name = ""
+            }
             return .string("function \(name)() { [native code] }")
         }
     }

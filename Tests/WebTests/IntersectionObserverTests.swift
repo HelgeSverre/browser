@@ -472,7 +472,8 @@ import Web
         #expect(page.title == "start/scroll10/frame10/scroll20/frame20")
     }
 
-    @Test func reportsEdgesAndThresholdsAfterPaintingScrollAndResize() async throws {
+    @Test(arguments: ["rootMargin", "scrollMargin"])
+    func reportsEdgesAndThresholdsAfterPaintingScrollAndResize(margin: String) async throws {
         let page = Page(
             html: """
                 <style>body { margin: 0 } header { height: 120px } div { width: 40px; height: 40px }</style>
@@ -489,7 +490,7 @@ import Web
                         document.body.getClientRects()[0].width === e.rootBounds.width)
                       document.title = [e.boundingClientRect.top, e.rootBounds.bottom, e.isIntersecting,
                         e.intersectionRect.height, e.intersectionRatio].join();
-                  }, { rootMargin: "0px 0px 10%", threshold: [1, 0.5, 0] });
+                  }, { \(margin): "0px 0px 10%", threshold: [1, 0.5, 0] });
                   observer.observe(target);
                   observer.observe(target);
                 </script>
@@ -501,16 +502,76 @@ import Web
         let layout = page.makeLayout(viewport: viewport)
         _ = layout.paint(scroll: 0)
         #expect(page.title == "initial")
-        #expect(try await page.runDueTask(session: session)?.title == "120,110,false,0,0")
+        let bottom = margin == "rootMargin" ? 110 : 100
+        #expect(try await page.runDueTask(session: session)?.title == "120,\(bottom),false,0,0")
         _ = layout.paint(scroll: 10)
-        #expect(try await page.runDueTask(session: session)?.title == "110,110,true,0,0")
+        #expect(try await page.runDueTask(session: session)?.title == "110,\(bottom),true,0,0")
         _ = layout.paint(scroll: 11)
         #expect(page.nextTaskDeadline == nil)
         _ = layout.paint(scroll: 30)
-        #expect(try await page.runDueTask(session: session)?.title == "90,110,true,20,0.5")
+        #expect(try await page.runDueTask(session: session)?.title == "90,\(bottom),true,20,0.5")
         layout.resize(to: CGSize(width: 200, height: 110))
         _ = layout.paint(scroll: 30)
-        #expect(try await page.runDueTask(session: session)?.title == "90,130,true,40,1")
+        // Both margins use the original width for vertical percentages.
+        let resizedBottom = margin == "rootMargin" ? 130 : 110
+        #expect(try await page.runDueTask(session: session)?.title == "90,\(resizedBottom),true,40,1")
+        #expect(page.diagnostics.isEmpty)
+    }
+
+    @Test(arguments: [false, true])
+    func scrollMarginsClipAtEachScrollPortUpToTheElementRoot(nested: Bool) async throws {
+        let page = Page(
+            html: """
+                <!doctype html><style>
+                  body { margin:0 }
+                  section { height:6px; overflow:hidden }
+                  main { width:80px; height:30px; border:3px solid; overflow:auto }
+                  aside { \(nested ? "height:30px; overflow:auto" : "") }
+                  header { height:35px }
+                  div { width:20px; height:20px }
+                </style>
+                <section><main><aside><header></header><div></div></aside></main></section>
+                <script>
+                  const root = document.querySelector('main'), target = document.querySelector('div');
+                  const observers = [10, -5].map(bottom => {
+                    const io = new IntersectionObserver(() => {}, {
+                      root, rootMargin:'2px', scrollMargin:'0px 0px ' + bottom + 'px', threshold:0.5
+                    });
+                    io.observe(target);
+                    return io;
+                  });
+                  function read() {
+                    document.title = observers.map(io => io.takeRecords().map(e => [
+                      io.root === root, e.rootBounds.top, e.rootBounds.height, e.boundingClientRect.top,
+                      e.intersectionRect.height, e.isIntersecting, e.intersectionRatio
+                    ].join()).join()).join('/');
+                  }
+                </script>
+                """,
+            url: url
+        )
+        try await page.prepare(session: session)
+        let layout = page.makeLayout(viewport: viewport)
+        func read() async throws -> String {
+            _ = try await page.evaluateConsole("read()", in: page.console, session: session)
+            return page.title
+        }
+        // Only the root receives the extra 2px. An intervening scrollport
+        // ends 2px earlier, and clipping outside the root has no effect.
+        let visible = nested ? "5,true,0.25" : "7,true,0.35"
+        _ = layout.paint(scroll: 0)
+        #expect(try await read() == "true,1,34,38,\(visible)/true,1,34,38,0,false,0")
+        let tag = nested ? "aside" : "main"
+        _ = try await page.evaluateConsole(
+            "document.querySelector('\(tag)').scrollTop = 15",
+            in: page.console,
+            session: session
+        )
+        _ = layout.paint(scroll: 0)
+        #expect(try await read() == "true,1,34,23,20,true,1/true,1,34,23,\(visible)")
+        _ = try await page.evaluateConsole("root.remove()", in: page.console, session: session)
+        _ = page.layout(viewport: viewport)
+        #expect(try await read() == "true,0,0,0,0,false,0/true,0,0,0,0,false,0")
         #expect(page.diagnostics.isEmpty)
     }
 
@@ -600,6 +661,7 @@ import Web
                     () => observe({threshold:-1}),
                     () => observe({threshold:NaN}),
                     () => observe({rootMargin:"1em"}),
+                    () => observe({scrollMargin:"1em"}),
                     () => io.observe(document),
                     () => io.disconnect.call({})
                   ]) try { call() } catch (e) { errors.push(e.name) }
@@ -611,6 +673,9 @@ import Web
         )
         try await page.prepare(session: session)
         #expect(page.diagnostics.isEmpty)
-        #expect(page.title == "1px 5% 1px 5%|0.25,1|RangeError,TypeError,SyntaxError,TypeError,TypeError")
+        #expect(
+            page.title
+                == "1px 5% 1px 5%|0.25,1|RangeError,TypeError,SyntaxError,SyntaxError,TypeError,TypeError"
+        )
     }
 }

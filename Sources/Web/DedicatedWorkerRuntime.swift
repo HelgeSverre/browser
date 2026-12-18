@@ -51,6 +51,7 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
     private final class Realm: @unchecked Sendable {
         private let limits: JSExecutionLimits
         private let isSecureContext: Bool
+        private let storageKey: LocalStorage.Key
         private let console: PageConsole
         private var context: JSContext?
         private var closeRequested = false
@@ -71,10 +72,12 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
         init(
             limits: JSExecutionLimits,
             isSecureContext: Bool,
+            storageKey: LocalStorage.Key,
             console: PageConsole,
             emit: @escaping @Sendable (DedicatedWorkerEvent) throws -> Void
         ) {
             self.isSecureContext = isSecureContext
+            self.storageKey = storageKey
             self.console = console
             self.limits = limits
             self.emit = emit
@@ -98,9 +101,12 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
         private func finish(_ result: String, in context: JSContext, stopped: () -> Bool) throws
             -> DedicatedWorkerTaskResult
         {
-            while true {
-                if stopped() { return .terminated }
-                if closeRequested { return .value(result) }
+            try checkpoint(in: context, stopped: stopped)
+            return stopped() ? .terminated : .value(result)
+        }
+
+        private func checkpoint(in context: JSContext, stopped: () -> Bool) throws {
+            while !stopped(), !closeRequested {
                 var failure: JSError?
                 let checkpoint = try context.withExceptionCapture { take in
                     try context.performMicrotaskCheckpoint { error in
@@ -111,8 +117,8 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
                         }
                     }
                 }
-                if let failure { return .failure(failure) }
-                if checkpoint.pendingJobs == 0 || checkpoint.jobsRun == 0 { return .value(result) }
+                if let failure { throw failure }
+                if checkpoint.pendingJobs == 0 || checkpoint.jobsRun == 0 { return }
             }
         }
 
@@ -176,8 +182,8 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
         func installFetch(for script: WorkerScript, in context: JSContext) {
             session = script.session
             fetches.install(in: context, referrerPolicy: script.policy.referrerPolicy) {
-                [base = script.base, policy = script.policy] in
-                (base, { URLRecord.parse(base.absoluteString) }, policy)
+                [base = script.base, client = script.client, policy = script.policy] in
+                (client, { URLRecord.parse(base.absoluteString) }, policy)
             }
         }
 
@@ -234,6 +240,16 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
             try console.install(in: context)
             context.setInterruptionCheck(stopped)
             let interfaces = EventInterfaces(context: context, clock: clock, isWindow: false)
+            // Native events return to an empty script stack after each listener.
+            // Nested dispatch returns to the calling script first.
+            interfaces.afterCallback = { [weak self, weak context, weak interfaces] in
+                guard let self, let context, !context.isExecuting, !reportingError else { return }
+                do {
+                    try checkpoint(in: context, stopped: stopped)
+                } catch {
+                    interfaces?.reportException(error)
+                }
+            }
             interfaces.reportThrownValue = { [weak self] in self?.report($0) }
             interfaces.reportException = { [weak self] error in
                 if let error = error as? JSError { self?.reportFailure(error) }
@@ -259,9 +275,10 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
             context.setGlobal("self", value: .object(context.globalObject))
             context.setHostFunction("close") { [weak self] _ in
                 self?.closeRequested = true
+                self?.events?.ports.closing = true
                 return .undefined
             }
-            _ = interfaces.ports
+            interfaces.ports.storageKey = storageKey
             context.setHostFunction("postMessage") { [weak self] arguments in
                 guard let self, let context = self.context else {
                     throw JSError.host("worker context is closed")
@@ -282,6 +299,7 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
     package init(
         limits: JSExecutionLimits = .init(),
         isSecureContext: Bool = false,
+        storageKey: LocalStorage.Key = .init(),
         console: PageConsole? = nil,
         onClose: @escaping @Sendable () -> Void = {},
         emit: @escaping @Sendable (DedicatedWorkerEvent) throws -> Void = { _ in }
@@ -290,6 +308,7 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
         realm = Realm(
             limits: limits,
             isSecureContext: isSecureContext,
+            storageKey: storageKey,
             console: console ?? PageConsole(),
             emit: emit
         )
