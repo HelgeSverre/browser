@@ -882,7 +882,7 @@ public final class Page {
     package struct TaskUpdate: Sendable {
         package var needsLayout: Bool
         var needsPaint = false
-        package let dataAttributesChanged: Bool
+        package let styleAttributesChanged: Bool
         package let userActions: UserActionState
         package let focus: FocusChange?
         package let canceled: Bool
@@ -903,8 +903,8 @@ public final class Page {
                 return true
             }
             let repaint = needsPaint || history.map { $0.current?.url != sourceEntry?.url } == true
-            guard let current = layout else { return dataAttributesChanged || repaint }
-            if dataAttributesChanged {
+            guard let current = layout else { return styleAttributesChanged || repaint }
+            if styleAttributesChanged {
                 switch current.updateAttributeStyles() {
                 case .unchanged: return repaint
                 case .paint: return true
@@ -1123,7 +1123,7 @@ public final class Page {
                 clientGeometry?.invalidate()
                 return TaskUpdate(
                     needsLayout: true,
-                    dataAttributesChanged: false,
+                    styleAttributesChanged: false,
                     userActions: [],
                     focus: nil,
                     canceled: false,
@@ -1168,7 +1168,7 @@ public final class Page {
             bridge.needsLayout = false
             bridge.needsPaint = false
             bridge.scrollChanged = false
-            bridge.dataAttributesChanged = false
+            bridge.styleAttributesChanged = false
             bridge.titleChanged = false
             let writes = performTask(using: bridge, cookies: cookies) {
                 if let prompt {
@@ -1204,8 +1204,8 @@ public final class Page {
         if scripts?.needsLayout == true { startFrameNavigations(using: session) }
         outcome.changes.formUnion(interaction.takePendingChanges())
         if focus != nil { outcome.changes.formUnion([.focus, .focusVisible, .focusWithin]) }
-        let dataAttributesChanged = scripts?.dataAttributesChanged == true
-        scripts?.dataAttributesChanged = false
+        let styleAttributesChanged = scripts?.styleAttributesChanged == true
+        scripts?.styleAttributesChanged = false
         let scrolled = scripts?.scrollChanged == true
         // A write measured after a mutation may have updated only a provisional
         // layout. Reflow the retained tree from the shared offsets in that case.
@@ -1215,7 +1215,7 @@ public final class Page {
             needsLayout: arrival != nil || scripts?.needsLayout == true || formControlsChanged
                 || measuredScroll,
             needsPaint: scrolled || scripts?.needsPaint == true,
-            dataAttributesChanged: dataAttributesChanged,
+            styleAttributesChanged: styleAttributesChanged,
             userActions: outcome.changes,
             focus: focus,
             canceled: outcome.canceled,
@@ -1247,7 +1247,7 @@ public final class Page {
         else { return nil }
         return TaskUpdate(
             needsLayout: child.updateAfterTask(update),
-            dataAttributesChanged: false,
+            styleAttributesChanged: false,
             userActions: [],
             focus: update.focus,
             canceled: update.canceled,
@@ -1653,7 +1653,7 @@ public final class Page {
         withScriptCancellation(using: bridge) {
             bridge.runWithCheckpoint(at: currentScript) { performScriptOperation(operation) }
         }
-        if bridge.dataAttributesChanged && !bridge.needsLayout { interaction.focus.reconcile() }
+        if bridge.styleAttributesChanged && !bridge.needsLayout { interaction.focus.reconcile() }
         if bridge.needsLayout { interaction.reconcile() }
         return bridge.writes
     }

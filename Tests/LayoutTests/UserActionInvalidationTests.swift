@@ -153,7 +153,7 @@ struct UserActionInvalidationTests {
     }
 
     @Test(arguments: [
-        "p { display: none } main[data-state] p { display: block }",
+        "p { display: none } body:has(> main:is([data-state])) p { display: block }",
         "main::before { content: attr(data-state) }",
         "main[data-state] { background-image: url(sample.png) }",
         "main { font-size: 16px } main[data-state] { font-size: 10vw }",
@@ -169,6 +169,7 @@ struct UserActionInvalidationTests {
             fonts: [:]
         )
 
+        #expect(engine.usesStyleAttribute("data-state"))
         main.setAttribute("data-state", value: "ready")
         #expect(engine.updateAttributeStyles() == .rebuild)
     }

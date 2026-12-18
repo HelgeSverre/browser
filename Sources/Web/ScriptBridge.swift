@@ -39,9 +39,9 @@ final class ScriptBridge {
             }
         }
     }
-    var dataAttributesChanged = false {
+    var styleAttributesChanged = false {
         didSet {
-            if dataAttributesChanged { clientGeometry?.invalidate() }
+            if styleAttributesChanged { clientGeometry?.invalidate() }
         }
     }
     let clientGeometry: ClientGeometry?
@@ -398,11 +398,9 @@ final class ScriptBridge {
             imageRequests.sourceDidChange(node)
         }
         if name == "src", node["src"] != nil { prepareInsertedScript(node) }
-        // Custom data attributes do not directly alter DOM structure, resource URLs, or named access.
-        if node.namespace == .html, name.hasPrefix("data-"),
-            !["base", "iframe", "link", "meta", "script", "style", "template"].contains(node.tag)
-        {
-            dataAttributesChanged = true
+        if node.hasOnlyStyleEffects(for: name) {
+            guard clientGeometry?.usesStyleAttribute(name) != false else { return }
+            styleAttributesChanged = true
         } else {
             needsLayout = true
         }
@@ -429,9 +427,9 @@ final class ScriptBridge {
                 reportException(error)
             }
         }
-        let requiresLayout = needsLayout || dataAttributesChanged
+        let requiresLayout = needsLayout || styleAttributesChanged
         needsLayout = false
-        dataAttributesChanged = false
+        styleAttributesChanged = false
         return requiresLayout
     }
 
@@ -660,5 +658,27 @@ extension ScriptBridge: JSHostObjectCache {
         customElements.forget(node)
         imageRequests.forget(node)
         styleSheetObjects[id] = nil
+    }
+}
+
+extension Node {
+    /// Autonomous custom elements can use their own attributes for script
+    /// state. Keep native invalidation for global attributes, tree assignment,
+    /// focus, named access and dimensions used by the formatting context.
+    fileprivate func hasOnlyStyleEffects(for name: String) -> Bool {
+        guard namespace == .html else { return false }
+        if name.hasPrefix("data-") {
+            return !["base", "iframe", "link", "meta", "script", "style", "template"].contains(tag)
+        }
+        guard Node.isValidCustomElementName(tag), !name.hasPrefix("on"), !name.hasPrefix("aria-")
+        else { return false }
+        switch name {
+        case "class", "style", "id", "name", "slot", "is", "part", "exportparts",
+            "hidden", "inert", "contenteditable", "tabindex", "autofocus", "disabled",
+            "dir", "lang", "title", "role", "width", "height", "colspan", "rowspan", "span",
+            "popover", "draggable", "accesskey", "translate", "form":
+            return false
+        default: return true
+        }
     }
 }

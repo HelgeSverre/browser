@@ -213,6 +213,10 @@ struct Selector: Sendable {
     let pseudoElement: String?
     let userActions: UserActionState
 
+    func collectAttributeNames(into names: inout Set<String>) {
+        for part in components { part.collectAttributeNames(into: &names) }
+    }
+
     init(_ source: String) { self.init(source, depth: 0) }
 
     static func startsWithCustomProperty(_ prelude: String) -> Bool {
@@ -407,6 +411,18 @@ private struct Compound: Sendable {
     var classes = [String]()
     var conditions = [Condition]()
     private(set) var specificity = 0
+
+    func collectAttributeNames(into names: inout Set<String>) {
+        for condition in conditions {
+            switch condition {
+            case .attribute(let name, _, _, _): names.insert(name.asciiLowercased)
+            case .alternatives(let selectors, _), .has(let selectors):
+                for selector in selectors { selector.collectAttributeNames(into: &names) }
+            case .host(let argument): argument?.collectAttributeNames(into: &names)
+            default: break
+            }
+        }
+    }
 
     mutating func addSpecificity(_ value: Int) {
         specificity = addingSpecificity(specificity, value)

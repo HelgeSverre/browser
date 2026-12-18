@@ -7,6 +7,9 @@ import Layout
 final class ClientGeometry {
     private weak var layout: LayoutEngine?
     var hasPresentedLayout: Bool { layout != nil }
+    func usesStyleAttribute(_ name: String) -> Bool {
+        layout?.usesStyleAttribute(name) ?? true
+    }
     private var measurement: LayoutEngine?
     private(set) var viewport: LayoutViewport?
     private var boxes: [ObjectIdentifier: ClientBox]?

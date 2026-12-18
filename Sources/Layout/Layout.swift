@@ -341,7 +341,15 @@ public final class LayoutEngine {
 
     package enum AttributeStyleUpdate { case unchanged, paint, rebuild }
 
-    /// Recheck the whole cascade because data attributes can affect other elements through selectors.
+    private lazy var attributeSelectors = engine.sheet.attributeSelectorNames
+
+    /// For attributes without native semantics, only a selector or a generated
+    /// value can change an existing layout.
+    package func usesStyleAttribute(_ name: String) -> Bool {
+        attributeSelectors.contains(name) || engine.generatedAttributes.contains(name)
+    }
+
+    /// An attribute may affect other elements through selectors.
     package func updateAttributeStyles() -> AttributeStyleUpdate {
         engine.clearMatches()
         userActionMatcher = nil
@@ -770,6 +778,7 @@ final class Engine {
     var textMeasurements: [TextMeasurementKey: Double] = [:]
     var columnMinimums: [ObjectIdentifier: (width: Double, height: Double)] = [:]
     private(set) var inlineOutlines = Set<ObjectIdentifier>()
+    private(set) var generatedAttributes = Set<String>()
 
     func clearMatches() {
         matched.removeAll(keepingCapacity: true)
@@ -821,6 +830,7 @@ final class Engine {
     func build(_ node: Node, parent: Box? = nil) -> Box {
         if parent == nil {
             inlineOutlines.removeAll(keepingCapacity: true)
+            generatedAttributes.removeAll(keepingCapacity: true)
             hasFixedBoxes = false
         }
         let cascaded = cascadedStyle(for: node, parent: parent)
@@ -878,11 +888,18 @@ final class Engine {
         }
     }
 
+    private func generatedText(_ value: String?, on node: Node) -> String? {
+        GeneratedContent.text(from: value) { name in
+            generatedAttributes.insert(name)
+            return node[name]
+        }
+    }
+
     private func buildGenerated(_ pseudoElement: String, for node: Node, parent: Box) -> Box? {
         let rules = sheet.match(node, pseudoElement: pseudoElement)
         guard !rules.isEmpty else { return nil }
         let style = cascadedStyle(for: node, parent: parent, pseudoElement: pseudoElement)
-        guard let content = GeneratedContent.text(from: style["content"], attributes: node.attributes) else {
+        guard let content = generatedText(style["content"], on: node) else {
             return nil
         }
         let generated = Node(tag: "#generated")
@@ -1059,7 +1076,7 @@ final class Engine {
             let style = sheet.style(for: rules, inheriting: box.style)
             let expected =
                 style["display"] == "none"
-                ? nil : GeneratedContent.text(from: style["content"], attributes: box.node.attributes)
+                ? nil : generatedText(style["content"], on: box.node)
             if existing != expected { return false }
         }
         return true

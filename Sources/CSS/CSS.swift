@@ -14,6 +14,17 @@ public struct StyleSheet: Sendable {
     private var viewportWidth: Double
     private var shadowSheets: [ObjectIdentifier: StyleSheet] = [:]
 
+    /// Include inactive media rules and relative selectors. A later viewport
+    /// or interaction change may activate them without replacing the sheet.
+    package var attributeSelectorNames: Set<String> {
+        var names: Set<String> = []
+        for rules in rulesByKey.values {
+            for rule in rules { rule.selector.collectAttributeNames(into: &names) }
+        }
+        for shadow in shadowSheets.values { names.formUnion(shadow.attributeSelectorNames) }
+        return names
+    }
+
     package func withShadowSheets(_ sheets: [ObjectIdentifier: StyleSheet]) -> StyleSheet {
         var result = self
         result.shadowSheets = sheets

@@ -298,15 +298,16 @@ import Web
         #expect(page.diagnostics.isEmpty)
     }
 
-    @Test func unusedDataAttributesKeepLayoutAndStayVisibleToScript() async throws {
+    @Test(arguments: [("p", "data-note"), ("x-panel", "status")])
+    func unusedAttributesKeepLayoutAndStayVisibleToScript(tag: String, attribute: String) async throws {
         let page = Page(
             html: """
-                <main><p>sample</p></main>
+                <main><\(tag)>sample</\(tag)></main>
                 <script>
-                  const item = document.querySelector('p');
+                  const item = document.querySelector('\(tag)');
                   setTimeout(() => {
-                    item.setAttribute('data-note', 'ready');
-                    document.title = document.querySelector('[data-note=ready]') === item ? 'found' : 'missing';
+                    item.setAttribute('\(attribute)', 'ready');
+                    document.title = document.querySelector('[\(attribute)=ready]') === item ? 'found' : 'missing';
                   }, 0);
                 </script>
                 """,
@@ -315,6 +316,7 @@ import Web
         let session = BrowserSession()
         try await page.prepare(session: session)
         let original = page.makeLayout(viewport: CGSize(width: 120, height: 80))
+        _ = original.paint(scroll: 0)
         var layout: LayoutEngine? = original
         let update = try #require(try await page.runDueTask(session: session))
         #expect(!update.applyLayout(to: &layout))
