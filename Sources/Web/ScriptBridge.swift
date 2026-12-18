@@ -129,12 +129,21 @@ final class ScriptBridge {
         datasetPrototype = context.installHostInterface("DOMStringMap")
         rectangles = RectangleInterfaces(context)
         ruleInterfaces = RuleInterfaces(context)
-        textEncoding = TextEncodingInstaller(context: context)
-        webAssembly = WebAssemblyHost(context: context, consumeResponse: ScriptResponse.consumeWebAssembly)
         messages = ScriptMessageQueue()
         events = EventInterfaces(context: context, clock: clock)
         history = ScriptHistory(location: location, context: context, events: events, now: now)
-        performance = PerformanceTimeline(context: context, events: events, clock: clock, isWindow: true)
+        let shared = WebGlobals.installShared(
+            in: context,
+            events: events,
+            clock: clock,
+            fetches: fetches,
+            timers: timers,
+            isWindow: true,
+            isSecureContext: policy.isSecureContext
+        )
+        textEncoding = shared.textEncoding
+        webAssembly = shared.webAssembly
+        performance = shared.performance
         events.wrapNode = { [weak self] in self?.wrap($0) ?? .null }
         events.installNativeProperties = { [weak self] in self?.installEventProperties(on: $0, for: $1) }
         events.afterCallback = { [weak self] in self?.checkpoint() }
@@ -156,12 +165,7 @@ final class ScriptBridge {
         objects[ObjectIdentifier(windowTarget)] = window
         window["document"] = bind(document, to: host, origin: HTTPOrigin(location.url))
         _ = customElements
-        DOMException.install(in: context)
         installDOMParser()
-        WebGlobals.install(in: context, isSecureContext: policy.isSecureContext)
-        Navigator.window.install(in: context)
-        URLBindings.install(in: context)
-        fetches.installStreams(in: context, events: events)
         _ = mutationObservers
         _ = intersectionObservers
         _ = resizeObservers
@@ -190,7 +194,6 @@ final class ScriptBridge {
         self.screen.install(in: self)
         installMediaQueries()
         installComputedStyle()
-        timers.install(in: context)
         animationFrames.install(in: context)
         installMessaging()
         fetches.install(in: context) { [weak self] in

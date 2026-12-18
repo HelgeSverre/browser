@@ -114,10 +114,7 @@ final class IntersectionObservers {
         self.bridge = bridge
         let context = bridge.context
         entryPrototype = context.installHostInterface("IntersectionObserverEntry")
-        let freeze = Result {
-            let object = context.globalObject["Object"] ?? .undefined
-            return try context.callback(from: context.property("freeze", of: object))
-        }
+        let freeze = context.objectFreeze()
         let interface = context.installHostInterface("IntersectionObserver", length: 1) {
             [weak self, weak bridge] object, arguments in
             guard let self, let bridge else { throw JSError.host("Observer realm is unavailable") }

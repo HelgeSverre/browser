@@ -33,11 +33,9 @@ final class ScriptResponse {
             url = String(response.url.absoluteString.prefix { $0 != "#" })
             redirected = response.redirected
             headers = ScriptHeaders(network: response.headers)
-            if let body, !Self.nullBodyStatuses.contains(status) { content = .stream(body) }
+            if let body, !Response.isNullBodyStatus(status) { content = .stream(body) }
             self.fetches = fetches
         }
-
-        private static let nullBodyStatuses = [101, 103, 204, 205, 304]
 
         fileprivate init(_ args: [JSValue], in context: JSContext) throws {
             let body = try ScriptBodyInit(args.first ?? .null, in: context)
@@ -72,7 +70,7 @@ final class ScriptResponse {
             redirected = false
             headers = try ScriptHeaders(entries)
             if let body {
-                guard !Self.nullBodyStatuses.contains(code) else {
+                guard !Response.isNullBodyStatus(code) else {
                     throw JSError.type("Response status does not allow a body")
                 }
                 content = .bytes(try body.extract(in: context, headers: headers))

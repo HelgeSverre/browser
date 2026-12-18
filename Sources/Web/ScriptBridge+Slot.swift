@@ -17,11 +17,7 @@ extension ScriptBridge {
     }
 
     private func slotElement(_ receiver: JSValue) throws -> Node {
-        let node = try wrappedElement(from: receiver)
-        guard node.htmlInterface == .webHTMLSlotElement else {
-            throw JSError.type("Expected an HTMLSlotElement")
-        }
-        return node
+        try wrappedElement(receiver, as: .webHTMLSlotElement)
     }
 
     private func installSlotAttribute(_ name: String, on prototype: JSHostInterface) {

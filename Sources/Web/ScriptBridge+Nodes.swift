@@ -1,6 +1,7 @@
 import DOM
 import HTML
 import JavaScript
+import Networking
 
 extension ScriptBridge {
     func installNodeOperations(on object: JSObject, node: Node) {
@@ -300,6 +301,122 @@ extension ScriptBridge {
         let node = try wrappedNode(from: value)
         guard node.isElement else { throw JSError.type("value is not an Element") }
         return node
+    }
+
+    func wrappedElement(_ receiver: JSValue, as kind: WebInterface) throws -> Node {
+        let node = try wrappedElement(from: receiver)
+        guard node.htmlInterface == kind else { throw JSError.type("Expected a \(kind.rawValue)") }
+        return node
+    }
+
+    func reflectString(
+        _ name: String,
+        attribute: String? = nil,
+        on prototype: JSHostInterface,
+        kind: WebInterface
+    ) {
+        let attribute = attribute ?? name.asciiLowercased
+        prototype.accessor(
+            name,
+            get: { [weak self] receiver in
+                guard let self else { return .undefined }
+                return .string(try wrappedElement(receiver, as: kind)[attribute] ?? "")
+            },
+            set: { [weak self] receiver, value in
+                guard let self else { return }
+                let node = try wrappedElement(receiver, as: kind)
+                node.setAttribute(attribute, value: try context.string(value))
+                attributeDidChange(attribute, on: node)
+            }
+        )
+    }
+
+    func reflectBoolean(
+        _ name: String,
+        attribute: String? = nil,
+        on prototype: JSHostInterface,
+        kind: WebInterface
+    ) {
+        let attribute = attribute ?? name.asciiLowercased
+        prototype.accessor(
+            name,
+            get: { [weak self] receiver in
+                guard let self else { return .undefined }
+                return .boolean(try wrappedElement(receiver, as: kind)[attribute] != nil)
+            },
+            set: { [weak self] receiver, value in
+                guard let self else { return }
+                let node = try wrappedElement(receiver, as: kind)
+                if value.isTruthy {
+                    node.setAttribute(attribute, value: "")
+                } else {
+                    node.removeAttribute(attribute)
+                }
+                attributeDidChange(attribute, on: node)
+            }
+        )
+    }
+
+    func reflectURL(
+        _ name: String,
+        attribute: String? = nil,
+        on prototype: JSHostInterface,
+        kind: WebInterface
+    ) {
+        let attribute = attribute ?? name.asciiLowercased
+        prototype.accessor(
+            name,
+            get: { [weak self] receiver in
+                guard let self else { return .undefined }
+                let node = try wrappedElement(receiver, as: kind)
+                return reflectedURL(node[attribute], of: node)
+            },
+            set: { [weak self] receiver, value in
+                guard let self else { return }
+                let node = try wrappedElement(receiver, as: kind)
+                node.setAttribute(attribute, value: try context.string(value))
+                attributeDidChange(attribute, on: node)
+            }
+        )
+    }
+
+    func reflectCrossOrigin(on prototype: JSHostInterface, kind: WebInterface) {
+        prototype.accessor(
+            "crossOrigin",
+            get: { [weak self] receiver in
+                guard let self else { return .undefined }
+                guard let raw = try wrappedElement(receiver, as: kind)["crossorigin"] else { return .null }
+                return .string(raw.asciiLowercased == "use-credentials" ? "use-credentials" : "anonymous")
+            },
+            set: { [weak self] receiver, value in
+                guard let self else { return }
+                let node = try wrappedElement(receiver, as: kind)
+                switch value {
+                case .null, .undefined:
+                    node.removeAttribute("crossorigin")
+                default:
+                    node.setAttribute("crossorigin", value: try context.string(value))
+                }
+                attributeDidChange("crossorigin", on: node)
+            }
+        )
+    }
+
+    func reflectReferrerPolicy(on prototype: JSHostInterface, kind: WebInterface) {
+        prototype.accessor(
+            "referrerPolicy",
+            get: { [weak self] receiver in
+                guard let self else { return .undefined }
+                let raw = try wrappedElement(receiver, as: kind)["referrerpolicy"]?.asciiLowercased ?? ""
+                return .string(ReferrerPolicy(rawValue: raw)?.rawValue ?? "")
+            },
+            set: { [weak self] receiver, value in
+                guard let self else { return }
+                let node = try wrappedElement(receiver, as: kind)
+                node.setAttribute("referrerpolicy", value: try context.string(value))
+                attributeDidChange("referrerpolicy", on: node)
+            }
+        )
     }
 
     /// Validate a Node receiver or argument. Attr wrappers have no tree node.

@@ -1,8 +1,48 @@
 import Foundation
 import JavaScript
+import WebAssemblyBindings
 
 /// HTML's WindowOrWorkerGlobalScope operations shared by both kinds of realm.
 enum WebGlobals {
+    struct SharedSubsystems {
+        let textEncoding: TextEncodingInstaller
+        let webAssembly: WebAssemblyHost
+        let performance: PerformanceTimeline
+    }
+
+    static func installShared(
+        in context: JSContext,
+        events: EventInterfaces,
+        clock: PerformanceClock,
+        fetches: ScriptFetches,
+        timers: ScriptTimers,
+        isWindow: Bool,
+        isSecureContext: Bool
+    ) -> SharedSubsystems {
+        DOMException.install(in: context)
+        let textEncoding = TextEncodingInstaller(context: context)
+        let webAssembly = WebAssemblyHost(
+            context: context,
+            consumeResponse: ScriptResponse.consumeWebAssembly
+        )
+        let performance = PerformanceTimeline(
+            context: context,
+            events: events,
+            clock: clock,
+            isWindow: isWindow
+        )
+        install(in: context, isSecureContext: isSecureContext)
+        (isWindow ? Navigator.window : Navigator.worker).install(in: context)
+        URLBindings.install(in: context)
+        fetches.installStreams(in: context, events: events)
+        timers.install(in: context)
+        return SharedSubsystems(
+            textEncoding: textEncoding,
+            webAssembly: webAssembly,
+            performance: performance
+        )
+    }
+
     static func install(in context: JSContext, isSecureContext: Bool) {
         context.globalObject.defineThrowingAccessor("isSecureContext") { .boolean(isSecureContext) }
         installBase64(in: context)
@@ -42,6 +82,32 @@ enum WebGlobals {
                 return .string(String(decoding: decoded.lazy.map(UInt16.init), as: UTF16.self))
             }
             context.globalObject[name] = .object(function)
+        }
+    }
+}
+
+extension JSObject {
+    func defineInterfaceConstants(_ entries: [(String, JSValue)]) {
+        for (name, value) in entries {
+            defineConstant(name, value: value)
+            if case .object(let constructor) = self["constructor"] {
+                constructor.defineConstant(name, value: value)
+            }
+        }
+    }
+}
+
+extension JSHostInterface {
+    func defineConstants(_ entries: [(String, JSValue)]) {
+        prototype.defineInterfaceConstants(entries)
+    }
+}
+
+extension JSContext {
+    func objectFreeze() -> Result<JSCallback, Error> {
+        Result {
+            let object = globalObject["Object"] ?? .undefined
+            return try callback(from: property("freeze", of: object))
         }
     }
 }
