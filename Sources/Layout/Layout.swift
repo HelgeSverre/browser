@@ -80,6 +80,20 @@ public final class LayoutEngine {
         root.resizeBoxes(for: targets, scale: engine.scale)
     }
 
+    /// CSSOM resolves a generated box's physical dimensions before transforms.
+    /// Its parent in the box tree can differ from its originating element.
+    package func generatedSize(for node: Node, pseudoElement: String) -> CGSize? {
+        var pending = [root]
+        while let box = pending.popLast() {
+            if box.pseudoElement == pseudoElement, box.node.parent === node {
+                guard !box.isInlineContainer, box.display != "contents" else { return nil }
+                return box["box-sizing"] == "border-box" ? box.frame.size : box.contentBox(in: box.frame).size
+            }
+            if !box.isGenerated { pending.append(contentsOf: box.children) }
+        }
+        return nil
+    }
+
     /// Report the initial layout and subsequent reflows even for clipped
     /// frames, which never request an embedded display list.
     package var didLayoutEmbeddedViewports: (([ObjectIdentifier: LayoutViewport]) -> Void)? {
