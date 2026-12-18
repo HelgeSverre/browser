@@ -350,6 +350,37 @@ struct FlexTests {
         #expect(frames[2].width == frames[1].width + 7 + 10)
     }
 
+    @Test("Non-stretched flex column items fit their contents", arguments: [280, 460])
+    func columnCrossSize(width: Int) throws {
+        let document = HTMLParser.parse(
+            """
+            <main>
+                <div><section><b><i></i></b></section><aside></aside><section><b><i></i></b></section></div>
+                <div style="align-self:stretch"></div>
+                <div style="width:50%"></div>
+            </main>
+            """
+        )
+        let result = LayoutEngine.render(
+            document,
+            css: """
+                main { display:flex; flex-direction:column; align-items:center; width:\(width)px }
+                div { display:flex; min-height:20px }
+                section { padding:2px; overflow:hidden }
+                b { display:flex; width:100% }
+                i { width:16px; height:16px }
+                aside { flex:none; width:64px }
+                """,
+            viewport: CGSize(width: 600, height: 160)
+        )
+        let rows = document.descendants.filter { $0.tag == "div" }.map { frame(of: $0, in: result) }
+        try #require(rows.count == 3)
+        #expect(rows[0].width == 104)
+        #expect(rows[0].midX == rows[1].midX)
+        #expect(rows[1].width == CGFloat(width))
+        #expect(rows[2].width == CGFloat(width) / 2)
+    }
+
     @Test("align-items center aligns cross-axis boxes")
     func alignItems() {
         let fixture = flexFixture(
