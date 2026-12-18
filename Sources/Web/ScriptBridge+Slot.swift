@@ -26,12 +26,12 @@ extension ScriptBridge {
             get: { [weak self] receiver in
                 guard let self else { return .undefined }
                 let node = try name == "name" ? slotElement(receiver) : wrappedElement(from: receiver)
-                return .string(node[name] ?? "")
+                return .domString(node.attributeList[dom: QualifiedName(name)] ?? "")
             },
             set: { [weak self] receiver, value in
                 guard let self else { return }
                 let node = try name == "name" ? slotElement(receiver) : wrappedElement(from: receiver)
-                changeAttribute(QualifiedName(name), on: node, to: try context.string(value))
+                changeAttribute(QualifiedName(name), on: node, to: try context.domString(value))
             }
         )
     }

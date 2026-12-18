@@ -293,19 +293,19 @@ final class CustomElements {
             return
         }
         for entry in attributes.entries {
-            attributeChanged(entry.name, on: node, from: nil, to: entry.value)
+            attributeChanged(entry.name, on: node, from: nil, to: entry.domValue)
         }
         if connected { invoke("connectedCallback", on: node) }
     }
 
-    func attributeChanged(_ name: QualifiedName, on node: Node, from old: String?, to new: String?) {
+    func attributeChanged(_ name: QualifiedName, on node: Node, from old: DOMString?, to new: DOMString?) {
         guard upgraded[ObjectIdentifier(node)]?.observed.contains(name.localName) == true else { return }
         invoke(
             "attributeChangedCallback",
             on: node,
             arguments: [
-                .string(name.localName), old.map(JSValue.string) ?? .null,
-                new.map(JSValue.string) ?? .null, name.namespace.map(JSValue.string) ?? .null,
+                .string(name.localName), old.map(JSValue.domString) ?? .null,
+                new.map(JSValue.domString) ?? .null, name.namespace.map(JSValue.string) ?? .null,
             ]
         )
     }

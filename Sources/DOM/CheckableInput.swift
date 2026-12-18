@@ -51,12 +51,13 @@ extension Node {
 
     // HTML compares names by code point, including canonically distinct Unicode sequences.
     private var radioPeers: [Node] {
-        guard checkableType == .radio, let name = self["name"], !name.isEmpty else { return [] }
+        let key = QualifiedName("name")
+        guard checkableType == .radio, let name = attributeList[dom: key], name != "" else { return [] }
         let tree = root(composed: false)
         let owner = formOwner
         return ([tree] + tree.descendants).filter {
             $0 !== self && $0.checkableType == .radio
-                && $0["name"]?.utf8.elementsEqual(name.utf8) == true && $0.formOwner === owner
+                && $0.attributeList[dom: key] == name && $0.formOwner === owner
         }
     }
 
