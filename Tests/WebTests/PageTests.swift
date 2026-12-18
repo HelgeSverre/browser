@@ -556,6 +556,41 @@ import Web
         #expect(result.frames[ObjectIdentifier(inner)]?.size == CGSize(width: 55, height: 45))
     }
 
+    @Test func synchronousTextMeasurementsRespectLineBreaksAndChildSelectors() async throws {
+        let page = Page(
+            html: """
+                <style>
+                  main { white-space: pre; line-height: 20px }
+                  main:empty { height: 7px }
+                  main:has(> i) + aside { height: 11px }
+                </style>
+                <main>a<i>!</i></main><aside></aside>
+                <script>
+                  const box = document.querySelector('main'), suffix = box.lastChild;
+                  const sibling = box.nextElementSibling;
+                  const values = [box.offsetHeight, sibling.offsetHeight];
+                  box.textContent = 'b\\nc';
+                  box.appendChild(suffix);
+                  values.push(box.offsetHeight, sibling.offsetHeight);
+                  box.textContent = 'd';
+                  values.push(box.offsetHeight, sibling.offsetHeight);
+                  box.textContent = 'e\\nf';
+                  values.push(box.offsetHeight);
+                  box.textContent = '';
+                  values.push(box.offsetHeight);
+                  document.title = values.join(',');
+                </script>
+                """,
+            url: origin
+        )
+        try await page.prepare(
+            session: BrowserSession(),
+            viewport: .init(size: CGSize(width: 200, height: 100))
+        )
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "20,11,40,11,20,0,40,7")
+    }
+
     @Test func nestedShadowHostsCascadeAcrossContextsAndInheritCustomProperties() async throws {
         let page = Page(
             html: """

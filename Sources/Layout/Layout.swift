@@ -200,6 +200,15 @@ public final class LayoutEngine {
         userActionMatcher = engine.sheet.userActionMatcher(in: tree.root.node)
     }
 
+    /// Rebuild the edited element's boxes to bind the new text nodes. Other
+    /// elements keep their cascade, but line breaks can affect the whole flow.
+    package func reflowText(in element: Node) {
+        textIndex = nil
+        engine.textMeasurements.removeAll(keepingCapacity: true)
+        root = engine.reflow(root, rebuilding: element)
+        engine.layoutDocument(root)
+    }
+
     /// Image arrivals don't change selector matches. Keep the cascade even
     /// when a newly replaced inline or an intrinsic size requires reflow.
     package func refreshImages(_ images: [String: DecodedImage], provider: @escaping (Node) -> DecodedImage?)
@@ -955,8 +964,8 @@ final class Engine {
         value.isFinite && value > 0 ? value : 1
     }
 
-    func reflow(_ box: Box, parent: Box? = nil) -> Box {
-        if box.hasViewportTypography || box.childrenBeforeFlattening != nil {
+    func reflow(_ box: Box, parent: Box? = nil, rebuilding element: Node? = nil) -> Box {
+        if box.node === element || box.hasViewportTypography || box.childrenBeforeFlattening != nil {
             return build(box.node, parent: parent)
         }
         box.viewport = viewport
@@ -967,7 +976,7 @@ final class Engine {
         box.interactionFragments.removeAll(keepingCapacity: true)
         box.decoratedInlines.removeAll(keepingCapacity: true)
         for index in box.children.indices {
-            box.children[index] = reflow(box.children[index], parent: box)
+            box.children[index] = reflow(box.children[index], parent: box, rebuilding: element)
         }
         return box
     }
