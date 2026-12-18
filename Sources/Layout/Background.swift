@@ -41,6 +41,7 @@ extension Engine {
         in space: PaintSpace,
         radii: CornerRadii,
         root: Box? = nil,
+        tableCell: CGRect? = nil,
         slice: InlineSlice = .whole,
         recording: ScrollSnapshot.Recording? = nil,
         commands: inout [DrawCommand]
@@ -55,6 +56,7 @@ extension Engine {
 
         func clip(_ index: Int) -> (CGRect, CornerRadii) {
             if root != nil { return (canvas, .zero) }
+            if let tableCell { return (space.snapped(tableCell), .zero) }
             let bounds = box.backgroundBox(clips[index], in: rect, slice: slice)
             return (space.snapped(bounds), radii.inset(from: rect, to: bounds))
         }

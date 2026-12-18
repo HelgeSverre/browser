@@ -57,7 +57,11 @@ public final class Page {
     private(set) var screenMetrics = ScreenMetrics(size: .zero)
     private var viewportWidth: Double = 0
     private var computedStyleInputs: (selectors: UInt64, sheets: UInt64, width: Double) = (0, 0, 0)
-    private var computedStyles: [ObjectIdentifier: [String: String]] = [:]
+    private struct StyleTarget: Hashable {
+        let node: ObjectIdentifier
+        let pseudoElement: String?
+    }
+    private var computedStyles: [StyleTarget: [String: String]] = [:]
     private let scrollOffsets = ElementScrollOffsets()
     package var workerScriptLoader: WorkerScriptLoader?
     private(set) var framePolicy: ScriptPolicy?
@@ -170,18 +174,38 @@ public final class Page {
     /// Resolves the element's author and user-agent cascade at the current
     /// viewport. Script-visible computed style reads the same cascade that
     /// layout will use for its next paint.
-    private func computedStyle(for node: Node) -> [String: String] {
+    private func computedStyle(for node: Node, pseudoElement: String? = nil) -> [String: String] {
         let inputs = (document.selectorRevision, authorSheets.revision, viewportWidth)
         if computedStyleInputs != inputs {
             computedStyles.removeAll(keepingCapacity: true)
             computedStyleInputs = inputs
         }
-        let id = ObjectIdentifier(node)
+        let id = StyleTarget(node: ObjectIdentifier(node), pseudoElement: pseudoElement)
         if let cached = computedStyles[id] { return cached }
         var inherited: [String: String] = [:]
         let sheet = styleSheet
-        for ancestor in node.flatTreeElementAncestors.reversed() {
-            inherited = sheet.style(for: ancestor, inheriting: inherited)
+        if let pseudoElement {
+            let origin = computedStyle(for: node)
+            inherited = sheet.style(for: sheet.match(node, pseudoElement: pseudoElement), inheriting: origin)
+            if pseudoElement == "before" || pseudoElement == "after" {
+                let parent = origin["display"] ?? "inline"
+                let position = inherited["position"] ?? "static"
+                if ["flex", "inline-flex", "grid", "inline-grid"].contains(parent)
+                    || position == "absolute" || position == "fixed"
+                {
+                    switch inherited["display"] ?? "inline" {
+                    case "inline", "inline-block": inherited["display"] = "block"
+                    case "inline-flex": inherited["display"] = "flex"
+                    case "inline-grid": inherited["display"] = "grid"
+                    case "inline-table": inherited["display"] = "table"
+                    default: break
+                    }
+                }
+            }
+        } else {
+            for ancestor in node.flatTreeElementAncestors.reversed() {
+                inherited = sheet.style(for: ancestor, inheriting: inherited)
+            }
         }
         // Only the connected tree guarantees that removal invalidates the
         // identifier before another node can reuse it.
@@ -942,7 +966,9 @@ public final class Page {
             audio: audio,
             clientGeometry: clientGeometry,
             screen: screenMetrics,
-            computedStyle: { [weak self] node in self?.computedStyle(for: node) ?? [:] },
+            computedStyle: { [weak self] node, pseudo in
+                self?.computedStyle(for: node, pseudoElement: pseudo) ?? [:]
+            },
             workerScriptLoader: workerScriptLoader
         )
         bridge.submitForm = { [weak self, weak bridge] form in

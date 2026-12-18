@@ -199,6 +199,8 @@ extension ScriptBridge {
         let changed =
             !removed.isEmpty
             || children.contains { !$0.isDocumentFragment || !$0.children.isEmpty }
+        // Moving a connected child can invalidate a second parent.
+        let detached = children.allSatisfy { $0.parent == nil && !$0.isDocumentFragment }
         let reactions = customElements.insertionReactions(children, into: parent, removing: removed)
         do {
             let inserted = try parent.insertChildren(children, at: position)
@@ -212,7 +214,7 @@ extension ScriptBridge {
             case .notFound: throw JSHostException("NotFoundError", "Reference node is not a child")
             }
         }
-        if changed { needsLayout = true }
+        if changed { invalidateLayout(changingChildrenOf: detached ? parent : nil) }
         reactions?()
     }
 
