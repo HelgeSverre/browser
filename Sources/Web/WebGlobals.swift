@@ -20,6 +20,7 @@ enum WebGlobals {
         isSecureContext: Bool
     ) -> SharedSubsystems {
         DOMException.install(in: context)
+        DOMPoint.install(in: context, isWindow: isWindow)
         let textEncoding = TextEncodingInstaller(context: context)
         let webAssembly = WebAssemblyHost(
             context: context,

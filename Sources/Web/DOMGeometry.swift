@@ -1,0 +1,105 @@
+import JavaScript
+
+/// Points and rectangles pair a read-only interface with a mutable subclass.
+/// Each setter replaces the snapshot on one wrapper. Serialized values and
+/// wrappers in other realms keep their original coordinates.
+final class GeometrySnapshot<Value: Sendable>: JSImmutableClone {
+    let value: Value
+    let readOnly: Bool
+    var structuredCloneByteCount: Int { MemoryLayout<Value>.size }
+
+    init(_ value: Value, readOnly: Bool) {
+        self.value = value
+        self.readOnly = readOnly
+    }
+
+    static func from(_ receiver: JSValue, mutable: Bool = false) throws -> Value {
+        guard case .object(let object) = receiver, let snapshot = object.hostState as? GeometrySnapshot,
+            !mutable || !snapshot.readOnly
+        else { throw JSError.type("Incompatible geometry receiver") }
+        return snapshot.value
+    }
+
+    static func install(
+        in context: JSContext,
+        name: String,
+        factory: String,
+        defaults: Value,
+        fields: [(String, WritableKeyPath<Value, Double>)],
+        derivedProperties: [(String, KeyPath<Value, Double>)] = []
+    ) -> (base: JSHostInterface, mutable: JSObject) {
+        let properties: [(String, KeyPath<Value, Double>)] = fields.map { ($0.0, $0.1) } + derivedProperties
+        func install(_ name: String, parent: JSObject? = nil) -> JSHostInterface {
+            let readOnly = parent == nil
+            let interface = context.installHostInterface(name, length: 0, inheriting: parent) {
+                [weak context] object, arguments in
+                guard let context else { return }
+                var value = defaults
+                for ((_, field), argument) in zip(fields, arguments) {
+                    if case .undefined = argument { continue }
+                    value[keyPath: field] = try context.number(argument)
+                }
+                object.hostState = Self(value, readOnly: readOnly)
+            }
+            let prototype = interface.prototype
+            if case .object(let constructor) = prototype["constructor"] {
+                // Web IDL converts dictionary members in lexicographic order.
+                let members = fields.sorted { $0.0 < $1.0 }
+                constructor[factory] = .object(
+                    context.makeHostFunction(factory, length: 0) {
+                        [weak context, weak prototype] arguments in
+                        guard let context, let prototype else { return .undefined }
+                        var value = defaults
+                        let input = arguments.first ?? .undefined
+                        switch input {
+                        case .undefined, .null: break
+                        case .object:
+                            for (name, field) in members {
+                                let member = try context.property(name, of: input)
+                                if case .undefined = member { continue }
+                                value[keyPath: field] = try context.number(member)
+                            }
+                        default: throw JSError.type("Expected a geometry dictionary")
+                        }
+                        let object = context.makeHostObject(prototype: prototype)
+                        object.hostState = Self(value, readOnly: readOnly)
+                        return .object(object)
+                    }
+                )
+            }
+            return interface
+        }
+        let base = install(name + "ReadOnly")
+        let immutable = base.prototype
+        for (name, property) in properties {
+            base.getter(name) { .number(try Self.from($0)[keyPath: property]) }
+        }
+        base.method("toJSON", length: 0) { [weak context] receiver, _ in
+            let value = try Self.from(receiver)
+            guard let object = try context?.makeObject() else { return .undefined }
+            for (name, property) in properties { object[name] = .number(value[keyPath: property]) }
+            return .object(object)
+        }
+        let derived = install(name, parent: immutable)
+        let mutable = derived.prototype
+        context.registerClonePrototype(for: Self.self) {
+            $0.readOnly ? immutable : mutable
+        }
+        for (name, field) in fields {
+            derived.accessor(
+                name,
+                get: { .number(try Self.from($0, mutable: true)[keyPath: field]) },
+                set: { [weak context] receiver, value in
+                    _ = try Self.from(receiver, mutable: true)
+                    guard let context, case .object(let object) = receiver else { return }
+                    // Converting a value may run script that edits another coordinate.
+                    let number = try context.number(value)
+                    var updated = try Self.from(receiver)
+                    updated[keyPath: field] = number
+                    object.hostState = Self(updated, readOnly: false)
+                }
+            )
+        }
+        return (base, mutable)
+    }
+}
