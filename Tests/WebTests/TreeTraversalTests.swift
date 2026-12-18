@@ -749,6 +749,14 @@ import Testing
             check(root.outerHTML === '<section>"&lt;\u0301&amp;&gt;&nbsp;</section>', "text escaping");
             const get = Object.getOwnPropertyDescriptor(Element.prototype, "outerHTML").get;
             check(rejects("TypeError", () => get.call(root.firstChild)), "receiver");
+            const xml = document.implementation.createDocument(null, "box");
+            const data = xml.createCDATASection("<&");
+            root.replaceChildren(data, document.createProcessingInstruction("item", "a&b"),
+              document.createProcessingInstruction("empty", ""));
+            check(root.innerHTML === "&lt;&amp;<?item a&b?><?empty ?>", "adopted CDATA and instructions");
+            const style = document.createElement("style");
+            style.append(data);
+            check(style.outerHTML === "<style><&</style>", "raw text CDATA");
             template.innerHTML = "<b>item</b>";
             check(template.content.firstChild.ownerDocument === template.content.ownerDocument &&
               template.firstChild.data === "ignored" && template.innerHTML === "<b>item</b>", "inert target");
