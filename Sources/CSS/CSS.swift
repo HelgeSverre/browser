@@ -1551,6 +1551,8 @@ private func twoAxis(
         : [make("\(before)top", first), make("\(before)bottom", second)]
 }
 
+private let supportedPropertyNames = Set(CSSProperty.allCases.map(\.rawValue))
+
 private func isSupportedProperty(_ name: String) -> Bool {
     if name.hasPrefix("--") {
         return name.count > 2
@@ -1560,7 +1562,7 @@ private func isSupportedProperty(_ name: String) -> Bool {
                         .contains($0.value)
             }
     }
-    return CSSProperty(rawValue: name) != nil
+    return supportedPropertyNames.contains(name)
 }
 
 private let widthLikeProperties: Set<String> = [

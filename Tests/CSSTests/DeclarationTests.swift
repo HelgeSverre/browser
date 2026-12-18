@@ -70,13 +70,22 @@ struct DeclarationTests {
     @Test("CSS escapes participate in declaration names and priorities")
     func escapedIdentifiersAndImportantPriority() {
         let node = Node(tag: "div", attributes: ["class": "subject"])
-        let sheet = StyleSheet(
-            ".subject { c\\6Flor: red !\\69mportant; color: green; --\\31tone: blue; background-color: var(--\\31tone); }",
+        var warnings: [String] = []
+        let parsed = StyleSheet.parseAuthorSheet(
+            #"""
+            .subject { c\6Flor: red !\69mportant; color: green;
+              --note: 💡; MISS\49NG: 1;
+              --\31Tone: blue; --\31tone: green; background-color: var(--\31Tone); }
+            """#,
             viewportWidth: 800
-        )
+        ) { name, line, column in
+            warnings.append("\(name)@\(line):\(column)")
+        }
+        let sheet = StyleSheet(authorSheets: [parsed], userAgent: "", viewportWidth: 800)
 
         let style = sheet.style(for: node)
 
+        #expect(warnings == ["missing@2:15"])
         #expect(style["color"] == "red")
         #expect(style["background-color"] == "blue")
     }

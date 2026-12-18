@@ -7,6 +7,7 @@ import Layout
 enum DocumentBenchmarks {
     static func make() -> [Benchmark] {
         [
+            propertyNames(),
             parse("html.parse.plain", text: "North and south."),
             parse("html.parse.references", text: "North &#97;nd s&#111;uth."),
             match("css.match.class", selector: "li.marked"),
@@ -120,6 +121,30 @@ enum DocumentBenchmarks {
                             height: CGFloat(rowHeight)
                         )
                 }
+            }
+        }
+    }
+
+    private static func propertyNames() -> Benchmark {
+        // A CSS-wide keyword works across property grammars. Custom values preserve case.
+        let cases: [(String, String?)] = [
+            ("display", "initial"), ("COLOR", "initial"), ("--Tone", "INITIAL"),
+            ("background-color", "initial"), ("width", "initial"), ("unknown-width", nil),
+            ("font-stretch", "initial"), ("grid-template-columns", "initial"), ("--", nil),
+            ("padding-inline-start", "initial"), ("--gap", "INITIAL"), ("z-index", "initial"),
+            ("-webkit-appearance", "initial"), ("position", "initial"), ("color-extra", nil),
+            ("transform", "initial"),
+        ]
+        let repetitions = 128
+        return Benchmark("css.validate.property-names", units: cases.count * repetitions, unit: "properties")
+        {
+            let inputs = Array(repeating: cases, count: repetitions).joined()
+            let names = inputs.map(\.0)
+            let expected = inputs.map(\.1)
+            return Trial {
+                names.map { StyleSheet.propertyValue("INITIAL", for: $0) }
+            } check: {
+                $0 == expected
             }
         }
     }
