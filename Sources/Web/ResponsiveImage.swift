@@ -10,12 +10,14 @@ struct ResponsiveImage: Hashable {
     let fallback: String?
     let srcset: String
     let sizes: String?
+    let nodeWidth: String?
 
     init?(_ node: Node) {
         guard node.tag == "img", node.namespace == .html, let sources = node["srcset"] else { return nil }
         fallback = node.imageSource
         srcset = sources
         sizes = node["sizes"]
+        nodeWidth = node["width"]
     }
 
     struct Candidate {
@@ -33,9 +35,12 @@ struct ResponsiveImage: Hashable {
         }
     }
 
-    func select(for viewport: LayoutViewport?) -> Candidate? {
+    func select(
+        for viewport: LayoutViewport?,
+        style: [String: String] = [:]
+    ) -> Candidate? {
         let scale = viewport?.scale ?? 1
-        let width = sourceSize(in: viewport?.size ?? .zero)
+        let width = sourceSize(in: viewport?.size ?? .zero, style: style)
         var best: Candidate?
         var includeFallback = true
         // Prefer the least dense adequate candidate, otherwise the densest.
@@ -119,8 +124,32 @@ struct ResponsiveImage: Hashable {
         }
     }
 
-    private func sourceSize(in viewport: CGSize) -> Double {
+    private func sourceSize(in viewport: CGSize, style: [String: String]) -> Double {
         let lengths = CSSLength(fontSize: 16, viewport: viewport)
+
+        func edge(_ prefix: String) -> Double {
+            var resolved = ["left", "right"].compactMap { side -> Double? in
+                let specific =
+                    prefix == "border"
+                    ? style["\(prefix)-\(side)-width"]
+                    : style["\(prefix)-\(side)"]
+                guard let value = specific ?? (prefix == "border" ? style["border-width"] : nil)
+                else { return nil }
+                return lengths.resolve(value, basis: viewport.width)
+            }
+            if resolved.isEmpty, let shorthand = style[prefix],
+                let value = lengths.resolve(shorthand, basis: viewport.width)
+            {
+                resolved = [value, value]
+            }
+            return resolved.reduce(0, +)
+        }
+
+        let padding = edge("padding")
+        let border = edge("border")
+        let extra = padding + border
+        let borderBox = style["box-sizing"] == "border-box"
+
         for entry in splitTopLevel(sizes ?? "", separator: ",") {
             var parts = splitWhitespace(entry)
             guard let length = parts.popLast(), !length.contains("%"),
@@ -132,6 +161,18 @@ struct ResponsiveImage: Hashable {
                 return size
             }
         }
+
+        if let width = style["width"],
+            width != "auto",
+            let resolved = lengths.resolve(width, basis: viewport.width),
+            resolved.isFinite
+        {
+            return max(0, borderBox ? resolved - extra : resolved)
+        }
+        if let hint = nodeWidth, let resolved = Double(hint), resolved.isFinite, resolved >= 0 {
+            return max(0, resolved - extra)
+        }
+
         return viewport.width
     }
 }

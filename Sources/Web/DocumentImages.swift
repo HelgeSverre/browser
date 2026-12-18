@@ -19,10 +19,15 @@ final class DocumentImages {
         var image: DecodedImage?
         var naturalSize: CGSize? { image?.naturalSize }
 
-        init?(_ node: Node, viewport: LayoutViewport?, base: URLRecord?) {
+        init?(
+            _ node: Node,
+            viewport: LayoutViewport?,
+            base: URLRecord?,
+            style: (Node) -> [String: String] = { _ in [:] }
+        ) {
             self.node = node
             responsive = ResponsiveImage(node)
-            candidate = responsive?.select(for: viewport)
+            candidate = responsive?.select(for: viewport, style: style(node))
             guard node["src"] != nil || responsive != nil else { return nil }
             source = candidate?.url ?? node.imageSource ?? ""
             url =
@@ -75,14 +80,21 @@ final class DocumentImages {
         return selection
     }
 
-    func begin(in document: Node, elements: [Node], viewport: LayoutViewport?, base: URLRecord?) -> [String] {
+    func begin(
+        in document: Node,
+        elements: [Node],
+        viewport: LayoutViewport?,
+        base: URLRecord?,
+        style: (Node) -> [String: String] = { _ in [:] }
+    ) -> [String] {
         revision = document.selectorRevision
         return elements.compactMap { node in
             guard node.tag == "img", node.namespace == .html else { return node.imageSource }
             let id = ObjectIdentifier(node)
             // Script assignments, including ones made during parsing, use the
             // document loader's policy and share requests with detached images.
-            guard !modified.contains(id), let selection = Selection(node, viewport: viewport, base: base)
+            guard !modified.contains(id),
+                let selection = Selection(node, viewport: viewport, base: base, style: style)
             else { return nil }
             current[id] = selection
             return selection.source.isEmpty ? nil : selection.source
@@ -103,6 +115,7 @@ final class DocumentImages {
     func update(
         in bridge: ScriptBridge,
         viewport: LayoutViewport?,
+        style: (Node) -> [String: String] = { _ in [:] },
         cached: (String) -> Bool
     ) -> Bool {
         guard !modified.isEmpty || revision != bridge.document.selectorRevision else { return false }
@@ -129,7 +142,9 @@ final class DocumentImages {
                 guard previous.state == .loading else { continue }
                 selection = previous
             } else {
-                guard let fresh = Selection(node, viewport: viewport, base: base) else { continue }
+                guard let fresh = Selection(node, viewport: viewport, base: base, style: style) else {
+                    continue
+                }
                 changed = true
                 next[id] = fresh
                 guard let url = fresh.url else {

@@ -2290,6 +2290,24 @@ import Web
         #expect(result.frames[ObjectIdentifier(image)]?.size == CGSize(width: 6, height: 4))
     }
 
+    @Test func responsiveImageUsesTheContentBoxForHtmlWidthAndPadding() async throws {
+        let small = try pngURL(imageContext(width: 40, height: 20))
+        let large = try pngURL(imageContext(width: 60, height: 30))
+        let page = Page(
+            html: """
+                <style>body { margin: 0 } img { padding: 5px }</style>
+                <img width="50" srcset="\(small) 40w, \(large) 60w">
+                """,
+            url: origin
+        )
+        try await page.prepare(
+            session: BrowserSession(),
+            scripting: false,
+            viewport: .init(size: CGSize(width: 50, height: 20))
+        )
+        #expect(Array(page.images.keys) == [small])
+    }
+
     @Test func smallImagesLeaveRoomForLaterScriptLoads() async throws {
         let strips = try (1...72).map { try pngURL(imageContext(width: 1, height: $0)) }
         let later = try pngURL(imageContext(width: 2, height: 3))

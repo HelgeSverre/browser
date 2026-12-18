@@ -1120,7 +1120,8 @@ public final class Page {
             in: document,
             elements: elements,
             viewport: clientGeometry?.viewport,
-            base: bridge.documentBaseURL
+            base: bridge.documentBaseURL,
+            style: { node in bridge.computedStyle(node, nil) }
         )
         refreshResponsiveImages(bridge.imageRequests)
         bridge.imageRequests.finishInitial(elements, notify: false)
@@ -1606,7 +1607,10 @@ public final class Page {
             in: document,
             elements: nodes,
             viewport: viewport,
-            base: scripts?.documentBaseURL
+            base: scripts?.documentBaseURL,
+            style: { [weak self] node in
+                self?.computedStyle(for: node) ?? [:]
+            }
         )
         let sources = cssImages.union(elements)
         async let imageFiles = resources.fetch(sources, kind: .image)
@@ -1703,7 +1707,11 @@ public final class Page {
     }
 
     private func updateImages(using bridge: ScriptBridge) {
-        let changed = bridge.imageRequests.update(in: bridge, viewport: clientGeometry?.viewport) {
+        let changed = bridge.imageRequests.update(
+            in: bridge,
+            viewport: clientGeometry?.viewport,
+            style: { node in bridge.computedStyle(node, nil) }
+        ) {
             images[$0] != nil
         }
         if changed { refreshResponsiveImages(bridge.imageRequests) }
