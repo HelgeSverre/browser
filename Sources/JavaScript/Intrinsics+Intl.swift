@@ -97,13 +97,16 @@ extension JSInterpreter {
     }()
 
     private static func intlLanguageTag(_ identifier: String) -> String {
-        identifier
+        var extensionStarted = false
+        return
+            identifier
             .replacing("_", with: "-")
             .split(separator: "-")
             .enumerated()
             .map { index, subtag in
                 let value = String(subtag)
-                if index == 0 { return value.lowercased() }
+                if value.count == 1 { extensionStarted = true }
+                if index == 0 || extensionStarted { return value.lowercased() }
                 if value.count == 4, value.allSatisfy(\.isLetter) {
                     return value.prefix(1).uppercased() + value.dropFirst().lowercased()
                 }
@@ -119,45 +122,86 @@ extension JSInterpreter {
 
     private static func isLanguageTag(_ tag: String) -> Bool {
         let subtags = tag.split(separator: "-", omittingEmptySubsequences: false)
-        guard let language = subtags.first, (2...8).contains(language.count),
+        guard let language = subtags.first, (2...8).contains(language.count), language.count != 4,
             language.allSatisfy({ $0.isASCII && $0.isLetter })
         else { return false }
-        return subtags.dropFirst().allSatisfy {
-            (1...8).contains($0.count) && $0.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber) }
+        guard
+            subtags.dropFirst().allSatisfy({
+                (1...8).contains($0.count) && $0.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber) }
+            })
+        else { return false }
+        var rest = subtags.dropFirst()
+        if let script = rest.first, script.count == 4, script.allSatisfy(\.isLetter) { rest.removeFirst() }
+        if let region = rest.first,
+            (region.count == 2 && region.allSatisfy(\.isLetter))
+                || (region.count == 3 && region.allSatisfy(\.isNumber))
+        {
+            rest.removeFirst()
         }
+        var variants = Set<String>()
+        while let variant = rest.first, variant.count > 1 {
+            guard variant.count >= 5 || (variant.count == 4 && variant.first?.isNumber == true),
+                variants.insert(variant.lowercased()).inserted
+            else { return false }
+            rest.removeFirst()
+        }
+        var singletons = Set<String>()
+        while let singleton = rest.popFirst() {
+            guard !rest.isEmpty, singletons.insert(singleton.lowercased()).inserted else { return false }
+            if singleton.lowercased() == "x" { return true }
+            guard rest.first!.count >= 2 else { return false }
+            while let component = rest.first, component.count > 1 { rest.removeFirst() }
+        }
+        return true
     }
 
-    private func dateTimeFormatLocales(_ value: JSValue) throws -> [String] {
+    func intlLocales(_ value: JSValue) throws -> [String] {
         if case .undefined = value { return [] }
-        if case .string(let locale) = value { return [locale.text] }
+        if case .string(let locale) = value {
+            guard Self.isLanguageTag(locale.text) else { throw JSError.range("invalid language tag") }
+            return [Self.intlLanguageTag(locale.text)]
+        }
         let object = try toObject(value)
         let length = try lengthOfArrayLike(object)
         var locales: [String] = []
         for index in 0..<Int(length) {
-            let locale = try toString(get(object, String(index)))
-            if !locales.contains(locale) { locales.append(locale) }
+            let key = String(index)
+            guard try hasProperty(object, key) else { continue }
+            let value = try get(object, key)
+            switch value {
+            case .object, .string: break
+            default: throw JSError.type("locale must be a string or object")
+            }
+            let locale = try toString(value)
+            guard Self.isLanguageTag(locale) else { throw JSError.range("invalid language tag") }
+            let canonical = Self.intlLanguageTag(locale)
+            if !locales.contains(canonical) { locales.append(canonical) }
         }
         return locales
     }
 
-    private func resolveDateTimeFormatLocale(_ requested: [String]) throws -> (Locale, String) {
-        for locale in requested {
-            guard Self.isLanguageTag(locale) else { throw JSError.range("invalid language tag '\(locale)'") }
-            let base = locale.range(of: "-u-").map { String(locale[..<$0.lowerBound]) } ?? locale
-            var candidate = Self.intlLanguageTag(base)
-            while !candidate.isEmpty {
-                if let resolved = Self.intlAvailableLocales[candidate] {
-                    return (Locale(identifier: resolved), resolved)
-                }
-                guard let separator = candidate.lastIndex(of: "-") else { break }
-                candidate = String(candidate[..<separator])
+    func lookupIntlLocale(_ locale: String) -> String? {
+        let base = locale.range(of: "-u-").map { String(locale[..<$0.lowerBound]) } ?? locale
+        var candidate = base
+        while !candidate.isEmpty {
+            if let resolved = Self.intlAvailableLocales[candidate] {
+                return resolved
             }
+            guard let separator = candidate.lastIndex(of: "-") else { break }
+            candidate = String(candidate[..<separator])
+        }
+        return nil
+    }
+
+    func resolveIntlLocale(_ requested: [String]) -> (Locale, String) {
+        for tag in requested {
+            if let resolved = lookupIntlLocale(tag) { return (Locale(identifier: resolved), resolved) }
         }
         let current = Self.intlLanguageTag(Locale.current.identifier)
         return (Locale(identifier: current), current)
     }
 
-    private func dateTimeFormatOption(
+    func intlOption(
         _ options: JSObject?,
         _ name: String,
         allowed: Set<String>? = nil
@@ -182,8 +226,8 @@ extension JSInterpreter {
     private func makeDateTimeFormatState(_ locales: JSValue, _ optionsValue: JSValue) throws
         -> JSDateTimeFormatState
     {
-        let requested = try dateTimeFormatLocales(locales)
-        let (locale, localeIdentifier) = try resolveDateTimeFormatLocale(requested)
+        let requested = try intlLocales(locales)
+        let (locale, localeIdentifier) = resolveIntlLocale(requested)
         let options: JSObject?
         if JSInterpreter.isNullish(optionsValue) {
             options = nil
@@ -193,7 +237,7 @@ extension JSInterpreter {
 
         let timeZone: TimeZone
         let timeZoneIdentifier: String
-        if let requestedZone = try dateTimeFormatOption(options, "timeZone") {
+        if let requestedZone = try intlOption(options, "timeZone") {
             guard let resolved = TimeZone(identifier: requestedZone) else {
                 throw JSError.range("invalid time zone '\(requestedZone)'")
             }
@@ -204,13 +248,13 @@ extension JSInterpreter {
             timeZoneIdentifier = timeZone.identifier == "GMT" ? "UTC" : timeZone.identifier
         }
 
-        _ = try dateTimeFormatOption(options, "localeMatcher", allowed: ["lookup", "best fit"])
-        _ = try dateTimeFormatOption(options, "formatMatcher", allowed: ["basic", "best fit"])
+        _ = try intlOption(options, "localeMatcher", allowed: ["lookup", "best fit"])
+        _ = try intlOption(options, "formatMatcher", allowed: ["basic", "best fit"])
         let styles = ["full", "long", "medium", "short"]
-        let dateStyle = try dateTimeFormatOption(options, "dateStyle", allowed: Set(styles)).flatMap(
+        let dateStyle = try intlOption(options, "dateStyle", allowed: Set(styles)).flatMap(
             dateFormatterStyle
         )
-        let timeStyle = try dateTimeFormatOption(options, "timeStyle", allowed: Set(styles)).flatMap(
+        let timeStyle = try intlOption(options, "timeStyle", allowed: Set(styles)).flatMap(
             dateFormatterStyle
         )
         let names = ["weekday", "era", "year", "month", "day", "hour", "minute", "second", "timeZoneName"]
@@ -227,7 +271,7 @@ extension JSInterpreter {
         ]
         var components: [String: String] = [:]
         for name in names {
-            if let value = try dateTimeFormatOption(options, name, allowed: allowed[name]) {
+            if let value = try intlOption(options, name, allowed: allowed[name]) {
                 components[name] = value
             }
         }
@@ -239,7 +283,7 @@ extension JSInterpreter {
             components = ["year": "numeric", "month": "numeric", "day": "numeric"]
         }
         let hour12 = try dateTimeFormatBooleanOption(options, "hour12")
-        let hourCycle = try dateTimeFormatOption(options, "hourCycle", allowed: ["h11", "h12", "h23", "h24"])
+        let hourCycle = try intlOption(options, "hourCycle", allowed: ["h11", "h12", "h23", "h24"])
         if hour12 != nil, hourCycle != nil {
             throw JSError.type("hour12 and hourCycle cannot both be set")
         }
@@ -306,6 +350,7 @@ extension JSInterpreter {
 
     func installIntl() {
         let intl = makeObject()
+        installNumberFormat(on: intl)
         let prototype = makeObject()
         let constructor = makeBuiltin("DateTimeFormat", 0, constructs: true) {
             interpreter,
