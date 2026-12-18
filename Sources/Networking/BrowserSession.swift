@@ -271,7 +271,7 @@ public actor BrowserSession {
             site: site,
             secureContext: secureContext ?? topLevel,
             kind: topLevel == nil ? .navigation : .subresource,
-            opaqueInitiator: opaqueInitiator,
+            topLevel: opaqueInitiator ? nil : topLevel,
             requestPolicy: requestPolicy,
             form: formPost.map { FormRequest($0, from: initiator) },
             referrer: initiator.map { RequestReferrer($0, policy: referrerPolicy) },
@@ -451,6 +451,7 @@ public actor BrowserSession {
             site: owner,
             secureContext: owner,
             kind: .subresource,
+            topLevel: topLevel ?? owner,
             requestPolicy: requestPolicy,
             script: script,
             referrer: referrer,
@@ -467,7 +468,7 @@ public actor BrowserSession {
         site: URL?,
         secureContext: URL?,
         kind: RequestKind,
-        opaqueInitiator: Bool = false,
+        topLevel: URL? = nil,
         cachePolicy: URLRequest.CachePolicy = .useProtocolCachePolicy,
         requestPolicy: ResourceRequestPolicy?,
         script: ScriptRequest? = nil,
@@ -590,7 +591,8 @@ public actor BrowserSession {
                     throw BrowserSessionError.policyRejected
                 }
                 if sendsCredentials { cookieStore.receive(cookies, for: current, context: cookieContext) }
-                if kind == .navigation, let hints, !http.isDownload,
+                if kind == .navigation, let hints, hints.isSecureContext, !hints.isWorkerEntry,
+                    !http.isDownload,
                     response.status != 401, response.status != 407
                 {
                     let restart = clientHints.update(
@@ -613,10 +615,13 @@ public actor BrowserSession {
                         continue
                     }
                     response.acceptedClientHints = clientHints.hints(for: current)
-                } else if kind == .subresource, sendsCredentials, !opaqueInitiator, !crossedOrigin,
-                    script?.originHeader == nil, let secureContext,
-                    HTTPOrigin(current) == HTTPOrigin(secureContext)
+                } else if response.headers["clear-site-data"] != nil, sendsCredentials, !crossedOrigin,
+                    script?.originHeader == nil, hints?.isSecureContext != false,
+                    hints?.policy?.isFirstParty != false,
+                    let origin = topLevel.flatMap(HTTPOrigin.init),
+                    secureContext.flatMap(HTTPOrigin.init) == origin, HTTPOrigin(current) == origin
                 {
+                    // An embedded origin cannot change its top-level opt-in.
                     clientHints.clearIfRequested(by: response)
                 }
                 if let script, !opaqueImport {
