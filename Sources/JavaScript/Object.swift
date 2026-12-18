@@ -263,6 +263,11 @@ public final class JSObject: CustomStringConvertible {
     /// Set for a proxy exotic object, which stores no properties of its own.
     var proxy: JSProxy?
 
+    deinit {
+        // Releasing a long chain of objects must not recurse once per link. See `JSRelease`.
+        if let remains = Remains(taking: self) { JSRelease.discard(consume remains) }
+    }
+
     /// Creates a plain JavaScript object for values exposed by the host.
     public init() {
         self.kind = .ordinary
@@ -721,6 +726,11 @@ final class JSScope {
     var privateNames: [JSString: JSPrivateName]?
 
     init(parent: JSScope?) { self.parent = parent }
+
+    deinit {
+        // A chain of closures nests scopes as deeply as objects. See `JSRelease`.
+        if let remains = Remains(taking: self) { JSRelease.discard(consume remains) }
+    }
 
     func declare(_ name: String, _ value: JSValue) { bindings[name] = Binding(value: value) }
 
