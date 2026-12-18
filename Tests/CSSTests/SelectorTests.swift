@@ -113,6 +113,21 @@ import Testing
         #expect(sheet.style(for: node)["color"] == "blue")
     }
 
+    @Test func ancestorClassSelectorsReadLiveTokens() {
+        let parent = Node(tag: "div", attributes: ["class": "  first\r\ncafe\u{301}\tfirst "])
+        let child = Node(tag: "p")
+        parent.append(child)
+        let classes = ElementSelector(".café.first.café p")
+        let word = ElementSelector("[class~='café'] p")
+        #expect(classes.matches(child))
+        #expect(word.matches(child))
+        #expect(!ElementSelector("[class~=''] p").matches(child))
+
+        parent.setAttribute("class", value: "first caféine")
+        #expect(!classes.matches(child))
+        #expect(!word.matches(child))
+    }
+
     @Test func hostSelectorsMatchOnlyFromTheirOwnShadowTree() throws {
         let document = Node(tag: "#document")
         let root = Node(tag: "html", attributes: ["class": "active"])
