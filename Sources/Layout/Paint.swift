@@ -415,7 +415,9 @@ private final class PaintPass {
             let snapped = space.snapped(area)
             let command = DrawCommand.clip(snapped, radii: innerRadii)
             if let port, port.box === box, port.hasScrollableOverflow, box.backgroundColor?.w != 1 {
-                scrollLayer = snapped.intersection(canvas)
+                // The renderer clips to its destination after any ancestor
+                // rotation has brought offscreen content into view.
+                scrollLayer = snapped
             }
             result.displayList.commands.append(command)
             if order != nil { clips.append(command) }

@@ -1390,6 +1390,12 @@ final class RendererTests: XCTestCase {
         let isolated = try render("auto")
         XCTAssertFalse(isolated == direct)
         XCTAssertTrue(try render("scroll") == isolated)
+        // Rotating around the port center brings the far edge into view.
+        // Keep the text at the same distance from that edge in both ports.
+        let rotation = "div { transform:rotate(180deg) }"
+        let narrow = try render("auto", style: rotation + "span { margin-left:14px }")
+        let wide = try render("auto", style: rotation + "div { width:80px } span { margin-left:54px }")
+        XCTAssertTrue(wide == narrow)
         let shifted = try render("auto", offset: 7)
         for row in 0..<24 {
             let start = row * 44 * 4

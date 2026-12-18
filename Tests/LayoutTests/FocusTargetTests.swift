@@ -1,5 +1,6 @@
 import CoreGraphics
 import DOM
+import Graphics
 import HTML
 import Layout
 import Testing
@@ -134,10 +135,14 @@ struct FocusTargetTests {
         )
         let initial = engine.paint(scroll: 0)
         func paintedText(_ result: LayoutResult) -> String {
-            result.displayList.commands.compactMap { command -> String? in
-                if case .text(let value, _, _, _, _) = command { return value }
-                return nil
-            }.joined()
+            func text(_ command: DrawCommand) -> String {
+                switch command {
+                case .text(let value, _, _, _, _): value
+                case .group(_, _, let children): children.map(text).joined()
+                default: ""
+                }
+            }
+            return result.displayList.commands.map(text).joined()
         }
         #expect(paintedText(initial) == "abcdef…")
         let all = try #require(engine.selectAllText())
