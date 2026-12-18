@@ -126,7 +126,7 @@ enum JSCallable {
     case native(([JSValue]) throws -> JSValue)
     case host(String)
     /// An intrinsic. The last closure argument is the constructor that `new` was applied to.
-    case builtin(JSBuiltinBody, constructs: Bool)
+    case builtin(JSBuiltinBody, constructs: Bool, initialName: String)
     case user(JSFunctionNode, JSScope)
     case bound(target: JSObject, thisValue: JSValue, arguments: [JSValue])
     /// A proxy whose target is callable. `constructs` records whether the target is a constructor.
@@ -474,7 +474,7 @@ public final class JSObject: CustomStringConvertible {
             guard case .index(let index)? = JSObject.integerIndexedKey(key), let view = typedArray,
                 !view.isDetached, index < view.length, let value = try? view.element(at: index)
             else { break }
-            return JSProperty(slot: .data(.number(value)))
+            return JSProperty(slot: .data(value))
         default: break
         }
         if let stored = storage[key] { return stored }

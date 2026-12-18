@@ -63,23 +63,15 @@ final class ScriptMessageQueue {
     }
 
     func deliver(
-        in context: JSContext,
         events: EventInterfaces,
         source: JSObject,
         at url: URL
     ) throws {
         let pending = pending.removeFirst()
         guard pending.targetOrigin.matches(url, sourceOrigin: pending.sourceOrigin) else { return }
-        let data: JSValue
-        do {
-            data = try context.reconstructStructuredClone(pending.clone)
-        } catch {
-            return
-        }
-        try events.dispatchMessage(
-            "message",
+        try events.deliverMessage(
+            pending.clone,
             on: source,
-            data: data,
             origin: pending.origin,
             source: .object(source)
         )
@@ -94,6 +86,7 @@ extension JSContext {
     func cloneMessage<Result>(
         _ arguments: [JSValue],
         transfer: JSCloneTransfer? = nil,
+        excluding source: JSObject? = nil,
         accept: (JSStructuredClone) throws -> Result
     ) throws -> Result {
         guard let value = arguments.first else { throw JSError.type("A value to clone is required") }
@@ -101,6 +94,7 @@ extension JSContext {
             return try withStructuredClone(
                 value,
                 transfer: transfer ?? .sequenceOrOptions(arguments.dropFirst().first ?? .undefined),
+                excluding: source,
                 accept: accept
             )
         } catch is JSStructuredCloneError {
@@ -108,22 +102,23 @@ extension JSContext {
         }
     }
 
-    func installStructuredClone() {
-        setHostFunction("structuredClone") { [weak self] arguments in
+    func installStructuredClone(ports: MessagePorts? = nil) {
+        setHostFunction("structuredClone") { [weak self, weak ports] arguments in
             guard let self else { return .undefined }
             let options = arguments.dropFirst().first ?? .undefined
             return try cloneMessage(
                 arguments,
-                transfer: .options(options),
-                accept: reconstructStructuredClone
-            )
+                transfer: .options(options)
+            ) { clone in
+                if let ports { return try ports.deserialize(clone).data }
+                return try reconstructStructuredClone(clone)
+            }
         }
     }
 }
 
 extension ScriptBridge {
     func installMessaging() {
-        context.installStructuredClone()
         window.defineHostFunction("postMessage") { [weak self] arguments in
             guard let self else { return .undefined }
             let second = arguments.dropFirst().first ?? .undefined
@@ -150,7 +145,9 @@ extension ScriptBridge {
             }
             return .undefined
         }
-        eventListeners.installHandler("message", on: window, target: windowTarget)
+        for type in ["message", "messageerror"] {
+            eventListeners.installHandler(type, on: window, target: windowTarget)
+        }
     }
 
 }

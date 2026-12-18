@@ -1577,16 +1577,20 @@ import Web
         let page = Page(
             html: """
                 <title>initial</title><script>
-                  const value = { nested: { count: 1 } };
+                  const {port1, port2} = new MessageChannel();
+                  const value = { nested: { count: 1 }, port: port2 };
                   value.self = value;
                   let received = '';
                   addEventListener('message', event => {
                     received += [event.data !== value, event.data.self === event.data,
                       event.data.nested.count, event.origin, event.source === window].join('|');
                     document.title += received;
+                    if (event.data.port === event.ports[0] && event.data.port !== port2)
+                      event.ports[0].postMessage('reply');
                   });
                   onmessage = event => { document.title += ':' + event.data.nested.count; };
-                  postMessage(value);
+                  port1.onmessage = event => { document.title += ':' + event.data; };
+                  postMessage(value, {transfer: [port2]});
                   value.nested.count = 2;
                   Promise.resolve().then(() => { document.title = 'microtask:' + received; });
                 </script>
@@ -1598,6 +1602,8 @@ import Web
         #expect(page.title == "microtask:")
         #expect(try await page.runDueTask(session: session) != nil)
         #expect(page.title == "microtask:true|true|1|https://example.org|true:1")
+        #expect(try await page.runDueTask(session: session) != nil)
+        #expect(page.title.hasSuffix(":reply"))
         #expect(page.diagnostics.isEmpty)
     }
 

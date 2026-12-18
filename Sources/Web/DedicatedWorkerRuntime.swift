@@ -51,6 +51,8 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
     private final class Realm: @unchecked Sendable {
         private let limits: JSExecutionLimits
         private let isSecureContext: Bool
+        private let storageKey: LocalStorage.Key
+        private let console: PageConsole
         private var context: JSContext?
         private var closeRequested = false
         private var reportingError = false
@@ -70,9 +72,13 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
         init(
             limits: JSExecutionLimits,
             isSecureContext: Bool,
+            storageKey: LocalStorage.Key,
+            console: PageConsole,
             emit: @escaping @Sendable (DedicatedWorkerEvent) throws -> Void
         ) {
             self.isSecureContext = isSecureContext
+            self.storageKey = storageKey
+            self.console = console
             self.limits = limits
             self.emit = emit
         }
@@ -81,8 +87,8 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
             -> DedicatedWorkerTaskResult
         {
             guard !closeRequested else { return .terminated }
-            let context = context ?? makeContext(stopped: stopped)
             do {
+                let context = try context ?? makeContext(stopped: stopped)
                 let value = try evaluate(context)
                 return try finish(value.description, in: context, stopped: stopped)
             } catch let error as JSError {
@@ -123,7 +129,7 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
         {
             guard !closeRequested, !stopped(), let context else { return .terminated }
             do {
-                try events?.deliver(clone, in: context)
+                try events?.deliver(clone)
                 return try finish("undefined", in: context, stopped: stopped)
             } catch let error as JSError {
                 return .failure(error)
@@ -176,8 +182,8 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
         func installFetch(for script: WorkerScript, in context: JSContext) {
             session = script.session
             fetches.install(in: context, referrerPolicy: script.policy.referrerPolicy) {
-                [base = script.base, policy = script.policy] in
-                (base, { URLRecord.parse(base.absoluteString) }, policy)
+                [base = script.base, client = script.client, policy = script.policy] in
+                (client, { URLRecord.parse(base.absoluteString) }, policy)
             }
         }
 
@@ -199,11 +205,13 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
                     }
                 }
             }
-            if timers.isDue || fetches.nextDeadline != nil { wake() }
+            events?.ports.observe(wake)
+            if timers.isDue || fetches.nextDeadline != nil || events?.ports.hasEvents == true { wake() }
         }
 
         func runReadyTask(in context: JSContext) throws {
             if try !fetches.deliver(before: timers.nextDeadline, in: context) {
+                if !timers.isDue, try events?.ports.deliverNext() == true { return }
                 _ = try context.reportingExceptions(to: report) {
                     try timers.runNext(in: context)
                     return .undefined
@@ -218,6 +226,7 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
             fetches.cancelAll()
             session = nil
             modules = nil
+            events?.ports.close()
             events = nil
             textEncoding = nil
             webAssembly = nil
@@ -226,9 +235,9 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
             context = nil
         }
 
-        private func makeContext(stopped: @escaping @Sendable () -> Bool) -> JSContext {
+        private func makeContext(stopped: @escaping @Sendable () -> Bool) throws -> JSContext {
             let context = JSContext(limits: limits, redactThrownValues: true)
-            context.enableSourceTracking()
+            try console.install(in: context)
             context.setInterruptionCheck(stopped)
             let interfaces = EventInterfaces(context: context, clock: clock, isWindow: false)
             // Native events return to an empty script stack after each listener.
@@ -266,9 +275,10 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
             context.setGlobal("self", value: .object(context.globalObject))
             context.setHostFunction("close") { [weak self] _ in
                 self?.closeRequested = true
+                self?.events?.ports.closing = true
                 return .undefined
             }
-            context.installStructuredClone()
+            interfaces.ports.storageKey = storageKey
             context.setHostFunction("postMessage") { [weak self] arguments in
                 guard let self, let context = self.context else {
                     throw JSError.host("worker context is closed")
@@ -289,11 +299,19 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
     package init(
         limits: JSExecutionLimits = .init(),
         isSecureContext: Bool = false,
+        storageKey: LocalStorage.Key = .init(),
+        console: PageConsole? = nil,
         onClose: @escaping @Sendable () -> Void = {},
         emit: @escaping @Sendable (DedicatedWorkerEvent) throws -> Void = { _ in }
     ) {
         self.onClose = onClose
-        realm = Realm(limits: limits, isSecureContext: isSecureContext, emit: emit)
+        realm = Realm(
+            limits: limits,
+            isSecureContext: isSecureContext,
+            storageKey: storageKey,
+            console: console ?? PageConsole(),
+            emit: emit
+        )
     }
 
     deinit {

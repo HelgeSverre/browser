@@ -122,15 +122,10 @@ final class WorkerEvents {
         }
     }
 
-    func deliver(_ clone: JSStructuredClone, in context: JSContext) throws {
-        let data: JSValue
-        do {
-            data = try context.reconstructStructuredClone(clone)
-        } catch is JSStructuredCloneError {
-            try events.dispatchMessage("messageerror", on: object, data: .null)
-            return
-        }
-        try events.dispatchMessage("message", on: object, data: data)
+    var ports: MessagePorts { events.ports }
+
+    func deliver(_ clone: JSStructuredClone) throws {
+        try events.deliverMessage(clone, on: object)
     }
 
     func startupFailed() throws {
@@ -171,13 +166,14 @@ private final class WorkerEndpoint {
     ) {
         let mailbox = WorkerMailbox()
         self.mailbox = mailbox
-        let runtime = DedicatedWorkerRuntime(
+        console = request.policy.network?.console
+        runtime = DedicatedWorkerRuntime(
             isSecureContext: request.policy.isSecureContext,
+            storageKey: interfaces.ports.storageKey,
+            console: console,
             onClose: { mailbox.close() },
             emit: { try mailbox.send($0) }
         )
-        self.runtime = runtime
-        console = request.policy.network?.console
         events = WorkerEvents(object: object, events: interfaces)
         pending = request
         object.defineHostFunction("postMessage") { [weak self, weak context] arguments in
@@ -226,7 +222,7 @@ private final class WorkerEndpoint {
         guard let event = mailbox.take() else { return }
         switch event {
         case .message(let clone):
-            try events.deliver(clone, in: context)
+            try events.deliver(clone)
         case .startupError:
             try events.startupFailed()
         case .scriptError(let error):
@@ -249,6 +245,7 @@ final class WorkerHost {
     ) {
         self.context = context
         self.events = events ?? EventInterfaces(context: context)
+        _ = self.events.ports
         _ = context.installHostInterface("Worker", length: 1, inheriting: self.events.targetPrototype) {
             [weak self] object, arguments in
             guard let self, let argument = arguments.first else {
@@ -256,7 +253,7 @@ final class WorkerHost {
             }
             let text = try self.context.string(argument)
             let options = try WorkerOptions(arguments.dropFirst().first, in: self.context)
-            guard let url = URL(string: text, relativeTo: base)?.absoluteURL else {
+            guard let url = URLRecord.parse(text, base: URLRecord.parse(base.absoluteString)) else {
                 throw JSHostException("SyntaxError", "Invalid worker URL")
             }
             endpoints.removeAll { $0.mailbox.finished }
@@ -265,7 +262,7 @@ final class WorkerHost {
                     context: self.context,
                     object: object,
                     interfaces: self.events,
-                    request: WorkerRequest(
+                    request: try WorkerRequest(
                         url: url,
                         owner: base,
                         options: options,
@@ -284,14 +281,17 @@ final class WorkerHost {
 
     func observe(_ wake: AsyncStream<Void>.Continuation) {
         for endpoint in endpoints { endpoint.mailbox.observe(wake) }
+        events.ports.observe { wake.yield() }
     }
 
-    var hasPending: Bool { endpoints.contains { !$0.mailbox.finished } }
-    var hasEvents: Bool { endpoints.contains { $0.mailbox.hasEvents } }
+    var hasPending: Bool { endpoints.contains { !$0.mailbox.finished } || events.ports.hasBroadcastListeners }
+    var hasEvents: Bool { endpoints.contains { $0.mailbox.hasEvents } || events.ports.hasEvents }
     var hasBlockedWorker: Bool { endpoints.contains { $0.mailbox.isBackpressured } }
 
     func deliverNext() throws -> Bool {
-        guard let index = endpoints.firstIndex(where: { $0.mailbox.hasEvents }) else { return false }
+        guard let index = endpoints.firstIndex(where: { $0.mailbox.hasEvents }) else {
+            return try events.ports.deliverNext()
+        }
         let endpoint = endpoints.remove(at: index)
         endpoints.append(endpoint)
         try endpoint.deliver(in: context)
@@ -301,6 +301,7 @@ final class WorkerHost {
     func close() {
         for endpoint in endpoints { endpoint.terminate() }
         endpoints.removeAll()
+        events.ports.close()
     }
 
     deinit { close() }

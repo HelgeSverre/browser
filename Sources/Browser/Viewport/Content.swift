@@ -49,6 +49,7 @@ struct Frame: Sendable {
 enum NavigationAction: Sendable, Equatable {
     case direct
     case initiatedBy(URL)
+    case submit(FormNavigation)
     case userReload
     case scriptReload
 }
@@ -111,6 +112,7 @@ actor Content {
     ) async throws -> Navigation {
         try Task.checkCancellation()
         let history = committed ?? page?.history ?? NavigationHistory()
+        let submission: FormNavigation? = if case .submit(let form) = action { form } else { nil }
         let reload = action == .userReload || action == .scriptReload
         let target = entry ?? (reload ? history.current : nil)
         let traversing = target != nil && target != history.current
@@ -122,7 +124,7 @@ actor Content {
             pendingFragment = target.url.fragment
             return Navigation(page)
         }
-        if !traversing, !reload, let page, history.current == page.history.current,
+        if submission == nil, !traversing, !reload, let page, history.current == page.history.current,
             page.url.fragment != nil || url.fragment != nil,
             page.url.hasSameDocumentURL(as: url)
         {
@@ -136,6 +138,7 @@ actor Content {
             case .direct: .direct
             case .scriptReload: .scriptReload
             case .initiatedBy(let document): .initiatedBy(document)
+            case .submit(let form): .initiatedBy(form.source)
             case .userReload: .userReload(page?.navigationContext ?? .sameSite)
             }
         let loaded = try await Page.load(
@@ -147,6 +150,7 @@ actor Content {
             downloadFolder: downloadFolder,
             networkLog: networkLog,
             history: history,
+            submission: submission,
             replacing: target,
             restoring: traversing || reload,
             observeIcons: true,

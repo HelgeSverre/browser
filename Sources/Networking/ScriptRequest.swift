@@ -111,11 +111,9 @@ struct ScriptRequest {
         }
     }
 
-    mutating func redirect(status: Int) {
-        if case .post = method, [301, 302, 303].contains(status) {
-            method = .get
-            headers.stripBodyHeaders()
-        }
+    mutating func convertToGET() {
+        method = .get
+        headers.stripBodyHeaders()
     }
 
     var sendsCredentials: Bool {

@@ -57,11 +57,13 @@ final class ModuleMap {
         credentials: ScriptCredentials,
         policy: ReferrerPolicy
     ) throws {
+        let metadata = context.moduleMetadata(base: base)
+        if base.scheme == "blob" { metadata["url"] = .string(identity) }
         records[identity] = try context.parseModule(
             source,
             sourceName: identity,
             sourceStart: sourceStart,
-            importMeta: context.moduleMetadata(base: base)
+            importMeta: metadata
         )
         referrers[identity] = Referrer(base: base, credentials: credentials, policy: policy)
     }
