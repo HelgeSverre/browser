@@ -23,6 +23,7 @@ final class ScriptBridge {
     let animationFrames: ScriptAnimationFrames
     private let performance: PerformanceTimeline
     let messages: ScriptMessageQueue
+    private var preferDueTimer = false
     let storageEvents = DocumentInbox<StorageEventTask>()
     var storageObjects: [StorageEndpoint: JSObject] = [:]
     private var selectionEvents: [(target: Node, type: String)] = []
@@ -400,11 +401,20 @@ final class ScriptBridge {
             try imageRequests.deliver()
             return
         }
-        if messages.hasPending {
-            try messages.deliver(events: events, source: window, at: location.url)
-            return
+        // Message queues have no deadline to compare. Alternate when both
+        // queues are ready so reposting cannot starve timers or native tasks,
+        // and a busy timer queue cannot starve messages in turn.
+        if !preferDueTimer || !timers.isDue {
+            if messages.hasPending {
+                preferDueTimer = true
+                try messages.deliver(events: events, source: window, at: location.url)
+                return
+            }
+            if try workers?.deliverNext() == true {
+                preferDueTimer = true
+                return
+            }
         }
-        if try workers?.deliverNext() == true { return }
         if try scriptLoader.deliver(before: timers.nextDeadline, now: timers.now(), execute: execute) {
             return
         }
@@ -413,6 +423,7 @@ final class ScriptBridge {
         {
             try audio.deliver(in: self, session: session)
         } else if try !fetches.deliver(before: timers.nextDeadline, now: timers.now(), in: context) {
+            preferDueTimer = false
             _ = try context.reportingExceptions(to: events.reportThrownValue) {
                 try timers.runNext(in: context)
                 return .undefined

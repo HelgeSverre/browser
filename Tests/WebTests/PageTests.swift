@@ -1864,6 +1864,30 @@ import Web
         #expect(page.nextTaskDeadline == nil)
     }
 
+    @Test func postedMessagesYieldToVisibilityChangesAndTimeouts() async throws {
+        let session = BrowserSession()
+        let page = Page(
+            html: """
+                <script>
+                  let remaining = 4;
+                  onmessage = () => {
+                    if (--remaining) postMessage(null, '*');
+                    else document.title = document.visibilityState + '/' + signal.aborted;
+                  };
+                  postMessage(null, '*');
+                  const signal = AbortSignal.timeout(0);
+                </script>
+                """,
+            url: origin
+        )
+        let instant = ContinuousClock.now
+        try await page.prepare(session: session, now: { instant })
+        page.updateVisibility(hidden: true)
+        while try await page.runDueTask(session: session) != nil {}
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "hidden/true")
+    }
+
     @Test func overdueRenderingCanProceedBetweenPostedMessages() async throws {
         let start = ContinuousClock.now
         let clock = Mutex(start)
