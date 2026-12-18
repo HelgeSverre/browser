@@ -1,6 +1,23 @@
 import DOM
 import JavaScript
 
+extension Node {
+    /// Install the same matcher for script-created and scriptless documents.
+    /// Invalid patterns impose no constraint.
+    func installControlPatterns() {
+        func string(_ value: DOMString) -> JSString {
+            switch value {
+            case .unicode(let text): return JSString(text)
+            case .unpaired(let units): return JSString(utf16: units)
+            }
+        }
+        compilePattern = { source in
+            guard let pattern = try? JSWholePattern(string(source)) else { return nil }
+            return { (try? pattern.matches(string($0))) ?? true }
+        }
+    }
+}
+
 private final class ValidityState {
     let control: Node
 
@@ -41,6 +58,9 @@ extension ScriptBridge {
             return .boolean(try element.checkValidity { self.focus.focus($0, visible: true) })
         }
         guard kind != .webHTMLFormElement else { return }
+        if kind == .webHTMLInputElement {
+            reflectString("pattern", on: prototype, kind: kind)
+        }
         if kind == .webHTMLFieldSetElement {
             reflectBoolean("disabled", on: prototype, kind: kind)
         }

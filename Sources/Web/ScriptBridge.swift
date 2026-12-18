@@ -543,6 +543,7 @@ final class ScriptBridge {
         if node.isElement { installElementCollections(on: object, scope: node) }
         installNodeOperations(on: object, node: node)
         if node.tag == "#document" {
+            node.installControlPatterns()
             installDocument(on: object, for: node, origin: origin, address: address)
             return .object(object)
         }

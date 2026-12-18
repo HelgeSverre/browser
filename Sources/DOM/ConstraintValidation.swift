@@ -130,11 +130,23 @@ extension Node {
             if let max = lengthLimit("maxlength"), length > max { failures.insert(.tooLong) }
         }
         if type == "url", URL(string: value.text)?.scheme == nil { failures.insert(.typeMismatch) }
+        let multiple = type == "email" && self["multiple"] != nil
+        if type != "textarea", let pattern = attributeList[dom: QualifiedName("pattern")],
+            let matches = nodeDocument?.compilePattern?(pattern)
+        {
+            if multiple {
+                let addresses = value.utf16.split(separator: 44, omittingEmptySubsequences: false)
+                if !addresses.allSatisfy({ matches(DOMString(utf16: Array($0))) }) {
+                    failures.insert(.patternMismatch)
+                }
+            } else if !matches(value) {
+                failures.insert(.patternMismatch)
+            }
+        }
         if type == "email" {
             let text = value.text
             let addresses =
-                self["multiple"] == nil
-                ? [text[...]] : text.split(separator: ",", omittingEmptySubsequences: false)
+                multiple ? text.split(separator: ",", omittingEmptySubsequences: false) : [text[...]]
             // HTML's e-mail address grammar limits each DNS label to 63 characters.
             if !addresses.allSatisfy({ address in
                 address.wholeMatch(

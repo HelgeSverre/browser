@@ -5,6 +5,37 @@ import Testing
 import Web
 
 @Suite struct ControlValueTests {
+    @Test func patternsMatchWholeValuesAndEachEmailAddress() async throws {
+        let page = Page(
+            html: #"""
+                <form><input value=green><input type=email multiple value="a@b, c@d"></form>
+                <script>
+                const form = document.forms[0], [text, list] = form.elements;
+                const flags = text.validity;
+                text.pattern = "g|green";
+                const log = [flags.valid];
+                text.pattern = "een";
+                log.push(flags.patternMismatch, form.matches(":invalid"));
+                text.pattern = "(";
+                log.push(flags.valid);
+                text.pattern = "[\\p{Letter}--[g]]+";
+                log.push(flags.patternMismatch);
+                text.value = "";
+                list.pattern = ".@b";
+                log.push(flags.valid, list.validity.patternMismatch);
+                list.pattern = ".@[bd]";
+                log.push(form.checkValidity());
+                document.title = log.join();
+                </script>
+                """#,
+            url: URL(string: "https://example.org/")!
+        )
+        defer { page.close() }
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "true,true,true,true,true,true,true,true")
+    }
+
     @Test func lengthValidityUsesTheLastUserEditInUTF16Units() async throws {
         let page = Page(
             html: """
