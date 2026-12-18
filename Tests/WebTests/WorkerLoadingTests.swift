@@ -543,6 +543,38 @@ struct WorkerLoadingTests {
         try await waitForTitle(page, ending == .complete ? "reading/import/9" : "readingCompileError")
     }
 
+    @Test(arguments: [false, true])
+    func requestResponseTypesAndRedirectsInBothRealms(inWorker: Bool) async throws {
+        try await runChecks(WorkerTransport.xhrChecks, worker: inWorker ? "xhr.js" : nil)
+    }
+
+    @Test func workerRequestUsesFinalScriptBaseAndChecksRedirectPolicy() async throws {
+        let page = try await load("new Worker('xhr-redirect.js').onmessage = e => document.title = e.data")
+        try await drain(page, until: "passed")
+        #expect(
+            WorkerTransport.requests.withLock { $0.compactMap { $0.url?.path } } == [
+                "/dir/xhr-redirect.js", "/api/xhr.js", "/api/data", "/dir/leave",
+            ]
+        )
+    }
+
+    @Test(arguments: ["abort", "timeout", "close"])
+    func workerRequestCancelsActiveResponse(_ action: String) async throws {
+        let page = try await load(
+            """
+            const w = new Worker("xhr-cancel.js");
+            w.onmessage = e => document.title = e.data;
+            w.postMessage("\(action)");
+            """
+        )
+        defer {
+            page.close()
+            WorkerTransport.held.withLock { $0 = nil }
+        }
+        try await waitForTitle(page, action == "close" ? "closing" : "\(action)/4/0//loadend")
+        try await waitForCancellation()
+    }
+
     @Test(arguments: [Ending.complete, .disconnected, .closed], ["GET", "POST"])
     func requestStreamsBeforeCompletionAndFiltersResponseHeaders(ending: Ending, method: String) async throws
     {
@@ -1166,7 +1198,8 @@ struct WorkerLoadingTests {
     }
 
     @Test(arguments: [
-        "pending.js", "wait.js", "wait-module.js", "wait-dynamic.js", "wait-fetch.js", "burst.js",
+        "pending.js", "wait.js", "wait-module.js", "wait-dynamic.js", "wait-fetch.js", "wait-xhr.js",
+        "burst.js",
         "parent.js",
     ])
     func ownerShutdownCancelsNetworkRequests(_ entry: String) async throws {
@@ -1189,7 +1222,7 @@ struct WorkerLoadingTests {
                 try await Task.sleep(for: .milliseconds(1))
             }
             #expect(workers.hasBlockedWorker)
-        } else if entry == "wait-dynamic.js" || entry == "wait-fetch.js" {
+        } else if entry == "wait-dynamic.js" || entry == "wait-fetch.js" || entry == "wait-xhr.js" {
             while page.title != "responsive", ContinuousClock.now < deadline {
                 if try await page.runDueTask(session: session) == nil {
                     try await Task.sleep(for: .milliseconds(1))
@@ -1233,6 +1266,42 @@ private final class WorkerTransport: URLProtocol, @unchecked Sendable {
         check().then(report, e => report(String(e)));
         """
     }
+
+    static let xhrChecks = reporting(
+        """
+          const x = new XMLHttpRequest();
+          const read = (path, type) => new Promise((resolve, reject) => {
+            x.open("GET", path);
+            x.responseType = type;
+            if (typeof document === "undefined") {
+              x.responseType = "document";
+              if ("responseXML" in x || x.responseType !== type) reject("worker document");
+            }
+            x.onerror = () => reject("network");
+            x.onload = event => resolve(event);
+            x.send();
+          });
+          const pending = read("binary", "arraybuffer");
+          if (x.response !== null) return "early bytes";
+          const e = await pending;
+          const bytes = new Uint8Array(x.response);
+          if (!(e instanceof ProgressEvent) || e.target !== x || e.loaded !== 2 ||
+              !(x.response instanceof ArrayBuffer) || x.response !== x.response ||
+              bytes.length !== 2 || bytes[0] !== 128 || bytes[1] !== 0) return "bytes";
+          try { x.responseText; return "read text"; }
+          catch (e) { if (e.name !== "InvalidStateError") throw e; }
+          await read("binary", "blob");
+          if (x.response.type !== "application/octet-stream" || x.response.size !== 2 ||
+              x.response !== x.response) return "blob";
+          await read("detail", "json");
+          if (x.response !== null || x.status !== 404) return "invalid json";
+          await read("leave", "text");
+          if (!x.responseURL.endsWith("/dir/public.txt") || x.response !== "value" ||
+              x.getResponseHeader("X-Hidden") !== null || x.getResponseHeader("X-Visible") !== "ok")
+            return "redirect";
+          return "passed";
+        """
+    )
 
     static let headerChecks = reporting(
         """
@@ -1512,6 +1581,47 @@ private final class WorkerTransport: URLProtocol, @unchecked Sendable {
             binary = Data(repeating: 0, count: 16 * 1024 * 1024)
         case "/dir/response.js": body = Self.constructorChecks
         case "/dir/headers.js": body = Self.headerChecks
+        case "/dir/xhr.js": body = Self.xhrChecks
+        case "/dir/xhr-redirect.js":
+            status = 302
+            headers["Location"] = "/api/xhr.js"
+        case "/api/xhr.js":
+            headers["Content-Security-Policy"] = "connect-src 'self'"
+            body = Self.reporting(
+                """
+                  const x = new XMLHttpRequest();
+                  x.open("GET", "data");
+                  x.responseType = "json";
+                  await new Promise(resolve => { x.onloadend = resolve; x.send(); });
+                  if (x.response.number !== 7 || x.response !== x.response) return "json";
+                  x.open("GET", "../dir/leave");
+                  const event = await new Promise(resolve => { x.onerror = x.onload = resolve; x.send(); });
+                  return event.type === "error" && !x.status && !x.responseURL && x.response === null
+                    ? "passed" : "policy";
+                """
+            )
+        case "/dir/xhr-cancel.js":
+            body = """
+                onmessage = ({data}) => {
+                  const x = new XMLHttpRequest(), events = [];
+                  x.open("GET", "held.txt");
+                  x.onprogress = () => {
+                    if (data === "abort") x.abort();
+                    if (data === "timeout") x.timeout = 50;
+                    if (data === "close") { postMessage("closing"); close(); }
+                  };
+                  x.onabort = x.ontimeout = e => events.push(e.type, x.readyState, x.status, x.response);
+                  x.onloadend = e => { events.push(e.type); postMessage(events.join("/")); };
+                  x.send();
+                };
+                """
+        case "/dir/wait-xhr.js":
+            body = """
+                const x = new XMLHttpRequest();
+                x.open("GET", "pending.js");
+                x.send();
+                onmessage = () => postMessage("responsive");
+                """
         case "/dir/request.js": body = Self.requestChecks
         case "/dir/wasm.js": body = Self.wasmChecks
         case "/dir/callback.wasm", "/dir/unavailable":

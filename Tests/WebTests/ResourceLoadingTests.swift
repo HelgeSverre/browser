@@ -563,8 +563,11 @@ struct ResourceLoadingTests {
         }
     }
 
-    @Test(arguments: [301, 302, 303], [false, true])
-    func fetchMethodFollowsTheRequestAcrossRedirects(rewrite: Int, xhr: Bool) async throws {
+    enum RequestAPI: CaseIterable { case fetch, xhr, workerXHR }
+
+    @Test(arguments: [301, 302, 303], RequestAPI.allCases)
+    func fetchMethodFollowsTheRequestAcrossRedirects(rewrite: Int, api: RequestAPI) async throws {
+        let xhr = api != .fetch
         let script =
             xhr
             ? """
@@ -572,13 +575,20 @@ struct ResourceLoadingTests {
             x.open('pOsT', '/a', true);
             x.setRequestHeader('Content-Type', 'text/csv;charset=us-ascii');
             x.setRequestHeader('Content-Language', 'en');
-            x.onload = () => document.title = x.status;
+            x.onload = () => { \(api == .workerXHR ? "postMessage(x.status)" : "document.title = x.status") };
             x.send({ toString() { return 'café'; } });
             """
             : "fetch('/a',{method:'POST',body:'hello'}).then(r=>document.title=r.status)"
+        let entry =
+            api == .workerXHR
+            ? "const w = new Worker('/worker.js'); w.onmessage = e => { document.title = e.data; w.terminate(); }"
+            : script
         try await withLoopbackServer { line, headers, body in
             if line.hasPrefix("GET / ") {
-                return ("200 OK\r\nContent-Type: text/html", "<script>\(script)</script>")
+                return ("200 OK\r\nContent-Type: text/html", "<script>\(entry)</script>")
+            }
+            if line.hasPrefix("GET /worker.js ") {
+                return ("200 OK\r\nContent-Type: text/javascript; charset=utf-8", script)
             }
             if line.hasPrefix("GET /result "), body.isEmpty, headers["content-type"] == nil,
                 headers["content-language"] == nil
