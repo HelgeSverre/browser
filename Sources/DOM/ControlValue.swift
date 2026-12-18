@@ -3,10 +3,12 @@
 final class ControlValue {
     let raw: DOMString
     let dirty: Bool
+    let userEdited: Bool
 
-    init(raw: DOMString, dirty: Bool) {
+    init(raw: DOMString, dirty: Bool, userEdited: Bool = false) {
         self.raw = raw
         self.dirty = dirty
+        self.userEdited = userEdited
     }
 }
 
@@ -52,11 +54,11 @@ extension Node {
     package var defaultControlValue: DOMString {
         get {
             guard tag == "textarea" else { return attributeList[dom: QualifiedName("value")] ?? "" }
-            return .unicode(childTextContent)
+            return domChildTextContent
         }
         set {
             if tag == "textarea" {
-                textContent = newValue.text
+                domTextContent = newValue
             } else {
                 updateAttribute(QualifiedName("value"), value: newValue)
             }
@@ -108,11 +110,15 @@ extension Node {
     /// A range replacement computes its own final selection, avoiding any
     /// observable move to the end between the old and new ranges.
     @discardableResult
-    func writeControlText(_ value: DOMString, moveCursor: Bool) -> Bool {
+    func writeControlText(_ value: DOMString, moveCursor: Bool, userEdited: Bool = false) -> Bool {
         let old = domControlValue
         let raw = tag == "textarea" ? value : sanitized(value, for: inputType)
-        valueState = ControlValue(raw: raw, dirty: true)
-        guard domControlValue != old else { return false }
+        let wasUserEdited = valueState?.userEdited == true
+        valueState = ControlValue(raw: raw, dirty: true, userEdited: userEdited)
+        guard domControlValue != old else {
+            if wasUserEdited != userEdited { formControlStateChanged() }
+            return false
+        }
         if moveCursor { moveTextCursorToEnd() }
         formControlStateChanged()
         return true
@@ -189,6 +195,8 @@ extension Node {
             let address = value.normalizingLineBreaks(multiline: false)
             return address.trimmingAddresses(multiple: type == "email" && self["multiple"] != nil)
         case "number": return HTMLNumber.parse(value.text, strict: true) == nil ? "" : value
+        case "date", "time", "datetime-local", "week", "month":
+            return .unicode(TemporalInput(value.text, type: type)?.serialized ?? "")
         case "range": return .unicode(rangeValue(current: value.text).serialized)
         case "color":
             let value = value.text
@@ -202,7 +210,7 @@ extension Node {
 }
 
 extension DOMString {
-    fileprivate func normalizingLineBreaks(multiline: Bool) -> DOMString {
+    func normalizingLineBreaks(multiline: Bool) -> DOMString {
         switch self {
         case .unicode(let text):
             guard text.utf8.contains(13) || (!multiline && text.utf8.contains(10)) else { return self }

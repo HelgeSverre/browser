@@ -35,6 +35,33 @@ final class ClientHintStoreTests: XCTestCase {
         }
     }
 
+    func testCachedClearSiteDataDoesNotRevokeANewerOptIn() async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [HintProtocol.self]
+        let cache = URLCache(memoryCapacity: 1_000_000, diskCapacity: 0)
+        configuration.urlCache = cache
+        let cached = url.deletingLastPathComponent().appending(path: "cached")
+        let fields = [
+            "Cache-Control": "max-age=600", "Clear-Site-Data": "\"clientHints\"",
+            "Accept-CH": "Sec-CH-UA-Bitness",
+        ]
+        let http = HTTPURLResponse(url: cached, statusCode: 200, httpVersion: nil, headerFields: fields)!
+        let data = Data("cached".utf8)
+        cache.storeCachedResponse(CachedURLResponse(response: http, data: data), for: URLRequest(url: cached))
+        let session = BrowserSession(configuration: configuration)
+        _ = try await session.navigate(to: url)
+        let document = try await session.navigate(to: cached)
+        XCTAssertEqual(document.data, data)
+        XCTAssertEqual(document.acceptedClientHints, [arch])
+        let resource = try await session.fetchForScript(cached, from: url)
+        XCTAssertEqual(resource.data, data)
+        let stream = try await session.fetchScriptStream(cached, from: url)
+        let chunk = try await stream.next()
+        XCTAssertEqual(chunk, data)
+        let probe = try await session.navigate(to: url)
+        XCTAssertEqual(probe.data, Data("yes".utf8))
+    }
+
     func testValidFieldsReplaceTheOptInAndEmptyFieldsClearIt() {
         var store = ClientHintStore()
         let request = URLRequest(url: url)
@@ -111,7 +138,7 @@ final class ClientHintStoreTests: XCTestCase {
 }
 
 private final class HintProtocol: URLProtocol, @unchecked Sendable {
-    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canInit(with request: URLRequest) -> Bool { request.url?.path != "/cached" }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func stopLoading() {}
 

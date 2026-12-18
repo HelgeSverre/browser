@@ -2,6 +2,24 @@ import DOM
 import JavaScript
 
 extension ScriptBridge {
+    /// SubmitEvent accepts any HTMLElement. A form operation also checks the
+    /// submit button state and ownership, including on disconnected forms.
+    static func submitter(_ value: JSValue, in bridge: ScriptBridge?, for form: Node? = nil) throws -> Node? {
+        switch value {
+        case .undefined, .null: return nil
+        default: break
+        }
+        guard let element = try bridge?.wrappedElement(from: value), element.namespace == .html
+        else { throw JSError.type("Expected an HTML element") }
+        if let form {
+            guard element.isFormSubmitter else { throw JSError.type("Expected a submit button") }
+            guard element.formOwner === form else {
+                throw JSHostException("NotFoundError", "Submitter is not owned by the form")
+            }
+        }
+        return element
+    }
+
     func constructFormData(_ form: Node, submitter: Node? = nil) throws -> ScriptFormData? {
         let id = ObjectIdentifier(form)
         guard let prototypes = fetches.bodyPrototypes, case .object(let receiver) = wrap(form),
@@ -63,34 +81,8 @@ extension ScriptBridge {
         }
 
         guard kind == .webHTMLFormElement else { return }
-        reflectString("target", on: prototype, kind: kind)
+        installSubmissionAttributes(prototype, kind: kind)
         reflectString("acceptCharset", attribute: "accept-charset", on: prototype, kind: kind)
-        reflectBoolean("noValidate", on: prototype, kind: kind)
-        for name in ["action", "method", "enctype", "encoding"] {
-            let attribute = name == "encoding" ? "enctype" : name
-            prototype.accessor(
-                name,
-                get: { [weak self] receiver in
-                    guard let self else { return .undefined }
-                    let form = try owner(self, receiver)
-                    switch attribute {
-                    case "method": return .string(form.formMethod.rawValue)
-                    case "enctype": return .string(form.formEnctype.rawValue)
-                    default:
-                        guard let action = form["action"], !action.isEmpty else {
-                            return .string(documentMetadata(for: form.ownerDocument)?.address ?? "")
-                        }
-                        return reflectedURL(action, of: form)
-                    }
-                },
-                set: { [weak self] receiver, value in
-                    guard let self else { return }
-                    let form = try owner(self, receiver)
-                    form.setAttribute(attribute, value: try context.string(value))
-                    attributeDidChange(attribute, on: form)
-                }
-            )
-        }
         prototype.getter("length") { [weak self] receiver in
             guard let self else { return .undefined }
             return .number(Double(try owner(self, receiver).formControls.count))
@@ -103,23 +95,65 @@ extension ScriptBridge {
         prototype.method("submit", length: 0) { [weak self] receiver, _ in
             guard let self else { return .undefined }
             let form = try owner(self, receiver)
-            guard form.root(composed: true) === document else { return .undefined }
-            try submitForm?(form)
+            document.submitForm?(form, .direct)
+            return .undefined
+        }
+        prototype.method("requestSubmit", length: 0) { [weak self] receiver, args in
+            guard let self else { return .undefined }
+            let form = try owner(self, receiver)
+            let submitter = try Self.submitter(args.first ?? .undefined, in: self, for: form)
+            document.submitForm?(form, .request(submitter))
             return .undefined
         }
     }
 
+    func installSubmissionAttributes(_ prototype: JSHostInterface, kind: WebInterface) {
+        let button = kind != .webHTMLFormElement
+        reflectBoolean(button ? "formNoValidate" : "noValidate", on: prototype, kind: kind)
+        reflectString(button ? "formTarget" : "target", on: prototype, kind: kind)
+        let names =
+            button
+            ? ["formAction", "formMethod", "formEnctype"] : ["action", "method", "enctype", "encoding"]
+        for name in names {
+            let attribute = name == "encoding" ? "enctype" : name.asciiLowercased
+            prototype.accessor(
+                name,
+                get: { [weak self] receiver in
+                    guard let self else { return .undefined }
+                    let node = try wrappedElement(receiver, as: kind)
+                    let value = node[attribute]
+                    switch attribute {
+                    case "method", "formmethod":
+                        return .string(button && value == nil ? "" : FormSubmission.Method(value).rawValue)
+                    case "enctype", "formenctype":
+                        return .string(button && value == nil ? "" : FormSubmission.Enctype(value).rawValue)
+                    default:
+                        guard let value, !value.isEmpty else {
+                            return .string(documentMetadata(for: node.ownerDocument)?.address ?? "")
+                        }
+                        return reflectedURL(value, of: node)
+                    }
+                },
+                set: { [weak self] receiver, value in
+                    guard let self else { return }
+                    let node = try wrappedElement(receiver, as: kind)
+                    node.setAttribute(attribute, value: try context.string(value))
+                    attributeDidChange(attribute, on: node)
+                }
+            )
+        }
+    }
+
     func installButtonPrototype(_ prototype: JSHostInterface) {
+        installSubmissionAttributes(prototype, kind: .webHTMLButtonElement)
+        reflectString("value", on: prototype, kind: .webHTMLButtonElement)
         prototype.accessor(
             "type",
             get: { [weak self] receiver in
                 guard let self else { return .undefined }
-                let type = try wrappedElement(receiver, as: .webHTMLButtonElement)["type"]?.asciiLowercased
-                switch type {
-                case "reset": return .string("reset")
-                case "button": return .string("button")
-                default: return .string("submit")
-                }
+                let button = try wrappedElement(receiver, as: .webHTMLButtonElement)
+                if button["type"]?.asciiLowercased == "reset" { return .string("reset") }
+                return .string(button.isFormSubmitter ? "submit" : "button")
             },
             set: { [weak self] receiver, value in
                 guard let self else { return }

@@ -26,7 +26,7 @@ public final class Page {
     let visibility: Visibility
     private var requestedHidden = false
     public let document: Node
-    private let location: DocumentLocation
+    let location: DocumentLocation
     public var url: URL { location.url }
     private var inheritedBaseURL: URL? { location.inheritedBaseURL }
     var baseHref: String?
@@ -43,14 +43,15 @@ public final class Page {
     var sessionStorage: LocalStorage { inlineFrameContext.sessionStorage ?? history.sessionStorage }
     public let navigationContext: NavigationContext
     private let scriptingEnabled: Bool
-    private let interaction: DocumentInteraction
+    let interaction: DocumentInteraction
     let audio = DocumentAudio()
     // Native observers can subscribe before script and frame loads start dispatching events.
     private(set) lazy var windowTarget = DOMEventTarget()
     private(set) var scripts: ScriptBridge?
     private(set) var clientGeometry: ClientGeometry?
     private var formControlsChanged = false
-    private var promptResources: Resources?
+    private let loader = DocumentLoader()
+    private var imageUpdate: ContinuousClock.Instant?
     private(set) var navigation: DocumentNavigation?
     public private(set) var diagnostics: [PageDiagnostic] = []
     /// Diagnostic categories are deduplicated. An uncaught script exception
@@ -86,6 +87,7 @@ public final class Page {
     private(set) var permitsScripting = false
     private(set) var permitsForms = true
     var plannedSubmissions = [PlannedSubmission]()
+    var firingSubmissionEvents = Set<ObjectIdentifier>()
     private(set) var sandboxedOrigin = false
     private(set) var frameClock: @Sendable () -> ContinuousClock.Instant = { .now }
     private var timeline = DocumentTimeline()
@@ -344,6 +346,7 @@ public final class Page {
             guard let self else { return }
             windowDocument.notifyActivation(input, at: frameClock())
         }
+        document.installControlValidators()
         document.selectorStateDidChange = { [weak self] requiresLayout in
             self?.clientGeometry?.invalidate()
             if requiresLayout { self?.formControlsChanged = true }
@@ -399,6 +402,8 @@ public final class Page {
     /// Detach document-owned listeners and release the script realm on replacement.
     public func close() {
         documentNetwork = nil
+        document.submitForm = nil
+        plannedSubmissions.removeAll()
         linkedSheetPreparation = nil
         documentIcons?.close()
         documentIcons = nil
@@ -414,7 +419,8 @@ public final class Page {
         computedStyles.removeAll()
         hiddenStyleRoots.removeAll()
         console.close()
-        promptResources = nil
+        imageUpdate = nil
+        if scripts == nil { loader.cancelAll() }
         windowDocument.window.detach(windowDocument)
         scripts?.close()
         scripts = nil
@@ -904,6 +910,10 @@ public final class Page {
             scriptingEnabled && scripting && sandboxPolicies.allSatisfy { $0.contains("allow-scripts") }
         permitsForms =
             inlineFrameContext.allowsForms && sandboxPolicies.allSatisfy { $0.contains("allow-forms") }
+        document.submitForm = { [weak self] form, trigger in
+            guard let self else { return }
+            performScriptOperation { try planSubmission(form, trigger: trigger) }
+        }
         sandboxedOrigin =
             inlineFrameContext.sandboxedOrigin
             || sandboxPolicies.contains { !$0.contains("allow-same-origin") }
@@ -924,7 +934,7 @@ public final class Page {
         }
         if permitsScripting
             || elements.contains(where: {
-                $0.isTextEntryControl || $0.isRangeInput || $0.allowsAutoSizes
+                $0.isTextEntryControl || $0.isRangeInput || ResponsiveImage($0) != nil
             })
         {
             clientGeometry = ClientGeometry(viewport: viewport) { [weak self] viewport in
@@ -1058,7 +1068,7 @@ public final class Page {
                 }
                 if case .module(let credentials) = script.kind {
                     script.moduleEntry = Result {
-                        try bridge.scriptLoader.prepareEntry(
+                        try bridge.modules.prepareEntry(
                             script,
                             at: linkBaseURL,
                             credentials: credentials,
@@ -1161,7 +1171,7 @@ public final class Page {
         }
         resources.base = url
         try await loadAssets(using: resources, viewport: viewport, policy: bridge?.policy ?? policy)
-        if let bridge { updateImages(using: bridge, resources: resources) }
+        if let bridge { updateImages(resources: resources, policy: bridge.policy) }
         let complete = { [weak self, weak bridge] in
             guard let self else { return }
             network.timing?.mark(.domComplete, at: frameClock())
@@ -1173,7 +1183,7 @@ public final class Page {
             network.timing?.mark(.loadEventEnd, at: frameClock())
             windowDocument.didLoad(at: frameClock())
         }
-        if let bridge, bridge.scriptLoader.delaysLoad || bridge.imageRequests.hasEvents {
+        if let bridge, loader.delaysLoad || loader.images.hasEvents {
             bridge.pendingLoad = (
                 framesReady: { [weak self] in self?.inlineFrames.values.contains(where: \.isLoading) == false
                 },
@@ -1185,11 +1195,12 @@ public final class Page {
         startFrameNavigations(using: session)
         if let request = location.takeRequest() { navigation = request }
         if bridge?.location.rejected == true { record(.navigationPolicyRejected) }
-        if permitsScripting && bridge == nil { promptResources = resources }
-        bridge?.scriptLoader.resources = resources
+        if bridge != nil || permitsScripting || loader.images.hasResponsiveImages {
+            loader.resources = resources
+        }
         if let bridge {
-            updateImages(using: bridge, resources: resources)
-            bridge.scriptLoader.startPending(policy: bridge.policy, now: bridge.timers.now)
+            updateImages(resources: resources, policy: bridge.policy)
+            loader.startPending(policy: bridge.policy, now: bridge.timers.now)
         }
         if case .windowLoad = completion, navigation == nil {
             try await waitForLoad(.window, using: session, until: loadDeadline)
@@ -1226,6 +1237,7 @@ public final class Page {
     private func installScripts(policy: ScriptPolicy, session: BrowserSession) throws -> ScriptBridge {
         let bridge = ScriptBridge(
             document: document,
+            loader: loader,
             windowTarget: windowTarget,
             windowDocument: windowDocument,
             authorSheets: authorSheets,
@@ -1250,10 +1262,6 @@ public final class Page {
             if inlineFrames[ObjectIdentifier(frame)] == nil { synchronizeDocument() }
             return inlineFrames[ObjectIdentifier(frame)]?.page.windowDocument.window
         }
-        bridge.submitForm = { [weak self, weak bridge] form in
-            guard let bridge else { return }
-            try self?.planSubmission(form, bridge: bridge)
-        }
         func area(_ store: LocalStorage) -> LocalStorage.Area? {
             sandboxedOrigin ? nil : store.area(for: url, ancestors: inlineFrameContext.ancestorURLs)
         }
@@ -1271,23 +1279,13 @@ public final class Page {
     func consoleBridge(for console: PageConsole) throws -> ScriptBridge? {
         guard self.console === console else { return nil }
         if let scripts { return scripts }
-        guard let resources = promptResources, let framePolicy else { return nil }
+        guard permitsScripting, let resources = loader.resources, let framePolicy else { return nil }
         let bridge = try installScripts(policy: framePolicy, session: resources.session)
         bridge.readyState = .complete
-        bridge.scriptLoader.resources = resources
-        let elements = document.descendants
-        _ = bridge.imageRequests.begin(
-            in: document,
-            elements: elements,
-            geometry: clientGeometry,
-            viewport: clientGeometry?.viewport,
-            base: bridge.documentBaseURL,
-            resources: resources,
-            policy: framePolicy
-        )
-        refreshResponsiveImages(bridge.imageRequests)
-        bridge.imageRequests.finishInitial(elements, notify: false)
-        promptResources = nil
+        if imageUpdate != nil {
+            imageUpdate = nil
+            bridge.mediaEnvironmentDidChange(resizedFrom: nil)
+        }
         return bridge
     }
 
@@ -1360,24 +1358,33 @@ public final class Page {
         for child in inlineFrames.values { child.page.updateScreen(screen) }
     }
 
-    /// The embedding surface calls this before reflow so queries and their
-    /// listeners observe the same viewport used for the following paint.
+    /// Update geometry and media matches before reflow. Listener mutations
+    /// are reported by the subsequent document task.
     package func viewportDidResize(
         to size: CGSize,
         scale: Double = 1,
         scrollbarStyle: ScrollbarStyle = .overlay,
         preferences: ClientHintPreferences? = nil
     ) -> Bool {
-        let previous = clientGeometry?.viewport?.size
+        let previous = clientGeometry?.viewport
         documentNetwork?.clientHints.setViewport(size, scale: scale)
         clientGeometry?.resize(to: size, scale: scale, scrollbarStyle: scrollbarStyle)
         let widthChanged = viewportWidth != size.width
         viewportWidth = size.width
-        if updatePreferences(preferences, resizedFrom: previous == size ? nil : previous) { return true }
+        let resizedFrom = previous?.size == size ? nil : previous?.size
+        if updatePreferences(preferences, resizedFrom: resizedFrom) { return true }
         if widthChanged { updateMediaLinks() }
-        guard previous != size, let scripts else { return false }
-        return withScriptCancellation(using: scripts) {
-            scripts.viewportDidResize(from: previous)
+        if previous?.size != size || previous?.scale != scale {
+            mediaEnvironmentDidChange(resizedFrom: resizedFrom)
+        }
+        return false
+    }
+
+    private func mediaEnvironmentDidChange(resizedFrom previous: CGSize?, preferencesChanged: Bool = false) {
+        if let scripts {
+            scripts.mediaEnvironmentDidChange(resizedFrom: previous, preferencesChanged: preferencesChanged)
+        } else if imageUpdate == nil, loader.images.hasResponsiveImages {
+            imageUpdate = frameClock()
         }
     }
 
@@ -1403,11 +1410,7 @@ public final class Page {
         clientGeometry?.invalidate()
         updateMediaLinks()
         for child in inlineFrames.values { child.updatePreferences(values) }
-        if let scripts {
-            _ = withScriptCancellation(using: scripts) {
-                scripts.viewportDidResize(from: previous, preferencesChanged: true)
-            }
-        }
+        mediaEnvironmentDidChange(resizedFrom: previous, preferencesChanged: true)
         return true
     }
 
@@ -1427,7 +1430,9 @@ public final class Page {
     /// Network replies and child timers compete with the document's timers.
     /// Evaluate the next event from each source without keeping a second queue.
     private var nextTask: (source: TaskSource, deadline: ContinuousClock.Instant)? {
-        var next = scripts?.nextTaskDeadline.map { (source: TaskSource.document, deadline: $0) }
+        let documentDeadline =
+            scripts?.nextTaskDeadline ?? imageUpdate ?? loader.nextDeadline(now: frameClock())
+        var next = documentDeadline.map { (source: TaskSource.document, deadline: $0) }
         if let time = timeline.nextPaintDeadline, next.map({ time < $0.deadline }) ?? true {
             next = (.animation, time)
         }
@@ -1508,16 +1513,16 @@ public final class Page {
 
     private func observePendingWork(_ wake: AsyncStream<Void>.Continuation, waitForPaint: Bool) -> Bool {
         documentFonts?.observe(wake)
-        var fetching = documentFonts?.isLoading == true
+        loader.observe(wake)
+        var fetching = documentFonts?.isLoading == true || loader.hasPending
         if let scripts {
             scripts.fetches.observe(wake)
             scripts.windowDocument.inbox.observe { wake.yield() }
             scripts.storageEvents.observe { wake.yield() }
             scripts.workers?.observe(wake)
-            scripts.scriptLoader.observe(wake)
             let hasAudio = audio.observeTasks(wake)
             fetching =
-                fetching || scripts.fetches.hasPending || scripts.scriptLoader.hasPending
+                fetching || scripts.fetches.hasPending
                 || scripts.workers?.hasPending == true || hasAudio
             if waitForPaint {
                 scripts.scrollWake = wake
@@ -1660,6 +1665,7 @@ public final class Page {
         var outcome = DocumentInteraction.Result()
         var focus: FocusChange?
         var refreshedLayout: ObjectIdentifier?
+        var imagesNeedLayout = false
         func runDirectTask() throws {
             if let input {
                 audio.activated = input.action.activatesMedia
@@ -1690,7 +1696,11 @@ public final class Page {
                         if node.tag == "link" {
                             try finishStyleSheet(node, result: result, using: bridge)
                         } else if node.tag == "img" {
-                            refreshedLayout = finishImage(node, result: result, using: bridge)
+                            refreshedLayout = finishImage(
+                                node,
+                                result: result,
+                                needsLayout: &imagesNeedLayout
+                            )
                         } else {
                             try executeInsertedScript(node, result: result, using: bridge)
                         }
@@ -1701,9 +1711,19 @@ public final class Page {
             if bridge.location.rejected { record(.navigationPolicyRejected) }
             try await commit(writes, using: bridge, session: session)
             guard scripts === bridge else { return nil }
-        } else {
+        } else if input != nil || arrival != nil || preload != nil {
             try runDirectTask()
             if input != nil { focus = interaction.focus.takeChange() }
+        } else if let resources = loader.resources, let framePolicy {
+            if imageUpdate != nil {
+                imageUpdate = nil
+                imagesNeedLayout = updateImages(resources: resources, policy: framePolicy)
+            } else {
+                _ = try loader.deliver(before: nil, now: frameClock()) { node, result in
+                    refreshedLayout = finishImage(node, result: result, needsLayout: &imagesNeedLayout)
+                }
+            }
+            loader.startPending(policy: framePolicy, now: frameClock)
         }
         if scripts?.needsLayout == true || !plannedSubmissions.isEmpty {
             startFrameNavigations(using: session)
@@ -1718,6 +1738,7 @@ public final class Page {
         let measuredScroll = scrolled && clientGeometry?.hasPresentedLayout != true
         return TaskUpdate(
             needsLayout: arrival != nil || scripts?.needsLayout == true || formControlsChanged
+                || imagesNeedLayout
                 || measuredScroll,
             needsPaint: scrolled || scripts?.needsPaint == true || refreshedLayout != nil
                 || location.pendingScroll != nil,
@@ -1796,7 +1817,7 @@ public final class Page {
         let nodes = document.descendants
         let sheet = styleSheet
         let cssImages = sheet.referencedImages(in: nodes)
-        let requests = scripts?.imageRequests ?? DocumentImages()
+        let requests = loader.images
         let elements = requests.begin(
             in: document,
             elements: nodes,
@@ -1843,7 +1864,7 @@ public final class Page {
         }
         try Task.checkCancellation()
         refreshResponsiveImages(requests)
-        scripts?.imageRequests.finishInitial(nodes)
+        requests.finishInitial(nodes, notify: scripts != nil)
         if let tree {
             if !images.isEmpty || !responsiveImages.isEmpty {
                 tree.updateImages(images, provider: imageProvider)
@@ -1917,24 +1938,31 @@ public final class Page {
         return true
     }
 
-    private func updateImages(using bridge: ScriptBridge, resources: Resources) {
-        let changed = bridge.imageRequests.update(
-            in: bridge,
-            viewport: clientGeometry?.viewport,
-            resources: resources
-        ) {
-            self[image: $0] != nil
+    @discardableResult
+    private func updateImages(resources: Resources, policy: ScriptPolicy) -> Bool {
+        let changed = loader.images.update(
+            in: document,
+            bridge: scripts,
+            loader: loader,
+            geometry: clientGeometry,
+            resources: resources,
+            policy: policy
+        ) { self[image: $0] != nil }
+        if changed {
+            refreshResponsiveImages(loader.images)
+            preparedLayout = nil
+            clientGeometry?.invalidate()
+            scripts?.needsLayout = true
         }
-        if changed { refreshResponsiveImages(bridge.imageRequests) }
+        return changed
     }
 
-    private func finishImage(_ node: Node, result: Result<Response, Error>, using bridge: ScriptBridge)
+    private func finishImage(_ node: Node, result: Result<Response, Error>, needsLayout: inout Bool)
         -> ObjectIdentifier?
     {
-        guard scripts === bridge else { return nil }
         var loaded = false
-        // Decode once, and only if a current selection still owns this reply.
-        let width = bridge.imageRequests.selection(for: node)?.source.width
+        // A pending replacement can have a different width from the visible image.
+        let width = loader.images.requestedWidth(for: node)
         lazy var image: DecodedImage? = {
             guard let file = try? result.get(), let image = self.decodedImage(file, width: width, crop: true)
             else {
@@ -1943,7 +1971,7 @@ public final class Page {
             }
             return image
         }()
-        bridge.imageRequests.finish(node) { selection in
+        loader.images.finish(node, notify: scripts != nil) { selection in
             guard let image else { return false }
             self[image: selection.source] = image
             loaded = true
@@ -1952,7 +1980,7 @@ public final class Page {
         guard loaded else { return nil }
         preparedLayout = nil
         let refreshed = clientGeometry?.refreshImages(images, provider: imageProvider)
-        if refreshed == nil { bridge.needsLayout = true }
+        if refreshed == nil { needsLayout = true }
         return refreshed
     }
 
@@ -2132,7 +2160,7 @@ public final class Page {
         policy: ScriptPolicy,
         resources: inout Resources
     ) async throws {
-        let moduleLoader = bridge.scriptLoader
+        let moduleLoader = bridge.modules
         do {
             let entry = try prepared.get()
             try await moduleLoader.prepareDependencies(
@@ -2186,8 +2214,8 @@ public final class Page {
         }
         windowDocument.fetchClient.update(url: url, base: linkBaseURL, policy: bridge.policy)
         bridge.fetches.startPending(session: session, now: bridge.timers.now)
-        if let resources = bridge.scriptLoader.resources { updateImages(using: bridge, resources: resources) }
-        bridge.scriptLoader.startPending(policy: bridge.policy, now: bridge.timers.now)
+        if let resources = loader.resources { updateImages(resources: resources, policy: bridge.policy) }
+        loader.startPending(policy: bridge.policy, now: bridge.timers.now)
         bridge.workers?.startPending(session: session)
         windowDocument.flushCommands()
     }

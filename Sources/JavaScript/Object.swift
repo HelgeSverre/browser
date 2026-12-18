@@ -263,6 +263,11 @@ public final class JSObject: CustomStringConvertible {
     /// Set for a proxy exotic object, which stores no properties of its own.
     var proxy: JSProxy?
 
+    deinit {
+        // Releasing a long chain of objects must not recurse once per link. See `JSRelease`.
+        if let remains = Remains(taking: self) { JSRelease.discard(consume remains) }
+    }
+
     /// Creates a plain JavaScript object for values exposed by the host.
     public init() {
         self.kind = .ordinary
@@ -722,6 +727,11 @@ final class JSScope {
 
     init(parent: JSScope?) { self.parent = parent }
 
+    deinit {
+        // A chain of closures nests scopes as deeply as objects. See `JSRelease`.
+        if let remains = Remains(taking: self) { JSRelease.discard(consume remains) }
+    }
+
     func declare(_ name: String, _ value: JSValue) { bindings[name] = Binding(value: value) }
 
     func releaseReferences() {
@@ -741,5 +751,112 @@ final class JSScope {
 enum JSText {
     static func precedes(_ left: String, _ right: String) -> Bool {
         left.utf16.lexicographicallyPrecedes(right.utf16)
+    }
+}
+
+extension JSObject {
+    /// The references an object holds to other script values, and to the records that hold more.
+    /// A record moves whole: destroying it inside the drain loop releases its contents at the
+    /// same constant depth.
+    struct Remains {
+        var storage: [JSString: JSProperty] = [:]
+        var symbolStorage: [JSSymbol: JSProperty] = [:]
+        var privateElements: [JSPrivateName: JSProperty] = [:]
+        var elements: [JSValue] = []
+        private var hostProperties: HostProperties?
+        var prototype: JSObject?
+        var homeObject: JSObject?
+        var primitive: JSValue?
+        var callable: JSCallable?
+        var parameterScope: JSScope?
+        var hostState: AnyObject?
+        var captures: (any JSReferenceHolder)?
+        var classElements: JSClassElements?
+        var iteration: JSIterationState?
+        var generator: JSGeneratorExecution?
+        var regExpIteration: JSRegExpIteration?
+        var numberFormat: JSNumberFormatState?
+        var dateTimeFormat: JSDateTimeFormatState?
+        var arrayBuffer: JSArrayBuffer?
+        var typedArray: JSTypedArray?
+        var dataView: JSDataView?
+        var collection: JSCollection?
+        var weakCollection: JSWeakCollection?
+        var promise: JSPromise?
+        var proxy: JSProxy?
+
+        /// Takes the references out of `object`. Returns nil for an object that holds none.
+        init?(taking object: JSObject) {
+            guard
+                !object.storage.isEmpty || !object.symbolStorage.isEmpty
+                    || !object.privateElements.isEmpty || !object.elements.isEmpty
+                    || object.prototype != nil || object.homeObject != nil || object.primitive != nil
+                    || object.callable != nil || object.parameterScope != nil
+                    || object.hostState != nil || object.captures != nil
+                    || object.classElements != nil || object.iteration != nil
+                    || object.generator != nil || object.regExpIteration != nil
+                    || object.hostProperties != nil || object.numberFormat != nil
+                    || object.dateTimeFormat != nil
+                    || object.arrayBuffer != nil || object.typedArray != nil || object.dataView != nil
+                    || object.collection != nil || object.weakCollection != nil
+                    || object.promise != nil || object.proxy != nil
+            else { return nil }
+            swap(&storage, &object.storage)
+            swap(&symbolStorage, &object.symbolStorage)
+            swap(&privateElements, &object.privateElements)
+            swap(&elements, &object.elements)
+            swap(&prototype, &object.prototype)
+            swap(&homeObject, &object.homeObject)
+            swap(&primitive, &object.primitive)
+            swap(&callable, &object.callable)
+            swap(&parameterScope, &object.parameterScope)
+            swap(&hostState, &object.hostState)
+            swap(&captures, &object.captures)
+            swap(&classElements, &object.classElements)
+            swap(&iteration, &object.iteration)
+            swap(&generator, &object.generator)
+            swap(&regExpIteration, &object.regExpIteration)
+            swap(&hostProperties, &object.hostProperties)
+            swap(&numberFormat, &object.numberFormat)
+            swap(&dateTimeFormat, &object.dateTimeFormat)
+            swap(&arrayBuffer, &object.arrayBuffer)
+            swap(&typedArray, &object.typedArray)
+            swap(&dataView, &object.dataView)
+            swap(&collection, &object.collection)
+            swap(&weakCollection, &object.weakCollection)
+            swap(&promise, &object.promise)
+            swap(&proxy, &object.proxy)
+        }
+    }
+}
+
+extension JSScope {
+    /// The references a scope holds to other script values.
+    struct Remains {
+        var parent: JSScope?
+        var bindings: [JSString: Binding] = [:]
+        var resources: [JSDisposableResource] = []
+        var object: JSObject?
+        var thisValue: JSValue?
+        var importMeta: JSObject?
+        var function: JSObject?
+        var newTarget: JSObject?
+
+        /// Takes the references out of `scope`. Returns nil for a scope that holds none.
+        init?(taking scope: JSScope) {
+            guard
+                scope.parent != nil || !scope.bindings.isEmpty || !scope.resources.isEmpty
+                    || scope.object != nil || scope.thisValue != nil || scope.importMeta != nil
+                    || scope.function != nil || scope.newTarget != nil
+            else { return nil }
+            swap(&parent, &scope.parent)
+            swap(&bindings, &scope.bindings)
+            swap(&resources, &scope.resources)
+            swap(&object, &scope.object)
+            swap(&thisValue, &scope.thisValue)
+            swap(&importMeta, &scope.importMeta)
+            swap(&function, &scope.function)
+            swap(&newTarget, &scope.newTarget)
+        }
     }
 }

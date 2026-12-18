@@ -830,7 +830,7 @@ final class Box {
                 percentagesAreAuto: percentagesAreAuto
             )
         else { return nil }
-        guard node.tag == "iframe" else { return size }
+        guard node.tag == "img" || node.tag == "iframe" else { return size }
         return borderBoxLength(size, extra: extra)
     }
 

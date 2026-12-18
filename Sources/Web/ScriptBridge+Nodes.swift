@@ -3,9 +3,17 @@ import HTML
 import JavaScript
 import Networking
 
+extension Node.InsertionError {
+    fileprivate var exception: JSHostException {
+        switch self {
+        case .hierarchyRequest: JSHostException("HierarchyRequestError", "Cannot insert this node here")
+        case .notFound: JSHostException("NotFoundError", "Reference node is not a child")
+        }
+    }
+}
+
 extension ScriptBridge {
     func installNodeOperations(on object: JSObject, node: Node) {
-        installNodeValues(on: object, node: node)
         object.defineHostFunction("removeChild") { [weak self, weak node] arguments in
             guard let self, let node else { return .undefined }
             let child = try wrappedNode(from: arguments.first)
@@ -29,25 +37,50 @@ extension ScriptBridge {
 
     func installNodePrototype(on prototype: JSHostInterface) {
         installNodeTraversal(on: prototype)
+        installNodeValues(on: prototype)
+        prototype.method("normalize", length: 0) { [weak self] receiver, _ in
+            guard let self else { return .undefined }
+            if let node = try treeNode(from: receiver), try node.normalize(step: context.hostIterationStep) {
+                needsLayout = true
+            }
+            return .undefined
+        }
         prototype.getter("baseURI") { [weak self] receiver in
             guard let self else { return .undefined }
             let owner =
                 try treeNode(from: receiver)?.nodeDocument ?? AttributeInterfaces.ownerDocument(of: receiver)
             return .string(baseURL(for: owner)?.href ?? "")
         }
-        for (name, length) in [("appendChild", 1), ("insertBefore", 2)] {
+        for (name, length) in [("appendChild", 1), ("insertBefore", 2), ("replaceChild", 2)] {
             prototype.method(name, length: length) { [weak self] receiver, arguments in
                 guard let self else { return .undefined }
-                let parent = try wrappedNode(from: receiver)
+                let parent = try treeNode(from: receiver)
                 guard arguments.count >= length else { throw JSError.type("Missing argument to \(name)") }
-                let child = try wrappedNode(from: arguments[0])
-                let reference: Node?
-                switch length == 2 ? arguments[1] : .null {
-                case .null, .undefined: reference = nil
-                case let value: reference = try wrappedNode(from: value)
+                let child = try treeNode(from: arguments[0])
+                let replacing = name == "replaceChild"
+                let referenceValue: JSValue?
+                switch (replacing, length == 2 ? arguments[1] : .null) {
+                case (false, .null), (false, .undefined): referenceValue = nil
+                case (_, let value): referenceValue = value
+                }
+                let reference = try referenceValue.flatMap(treeNode(from:))
+                // An Attr is a Node for Web IDL, but has no place in the tree.
+                // Preserve the DOM order of parent, cycle, reference and node checks.
+                guard let parent, let child, referenceValue == nil || reference != nil else {
+                    if let parent, parent.isParentNode,
+                        child?.isHostIncludingInclusiveAncestor(of: parent) != true,
+                        referenceValue != nil, reference?.parent !== parent
+                    {
+                        throw Node.InsertionError.notFound.exception
+                    }
+                    throw Node.InsertionError.hierarchyRequest.exception
+                }
+                if replacing, let reference {
+                    try insertChildren([child], into: parent, at: .replace(reference))
+                    return arguments[1]
                 }
                 try insertChildren([child], into: parent, at: .before(reference))
-                return wrap(child)
+                return arguments[0]
             }
         }
         prototype.method("cloneNode", length: 0) { [weak self] receiver, arguments in
@@ -56,7 +89,7 @@ extension ScriptBridge {
         }
         prototype.getter("nodeName") { [weak self] receiver in
             guard let self else { return .undefined }
-            return .string(try nodeName(of: wrappedNode(from: receiver)))
+            return try nodeName(of: wrappedNode(from: receiver))
         }
         prototype.getter("nodeType") { [weak self] receiver in
             guard let self else { return .undefined }
@@ -167,26 +200,32 @@ extension ScriptBridge {
     /// Web IDL string conversion may reparent the receiver. Finish it before
     /// checking for a parent or allocating text wrappers for an insertion.
     private func insertionNodes(_ arguments: [JSValue], relativeTo child: Node? = nil) throws -> [Node] {
-        let converted = try arguments.map { value -> JSValue in
+        enum Item {
+            case node(JSValue)
+            case text(DOMString)
+        }
+        let converted = try arguments.map { value -> Item in
             try context.hostIterationStep()
             if case .object(let object) = value,
                 nodes[ObjectIdentifier(object)] != nil || AttributeInterfaces.isAttribute(value)
             {
-                return value
+                return .node(value)
             }
-            return .string(try context.string(value))
+            return .text(try context.domString(value))
         }
         if let child, child.parent == nil { return [] }
-        return try converted.map { value in
-            if case .string(let data) = value {
-                let text = Node(tag: "#text", data: data.text)
+        return try converted.map { item in
+            switch item {
+            case .text(let data):
+                let text = Node(tag: "#text", domData: data)
                 _ = wrapNewNode(text)
                 return text
+            case .node(let value):
+                guard let node = try treeNode(from: value) else {
+                    throw JSHostException("HierarchyRequestError", "Cannot insert an attribute")
+                }
+                return node
             }
-            guard let node = try treeNode(from: value) else {
-                throw JSHostException("HierarchyRequestError", "Cannot insert an attribute")
-            }
-            return node
         }
     }
 
@@ -208,11 +247,7 @@ extension ScriptBridge {
                 prepareConnectedScripts(inserted, in: parent)
             }
         } catch {
-            switch error {
-            case .hierarchyRequest:
-                throw JSHostException("HierarchyRequestError", "Cannot insert this node here")
-            case .notFound: throw JSHostException("NotFoundError", "Reference node is not a child")
-            }
+            throw error.exception
         }
         if changed { invalidateLayout(changingChildrenOf: detached ? parent : nil) }
         reactions?()
@@ -225,6 +260,7 @@ extension ScriptBridge {
         installShadowHost(on: prototype)
         installElementSelectors(on: prototype)
         installClientRects(on: prototype)
+        installAdjacentInsertion(on: prototype)
         for (name, outer) in [("innerHTML", false), ("outerHTML", true)] {
             prototype.accessor(
                 name,
@@ -252,7 +288,7 @@ extension ScriptBridge {
         }
         prototype.getter("tagName") { [weak self] receiver in
             guard let self else { return .undefined }
-            return .string(nodeName(of: try wrappedElement(from: receiver)))
+            return try nodeName(of: wrappedElement(from: receiver))
         }
         prototype.getter("namespaceURI") { [weak self] receiver in
             guard let self else { return .undefined }
@@ -268,20 +304,76 @@ extension ScriptBridge {
         }
     }
 
+    private func installAdjacentInsertion(on prototype: JSHostInterface) {
+        enum Content {
+            case node(Node)
+            case html(String)
+        }
+        for method in ["insertAdjacentHTML", "insertAdjacentElement", "insertAdjacentText"] {
+            prototype.method(method, length: 2) { [weak self] receiver, arguments in
+                guard let self else { return .undefined }
+                let element = try wrappedElement(from: receiver)
+                guard arguments.count >= 2 else { throw JSError.type("Missing argument to \(method)") }
+                let position = try context.string(arguments[0]).asciiLowercased
+                // Conversion can move the receiver and takes precedence over position errors.
+                let content: Content
+                switch method {
+                case "insertAdjacentHTML": content = .html(try context.string(arguments[1]))
+                case "insertAdjacentElement": content = .node(try wrappedElement(from: arguments[1]))
+                default: content = .node(Node(tag: "#text", domData: try context.domString(arguments[1])))
+                }
+
+                let parent: Node
+                let insertion: Node.ChildInsertion
+                switch position {
+                case "beforebegin", "afterend":
+                    if case .html = content, element.parent == nil || element.parent?.tag == "#document" {
+                        throw JSHostException("NoModificationAllowedError", "Cannot insert markup here")
+                    }
+                    guard let owner = element.parent else {
+                        return method == "insertAdjacentElement" ? .null : .undefined
+                    }
+                    parent = owner
+                    insertion = .before(position == "beforebegin" ? element : element.nextSibling)
+                case "afterbegin", "beforeend":
+                    parent = element
+                    insertion = position == "afterbegin" ? .prepend : .before(nil)
+                default:
+                    throw JSHostException("SyntaxError", "Invalid adjacent insertion position")
+                }
+
+                let child: Node
+                switch content {
+                case .node(let node): child = node
+                case .html(let source):
+                    child = parseInertHTML(
+                        source,
+                        fragmentContext: markupContext(for: parent, adjacent: true)
+                    )
+                }
+                try insertChildren([child], into: parent, at: insertion)
+                return method == "insertAdjacentElement" ? arguments[1] : .undefined
+            }
+        }
+    }
+
+    /// The HTML fragment parser needs an element context. Adjacent insertion
+    /// also substitutes a body when inserting into an HTML root element.
+    private func markupContext(for parent: Node, adjacent: Bool) -> Node {
+        if parent.isDocumentFragment || (adjacent && parent.namespace == .html && parent.tag == "html") {
+            let body = Node(tag: "body")
+            body.ownerDocument = parent.nodeDocument
+            return body
+        }
+        return parent
+    }
+
     private func replaceMarkup(of element: Node, with source: String) throws {
         guard let parent = element.parent else { return }
         guard parent.tag != "#document" else {
             throw JSHostException("NoModificationAllowedError", "Cannot replace a document element")
         }
-        // HTML §8.5.6. A fragment has no tag to supply the parsing context.
-        let context: Node
-        if parent.isDocumentFragment {
-            context = Node(tag: "body")
-            context.ownerDocument = element.nodeDocument
-        } else {
-            context = parent
-        }
-        let fragment = parseInertHTML(source, fragmentContext: context)
+        let fragment = parseInertHTML(source, fragmentContext: markupContext(for: parent, adjacent: false))
         try insertChildren([fragment], into: parent, at: .replace(element))
     }
 
