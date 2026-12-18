@@ -35,6 +35,10 @@ public struct MediaQuery: Sendable {
         )
     }
 
+    static func isValid(_ raw: String) -> Bool {
+        MediaQueryParser(raw, preferences: .init()).parse() != nil
+    }
+
     public func matches(viewportWidth: Double) -> Bool {
         expression.evaluate(viewportWidth).matches
     }
@@ -59,7 +63,7 @@ private indirect enum MediaQueryExpression: Sendable {
     func evaluate(_ viewportWidth: Double) -> MediaTruth {
         switch self {
         case .alternatives(let clauses):
-            clauses.reduce(.false) { $0.or($1.evaluate(viewportWidth)) }
+            clauses.isEmpty ? .true : clauses.reduce(.false) { $0.or($1.evaluate(viewportWidth)) }
         case .conjunction(let expressions):
             expressions.reduce(.true) { $0.and($1.evaluate(viewportWidth)) }
         }

@@ -35,6 +35,8 @@ struct MediaQueryTests {
 
     @Test("comma alternatives, media types, only, not, and intersections are evaluated")
     func alternativesAndOperators() {
+        #expect(MediaQuery(" ").matches(viewportWidth: 800))
+        #expect(!MediaQuery("print, ").matches(viewportWidth: 800))
         #expect(MediaQuery("print, screen and (width >= 50em)").matches(viewportWidth: 800))
         #expect(!MediaQuery("print, screen and (width > 50em)").matches(viewportWidth: 800))
         #expect(MediaQuery("only screen and (min-width: 1px)").matches(viewportWidth: 800))
