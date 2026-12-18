@@ -2259,6 +2259,50 @@ import Web
         #expect(network.snapshot.filter { $0.kind == .image }.count == (enabled ? 5 : 1))
     }
 
+    @Test func pictureAndAutoSizesUseTheSelectedSourceAndRenderedWidth() async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [ImageWidthProtocol.self]
+        let viewport = LayoutViewport(size: CGSize(width: 320, height: 160), scale: 1.5)
+        let page = try await Page.load(
+            origin.appendingPathComponent("responsive"),
+            session: BrowserSession(configuration: configuration),
+            viewport: viewport,
+            waitingFor: .windowLoad()
+        )
+        // The image's natural width echoes ceil(source size × scale) + 1.
+        #expect(page.title == "76,61,34,22,13,19,25,28,2")
+        let result = page.layout(viewport: viewport.size, scale: viewport.scale)
+        let images = page.document.descendants.filter { $0.tag == "img" }
+        // Padding adds four pixels to the frame without increasing the hint.
+        #expect(images.prefix(3).compactMap { result.frames[ObjectIdentifier($0)]?.width } == [54, 40, 22])
+        #expect(result.frames[ObjectIdentifier(images[2])]?.height == 16)
+    }
+
+    @Test func changingRenderedOrPictureSizeReselectsTheImageVariant() async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [ImageWidthProtocol.self]
+        let session = BrowserSession(configuration: configuration)
+        let page = Page(
+            html: """
+                <meta http-equiv="Delegate-CH" content="Sec-CH-Width">
+                <picture><source srcset="/tile"><img sizes=auto width=30></picture>
+                <script>
+                  const img = document.querySelector("img");
+                  if (img.loading === "eager") img.loading = "LAZY";
+                  img.onload = () => {
+                    if (img.loading === "lazy") document.title += img.naturalWidth + ",";
+                    if (img.naturalWidth === 31) img.style.width = "20px";
+                    else if (img.naturalWidth === 21) document.querySelector("source").setAttribute("sizes", "12px");
+                  };
+                </script>
+                """,
+            url: origin
+        )
+        try await page.prepare(session: session, viewport: .init(size: CGSize(width: 100, height: 100)))
+        try await drainImports(on: page, session: session)
+        #expect(page.title == "31,21,13,")
+    }
+
     @Test func smallImagesLeaveRoomForLaterScriptLoads() async throws {
         let strips = try (1...72).map { try pngURL(imageContext(width: 1, height: $0)) }
         let later = try pngURL(imageContext(width: 2, height: 3))
@@ -2884,6 +2928,7 @@ private final class ImageWidthProtocol: URLProtocol, @unchecked Sendable {
     override func startLoading() {
         let url = request.url!
         var headers = ["Content-Type": "text/html"]
+        var status = 200
         let body: String
         if url.lastPathComponent == "tile" {
             headers = ["Content-Type": "image/svg+xml", "Vary": "Sec-CH-Width, Width"]
@@ -2892,6 +2937,36 @@ private final class ImageWidthProtocol: URLProtocol, @unchecked Sendable {
                 ?? request.value(forHTTPHeaderField: "Width")
             let width = hint.flatMap(Int.init) ?? 1
             body = "<svg xmlns='http://www.w3.org/2000/svg' width='\(width + 1)' height='2'></svg>"
+        } else if url.lastPathComponent == "redirect" {
+            status = 302
+            headers["Location"] =
+                url.host == "example.org" ? "https://other.test/tile" : "https://example.org/tile"
+            body = ""
+        } else if url.lastPathComponent == "responsive" {
+            headers["Accept-CH"] = "Sec-CH-Width"
+            body = """
+                <style>div { width:100px } div img { width:50%; padding:2px }</style>
+                <div><img loading=lazy sizes=auto width=300 srcset="/tile 50w"></div>
+                <picture>
+                  <source srcset="/fail" media="(max-width: 200px)">
+                  <source srcset="/fail" type="image/unsupported">
+                  <source srcset="/fail -1w">
+                  <source srcset="/tile 40w" sizes=auto type="image/svg+xml" width=22>
+                  <img loading=lazy sizes="auto, 7px" width=100 style="width:40px" src="/fail">
+                </picture>
+                <picture><source srcset="/tile" width=22 height=16><img loading=lazy sizes=auto width=90></picture>
+                <picture><source srcset="/tile" sizes=14px><img sizes=6px></picture>
+                <picture><source srcset="/tile"><img sizes=8px></picture>
+                <img sizes="auto, 12px" src="/tile">
+                <img loading=lazy sizes="auto, 16px" style="display:none" src="/tile">
+                <img sizes=18px src="https://other.test/redirect">
+                <img sizes=20px src="/redirect">
+                <script>
+                  window.onload = () => {
+                    document.title = Array.from(document.querySelectorAll("img"), i => i.naturalWidth).join();
+                  };
+                </script>
+                """
         } else {
             switch url.lastPathComponent {
             case "blocked":
@@ -2919,7 +2994,7 @@ private final class ImageWidthProtocol: URLProtocol, @unchecked Sendable {
                 </script>
                 """
         }
-        let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: headers)!
+        let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: headers)!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: Data(body.utf8))
         client?.urlProtocolDidFinishLoading(self)

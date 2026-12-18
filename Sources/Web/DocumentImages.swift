@@ -14,19 +14,26 @@ final class DocumentImages {
         let url: URL?
         let responsive: ResponsiveImage?
         let candidate: ResponsiveImage.Candidate?
+        let autoWidth: Double?
         var state = State.loading
         var naturalSize: CGSize?
 
         init?(
             _ node: Node,
+            autoWidth: Double?,
             viewport: LayoutViewport?,
             base: URLRecord?,
             resources: Resources,
             policy: ScriptPolicy
         ) {
             self.node = node
+            self.autoWidth = autoWidth
             responsive = ResponsiveImage(node)
-            candidate = responsive?.select(for: viewport, preferences: policy.mediaPreferences)
+            candidate = responsive?.select(
+                for: viewport,
+                preferences: policy.mediaPreferences,
+                autoWidth: autoWidth
+            )
             guard node["src"] != nil || responsive != nil else { return nil }
             let address = candidate?.url ?? node.imageSource ?? ""
             let proposedWidth = candidate?.imageWidth
@@ -86,15 +93,25 @@ final class DocumentImages {
         return selection
     }
 
+    private func autoWidths(_ elements: [Node], using geometry: ClientGeometry?) -> [ObjectIdentifier: Double]
+    {
+        guard let geometry else { return [:] }
+        let targets = Set(elements.lazy.filter(\.allowsAutoSizes).map(ObjectIdentifier.init))
+        guard !targets.isEmpty else { return [:] }
+        return geometry.resizeBoxes(for: targets).mapValues { Double($0.contentRect.width) }
+    }
+
     func begin(
         in document: Node,
         elements: [Node],
+        geometry: ClientGeometry?,
         viewport: LayoutViewport?,
         base: URLRecord?,
         resources: Resources,
         policy: ScriptPolicy
     ) -> [ImageResource<String>] {
         revision = document.selectorRevision
+        let measured = autoWidths(elements, using: geometry)
         return elements.compactMap { node in
             guard node.tag == "img", node.namespace == .html else {
                 return node.imageSource.map { ImageResource($0) }
@@ -105,6 +122,7 @@ final class DocumentImages {
             guard !modified.contains(id),
                 let selection = Selection(
                     node,
+                    autoWidth: measured[id],
                     viewport: viewport,
                     base: base,
                     resources: resources,
@@ -143,6 +161,7 @@ final class DocumentImages {
         // The realm's wrapper table already owns script-visible detached nodes.
         // No second registry needs to retain discarded subtrees.
         var elements = bridge.document.descendants.filter { $0.tag == "img" }
+        let measured = autoWidths(elements, using: bridge.clientGeometry)
         elements.append(
             contentsOf: bridge.nodes.values.lazy.filter {
                 $0.tag == "img" && $0.ownerDocument === bridge.document
@@ -152,7 +171,12 @@ final class DocumentImages {
             let id = ObjectIdentifier(node)
             guard next[id] == nil else { continue }
             let selection: Selection
-            if let previous = self.selection(for: node) {
+            // A previously rendered image retains its last auto width while hidden.
+            var autoWidth = measured[id]
+            if autoWidth == nil, node.allowsAutoSizes, node.root(composed: true) === bridge.document {
+                autoWidth = current[id]?.autoWidth
+            }
+            if let previous = self.selection(for: node), previous.autoWidth == autoWidth {
                 next[id] = previous
                 guard previous.state == .loading else { continue }
                 selection = previous
@@ -160,6 +184,7 @@ final class DocumentImages {
                 guard
                     let fresh = Selection(
                         node,
+                        autoWidth: autoWidth,
                         viewport: viewport,
                         base: base,
                         resources: resources,
@@ -246,7 +271,7 @@ extension ScriptBridge {
         prototype.getter("complete") { [weak self] receiver in
             guard let self else { return .undefined }
             let node = try imageElement(receiver)
-            if node.imageSource == nil && node["srcset"] == nil { return .boolean(true) }
+            if node.imageSource == nil && ResponsiveImage(node) == nil { return .boolean(true) }
             guard let selection = imageRequests.selection(for: node) else { return .boolean(false) }
             return .boolean(selection.state != .loading)
         }
@@ -292,5 +317,19 @@ extension ScriptBridge {
         reflectURL("src", on: prototype, kind: .webHTMLImageElement)
         reflectString("srcset", on: prototype, kind: .webHTMLImageElement)
         reflectString("sizes", on: prototype, kind: .webHTMLImageElement)
+        prototype.accessor(
+            "loading",
+            get: { [weak self] receiver in
+                guard let self else { return .undefined }
+                let image = try imageElement(receiver)
+                return .string(image["loading"]?.asciiLowercased == "lazy" ? "lazy" : "eager")
+            },
+            set: { [weak self] receiver, value in
+                guard let self else { return }
+                let image = try imageElement(receiver)
+                image.updateAttribute(QualifiedName("loading"), value: try context.domString(value))
+                attributeDidChange("loading", on: image)
+            }
+        )
     }
 }

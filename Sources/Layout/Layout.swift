@@ -5,6 +5,18 @@ import Foundation
 import Graphics
 import Platform
 
+extension Node {
+    /// HTML requires the literal prefix on the img itself, even when a
+    /// preceding picture source supplies the selected sizes list.
+    package var allowsAutoSizes: Bool {
+        guard tag == "img", namespace == .html, self["loading"]?.asciiLowercased == "lazy",
+            let sizes = self["sizes"]
+        else { return false }
+        let prefix = String(sizes.prefix(5)).asciiLowercased
+        return prefix == "auto" || prefix == "auto,"
+    }
+}
+
 // Preserve fractional values until a CSS length becomes a layout distance.
 extension Double {
     func layoutUnit(
@@ -54,6 +66,8 @@ public enum ScrollbarStyle: Sendable, Equatable {
 
 public final class LayoutEngine {
     package typealias CanvasProvider = (Node) -> (size: CGSize, bitmap: CGImage?)
+    package typealias ImageDimensions = (width: String?, height: String?)
+    package typealias ImageProvider = (Node, CGSize) -> (image: DecodedImage?, dimensions: ImageDimensions?)
     package typealias EmbeddedContentProvider = (ObjectIdentifier, CGSize, Double, ScrollbarStyle) ->
         DisplayList?
 
@@ -170,7 +184,7 @@ public final class LayoutEngine {
         scale: Double,
         scrollbarStyle: ScrollbarStyle,
         scrollOffsets: ElementScrollOffsets = ElementScrollOffsets(),
-        imageProvider: ((Node) -> DecodedImage?)? = nil,
+        imageProvider: ImageProvider? = nil,
         canvasProvider: CanvasProvider? = nil,
         embeddedContentProvider: EmbeddedContentProvider? = nil
     ) {
@@ -217,7 +231,7 @@ public final class LayoutEngine {
 
     /// Image arrivals don't change selector matches. Keep the cascade even
     /// when a newly replaced inline or an intrinsic size requires reflow.
-    package func refreshImages(_ images: [String: DecodedImage], provider: @escaping (Node) -> DecodedImage?)
+    package func refreshImages(_ images: [String: DecodedImage], provider: @escaping ImageProvider)
         -> Bool
     {
         engine.scrollGeometry = nil
@@ -651,12 +665,18 @@ final class Box {
     var measuredIntrinsicWidth = false
     var select: SelectControl?
     private(set) var canvasSize: CGSize?
-    var isReplaced: Bool { image != nil || canvasSize != nil || node.tag == "svg" || node.tag == "iframe" }
+    private let autoSizes: Bool
+    var isReplaced: Bool {
+        image != nil || canvasSize != nil || autoSizes || node.tag == "svg" || node.tag == "iframe"
+    }
     var iframeViewportSize: CGSize? {
         node.tag == "iframe" ? CGSize(width: 300, height: 150) : nil
     }
     private let aspectRatio: CSSAspectRatio
     var naturalDimensions: (size: CGSize, ratio: Double?)? {
+        // HTML's size containment breaks the cycle between selecting the
+        // resource and measuring the replaced element before it arrives.
+        if autoSizes { return (CGSize(width: 300, height: 150), nil) }
         if node.tag == "svg" { return SVGImage.inlineDimensions(node, lengths: lengths) }
         guard let size = canvasSize ?? image?.naturalSize else { return nil }
         let ratio: Double? = size.width > 0 && size.height > 0 ? size.width / size.height : nil
@@ -883,10 +903,24 @@ final class Box {
             letter: resolvedSpacing("letter-spacing"),
             word: resolvedSpacing("word-spacing")
         )
+        let source = node.tag == "img" ? engine.imageProvider?(node, engine.viewport) : nil
+        // A selected source with either dimension replaces both img hints.
+        // Author declarations still win independently on each axis.
+        if let dimensions = source?.dimensions {
+            for (axis, value) in [("width", dimensions.width), ("height", dimensions.height)]
+            where computed[axis] == nil {
+                switch value.flatMap(DimensionHint.init(html:)) {
+                case .length(let points): computed[axis] = "\(points)px"
+                case .percentage(let percent): computed[axis] = "\(percent)%"
+                case nil: computed[axis] = "auto"
+                }
+            }
+        }
         self.style = computed
         overflow = Overflow(style: computed, node: node)
         color = parseColor(style["color"] ?? "") ?? parent?.color ?? Color(0, 0, 0, 1)
-        image = engine.imageProvider?(node) ?? node.imageSource.flatMap { engine.images[$0] }
+        autoSizes = node.allowsAutoSizes
+        image = source?.image ?? node.imageSource.flatMap { engine.images[$0] }
         if node.tag == "canvas", node.namespace == .html, let canvas = engine.canvasProvider?(node) {
             canvasSize = canvas.size
             image = canvas.bitmap.map(DecodedImage.init)
@@ -938,7 +972,7 @@ final class Engine {
     var sheet: StyleSheet
     var timeline: DocumentTimeline?
     var images: [String: DecodedImage]
-    var imageProvider: ((Node) -> DecodedImage?)?
+    var imageProvider: LayoutEngine.ImageProvider?
     var canvasProvider: LayoutEngine.CanvasProvider?
     let scrollOffsets: ElementScrollOffsets
     private(set) var hasScrollContainers = false
