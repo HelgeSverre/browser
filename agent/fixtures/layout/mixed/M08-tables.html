@@ -1,0 +1,22 @@
+<!doctype html><meta charset="utf-8"><link rel="stylesheet" href="../common.css"><title>Table groups</title>
+<style>
+section > div > div { display:table; width:100%; border-spacing:0 }
+div > span { display:table-column-group; background:#0f7480 }
+span > span { display:table-column; width:64px }
+span > span + span { background:#7445c7; width:112px }
+section > div > div > div { display:table-row-group }
+section > div > div > div + div { background:#2f5fd0 }
+div > div > div > div { display:table-row }
+b { display:table-cell; height:24px; border:1px solid white }
+section:first-of-type b { background:transparent }
+</style>
+<section title="Transparent cells reveal column and row group layers"><div><div>
+<span><span></span><span></span></span>
+<div><div><b></b><b></b><b></b></div></div>
+<div><div><b></b><b></b><b></b></div><div><b></b><b></b><b></b></div></div>
+</div></div></section>
+<section title="Opaque cells cover group layers"><div><div>
+<span><span></span><span></span></span>
+<div><div><b></b><b></b><b></b></div></div>
+<div><div><b></b><b></b><b></b></div><div><b></b><b></b><b></b></div></div>
+</div></div></section>
