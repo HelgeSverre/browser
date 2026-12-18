@@ -333,6 +333,7 @@ public final class LayoutEngine {
         let next = box.clampedOffset(point)
         guard next != previous else { return .zero }
         box.scrollOffset = next
+        engine.scrollGeometry = nil
         engine.scrollOffsets[box.node] = next
         textIndex = nil
         return CGVector(dx: next.x - previous.x, dy: next.y - previous.y)
@@ -760,8 +761,9 @@ final class Engine {
     var canvasProvider: LayoutEngine.CanvasProvider?
     let scrollOffsets: ElementScrollOffsets
     private(set) var hasScrollContainers = false
-    fileprivate var hasFixedBoxes = false
+    fileprivate(set) var hasFixedBoxes = false
     private(set) var positionedOrder: PositionedOrder?
+    var scrollGeometry: ScrollGeometry?
     var fonts: FontBook
     var requestFonts: ((Set<String>) -> Void)?
     private var matched: [ObjectIdentifier: StyleSheet.MatchedRules] = [:]
@@ -769,7 +771,10 @@ final class Engine {
     var columnMinimums: [ObjectIdentifier: (width: Double, height: Double)] = [:]
     private(set) var inlineOutlines = Set<ObjectIdentifier>()
 
-    func clearMatches() { matched.removeAll(keepingCapacity: true) }
+    func clearMatches() {
+        matched.removeAll(keepingCapacity: true)
+        scrollGeometry = nil
+    }
 
     func originatingStyle(for node: Node, inheriting parent: [String: String]) -> [String: String] {
         let rules = matched[ObjectIdentifier(node)] ?? sheet.match(node)
@@ -1206,6 +1211,7 @@ final class Engine {
     }
 
     func layoutDocument(_ root: Box) {
+        scrollGeometry = nil
         hasScrollContainers = false
         layout(root, width: viewport.width, height: viewport.height)
         if hasFixedBoxes { positionFixedBoxes(in: root) }

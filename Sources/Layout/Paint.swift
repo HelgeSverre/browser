@@ -126,14 +126,34 @@ extension Engine {
         observesGeometry: Bool = false
     ) -> LayoutResult {
         let canvas = CGRect(x: 0, y: 0, width: viewport.width, height: canvasHeight ?? viewport.height)
+        // Fixed descendants do not follow the document translation. Selection
+        // and full-page captures can also change what a line paints.
+        let canReuse = !hasFixedBoxes && selection == nil && canvasHeight == nil
+        let retained =
+            canReuse
+            ? scrollGeometry.flatMap {
+                $0.revision == root.node.selectorRevision && $0.observed == observesGeometry ? $0 : nil
+            } : nil
+        let collecting = canReuse && retained == nil
+        let delta = (retained?.scroll ?? scroll) - scroll
+        // Snapping either edge can cross the viewport boundary by one device pixel.
+        let visible = canvas.offsetBy(dx: 0, dy: -delta).insetBy(dx: 0, dy: -1 / scale)
+        var bands: [ObjectIdentifier: ScrollGeometry.Band] = [:]
         var result = LayoutResult(
             displayList: DisplayList(size: canvas.size),
-            frames: [:],
+            frames: retained?.frames.mapValues { $0.offsetBy(dx: 0, dy: delta) } ?? [:],
             embeddedViewports: [:],
             contentHeight: root.frame.height,
             links: []
         )
-        var interactions = InteractionGeometry(inlineOutlines: inlineOutlines)
+        var interactions =
+            retained?.interactions
+            ?? InteractionGeometry(inlineOutlines: inlineOutlines, candidates: candidates)
+        if let retained {
+            result.ancestorClips = retained.clips.mapValues { $0.offsetBy(dx: 0, dy: delta) }
+            result.overridesNativeFocus = retained.overridesNativeFocus
+            interactions.prepareForScroll(by: delta)
+        }
         var observedInline = Set<ObjectIdentifier>()
         var elidedAtomics = Set<ObjectIdentifier>()
         var inlineBounds: [ObjectIdentifier: CGRect] = [:]
@@ -159,6 +179,7 @@ extension Engine {
             flow inheritedFlow: FlowPaint? = nil
         ) {
             guard stack.hasSpace else { return }
+            if retained?.bands[ObjectIdentifier(box)]?.misses(visible) == true { return }
             let space = parent.translated(by: box)
             let local = box.positionedFrame(
                 at: point,
@@ -174,7 +195,7 @@ extension Engine {
             if !box.isGenerated {
                 let id = ObjectIdentifier(box.node)
                 if let port { result.scrollPorts[id] = port }
-                result.frames[id] = rect
+                if retained == nil { result.frames[id] = rect }
                 if let observationClips {
                     if !observationClips.bounds.isInfinite {
                         result.ancestorClips[id] = observationClips.bounds
@@ -185,7 +206,7 @@ extension Engine {
             let cursor = box["cursor"]
             let pointerEvents = box["pointer-events"]
             let visibility = box["visibility"].isEmpty ? inheritedVisibility : box["visibility"]
-            if !box.isGenerated {
+            if retained == nil, !box.isGenerated {
                 interactions.record(
                     box.node,
                     bounds: rect,
@@ -343,11 +364,13 @@ extension Engine {
                 }
                 for (fragment, target) in box.interactionFragments {
                     let rect = fragment.offsetBy(dx: origin.x, dy: origin.y)
-                    interactions.record(target, fragment: rect, decoratedAncestors: box.decoratedInlines)
+                    if retained == nil {
+                        interactions.record(target, fragment: rect, decoratedAncestors: box.decoratedInlines)
+                    }
                     if let port {
                         box.forEachInlineAncestor(of: target) { result.scrollPorts[$0] = port }
                     }
-                    if observesGeometry, !rect.isEmpty {
+                    if observesGeometry, retained == nil, !rect.isEmpty {
                         box.forEachInlineAncestor(of: target) { id in
                             inlineBounds[id] = inlineBounds[id]?.union(rect) ?? rect
                         }
@@ -560,6 +583,14 @@ extension Engine {
                 for child in box.childrenInPaintOrder { paintChild(child) }
             }
             if clip { result.displayList.commands.append(.restore) }
+            if collecting, port == nil, layers == nil, effects == nil {
+                bands[ObjectIdentifier(box)] = ScrollGeometry.Band(
+                    box: box,
+                    rect: rect,
+                    origin: origin,
+                    children: bands
+                )
+            }
             if let positioned {
                 // An auto-level ancestor can enqueue further entries in this order.
                 for id in positioned { deferred.removeValue(forKey: id)?() }
@@ -593,7 +624,7 @@ extension Engine {
             root,
             at: CGPoint(x: 0, y: -scroll),
             in: viewportSpace,
-            observationClips: observesGeometry ? ObservationClips() : nil
+            observationClips: observesGeometry && retained == nil ? ObservationClips() : nil
         )
         // Non-atomic inline boxes are flattened by line layout. Their client
         // bounds are the union of fragments owned by them and their children.
@@ -601,6 +632,19 @@ extension Engine {
             result.frames[id] = bounds
         }
         interactions.apply(to: &result, candidates: candidates)
+        if collecting {
+            interactions.prepareForScroll(by: 0)
+            scrollGeometry = ScrollGeometry(
+                scroll: scroll,
+                revision: root.node.selectorRevision,
+                observed: observesGeometry,
+                frames: result.frames,
+                clips: result.ancestorClips,
+                overridesNativeFocus: result.overridesNativeFocus,
+                interactions: interactions,
+                bands: bands
+            )
+        }
         return result
     }
 }

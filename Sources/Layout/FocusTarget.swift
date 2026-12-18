@@ -102,9 +102,12 @@ package struct HitRegion: Sendable {
 /// for pointer targeting and link activation.
 struct InteractionGeometry {
     private let inlineOutlines: Set<ObjectIdentifier>
+    private let candidates: Set<ObjectIdentifier>
+    private var translation = 0.0
 
-    init(inlineOutlines: Set<ObjectIdentifier>) {
+    init(inlineOutlines: Set<ObjectIdentifier>, candidates: [Node]) {
         self.inlineOutlines = inlineOutlines
+        self.candidates = Set(candidates.map(ObjectIdentifier.init))
     }
 
     private struct Rendered {
@@ -136,6 +139,15 @@ struct InteractionGeometry {
     private var styles: [ObjectIdentifier: InteractionStyle] = [:]
     private var hits: [RecordedHit] = []
 
+    /// Keep the layout's fragment ownership and tab order. Only hit tests and
+    /// the focused text control depend on which part of the document is shown.
+    mutating func prepareForScroll(by delta: Double) {
+        translation = delta
+        hits = []
+        textLines = []
+        textOrigin = .zero
+    }
+
     mutating func record(
         _ node: Node,
         bounds: CGRect,
@@ -147,7 +159,7 @@ struct InteractionGeometry {
         guard !node.tag.hasPrefix("#") else { return }
         let id = ObjectIdentifier(node)
         styles[id] = InteractionStyle(cursor: cursor, pointerEvents: pointerEvents, visibility: visibility)
-        guard node.canReceiveInteraction else { return }
+        guard candidates.contains(id) else { return }
         guard !bounds.isEmpty else { return }
         if rendered.updateValue(Rendered(rect: bounds, usesOwnBounds: usesOwnBounds), forKey: id) == nil,
             painted.insert(id).inserted
@@ -165,7 +177,7 @@ struct InteractionGeometry {
             current = owner.flatTreeParent
             let id = ObjectIdentifier(owner)
             if owner !== node, decoratedAncestors.contains(id) { continue }
-            guard owner.canReceiveInteraction || inlineOutlines.contains(id) else { continue }
+            guard candidates.contains(id) || inlineOutlines.contains(id) else { continue }
             fragments[id, default: []].appendFragment(fragment)
             if painted.insert(id).inserted { paintOrder.append(id) }
         }
@@ -281,13 +293,17 @@ struct InteractionGeometry {
         let id = ObjectIdentifier(target)
         let fragments = fragments[id] ?? []
         if let rendered = rendered[id], rendered.usesOwnBounds || fragments.isEmpty {
-            return [rendered.rect]
+            return [rendered.rect.offsetBy(dx: 0, dy: translation)]
         }
-        return fragments
+        return shifted(fragments)
+    }
+
+    private func shifted(_ rects: [CGRect]) -> [CGRect] {
+        translation == 0 ? rects : rects.map { $0.offsetBy(dx: 0, dy: translation) }
     }
 
     func outlineRects(for box: Box, bounds: CGRect) -> [CGRect] {
-        if box.display == "inline", let runs = fragments[ObjectIdentifier(box.node)] { return runs }
+        if box.display == "inline", let runs = fragments[ObjectIdentifier(box.node)] { return shifted(runs) }
         return [bounds]
     }
 

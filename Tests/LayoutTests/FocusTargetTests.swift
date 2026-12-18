@@ -214,7 +214,7 @@ struct FocusTargetTests {
 
     @Test func nestedTranslationsMoveLocalPaintAndUnsnappedFocusTogether() {
         let document = parse("<div><a href='/go'></a></div>")
-        let result = LayoutEngine.render(
+        let engine = LayoutEngine(
             document,
             css: """
                 body { margin: 0 }
@@ -223,12 +223,18 @@ struct FocusTargetTests {
                 a { display: block; height: 6px; translate: 0 .375px; background: red }
                 """,
             viewport: CGSize(width: 30, height: 20),
-            scroll: 1
+            images: [:],
+            fonts: [:]
         )
 
+        let offscreen = engine.paint(scroll: 30)
+        #expect(offscreen.hitRegions.allSatisfy { $0.linkHref == nil })
+        let result = engine.paint(scroll: 1)
         let target = CGRect(x: 3.35, y: 3.625, width: 11, height: 6)
         #expect(result.focusTargets.first?.rects == [target])
         #expect(result.links.first?.rect == target)
+        #expect(result.hitRegions.last { $0.contains(CGPoint(x: 6, y: 6)) }?.linkHref == "/go")
+        #expect(engine.paint(scroll: 30).focusTargets == offscreen.focusTargets)
         // Local box edges snap to pixels before ancestor and child translations.
         let commands = result.displayList.commands
         #expect(
