@@ -17,18 +17,22 @@ import Testing
                   const pending = fetch(u + "#part");
                   URL.revokeObjectURL(u);
                   URL.revokeObjectURL(u);
-                  function rejected(p) { return p.then(() => false, e => e instanceof TypeError); }
+                  function rejected(p) { return p.then(() => "unexpected success", e => e.name); }
                   async function read() {
                     const r = await pending;
-                    if (u === second || new URL(u).origin !== "https://example.test:8080" ||
-                        !(r instanceof Response) || r.url !== u || r.type !== "basic" ||
-                        !await rejected(fetch(u)) || !await rejected(fetch(second, {method: "HEAD"}))) return;
+                    const revoked = await rejected(fetch(u));
+                    const head = await rejected(fetch(second, {method: "HEAD"}));
+                    const savedResponse = await fetch(saved);
                     const part = await fetch(second, {headers: {Range: "bytes=1-2"}});
-                    document.title = [r.status, r.statusText, r.headers.get("Content-Type"),
-                      r.headers.get("Content-Length"), await r.text(), await (await fetch(saved)).text(),
-                      part.status, part.headers.get("Content-Range"), await part.text()].join("|");
+                    const body = await r.text();
+                    const copy = await savedResponse.text();
+                    const slice = await part.text();
+                    document.title = [new URL(u).origin, u !== second, r instanceof Response, r.url === u,
+                      r.type, r.status, r.statusText, r.headers.get("Content-Type"),
+                      r.headers.get("Content-Length"), body, copy, revoked, head,
+                      part.status, part.headers.get("Content-Range"), slice].join("|");
                   }
-                  read();
+                  read().catch(e => document.title = String(e));
                 </script>
                 """,
             url: URL(string: "https://example.test:8080/path")!
@@ -37,7 +41,10 @@ import Testing
         try await page.prepare(session: session, policyHeaders: ["connect-src 'self'"])
         try await drainImports(on: page, session: session)
         #expect(page.diagnostics.isEmpty)
-        #expect(page.title == "200|OK|text/plain|5|café|café|206|bytes 1-2/5|af")
+        #expect(
+            page.title
+                == "https://example.test:8080|true|true|true|basic|200|OK|text/plain|5|café|café|TypeError|TypeError|206|bytes 1-2/5|af"
+        )
     }
 
     @Test func blobURLsRequireTheCreatorsPartitionAndExpireOnClose() async throws {

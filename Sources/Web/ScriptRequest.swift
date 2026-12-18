@@ -284,10 +284,11 @@ final class ScriptRequest: JSReferenceHolder {
     ) throws {
         let signal = try ScriptAbortSignal.require(signal, in: context)
         if signal.aborted { throw JSStoredError.thrown(signal.reason).error }
-        guard let target = URL(string: url) else { throw JSError.type("Invalid request URL") }
-        if target.scheme == "blob" {
-            // The URL store already enforced same-partition access at parse time.
+        if url.hasPrefix("blob:") {
+            // Strip the fragment before Foundation can encode its delimiter
+            // into the opaque path. The Request itself retains the fragment.
             guard options.method == "GET", options.integrity.isEmpty, let blob,
+                let target = URL(string: String(url.prefix { $0 != "#" })),
                 settings.policy.allowsResolvedBlobConnection(target),
                 let response = blob.response(url: target, range: headers.get("range"))
             else { throw JSError.type("Failed to fetch") }
@@ -295,7 +296,7 @@ final class ScriptRequest: JSReferenceHolder {
             try fetches.observeAbort(self.signal, for: id, in: context)
             return
         }
-        guard target.isWebAddress, options.mode != "no-cors",
+        guard let target = URL(string: url), target.isWebAddress, options.mode != "no-cors",
             options.redirect == "follow", options.integrity.isEmpty, !options.keepalive,
             options.cache == "default"
         else { throw JSError.type("Unsupported fetch options") }
