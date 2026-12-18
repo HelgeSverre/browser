@@ -44,36 +44,23 @@ final class FontBook {
         let italic: Bool
     }
     private var resolved: [FontKey: FontCascade] = [:]
-    private struct Face {
-        let descriptors: [CTFontDescriptor]
-        let rule: FontFaceRule?
-    }
-    private var pageFaces: [String: [Face]] = [:]
+    let demand = FontDemand()
+    private var pageFaces: [String: [FontSource]] = [:]
     // Page faces retain their descriptors. Rules sharing a file can reuse its
     // axis bounds even when they request different sizes or coordinates.
     private var pageAxes: [ObjectIdentifier: [VariationAxis]] = [:]
     private var viewportWidth: Double
 
     convenience init(fonts: [String: [Data]]) {
-        self.init(sources: LoadedFont.sources(fonts), viewportWidth: 0)
+        self.init(sources: FontSource.sources(fonts), viewportWidth: 0)
     }
 
-    init(sources: [LoadedFont], viewportWidth: Double) {
+    init(sources: [FontSource], viewportWidth: Double) {
         self.viewportWidth = viewportWidth
-        var descriptorsBySource: [String: [CTFontDescriptor]] = [:]
         for source in sources {
-            // Multiple @font-face rules can expose different ranges of the same file.
-            let descriptors: [CTFontDescriptor]
-            if let path = source.rule?.source, let cached = descriptorsBySource[path] {
-                descriptors = cached
-            } else {
-                descriptors =
-                    CTFontManagerCreateFontDescriptorsFromData(source.data as CFData) as! [CTFontDescriptor]
-                if let path = source.rule?.source { descriptorsBySource[path] = descriptors }
-            }
-            guard !descriptors.isEmpty else { continue }
+            if source.file?.descriptors.isEmpty == true { continue }
             let key = Self.normalized(source.family)
-            pageFaces[key, default: []].append(Face(descriptors: descriptors, rule: source.rule))
+            pageFaces[key, default: []].append(source)
         }
     }
 
@@ -127,8 +114,16 @@ final class FontBook {
                             < Self.rank($1.rule, weight: weight, italic: italic)
                     }
                     for entry in ranked {
+                        guard let descriptors = entry.file?.descriptors else {
+                            if let rule = entry.rule {
+                                faces.append(
+                                    .init(source: .pending(rule.source, demand), ranges: rule.unicodeRange)
+                                )
+                            }
+                            continue
+                        }
                         let font = pageFont(
-                            entry,
+                            descriptors,
                             size: pointSize,
                             weight: entry.rule?.weight.map { min($0.upperBound, max($0.lowerBound, weight)) }
                                 ?? weight,
@@ -137,9 +132,8 @@ final class FontBook {
                         )
                         faces.append(
                             .init(
-                                font: font,
-                                ranges: entry.rule?.unicodeRange,
-                                coverage: CTFontCopyCharacterSet(font) as CharacterSet
+                                source: .loaded(font, CTFontCopyCharacterSet(font) as CharacterSet),
+                                ranges: entry.rule?.unicodeRange
                             )
                         )
                     }
@@ -172,9 +166,14 @@ final class FontBook {
         return (style, preferred ? 1 : 2, abs(matched - weight))
     }
 
-    private func pageFont(_ face: Face, size: CGFloat, weight: Double, width: Double, italic: Bool) -> CTFont
-    {
-        let first = face.descriptors[0]
+    private func pageFont(
+        _ descriptors: [CTFontDescriptor],
+        size: CGFloat,
+        weight: Double,
+        width: Double,
+        italic: Bool
+    ) -> CTFont {
+        let first = descriptors[0]
         let key = ObjectIdentifier(first)
         let axes: [VariationAxis]
         if let cached = pageAxes[key] {
@@ -183,13 +182,13 @@ final class FontBook {
             let base = CTFontCreateWithFontDescriptor(first, size, nil)
             axes = variationAxes(base)
             pageAxes[key] = axes
-            if axes.isEmpty && face.descriptors.count == 1 { return base }
+            if axes.isEmpty && descriptors.count == 1 { return base }
         }
         if let variable = variableFont(first, axes: axes, size: size, width: width, weight: weight) {
             return variable
         }
         let desiredWeight = Self.coreTextWeight(weight)
-        let descriptor = face.descriptors.min {
+        let descriptor = descriptors.min {
             Self.faceDistance($0, desiredWeight: desiredWeight, italic: italic)
                 < Self.faceDistance($1, desiredWeight: desiredWeight, italic: italic)
         }!

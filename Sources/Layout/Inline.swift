@@ -276,7 +276,7 @@ extension Engine {
         )
     }
 
-    private func textTransform(_ text: String, style: String) -> String {
+    func textTransform(_ text: String, style: String) -> String {
         switch style.lowercased() {
         case "uppercase": return text.uppercased()
         case "lowercase": return text.lowercased()

@@ -2056,7 +2056,7 @@ import Web
         let page = Page(
             html: """
                 <link rel="stylesheet" href="styles/style.css">
-                <img src="icon).png"><img src="./icon).png"><div></div>
+                <img src="icon).png"><img src="./icon).png"><div>text</div>
                 """,
             url: root.appending(path: "index.html")
         )
@@ -2421,7 +2421,11 @@ import Web
         let inline = "height:6px;background-image:url(\(source))"
         let page = Page(
             html: """
-                <style>object, video { display:block; width:8px; height:8px }</style>
+                <style>
+                @font-face { font-family: Missing; src: url(data:font/ttf,invalid) }
+                a { font-family: Missing }
+                object, video { display:block; width:8px; height:8px }
+                </style>
                 <object type="application/unknown" data="unsupported.bin">
                   <object data="\(source)"><a href="/fallback">Fallback</a></object>
                 </object>
@@ -2430,9 +2434,11 @@ import Web
                 """,
             url: origin
         )
-        try await page.prepare(session: BrowserSession())
-        let result = page.layout(viewport: CGSize(width: 200, height: 100))
+        let viewport = CGSize(width: 200, height: 100)
+        try await page.prepare(session: BrowserSession(), viewport: .init(size: viewport))
+        let result = page.layout(viewport: viewport)
         #expect(page.diagnostics.isEmpty)
+        #expect(page.fonts.isEmpty)
         #expect(result.links.isEmpty)
         for tag in ["object", "video", "div"] {
             let node = try #require(page.document.descendants.last { $0.tag == tag })

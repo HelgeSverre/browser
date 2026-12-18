@@ -1,4 +1,5 @@
 import ConformanceSupport
+import CoreText
 import DOM
 import Foundation
 import Layout
@@ -925,7 +926,7 @@ struct ResourceLoadingTests {
         )
     }
 
-    @Test("Only font faces referenced by author declarations are fetched")
+    @Test("Only matching faces used by visible text and generated content are fetched")
     func unusedFontFacesAreNotFetched() async throws {
         ResourceSelectionProtocol.reset()
         let configuration = URLSessionConfiguration.ephemeral
@@ -933,25 +934,148 @@ struct ResourceLoadingTests {
         let page = Page(
             html: """
                 <style>
-                @font-face { font-family: Retained; src: url(retained.woff2) }
-                @font-face { font-family: Retained; src: url(wide.woff2); font-stretch: expanded }
-                @font-face { font-family: Retained; src: url(narrow.woff2); font-stretch: 70% 80% }
-                @font-face { font-family: Unused; src: url(unused.woff2) }
-                @font-face { font-family: Shorthand; src: url(shorthand.woff2) }
-                @media (min-width: 1000px) {
-                    .card:hover::before { font-f\\61mily: Retained }
-                }
+                @font-face { font-family: Retained; src: url(retained.ttf) }
+                @font-face { font-family: Retained; src: url(wide.ttf); font-stretch: expanded }
+                @font-face { font-family: Retained; src: url(narrow.ttf); font-stretch: 70% 80% }
+                @font-face { font-family: Unused; src: url(unused.ttf) }
+                @font-face { font-family: Shorthand; src: url(shorthand.ttf) }
+                .card { font-f\\61mily: Retained }
+                .card::before { content: "a"; font-width: condensed }
+                .card:hover, .missing { font-family: Unused }
                 .caption { font: italic 12px Shorthand }
-                .compact { font-width: condensed }
                 </style>
-                <p>text</p>
+                <p class="card">text</p><span class="caption">title</span>
+                <div style="display:none;font-family:Unused">hidden</div>
                 """,
             url: URL(string: "https://resources.example.test/")!
         )
         try await page.prepare(session: BrowserSession(configuration: configuration))
         #expect(page.diagnostics.isEmpty)
         let requested = Set(ResourceSelectionProtocol.requested.withLock { $0 })
-        #expect(requested == ["retained.woff2", "narrow.woff2", "shorthand.woff2"])
+        #expect(requested == ["retained.ttf", "narrow.ttf", "shorthand.ttf"])
+    }
+
+    @Test("Text, style and viewport changes request missing faces once and reflow with their glyphs")
+    func fontDemandFollowsRenderedText() async throws {
+        ResourceSelectionProtocol.reset()
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [ResourceSelectionProtocol.self]
+        let session = BrowserSession(configuration: configuration)
+        let page = Page(
+            html: """
+                <style>
+                @font-face { font-family: Sample; src:url(latin.ttf); unicode-range:U+41-5A }
+                @font-face { font-family: Sample; src:url(greek.ttf); unicode-range:U+370-3FF }
+                @font-face { font-family: Sample; src:url(slanted.ttf); font-style:italic; unicode-range:U+41-5A }
+                @font-face { font-family: Sample; src:url(bold.ttf); font-weight:700; unicode-range:U+41-5A }
+                p { font: 18px Sample, Times; text-transform:uppercase }
+                @media (min-width:400px) { p::after { content:"D"; font: bold 18px Sample } }
+                </style>
+                <p id="sample">cab</p>
+                """,
+            url: URL(string: "https://resources.example.test/")!
+        )
+        defer { page.close() }
+        let size = CGSize(width: 300, height: 100)
+        try await page.prepare(session: session, viewport: .init(size: size))
+        var layout = page.makeLayout(viewport: size)
+        func requests() -> [String] { ResourceSelectionProtocol.requested.withLock { $0 } }
+        #expect(requests() == ["latin.ttf"])
+        for (source, expected) in [
+            ("document.getElementById('sample').textContent += 'Ω'", ["latin.ttf", "greek.ttf"]),
+            (
+                "document.getElementById('sample').style.fontStyle = 'italic'",
+                ["latin.ttf", "greek.ttf", "slanted.ttf"]
+            ),
+        ] {
+            _ = try await page.evaluateConsole(source, in: page.console, session: session)
+            _ = page.makeLayout(viewport: size)
+            let invalidated = try await drainImports(on: page, session: session)
+            #expect(invalidated)
+            #expect(requests() == expected)
+            layout = page.makeLayout(viewport: size)
+            let families = layout.paint(scroll: 0).displayList.commands.compactMap { command -> String? in
+                guard case .text(_, let font, _, _, _) = command else { return nil }
+                return CTFontCopyFamilyName(font) as String
+            }
+            #expect(families == ["Arial", "Arial"])
+        }
+        layout.resize(to: CGSize(width: 450, height: 100))
+        try await drainImports(on: page, session: session)
+        #expect(requests() == ["latin.ttf", "greek.ttf", "slanted.ttf", "bold.ttf"])
+        #expect(page.diagnostics.isEmpty)
+    }
+
+    @Test("Missing glyphs fall through to another file and aliases reuse the decoded font")
+    func fontCoverageAndReuse() async throws {
+        ResourceSelectionProtocol.reset()
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [ResourceSelectionProtocol.self]
+        let session = BrowserSession(configuration: configuration)
+        let page = Page(
+            html: """
+                <style>
+                @font-face { font-family: First; src: url(symbols.ttf); unicode-range: U+41 }
+                @font-face { font-family: Second; src: url(fallback.ttf) }
+                @font-face { font-family: Alternate; src: url(./fallback.ttf) }
+                p { font-family: First, Second, Times }
+                @media (min-width:400px) { p { font-family: Alternate, Times } }
+                </style><p>A</p>
+                """,
+            url: URL(string: "https://resources.example.test/")!
+        )
+        defer { page.close() }
+        let size = CGSize(width: 300, height: 100)
+        try await page.prepare(session: session, scripting: false, viewport: .init(size: size))
+        let layout = page.makeLayout(viewport: size)
+        for width in [300, 500] {
+            layout.resize(to: CGSize(width: width, height: 100))
+            #expect(
+                layout.paint(scroll: 0).displayList.commands.contains { command in
+                    guard case .text("A", let font, _, _, _) = command else { return false }
+                    return CTFontCopyFamilyName(font) as String == "Arial"
+                }
+            )
+        }
+        try await drainImports(on: page, session: session)
+        #expect(ResourceSelectionProtocol.requested.withLock { $0 } == ["symbols.ttf", "fallback.ttf"])
+    }
+
+    @Test("Late font requests respect CSP and are cancelled on close", arguments: [false, true])
+    func lateFontLifetime(blocked: Bool) async throws {
+        ResourceWindowProtocol.reset()
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [ResourceWindowProtocol.self]
+        let session = BrowserSession(configuration: configuration)
+        let page = Page(
+            html: """
+                <style>
+                @media (min-width: 400px) {
+                    @font-face { font-family: Sample; src: url(font.ttf) }
+                }
+                p { font-family: Sample, Times }
+                </style><p>text</p>
+                """,
+            url: URL(string: "https://resources.example.test/")!
+        )
+        let size = CGSize(width: 300, height: 100)
+        try await page.prepare(
+            session: session,
+            scripting: false,
+            viewport: .init(size: size),
+            policyHeaders: [blocked ? "font-src 'none'" : "font-src 'self'"]
+        )
+        let layout = page.makeLayout(viewport: size)
+        layout.resize(to: CGSize(width: 500, height: 100))
+        if blocked {
+            try await drainImports(on: page, session: session)
+            #expect(page.diagnostics.contains(.resourceLoadFailure))
+        } else {
+            try await ResourceWindowProtocol.waitForRequests(1)
+        }
+        page.close()
+        try await ResourceWindowProtocol.waitForRequests(0)
+        #expect(page.nextTaskDeadline == nil)
     }
 
     @Test("Each free slot admits a request even while earlier ones are pending", arguments: [false, true])
@@ -999,10 +1123,23 @@ private final class ResourceSelectionProtocol: URLProtocol, @unchecked Sendable 
             url: request.url!,
             statusCode: 200,
             httpVersion: nil,
-            headerFields: ["Content-Type": "font/woff2"]
+            headerFields: ["Content-Type": "font/ttf"]
         )!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-        client?.urlProtocol(self, didLoad: Data([0, 1, 2, 3]))
+        let bytes: Data
+        let face = request.url?.lastPathComponent == "symbols.ttf" ? "ZapfDingbatsITC" : "Arial"
+        if request.url?.pathExtension == "ttf",
+            let url = CTFontCopyAttribute(
+                CTFontCreateWithName(face as CFString, 16, nil),
+                kCTFontURLAttribute
+            ) as? URL,
+            let font = try? Data(contentsOf: url)
+        {
+            bytes = font
+        } else {
+            bytes = Data([0, 1, 2, 3])
+        }
+        client?.urlProtocol(self, didLoad: bytes)
         client?.urlProtocolDidFinishLoading(self)
     }
 }
@@ -1194,7 +1331,10 @@ private final class ResourceWindowProtocol: URLProtocol, @unchecked Sendable {
     }
 }
 
-func drainImports(on page: Page, session: BrowserSession) async throws {
+/// Drain asynchronous document resources and report whether their arrival requested a new layout.
+@discardableResult
+func drainImports(on page: Page, session: BrowserSession) async throws -> Bool {
+    var invalidated = false
     let (signals, wake) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
     let timeout = Task {
         try await Task.sleep(for: .seconds(3))
@@ -1209,12 +1349,12 @@ func drainImports(on page: Page, session: BrowserSession) async throws {
         let (deadline, pending) = page.observeTasks(wake)
         if let deadline {
             try await Task.sleep(until: deadline, clock: .continuous)
-            _ = try await page.runDueTask(session: session)
+            if try await page.runDueTask(session: session)?.needsLayout == true { invalidated = true }
         } else if pending {
             let signal: Void? = await iterator.next()
             try #require(signal != nil, "Resource loader did not wake the document")
         } else {
-            return
+            return invalidated
         }
     }
 }

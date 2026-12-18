@@ -29,6 +29,8 @@ struct Resources: Sendable {
     func fetch(
         _ references: Set<String>,
         policy: ResourceRequestPolicy? = nil,
+        credentials: ScriptCredentials? = nil,
+        referrerPolicy: ReferrerPolicy? = nil,
         kind: (String) -> NetworkLog.Kind = { _ in .other }
     )
         async throws -> [String: Response]
@@ -52,7 +54,18 @@ struct Resources: Sendable {
                 while available > 0, let url = next.next() {
                     let inspector = network?.source(pending[url]?.first.map(kind) ?? .other, from: base)
                     group.addTask { [self] in
-                        (url, try? await load(url, inspector: inspector, policy: policy))
+                        guard policy?.allows(url) ?? true else {
+                            inspector?.begin(url).fail(BrowserSessionError.policyRejected)
+                            return (url, nil)
+                        }
+                        let response = try? await load(
+                            url,
+                            inspector: inspector,
+                            policy: policy,
+                            credentials: url.isWebAddress ? credentials : nil,
+                            referrer: referrerPolicy.map { (base, $0) }
+                        )
+                        return (url, response)
                     }
                     available -= 1
                 }

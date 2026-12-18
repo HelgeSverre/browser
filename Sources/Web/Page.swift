@@ -166,9 +166,11 @@ public final class Page {
     public private(set) var icon: CGImage?
     private var documentIcons: DocumentIcons?
     package var iconUpdates: AsyncStream<CGImage?>? { documentIcons?.updates }
-    private var loadedFonts: [LoadedFont] = []
+    private var documentFonts: DocumentFonts?
+    private var preparedLayout:
+        (tree: PreparedLayout, viewport: LayoutViewport, selectors: UInt64, sheets: UInt64)?
     public var fonts: [String: [Data]] {
-        Dictionary(grouping: loadedFonts, by: \.family).mapValues { $0.map(\.data) }
+        documentFonts?.loaded(for: styleSheet.fontFaces) ?? [:]
     }
     public var title: String {
         document.documentTitle ?? url.absoluteString
@@ -247,6 +249,9 @@ public final class Page {
         documentIcons?.close()
         documentIcons = nil
         icon = nil
+        documentFonts?.close()
+        documentFonts = nil
+        preparedLayout = nil
         images.removeAll()
         decodedImages.removeAll()
         responsiveImages.removeAll()
@@ -294,6 +299,39 @@ public final class Page {
         return layout
     }
 
+    private var canvasProvider: LayoutEngine.CanvasProvider? {
+        guard permitsScripting else { return nil }
+        return { [weak self] node in
+            (CanvasDimensions(node).size, self?.scripts?.canvases.image(for: node))
+        }
+    }
+
+    private var imageProvider: (Node) -> DecodedImage? {
+        { [responsiveImages] node in ResponsiveImage(node).flatMap { responsiveImages[$0] } }
+    }
+
+    private func layoutTree(for viewport: LayoutViewport) -> PreparedLayout {
+        let sheet = styleSheet
+        defer { preparedLayout = nil }
+        if let prepared = preparedLayout, prepared.viewport == viewport,
+            prepared.selectors == document.selectorRevision, prepared.sheets == authorSheets.revision
+        {
+            return prepared.tree
+        }
+        return PreparedLayout(
+            document,
+            sheet: sheet,
+            viewport: viewport.size,
+            images: images,
+            fontSources: documentFonts?.sources(for: sheet.fontFaces) ?? [],
+            scale: viewport.scale,
+            scrollbarStyle: viewport.scrollbarStyle,
+            scrollOffsets: scrollOffsets,
+            imageProvider: imageProvider,
+            canvasProvider: canvasProvider
+        )
+    }
+
     // Synchronous script reads can reflow without dispatching resize events or observing a paint.
     private func buildLayout(
         viewport: CGSize,
@@ -301,22 +339,10 @@ public final class Page {
         scrollbarStyle: ScrollbarStyle,
         didPaint: ((CGSize, LayoutResult) -> Void)? = nil
     ) -> LayoutEngine {
-        LayoutEngine(
-            document,
-            sheet: styleSheet,
-            viewport: viewport,
-            images: images,
-            fontSources: loadedFonts,
-            scale: scale,
-            scrollbarStyle: scrollbarStyle,
-            scrollOffsets: scrollOffsets,
-            imageProvider: { [responsiveImages] node in
-                ResponsiveImage(node).flatMap { responsiveImages[$0] }
-            },
-            canvasProvider: permitsScripting
-                ? { [weak self] node in
-                    (CanvasDimensions(node).size, self?.scripts?.canvases.image(for: node))
-                } : nil,
+        let target = LayoutViewport(size: viewport, scale: scale, scrollbarStyle: scrollbarStyle)
+        return LayoutEngine(
+            layoutTree(for: target),
+            requestFonts: { [weak documentFonts] in documentFonts?.request($0) },
             embeddedContentProvider: { [weak self] id, size, scale, scrollbarStyle in
                 self?.inlineFrames[id]?.displayList(
                     viewport: size,
@@ -736,7 +762,7 @@ public final class Page {
             throw error
         }
         resources.base = url
-        try await loadAssets(using: &resources, viewport: viewport)
+        try await loadAssets(using: resources, viewport: viewport, policy: bridge?.policy ?? policy)
         if let bridge { updateImages(using: bridge) }
         let complete = { [weak self, weak bridge] in
             guard let self else { return }
@@ -929,6 +955,7 @@ public final class Page {
 
     private enum TaskSource {
         case document
+        case fonts
         case frame(InlineFrameDocument)
         case descendant(InlineFrameDocument)
     }
@@ -937,6 +964,9 @@ public final class Page {
     /// Evaluate the next event from each source without keeping a second queue.
     private var nextTask: (source: TaskSource, deadline: ContinuousClock.Instant)? {
         var next = scripts?.nextTaskDeadline.map { (source: TaskSource.document, deadline: $0) }
+        if let time = documentFonts?.nextDeadline, next.map({ time < $0.deadline }) ?? true {
+            next = (.fonts, time)
+        }
         for child in inlineFrames.values {
             if let ready = child.ready, next.map({ ready < $0.deadline }) ?? true {
                 next = (.frame(child), ready)
@@ -1007,14 +1037,15 @@ public final class Page {
     }
 
     private func observePendingWork(_ wake: AsyncStream<Void>.Continuation, waitForPaint: Bool) -> Bool {
-        var fetching = false
+        documentFonts?.observe(wake)
+        var fetching = documentFonts?.isLoading == true
         if let scripts {
             scripts.fetches.observe(wake)
             scripts.workers?.observe(wake)
             scripts.scriptLoader.observe(wake)
             let hasAudio = audio.observeTasks(wake)
             fetching =
-                scripts.fetches.hasPending || scripts.scriptLoader.hasPending
+                fetching || scripts.fetches.hasPending || scripts.scriptLoader.hasPending
                 || scripts.workers?.hasPending == true || hasAudio
             if waitForPaint {
                 scripts.scrollWake = wake
@@ -1082,6 +1113,24 @@ public final class Page {
             guard let task = nextTask, task.deadline <= frameClock() else { return nil }
             switch task.source {
             case .document: break
+            case .fonts:
+                guard let documentFonts else { return nil }
+                if !documentFonts.finish() { record(.resourceLoadFailure) }
+                preparedLayout = nil
+                clientGeometry?.invalidate()
+                return TaskUpdate(
+                    needsLayout: true,
+                    dataAttributesChanged: false,
+                    userActions: [],
+                    focus: nil,
+                    canceled: false,
+                    handledKeyboardActivation: false,
+                    selectPicker: nil,
+                    clipboardText: nil,
+                    title: nil,
+                    navigation: nil,
+                    link: nil
+                )
             case .frame(let child): arrival = child
             case .descendant(let child):
                 return try await runChildTask(child, session: session, input: nil, isolation: isolation)
@@ -1220,9 +1269,12 @@ public final class Page {
         return true
     }
 
-    private func loadAssets(using resources: inout Resources, viewport: LayoutViewport?) async throws {
+    private func loadAssets(using resources: Resources, viewport: LayoutViewport?, policy: ScriptPolicy)
+        async throws
+    {
         let nodes = document.descendants
-        let (cssImages, faces) = styleSheet.referencedResources(in: nodes)
+        let sheet = styleSheet
+        let cssImages = sheet.referencedImages(in: nodes)
         let requests = scripts?.imageRequests ?? DocumentImages()
         let elements = requests.begin(
             in: document,
@@ -1231,14 +1283,31 @@ public final class Page {
             base: scripts?.documentBaseURL
         )
         let sources = cssImages.union(elements)
-        let requested = sources.union(faces.map(\.source))
-        let files = try await resources.fetch(requested) { sources.contains($0) ? .image : .font }
-        if !files.isEmpty { clientGeometry?.invalidate() }
-        if files.count != requested.count { record(.resourceLoadFailure) }
-        loadedFonts = faces.compactMap { rule in
-            guard let file = files[rule.source] else { return nil }
-            return LoadedFont(rule: rule, data: file.data)
+        async let imageFiles = resources.fetch(sources, kind: { _ in .image })
+        let fonts = DocumentFonts(resources: resources, policy: policy, now: frameClock)
+        documentFonts = fonts
+        let target = viewport ?? LayoutViewport(size: .zero)
+        let selectors = document.selectorRevision
+        let sheets = authorSheets.revision
+        let tree: PreparedLayout?
+        if sheet.fontFaces.isEmpty {
+            tree = nil
+        } else {
+            tree = PreparedLayout(
+                document,
+                sheet: sheet,
+                viewport: target.size,
+                fontSources: fonts.sources(for: sheet.fontFaces),
+                scale: target.scale,
+                scrollbarStyle: target.scrollbarStyle,
+                scrollOffsets: scrollOffsets,
+                canvasProvider: canvasProvider
+            )
         }
+        let files = try await imageFiles
+        guard documentFonts === fonts else { throw CancellationError() }
+        if !files.isEmpty { clientGeometry?.invalidate() }
+        if files.count != sources.count { record(.resourceLoadFailure) }
         // Preserve crop detail for replaced elements even when a background
         // references the same resolved image first.
         let candidates = Set(elements.compactMap { files[$0]?.url })
@@ -1250,6 +1319,19 @@ public final class Page {
         try Task.checkCancellation()
         refreshResponsiveImages(requests)
         scripts?.imageRequests.finishInitial(nodes)
+        if let tree {
+            tree.updateImages(images, provider: imageProvider)
+            var paths = tree.requestedFonts()
+            while !paths.isEmpty {
+                let loaded = try await fonts.load(paths)
+                guard documentFonts === fonts else { throw CancellationError() }
+                if !loaded { record(.resourceLoadFailure) }
+                tree.updateFonts(fonts.sources(for: sheet.fontFaces))
+                clientGeometry?.invalidate()
+                paths = tree.requestedFonts()
+            }
+            preparedLayout = (tree, target, selectors, sheets)
+        }
     }
 
     private func refreshResponsiveImages(_ requests: DocumentImages) {

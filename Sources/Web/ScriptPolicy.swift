@@ -2,7 +2,7 @@ import Foundation
 import Network
 import Networking
 
-/// CSP checks for scripts, inline handlers, images, media and script-initiated connections.
+/// CSP checks for scripts, inline handlers, fonts, images, media and script-initiated connections.
 ///
 /// All policies must allow each request. Nonce, hash and strict-dynamic sources
 /// require verification before they can authorize a script.
@@ -15,6 +15,7 @@ struct ScriptPolicy: Sendable {
     private var mediaLists: [CSPSourceList] = []
     private var connectionLists: [CSPSourceList] = []
     private var styleLists: [CSPSourceList] = []
+    private var fontLists: [CSPSourceList] = []
     private var imageLists: [CSPSourceList] = []
     private var workerLists: [CSPSourceList] = []
     private(set) var frameSources: [CSPSourceList] = []
@@ -78,10 +79,15 @@ struct ScriptPolicy: Sendable {
         if let styles = directives["style-src-elem"] ?? directives["style-src"] ?? directives["default-src"] {
             styleLists.append(CSPSourceList(tokens: styles))
         }
+        if let fonts = directives["font-src"] ?? directives["default-src"] {
+            fontLists.append(CSPSourceList(tokens: fonts))
+        }
         if let images = directives["img-src"] ?? directives["default-src"] {
             imageLists.append(CSPSourceList(tokens: images))
         }
     }
+
+    var fontRequestPolicy: ResourceRequestPolicy { resourcePolicy(fontLists, cors: true) }
 
     var iconRequestPolicy: ResourceRequestPolicy { resourcePolicy(imageLists, cors: false) }
 
