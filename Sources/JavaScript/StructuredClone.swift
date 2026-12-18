@@ -17,6 +17,20 @@ package struct JSHostTransfer: Sendable, Equatable {
     }
 }
 
+/// Host state that is itself an immutable snapshot. It must contain no script
+/// references. Each reconstruction gets a fresh wrapper around the snapshot.
+package protocol JSImmutableClone: AnyObject, Sendable {
+    var structuredCloneByteCount: Int { get }
+}
+
+package struct JSHostClone: Sendable, Equatable {
+    let state: any JSImmutableClone
+
+    package static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.state === rhs.state
+    }
+}
+
 package struct JSStructuredClone: Sendable, Equatable {
     package let root: JSStructuredCloneValue
     package let nodes: [JSStructuredCloneNode]
@@ -44,6 +58,7 @@ package enum JSStructuredCloneNode: Sendable, Equatable {
     case date(Double)
     case regExp(source: JSString, flags: String)
     case arrayBuffer([UInt8])
+    case hostObject(JSHostClone)
     case hostTransfer(Int)
     case view(ViewKind, buffer: Int, byteOffset: Int, byteLength: Int)
 }
@@ -96,6 +111,15 @@ package enum JSCloneTransfer {
 }
 
 extension JSContext {
+    /// Resolve the receiving realm's original interface even if script has
+    /// since removed its constructor from the global object.
+    package func registerClonePrototype<State: JSImmutableClone>(
+        for type: State.Type,
+        _ prototype: @escaping (State) -> JSObject
+    ) {
+        hostClonePrototypes[ObjectIdentifier(type)] = { ($0 as? State).map(prototype) }
+    }
+
     /// For host functions called by script, keep the original exception thrown by a getter
     /// or iterator, including its object identity, in the current activation.
     package func withStructuredClone<Result>(
@@ -329,6 +353,10 @@ final class JSStructuredCloneSerializer {
         case .array:
             break
         case .ordinary:
+            if let state = object.hostState as? any JSImmutableClone {
+                try charge(bytes: state.structuredCloneByteCount)
+                return try register(Record(source: object, intrinsic: .hostObject(JSHostClone(state: state))))
+            }
             let prototype = interpreter.prototype(of: object)
             guard prototype == nil || prototype === interpreter.objectPrototype else {
                 throw JSStructuredCloneError.unsupportedValue
@@ -368,7 +396,8 @@ final class JSStructuredCloneSerializer {
 }
 
 struct JSStructuredCloneReconstructor {
-    let interpreter: JSInterpreter
+    let context: JSContext
+    private var interpreter: JSInterpreter { context.interpreter }
 
     func reconstruct(_ clone: JSStructuredClone, transfers: [JSObject] = []) throws -> JSValue {
         guard transfers.count == clone.hostTransfers.count,
@@ -381,6 +410,14 @@ struct JSStructuredCloneReconstructor {
             switch node {
             case .hostTransfer(let index):
                 objects.append(transfers[index])
+            case .hostObject(let host):
+                let state = host.state
+                guard let prototype = context.hostClonePrototypes[ObjectIdentifier(type(of: state))]?(state),
+                    prototype.realm === interpreter.realm
+                else { throw JSStructuredCloneError.unsupportedValue }
+                let object = context.makeHostObject(prototype: prototype)
+                object.hostState = state
+                objects.append(object)
             case .array(let length, _):
                 let array = interpreter.makeArray()
                 guard array.setArrayLength(length) else { throw JSStructuredCloneError.invalidGraph }
@@ -423,7 +460,7 @@ struct JSStructuredCloneReconstructor {
             let properties: [JSStructuredCloneProperty]
             switch node {
             case .array(_, let values), .object(let values): properties = values
-            case .date, .regExp, .arrayBuffer, .hostTransfer, .view: continue
+            case .date, .regExp, .arrayBuffer, .hostObject, .hostTransfer, .view: continue
             }
             for property in properties {
                 objects[index].defineOwn(
@@ -451,6 +488,8 @@ struct JSStructuredCloneReconstructor {
                 guard slot == index, clone.hostTransfers.indices.contains(slot) else {
                     throw JSStructuredCloneError.invalidGraph
                 }
+                continue
+            case .hostObject:
                 continue
             case .date(let time):
                 guard time.isNaN || time == JSTime.timeClip(time) else {
