@@ -223,6 +223,7 @@ extension ScriptBridge {
     }
 
     func installFramePrototype(_ interface: JSHostInterface) {
+        reflectString("allow", on: interface, kind: .webHTMLIFrameElement)
         interface.getter("contentWindow") { [weak self] receiver in
             guard let self else { return .null }
             let node = try wrappedElement(receiver, as: .webHTMLIFrameElement)
