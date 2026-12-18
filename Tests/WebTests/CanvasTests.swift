@@ -125,6 +125,33 @@ import Web
         #expect(page.diagnostics.isEmpty)
     }
 
+    @Test func clonedImageDataSharesItsClonedViewAndTransfersOnlyTheBuffer() async throws {
+        let page = Page(
+            html: """
+                <script>
+                  const data = new Uint8ClampedArray(12).subarray(4);
+                  const image = new ImageData(data, 2);
+                  data[3] = 21;
+                  Object.defineProperty(image, 'data', { get() { throw Error(); } });
+                  const copy = structuredClone([image, data, image, data.buffer]);
+                  const clone = copy[0];
+                  clone.data[3] = 9;
+                  const checks = [clone instanceof ImageData, clone !== image, clone === copy[2],
+                    clone.data === copy[1], clone.data.buffer === copy[3], clone.data.byteOffset, data[3]];
+                  const moved = structuredClone({ data, image }, { transfer: [data.buffer] });
+                  checks.push(moved.image.data === moved.data, moved.data[3], data.byteLength);
+                  try { structuredClone(image); } catch (e) { checks.push(e.name); }
+                  try { structuredClone(clone, {transfer:[clone]}); } catch (e) { checks.push(e.name); }
+                  document.title = checks.join();
+                </script>
+                """,
+            url: url
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.title == "true,true,true,true,true,4,21,true,21,0,DataCloneError,DataCloneError")
+        #expect(page.diagnostics.isEmpty)
+    }
+
     @Test func canvasReadbackTracksImageRedirectsAndResetsWithTheBitmap() async throws {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [CanvasImageProtocol.self]

@@ -277,6 +277,7 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
                 isWindow: false,
                 isSecureContext: isSecureContext
             )
+            _ = ImageData.install(in: context)
             textEncoding = shared.textEncoding
             webAssembly = shared.webAssembly
             performance = shared.performance
