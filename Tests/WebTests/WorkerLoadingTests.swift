@@ -79,8 +79,9 @@ struct WorkerLoadingTests {
             }
             """
         )
+        defer { page.close() }
         let result = "1/TypeError/https://scripts.example.test/lib/value.js"
-        try await drain(page, until: result + result)
+        try await waitForTitle(page, result + result)
         let logs = page.console.snapshot.filter { $0.origin == .console }
         #expect(
             logs.map(\.position?.address)
