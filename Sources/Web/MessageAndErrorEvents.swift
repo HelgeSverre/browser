@@ -70,18 +70,19 @@ struct MessageEventFields {
 
     func isMessage(_ object: JSObject) -> Bool { data.slot[object] != nil }
 
-    func validatePorts(_ value: JSValue, in context: JSContext) throws {
-        switch value {
-        case .undefined: return
-        case .object where try context.iterate(value).isEmpty: return
-        default: throw JSError.type("Expected a sequence of MessagePort objects")
-        }
+    func validatePorts(_ value: JSValue, in context: JSContext) throws -> [JSValue] {
+        if case .undefined = value { return [] }
+        guard case .object = value else { throw JSError.type("Expected a sequence of MessagePort objects") }
+        let values = try context.iterate(value)
+        for port in values { _ = try MessagePort.require(port) }
+        return values
     }
 
     func validateSource(_ value: JSValue, in context: JSContext) throws -> JSValue {
         switch value {
         case .null, .undefined: return .null
         case .object(let source) where isWindow && source === context.globalObject: return value
+        case .object(let source) where source.hostState is MessagePort: return value
         default: throw JSError.type("Invalid message source")
         }
     }
@@ -92,13 +93,14 @@ struct MessageEventFields {
         data: JSValue,
         origin: String,
         lastEventID: String = "",
-        source: JSValue
+        source: JSValue,
+        ports: [JSValue]
     ) throws {
         self.data.slot[object] = data
         self.origin.slot[object] = .string(origin)
         self.lastEventID.slot[object] = .string(lastEventID)
         self.source.slot[object] = source
-        ports.slot[object] = try context.invoke(freeze.get(), arguments: [context.makeArray([])])
+        self.ports.slot[object] = try context.invoke(freeze.get(), arguments: [context.makeArray(ports)])
     }
 }
 
