@@ -23,6 +23,25 @@ struct JSDeclarations {
 }
 
 final class JSFunctionNode {
+    /// A slice keeps the shared script scalars alive without retaining the token cache.
+    /// Dynamic functions parse the two wrapped strings independently.
+    enum Source {
+        case script(ArraySlice<Unicode.Scalar>)
+        case dynamic(head: String, block: String)
+    }
+
+    var source: Source?
+
+    var sourceText: String? {
+        switch source {
+        case .script(let scalars): return String(String.UnicodeScalarView(scalars))
+        case .dynamic(let head, let block):
+            let prefix = isAsync ? "async function" : "function"
+            return "\(prefix)\(isGenerator ? "*" : "") \(name ?? "anonymous")\(head)\(block)"
+        case nil: return nil
+        }
+    }
+
     enum Kind {
         case normal
         case baseConstructor

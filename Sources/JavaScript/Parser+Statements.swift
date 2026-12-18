@@ -81,7 +81,6 @@ extension JSParser {
             }
             return try moduleDeclaration()
         case .identifier("async") where startsAsyncFunction:
-            advance()
             return try functionDeclaration(position, isAsync: true)
         case .keyword("return"): return try returnStatement()
         case .keyword("if"): return try ifStatement()
@@ -376,6 +375,8 @@ extension JSParser {
     func functionDeclaration(_ position: Position, isAsync: Bool = false, isDefault: Bool = false) throws
         -> JSStatement
     {
+        let start = index
+        if isAsync { advance() }
         advance()
         let isGenerator = consume("*")
         guard position == .list || (!isAsync && !isGenerator) else {
@@ -396,7 +397,13 @@ extension JSParser {
             guard position == .list || !state.strict else {
                 throw JSSyntaxFailure("a function declaration cannot be labelled in strict mode code")
             }
-            let node = try function(name: name, isMethod: false, isAsync: isAsync, isGenerator: isGenerator)
+            let node = try function(
+                start: start,
+                name: name,
+                isMethod: false,
+                isAsync: isAsync,
+                isGenerator: isGenerator
+            )
             if name == nil { node.inferredName = "default" }
             try declareFunction(node)
             return .function(node)
@@ -407,7 +414,13 @@ extension JSParser {
             let scope = BlockState()
             state.blocks.append(scope)
             defer { state.blocks.removeLast() }
-            let node = try function(name: name, isMethod: false, isAsync: isAsync, isGenerator: isGenerator)
+            let node = try function(
+                start: start,
+                name: name,
+                isMethod: false,
+                isAsync: isAsync,
+                isGenerator: isGenerator
+            )
             try declareFunction(node)
             return .block(JSBlockNode(statements: [.function(node)], declarations: scope.declarations))
         case .body: throw JSSyntaxFailure("a function declaration cannot be a statement body")

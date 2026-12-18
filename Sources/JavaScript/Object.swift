@@ -126,7 +126,7 @@ enum JSCallable {
     case native(([JSValue]) throws -> JSValue)
     case host(String)
     /// An intrinsic. The last closure argument is the constructor that `new` was applied to.
-    case builtin(JSBuiltinBody, constructs: Bool)
+    case builtin(JSBuiltinBody, constructs: Bool, initialName: String)
     case user(JSFunctionNode, JSScope)
     case bound(target: JSObject, thisValue: JSValue, arguments: [JSValue])
     /// A proxy whose target is callable. `constructs` records whether the target is a constructor.
