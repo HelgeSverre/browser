@@ -339,6 +339,11 @@ public final class Page {
                 sandboxed: inlineFrameContext.sandboxedOrigin
             )
         )
+        location.windowDocument = windowDocument
+        interaction.notifyActivation = { [weak self] input in
+            guard let self else { return }
+            windowDocument.notifyActivation(input, at: frameClock())
+        }
         document.selectorStateDidChange = { [weak self] requiresLayout in
             self?.clientGeometry?.invalidate()
             if requiresLayout { self?.formControlsChanged = true }
@@ -356,6 +361,32 @@ public final class Page {
             if style["display"] == "none" { return false }
         }
         return style["display"] != "contents" && !["hidden", "collapse"].contains(style["visibility"])
+    }
+
+    static func initialBlank(window: WindowIdentity, creator: ScriptBridge, request: WindowOpenRequest)
+        -> sending Page
+    {
+        let base = creator.documentBaseURL.flatMap { URL(string: $0.href) } ?? request.source
+        let page = Page(
+            html: "",
+            url: request.initialURL,
+            scripting: true,
+            navigationContext: .sameSite,
+            inlineFrameContext: .root,
+            inheritedBaseURL: base
+        )
+        var history = NavigationHistory(opener: request.noopener ? nil : creator.location.history)
+        history.commit(request.initialURL)
+        page.location.history = history
+        page.windowDocument = WindowDocument(
+            window: window,
+            origin: creator.windowDocument.origin,
+            initialHref: request.initialHref
+        )
+        page.location.windowDocument = page.windowDocument
+        page.windowDocument.fetchClient.update(url: request.source, base: base, policy: creator.policy)
+        page.activateWindow()
+        return page
     }
 
     deinit { close() }
@@ -581,6 +612,8 @@ public final class Page {
         downloadFolder: URL? = nil,
         networkLog: NetworkLog? = nil,
         history: NavigationHistory,
+        context: AuxiliaryContext? = nil,
+        auxiliary: AuxiliaryNavigation? = nil,
         submission: FormNavigation? = nil,
         replacing entry: NavigationHistory.Entry? = nil,
         restoring: Bool = false,
@@ -592,7 +625,11 @@ public final class Page {
     ) async throws -> sending Page {
         if let entry, !history.contains(entry) { throw CancellationError() }
         var target = url
-        var navigationSource = source
+        var navigationSource = auxiliary.map { NavigationSource.initiatedBy($0.source) } ?? source
+        var opening = auxiliary
+        if let auxiliary, auxiliary.url != url || context?.isCurrent(auxiliary) != true {
+            throw CancellationError()
+        }
         var form = submission
         var attempt: NetworkLog.Navigation?
         defer { attempt?.abort() }
@@ -603,6 +640,8 @@ public final class Page {
             let page = try await loadDocument(
                 target,
                 source: navigationSource,
+                context: context,
+                auxiliary: opening,
                 form: form,
                 session: session,
                 scripting: scripting,
@@ -621,6 +660,7 @@ public final class Page {
             )
             try Task.checkCancellation()
             form = nil
+            opening = nil
             switch page.navigation {
             case .none, .traverse: break
             case .submit(let request):
@@ -642,7 +682,16 @@ public final class Page {
             // Commit on the caller's executor after the final suspension, so
             // a cancelled load cannot retire the page the caller still owns.
             try Task.checkCancellation()
-            try attempt?.commit()
+            if let context {
+                try context.commit(
+                    page.windowDocument,
+                    navigation: auxiliary,
+                    log: attempt,
+                    at: page.frameClock()
+                )
+            } else {
+                try attempt?.commit()
+            }
             attempt = nil
             if observeIcons { page.updateIcons(in: page.document.descendants) }
             return page
@@ -652,6 +701,8 @@ public final class Page {
     private static func loadDocument(
         _ url: URL,
         source: NavigationSource,
+        context: AuxiliaryContext?,
+        auxiliary: AuxiliaryNavigation?,
         form: FormNavigation?,
         session: BrowserSession,
         scripting: Bool,
@@ -695,10 +746,11 @@ public final class Page {
             response = try await session.navigate(
                 to: url,
                 source: source,
-                requestPolicy: form.map { submission in ResourceRequestPolicy { submission.allows($0) } },
+                requestPolicy: auxiliary?.requestPolicy
+                    ?? form.map { submission in ResourceRequestPolicy { submission.allows($0) } },
                 downloadFolder: downloadFolder,
                 inspector: inspector,
-                referrerPolicy: form?.referrerPolicy,
+                referrerPolicy: auxiliary?.referrerPolicy ?? form?.referrerPolicy,
                 formPost: form?.post,
                 opaqueInitiator: form?.opaqueInitiator ?? false,
                 clientHints: hints
@@ -712,12 +764,14 @@ public final class Page {
             source: source,
             restoring: restoring
         )
+        var root = InlineFrameContext.root
+        root.window = context?.window(for: response)
         let page = Page(
             html: String(decoding: response.data, as: UTF8.self),
             url: response.url,
             scripting: scripting,
             navigationContext: response.navigationContext,
-            inlineFrameContext: .root,
+            inlineFrameContext: root,
             visibility: visibility
         )
         var provisional = history
@@ -856,6 +910,7 @@ public final class Page {
                 sandboxed: sandboxedOrigin
             )
         )
+        location.windowDocument = windowDocument
         if inlineFrameContext.window == nil { activateWindow() }
         let elements = document.descendants
         document.hidesNonces = !policyHeaders.isEmpty
@@ -1111,6 +1166,7 @@ public final class Page {
             network.timing?.mark(.loadEventStart, at: frameClock())
             try bridge?.windowTarget.dispatchEvent(DOMEvent(type: "load"), targetOverride: document)
             network.timing?.mark(.loadEventEnd, at: frameClock())
+            windowDocument.didLoad(at: frameClock())
         }
         if let bridge, bridge.scriptLoader.delaysLoad || bridge.imageRequests.hasEvents {
             bridge.pendingLoad = (
@@ -1465,6 +1521,7 @@ public final class Page {
                 fetching =
                     fetching || scripts.intersectionObservers.hasTargets || scripts.resizeObservers.hasTargets
                     || scripts.eventListeners.observes("scroll") || scripts.eventListeners.observes("storage")
+                    || windowDocument.window.hasPeers
             }
         }
         for child in inlineFrames.values {
@@ -2127,6 +2184,7 @@ public final class Page {
         if let resources = bridge.scriptLoader.resources { updateImages(using: bridge, resources: resources) }
         bridge.scriptLoader.startPending(policy: bridge.policy, now: bridge.timers.now)
         bridge.workers?.startPending(session: session)
+        windowDocument.flushCommands()
     }
 
     private func reconcileFontLinks(policy: ScriptPolicy) {

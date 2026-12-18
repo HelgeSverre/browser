@@ -1,0 +1,191 @@
+import Foundation
+import Networking
+import Synchronization
+import Testing
+
+@testable import Web
+
+class WindowPageProtocol: URLProtocol, @unchecked Sendable {
+    class func session() -> BrowserSession {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [self]
+        return BrowserSession(configuration: configuration)
+    }
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    func html(for url: URL) -> String { "" }
+
+    func headers(for url: URL) -> [String: String] { [:] }
+
+    override func startLoading() {
+        let url = request.url!
+        let response = HTTPURLResponse(
+            url: url,
+            statusCode: 200,
+            httpVersion: nil,
+            headerFields: headers(for: url).merging(["Content-Type": "text/html"]) { value, _ in value }
+        )!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(html(for: url).utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() {}
+}
+
+private final class LifecycleProtocol: WindowPageProtocol, @unchecked Sendable {
+    override func headers(for url: URL) -> [String: String] {
+        url.path == "/isolated" ? ["Cross-Origin-Opener-Policy": "same-origin"] : [:]
+    }
+
+    override func html(for url: URL) -> String {
+        switch url.path {
+        case "/independent":
+            """
+            <script>
+            sessionStorage.setItem("key", "value");
+            if (open("", "_blank", "noopener") === null) document.title = "detached";
+            </script>
+            """
+        case "/source":
+            """
+            <base href="/nested/"><script>
+            const child = open("discarded");
+            child.onload = () => document.title += child.location.pathname;
+            onmessage = e => document.title += e.data;
+            Promise.resolve().then(() => child.location = "provisional");
+            </script>
+            """
+        case "/nested/provisional":
+            """
+            <script>
+            opener.postMessage("early", "*");
+            open();
+            opener = null;
+            close();
+            </script>
+            """
+        default: "<title>Complete</title>"
+        }
+    }
+}
+
+struct AuxiliaryContextTests {
+    private let session = LifecycleProtocol.session()
+    private final class Host: Sendable { let commands = Mutex<[AuxiliaryCommand]>([]) }
+
+    @Test(arguments: [true, false])
+    func supersedingNavigationPreservesActiveOpenerAndInitialLoad(_ replaceLog: Bool) async throws {
+        let host = Host()
+        let root = AuxiliaryContext(allowWithoutActivation: true) { [weak host] command in
+            host?.commands.withLock { $0.append(command) }
+        }
+        defer { root.close() }
+        let page = try await Page.load(
+            URL(string: "https://example.test/source")!,
+            session: session,
+            history: NavigationHistory(),
+            context: root
+        )
+        defer { page.close() }
+        #expect(page.diagnostics.isEmpty)
+        let batch = host.commands.withLock {
+            let events = $0
+            $0.removeAll()
+            return events
+        }
+        guard batch.count == 2, case .open(let context) = batch[0],
+            case .navigate(let destination, let navigation) = batch[1]
+        else {
+            Issue.record("Expected one tab and its final navigation")
+            return
+        }
+        defer { context.close() }
+        #expect(destination === context)
+        #expect(navigation.url.path == "/nested/provisional")
+        #expect(navigation.replace)
+        let initial = try #require(context.takeInitialPage())
+        defer { initial.close() }
+        #expect(initial.url.absoluteString == "about:blank")
+        #expect(initial.linkBaseURL.absoluteString == "https://example.test/nested/")
+        #expect(initial.windowDocument.origin == page.windowDocument.origin)
+        let window = initial.windowDocument.window
+        let (signals, wake) = AsyncStream.makeStream(of: Void.self)
+        defer { wake.finish() }
+        #expect(page.observeTasks(wake, waitForPaint: true).fetching)
+        let log = NetworkLog()
+        do {
+            let discarded = try await Page.load(
+                navigation.url,
+                session: session,
+                networkLog: log,
+                history: initial.history,
+                context: context,
+                auxiliary: navigation,
+                progress: { phase in
+                    if phase == .complete {
+                        if replaceLog { _ = log.navigate() } else { context.cancelPendingNavigation() }
+                    }
+                }
+            )
+            discarded.close()
+            Issue.record("Superseded page was returned")
+        } catch is CancellationError {}
+        #expect(!context.isClosed)
+        #expect(window.active === initial.windowDocument)
+        #expect(window.opener === page.windowDocument.window)
+        #expect(host.commands.withLock { $0.isEmpty })
+        #expect(page.nextTaskDeadline == nil)
+        let loaded = try await Page.load(
+            URL(string: "https://example.test/destination")!,
+            session: session,
+            history: initial.history,
+            context: context,
+            replacing: initial.history.current
+        )
+        defer { loaded.close() }
+        initial.close()
+        #expect(loaded.history.previous == nil)
+        #expect(window.active === loaded.windowDocument)
+        wake.finish()
+        var iterator = signals.makeAsyncIterator()
+        #expect(await iterator.next() != nil)
+        _ = try await page.runDueTask(session: session)
+        #expect(page.title == "/destination")
+        #expect(page.nextTaskDeadline == nil)
+    }
+
+    @Test func leavingAnIsolatedDocumentReenablesIndependentWindows() async throws {
+        let host = Host()
+        let root = AuxiliaryContext(allowWithoutActivation: true) { [weak host] command in
+            host?.commands.withLock { $0.append(command) }
+        }
+        defer { root.close() }
+        let restricted = try await Page.load(
+            URL(string: "https://example.test/isolated")!,
+            session: session,
+            history: NavigationHistory(),
+            context: root
+        )
+        defer { restricted.close() }
+        let page = try await Page.load(
+            URL(string: "https://example.test/independent")!,
+            session: session,
+            history: restricted.history,
+            context: root
+        )
+        defer { page.close() }
+        #expect(page.title == "detached")
+        guard case .open(let child) = host.commands.withLock({ $0.first }) else {
+            Issue.record("The previous document's isolation policy blocked a fresh window")
+            return
+        }
+        defer { child.close() }
+        let initial = try #require(child.takeInitialPage())
+        defer { initial.close() }
+        #expect(initial.windowDocument.opener == nil)
+        let storage = try #require(initial.sessionStorage.area(for: page.url, ancestors: []))
+        #expect(storage.get("key") == nil)
+    }
+}
