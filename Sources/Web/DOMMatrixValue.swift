@@ -5,7 +5,7 @@ import simd
 
 /// Geometry Interfaces §6.1. Dictionary conversion precedes validating the
 /// affine aliases and the optional is2D flag. Matrix subscripts are column, row.
-struct DOMMatrixValue: Sendable {
+struct DOMMatrixValue: GeometryValue {
     var value = matrix_identity_double4x4
     var is2D = true
     static let affine = [("a", 0, 0), ("b", 0, 1), ("c", 1, 0), ("d", 1, 1), ("e", 3, 0), ("f", 3, 1)]
@@ -61,6 +61,20 @@ struct DOMMatrixValue: Sendable {
             is2D = flag.isTruthy
         }
         value = matrix
+        if is2D { restoreImplicitDimensions() }
+    }
+
+    /// Only the six affine entries participate in a 2D dictionary or clone.
+    var serializedGeometry: Self {
+        var copy = self
+        if is2D { copy.restoreImplicitDimensions() }
+        return copy
+    }
+
+    private mutating func restoreImplicitDimensions() {
+        for (_, column, row) in Self.elements where row >= 2 || column == 2 {
+            value[column][row] = matrix_identity_double4x4[column][row]
+        }
     }
     init(elements: [Double]) throws {
         guard elements.count == 6 || elements.count == 16 else {
@@ -136,7 +150,19 @@ struct DOMMatrixValue: Sendable {
     mutating func rotate(_ axis: SIMD3<Double>, degrees: Double) {
         if axis.x != 0 || axis.y != 0 { is2D = false }
         guard axis != .zero, degrees != 0 else { return }
-        let rotation = simd_quatd(angle: degrees * (.pi / 180), axis: simd_normalize(axis))
+        let radians = degrees * (.pi / 180)
+        if axis.x == 0 && axis.y == 0 {
+            // A quaternion conversion can perturb m33 even for a purely 2D rotation.
+            let angle = axis.z < 0 ? -radians : radians
+            let c = cos(angle)
+            let s = sin(angle)
+            var rotation = matrix_identity_double4x4
+            rotation[0] = SIMD4(c, s, 0, 0)
+            rotation[1] = SIMD4(-s, c, 0, 0)
+            value = value * rotation
+            return
+        }
+        let rotation = simd_quatd(angle: radians, axis: simd_normalize(axis))
         value = value * simd_double4x4(rotation)
     }
 
@@ -156,9 +182,6 @@ struct DOMMatrixValue: Sendable {
         }
         value = value.inverse
         // The implicit dimensions of a 2D matrix must remain exact after inversion.
-        if is2D {
-            value[2][2] = 1
-            value[3][3] = 1
-        }
+        if is2D { restoreImplicitDimensions() }
     }
 }

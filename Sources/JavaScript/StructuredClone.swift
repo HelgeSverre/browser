@@ -21,6 +21,11 @@ package struct JSHostTransfer: Sendable, Equatable {
 /// references. Each reconstruction gets a fresh wrapper around the snapshot.
 package protocol JSImmutableClone: AnyObject, Sendable {
     var structuredCloneByteCount: Int { get }
+    var structuredCloneSnapshot: Self { get }
+}
+
+extension JSImmutableClone {
+    package var structuredCloneSnapshot: Self { self }
 }
 
 package struct JSHostClone: Sendable, Equatable {
@@ -411,7 +416,7 @@ struct JSStructuredCloneReconstructor {
             case .hostTransfer(let index):
                 objects.append(transfers[index])
             case .hostObject(let host):
-                let state = host.state
+                let state = host.state.structuredCloneSnapshot
                 guard let prototype = context.hostClonePrototypes[ObjectIdentifier(type(of: state))]?(state),
                     prototype.realm === interpreter.realm
                 else { throw JSStructuredCloneError.unsupportedValue }

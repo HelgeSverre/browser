@@ -32,8 +32,10 @@ struct DOMMatrixTests {
         let result = await worker.run(
             """
             const source = new DOMMatrix([2, 0, 0, 3, 1, 2]);
+            source.m13 = -0;
             const fixed = DOMMatrixReadOnly.fromMatrix(source);
             const [m, alias, copy] = structuredClone([source, source, fixed]);
+            const signed = Object.is(source.m13, -0) && Object.is(m.m13, 0);
             const same = m.preMultiplySelf({e: 4}).translateSelf(1, 2, 3);
             const p = m.transformPoint({x: 2, y: 3, w: 2});
             const inverse = m.inverse().transformPoint(p);
@@ -41,10 +43,10 @@ struct DOMMatrixTests {
             const singular = new DOMMatrix().scale(0).invertSelf();
             [m === alias, same === m, copy instanceof DOMMatrix, copy.e, source.e, alias.e,
              m.is2D, p.x, p.y, p.z, p.w, Math.round(inverse.x), Math.round(inverse.y),
-             !singular.is2D && singular.toFloat32Array().every(Number.isNaN)].join()
+             !singular.is2D && [...singular.toFloat32Array()].every(Number.isNaN), signed].join()
             """
         )
-        #expect(result == .value("true,true,false,1,1,7,false,18,25,6,2,2,3,true"))
+        #expect(result == .value("true,true,false,1,1,7,false,18,25,6,2,2,3,true,true"))
     }
 
     @Test func windowParsesAbsoluteTransformsAndRejectsContextDependentLengths() async throws {

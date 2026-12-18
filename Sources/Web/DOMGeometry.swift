@@ -1,12 +1,21 @@
 import JavaScript
 
-/// Points and rectangles pair a read-only interface with a mutable subclass.
+protocol GeometryValue: Sendable {
+    var serializedGeometry: Self { get }
+}
+
+extension GeometryValue {
+    var serializedGeometry: Self { self }
+}
+
+/// Geometry interfaces pair a read-only interface with a mutable subclass.
 /// Each setter replaces the snapshot on one wrapper. Serialized values and
 /// wrappers in other realms keep their original coordinates.
-final class GeometrySnapshot<Value: Sendable>: JSImmutableClone {
+final class GeometrySnapshot<Value: GeometryValue>: JSImmutableClone {
     let value: Value
     let readOnly: Bool
     var structuredCloneByteCount: Int { MemoryLayout<Value>.size }
+    var structuredCloneSnapshot: Self { Self(value.serializedGeometry, readOnly: readOnly) }
 
     init(_ value: Value, readOnly: Bool) {
         self.value = value
@@ -18,6 +27,26 @@ final class GeometrySnapshot<Value: Sendable>: JSImmutableClone {
             !mutable || !snapshot.readOnly
         else { throw JSError.type("Incompatible geometry receiver") }
         return snapshot.value
+    }
+
+    static func dictionary(
+        _ input: JSValue,
+        in context: JSContext,
+        defaults: Value,
+        members: [(String, WritableKeyPath<Value, Double>)]
+    ) throws -> Value {
+        var value = defaults
+        switch input {
+        case .undefined, .null: return value
+        case .object:
+            for (name, field) in members {
+                let member = try context.property(name, of: input)
+                if case .undefined = member { continue }
+                value[keyPath: field] = try context.number(member)
+            }
+        default: throw JSError.type("Expected a geometry dictionary")
+        }
+        return value
     }
 
     static func install(
@@ -49,18 +78,12 @@ final class GeometrySnapshot<Value: Sendable>: JSImmutableClone {
                     context.makeHostFunction(factory, length: 0) {
                         [weak context, weak prototype] arguments in
                         guard let context, let prototype else { return .undefined }
-                        var value = defaults
-                        let input = arguments.first ?? .undefined
-                        switch input {
-                        case .undefined, .null: break
-                        case .object:
-                            for (name, field) in members {
-                                let member = try context.property(name, of: input)
-                                if case .undefined = member { continue }
-                                value[keyPath: field] = try context.number(member)
-                            }
-                        default: throw JSError.type("Expected a geometry dictionary")
-                        }
+                        let value = try Self.dictionary(
+                            arguments.first ?? .undefined,
+                            in: context,
+                            defaults: defaults,
+                            members: members
+                        )
                         let object = context.makeHostObject(prototype: prototype)
                         object.hostState = Self(value, readOnly: readOnly)
                         return .object(object)

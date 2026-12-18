@@ -4,7 +4,7 @@ import Layout
 
 /// Geometry Interfaces stores signed dimensions. The derived edges follow edits
 /// to mutable DOMRects without changing layout or another caller's snapshot.
-private struct Rectangle: Sendable {
+private struct Rectangle: GeometryValue {
     var x: Double
     var y: Double
     var width: Double
