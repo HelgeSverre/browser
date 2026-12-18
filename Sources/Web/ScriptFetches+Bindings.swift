@@ -9,6 +9,7 @@ extension ScriptFetches {
         settings: @escaping () -> ScriptRequest.Settings
     ) {
         guard let events, let streams else { preconditionFailure("Install the realm's streams before fetch") }
+        blobURLs = settings().policy.blobURLs
         let headers = ScriptHeaders.install(in: context)
         installResponse(in: context, headers: headers)
         ScriptRequest.install(

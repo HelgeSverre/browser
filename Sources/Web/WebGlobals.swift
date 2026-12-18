@@ -33,7 +33,8 @@ enum WebGlobals {
         )
         install(in: context, isSecureContext: isSecureContext)
         (isWindow ? Navigator.window : Navigator.worker).install(in: context)
-        URLBindings.install(in: context)
+        URLBindings.install(in: context, fetches: fetches)
+        fetches.now = timers.now
         fetches.installStreams(in: context, events: events)
         timers.install(in: context)
         return SharedSubsystems(

@@ -211,7 +211,7 @@ final class ScriptXMLHttpRequest {
         }
         guard bridge.fetches.streams?.contains(input) != true else { throw unsupported }
         guard let body = try ScriptBodyInit(input, in: bridge.context) else { return nil }
-        guard case .text(let text) = body else { throw unsupported }
+        guard case .part(.text(let text)) = body else { throw unsupported }
         return text
     }
 
