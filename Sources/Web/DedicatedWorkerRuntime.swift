@@ -61,6 +61,8 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
         private var textEncoding: TextEncodingInstaller?
         private var webAssembly: WebAssemblyHost?
         private let clock = PerformanceClock()
+        private let hasDocumentOwner: @Sendable () -> Bool
+        private lazy var animationFrames = ScriptAnimationFrames(clock: clock, supported: hasDocumentOwner)
         private var performance: PerformanceTimeline?
         private let timers = ScriptTimers(now: { .now })
         private let fetches = ScriptFetches()
@@ -75,11 +77,13 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
             isSecureContext: Bool,
             storageKey: LocalStorage.Key,
             console: PageConsole,
+            hasDocumentOwner: @escaping @Sendable () -> Bool,
             emit: @escaping @Sendable (DedicatedWorkerEvent) throws -> Void
         ) {
             self.isSecureContext = isSecureContext
             self.storageKey = storageKey
             self.console = console
+            self.hasDocumentOwner = hasDocumentOwner
             self.limits = limits
             self.emit = emit
         }
@@ -201,7 +205,8 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
                 fetches.observe(wake)
                 fetches.startPending(session: session, now: timers.now)
             }
-            let deadline = timers.nextDeadline
+            let deadline = [timers.nextDeadline, fetches.nextDeadline, animationFrames.nextDeadline]
+                .compactMap { $0 }.min()
             if alarmDeadline != deadline {
                 alarm?.cancel()
                 alarmDeadline = deadline
@@ -214,10 +219,17 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
             }
             workers?.observe(wake)
             if let session { workers?.startPending(session: session) }
-            if timers.isDue || fetches.nextDeadline != nil || workers?.hasEvents == true { wake() }
+            if deadline.map({ $0 <= .now }) == true || workers?.hasEvents == true { wake() }
         }
 
         func runReadyTask(in context: JSContext) throws {
+            if let events, let frame = animationFrames.nextDeadline, frame <= clock.now(),
+                timers.nextDeadline.map({ frame < $0 }) ?? true,
+                fetches.nextDeadline.map({ frame < $0 }) ?? true
+            {
+                animationFrames.run(in: context, events: events.interfaces)
+                return
+            }
             if try !fetches.deliver(before: timers.nextDeadline, in: context) {
                 if !timers.isDue, try workers?.deliverNext() == true { return }
                 _ = try context.reportingExceptions(to: report) {
@@ -230,6 +242,7 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
         func invalidate() {
             alarm?.cancel()
             alarm = nil
+            animationFrames.cancelAll()
             timers.cancelAll()
             fetches.cancelAll()
             session = nil
@@ -280,13 +293,21 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
             textEncoding = shared.textEncoding
             webAssembly = shared.webAssembly
             performance = shared.performance
+            animationFrames.install(in: context)
             events = WorkerEvents(object: context.globalObject, events: interfaces)
-            workers = WorkerHost(context: context, events: interfaces) { [weak self] info in
+            // Check the whole owner chain when a child requests or delivers
+            // a frame, even while asynchronous worker teardown is in flight.
+            workers = WorkerHost(
+                context: context,
+                events: interfaces,
+                hasDocumentOwner: { [hasDocumentOwner] in !stopped() && hasDocumentOwner() }
+            ) { [weak self] info in
                 try? self?.emit(.scriptError(info))
             }
             context.setGlobal("self", value: .object(context.globalObject))
             context.setHostFunction("close") { [weak self] _ in
                 self?.closeRequested = true
+                self?.animationFrames.cancelAll()
                 self?.events?.ports.closing = true
                 return .undefined
             }
@@ -313,6 +334,7 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
         isSecureContext: Bool = false,
         storageKey: LocalStorage.Key = .init(),
         console: PageConsole? = nil,
+        hasDocumentOwner: @escaping @Sendable () -> Bool = { false },
         onClose: @escaping @Sendable () -> Void = {},
         emit: @escaping @Sendable (DedicatedWorkerEvent) throws -> Void = { _ in }
     ) {
@@ -322,6 +344,7 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
             isSecureContext: isSecureContext,
             storageKey: storageKey,
             console: console ?? PageConsole(),
+            hasDocumentOwner: hasDocumentOwner,
             emit: emit
         )
     }

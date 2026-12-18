@@ -312,7 +312,7 @@ final class ScriptBridge {
             for target in targets {
                 try target.dispatchEvent(DOMEvent(type: "scroll", bubbles: target === document))
             }
-            animationFrames.run(in: self)
+            animationFrames.run(in: context, events: events)
             return
         }
         if let ready = resizeObservers.deadline, ready == next {

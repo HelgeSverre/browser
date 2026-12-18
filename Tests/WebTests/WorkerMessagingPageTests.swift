@@ -6,6 +6,88 @@ import Testing
 
 @Suite("Worker owner tasks")
 struct WorkerMessagingPageTests {
+    @Test(arguments: ["frames.js", "relay.js"])
+    func workerAnimationCallbacksShareOneTimestampAndDrainJobsBetweenCalls(_ entry: String) async throws {
+        let page = Page(
+            html: """
+                <script>
+                  const worker = new Worker('\(entry)');
+                  worker.onmessage = event => document.title = event.data;
+                </script>
+                """,
+            url: URL(string: "https://example.test/")!
+        )
+        defer { page.close() }
+        page.workerScriptLoader = { url in
+            if url.path == "/relay.js" {
+                return "new Worker('frames.js', { type: 'module' }).onmessage = e => postMessage(e.data)"
+            }
+            return """
+                const order = [], before = performance.now();
+                const marker = new Error('expected');
+                self.onerror = (message, file, line, column, error) => {
+                  if (error === marker) order.push('caught');
+                  return true;
+                };
+                let first;
+                setTimeout(() => order.push('timer'), 0);
+                requestAnimationFrame(function(time) {
+                  'use strict';
+                  if (this === undefined && time >= before && time <= performance.now()) first = time;
+                  queueMicrotask(() => { cancelAnimationFrame(String(later)); order.push('job'); });
+                  requestAnimationFrame(next => {
+                    if (next > first) order.push('next');
+                    close();
+                    postMessage(order.join());
+                  });
+                  requestAnimationFrame(() => console.error('after close'));
+                  throw marker;
+                });
+                const later = requestAnimationFrame(() => order.push('canceled'));
+                requestAnimationFrame(time => { if (time === first) order.push('same'); });
+                """
+        }
+        try await run(page, until: "timer,caught,job,same,next")
+        #expect(page.console.snapshot.isEmpty)
+    }
+
+    @Test func terminatingAWorkerStopsFramesInItsChildren() async throws {
+        let page = Page(
+            html: """
+                <script>
+                  const parentWorker = new Worker('parent.js');
+                  const channel = new BroadcastChannel('signal');
+                  channel.onmessage = () => {
+                    parentWorker.terminate();
+                    channel.postMessage('stop');
+                    requestAnimationFrame(() => requestAnimationFrame(() => document.title = 'done'));
+                  };
+                </script>
+                """,
+            url: URL(string: "https://example.test/")!
+        )
+        defer { page.close() }
+        page.workerScriptLoader = { url in
+            if url.path == "/parent.js" { return "new Worker('child.js')" }
+            // The broadcast and the console both bypass the terminated owner's mailbox.
+            return """
+                const channel = new BroadcastChannel('signal');
+                let stopped = false;
+                channel.onmessage = () => stopped = true;
+                function tick() {
+                  if (stopped) console.error('late');
+                  else requestAnimationFrame(tick);
+                }
+                requestAnimationFrame(() => {
+                  channel.postMessage('ready');
+                  requestAnimationFrame(tick);
+                });
+                """
+        }
+        try await run(page, until: "done")
+        #expect(page.console.snapshot.isEmpty)
+    }
+
     @Test(arguments: ["classic", "module"])
     func workerChildrenOwnTheirGlobalsAndReceiveTransferredPorts(_ type: String) async throws {
         let page = Page(
