@@ -51,6 +51,7 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
     private final class Realm: @unchecked Sendable {
         private let limits: JSExecutionLimits
         private let isSecureContext: Bool
+        private let storageKey: LocalStorage.Key
         private var context: JSContext?
         private var closeRequested = false
         private var reportingError = false
@@ -70,9 +71,11 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
         init(
             limits: JSExecutionLimits,
             isSecureContext: Bool,
+            storageKey: LocalStorage.Key,
             emit: @escaping @Sendable (DedicatedWorkerEvent) throws -> Void
         ) {
             self.isSecureContext = isSecureContext
+            self.storageKey = storageKey
             self.limits = limits
             self.emit = emit
         }
@@ -173,8 +176,8 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
         func installFetch(for script: WorkerScript, in context: JSContext) {
             session = script.session
             fetches.install(in: context, referrerPolicy: script.policy.referrerPolicy) {
-                [base = script.base, policy = script.policy] in
-                (base, { URLRecord.parse(base.absoluteString) }, policy)
+                [base = script.base, client = script.client, policy = script.policy] in
+                (client, { URLRecord.parse(base.absoluteString) }, policy)
             }
         }
 
@@ -256,9 +259,10 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
             context.setGlobal("self", value: .object(context.globalObject))
             context.setHostFunction("close") { [weak self] _ in
                 self?.closeRequested = true
+                self?.events?.ports.closing = true
                 return .undefined
             }
-            _ = interfaces.ports
+            interfaces.ports.storageKey = storageKey
             context.setHostFunction("postMessage") { [weak self] arguments in
                 guard let self, let context = self.context else {
                     throw JSError.host("worker context is closed")
@@ -279,11 +283,12 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
     package init(
         limits: JSExecutionLimits = .init(),
         isSecureContext: Bool = false,
+        storageKey: LocalStorage.Key = .init(),
         onClose: @escaping @Sendable () -> Void = {},
         emit: @escaping @Sendable (DedicatedWorkerEvent) throws -> Void = { _ in }
     ) {
         self.onClose = onClose
-        realm = Realm(limits: limits, isSecureContext: isSecureContext, emit: emit)
+        realm = Realm(limits: limits, isSecureContext: isSecureContext, storageKey: storageKey, emit: emit)
     }
 
     deinit {

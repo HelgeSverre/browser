@@ -20,7 +20,10 @@ final class ScriptEventListeners {
     private let invoke: (JSValue, DOMEvent, _ isHandler: Bool) -> Void
     // The scheduler checks for observation on each scroll. Index by event
     // type so that unrelated targets and event types do not require a scan.
-    private var registrations: [String: [Key: Registration]] = [:]
+    var didChange: (() -> Void)?
+    private var registrations: [String: [Key: Registration]] = [:] {
+        didSet { didChange?() }
+    }
 
     init(context: JSContext, invoke: @escaping (JSValue, DOMEvent, Bool) -> Void) {
         self.context = context

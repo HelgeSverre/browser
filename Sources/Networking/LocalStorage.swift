@@ -48,6 +48,26 @@ package final class LocalStorage: Sendable {
     }
 
     private let state = Mutex(State())
+    private let session = UUID()
+
+    /// Non-storage APIs can match the session and partition without granting
+    /// access to the storage map. An opaque origin gets a private key.
+    package struct Key: Hashable, Sendable {
+        private let session: UUID
+        private let partition: StoragePartition?
+
+        package init() {
+            session = UUID()
+            partition = nil
+        }
+
+        fileprivate init(session: UUID, partition: StoragePartition) {
+            self.session = session
+            self.partition = partition
+        }
+
+        package var origin: String { partition?.origin ?? "null" }
+    }
 
     package func area(for url: URL, ancestors: [URL]) -> Area? {
         guard let partition = StoragePartition(url, ancestors: ancestors) else { return nil }
@@ -63,6 +83,8 @@ package final class LocalStorage: Sendable {
             self.store = store
             self.partition = partition
         }
+
+        package var storageKey: Key { Key(session: store.session, partition: partition) }
 
         package var count: Int {
             store.state.withLock { $0.buckets[partition]?.keys.count ?? 0 }

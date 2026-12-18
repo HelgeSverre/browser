@@ -2,6 +2,13 @@ import DOM
 import Foundation
 import JavaScript
 
+protocol ScriptEventTarget: JSReferenceHolder {
+    var target: DOMEventTarget { get }
+    var listeners: ScriptEventListeners { get }
+}
+
+extension ScriptAbortSignal: ScriptEventTarget {}
+
 /// One event identity per realm. Only the JS wrapper owns the event and the
 /// script values it references. In particular, detail can point back to the event.
 final class EventInterfaces {
@@ -236,9 +243,7 @@ final class EventInterfaces {
                 guard let self else { return .undefined }
                 let object = try receiver(value)
                 guard let target = object.eventTarget else { throw JSError.type("Expected an EventTarget") }
-                let registrations =
-                    (object.hostState as? ScriptAbortSignal)?.listeners
-                    ?? (object.hostState as? MessagePort)?.listeners ?? listeners
+                let registrations = (object.hostState as? any ScriptEventTarget)?.listeners ?? listeners
                 try registrations.update(arguments, on: target, adding: adding)
                 return .undefined
             }
@@ -507,8 +512,7 @@ final class EventInterfaces {
 
 extension JSObject {
     var eventTarget: DOMEventTarget? {
-        hostState as? DOMEventTarget ?? (hostState as? ScriptAbortSignal)?.target
-            ?? (hostState as? MessagePort)?.target
+        hostState as? DOMEventTarget ?? (hostState as? any ScriptEventTarget)?.target
     }
 }
 
