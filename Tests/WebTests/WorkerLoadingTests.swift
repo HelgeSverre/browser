@@ -121,10 +121,76 @@ struct WorkerLoadingTests {
         #expect(requests.last?.value(forHTTPHeaderField: "Referer") == nil)
     }
 
+    @Test(arguments: ["classic", "module"])
+    func blobWorkerKeepsItsEntryAfterRevocationAndFinishesTheClosingTask(_ mode: String) async throws {
+        let page = try await load(
+            """
+            const source = "onmessage = e => { close(); postMessage([origin, location.origin, " +
+              "location.protocol, location.href === e.data, isSecureContext].join()); };";
+            const url = URL.createObjectURL(new Blob([source], {type: "text/javascript; charset=utf-8"}));
+            const worker = new Worker(url + "#part", {type: "\(mode)"});
+            URL.revokeObjectURL(url);
+            worker.onmessage = e => document.title = e.data;
+            worker.onerror = () => document.title = "error";
+            worker.postMessage(url + "#part");
+            """,
+            policy: ["worker-src 'self'"]
+        )
+        try await drain(
+            page,
+            until: "https://scripts.example.test,https://scripts.example.test,blob:,true,true"
+        )
+        #expect(WorkerTransport.requests.withLock { $0.isEmpty })
+    }
+
+    @Test(arguments: ["connect-src 'self'", "connect-src 'none'", "sandbox allow-scripts"])
+    func blobWorkerInheritsConnectionPolicyWithoutUsingTheOwnerAsABase(_ policy: String) async throws {
+        let page = try await load(
+            """
+            const code = `
+              let relative = false;
+              try { new Request("./item"); relative = true; } catch {}
+              fetch("https://scripts.example.test/api/data").then(r => r.status, e => e.name)
+                .then(result => postMessage(relative ? "relative" : origin + "|" + result));
+            `;
+            const worker = new Worker(URL.createObjectURL(new Blob([code])));
+            worker.onmessage = e => document.title = e.data;
+            """,
+            policy: [policy]
+        )
+        let origin = policy == "sandbox allow-scripts" ? "null" : "https://scripts.example.test"
+        let allowed = policy == "connect-src 'self'"
+        try await drain(page, until: origin + (allowed ? "|200" : "|TypeError"))
+        #expect(
+            WorkerTransport.requests.withLock { $0.compactMap { $0.url?.path } }
+                == (allowed ? ["/api/data"] : [])
+        )
+    }
+
+    @Test func blobWorkerChecksTypeAndLifetimeBeforeExecution() async throws {
+        let page = try await load(
+            """
+            const script = "postMessage('executed')";
+            const url = URL.createObjectURL(new Blob([script], {type: "text/javascript"}));
+            URL.revokeObjectURL(url);
+            const image = URL.createObjectURL(new Blob([script], {type: "image/png"}));
+            const text = URL.createObjectURL(new Blob([script], {type: "text/plain"}));
+            for (const worker of [new Worker(url), new Worker(image), new Worker(text, {type:"module"})]) {
+              worker.onmessage = e => document.title = e.data;
+              worker.onerror = () => document.title += "x";
+            }
+            """,
+            policy: ["worker-src blob:"]
+        )
+        try await drain(page, until: "xxx")
+        #expect(WorkerTransport.requests.withLock { $0.isEmpty })
+    }
+
     @Test func workerEntryRestrictionsApplyAtEveryHop() async throws {
         let page = try await load(
             """
-            for (const path of ['blocked.js', 'redirect.js', 'wrong.js', 'https://other.example.test/start.js']) {
+            const blob = URL.createObjectURL(new Blob(["postMessage(0)"], {type: "text/javascript"}));
+            for (const path of [blob, 'blocked.js', 'redirect.js', 'wrong.js', 'https://other.example.test/start.js']) {
               const worker = new Worker(path);
               worker.onerror = () => document.title += 'x';
             }
@@ -133,7 +199,7 @@ struct WorkerLoadingTests {
                 "script-src 'unsafe-inline'; child-src 'none'; worker-src https://scripts.example.test/dir/redirect.js https://scripts.example.test/dir/wrong.js https://other.example.test"
             ]
         )
-        try await drain(page, until: "xxxx")
+        try await drain(page, until: "xxxxx")
         #expect(
             WorkerTransport.requests.withLock { $0.compactMap { $0.url?.path }.sorted() } == [
                 "/dir/redirect.js", "/dir/wrong.js",
