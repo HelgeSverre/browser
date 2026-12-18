@@ -18,7 +18,7 @@ extension Engine {
         // line at min-content, so no inter-item gaps contribute to its width.
         let takeLargest = isColumn || (constraint == .minContent && flexWraps(box["flex-wrap"].lowercased()))
         let items = box.flow
-        let gap = takeLargest ? 0 : flexGap(box, vertical: false, basis: width)
+        let gap = takeLargest ? 0 : box.gap(vertical: false, basis: width)
         var preferred = gap * Double(max(0, items.count - 1))
         for item in items {
             var itemWidth: Double
@@ -50,8 +50,8 @@ extension Engine {
                     )
                     if flex.grow == 0 { itemWidth = min(itemWidth, basis) }
                     if flex.shrink == 0 { itemWidth = max(itemWidth, basis) }
-                    let maximum = item.dimension("max-width", width) ?? .infinity
-                    itemWidth = max(minimum, min(itemWidth, maximum))
+                    let limits = item.widthLimits(in: width)
+                    itemWidth = max(minimum, min(itemWidth, limits.upperBound))
                 }
             }
             let contribution = itemWidth + item.margin.horizontal
@@ -66,7 +66,7 @@ extension Engine {
         let availableMain = max(0, isColumn ? (height ?? 0) : width)
         let availableCross = max(0, isColumn ? width : (height ?? 0))
         let definiteCross = isColumn ? true : height != nil
-        let gap = flexGap(box, vertical: isColumn, basis: availableMain)
+        let gap = box.gap(vertical: isColumn, basis: availableMain)
 
         let defaultAlignment = box["align-items"].lowercased()
         var items = box.flow.sorted { $0.order < $1.order }.map { FlexItem(box: $0) }
@@ -137,8 +137,9 @@ extension Engine {
                     items[index].minimum = min(content, limits.upperBound)
                 }
             } else {
+                let limits = item.widthLimits(in: width)
                 items[index].minimum = flexRowMinimum(of: item, width: width)
-                items[index].maximum = item.value("max-width", width) ?? .greatestFiniteMagnitude
+                items[index].maximum = limits.upperBound
             }
             items[index].hypothetical = min(
                 items[index].maximum,
@@ -172,7 +173,7 @@ extension Engine {
             )
         }
 
-        let crossGap = flexGap(box, vertical: !isColumn, basis: availableCross)
+        let crossGap = box.gap(vertical: !isColumn, basis: availableCross)
         let naturalCross = trackTotal(lines.map(\.cross), gap: crossGap)
         let usedCross =
             definiteCross
@@ -305,11 +306,6 @@ extension Engine {
         )
     }
 
-    fileprivate func flexGap(_ box: Box, vertical: Bool, basis: Double) -> Double {
-        let property = vertical ? "row-gap" : "column-gap"
-        return box.value(property, basis) ?? box.value("gap", basis) ?? 0
-    }
-
     fileprivate func marginKey(isColumn: Bool, start: Bool) -> String {
         if isColumn { return start ? "margin-top" : "margin-bottom" }
         return start ? "margin-left" : "margin-right"
@@ -330,7 +326,7 @@ extension Engine {
     // The automatic minimum depends on overflow and content regardless of
     // the flex basis. A definite preferred width caps it (Flexbox §4.5).
     private func flexRowMinimum(of item: Box, width: Double, measured: Double? = nil) -> Double {
-        if let minimum = item.value("min-width", width) { return minimum }
+        if let minimum = item.dimension("min-width", width) { return minimum }
         if item.overflow.scrollable { return 0 }
         if let specified = item.dimension("width", width, percentagesAreAuto: true) {
             return min(specified, minimumContentWidth(of: item, width: width))

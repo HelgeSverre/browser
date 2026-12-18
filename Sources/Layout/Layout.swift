@@ -628,6 +628,28 @@ final class Box {
         return minimum...max(minimum, maximum)
     }
 
+    /// Border-box width limits. `defaultMax` applies when `max-width` is unset
+    /// or does not resolve to a definite length.
+    func widthLimits(in width: Double, defaultMax: Double = .infinity) -> ClosedRange<Double> {
+        let minimum = dimension("min-width", width) ?? 0
+        let maximum = dimension("max-width", width) ?? defaultMax
+        return minimum...max(minimum, maximum)
+    }
+
+    func clampWidth(_ value: Double, in width: Double, defaultMax: Double = .infinity) -> Double {
+        let limits = widthLimits(in: width, defaultMax: defaultMax)
+        return max(limits.lowerBound, min(value, limits.upperBound))
+    }
+
+    func gap(vertical: Bool, basis: Double) -> Double {
+        let property = vertical ? "row-gap" : "column-gap"
+        let raw = self[property].isEmpty ? self["gap"] : self[property]
+        guard !raw.isEmpty, raw != "normal" else { return 0 }
+        let parts = splitWhitespace(raw)
+        let token = vertical ? (parts.first ?? raw) : (parts.dropFirst().first ?? parts.first ?? raw)
+        return length(token, basis) ?? 0
+    }
+
     func borderBoxLength(_ size: Double, extra: Double) -> Double {
         max(extra, size + (self["box-sizing"] == "border-box" ? 0 : extra))
     }
@@ -1178,8 +1200,11 @@ final class Engine {
                 constraint: maxContent ? .maxContent : .available
             )
         }
-        let maximum = box.dimension("max-width", width) ?? (maxContent ? .infinity : width)
-        return max(box.dimension("min-width", width) ?? 0, min(preferred + box.extras.width, maximum))
+        return box.clampWidth(
+            preferred + box.extras.width,
+            in: width,
+            defaultMax: maxContent ? .infinity : width
+        )
     }
 
     /// Fit a prepared box to its content. A fit-content maximum must measure
@@ -1236,8 +1261,7 @@ final class Engine {
                 content = max(content, childWidth + child.margin.horizontal)
             }
         }
-        let maximum = box.dimension("max-width", width) ?? .infinity
-        return max(box.dimension("min-width", width) ?? 0, min(content + box.extras.width, maximum))
+        return box.clampWidth(content + box.extras.width, in: width)
     }
 
     func layoutDocument(_ root: Box) {
@@ -1302,12 +1326,10 @@ final class Engine {
             outer = available
         }
         if forcedWidth == nil {
-            if let maximum = box.style["max-width"] {
-                let limit =
-                    maximum == "fit-content" ? fittedWidth : box.dimension("max-width", width) ?? outer
-                outer = min(outer, limit)
+            if box.style["max-width"] == "fit-content" {
+                outer = min(outer, fittedWidth)
             }
-            outer = max(box.dimension("min-width", width) ?? 0, outer)
+            outer = box.clampWidth(outer, in: width, defaultMax: outer)
         }
         let w = max(0, outer - extra.width)
         if parent != nil {
@@ -1408,10 +1430,7 @@ final class Engine {
         let autoHeight = child["height"].isEmpty || child["height"] == "auto"
         let height =
             top != nil && bottom != nil && autoHeight ? h - (top ?? 0) - (bottom ?? 0) - margin.vertical : nil
-        let constrained = max(
-            child.dimension("min-width", w) ?? 0,
-            min(width, child.dimension("max-width", w) ?? width)
-        )
+        let constrained = child.clampWidth(width, in: w, defaultMax: width)
         layout(child, width: w, height: h, forcedWidth: constrained, forcedHeight: height)
         let fromRight: Double = right.map { w - $0 - Double(child.frame.width) - margin.right } ?? margin.left
         let fromBottom: Double =

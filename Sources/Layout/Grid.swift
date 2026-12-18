@@ -10,8 +10,8 @@ import Foundation
 
 extension Engine {
     func grid(_ box: Box, width: Double, height: Double?) -> Double {
-        let columnGap = gridGap(box, axis: .column, basis: width)
-        let rowGap = gridGap(box, axis: .row, basis: height ?? width)
+        let columnGap = box.gap(vertical: false, basis: width)
+        let rowGap = box.gap(vertical: true, basis: height ?? width)
         // Whitespace-only text nodes do not generate anonymous grid items,
         // including when their inherited white-space mode preserves them.
         let items = box.flow.lazy
@@ -272,19 +272,6 @@ extension Engine {
             default: return false
             }
         }
-    }
-
-    fileprivate func gridGap(_ box: Box, axis: GridAxis, basis: Double) -> Double {
-        let property = axis == .column ? "column-gap" : "row-gap"
-        let value = box[property].isEmpty ? box["gap"] : box[property]
-        guard !value.isEmpty, value != "normal" else { return 0 }
-        let parts = gridTrackTokens(value)
-        let token: String
-        switch axis {
-        case .row: token = parts.first ?? value
-        case .column: token = parts.dropFirst().first ?? parts.first ?? value
-        }
-        return box.length(token, basis) ?? 0
     }
 
     fileprivate func gridTracks(
