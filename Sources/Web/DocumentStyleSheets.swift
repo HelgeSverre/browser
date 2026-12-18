@@ -27,6 +27,7 @@ final class DocumentStyleSheets {
         let href: URL?
         let originClean: Bool
         var rebased = false
+        var referrerPolicy: ReferrerPolicy?
     }
 
     struct Input {
@@ -41,10 +42,18 @@ final class DocumentStyleSheets {
         let referrerPolicy: ReferrerPolicy?
         let integrity: String
 
-        init?(_ node: Node) {
-            guard DocumentStyleSheets.isStyleSheet(node), let href = node["href"],
+        enum Relation: String { case stylesheet, preload }
+
+        init?(_ node: Node, relation: Relation = .stylesheet) {
+            guard node.namespace == .html, node.tag == "link", let rel = node["rel"], let href = node["href"],
                 href.unicodeScalars.contains(where: { !" \t\n\u{c}\r".unicodeScalars.contains($0) })
             else { return nil }
+            let tokens = rel.asciiLowercased.split { " \t\n\r\u{c}".contains($0) }
+            guard tokens.contains(Substring(relation.rawValue)) else { return nil }
+            if relation == .stylesheet {
+                guard node["disabled"] == nil, !tokens.contains("alternate") else { return nil }
+                if let type = node["type"], !type.isEmpty, type.asciiLowercased != "text/css" { return nil }
+            }
             self.href = href
             credentials = node["crossorigin"].map {
                 $0.asciiLowercased == "use-credentials" ? .include : .sameOrigin
@@ -56,6 +65,8 @@ final class DocumentStyleSheets {
 
     struct Snapshot {
         var links: [(Node, Link)] = []
+        var fontLinks: [Node] = []
+        var baseHref: String?
         var text: String { inputs.map { $0.css + "\n" }.joined() }
         var sheets: [Sheet] = []
         var inputs: [Input] = []
@@ -162,14 +173,6 @@ final class DocumentStyleSheets {
         return requested[ObjectIdentifier(node)] == link
     }
 
-    private static func isStyleSheet(_ link: Node) -> Bool {
-        guard link.namespace == .html, link.tag == "link", link["disabled"] == nil, let rel = link["rel"]
-        else { return false }
-        if let type = link["type"], !type.isEmpty, type.asciiLowercased != "text/css" { return false }
-        let tokens = rel.lowercased().split { " \t\n\r\u{c}".contains($0) }
-        return tokens.contains("stylesheet") && !tokens.contains("alternate")
-    }
-
     var current: Snapshot {
         if let cached { return cached }
         var roots: [Node] = []
@@ -193,9 +196,13 @@ final class DocumentStyleSheets {
         let xhtml = document.children.first { $0.tag == "html" }?["xmlns"] == "http://www.w3.org/1999/xhtml"
         for node in root.descendants {
             if let shadow = node.shadowRoot { roots.append(shadow) }
+            if node.tag == "base", node.namespace == .html, result.baseHref == nil {
+                result.baseHref = node["href"]
+            }
             guard node.isStyleSheetOwner else { continue }
             let id = ObjectIdentifier(node)
             if node.tag == "link" {
+                if node["as"]?.asciiLowercased == "font" { result.fontLinks.append(node) }
                 guard let link = Link(node) else { continue }
                 result.links.append((node, link))
                 guard requested[id] == link else { continue }

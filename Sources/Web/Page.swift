@@ -44,6 +44,8 @@ public final class Page {
     private struct SheetCacheKey: Equatable {
         let identifier: ObjectIdentifier
         let css: String
+        let base: URL
+        let referrerPolicy: ReferrerPolicy?
     }
 
     private var parsedAuthorSheets: [ObjectIdentifier: (css: String, sheet: ParsedAuthorStyleSheet)] = [:]
@@ -89,7 +91,16 @@ public final class Page {
     }
 
     private func documentStyleSheet(_ snapshot: DocumentStyleSheets.Snapshot) -> StyleSheet {
-        let inputs = snapshot.inputs.map { SheetCacheKey(identifier: $0.identifier, css: $0.css) }
+        baseHref = snapshot.baseHref
+        let inlineBase = linkBaseURL
+        let inputs = snapshot.inputs.map {
+            SheetCacheKey(
+                identifier: $0.identifier,
+                css: $0.css,
+                base: $0.source?.href ?? inlineBase,
+                referrerPolicy: $0.source?.referrerPolicy
+            )
+        }
         var active = Set<ObjectIdentifier>()
         let parsed = snapshot.inputs.map { input -> ParsedAuthorStyleSheet in
             active.insert(input.identifier)
@@ -132,8 +143,20 @@ public final class Page {
         if let composedSheet, composedSheet.inputs == inputs {
             return composedSheet.sheet.resized(to: viewportWidth)
         }
+        documentFonts?.referrers.removeAll(keepingCapacity: true)
+        let bound = zip(snapshot.inputs, parsed).map { input, sheet in
+            sheet.resolvingFontSources { source in
+                let href = input.source?.href
+                guard let target = Resources.resolve(source, relativeTo: href ?? inlineBase) else {
+                    return source
+                }
+                let key = target.absoluteString
+                documentFonts?.referrers[key] = href.map { ($0, input.source?.referrerPolicy) }
+                return key
+            }
+        }
         let sheet = LayoutEngine.styleSheet(
-            authorSheets: parsed,
+            authorSheets: bound,
             scriptingEnabled: scriptingEnabled,
             viewportWidth: viewportWidth
         )
@@ -666,22 +689,13 @@ public final class Page {
         var resources = Resources(base: url, session: session, network: network)
         // A fresh console must see warnings even when preparing the same DOM again.
         parsedAuthorSheets.removeAll()
+        composedSheet = nil
         authorSheets.begin(elements)
         let needsScripts =
             permitsScripting
             && elements.contains {
                 ($0.tag == "script" && $0.scriptKind != nil) || ScriptBridge.hasContentHandler($0)
             }
-        let sheets = Set(
-            elements.compactMap { node in
-                DocumentStyleSheets.Link(node)?.href
-            }
-        )
-        let fetched = try await resources.fetch(sheets, kind: { _ in .styleSheet }).filter {
-            Self.supportsStyleSheet($0.value)
-        }
-        await progress(.stylesLoaded)
-        if fetched.count != sheets.count { record(.resourceLoadFailure) }
         var policy = ScriptPolicy(
             documentURL: url,
             headerValues: policyHeaders,
@@ -690,6 +704,41 @@ public final class Page {
         )
         policy.network = network
         if let referrer = ReferrerPolicy.last(in: referrerHeaders) { policy.referrerPolicy = referrer }
+        let fonts = DocumentFonts(resources: resources, now: frameClock)
+        documentFonts = fonts
+        var prepared = false
+        defer { if !prepared { fonts.close() } }
+        // Discover hints in parser order, before waiting for blocking stylesheets.
+        var discoveryPolicy = policy
+        baseHref = nil
+        var sheets: [ObjectIdentifier: String] = [:]
+        for node in elements {
+            switch node.tag {
+            case "base" where node.namespace == .html && baseHref == nil:
+                baseHref = node["href"]
+            case "meta":
+                discoveryPolicy.applyParserPolicy(node)
+            case "link":
+                if let link = DocumentStyleSheets.Link(node) {
+                    sheets[ObjectIdentifier(node)] =
+                        Resources.resolve(link.href, relativeTo: linkBaseURL)?.absoluteString
+                }
+                fonts.preloads.discover(
+                    node,
+                    base: linkBaseURL,
+                    width: viewportWidth,
+                    policy: discoveryPolicy
+                )
+            default: break
+            }
+        }
+        let addresses = Set(sheets.values)
+        let fetched = try await resources.fetch(addresses, kind: .styleSheet).filter {
+            Self.supportsStyleSheet($0.value)
+        }
+        await progress(.stylesLoaded)
+        guard documentFonts === fonts else { throw CancellationError() }
+        if fetched.count != addresses.count { record(.resourceLoadFailure) }
         let bridge = needsScripts ? try installScripts(policy: policy, session: session) : nil
         var deferred: [(Node, DocumentScript, ScriptPolicy)] = []
         var original = elements.makeIterator()
@@ -702,7 +751,7 @@ public final class Page {
                 activateStyleSheet(node)
             case "link":
                 var externalSheet: DocumentStyleSheets.Sheet?
-                if let path = DocumentStyleSheets.Link(node)?.href,
+                if let path = sheets[ObjectIdentifier(node)],
                     let response = fetched[path]
                 {
                     externalSheet = styleSheet(for: node, response: response)
@@ -812,6 +861,7 @@ public final class Page {
                 scale: viewport?.scale ?? 1
             )
         }
+        prepared = true
     }
 
     private func styleSheet(for node: Node, response: Response) -> DocumentStyleSheets.Sheet {
@@ -827,7 +877,8 @@ public final class Page {
             source: source,
             href: response.url,
             originClean: response.isCORS || sameOrigin,
-            rebased: source != original
+            rebased: source != original,
+            referrerPolicy: response.referrerPolicy ?? .strictOriginWhenCrossOrigin
         )
     }
 
@@ -954,6 +1005,7 @@ public final class Page {
         if viewportWidth != size.width {
             viewportWidth = size.width
             documentIcons?.resize(to: viewportWidth)
+            if let policy = scripts?.policy ?? framePolicy { reconcileFontLinks(policy: policy) }
         }
         guard previous != size, let scripts else { return false }
         return withScriptCancellation(using: scripts) {
@@ -968,6 +1020,7 @@ public final class Page {
     private enum TaskSource {
         case document
         case fonts
+        case preload
         case frame(InlineFrameDocument)
         case descendant(InlineFrameDocument)
     }
@@ -978,6 +1031,9 @@ public final class Page {
         var next = scripts?.nextTaskDeadline.map { (source: TaskSource.document, deadline: $0) }
         if let time = documentFonts?.nextDeadline, next.map({ time < $0.deadline }) ?? true {
             next = (.fonts, time)
+        }
+        if let time = documentFonts?.preloads.nextDeadline, next.map({ time < $0.deadline }) ?? true {
+            next = (.preload, time)
         }
         for child in inlineFrames.values {
             if let ready = child.ready, next.map({ ready < $0.deadline }) ?? true {
@@ -1125,6 +1181,10 @@ public final class Page {
             guard let task = nextTask, task.deadline <= frameClock() else { return nil }
             switch task.source {
             case .document: break
+            case .preload:
+                guard let event = documentFonts?.preloads.take() else { return nil }
+                if !event.success { record(.resourceLoadFailure) }
+                return try await runDocumentTask(session: session, preload: event, isolation: isolation)
             case .fonts:
                 guard let documentFonts else { return nil }
                 if !documentFonts.finish() { record(.resourceLoadFailure) }
@@ -1161,6 +1221,7 @@ public final class Page {
         session: BrowserSession,
         input: DocumentInput? = nil,
         arrival: InlineFrameDocument? = nil,
+        preload: (node: Node, success: Bool)? = nil,
         prompt: (source: String, console: PageConsole)? = nil,
         isolation: isolated (any Actor)?
     ) async throws -> TaskUpdate? {
@@ -1187,6 +1248,8 @@ public final class Page {
                     outcome = try interaction.handle(input)
                 } else if let arrival {
                     try arrival.finishNavigation(screen: screenMetrics)
+                } else if let preload {
+                    try preload.node.dispatchEvent(DOMEvent(type: preload.success ? "load" : "error"))
                 } else {
                     try bridge.runNextTask(session: session) { node, result in
                         if node.tag == "link" {
@@ -1208,6 +1271,8 @@ public final class Page {
             focus = interaction.focus.takeChange()
         } else if let arrival {
             try arrival.finishNavigation(screen: screenMetrics)
+        } else if let preload {
+            try preload.node.dispatchEvent(DOMEvent(type: preload.success ? "load" : "error"))
         }
         if scripts?.needsLayout == true { startFrameNavigations(using: session) }
         outcome.changes.formUnion(interaction.takePendingChanges())
@@ -1295,9 +1360,9 @@ public final class Page {
             base: scripts?.documentBaseURL
         )
         let sources = cssImages.union(elements)
-        async let imageFiles = resources.fetch(sources, kind: { _ in .image })
-        let fonts = DocumentFonts(resources: resources, policy: policy, now: frameClock)
-        documentFonts = fonts
+        async let imageFiles = resources.fetch(sources, kind: .image)
+        guard let fonts = documentFonts else { throw CancellationError() }
+        fonts.policy = policy
         let target = viewport ?? LayoutViewport(size: .zero)
         let selectors = document.selectorRevision
         let sheets = authorSheets.revision
@@ -1637,10 +1702,23 @@ public final class Page {
         if !writes.isEmpty { await session.applyDocumentCookies(writes, for: url) }
         try Task.checkCancellation()
         guard scripts === bridge else { return }
+        if bridge.needsLayout {
+            baseHref = authorSheets.current.baseHref
+            reconcileFontLinks(policy: bridge.policy)
+        }
         bridge.fetches.startPending(session: session, now: bridge.timers.now)
         if bridge.scriptLoader.resources != nil { updateImages(using: bridge) }
         bridge.scriptLoader.startPending(policy: bridge.policy, now: bridge.timers.now)
         bridge.workers?.startPending(session: session)
+    }
+
+    private func reconcileFontLinks(policy: ScriptPolicy) {
+        documentFonts?.preloads.reconcile(
+            authorSheets.current.fontLinks,
+            base: linkBaseURL,
+            width: viewportWidth,
+            policy: policy
+        )
     }
 
     private func withScriptCancellation<T>(using bridge: ScriptBridge, _ operation: () -> T) -> T {

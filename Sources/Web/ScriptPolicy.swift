@@ -87,7 +87,7 @@ struct ScriptPolicy: Sendable {
         }
     }
 
-    var fontRequestPolicy: ResourceRequestPolicy { resourcePolicy(fontLists, cors: true) }
+    func fontRequestPolicy(cors: Bool) -> ResourceRequestPolicy { resourcePolicy(fontLists, cors: cors) }
 
     var iconRequestPolicy: ResourceRequestPolicy { resourcePolicy(imageLists, cors: false) }
 
