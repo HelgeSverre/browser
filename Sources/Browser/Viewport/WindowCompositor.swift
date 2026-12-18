@@ -79,7 +79,7 @@ struct ScrollContent: Sendable {
 }
 
 /// Serializes all draws to one window surface independently of script and
-/// layout. A scroll between commits uses only the last immutable frame.
+/// layout. Scroll and animation between commits use only the last immutable frame.
 actor WindowCompositor {
     private var renderer: MetalRenderer?
 
@@ -88,23 +88,38 @@ actor WindowCompositor {
     {
         try Task.checkCancellation()
         var frame = frame
+        var commands = list
+        if target != nil, let offset = scrolling?.beginRendering(), offset != frame.request.scroll,
+            let adjusted = frame.scrolling?.position(&frame, at: offset)
+        {
+            commands = adjusted
+        }
+        (frame.image, frame.animation) = try render(
+            commands,
+            scale: frame.request.rasterScale,
+            target: target
+        )
+        return frame
+    }
+
+    func render(
+        _ list: DisplayList,
+        scale: Double,
+        target: WindowTarget?,
+        at time: ContinuousClock.Instant? = nil
+    ) throws -> (image: CGImage?, animation: DisplayList?) {
+        try Task.checkCancellation()
+        let sample = list.sampled(at: time ?? .now)
+        let image: CGImage?
         if let target {
-            let commands: DisplayList
-            if let offset = scrolling?.beginRendering(), offset != frame.request.scroll,
-                let content = frame.scrolling,
-                let adjusted = content.position(&frame, at: offset)
-            {
-                commands = adjusted
-            } else {
-                commands = list
-            }
             let gpu = try renderer ?? MetalRenderer(displaying: target)
             renderer = gpu
-            try gpu.render(commands, scale: frame.request.rasterScale, into: target)
+            try gpu.renderSampled(sample.list, scale: scale, into: target)
+            image = nil
         } else {
-            frame.image = try SoftwareRenderer.render(list, scale: frame.request.rasterScale)
+            image = try SoftwareRenderer.renderSampled(sample.list, scale: scale)
         }
-        return frame
+        return (image, sample.needsFrame ? list : nil)
     }
 
     func scroll(_ frame: Frame, to offset: Double, target: WindowTarget, during update: ScrollUpdate) throws

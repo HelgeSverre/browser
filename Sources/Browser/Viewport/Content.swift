@@ -44,6 +44,8 @@ struct Frame: Sendable {
     var scrolling: ScrollContent?
     var scrollPreviewUnavailable = false
     var isScrollPreview = false
+    /// Retain the visible commands only while another sample can change the image.
+    var animation: DisplayList?
 }
 
 enum NavigationAction: Sendable, Equatable {

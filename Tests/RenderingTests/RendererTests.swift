@@ -1055,6 +1055,52 @@ final class RendererTests: XCTestCase {
         }
     }
 
+    func testSampledOpacityFreezesNestedGroupsAndStopsOffscreen() throws {
+        let start = ContinuousClock.now - .seconds(2)
+        let end = start + .seconds(1)
+        let bounds = CGRect(x: 0, y: 0, width: 2, height: 2)
+        var effects = GroupEffects(opacity: 0)
+        effects.opacityEffect = { time in
+            (time < end ? 0.5 : 1, time < end)
+        }
+        let child = DrawCommand.group(
+            bounds: bounds,
+            effects: effects,
+            commands: [.fill(bounds, [1, 0, 0, 1], radius: 0)]
+        )
+        var list = DisplayList(size: CGSize(width: 4, height: 2))
+        list.append(
+            DisplayList(
+                size: bounds.size,
+                commands: [
+                    .group(bounds: bounds, effects: GroupEffects(opacity: 0.5), commands: [child])
+                ]
+            ),
+            at: CGPoint(x: 2, y: 0),
+            clippedTo: CGRect(origin: .zero, size: list.size)
+        )
+        let first = list.sampled(at: start)
+        let last = list.sampled(at: end)
+        XCTAssertTrue(first.needsFrame)
+        XCTAssertFalse(last.needsFrame)
+        // Rendering a frozen sample later must preserve that sample's time.
+        XCTAssertFalse(first.list.sampled(at: end).needsFrame)
+        let metal = try MTLCreateSystemDefaultDevice().map { _ in try MetalRenderer() }
+        for (sample, value) in [(first.list, UInt8(64)), (last.list, 128)] {
+            let image = try SoftwareRenderer.render(sample)
+            XCTAssertEqual(pixel(image, x: 2, y: 0), [value, 0, 0, value])
+            if let metal {
+                XCTAssertEqual(rgbaBytes(try metal.render(sample)), rgbaBytes(image))
+            }
+        }
+        XCTAssertEqual(pixel(try SoftwareRenderer.render(list), x: 2, y: 0), [128, 0, 0, 128])
+        if let metal {
+            XCTAssertEqual(pixel(try metal.render(list), x: 2, y: 0), [128, 0, 0, 128])
+        }
+        list.size.width = 1
+        XCTAssertFalse(list.sampled(at: start).needsFrame)
+    }
+
     func testOpacityGroupKeepsItsOriginAtAFractionalBackingScale() throws {
         let origin = 2.0 / 3.0
         let list = DisplayList(
