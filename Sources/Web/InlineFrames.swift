@@ -18,6 +18,13 @@ enum InlineFrameSource: Equatable {
             self = .blank
         }
     }
+
+    /// The container's declared origin follows its attributes even after a
+    /// redirect or a navigation initiated by its active document.
+    func declaredURL(relativeTo base: URL, inheriting document: URL) -> URL {
+        guard case .external(let reference) = self else { return document }
+        return URL(string: reference, relativeTo: base)?.absoluteURL ?? document
+    }
 }
 
 final class InlineFrameDocument {
@@ -35,7 +42,9 @@ final class InlineFrameDocument {
 
     var isLoading: Bool { navigation != nil || inlineLoad != nil }
     var ready: ContinuousClock.Instant? {
-        page.isLoadPending ? nil : inlineLoad ?? navigation?.ready
+        // Resources delaying the old window's load cannot delay its replacement.
+        if let navigation { return navigation.ready }
+        return page.isLoadPending ? nil : inlineLoad
     }
 
     private static func context(for element: Node, parent: Page, window: WindowIdentity?)
@@ -77,24 +86,42 @@ final class InlineFrameDocument {
         page.prepareInlineFrameDocument()
     }
 
+    private func canLoad(_ url: URL) -> Bool {
+        url.isWebAddress && !page.inlineFrameContext.ancestorURLs.contains { $0.hasSameDocumentURL(as: url) }
+    }
+
+    /// Replace the document in this navigable, keeping the WindowProxy and
+    /// leaving the iframe's src and the parent document's history alone.
+    @discardableResult
+    func navigate(_ request: DocumentNavigation, parent: Page, session: BrowserSession) -> Bool {
+        guard !closed else { return false }
+        switch request {
+        case .submit(let form):
+            start(parent: parent, session: session, submission: form, initialViewport: nil)
+        case .navigate(let url, _):
+            guard canLoad(url) else { return false }
+            start(parent: parent, session: session, location: url, initialViewport: nil)
+        case .reload, .traverse: return false
+        }
+        return true
+    }
+
     func start(
         parent: Page,
         session: BrowserSession,
         submission: FormNavigation? = nil,
+        location: URL? = nil,
         initialViewport: @autoclosure () -> LayoutViewport?
     ) {
-        guard !closed, !started || submission != nil else { return }
+        guard !closed, !started || submission != nil || location != nil else { return }
         started = true
+        let declared = source.declaredURL(relativeTo: parent.linkBaseURL, inheriting: parent.url)
         let destinationSource: FrameNavigation.Source
-        if let submission {
+        if let destination = submission?.url ?? location {
             inlineLoad = nil
-            destinationSource = .network(submission.url)
-        } else if case .external(let reference) = source,
-            let destination = URL(string: reference, relativeTo: parent.linkBaseURL)?.absoluteURL,
-            destination.isWebAddress,
-            !page.inlineFrameContext.ancestorURLs.contains(where: { $0.hasSameDocumentURL(as: destination) })
-        {
             destinationSource = .network(destination)
+        } else if case .external = source, canLoad(declared) {
+            destinationSource = .network(declared)
         } else if case .srcdoc(let html) = source, parent.permitsScripting,
             FrameSandbox.parse(element["sandbox"])?.allowsScripts == true,
             let policy = parent.framePolicy,
@@ -121,10 +148,12 @@ final class InlineFrameDocument {
             policy: parent.framePolicy,
             sandbox: element["sandbox"],
             referrerPolicy: referrer,
-            submission: submission
+            submission: submission,
+            initiator: location == nil ? nil : page
         )
         navigation = FrameNavigation(
             source: destinationSource,
+            declaredSource: declared,
             allow: element["allow"],
             policy: policy,
             context: Self.context(for: element, parent: parent, window: page.windowDocument.window),
@@ -152,10 +181,7 @@ final class InlineFrameDocument {
             layout = nil
             painted = nil
             scroll = 0
-            if case .submit(let request) = child.navigation {
-                start(parent: parent, session: session, submission: request, initialViewport: nil)
-                return
-            }
+            if let request = child.navigation, navigate(request, parent: parent, session: session) { return }
             // Commit the interactive page now so its timers and script replies
             // can run. Keep the frame load queued until the child's window load.
             if page.isLoadPending {

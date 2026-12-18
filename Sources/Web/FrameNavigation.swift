@@ -73,6 +73,7 @@ final class FrameNavigation {
 
     init(
         source: Source,
+        declaredSource: URL,
         allow: String? = nil,
         policy: FramePolicy,
         context: InlineFrameContext,
@@ -87,12 +88,10 @@ final class FrameNavigation {
             let prepared: Prepared?
             do {
                 let response: Response
-                let declaredSource: URL
                 let inheritedPolicy: ScriptPolicy?
                 let baseURL: URL?
                 switch source {
                 case .network(let url):
-                    declaredSource = url
                     response = try await policy.load(url, using: session)
                     guard
                         policy.submission != nil
@@ -103,7 +102,6 @@ final class FrameNavigation {
                     inheritedPolicy = nil
                     baseURL = nil
                 case .inline(let html, let base, let parentPolicy, let navigation):
-                    declaredSource = policy.embedderURL
                     response = Response(
                         data: Data(html.utf8),
                         url: policy.embedderURL,

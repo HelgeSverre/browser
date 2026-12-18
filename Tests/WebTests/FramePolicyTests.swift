@@ -709,6 +709,81 @@ struct FramePolicyTests {
         #expect(FramePolicyProtocol.submissions.withLock { $0 } == ["GET /save?q=updated"])
     }
 
+    @Test(arguments: ["load", "message"])
+    func locationNavigationKeepsTheFrameAndItsDeclaredOrigin(_ event: String) async throws {
+        FramePolicyProtocol.reset()
+        let session = BrowserSession(configuration: FramePolicyProtocol.configuration())
+        let page = Page(
+            html: """
+                <iframe src="https://child.example.test/forward?\(event)" allow=ch-ua-high-entropy-values></iframe>
+                <script>
+                const frame = document.querySelector("iframe"), proxy = frame.contentWindow;
+                frame.onload = () => {
+                  if (frame.contentWindow !== proxy || proxy.closed) return;
+                  try { document.title = proxy.origin; }
+                  catch { proxy.postMessage("continue", "*"); }
+                };
+                </script>
+                """,
+            url: embedder
+        )
+        defer { page.close() }
+        try await page.prepare(session: session)
+        let frame = try #require(page.inlineFrames.values.first)
+        if event == "message" {
+            let update = try await page.runDueTask(session: session)
+            #expect(update?.navigation == nil)
+            let end = ContinuousClock.now + .seconds(4)
+            while frame.isLoading, ContinuousClock.now < end {
+                if try await page.runDueTask(session: session) == nil {
+                    try await Task.sleep(for: .milliseconds(5))
+                }
+            }
+        }
+        #expect(page.title == "https://embedder.example.test")
+        #expect(page.url == embedder)
+        #expect(frame.page.url.path == "/arrived")
+        #expect(frame.page.framePolicy?.network?.clientHints.policy?.allowsHighEntropyValues == false)
+        #expect(page.nextTaskDeadline == nil)
+        #expect(
+            FramePolicyProtocol.requests.withLock { $0 } == [
+                "child.example.test/forward", "embedder.example.test/arrived",
+            ]
+        )
+        #expect(FramePolicyProtocol.headers.withLock { $0["/arrived"] } == "https://child.example.test/")
+    }
+
+    @Test func pendingScriptInOldFrameDoesNotBlockReplacement() async throws {
+        FramePolicyProtocol.reset()
+        let session = BrowserSession(configuration: FramePolicyProtocol.configuration())
+        let page = try await Page.load(
+            embedder.appendingPathComponent("pending"),
+            session: session,
+            waitingFor: .windowLoad(timeout: .seconds(4))
+        )
+        defer { page.close() }
+        #expect(page.inlineFrames.values.first?.page.url.path == "/arrived")
+        #expect(page.nextTaskDeadline == nil)
+    }
+
+    @Test(arguments: ["frame-src 'self'", "frame-src https://child.example.test"])
+    func childLocationStillChecksEmbeddingPolicies(_ policy: String) async throws {
+        FramePolicyProtocol.reset()
+        let session = BrowserSession(configuration: FramePolicyProtocol.configuration())
+        let page = Page(
+            html: """
+                <iframe srcdoc="<script>location.assign('https://child.example.test/deny')</script>"></iframe>
+                """,
+            url: embedder
+        )
+        defer { page.close() }
+        try await page.prepare(session: session, policyHeaders: [policy])
+        let requests = FramePolicyProtocol.requests.withLock { $0 }
+        #expect(requests == (policy == "frame-src 'self'" ? [] : ["child.example.test/deny"]))
+        #expect(page.inlineFrames.values.first?.page.url == embedder)
+        #expect(page.nextTaskDeadline == nil)
+    }
+
     @Test("The iframe referrer attribute takes priority over document policy")
     func frameRequestReferrer() async throws {
         FramePolicyProtocol.reset()
@@ -901,6 +976,29 @@ private final class FramePolicyProtocol: URLProtocol, @unchecked Sendable {
                   const port = e.ports[0];
                   e.source.postMessage(port ? e.data.value : e.data, e.origin);
                   if (port && port === e.data.port) port.postMessage('port');
+                };
+                </script>
+                """
+            client?.urlProtocol(self, didLoad: Data(html.utf8))
+        }
+        if url.path == "/document/pending" {
+            let html = """
+                <iframe srcdoc="<script>
+                    const pending = document.createElement('script');
+                    pending.src = '/held';
+                    document.head.appendChild(pending);
+                    location.href = '/arrived';
+                </script>"></iframe>
+                """
+            client?.urlProtocol(self, didLoad: Data(html.utf8))
+        }
+        if url.path == "/forward" {
+            let html = """
+                <script>
+                window.on\(url.query == "message" ? "message" : "load") = () => {
+                    setTimeout(() => parent.postMessage("stale", "*"), 60000);
+                    document.location = "/superseded";
+                    location.replace("https://embedder.example.test/arrived");
                 };
                 </script>
                 """

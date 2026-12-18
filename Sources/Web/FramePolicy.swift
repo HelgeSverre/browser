@@ -36,6 +36,9 @@ struct FramePolicy: Sendable {
     private let sourceLists: [CSPSourceList]
     let network: DocumentNetwork?
     let submission: FormNavigation?
+    private let source: URL
+    private let opaqueInitiator: Bool
+    private let initiatingHints: ClientHintContext?
 
     init(
         embedderURL: URL,
@@ -44,22 +47,28 @@ struct FramePolicy: Sendable {
         sandbox: String? = nil,
         topLevelURL: URL? = nil,
         referrerPolicy: ReferrerPolicy? = nil,
-        submission: FormNavigation? = nil
+        submission: FormNavigation? = nil,
+        initiator: Page? = nil
     ) {
         self.embedderURL = embedderURL
         self.ancestorURLs = ancestorURLs
         self.topLevelURL = topLevelURL ?? ancestorURLs.last ?? embedderURL
         self.sandbox = FrameSandbox.parse(sandbox)
         self.submission = submission
+        // A child location assignment uses that document's request settings.
+        // Embedding and inherited permissions still come from the parent.
+        source = submission?.source ?? initiator?.url ?? embedderURL
+        opaqueInitiator = submission?.opaqueInitiator ?? initiator?.sandboxedOrigin ?? false
+        initiatingHints = initiator?.framePolicy?.network?.clientHints
         self.referrerPolicy =
-            submission?.referrerPolicy ?? referrerPolicy ?? policy?.referrerPolicy
+            submission?.referrerPolicy ?? initiator?.framePolicy?.referrerPolicy ?? referrerPolicy ?? policy?
+            .referrerPolicy
             ?? .strictOriginWhenCrossOrigin
         network = policy?.network
         sourceLists = policy?.frameSources ?? []
     }
 
     func load(_ url: URL, using session: BrowserSession) async throws -> Response {
-        let source = submission?.source ?? embedderURL
         let inspector = network?.source(.document, from: source, policy: "Frame policy")
         guard sandbox != nil else {
             inspector?.begin(url, method: submission?.post == nil ? "GET" : "POST").fail(
@@ -76,8 +85,9 @@ struct FramePolicy: Sendable {
             secureContext: source,
             inspector: inspector,
             formPost: submission?.post,
-            opaqueInitiator: submission?.opaqueInitiator ?? false,
-            clientHints: network?.clientHints
+            opaqueInitiator: opaqueInitiator,
+            clientHints: initiatingHints ?? network?.clientHints,
+            timingForDocument: true
         )
     }
 
