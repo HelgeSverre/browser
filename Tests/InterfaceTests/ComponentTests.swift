@@ -329,6 +329,30 @@ struct ComponentTests {
         #expect(receiver.count == 6)
     }
 
+    @Test func spinnerKeepsTurningBetweenProgressUpdates() {
+        let window = testWindow()
+        defer { window.close() }
+        let spinner = Spinner()
+        window.contentView = spinner
+
+        func turns() -> Bool {
+            spinner.layer?.sublayers?.contains { layer in
+                layer.animationKeys()?.contains { key in
+                    layer.animation(forKey: key)?.repeatCount == .infinity
+                } == true
+            } == true
+        }
+
+        let shouldTurn = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        for fraction in [0.0, 0.25, 0.75] {
+            spinner.progress = fraction
+            #expect(turns() == shouldTurn, "Progress \(fraction)")
+            #expect(spinner.accessibilityValue() as? Double == fraction)
+        }
+        spinner.progress = 1
+        #expect(!turns())
+    }
+
     @Test func tabItemRoutesPressesToSelectAndClose() {
         let tab = TabItem("Notes", leading: .letter("Notes", .green))
         tab.frame = NSRect(x: 0, y: 0, width: 168, height: 28)
