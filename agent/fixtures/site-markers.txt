@@ -8,6 +8,7 @@ sema-lang
 sema.run
 splash.computer
 vg.no
+nrk.no
 vgc.no
 schibsted
 _teaser_dpqi1_

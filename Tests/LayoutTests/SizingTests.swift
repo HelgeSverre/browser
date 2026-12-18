@@ -85,6 +85,32 @@ import Testing
         #expect(sizes == [CGSize(width: 46, height: 12), CGSize(width: 60, height: 18)])
     }
 
+    @Test(
+        "Inline SVG dimensions use the element's length context and the natural ratio for auto",
+        arguments: [
+            ("width='1.5em' height='.5em'", 36, 12),
+            ("width='2.5em' height='1rem' style='font-size:12px'", 30, 16),
+            ("width='2em' viewBox='0 0 3 2'", 48, 32),
+            ("height='.75em' viewBox='0 0 3 2'", 27, 18),
+            ("width='25%' viewBox='0 0 4 1'", 100, 25),
+            ("width='3em' height='16' style='width:54px;height:auto'", 54, 12),
+            ("width='auto' height='1.25em' viewBox='0 0 4 3'", 40, 30),
+            ("width='2em' style='width:40px'", 40, 150),
+            ("height='2em'", 300, 48),
+            ("width='30' height='15' style='padding:2px'", 34, 19),
+        ]
+    )
+    func inlineSVGDimensions(attributes: String, width: Int, height: Int) throws {
+        let document = HTMLParser.parse("<svg \(attributes)></svg>")
+        let svg = try #require(document.descendants.first { $0.tag == "svg" })
+        let result = LayoutEngine.render(
+            document,
+            css: "html { font-size:16px } body { margin:0; font-size:24px }",
+            viewport: CGSize(width: 400, height: 200)
+        )
+        #expect(result.frames[ObjectIdentifier(svg)]?.size == CGSize(width: width, height: height))
+    }
+
     @Test func replacedElementPrefersItsNaturalRatioOnlyWithAuto() throws {
         let document = HTMLParser.parse(
             """

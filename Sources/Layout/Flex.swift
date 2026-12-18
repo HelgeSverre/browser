@@ -13,6 +13,9 @@ extension Engine {
         percentagesAreAuto: Bool,
         constraint: WidthConstraint
     ) -> Double {
+        // A percentage item width depends on the container width we measure
+        // under an intrinsic constraint (CSS Sizing §5.2.1).
+        let cyclic = percentagesAreAuto || constraint != .available
         let isColumn = flexDirection(of: box).isColumn
         // Flexbox §9.9.1.3: a wrapping row can put each item on its own
         // line at min-content, so no inter-item gaps contribute to its width.
@@ -30,7 +33,7 @@ extension Engine {
                     flexWidth(
                         of: item,
                         width: width,
-                        percentagesAreAuto: percentagesAreAuto,
+                        percentagesAreAuto: cyclic,
                         maxContent: constraint == .maxContent
                     ).size
             }
@@ -46,6 +49,7 @@ extension Engine {
                     let minimum = flexRowMinimum(
                         of: item,
                         width: width,
+                        percentagesAreAuto: cyclic,
                         measured: constraint == .minContent ? itemWidth : nil
                     )
                     if flex.grow == 0 { itemWidth = min(itemWidth, basis) }
@@ -325,10 +329,15 @@ extension Engine {
 
     // The automatic minimum depends on overflow and content regardless of
     // the flex basis. A definite preferred width caps it (Flexbox §4.5).
-    private func flexRowMinimum(of item: Box, width: Double, measured: Double? = nil) -> Double {
+    private func flexRowMinimum(
+        of item: Box,
+        width: Double,
+        percentagesAreAuto: Bool = false,
+        measured: Double? = nil
+    ) -> Double {
         if let minimum = item.dimension("min-width", width) { return minimum }
         if item.overflow.scrollable { return 0 }
-        if let specified = item.dimension("width", width, percentagesAreAuto: true) {
+        if let specified = item.dimension("width", width, percentagesAreAuto: percentagesAreAuto) {
             return min(specified, minimumContentWidth(of: item, width: width))
         }
         let content = measured ?? minimumContentWidth(of: item, width: width)

@@ -628,8 +628,11 @@ final class Box {
         node.tag == "iframe" ? CGSize(width: 300, height: 150) : nil
     }
     private let aspectRatio: CSSAspectRatio
-    var naturalSize: CGSize? {
-        return node.tag == "svg" ? SVGImage.intrinsicSize(node) : canvasSize ?? image?.naturalSize
+    var naturalDimensions: (size: CGSize, ratio: Double?)? {
+        if node.tag == "svg" { return SVGImage.inlineDimensions(node, lengths: lengths) }
+        guard let size = canvasSize ?? image?.naturalSize else { return nil }
+        let ratio: Double? = size.width > 0 && size.height > 0 ? size.width / size.height : nil
+        return (size, ratio)
     }
 
     /// Only a standalone author ratio can use the border box. Natural ratios
@@ -637,10 +640,7 @@ final class Box {
     var preferredRatio: PreferredRatio? {
         switch aspectRatio {
         case .auto(let fallback):
-            if let size = naturalSize, size.width > 0, size.height > 0 {
-                return PreferredRatio(value: size.width / size.height, insets: extras)
-            }
-            return fallback.map { PreferredRatio(value: $0, insets: extras) }
+            return (naturalDimensions?.ratio ?? fallback).map { PreferredRatio(value: $0, insets: extras) }
         case .ratio(let value):
             return PreferredRatio(value: value, insets: self["box-sizing"] == "border-box" ? .zero : extras)
         }
@@ -763,7 +763,7 @@ final class Box {
             return borderBoxLength(size, extra: extra)
         }
         guard self[axis].isEmpty, ["width", "height"].contains(axis),
-            let hint = node[axis], ["img", "table", "td", "th", "svg", "iframe", "video"].contains(node.tag)
+            let hint = node[axis], ["img", "table", "td", "th", "iframe", "video"].contains(node.tag)
         else { return nil }
         guard
             let size = DimensionHint(html: hint)?.resolved(
@@ -803,7 +803,9 @@ final class Box {
         switch style["position"] {
         case nil, "", "static": positioning = .static
         case "relative": positioning = .relative
-        case "absolute": positioning = .absolute
+        case "absolute":
+            positioning = .absolute
+            engine.hasAbsoluteBoxes = true
         case "fixed":
             positioning = .fixed
             engine.hasFixedBoxes = true
@@ -910,6 +912,7 @@ final class Engine {
     let scrollOffsets: ElementScrollOffsets
     private(set) var hasScrollContainers = false
     fileprivate(set) var hasFixedBoxes = false
+    fileprivate var hasAbsoluteBoxes = false
     fileprivate var hasPositionedBoxes = false
     private(set) var positionedOrder: PositionedOrder?
     var scrollGeometry: ScrollGeometry?
@@ -973,6 +976,7 @@ final class Engine {
             inlineOutlines.removeAll(keepingCapacity: true)
             generatedAttributes.removeAll(keepingCapacity: true)
             hasFixedBoxes = false
+            hasAbsoluteBoxes = false
             hasPositionedBoxes = false
         }
         let cascaded = cascadedStyle(for: node, parent: parent)
@@ -1168,9 +1172,9 @@ final class Engine {
                 box.cascadedStyle[$0] != updated[$0]
             }
             guard changed.allSatisfy({ Self.paintOnlyProperties.contains($0) }) else { return false }
-            if update.attributesChanged, changed.contains("background-image") || changed.contains("filter") {
-                return false
-            }
+            // Adding or removing a filter can change the containing block.
+            if changed.contains("filter"), hasAbsoluteBoxes || update.attributesChanged { return false }
+            if update.attributesChanged, changed.contains("background-image") { return false }
             // Inline groups, fragment decorations and text visibility are baked into line commands.
             if box.isInlineContainer || box.node.tag == "#text" {
                 if changed.contains(where: {
@@ -1298,7 +1302,7 @@ final class Engine {
             preferred = box.textControlWidth
         } else if let size = box.nativeControlSize {
             preferred = size.width
-        } else if let size = box.naturalSize {
+        } else if let size = box.naturalDimensions?.size {
             preferred = size.width
         } else if let iframeViewportSize = box.iframeViewportSize {
             preferred = iframeViewportSize.width
@@ -1387,7 +1391,7 @@ final class Engine {
         scrollGeometry = nil
         hasScrollContainers = false
         layout(root, width: viewport.width, height: viewport.height)
-        if hasFixedBoxes { positionFixedBoxes(in: root) }
+        if hasAbsoluteBoxes || hasFixedBoxes { positionOutOfFlowBoxes(in: root) }
         positionedOrder = hasPositionedBoxes ? PositionedOrder(root: root) : nil
         columnMinimums.removeAll(keepingCapacity: true)
         // Flex and grid can measure an item several times. Clamp positions only
@@ -1473,7 +1477,7 @@ final class Engine {
         if box.node.tag == "#text" {
             natural = inline([.box(box, nil)], in: box, y: 0, width: w)
         } else if box.isReplaced {
-            natural = h ?? box.iframeViewportSize?.height ?? box.canvasSize?.height ?? 0
+            natural = h ?? box.iframeViewportSize?.height ?? box.naturalDimensions?.size.height ?? 0
         } else if let size = box.nativeControlSize {
             natural = size.height
         } else if box.usesTextControl {
@@ -1501,40 +1505,46 @@ final class Engine {
         }
         used = max(minimum, min(used, maximum))
         box.frame.size = CGSize(width: w + extra.width, height: used + extra.height)
-        for child in box.children where child.positioning == .absolute {
-            position(child, in: box, content: box.contentBox(in: box.frame))
-        }
         box.overflowExtent.height = box.select != nil && box.node.isListBox ? 0 : max(0, natural - used)
         if box.overflow.scrollable { hasScrollContainers = true }
     }
 
-    // CSS Position §3.5.2 uses the static containing block before scrolling.
-    // Ancestors receive their final origins only after their children have been sized.
-    private func positionFixedBoxes(in root: Box) {
-        var pending = [(root, root.frame)]
-        while let (box, frame) = pending.popLast() {
+    // CSS Position §2.1. Walk after normal flow so all intervening boxes have
+    // final origins. Carry the nearest containing block in unscrolled coordinates.
+    private func positionOutOfFlowBoxes(in root: Box) {
+        let initial = CGRect(origin: .zero, size: viewport)
+        var pending = [(root, root.frame, initial)]
+        while let (box, frame, inherited) = pending.popLast() {
             let content = box.contentBox(in: frame)
+            let containingBlock =
+                box.positioning != .static || box.establishesFixedContainingBlock
+                ? frame.inset(by: box.border) : inherited
             for child in box.children {
                 let fixed = child.positioning == .fixed
-                if fixed { position(child, in: box, content: content) }
+                if child.outOfFlow {
+                    // Painting and hit testing still walk the original parent chain.
+                    let area =
+                        fixed ? initial : containingBlock.offsetBy(dx: -content.minX, dy: -content.minY)
+                    position(child, in: area, parent: box, content: content)
+                }
                 guard !child.children.isEmpty else { continue }
                 let local =
                     fixed ? child.frame : child.positionedFrame(at: content.origin, parentSize: frame.size)
-                pending.append((child, local))
+                pending.append((child, local, containingBlock))
             }
         }
     }
 
-    private func position(_ child: Box, in box: Box, content: CGRect) {
+    private func position(_ child: Box, in area: CGRect, parent: Box, content: CGRect) {
         let fixed = child.positioning == .fixed
-        let w = fixed ? viewport.width : content.width + box.padding.horizontal
-        let h = fixed ? viewport.height : content.height + box.padding.vertical
+        let w = area.width
+        let h = area.height
         prepare(child, width: w)
         let margin = child.margin
         var left = child.value("left", w)
         var right = child.value("right", w)
         if fixed, left == nil, right == nil {
-            if box["direction"] == "rtl" {
+            if parent["direction"] == "rtl" {
                 right = w - content.maxX
             } else {
                 left = content.minX
@@ -1552,11 +1562,14 @@ final class Engine {
             top != nil && bottom != nil && autoHeight ? h - (top ?? 0) - (bottom ?? 0) - margin.vertical : nil
         let constrained = child.clampWidth(width, in: w, defaultMax: width)
         layout(child, width: w, height: h, forcedWidth: constrained, forcedHeight: height)
-        let fromRight: Double = right.map { w - $0 - Double(child.frame.width) - margin.right } ?? margin.left
-        let fromBottom: Double =
-            bottom.map { h - $0 - Double(child.frame.height) - margin.bottom } ?? margin.top
-        let x = (left.map { $0 + margin.left } ?? fromRight) - (fixed ? 0 : box.padding.left)
-        let y = (top.map { $0 + margin.top } ?? fromBottom) - (fixed ? 0 : box.padding.top)
+        let x =
+            left.map { area.minX + $0 + margin.left }
+            ?? right.map { area.maxX - $0 - child.frame.width - margin.right }
+            ?? margin.left
+        let y =
+            top.map { area.minY + $0 + margin.top }
+            ?? bottom.map { area.maxY - $0 - child.frame.height - margin.bottom }
+            ?? margin.top
         child.frame.origin = CGPoint(x: x, y: y)
     }
 }

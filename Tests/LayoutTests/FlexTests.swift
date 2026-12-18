@@ -469,6 +469,10 @@ struct FlexTests {
             ("max-content", "flex:0 0 140px", 400),
             ("max-content", "flex:0 0 140px; width:160px", 320),
             ("240px", "min-width:0", 240),
+            ("240px", "width:50%", 240),
+            ("240px", "flex:0 0 80px; width:50%", 240),
+            ("max-content", "width:50%", 400),
+            ("max-content", "flex:0 0 80px; width:50%", 400),
         ] {
             let fixture = flexFixture(
                 container: "display:flex; width:\(sizing)",
