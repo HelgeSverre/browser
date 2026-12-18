@@ -96,7 +96,7 @@ final class StreamPipe: AbortAlgorithm {
     private func observe(_ promise: JSValue, then reaction: @escaping (StreamPipe, Outcome) throws -> Void)
         throws
     {
-        try source.context.observePromise(promise, retaining: self) { [weak self] outcome in
+        try source.context.observeStreamPromise(promise, retaining: self) { [weak self] outcome in
             guard let self else { return }
             if case .finished = phase { return }
             do {

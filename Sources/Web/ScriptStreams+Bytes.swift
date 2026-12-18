@@ -150,7 +150,7 @@ final class StreamBytes {
                 width: view.elementSize,
                 minimum: minimum * view.elementSize
             )
-            if stream.readClosed && pending.isEmpty {
+            if stream.readClosed && stream.reads.isEmpty {
                 try stream.deliver(promise, descriptor.result(in: context))
                 return promise.value
             }
@@ -220,11 +220,12 @@ final class StreamBytes {
         pending[0].bytes = try view.transfer()
         invalidate()
         if stream.readClosed {
-            if head.released { pending.removeFirst() }
+            // closeReadable already settled default reads. Retire all their
+            // auto-allocations when the source returns the outstanding view.
+            let descriptors = pending.dropFirst(head.released ? 1 : 0)
+            pending.removeAll()
             if stream.reader?.byob == true {
-                let descriptors = pending
                 let reads = stream.reads
-                pending.removeAll()
                 stream.reads.removeAll()
                 for (promise, descriptor) in zip(reads, descriptors) {
                     try stream.deliver(promise, descriptor.result(in: stream.context))

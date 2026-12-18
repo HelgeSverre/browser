@@ -1,5 +1,18 @@
 import JavaScript
 
+extension JSContext {
+    /// Streams either schedule a job with undefined or observe a promise
+    /// already created by the stream algorithms.
+    func observeStreamPromise(
+        _ value: JSValue,
+        retaining owner: any JSReferenceHolder,
+        _ reaction: @escaping (Result<JSValue, any Error>) throws -> Void
+    ) throws {
+        if case .undefined = value { return try observePromise(value, retaining: owner, reaction) }
+        try observeNativePromise(value, retaining: owner, reaction)
+    }
+}
+
 /// The controller owns the native state. Endpoints and locks keep it alive via
 /// private slots so references from callbacks back to wrappers are traceable.
 final class ScriptStream: JSReferenceHolder {
@@ -233,7 +246,7 @@ final class ScriptStream: JSReferenceHolder {
 
     func observe(_ value: JSValue, then reaction: @escaping Reaction) throws {
         let object = try controller
-        try context.observePromise(value, retaining: object) { [weak object] result in
+        try context.observeStreamPromise(value, retaining: object) { [weak object] result in
             if let stream = object?.hostState as? ScriptStream { try reaction(stream, result) }
         }
     }
@@ -260,7 +273,7 @@ final class ScriptStream: JSReferenceHolder {
         then reaction: ((ScriptStream) throws -> Void)? = nil
     ) throws {
         let state = try Settlement(controller, request)
-        try context.observePromise(value, retaining: state) { [weak state] result in
+        try context.observeNativePromise(value, retaining: state) { [weak state] result in
             guard let state, let stream = state.owner.hostState as? ScriptStream else { return }
             switch result {
             case .success: try stream.context.resolve(state.request, with: .undefined)

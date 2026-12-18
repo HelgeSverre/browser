@@ -16,7 +16,7 @@ final class StreamTee: JSReferenceHolder {
     private var leftReason: JSValue?
     private var rightReason: JSValue?
     private var reading = false
-    private var requested: Side?
+    private var requested: Set<Side> = []
 
     private init(_ source: ScriptStream, left: ScriptStream, right: ScriptStream) throws {
         self.source = source
@@ -51,9 +51,16 @@ final class StreamTee: JSReferenceHolder {
         let tee = try StreamTee(source, left: left, right: right)
         left.tee = tee
         right.tee = tee
-        try tee.useReader(byob: false)
-        try left.start()
-        try right.start()
+        do {
+            try tee.useReader(byob: false)
+            try left.start()
+            try right.start()
+        } catch {
+            left.tee = nil
+            right.tee = nil
+            try source.reader?.release(from: source)
+            throw error
+        }
         return (first, second)
     }
 
@@ -64,7 +71,7 @@ final class StreamTee: JSReferenceHolder {
         }
         let reader = try StreamReader(stream: source, byob: byob)
         reader.internalRead = true
-        try source.context.observePromise(reader.closed.value, retaining: self) {
+        try source.context.observeNativePromise(reader.closed.value, retaining: self) {
             [weak self, weak reader] outcome in
             // A switch between default and BYOB readers rejects the old
             // reader's closed promise. Only the current reader forwards errors.
@@ -105,10 +112,18 @@ final class StreamTee: JSReferenceHolder {
     func pull(from branch: ScriptStream) throws {
         let side: Side = try branch.controller === left ? .left : .right
         if reading {
-            if requested == nil || side == .left { requested = side }
+            requested.insert(side)
             return
         }
         reading = true
+        do {
+            try read(from: branch, side: side)
+        } catch {
+            try fail(error)
+        }
+    }
+
+    private func read(from branch: ScriptStream, side: Side) throws {
         let context = try source.context
         let view = try branch.bytes?.takeView(in: context).map(context.bufferView)
         try useReader(byob: view != nil)
@@ -117,7 +132,7 @@ final class StreamTee: JSReferenceHolder {
         let into = view == nil ? nil : side
         // Deliver in a microtask so an earlier source error can reach the
         // branches through the reader's closed promise first.
-        try context.observePromise(result, retaining: self) { [weak self] outcome in
+        try context.observeNativePromise(result, retaining: self) { [weak self] outcome in
             guard let self else { return }
             do {
                 guard case .object(let record) = try outcome.get() else { return }
@@ -136,7 +151,7 @@ final class StreamTee: JSReferenceHolder {
     private func distribute(_ chunk: JSValue, into: Side?) throws {
         // Demand registered before this chunk is satisfied by the chunk
         // itself. Demand raised during delivery may require one further read.
-        requested = nil
+        requested.removeAll()
         let primary = into ?? .left
         let other = primary.other
         let context = try source.context
@@ -154,7 +169,11 @@ final class StreamTee: JSReferenceHolder {
         }
         try self[other]?.enqueue(copy)
         reading = false
-        if let requested, let branch = self[requested] { try pull(from: branch) }
+        // Delivering the second result may have cancelled the first branch.
+        // Prefer the first live branch with demand for another chunk.
+        for side in [Side.left, .right] where requested.contains(side) {
+            if let branch = self[side] { return try pull(from: branch) }
+        }
     }
 
     private func close(_ chunk: JSValue, into: Side?) throws {

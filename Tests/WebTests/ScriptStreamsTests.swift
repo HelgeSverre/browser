@@ -67,11 +67,15 @@ struct ScriptStreamsTests {
         )
     }
 
-    private func check(_ program: String) throws {
+    private func check(_ program: String, afterCheckpoint: String? = nil) throws {
         let context = JSContext()
         defer { context.invalidate() }
         ScriptBlob.install(in: context, streams: ScriptStreams.install(in: context))
         try context.evaluate("let passed = false;\n" + program)
+        if let afterCheckpoint {
+            #expect(try context.performMicrotaskCheckpoint().uncaughtErrors.isEmpty)
+            try context.evaluate(afterCheckpoint)
+        }
         let checkpoint = try context.performMicrotaskCheckpoint()
         #expect(checkpoint.uncaughtErrors.isEmpty)
         #expect(checkpoint.pendingJobs == 0)
@@ -479,6 +483,80 @@ struct ScriptStreamsTests {
         let checkpoint = try context.performMicrotaskCheckpoint()
         #expect(checkpoint.uncaughtErrors.isEmpty)
         #expect(try context.evaluate("same && result === 7").description == "true")
+    }
+
+    @Test func byteReaderAfterAutomaticAllocationSeesClosedStream() throws {
+        try check(
+            """
+            (async () => {
+              const stream = new ReadableStream({
+                type: "bytes", autoAllocateChunkSize: 3,
+                pull(c) {
+                  const request = c.byobRequest;
+                  c.close();
+                  request.respond(0);
+                }
+              });
+              const reader = stream.getReader();
+              const end = await reader.read();
+              reader.releaseLock();
+              const next = await stream.getReader({mode: "byob"}).read(new Uint8Array(4));
+              passed = end.done && next.done && next.value.length === 0 && next.value.buffer.byteLength === 4;
+            })();
+            """
+        )
+    }
+
+    @Test func teeObservesInternalPromisesWithoutConsultingScriptConstructors() throws {
+        try check(
+            """
+            const stream = new ReadableStream({type: "bytes", pull(c) { c.enqueue(new Uint8Array([7])); }});
+            const saved = Object.getOwnPropertyDescriptor(Promise.prototype, "constructor");
+            function guarded(action) {
+              Object.defineProperty(Promise.prototype, "constructor", {
+                configurable: true, get() { throw new Error("unexpected constructor lookup"); }
+              });
+              try { return action(); }
+              finally { Object.defineProperty(Promise.prototype, "constructor", saved); }
+            }
+            const [left, right] = guarded(() => stream.tee());
+            """,
+            afterCheckpoint: """
+                const r = left.getReader({mode: "byob"});
+                const first = guarded(() => r.read(new Uint8Array(2)));
+                Promise.all([first, right.getReader().read()]).then(([a,b]) => {
+                  passed = stream.locked && a.value[0] === 7 && b.value[0] === 7;
+                });
+                """
+        )
+    }
+
+    @Test func teeKeepsSiblingDemandWhenDeliveryCancelsTheOtherBranch() throws {
+        try check(
+            """
+            let c, deliveries = 0;
+            const source = new ReadableStream({start(x) { c = x; }});
+            const [a, b] = source.tee().map(branch => branch.getReader());
+            const both = [a.read(), b.read(), b.read()];
+            """,
+            afterCheckpoint: """
+                Object.defineProperty(Object.prototype, "then", {
+                  configurable: true,
+                  get() {
+                    if (this.value === "x" && ++deliveries === 2) {
+                      delete Object.prototype.then;
+                      a.cancel();
+                    }
+                  }
+                });
+                c.enqueue("x");
+                c.enqueue("y");
+                c.close();
+                Promise.all(both).then(([x, y, z]) => {
+                  passed = deliveries === 2 && x.value === y.value && z.value === "y";
+                });
+                """
+        )
     }
 
     @Test func teeSharesOrdinaryChunksAndCombinesCancellationInBranchOrder() throws {
