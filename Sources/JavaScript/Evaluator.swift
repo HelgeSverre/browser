@@ -320,7 +320,7 @@ extension JSInterpreter {
         return inner
     }
 
-    private func blockScope(_ block: JSBlockNode, parent scope: JSScope) throws -> JSScope {
+    func blockScope(_ block: JSBlockNode, parent scope: JSScope) throws -> JSScope {
         let inner = lexicalScope(block.declarations, in: scope)
         for node in block.declarations.functions where node.hoistsToVarScope {
             // Annex B.3.3: the function also becomes the value of the enclosing `var`.
@@ -470,16 +470,9 @@ extension JSInterpreter {
             // Exhausted budgets and host failures are not observable by the script.
             guard let thrown = catchValue(for: error) else { throw error }
             if let handler {
-                let handlerScope = makeScope(parent: scope)
+                let handlerScope = makeCatchScope(for: parameter, in: scope)
                 do {
                     if let parameter {
-                        handlerScope.isCatchParameter = parameter.isIdentifier
-                        for name in parameter.boundNames {
-                            handlerScope.bindings[name] = JSScope.Binding(
-                                value: .undefined,
-                                initialized: false
-                            )
-                        }
                         try bind(parameter, to: thrown, mode: .parameter, in: handlerScope)
                     }
                     completion = try executeBlock(handler, in: handlerScope)
@@ -497,6 +490,17 @@ extension JSInterpreter {
         }
         if let pending { throw pending }
         return completionValue(completion)
+    }
+
+    func makeCatchScope(for parameter: JSPattern?, in parent: JSScope) -> JSScope {
+        let handlerScope = makeScope(parent: parent)
+        if let parameter {
+            handlerScope.isCatchParameter = parameter.isIdentifier
+            for name in parameter.boundNames {
+                handlerScope.bindings[name] = JSScope.Binding(value: .undefined, initialized: false)
+            }
+        }
+        return handlerScope
     }
 
     private func executeSwitch(

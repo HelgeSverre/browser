@@ -639,11 +639,7 @@ extension JSInterpreter {
         method(typedArray, "from", 1) { interpreter, this, arguments, _ in
             try interpreter.typedArrayFrom(this, arguments)
         }
-        let species = makeBuiltin("get [Symbol.species]", 0) { _, this, _, _ in this }
-        typedArray.defineOwn(
-            .symbol(symbols.species),
-            JSProperty(slot: .accessor(getter: species, setter: nil), writable: false, enumerable: false)
-        )
+        defineSpeciesGetter(on: typedArray)
         let tag = makeBuiltin("get [Symbol.toStringTag]", 0) { _, this, _, _ in
             guard case .object(let object) = this, let view = object.typedArray else { return .undefined }
             return .string(view.elementKind.rawValue)

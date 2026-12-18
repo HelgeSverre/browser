@@ -206,8 +206,10 @@ final class JSAsyncExecution: JSReferenceHolder {
             completion(Result { try executeSynchronously(statement) })
             return
         }
-        if case .located(_, let body) = statement {
-            execute(body, labels: labels, completion: completion)
+        if case .located(let position, let body) = statement {
+            interpreter.at(position) {
+                execute(body, labels: labels, completion: completion)
+            }
             return
         }
         do {
@@ -336,7 +338,15 @@ final class JSAsyncExecution: JSReferenceHolder {
         in parent: JSScope,
         completion: @escaping (Result<JSCompletion, Error>) -> Void
     ) {
-        let blockScope = interpreter.lexicalScope(block.declarations, in: parent)
+        let blockScope: JSScope
+        do {
+            blockScope =
+                block.declarations.isEmpty
+                ? parent : try interpreter.blockScope(block, parent: parent)
+        } catch {
+            completion(.failure(error))
+            return
+        }
         let blockFrame = nestedExecution(block.statements, in: blockScope)
         if blockScope === parent {
             blockFrame.run(completion)
@@ -428,7 +438,7 @@ final class JSAsyncExecution: JSReferenceHolder {
             return
         }
 
-        let handlerScope = interpreter.makeScope(parent: scope)
+        let handlerScope = interpreter.makeCatchScope(for: parameter, in: scope)
         unowned let frame = self
         func finish(_ result: Result<JSCompletion, Error>) {
             frame.executeFinally(finalizer, after: result, completion: completion)
@@ -436,10 +446,6 @@ final class JSAsyncExecution: JSReferenceHolder {
         guard let parameter else {
             executeBlock(handler, in: handlerScope, completion: finish)
             return
-        }
-        handlerScope.isCatchParameter = parameter.isIdentifier
-        for name in parameter.boundNames {
-            handlerScope.bindings[name] = JSScope.Binding(value: .undefined, initialized: false)
         }
         let binding = nestedExecution(in: handlerScope)
         binding.bind(parameter, to: thrown, mode: .parameter) { [unowned binding] result in
@@ -460,7 +466,9 @@ final class JSAsyncExecution: JSReferenceHolder {
             return
         }
         let depth = keep(Self.held(prior))
+        let unwinding = interpreter.sourceStack?.unwinding
         executeBlock(finalizer, in: scope) { [unowned self] result in
+            self.interpreter.sourceStack?.unwinding = unwinding
             let prior = self.completion(at: depth)
             self.release(from: depth)
             switch result {

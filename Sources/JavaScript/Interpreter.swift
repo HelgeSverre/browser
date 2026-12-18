@@ -628,6 +628,93 @@ final class JSInterpreter {
         try defineOwnProperty(object, JSPropertyKey.string(key), descriptor)
     }
 
+    /// `CompletePropertyDescriptor`, as a stored property.
+    static func completePropertyDescriptor(_ descriptor: JSPropertyDescriptor) -> JSProperty {
+        var property: JSProperty
+        if descriptor.isAccessor {
+            property = JSProperty(
+                slot: .accessor(getter: descriptor.getter, setter: descriptor.setter),
+                writable: false
+            )
+        } else {
+            property = JSProperty(
+                slot: .data(descriptor.value ?? .undefined),
+                writable: descriptor.writable ?? false
+            )
+        }
+        property.enumerable = descriptor.enumerable ?? false
+        property.configurable = descriptor.configurable ?? false
+        return property
+    }
+
+    /// `IsCompatiblePropertyDescriptor`.
+    func isCompatiblePropertyDescriptor(
+        _ descriptor: JSPropertyDescriptor,
+        with current: JSProperty?,
+        extensible: Bool
+    ) -> Bool {
+        guard let current else { return extensible }
+        if current.configurable { return true }
+        if descriptor.configurable == true { return false }
+        if let enumerable = descriptor.enumerable, enumerable != current.enumerable { return false }
+        guard descriptor.isAccessor || descriptor.isData else { return true }
+        switch current.slot {
+        case .accessor(let getter, let setter):
+            guard descriptor.isAccessor else { return false }
+            if descriptor.hasGetter, descriptor.getter !== getter { return false }
+            if descriptor.hasSetter, descriptor.setter !== setter { return false }
+        case .data(let value):
+            guard !descriptor.isAccessor else { return false }
+            if current.writable { return true }
+            if descriptor.writable == true { return false }
+            if let proposed = descriptor.value, !JSInterpreter.sameValue(proposed, value) { return false }
+        case .host(let accessor):
+            guard !descriptor.isAccessor else { return false }
+            if current.writable { return true }
+            if descriptor.writable == true { return false }
+            if let proposed = descriptor.value,
+                !JSInterpreter.sameValue(proposed, realm.adopt(accessor.getter()))
+            {
+                return false
+            }
+        }
+        return true
+    }
+
+    func setFunctionName(_ function: JSObject, key: JSPropertyKey, prefix: String = "") {
+        function.defineOwn(
+            "name",
+            JSProperty(
+                slot: .data(.string(prefix + key.functionName)),
+                writable: false,
+                enumerable: false
+            )
+        )
+    }
+
+    func defineAccessor(
+        _ function: JSObject,
+        on target: JSObject,
+        key: JSPropertyKey,
+        isGetter: Bool,
+        enumerable: Bool
+    ) {
+        var getter: JSObject?
+        var setter: JSObject?
+        if case .accessor(let existingGetter, let existingSetter) = target.ownProperty(key)?.slot {
+            (getter, setter) = (existingGetter, existingSetter)
+        }
+        if isGetter { getter = function } else { setter = function }
+        target.defineOwn(
+            key,
+            JSProperty(
+                slot: .accessor(getter: getter, setter: setter),
+                writable: false,
+                enumerable: enumerable
+            )
+        )
+    }
+
     func defineOwnProperty(_ object: JSObject, _ key: JSPropertyKey, _ descriptor: JSPropertyDescriptor)
         throws -> Bool
     {
@@ -658,52 +745,20 @@ final class JSInterpreter {
         }
         guard let current = object.ownProperty(key) else {
             guard object.extensible else { return false }
-            var created: JSProperty
-            if descriptor.isAccessor {
-                created = JSProperty(
-                    slot: .accessor(getter: descriptor.getter, setter: descriptor.setter),
-                    writable: false
-                )
-            } else {
-                created = JSProperty(
-                    slot: .data(descriptor.value ?? .undefined),
-                    writable: descriptor.writable ?? false
-                )
-            }
-            created.enumerable = descriptor.enumerable ?? false
-            created.configurable = descriptor.configurable ?? false
-            object.defineOwn(key, created)
+            object.defineOwn(key, Self.completePropertyDescriptor(descriptor))
             return true
         }
 
-        var currentValue: JSValue?
+        guard isCompatiblePropertyDescriptor(descriptor, with: current, extensible: object.extensible) else {
+            return false
+        }
+
         var currentGetter: JSObject?
         var currentSetter: JSObject?
-        switch current.slot {
-        case .data(let value): currentValue = value
-        case .accessor(let getter, let setter): (currentGetter, currentSetter) = (getter, setter)
-        case .host(let accessor): currentValue = realm.adopt(accessor.getter())
+        if case .accessor(let getter, let setter) = current.slot {
+            (currentGetter, currentSetter) = (getter, setter)
         }
         let currentIsAccessor = current.isAccessor
-
-        if !current.configurable {
-            if descriptor.configurable == true { return false }
-            if let enumerable = descriptor.enumerable, enumerable != current.enumerable { return false }
-            if descriptor.isAccessor != currentIsAccessor, descriptor.isAccessor || descriptor.isData {
-                return false
-            }
-            if currentIsAccessor {
-                if descriptor.hasGetter, descriptor.getter !== currentGetter { return false }
-                if descriptor.hasSetter, descriptor.setter !== currentSetter { return false }
-            } else if !current.writable {
-                if descriptor.writable == true { return false }
-                if let value = descriptor.value, let currentValue,
-                    !JSInterpreter.sameValue(value, currentValue)
-                {
-                    return false
-                }
-            }
-        }
 
         var updated = current
         if descriptor.isAccessor {

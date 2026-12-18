@@ -248,11 +248,7 @@ extension JSInterpreter {
             guard case .object(let object) = arguments.at(0) else { return .boolean(false) }
             return .boolean(object.typedArray != nil || object.dataView != nil)
         }
-        let species = makeBuiltin("get [Symbol.species]", 0) { _, this, _, _ in this }
-        constructor.defineOwn(
-            JSPropertyKey.symbol(symbols.species),
-            JSProperty(slot: .accessor(getter: species, setter: nil), writable: false, enumerable: false)
-        )
+        defineSpeciesGetter(on: constructor)
         defineTag(prototype, "ArrayBuffer")
     }
 }

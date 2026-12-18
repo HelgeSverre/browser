@@ -323,29 +323,15 @@ extension JSInterpreter {
             }
             guard let function else { continue }
             let prefix = member.kind == .getter ? "get " : member.kind == .setter ? "set " : ""
-            function.defineOwn(
-                "name",
-                JSProperty(
-                    slot: .data(.string(prefix + key.functionName)),
-                    writable: false,
-                    enumerable: false
-                )
-            )
+            setFunctionName(function, key: key, prefix: prefix)
             switch member.kind {
             case .getter, .setter:
-                var getter: JSObject?
-                var setter: JSObject?
-                if case .accessor(let existingGetter, let existingSetter) = target.ownProperty(key)?.slot {
-                    (getter, setter) = (existingGetter, existingSetter)
-                }
-                if member.kind == .getter { getter = function } else { setter = function }
-                target.defineOwn(
-                    key,
-                    JSProperty(
-                        slot: .accessor(getter: getter, setter: setter),
-                        writable: false,
-                        enumerable: false
-                    )
+                defineAccessor(
+                    function,
+                    on: target,
+                    key: key,
+                    isGetter: member.kind == .getter,
+                    enumerable: false
                 )
             default: target.defineOwn(key, .hidden(.object(function)))
             }
