@@ -409,6 +409,7 @@ struct NavigationSessionTests {
 
     @Test(arguments: [
         "<script type=module>document.title = 'inline'</script>",
+        "<script type=importmap>{\"imports\":{\"value\":\"/allowed.js\"}}</script>",
         "<script type=module src='https://assets.example.test/allowed.js'></script>",
         "<script type=module src='/plain.js'></script>",
         "<script type=module src='/multiple-types.js'></script>",
