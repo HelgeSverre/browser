@@ -168,6 +168,7 @@ public actor BrowserSession {
         copied.httpShouldSetCookies = false
         copied.httpCookieStorage = nil
         copied.urlCredentialStorage = nil
+        if let cache = copied.urlCache { copied.urlCache = SessionCache(cache) }
         // A nonpositive value must not leave queued work unable to start.
         requestConcurrency = max(1, copied.httpMaximumConnectionsPerHost)
         session = URLSession(configuration: copied)
@@ -1150,4 +1151,57 @@ private func splitCombinedSetCookie(_ text: String) -> [String] {
     }
     result.append(String(text[start...]).trimmingCharacters(in: .whitespaces))
     return result.filter { !$0.isEmpty }
+}
+
+/// Clear Site Data §3.2 only processes network responses. Filter the cached
+/// copy on read, before URLSession can merge it with a 304 or deliver a
+/// streaming head. Transaction metrics arrive too late for those responses.
+private final class SessionCache: URLCache, @unchecked Sendable {
+    private let backing: URLCache
+
+    init(_ backing: URLCache) {
+        self.backing = backing
+        super.init(memoryCapacity: backing.memoryCapacity, diskCapacity: 0, diskPath: nil)
+    }
+
+    override func storeCachedResponse(_ response: CachedURLResponse, for task: URLSessionDataTask) {
+        backing.storeCachedResponse(response, for: task)
+    }
+
+    override func removeCachedResponse(for task: URLSessionDataTask) {
+        backing.removeCachedResponse(for: task)
+    }
+
+    override func getCachedResponse(
+        for task: URLSessionDataTask,
+        completionHandler: @escaping @Sendable (CachedURLResponse?) -> Void
+    ) {
+        backing.getCachedResponse(for: task) { cached in
+            guard let cached, let http = cached.response as? HTTPURLResponse, let url = http.url,
+                let clear = http.value(forHTTPHeaderField: "Clear-Site-Data"),
+                ClientHintStore.requestsClear([clear]),
+                let fields = http.allHeaderFields as? [String: String]
+            else { return completionHandler(cached) }
+            // The clear also invalidates negotiation from that same response.
+            let filtered = fields.filter {
+                !["clear-site-data", "accept-ch", "critical-ch"].contains($0.key.lowercased())
+            }
+            guard
+                let response = HTTPURLResponse(
+                    url: url,
+                    statusCode: http.statusCode,
+                    httpVersion: nil,
+                    headerFields: filtered
+                )
+            else { return completionHandler(nil) }
+            completionHandler(
+                CachedURLResponse(
+                    response: response,
+                    data: cached.data,
+                    userInfo: cached.userInfo,
+                    storagePolicy: cached.storagePolicy
+                )
+            )
+        }
+    }
 }

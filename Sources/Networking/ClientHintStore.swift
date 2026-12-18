@@ -67,7 +67,14 @@ package struct ClientHintStore {
     @discardableResult
     mutating func clearIfRequested(by response: Response) -> Bool {
         let fields = response.headerValues(for: "Clear-Site-Data")
-        guard !fields.isEmpty, let origin = key(for: response.url) else { return false }
+        guard !fields.isEmpty, let origin = key(for: response.url), Self.requestsClear(fields) else {
+            return false
+        }
+        entries.removeValue(forKey: origin)
+        return true
+    }
+
+    static func requestsClear(_ fields: [String]) -> Bool {
         // RFC 9110 §5.6.4 quoted-string. A malformed value invalidates the list.
         let quotedString = #/"(?:[\x09\x20-\x21\x23-\x5B\x5D-\x7E\x80-\xFF]|\\[\x09\x20-\x7E\x80-\xFF])*"/#
         var clear = false
@@ -81,7 +88,6 @@ package struct ClientHintStore {
                 }
             }
         }
-        if clear { entries.removeValue(forKey: origin) }
         return clear
     }
 }
