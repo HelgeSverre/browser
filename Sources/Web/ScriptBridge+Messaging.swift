@@ -51,7 +51,13 @@ extension ScriptBridge {
     func installMessaging() {
         let identity = windowDocument.window
         window.defineAccessor("closed") { .boolean(false) }
-        window.defineAccessor("origin") { [origin = windowDocument.origin] in .string(origin.serialized) }
+        // [Replaceable] changes only the visible property. postMessage and
+        // same-origin checks still use the document's origin.
+        window.defineThrowingAccessor(
+            "origin",
+            getter: { [origin = windowDocument.origin] in .string(origin.serialized) },
+            setter: { [weak context] value in context?.setGlobal("origin", value: value) }
+        )
         window.defineThrowingAccessor("parent") { [weak self] in
             try self?.proxy(for: identity.parent ?? identity) ?? .null
         }

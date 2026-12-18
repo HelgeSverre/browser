@@ -390,7 +390,13 @@ struct FramePolicyTests {
                   if (origin === 'null' && document.domain) result = 'unexpected';
                   try { document.cookie; } catch (e) { result += '/' + e.name; }
                   try { localStorage; } catch (e) { result += '/' + e.name; }
-                  Object.defineProperty(window, 'origin', {value:'forged'});
+                  const initial = Object.getOwnPropertyDescriptor(window, 'origin');
+                  if (typeof initial.get !== 'function' || typeof initial.set !== 'function') result = 'no accessor';
+                  const replacement = {};
+                  window.origin = replacement;
+                  const own = Object.getOwnPropertyDescriptor(window, 'origin');
+                  if (origin !== replacement || !own.writable || !own.enumerable || !own.configurable)
+                    result = 'not replaced';
                   parent.postMessage('same');
                   parent.postMessage(result, '*');
                 </script>"></iframe>
