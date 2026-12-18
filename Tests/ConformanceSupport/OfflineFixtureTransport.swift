@@ -13,6 +13,9 @@ open class OfflineFixtureTransport: URLProtocol, @unchecked Sendable {
 
     open class func responseBody(path: String) throws -> Data? { nil }
 
+    /// Only an actual request can fail. Optional metadata probes do not count.
+    open class func unavailable(_ url: URL?) {}
+
     public final override class func canInit(with request: URLRequest) -> Bool { true }
     public final override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     public final override func stopLoading() {}
@@ -23,6 +26,7 @@ open class OfflineFixtureTransport: URLProtocol, @unchecked Sendable {
             !url.path.hasSuffix(".headers"),
             let data = try? Self.responseBody(path: url.path)
         else {
+            Self.unavailable(request.url)
             client?.urlProtocol(self, didFailWithError: URLError(.resourceUnavailable))
             return
         }

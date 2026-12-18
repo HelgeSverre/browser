@@ -2,21 +2,21 @@ import ConformanceSupport
 import Foundation
 import Synchronization
 
-final class OfflineTransport: OfflineFixtureTransport, @unchecked Sendable {
+class OfflineTransport: OfflineFixtureTransport, @unchecked Sendable {
     // URLProtocol runs outside the test task. The serialized runner attributes missing
-    // resources to the active page, including failed worker imports and fetches.
+    // resources to the active test, including failed worker imports and fetches.
     private static let missing = Mutex<Set<String>>([])
 
     struct MissingResources: Error, Equatable {
-        let paths: [String]
+        let urls: [String]
     }
 
     static func checkResources() throws {
-        let paths = missing.withLock { paths in
-            defer { paths.removeAll() }
-            return paths.sorted()
+        let urls = missing.withLock { urls in
+            defer { urls.removeAll() }
+            return urls.sorted()
         }
-        if !paths.isEmpty { throw MissingResources(paths: paths) }
+        if !urls.isEmpty { throw MissingResources(urls: urls) }
     }
 
     override class func responseBody(path: String) throws -> Data? {
@@ -57,11 +57,11 @@ final class OfflineTransport: OfflineFixtureTransport, @unchecked Sendable {
                 """.utf8
             )
         }
-        let data = try Manifest.loaded.get().files[path]
-        // The transport probes for optional header sidecars on every response.
-        if data == nil && !path.hasSuffix(".headers") {
-            _ = missing.withLock { $0.insert(path) }
-        }
-        return data
+        return try Manifest.loaded.get().files[path]
+    }
+
+    override class func unavailable(_ url: URL?) {
+        let request = url?.absoluteString ?? "Missing URL"
+        _ = missing.withLock { $0.insert(request) }
     }
 }
