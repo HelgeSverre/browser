@@ -7,6 +7,44 @@ import Web
 
 @Suite("Linked stylesheet CSSOM", .serialized)
 struct LinkedStyleSheetTests {
+    @Test("Deferred edits and removals precede style reads and diagnostics", arguments: [false, true])
+    func deferredStyleChanges(readDuringScript: Bool) async throws {
+        let page = try await prepareLinks(
+            """
+            <link id=removed rel=stylesheet href="/warning.css">
+            <style>p { inline-unknown: 1 }</style>
+            <link id=edited rel=stylesheet href="/direct.css">
+            <link rel=stylesheet href="/warning.css">
+            <p>sample</p>
+            <script type=module>
+              document.getElementById('removed').remove();
+              document.getElementById('edited').sheet.insertRule('p { height: 23px }');
+              const read = () => getComputedStyle(document.querySelector('p')).height;
+              console.log('edited');
+              document.title = \(readDuringScript ? "read()" : "'pending'");
+              window.addEventListener('load', () => { document.title += '|' + read(); });
+            </script>
+            """
+        )
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == (readDuringScript ? "23px|23px" : "pending|23px"))
+        let entries = page.console.snapshot
+        #expect(
+            entries.map(\.text) == [
+                "edited", "Unsupported CSS property: inline-unknown",
+                "Unsupported CSS property: linked-unknown",
+            ]
+        )
+        #expect(
+            entries.last?.position
+                == .init(
+                    address: "https://origin.example.test/warning.css",
+                    line: 1,
+                    column: 5
+                )
+        )
+    }
+
     @Test func insertedStylesApplyBeforeLoadAndInDocumentOrder() async throws {
         let page = try await prepareLinks(
             """
@@ -215,6 +253,9 @@ private final class LinkedSheetProtocol: URLProtocol, @unchecked Sendable {
         let response: HTTPURLResponse
         let data: Data
         switch (url.host, url.path) {
+        case ("origin.example.test", "/warning.css"):
+            response = httpResponse(url, status: 200)
+            data = Data("p { linked-unknown: 1 }".utf8)
         case ("origin.example.test", "/direct.css"):
             response = httpResponse(url, status: 200)
             data = Data("p { color: red }".utf8)
