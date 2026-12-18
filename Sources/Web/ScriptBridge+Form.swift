@@ -4,7 +4,7 @@ import JavaScript
 extension ScriptBridge {
     func constructFormData(_ form: Node, submitter: Node? = nil) throws -> ScriptFormData? {
         let id = ObjectIdentifier(form)
-        guard let prototypes = fetches.blobPrototype, case .object(let receiver) = wrap(form),
+        guard let prototypes = fetches.bodyPrototypes, case .object(let receiver) = wrap(form),
             constructingForms.insert(id).inserted
         else { return nil }
         defer { constructingForms.remove(id) }

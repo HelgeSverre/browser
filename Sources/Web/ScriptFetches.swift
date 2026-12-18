@@ -142,7 +142,7 @@ final class ScriptFetches {
     var now: @Sendable () -> ContinuousClock.Instant = { .now }
     private(set) weak var events: EventInterfaces?
     private(set) var streams: ScriptStreams.Readable?
-    private(set) var blobPrototype: ScriptBlob.Prototypes?
+    private(set) var bodyPrototypes: ScriptBlob.Prototypes?
     private var aborts: [Int: FetchAbort] = [:]
     private var nextID = 0
     private(set) var readers: [Int: Reader] = [:]
@@ -169,16 +169,16 @@ final class ScriptFetches {
         self.events = events
         let readable = ScriptStreams.install(in: context)
         streams = readable
-        blobPrototype = ScriptBlob.install(in: context, streams: readable)
+        bodyPrototypes = ScriptBlob.install(in: context, streams: readable)
     }
 
-    func installResponse(in context: JSContext, headers: JSObject, blobPrototype: ScriptBlob.Prototypes) {
+    func installResponse(in context: JSContext, headers: JSObject, bodyPrototypes: ScriptBlob.Prototypes) {
         guard let streams else { preconditionFailure("Install streams before Response") }
         response = ScriptResponse(
             in: context,
             streams: streams,
             headers: headers,
-            blobPrototype: blobPrototype
+            bodyPrototypes: bodyPrototypes
         )
     }
 
@@ -433,13 +433,13 @@ final class ScriptFetches {
         }
         switch reply.delivery {
         case .socket(let update):
-            if let entry = sockets[reply.id], let object = entry.object, let events, let blobPrototype {
+            if let entry = sockets[reply.id], let object = entry.object, let events, let bodyPrototypes {
                 try entry.socket?.deliver(
                     update,
                     on: object,
                     in: context,
                     events: events,
-                    blobPrototype: blobPrototype.blob
+                    blobPrototype: bodyPrototypes.blob
                 )
             }
         case .head(let head, let body):

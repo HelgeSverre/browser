@@ -47,6 +47,31 @@ final class ScriptRequest: JSReferenceHolder {
         return request
     }
 
+    private struct RequestInit {
+        let input: JSValue
+        let context: JSContext
+        private(set) var isEmpty = true
+
+        mutating func field(_ name: String) throws -> JSValue? {
+            switch input {
+            case .null, .undefined: return nil
+            case .object: break
+            default: throw JSError.type("Invalid request options")
+            }
+            let value = try context.property(name, of: input)
+            if case .undefined = value { return nil }
+            isEmpty = false
+            return value
+        }
+
+        mutating func string(_ key: String, allowed: [String]? = nil) throws -> String? {
+            guard let value = try field(key) else { return nil }
+            let text = try context.string(value)
+            if let allowed, !allowed.contains(text) { throw JSError.type("Invalid request " + key) }
+            return text
+        }
+    }
+
     init(
         _ arguments: [JSValue],
         in context: JSContext,
@@ -58,33 +83,15 @@ final class ScriptRequest: JSReferenceHolder {
         guard let input = arguments.first else { throw JSError.type("Missing request URL") }
         let source = try? Self.require(input)
         let address = try source?.url ?? context.string(input)
-        let initValue = arguments.dropFirst().first ?? .undefined
         var options = source?.options ?? Options()
-        var hasOptions = false
-        func field(_ name: String) throws -> JSValue? {
-            switch initValue {
-            case .null, .undefined: return nil
-            case .object: break
-            default: throw JSError.type("Invalid request options")
-            }
-            let value = try context.property(name, of: initValue)
-            if case .undefined = value { return nil }
-            hasOptions = true
-            return value
-        }
-        func string(_ key: String, allowed: [String]? = nil) throws -> String? {
-            guard let value = try field(key) else { return nil }
-            let text = try context.string(value)
-            if let allowed, !allowed.contains(text) { throw JSError.type("Invalid request " + key) }
-            return text
-        }
+        var dictionary = RequestInit(input: arguments.dropFirst().first ?? .undefined, context: context)
 
         // Web IDL converts dictionary members in lexicographic order before
         // resolving URLs, extracting bytes or transferring the original body.
-        let bodyValue = try field("body") ?? .null
+        let bodyValue = try dictionary.field("body") ?? .null
         let streaming = streams.contains(bodyValue)
         let body = try streaming ? nil : ScriptBodyInit(bodyValue, in: context)
-        if let cache = try string(
+        if let cache = try dictionary.string(
             "cache",
             allowed: [
                 "default", "no-store", "reload", "no-cache", "force-cache", "only-if-cached",
@@ -92,38 +99,38 @@ final class ScriptRequest: JSReferenceHolder {
         ) {
             options.cache = cache
         }
-        if let credentials = try string("credentials") {
+        if let credentials = try dictionary.string("credentials") {
             guard let value = ScriptCredentials(rawValue: credentials) else {
                 throw JSError.type("Invalid credentials")
             }
             options.credentials = value
         }
-        let duplex = try string("duplex", allowed: ["half"])
-        let fields = try field("headers").map { try ScriptHeaders.entries($0, in: context) }
-        if let integrity = try string("integrity") { options.integrity = integrity }
-        if let keepalive = try field("keepalive") { options.keepalive = keepalive.isTruthy }
-        let method = try string("method")
+        let duplex = try dictionary.string("duplex", allowed: ["half"])
+        let fields = try dictionary.field("headers").map { try ScriptHeaders.entries($0, in: context) }
+        if let integrity = try dictionary.string("integrity") { options.integrity = integrity }
+        if let keepalive = try dictionary.field("keepalive") { options.keepalive = keepalive.isTruthy }
+        let method = try dictionary.string("method")
         if let method { try ScriptHeaders.validateByteString(method) }
-        if let mode = try string("mode", allowed: ["navigate", "cors", "same-origin", "no-cors"]) {
+        if let mode = try dictionary.string("mode", allowed: ["navigate", "cors", "same-origin", "no-cors"]) {
             options.mode = mode
         }
-        _ = try string("priority", allowed: ["auto", "high", "low"])
-        if let redirect = try string("redirect", allowed: ["follow", "error", "manual"]) {
+        _ = try dictionary.string("priority", allowed: ["auto", "high", "low"])
+        if let redirect = try dictionary.string("redirect", allowed: ["follow", "error", "manual"]) {
             options.redirect = redirect
         }
-        let referrer = try string("referrer")
-        let policy = try string("referrerPolicy")
+        let referrer = try dictionary.string("referrer")
+        let policy = try dictionary.string("referrerPolicy")
         if let policy, !policy.isEmpty, ReferrerPolicy(rawValue: policy) == nil {
             throw JSError.type("Invalid referrer policy")
         }
-        let parent = try field("signal") ?? source?.signal ?? .null
+        let parent = try dictionary.field("signal") ?? source?.signal ?? .null
         let sourceSignal: ScriptAbortSignal?
         if case .null = parent {
             sourceSignal = nil
         } else {
             sourceSignal = try ScriptAbortSignal.require(parent, in: context)
         }
-        if let window = try field("window") {
+        if let window = try dictionary.field("window") {
             guard case .null = window else { throw JSError.type("Invalid request window") }
         }
 
@@ -139,7 +146,7 @@ final class ScriptRequest: JSReferenceHolder {
             url = record.href
             blob = record.get(.protocol) == "blob:" ? environment.policy.blobURLs.resolve(record.href) : nil
         }
-        if hasOptions {
+        if !dictionary.isEmpty {
             options.referrer = "about:client"
             options.referrerPolicy = policy.flatMap(ReferrerPolicy.init(rawValue:))
         }
@@ -198,7 +205,7 @@ final class ScriptRequest: JSReferenceHolder {
         events: EventInterfaces,
         streams: ScriptStreams.Readable,
         headers: JSObject,
-        blobPrototype: ScriptBlob.Prototypes,
+        bodyPrototypes: ScriptBlob.Prototypes,
         settings: @escaping () -> Settings
     ) {
         let make = {
@@ -256,7 +263,7 @@ final class ScriptRequest: JSReferenceHolder {
         ScriptHeaders.installGetter(on: interface, prototype: headers, in: context) {
             try require($0).headers
         }
-        ScriptBodyInit.installReaders(on: interface, in: context, blobPrototype: blobPrototype) {
+        ScriptBodyInit.installReaders(on: interface, in: context, bodyPrototypes: bodyPrototypes) {
             receiver,
             complete in
             let request = try require(receiver)

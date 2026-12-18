@@ -192,7 +192,7 @@ final class ScriptResponse {
         in context: JSContext,
         streams: ScriptStreams.Readable,
         headers headerPrototype: JSObject,
-        blobPrototype: ScriptBlob.Prototypes
+        bodyPrototypes: ScriptBlob.Prototypes
     ) {
         let interface = context.installHostInterface("Response", length: 0) {
             [weak context] object, arguments in
@@ -220,7 +220,7 @@ final class ScriptResponse {
         ScriptHeaders.installGetter(on: interface, prototype: headerPrototype, in: context) {
             try Self.require($0).headers
         }
-        ScriptBodyInit.installReaders(on: interface, in: context, blobPrototype: blobPrototype) {
+        ScriptBodyInit.installReaders(on: interface, in: context, bodyPrototypes: bodyPrototypes) {
             receiver,
             complete in
             let response = try Self.require(receiver)
