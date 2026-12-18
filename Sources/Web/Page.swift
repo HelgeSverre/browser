@@ -406,6 +406,10 @@ public final class Page {
 
     public typealias ProgressHandler = @Sendable (LoadProgress) async -> Void
 
+    /// A view may show immutable paint commands while the new document is still
+    /// private to its loader. Input and history belong to the committed page.
+    package typealias LoadingPreview = @MainActor @Sendable (DisplayList, Double) -> Void
+
     /// A successful handoff leaves the previous document in place.
     public struct DownloadStarted: Error {
         public let download: Download
@@ -461,6 +465,7 @@ public final class Page {
         replacing entry: NavigationHistory.Entry? = nil,
         restoring: Bool = false,
         observeIcons: Bool = false,
+        preview: LoadingPreview? = nil,
         waitingFor completion: LoadCompletion = .interactive,
         isolation: isolated (any Actor)? = #isolation,
         progress: @escaping ProgressHandler = { _ in }
@@ -485,6 +490,7 @@ public final class Page {
                 screen: screen,
                 downloadFolder: downloadFolder,
                 progress: progress,
+                preview: target == url ? preview : nil,
                 navigation: attempt,
                 history: history,
                 replacing: entry,
@@ -531,6 +537,7 @@ public final class Page {
         screen: ScreenMetrics?,
         downloadFolder: URL?,
         progress: @escaping ProgressHandler,
+        preview: LoadingPreview?,
         navigation: NetworkLog.Navigation?,
         history: NavigationHistory,
         replacing entry: NavigationHistory.Entry?,
@@ -586,6 +593,7 @@ public final class Page {
             viewport: viewport,
             screen: screen,
             network: network,
+            preview: response.url == url ? preview : nil,
             progress: progress,
             timeOrigin: timeOrigin,
             waitingFor: completion
@@ -628,6 +636,7 @@ public final class Page {
         viewport: LayoutViewport?,
         screen: ScreenMetrics?,
         network: DocumentNetwork,
+        preview: LoadingPreview? = nil,
         progress: ProgressHandler = { _ in },
         timeOrigin: ContinuousClock.Instant,
         waitingFor completion: LoadCompletion = .interactive,
@@ -643,6 +652,7 @@ public final class Page {
                 referrerHeaders: response.headerValues(for: "Referrer-Policy"),
                 embedderPolicy: response.headerValues(for: "Cross-Origin-Embedder-Policy").first,
                 network: network,
+                preview: preview,
                 progress: progress,
                 timeOrigin: timeOrigin,
                 waitingFor: completion,
@@ -660,6 +670,7 @@ public final class Page {
         referrerHeaders: [String],
         embedderPolicy: String?,
         network: DocumentNetwork,
+        preview: LoadingPreview? = nil,
         progress: ProgressHandler = { _ in },
         timeOrigin: ContinuousClock.Instant? = nil,
         waitingFor completion: LoadCompletion = .interactive,
@@ -806,6 +817,32 @@ public final class Page {
             linkedSheetPreparation = LinkedSheetPreparation(inputs, viewportWidth: viewportWidth)
         }
         defer { linkedSheetPreparation = nil }
+        // Parser scripts and the interactive readystatechange handler have
+        // run. A deferred download can still hold DOMContentLoaded indefinitely.
+        // Use the normal layout and timeline but install no paint observers.
+        if let preview, case .interactive = completion, let viewport,
+            viewport.size.width > 0, viewport.size.height > 0,
+            location.pending == nil, navigation == nil,
+            deferred.contains(where: { node, script, _ in
+                guard case .external(let path) = script.source else { return false }
+                return !path.isEmpty && node.nodeDocument === document
+            }),
+            let body = document.firstElementChild?.children.first(where: { $0.tag == "body" }),
+            body.children.contains(where: { child in
+                if child.isElement { return child.tag != "script" && child.tag != "style" }
+                return child.tag == "#text" && child.data.contains { !$0.isWhitespace }
+            })
+        {
+            try Task.checkCancellation()
+            let layout = buildLayout(
+                viewport: viewport.size,
+                scale: viewport.scale,
+                scrollbarStyle: viewport.scrollbarStyle
+            )
+            let list = layout.paint(scroll: viewport.scroll).displayList
+            try Task.checkCancellation()
+            await preview(list, viewport.scale)
+        }
         if let bridge {
             for (node, script, policy) in deferred where node.nodeDocument === document {
                 try await execute(

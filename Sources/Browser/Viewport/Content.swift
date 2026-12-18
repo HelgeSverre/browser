@@ -110,6 +110,7 @@ actor Content {
         history committed: NavigationHistory? = nil,
         replacing entry: NavigationHistory.Entry? = nil,
         downloadFolder: URL? = nil,
+        preview: Page.LoadingPreview? = nil,
         progress: @escaping Page.ProgressHandler = { _ in }
     ) async throws -> Navigation {
         try Task.checkCancellation()
@@ -156,6 +157,7 @@ actor Content {
             replacing: target,
             restoring: traversing || reload,
             observeIcons: true,
+            preview: preview,
             isolation: self,
             progress: progress
         )

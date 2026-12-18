@@ -30,6 +30,7 @@ final class BrowserTab: Hashable {
     private let downloads: DownloadList
     private var history = NavigationHistory()
     private(set) var loading: Task<Void, Never>?
+    private var previewDraw: Task<Void, Never>?
     private(set) var icon: NSImage?
     private var iconTask: Task<Void, Never>?
     private(set) var progress = Page.LoadProgress.requesting
@@ -63,7 +64,11 @@ final class BrowserTab: Hashable {
     }
     /// The tab's draft of the window's address field.
     var addressText = "" {
-        didSet { if addressText != oldValue { host?.tab(self, changed: .address) } }
+        didSet {
+            guard addressText != oldValue else { return }
+            dismissPreview()
+            host?.tab(self, changed: .address)
+        }
     }
     /// The host records the user's own focus moves here without being told back.
     /// The tab's requests go through `request(_:)`.
@@ -157,6 +162,7 @@ final class BrowserTab: Hashable {
         }
         loading?.cancel()
         loading = nil
+        dismissPreview()
         if load == .loading { load = .idle }
         observeDocument(nil)
         viewport.stop()
@@ -293,6 +299,7 @@ final class BrowserTab: Hashable {
     private func show(_ page: InternalPage, replacing entry: NavigationHistory.Entry?) {
         loading?.cancel()
         loading = nil
+        dismissPreview()
         awaitsRestoredLoad = false
         // Unloading ends the document's tasks and timers, so it can no longer retitle the tab.
         observeDocument(nil)
@@ -322,8 +329,33 @@ final class BrowserTab: Hashable {
 
     private func updateProgress(_ stage: Page.LoadProgress) {
         guard !Task.isCancelled, stage != progress else { return }
+        if stage == .requesting { dismissPreview() }
         progress = stage
         host?.tab(self, changed: .load)
+    }
+
+    /// Only cover an empty viewport or the start page. A previous web
+    /// document, its URL and its interactive surface stay together.
+    private func loadingPreview(for url: URL) -> Page.LoadingPreview? {
+        guard page == .start || current == nil, host?.selectedTab === self else { return nil }
+        return { [weak self] list, scale in
+            guard let self, !Task.isCancelled, addressText == url.absoluteString, host?.selectedTab === self
+            else { return }
+            previewDraw = Task { [weak self, viewport] in
+                guard !Task.isCancelled else { return }
+                await viewport.presentLoading(list, scale: scale)
+                guard let self, !Task.isCancelled, viewport.hasLoadingPreview else { return }
+                if page == .start { page = nil }
+            }
+        }
+    }
+
+    private func dismissPreview() {
+        guard let previewDraw else { return }
+        previewDraw.cancel()
+        self.previewDraw = nil
+        viewport.stopLoadingPreview()
+        if current == InternalPage.start.url { page = .start }
     }
 
     private func navigate(
@@ -336,10 +368,12 @@ final class BrowserTab: Hashable {
             return
         }
         loading?.cancel()
+        dismissPreview()
         awaitsRestoredLoad = false
         viewport.pausePageTasks()
-        // An internal page stays in front, with the keyboard, until the document has loaded.
+        // Transfer focus from an internal page only after a successful load.
         if page == nil { request(.page) }
+        let startedOnInternalPage = page != nil
         progress = .requesting
         load = .loading
         let folder = profile.settings.value.downloadDirectory
@@ -347,6 +381,7 @@ final class BrowserTab: Hashable {
         let startingAddressInteraction = addressInteraction
         let initialViewport = viewport.initialLayoutViewport
         let initialScreen = viewport.initialScreenMetrics
+        let preview = loadingPreview(for: url)
         loading = Task { [weak self, content = viewport.content, history] in
             do {
                 let page = try await content.navigate(
@@ -356,15 +391,18 @@ final class BrowserTab: Hashable {
                     screen: initialScreen,
                     history: history,
                     replacing: entry,
-                    downloadFolder: folder
+                    downloadFolder: folder,
+                    preview: preview
                 ) { [weak self] stage in
                     await self?.updateProgress(stage)
                 }
                 guard let self, !Task.isCancelled else { return }
+                previewDraw?.cancel()
+                previewDraw = nil
                 self.history = page.history
                 observeDocument(page)
                 showConsole(of: page.console)
-                if self.page != nil {
+                if startedOnInternalPage {
                     let shouldFocusPage = addressInteraction == startingAddressInteraction
                     self.page = nil
                     if shouldFocusPage { request(.page) }
@@ -380,12 +418,14 @@ final class BrowserTab: Hashable {
                     transfer.download.cancel()
                     return
                 }
+                dismissPreview()
                 downloads.add(transfer.download)
                 load = .idle
                 if addressText == url.absoluteString { revertAddress() }
                 if page == nil { viewport.resumePageTasks() }
             } catch {
                 guard let self, !Task.isCancelled else { return }
+                dismissPreview()
                 // The page that stays in place is a document unless an internal page is shown.
                 if self.page == nil { viewport.resumePageTasks() }
                 fail(error)
