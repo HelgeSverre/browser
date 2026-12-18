@@ -68,6 +68,8 @@ test("template substitutions distinguish regex delimiters from division", () => 
     expect(matches()).toBe(true);
     const select = (value = `)${/=/.test("=")}`) => value;
     expect(select()).toBe(")true");
+    let assigned;
+    expect((assigned = `match=${/[}]/.test("}")}`) + "!").toBe("match=true!");
     const value = `value=${/"/.test("x")}`;
     expect(value).toBe("value=false");
     expect(`nested=${`${ /[}"/]{2}\/x/.test('}"/x') }`}/${12 / 3}`).toBe("nested=true/4");
