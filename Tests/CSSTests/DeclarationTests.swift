@@ -74,7 +74,7 @@ struct DeclarationTests {
         let parsed = StyleSheet.parseAuthorSheet(
             #"""
             .subject { c\6Flor: red !\69mportant; color: green;
-              --note: 💡; MISS\49NG: 1;
+              --note: \💡; /* ; */ MISS\49NG: 1;
               --\31Tone: blue; --\31tone: green; background-color: var(--\31Tone); }
             """#,
             viewportWidth: 800
@@ -85,7 +85,8 @@ struct DeclarationTests {
 
         let style = sheet.style(for: node)
 
-        #expect(warnings == ["missing@2:15"])
+        #expect(warnings == ["missing@2:24"])
+        #expect(style["--note"] == #"\💡"#)
         #expect(style["color"] == "red")
         #expect(style["background-color"] == "blue")
     }
