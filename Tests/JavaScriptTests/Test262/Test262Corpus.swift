@@ -3,6 +3,18 @@ import Foundation
 
 /// The pinned Test262 files under `agent/specs/ecma/test262` and the records kept beside them.
 struct Test262Corpus {
+    /// Give both corpus runners the document executor's stack space. System
+    /// worker stacks vary by host and can hit the native guard on valid input.
+    static func onDocumentStack<Value: Sendable>(
+        _ run: @escaping @Sendable () throws -> Value
+    ) async throws -> Value {
+        try await withCheckedThrowingContinuation { continuation in
+            let thread = Thread { continuation.resume(with: Swift.Result { try run() }) }
+            thread.stackSize = 8 * 1024 * 1024
+            thread.start()
+        }
+    }
+
     struct Scenario: Hashable, Sendable {
         /// Path below the `test` directory, such as `language/expressions/void/S11.4.2_A1.js`.
         var path: String
