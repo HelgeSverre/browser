@@ -332,12 +332,12 @@ extension Engine {
                 grow(&minimum, toFit: length, at: slot.column, span: slot.columnSpan, spacing: spacing)
                 grow(&maximum, toFit: length, at: slot.column, span: slot.columnSpan, spacing: spacing)
             case .percentage where !fixed, nil where !fixed:
-                // Round each cell's intrinsic measures up to a CSS layout unit before
+                // Round each cell's intrinsic measures up to a layout unit before
                 // sharing them across columns. Glyph advances can lie between units.
                 let minimumContribution = minimumIntrinsicWidth(of: slot.cell, width: available)
-                    .layoutUnit(.up)
+                    .layoutUnit(.up, scale: scale)
                 let maximumContribution = intrinsic(slot.cell, width: available, percentagesAreAuto: true)
-                    .layoutUnit(.up)
+                    .layoutUnit(.up, scale: scale)
                 grow(
                     &minimum,
                     toFit: minimumContribution,

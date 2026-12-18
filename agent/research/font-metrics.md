@@ -60,6 +60,27 @@ Repeated full tests also exposed parallel cold descriptor queries stalled in the
 
 Before the coverage sweep, Chrome still differed in 1,546 pixels across the four samples. The baseline comparison does not establish equivalent shaping, hinting or antialiasing in other fonts.
 
+### Matching the capture scale
+
+For a 2× comparison pass `--scale 2` to both `Snapshot` and the Chrome capture tool.
+The tool sets the process scale and the emulated viewport scale together. The viewport
+dimensions are in CSS pixels. Chrome's DOM snapshot bounds in this configuration are in
+backing pixels. Divide them by the recorded scale before comparing with a CSS trace.
+
+For [#879](https://github.com/HelgeSverre/browser/issues/879), a zero-height inline block
+after the text in a 24px line gave these baseline offsets in CSS pixels. The Mac's
+displays reported 1×. The 2× run used a forced 2× scale in headless Chrome.
+
+| Font | 1× | 2× | 1× process with only the viewport emulated at 2× |
+| --- | ---: | ---: | ---: |
+| 13px Menlo | 16 | 16.5 | 16 |
+| 19px Menlo | 19 | 18.5 | 19 |
+
+Emulating only the viewport scales the already rounded baseline. The resulting shift
+is one backing pixel in opposite directions for these two sizes. With the scales
+matched, Browser and Chrome agree on baselines for both plain and span-wrapped text
+at 13, 14, 16 and 19px in Menlo, Arial and Verdana.
+
 ## Glyph coverage sweep
 
 A separate 220 × 112 CSS pixel probe draws `Hpxq0` in 17px regular system UI at integral and fractional origins, with light text on a dark background and under a clip. Capture it as above, setting both the emulated and forced device scale factors to the requested scale. Compare the sum of the absolute differences in each RGB channel. At 1× the original error was 133,533. Enabling subpixel positioning and disabling subpixel quantization and smoothing reduced it to 65,298.
