@@ -38,6 +38,7 @@ public struct Response: Sendable {
     /// Fetch's internal response policy applies even when CORS does not expose the header to script.
     package let referrerPolicy: ReferrerPolicy?
     public let navigationContext: NavigationContext
+    package fileprivate(set) var navigationTiming: NavigationFetchTiming?
     package var acceptedClientHints: Set<ClientHint> = []
     package fileprivate(set) var redirected = false
     package fileprivate(set) var crossedOrigin = false
@@ -251,7 +252,8 @@ public actor BrowserSession {
         inspector: NetworkLog.Source? = nil,
         formPost: FormPost? = nil,
         opaqueInitiator: Bool = false,
-        clientHints: ClientHintContext? = nil
+        clientHints: ClientHintContext? = nil,
+        timingForDocument: Bool = false
     ) async throws -> Response {
         // An off-site child cannot submit with the top-level document's
         // SameSite privileges, even when the action points back to that site.
@@ -278,7 +280,8 @@ public actor BrowserSession {
             referrer: initiator.map { RequestReferrer($0, policy: referrerPolicy) },
             maxBytes: maxBytes,
             inspector: inspector,
-            clientHints: clientHints
+            clientHints: clientHints,
+            timingForDocument: timingForDocument
         ).response
     }
 
@@ -480,13 +483,17 @@ public actor BrowserSession {
         streaming: Bool = false,
         maxBytes: Int = .max,
         inspector: NetworkLog.Source?,
-        clientHints context: ClientHintContext?
+        clientHints context: ClientHintContext?,
+        timingForDocument: Bool = false
     ) async throws -> Transfer {
         let cookieSite = site.flatMap(schemefulSite)
         let requiresHTTPS = kind == .subresource && secureContext?.scheme?.lowercased() == "https"
         var hints = context ?? (kind == .navigation ? .navigation : nil)
         hints?.network = networkHints
-        var restarted = false
+        let document = kind == .navigation || timingForDocument
+        var restartTime: ContinuousClock.Instant?
+        var redirectStart: ContinuousClock.Instant?
+        var redirectEnd: ContinuousClock.Instant?
         var current = url
         var crossedSite = cookieSite == nil
         var redirects = 0
@@ -514,7 +521,7 @@ public actor BrowserSession {
                 guard requestPolicy?.allows(current) ?? true else { throw BrowserSessionError.policyRejected }
                 var request = URLRequest(
                     url: current,
-                    cachePolicy: restarted ? .reloadIgnoringLocalCacheData : cachePolicy
+                    cachePolicy: restartTime != nil ? .reloadIgnoringLocalCacheData : cachePolicy
                 )
                 request.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
                 request.httpShouldHandleCookies = false
@@ -569,9 +576,11 @@ public actor BrowserSession {
                     hop: hop,
                     streaming: streaming,
                     allowCaching: script?.cacheMode != .noStore,
-                    networkHints: hints?.network
+                    networkHints: hints?.network,
+                    timingForDocument: document
                 )
                 let task = session.dataTask(with: request)
+                let fetchStart = ContinuousClock.now
                 let result = try await collector.load(task)
                 let http = result.response
                 let awaitingDecision = streaming || result.pending != nil
@@ -605,11 +614,13 @@ public actor BrowserSession {
                     )
                     // Client Hints Infrastructure §4.2 restarts the entire navigation
                     // once. Never replay a POST, even after it redirected to GET.
-                    if restart && !restarted && form == nil,
+                    if restart && restartTime == nil && form == nil,
                         session.configuration.requestCachePolicy != .returnCacheDataDontLoad
                     {
                         hop?.finish(received ?? response)
-                        restarted = true
+                        restartTime = .now
+                        redirectStart = nil
+                        redirectEnd = nil
                         current = url
                         currentReferrer = referrer
                         crossedSite = cookieSite == nil
@@ -634,6 +645,16 @@ public actor BrowserSession {
                 guard let redirected = redirectURL(from: http, relativeTo: current) else {
                     response.redirected = redirects > 0
                     response.crossedOrigin = crossedOrigin
+                    if document, !awaitingDecision {
+                        response.navigationTiming = NavigationFetchTiming(
+                            restart: restartTime,
+                            redirectStart: crossedOrigin ? nil : redirectStart,
+                            redirectEnd: crossedOrigin ? nil : redirectEnd,
+                            redirectCount: crossedOrigin ? 0 : redirects,
+                            fetchStart: fetchStart,
+                            result: result
+                        )
+                    }
                     if awaitingDecision {
                         // Hand off only after policy and cookie processing. The collector
                         // owns the inspector hop until the body finishes or is cancelled.
@@ -647,6 +668,8 @@ public actor BrowserSession {
                     return Transfer(response: response, task: task, collector: collector)
                 }
                 redirects += 1
+                if redirectStart == nil { redirectStart = fetchStart }
+                redirectEnd = result.responseEnd
                 if (method == "POST" && [301, 302].contains(response.status))
                     || (response.status == 303 && method != "GET" && method != "HEAD")
                 {

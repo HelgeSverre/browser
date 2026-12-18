@@ -40,6 +40,9 @@ final class ResponseCollector: NSObject, URLSessionDataDelegate {
         let data: Data
         let response: HTTPURLResponse
         var pending: PendingDownload?
+        var responseStart: ContinuousClock.Instant?
+        var responseEnd = ContinuousClock.now
+        var transaction: URLSessionTaskTransactionMetrics?
     }
 
     private static let chunkSize = 64 * 1024
@@ -59,6 +62,7 @@ final class ResponseCollector: NSObject, URLSessionDataDelegate {
         var writer: DownloadWriter?
         var preview = Data()
         var metrics: URLSessionTaskMetrics?
+        var responseStart: ContinuousClock.Instant?
 
         mutating func read() -> Data {
             let size = min(body.count, chunkSize)
@@ -76,6 +80,7 @@ final class ResponseCollector: NSObject, URLSessionDataDelegate {
     private let streaming: Bool
     private let allowCaching: Bool
     private let networkHints: NetworkHints?
+    private let timingForDocument: Bool
     private let transfer = Mutex(Transfer())
 
     init(
@@ -85,7 +90,8 @@ final class ResponseCollector: NSObject, URLSessionDataDelegate {
         hop: NetworkLog.Hop?,
         streaming: Bool,
         allowCaching: Bool = true,
-        networkHints: NetworkHints? = nil
+        networkHints: NetworkHints? = nil,
+        timingForDocument: Bool = false
     ) {
         self.downloadFolder = downloadFolder
         self.transfers = transfers
@@ -94,6 +100,7 @@ final class ResponseCollector: NSObject, URLSessionDataDelegate {
         self.streaming = streaming
         self.allowCaching = allowCaching
         self.networkHints = networkHints
+        self.timingForDocument = timingForDocument
     }
 
     func load(_ task: URLSessionDataTask) async throws -> Received {
@@ -188,6 +195,7 @@ final class ResponseCollector: NSObject, URLSessionDataDelegate {
         didReceive response: URLResponse,
         completionHandler: @escaping @Sendable (URLSession.ResponseDisposition) -> Void
     ) {
+        if timingForDocument { transfer.withLock { $0.responseStart = .now } }
         var pending: PendingDownload?
         if let downloadFolder, let http = response as? HTTPURLResponse, http.isDownload {
             // Attachments stream to disk outside any caller's in-memory size limit.
@@ -263,7 +271,7 @@ final class ResponseCollector: NSObject, URLSessionDataDelegate {
         didFinishCollecting metrics: URLSessionTaskMetrics
     ) {
         hop?.collect(metrics)
-        if networkHints != nil {
+        if networkHints != nil || timingForDocument {
             transfer.withLock { if !$0.closed { $0.metrics = metrics } }
         }
     }
@@ -273,6 +281,7 @@ final class ResponseCollector: NSObject, URLSessionDataDelegate {
     }
 
     private func finish(_ task: URLSessionTask, error: Error?, cancel: Bool = false) {
+        let end = ContinuousClock.now
         let completed = transfer.withLock { state -> Transfer? in
             if cancel && !state.body.isEmpty {
                 state.body = Data()
@@ -322,7 +331,15 @@ final class ResponseCollector: NSObject, URLSessionDataDelegate {
         } else {
             if let head = completed.head {
                 if let http = task.response as? HTTPURLResponse {
-                    head.resume(returning: Received(data: completed.body, response: http))
+                    head.resume(
+                        returning: Received(
+                            data: completed.body,
+                            response: http,
+                            responseStart: completed.responseStart,
+                            responseEnd: end,
+                            transaction: timingForDocument ? completed.metrics?.transactionMetrics.last : nil
+                        )
+                    )
                 } else {
                     head.resume(throwing: BrowserSessionError.nonHTTPResponse(task.response?.url))
                 }
