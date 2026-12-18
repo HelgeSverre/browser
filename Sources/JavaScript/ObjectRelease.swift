@@ -8,7 +8,7 @@ import Foundation
 /// per-thread queue. The first holder destroyed on a thread drains that queue, and every holder
 /// destroyed while it drains only adds its own references, so the depth stays constant.
 enum JSRelease {
-    final class Queue {
+    private final class Queue {
         var draining = false
         var objects: [JSObject.Remains] = []
         var scopes: [JSScope.Remains] = []
@@ -16,18 +16,34 @@ enum JSRelease {
 
     /// Each thread owns one queue. A holder can be destroyed on whichever thread drops its last
     /// reference, and a queue is never shared.
-    private static let key: pthread_key_t = {
+    private static let key: pthread_key_t? = {
         var key = pthread_key_t()
-        pthread_key_create(&key) { Unmanaged<Queue>.fromOpaque($0).release() }
-        return key
+        let status = pthread_key_create(&key) { Unmanaged<Queue>.fromOpaque($0).release() }
+        return status == 0 ? key : nil
     }()
 
     private static var queue: Queue {
+        guard let key else { return fallbackQueue }
         if let raw = pthread_getspecific(key) {
             return Unmanaged<Queue>.fromOpaque(raw).takeUnretainedValue()
         }
         let queue = Queue()
-        pthread_setspecific(key, Unmanaged.passRetained(queue).toOpaque())
+        let retained = Unmanaged.passRetained(queue)
+        guard pthread_setspecific(key, retained.toOpaque()) == 0 else {
+            retained.release()
+            return fallbackQueue
+        }
+        return queue
+    }
+
+    // A process can exhaust its pthread keys. Do not read an uninitialized
+    // key or fall back to recursive destruction when that happens.
+    private static var fallbackQueue: Queue {
+        let dictionary = Thread.current.threadDictionary
+        let name = "JavaScript.JSRelease.Queue"
+        if let existing = dictionary[name] as? Queue { return existing }
+        let queue = Queue()
+        dictionary[name] = queue
         return queue
     }
 
@@ -48,104 +64,20 @@ enum JSRelease {
     private static func drain(_ queue: Queue) {
         guard !queue.draining else { return }
         queue.draining = true
-        defer { queue.draining = false }
+        // Reuse ordinary single-entry storage, but don't pin the expanded
+        // buffers from a wide graph for the lifetime of the thread.
+        let objectCapacity = queue.objects.capacity
+        let scopeCapacity = queue.scopes.capacity
+        defer {
+            if queue.objects.capacity > objectCapacity { queue.objects = [] }
+            if queue.scopes.capacity > scopeCapacity { queue.scopes = [] }
+            queue.draining = false
+        }
         // Releasing an entry can destroy holders that add entries of either kind.
         while true {
             if queue.objects.popLast() != nil { continue }
             if queue.scopes.popLast() != nil { continue }
             return
-        }
-    }
-}
-
-extension JSObject {
-    /// The references an object holds to other script values, and to the records that hold more.
-    /// A record moves whole: destroying it inside the drain loop releases its contents at the
-    /// same constant depth.
-    struct Remains {
-        var storage: [JSString: JSProperty] = [:]
-        var symbolStorage: [JSSymbol: JSProperty] = [:]
-        var privateElements: [JSPrivateName: JSProperty] = [:]
-        var elements: [JSValue] = []
-        var prototype: JSObject?
-        var homeObject: JSObject?
-        var primitive: JSValue?
-        var callable: JSCallable?
-        var parameterScope: JSScope?
-        var hostState: AnyObject?
-        var captures: (any JSReferenceHolder)?
-        var classElements: JSClassElements?
-        var iteration: JSIterationState?
-        var generator: JSGeneratorExecution?
-        var regExpIteration: JSRegExpIteration?
-        var collection: JSCollection?
-        var weakCollection: JSWeakCollection?
-        var promise: JSPromise?
-        var proxy: JSProxy?
-
-        /// Takes the references out of `object`. Returns nil for an object that holds none.
-        init?(taking object: JSObject) {
-            guard
-                !object.storage.isEmpty || !object.symbolStorage.isEmpty
-                    || !object.privateElements.isEmpty || !object.elements.isEmpty
-                    || object.prototype != nil || object.homeObject != nil || object.primitive != nil
-                    || object.callable != nil || object.parameterScope != nil
-                    || object.hostState != nil || object.captures != nil
-                    || object.classElements != nil || object.iteration != nil
-                    || object.generator != nil || object.regExpIteration != nil
-                    || object.collection != nil || object.weakCollection != nil
-                    || object.promise != nil || object.proxy != nil
-            else { return nil }
-            swap(&storage, &object.storage)
-            swap(&symbolStorage, &object.symbolStorage)
-            swap(&privateElements, &object.privateElements)
-            swap(&elements, &object.elements)
-            swap(&prototype, &object.prototype)
-            swap(&homeObject, &object.homeObject)
-            swap(&primitive, &object.primitive)
-            swap(&callable, &object.callable)
-            swap(&parameterScope, &object.parameterScope)
-            swap(&hostState, &object.hostState)
-            swap(&captures, &object.captures)
-            swap(&classElements, &object.classElements)
-            swap(&iteration, &object.iteration)
-            swap(&generator, &object.generator)
-            swap(&regExpIteration, &object.regExpIteration)
-            swap(&collection, &object.collection)
-            swap(&weakCollection, &object.weakCollection)
-            swap(&promise, &object.promise)
-            swap(&proxy, &object.proxy)
-        }
-    }
-}
-
-extension JSScope {
-    /// The references a scope holds to other script values.
-    struct Remains {
-        var parent: JSScope?
-        var bindings: [JSString: Binding] = [:]
-        var resources: [JSDisposableResource] = []
-        var object: JSObject?
-        var thisValue: JSValue?
-        var importMeta: JSObject?
-        var function: JSObject?
-        var newTarget: JSObject?
-
-        /// Takes the references out of `scope`. Returns nil for a scope that holds none.
-        init?(taking scope: JSScope) {
-            guard
-                scope.parent != nil || !scope.bindings.isEmpty || !scope.resources.isEmpty
-                    || scope.object != nil || scope.thisValue != nil || scope.importMeta != nil
-                    || scope.function != nil || scope.newTarget != nil
-            else { return nil }
-            swap(&parent, &scope.parent)
-            swap(&bindings, &scope.bindings)
-            swap(&resources, &scope.resources)
-            swap(&object, &scope.object)
-            swap(&thisValue, &scope.thisValue)
-            swap(&importMeta, &scope.importMeta)
-            swap(&function, &scope.function)
-            swap(&newTarget, &scope.newTarget)
         }
     }
 }

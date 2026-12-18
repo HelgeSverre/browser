@@ -1058,6 +1058,20 @@ struct JavaScriptTests {
         #expect(try context.evaluate("[1, 2, 3].map(value => value * 2).join()").description == "2,4,6")
     }
 
+    @Test("live property callbacks release every link when their owning object goes away")
+    func releasesLivePropertyChains() {
+        var head: JSObject? = JSObject()
+        weak let tail = head
+        for _ in 0..<50_000 {
+            let link = JSObject()
+            link.defineLiveProperties(keys: { ["item"] }, value: { [head] _ in head.map(JSValue.object) })
+            head = link
+        }
+        #expect(tail != nil)
+        head = nil
+        #expect(tail == nil)
+    }
+
     @Test("a live generator keeps its locals across collection and releases delivered values")
     func cyclePassKeepsGeneratorLocals() throws {
         let context = JSContext()
