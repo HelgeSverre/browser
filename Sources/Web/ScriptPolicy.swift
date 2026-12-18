@@ -136,8 +136,9 @@ struct ScriptPolicy: Sendable {
     func allowsResolvedBlobScript(_ response: Response, workerEntry: WorkerOptions? = nil) -> Bool {
         let lists = workerEntry == nil ? sourceLists : workerLists
         guard
-            lists.allSatisfy({
-                $0.allowsExternal(response.url, documentURL: documentURL, resolvedBlob: true)
+            lists.allSatisfy({ list in
+                if workerEntry == nil && list.strictDynamic { return false }
+                return list.allowsExternal(response.url, documentURL: documentURL, resolvedBlob: true)
             })
         else { return false }
         // HTML's classic worker MIME check is specific to HTTP(S). Fetch
@@ -264,13 +265,39 @@ struct ScriptPolicy: Sendable {
 struct CSPSourceList: Sendable, Equatable {
     let tokens: [String]
 
-    /// CSP §6.7.2.3. The base64-value grammar constrains the alphabet, but
-    /// the comparison is case-sensitive and does not decode the payload.
+    /// CSP §2.3.1. Only complete nonce and hash expressions suppress
+    /// unsafe-inline. Their base64 values are compared without decoding.
+    private static func authorization(_ source: String) -> (kind: String, value: Substring)? {
+        guard source.first == "'", source.last == "'", let dash = source.firstIndex(of: "-") else {
+            return nil
+        }
+        let kind = source[..<dash].dropFirst().lowercased()
+        guard kind == "nonce" || kind == "sha256" || kind == "sha384" || kind == "sha512" else {
+            return nil
+        }
+        let value = source[source.index(after: dash)...].dropLast()
+        let payload = value.utf8.prefix { byte in
+            switch byte {
+            case 65...90, 97...122, 48...57, 43, 47, 45, 95: true
+            default: false
+            }
+        }
+        let padding = value.utf8[payload.endIndex...]
+        guard !payload.isEmpty, padding.count <= 2, padding.allSatisfy({ $0 == 61 }) else { return nil }
+        return (kind, value)
+    }
+
+    fileprivate var strictDynamic: Bool {
+        tokens.contains { $0.lowercased() == "'strict-dynamic'" }
+    }
+
     func matchesNonce(_ nonce: String?) -> Bool {
-        guard let nonce, nonce.wholeMatch(of: /[a-zA-Z0-9+\/_-]+={0,2}/) != nil else { return false }
+        guard let nonce, !nonce.isEmpty else { return false }
         return tokens.contains { source in
-            source.hasSuffix("'") && source.prefix(7).lowercased() == "'nonce-"
-                && source.dropFirst(7).dropLast().utf8.elementsEqual(nonce.utf8)
+            guard let expression = Self.authorization(source), expression.kind == "nonce" else {
+                return false
+            }
+            return expression.value.utf8.elementsEqual(nonce.utf8)
         }
     }
 
@@ -278,27 +305,18 @@ struct CSPSourceList: Sendable, Equatable {
         if matchesNonce(nonce) { return true }
         // URL sources cannot authorize parser scripts under strict-dynamic.
         // Propagation of trust to dynamically inserted scripts is unsupported.
-        guard !tokens.contains(where: { $0.lowercased() == "'strict-dynamic'" }) else { return false }
-        return tokens.contains { cspSourceMatches($0, url: url, documentURL: documentURL) }
+        return !strictDynamic && allowsExternal(url, documentURL: documentURL)
     }
 
     var allowsInline: Bool {
-        guard !requiresUnsupportedAuthorization else { return false }
+        guard !strictDynamic, !tokens.contains(where: { Self.authorization($0) != nil }) else { return false }
         return tokens.contains { $0.caseInsensitiveCompare("'unsafe-inline'") == .orderedSame }
     }
 
     func allowsExternal(_ url: URL, documentURL: URL, resolvedBlob: Bool = false) -> Bool {
-        guard !requiresUnsupportedAuthorization else { return false }
-        return tokens.contains {
+        tokens.contains {
             (resolvedBlob && $0.lowercased() == "'self'")
                 || cspSourceMatches($0, url: url, documentURL: documentURL)
-        }
-    }
-
-    private var requiresUnsupportedAuthorization: Bool {
-        tokens.contains {
-            let token = $0.lowercased()
-            return token.hasPrefix("'nonce-") || token.hasPrefix("'sha") || token == "'strict-dynamic'"
         }
     }
 }
