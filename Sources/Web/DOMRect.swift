@@ -4,11 +4,24 @@ import Layout
 
 /// Geometry Interfaces stores signed dimensions. The derived edges follow edits
 /// to mutable DOMRects without changing layout or another caller's snapshot.
-private struct Rectangle: GeometryValue {
+struct Rectangle: GeometryValue {
     var x: Double
     var y: Double
     var width: Double
     var height: Double
+
+    static var fields: [(String, WritableKeyPath<Rectangle, Double>)] {
+        [("x", \.x), ("y", \.y), ("width", \.width), ("height", \.height)]
+    }
+
+    static func dictionary(_ input: JSValue, in context: JSContext) throws -> Rectangle {
+        try GeometrySnapshot.dictionary(
+            input,
+            in: context,
+            defaults: Rectangle(.zero),
+            members: fields.sorted { $0.0 < $1.0 }
+        )
+    }
 
     var left: Double { (x + width).isNaN ? .nan : min(x, x + width) }
     var top: Double { (y + height).isNaN ? .nan : min(y, y + height) }
@@ -38,7 +51,7 @@ private final class RectangleList {
 struct RectangleInterfaces {
     private let context: JSContext
     private let immutable: JSObject
-    private let mutable: JSObject
+    let mutable: JSObject
     private let list: JSObject
 
     @discardableResult
@@ -48,7 +61,7 @@ struct RectangleInterfaces {
             name: "DOMRect",
             factory: "fromRect",
             defaults: Rectangle(.zero),
-            fields: [("x", \.x), ("y", \.y), ("width", \.width), ("height", \.height)],
+            fields: Rectangle.fields,
             derivedProperties: [("top", \.top), ("right", \.right), ("bottom", \.bottom), ("left", \.left)]
         )
         return (interfaces.base.prototype, interfaces.mutable)

@@ -1,8 +1,8 @@
 import Graphics
 import JavaScript
 
-final class ImageData: JSViewBackedClone {
-    private final class Metadata: JSViewCloneMetadata {
+final class ImageData: JSHostCloneSource {
+    private final class Metadata: JSHostCloneMetadata {
         let width: Int
         let height: Int
         var structuredCloneByteCount: Int { 2 * MemoryLayout<UInt32>.size }
@@ -12,16 +12,16 @@ final class ImageData: JSViewBackedClone {
             height = image.height
         }
 
-        func restore(view: JSValue, in context: JSContext) throws -> AnyObject {
-            guard view.typedArrayKind == .uint8Clamped,
+        func restore(references: [JSValue], in context: JSContext) throws -> AnyObject {
+            guard references.count == 1, let view = references.first, view.typedArrayKind == .uint8Clamped,
                 try context.bufferView(view).byteLength == width * height * 4
             else { throw JSStructuredCloneError.invalidGraph }
             return ImageData(data: view, width: width, height: height)
         }
     }
 
-    var structuredCloneView: JSValue { data }
-    var structuredCloneMetadata: any JSViewCloneMetadata { Metadata(self) }
+    var structuredCloneReferences: [JSValue] { [data] }
+    var structuredCloneMetadata: any JSHostCloneMetadata { Metadata(self) }
 
     static func install(in context: JSContext) -> JSObject {
         let image = context.installHostInterface("ImageData", length: 2) {

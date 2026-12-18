@@ -28,23 +28,29 @@ extension JSImmutableClone {
     package var structuredCloneSnapshot: Self { self }
 }
 
-/// A host object with a mutable typed view serializes that view through the
-/// ordinary graph so its aliases and transferable buffer retain their identity.
-package protocol JSViewBackedClone: AnyObject {
-    var structuredCloneView: JSValue { get }
-    var structuredCloneMetadata: any JSViewCloneMetadata { get }
+/// Internal references to views and snapshot-backed objects participate in
+/// the same graph as the caller's other references to those objects.
+package protocol JSHostCloneSource: JSReferenceHolder {
+    var structuredCloneReferences: [JSValue] { get }
+    var structuredCloneMetadata: any JSHostCloneMetadata { get }
 }
 
-package protocol JSViewCloneMetadata: JSImmutableClone {
-    func restore(view: JSValue, in context: JSContext) throws -> AnyObject
+extension JSHostCloneSource {
+    package func visitReferences(_ graph: inout JSReferenceGraph) {
+        for reference in structuredCloneReferences { graph.visit(reference) }
+    }
+}
+
+package protocol JSHostCloneMetadata: JSImmutableClone {
+    func restore(references: [JSValue], in context: JSContext) throws -> AnyObject
 }
 
 package struct JSHostClone: Sendable, Equatable {
     let state: any JSImmutableClone
-    let view: Int?
+    let references: [Int]
 
     package static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.state === rhs.state && lhs.view == rhs.view
+        lhs.state === rhs.state && lhs.references == rhs.references
     }
 }
 
@@ -371,13 +377,16 @@ final class JSStructuredCloneSerializer {
             break
         case .ordinary:
             let host: JSHostClone
-            if let source = object.hostState as? any JSViewBackedClone {
-                guard case .object(let view) = source.structuredCloneView, view.typedArray != nil else {
-                    throw JSStructuredCloneError.unsupportedValue
+            if let source = object.hostState as? any JSHostCloneSource {
+                let references = try source.structuredCloneReferences.map { value in
+                    guard case .object(let child) = value,
+                        child.typedArray != nil || child.hostState is any JSImmutableClone
+                    else { throw JSStructuredCloneError.unsupportedValue }
+                    return try reference(to: child)
                 }
-                host = JSHostClone(state: source.structuredCloneMetadata, view: try reference(to: view))
+                host = JSHostClone(state: source.structuredCloneMetadata, references: references)
             } else if let state = object.hostState as? any JSImmutableClone {
-                host = JSHostClone(state: state, view: nil)
+                host = JSHostClone(state: state, references: [])
             } else {
                 let prototype = interpreter.prototype(of: object)
                 guard prototype == nil || prototype === interpreter.objectPrototype else {
@@ -442,8 +451,9 @@ struct JSStructuredCloneReconstructor {
                     prototype.realm === interpreter.realm
                 else { throw JSStructuredCloneError.unsupportedValue }
                 let object = context.makeHostObject(prototype: prototype)
-                if let view = host.view, let metadata = state as? any JSViewCloneMetadata {
-                    object.hostState = try metadata.restore(view: .object(objects[view]), in: context)
+                if let metadata = state as? any JSHostCloneMetadata {
+                    let references = host.references.map { JSValue.object(objects[$0]) }
+                    object.hostState = try metadata.restore(references: references, in: context)
                 } else {
                     object.hostState = state
                 }
@@ -520,12 +530,9 @@ struct JSStructuredCloneReconstructor {
                 }
                 continue
             case .hostObject(let host):
-                if host.state is any JSViewCloneMetadata {
-                    guard let view = host.view, view >= 0, view < index, case .view = clone.nodes[view]
-                    else { throw JSStructuredCloneError.invalidGraph }
-                } else if host.view != nil {
-                    throw JSStructuredCloneError.invalidGraph
-                }
+                guard host.references.isEmpty || host.state is any JSHostCloneMetadata,
+                    host.references.allSatisfy({ (0..<index).contains($0) })
+                else { throw JSStructuredCloneError.invalidGraph }
                 continue
             case .date(let time):
                 guard time.isNaN || time == JSTime.timeClip(time) else {
