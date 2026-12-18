@@ -90,9 +90,6 @@ extension ScriptBridge {
     }
 
     private func reportHandlerSyntaxError(_ message: String) {
-        guard !reportingHandlerError else { return }
-        reportingHandlerError = true
-        defer { reportingHandlerError = false }
         let info = ScriptErrorInfo(
             message: "SyntaxError: " + message,
             filename: location.url.absoluteString,
@@ -101,7 +98,7 @@ extension ScriptBridge {
         )
         do {
             let error = try context.rejectionValue(for: JSError.syntax(message))
-            if try events.dispatchError(info, on: window, error: error) {
+            if try dispatchWindowError(info, error: error) {
                 reportHandlerDiagnostic(.scriptSyntaxFailure)
             }
         } catch {

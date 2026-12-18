@@ -77,7 +77,7 @@ final class MutationObserverInstaller {
             guard let installer else { return }
             let records = try pending.map(installer.makeRecord)
             let values = try installer.context.makeArray(records)
-            _ = try installer.context.invoke(
+            try installer.bridge?.events.invoke(
                 observer.callback,
                 this: .object(object),
                 arguments: [values, .object(object)]

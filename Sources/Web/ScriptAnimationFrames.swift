@@ -86,9 +86,7 @@ final class ScriptAnimationFrames {
             }
             let request = delivering.removeLast()
             do {
-                _ = try context.reportingExceptions(to: events.reportThrownValue) {
-                    try context.invoke(request.callback, arguments: [.number(timestamp)])
-                }
+                try events.invoke(request.callback, arguments: [.number(timestamp)])
             } catch {
                 events.reportException(error)
             }

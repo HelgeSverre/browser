@@ -1686,6 +1686,9 @@ import Web
                 <title>start</title><p>old</p><script>
                   setTimeout(() => document.title += "T", 0);
                   let first;
+                  addEventListener("error", event => {
+                    if (event.error.message === "sample") document.title += "E";
+                  });
                   window.requestAnimationFrame(function (now) {
                     "use strict";
                     if (this === undefined && now >= 100 && now < 200) first = now;
@@ -1702,7 +1705,7 @@ import Web
                   const later = requestAnimationFrame(unexpected);
                   const other = requestAnimationFrame(unexpected);
                   requestAnimationFrame(now => {
-                    if (now === first && document.title === "startTAM") document.title += "B";
+                    if (now === first && document.title === "startTAEM") document.title += "B";
                     document.querySelector("p").textContent = "new";
                   });
                 </script>
@@ -1716,13 +1719,14 @@ import Web
         clock.withLock { $0 = frame + .milliseconds(100) }
         let update = try #require(try await page.runDueTask(session: session))
         #expect(update.needsLayout)
-        #expect(update.title == "startTAMB")
+        #expect(update.title == "startTAEMB")
         #expect(page.document.descendants.first { $0.tag == "p" }?.textContent == "new")
         #expect(page.diagnostics == [.scriptRuntimeFailure])
+        #expect(page.console.snapshot.map(\.message) == ["sample"])
         #expect(try await page.runDueTask(session: session) == nil)
         let next = try #require(page.nextTaskDeadline)
         clock.withLock { $0 = next }
-        #expect(try await page.runDueTask(session: session)?.title == "startTAMBC")
+        #expect(try await page.runDueTask(session: session)?.title == "startTAEMBC")
         #expect(page.nextTaskDeadline != nil)
         page.close()
         clock.withLock { $0 += .seconds(1) }

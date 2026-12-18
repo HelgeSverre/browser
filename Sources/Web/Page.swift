@@ -955,7 +955,7 @@ public final class Page {
         bridge.installStorage(local: area(session.localStorage), session: area(sessionStorage))
         try console.install(in: bridge.context)
         bridge.reportHandlerDiagnostic = { [weak self] in self?.record($0) }
-        bridge.reportException = { [weak self] in self?.recordRuntimeFailure($0) }
+        bridge.reportFailure = { [weak self] in self?.recordRuntimeFailure($0, details: $1) }
         scripts = bridge
         return bridge
     }
@@ -1579,7 +1579,7 @@ public final class Page {
                 performScriptOperation {
                     try bridge.evaluate(
                         String(decoding: response.data, as: UTF8.self),
-                        sourceName: response.url.absoluteString
+                        sourceName: bridge.scriptSource(response)
                     )
                 }
             }
@@ -1684,7 +1684,7 @@ public final class Page {
             do {
                 let response = try await resources.script(path, script: script, policy: policy)
                 source = String(decoding: response.data, as: UTF8.self)
-                sourceName = response.url.absoluteString
+                sourceName = bridge.scriptSource(response)
             } catch {
                 try Task.checkCancellation()
                 recordScriptLoadFailure(error)
@@ -1812,7 +1812,9 @@ public final class Page {
         do {
             try operation()
         } catch {
-            if !recordScriptSyntaxOrBudgetFailure(error) { recordRuntimeFailure(error) }
+            if !recordScriptSyntaxOrBudgetFailure(error) {
+                recordRuntimeFailure(error, details: scripts?.context.takeExceptionDetails())
+            }
         }
     }
 
@@ -1832,9 +1834,9 @@ public final class Page {
         return false
     }
 
-    private func recordRuntimeFailure(_ error: Error) {
+    private func recordRuntimeFailure(_ error: Error, details: JSExceptionDetails?) {
         if case JSError.budgetExceeded = error {
-            record(.scriptResourceLimit, details: scripts?.context.takeExceptionDetails())
+            record(.scriptResourceLimit, details: details)
             return
         }
         record(.scriptRuntimeFailure)
@@ -1844,7 +1846,7 @@ public final class Page {
             console.record(rejection)
         } else {
             failure = PageDiagnostic.RuntimeFailure(error)
-            console.record(failure, details: scripts?.context.takeExceptionDetails())
+            console.record(failure, details: details)
         }
         if !runtimeFailures.contains(failure) { runtimeFailures.append(failure) }
     }
