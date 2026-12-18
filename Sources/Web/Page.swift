@@ -47,6 +47,7 @@ public final class Page {
     }
 
     private var parsedAuthorSheets: [ObjectIdentifier: (css: String, sheet: ParsedAuthorStyleSheet)] = [:]
+    private var linkedSheetPreparation: LinkedSheetPreparation?
     private var composedSheet: (inputs: [SheetCacheKey], sheet: StyleSheet)?
     private var shadowSheets: [[String]: StyleSheet] = [:]
     package private(set) var authorSheetParseCount = 0
@@ -96,8 +97,7 @@ public final class Page {
                 return cached.sheet
             }
             let source = input.source
-            let sheet = StyleSheet.parseAuthorSheet(input.css, viewportWidth: viewportWidth) {
-                [console, url] name, line, column in
+            let report: (String, Int, Int) -> Void = { [console, url] name, line, column in
                 // Media wrappers, rewritten URLs and CSSOM edits have no source map.
                 var position: PageConsole.Position?
                 if let source, input.css == source.source, !source.rebased {
@@ -119,10 +119,14 @@ public final class Page {
                     position: position
                 )
             }
+            let sheet =
+                linkedSheetPreparation?.sheet(for: input, unsupported: report)
+                ?? StyleSheet.parseAuthorSheet(input.css, viewportWidth: viewportWidth, unsupported: report)
             parsedAuthorSheets[input.identifier] = (input.css, sheet)
             authorSheetParseCount += 1
             return sheet
         }
+        linkedSheetPreparation = nil
         parsedAuthorSheets = parsedAuthorSheets.filter { active.contains($0.key) }
 
         if let composedSheet, composedSheet.inputs == inputs {
@@ -244,6 +248,7 @@ public final class Page {
 
     /// Detach document-owned listeners and release the script realm on replacement.
     public func close() {
+        linkedSheetPreparation = nil
         documentIcons?.close()
         documentIcons = nil
         icon = nil
@@ -703,6 +708,13 @@ public final class Page {
             bridge?.readyState = .interactive
             try document.dispatchEvent(DOMEvent(type: "readystatechange"))
         }
+        if !deferred.isEmpty, !fetched.isEmpty {
+            let inputs = authorSheets.current.inputs.filter {
+                $0.source?.href != nil && parsedAuthorSheets[$0.identifier]?.css != $0.css
+            }
+            linkedSheetPreparation = LinkedSheetPreparation(inputs, viewportWidth: viewportWidth)
+        }
+        defer { linkedSheetPreparation = nil }
         if let bridge {
             for (node, script, policy) in deferred where node.nodeDocument === document {
                 try await execute(
