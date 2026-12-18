@@ -228,13 +228,17 @@ open class KitControl: NSControl, ThemeFollowing, TooltipOwner {
 
     // MARK: Accessibility
 
+    // NSControl normally routes accessibility focus to its cell. This control draws itself.
+    public override var accessibilityFocusedUIElement: Any? { self }
+    public override func isAccessibilityFocused() -> Bool { window?.firstResponder === self }
+
     public override func isAccessibilityElement() -> Bool { true }
     public override func accessibilityRole() -> NSAccessibility.Role? { .button }
     public override func isAccessibilityEnabled() -> Bool { isEnabled }
 
     /// The help and the shortcut. An icon button's label is its name already, so it is not repeated.
     open override func accessibilityHelp() -> String? {
-        let parts = [help, shortcut].compactMap { $0 }
+        let parts = [help == accessibilityLabel() ? nil : help, shortcut].compactMap { $0 }
         return parts.isEmpty ? nil : parts.joined(separator: ", ")
     }
 

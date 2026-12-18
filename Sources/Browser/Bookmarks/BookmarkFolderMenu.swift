@@ -119,14 +119,19 @@ final class BookmarkFolderMenu {
                 KitMenu.shown == nil, event.modifierFlags.isDisjoint(with: [.command, .control]),
                 let list = levels.last?.list, let key = MenuKey(event)
             else { return event }
+            movingByKey = true
+            defer { movingByKey = false }
             switch key {
             case .up, .down:
-                movingByKey = true
                 list.moveHighlight(by: key == .down ? 1 : -1)
-                movingByKey = false
+            case .right:
+                if let id = list.highlightedID?.base as? BookmarkID, store.value.node(id)?.isFolder == true {
+                    list.activateHighlighted()
+                }
             case .choose: list.activateHighlighted()
-            case .escape: close()
-            default: return event
+            case .left, .escape:
+                if levels.count > 1 { closeLevels(from: levels.count - 1) } else if key == .escape { close() }
+            case .text: return event
             }
             return nil
         }
@@ -145,6 +150,7 @@ final class BookmarkFolderMenu {
                     title: BookmarkLook.title(of: bookmark),
                     leading: BookmarkLook.leading(of: bookmark, image: bookmark.url.flatMap { icons[$0] }),
                     showsDisclosure: bookmark.isFolder,
+                    help: bookmark.url?.absoluteString,
                     identifier: BookmarkLook.place(of: bookmark.id, in: tree)
                 )
             )
@@ -254,7 +260,11 @@ final class BookmarkFolderMenu {
             gap: Self.gap,
             width: Self.width
         )
-        if !level.panel.isShown { levels.removeLast() }
+        if !level.panel.isShown {
+            levels.removeLast()
+        } else if movingByKey {
+            level.list.moveHighlight(by: 1)
+        }
     }
 
     private func closeLevels(from index: Int) {

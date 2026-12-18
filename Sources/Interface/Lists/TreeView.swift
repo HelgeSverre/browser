@@ -6,6 +6,8 @@ public struct TreeNode {
     /// A stable name by which automation finds the row in the accessibility tree.
     public var identifier: String?
     public var title: String
+    /// A link destination, available to assistive technology without opening the row.
+    public var url: URL?
     /// The mark before the title: a folder icon, a letter tile or an image.
     public var leading: Leading
     /// The entries inside a folder. A leaf has nil; an empty folder has an empty array.
@@ -14,6 +16,7 @@ public struct TreeNode {
     public init(
         id: AnyHashable,
         title: String,
+        url: URL? = nil,
         leading: Leading = .none,
         children: [TreeNode]? = nil,
         identifier: String? = nil
@@ -21,6 +24,7 @@ public struct TreeNode {
         self.id = id
         self.identifier = identifier
         self.title = title
+        self.url = url
         self.leading = leading
         self.children = children
     }
@@ -99,13 +103,22 @@ public final class TreeView: InteractiveView {
 
     /// The folders that show their entries.
     public var expanded: Set<AnyHashable> {
-        didSet { if expanded != oldValue { rebuild() } }
+        didSet {
+            guard expanded != oldValue else { return }
+            rebuild()
+            for row in rowViews where expanded.contains(row.row.node.id) != oldValue.contains(row.row.node.id)
+            {
+                NSAccessibility.post(element: row, notification: row.isOpen ? .rowExpanded : .rowCollapsed)
+            }
+        }
     }
 
     public var selectedID: AnyHashable? {
         didSet {
+            guard selectedID != oldValue else { return }
             for view in rowViews { view.isSelected = view.row.node.id == selectedID }
             needsDisplay = true
+            NSAccessibility.post(element: self, notification: .selectedRowsChanged)
         }
     }
 
@@ -122,6 +135,7 @@ public final class TreeView: InteractiveView {
     public var onShowMenu: ((AnyHashable) -> Void)?
 
     private var rowViews: [RowView] = []
+    private let column = NSAccessibilityElement()
     private var hoveredID: AnyHashable? {
         didSet { if hoveredID != oldValue { needsDisplay = true } }
     }
@@ -131,6 +145,12 @@ public final class TreeView: InteractiveView {
         self.label = label
         self.expanded = expanded
         super.init(frame: .zero)
+        column.setAccessibilityParent(self)
+        column.setAccessibilityRole(.column)
+        column.setAccessibilityEnabled(true)
+        column.setAccessibilityIndex(0)
+        column.setAccessibilityLabel("Name")
+        column.setAccessibilityIdentifier("tree-column")
         rebuild()
     }
 
@@ -147,19 +167,32 @@ public final class TreeView: InteractiveView {
     public var rows: [Row] { Self.rows(of: nodes, expanded: expanded) }
 
     private func rebuild() {
-        for view in rowViews { view.removeFromSuperview() }
-        rowViews = rows.map { row in
-            let view = RowView(row, isOpen: expanded.contains(row.node.id))
-            view.onPress = { [weak self] in self?.press(row.node.id) }
+        // Keep the row under the VoiceOver cursor when its children appear or disappear.
+        let oldCount = rowViews.count
+        var existing = Dictionary(uniqueKeysWithValues: rowViews.map { ($0.row.node.id, $0) })
+        var ancestors: [RowView] = []
+        rowViews = rows.enumerated().map { index, row in
+            let id = row.node.id
+            let view = existing.removeValue(forKey: id) ?? RowView(row)
+            view.update(row, isOpen: expanded.contains(id))
+            view.setAccessibilityIndex(index)
+            view.cell.setAccessibilityRowIndexRange(NSRange(location: index, length: 1))
+            while ancestors.count > row.depth { ancestors.removeLast() }
+            view.setAccessibilityDisclosedByRow(ancestors.last)
+            ancestors.append(view)
+            view.onPress = { [weak self] in self?.press(id) }
             view.onShowMenu = { [weak self] in
                 guard let onShowMenu = self?.onShowMenu else { return false }
-                onShowMenu(row.node.id)
+                onShowMenu(id)
                 return true
             }
-            view.isSelected = row.node.id == selectedID
-            addSubview(view)
+            view.isSelected = id == selectedID
+            if view.superview == nil { addSubview(view) }
             return view
         }
+        for view in existing.values { view.removeFromSuperview() }
+        column.setAccessibilityRows(rowViews)
+        if oldCount != rowViews.count { NSAccessibility.post(element: self, notification: .rowCountChanged) }
         invalidateIntrinsicContentSize()
         needsLayout = true
         needsDisplay = true
@@ -177,6 +210,7 @@ public final class TreeView: InteractiveView {
 
     public override func layout() {
         super.layout()
+        column.setAccessibilityFrameInParentSpace(bounds)
         var top = bounds.height
         for view in rowViews {
             top -= TreeViewStyle.rowHeight
@@ -197,10 +231,13 @@ public final class TreeView: InteractiveView {
 
     /// Opens or closes a folder as the user would, telling the owner.
     public func toggle(_ id: AnyHashable) {
-        guard rows.contains(where: { $0.node.id == id && $0.node.isFolder }) else { return }
+        guard let node = rowViews.first(where: { $0.row.node.id == id })?.row.node, node.isFolder else {
+            return
+        }
         let opens = !expanded.contains(id)
         if opens { expanded.insert(id) } else { expanded.remove(id) }
         onToggle?(id, opens)
+        announceForAccessibility("\(node.title), \(opens ? "expanded" : "collapsed")")
     }
 
     private func select(_ id: AnyHashable) {
@@ -266,38 +303,85 @@ public final class TreeView: InteractiveView {
 
     public override func accessibilityRole() -> NSAccessibility.Role? { .outline }
     public override func accessibilityLabel() -> String? { label }
-    /// The visible rows from top to bottom.
-    public override func accessibilityChildren() -> [Any]? { rowViews }
-    public override func accessibilitySelectedChildren() -> [Any]? { rowViews.filter(\.isSelected) }
+    // VoiceOver navigates a one-column outline through its cells, even with no header.
+    public override func accessibilityChildren() -> [Any]? { rowViews + [column] }
+    public override func accessibilityColumnCount() -> Int { 1 }
+    public override func accessibilityColumns() -> [Any]? { [column] }
+    public override func accessibilityVisibleColumns() -> [Any]? { [column] }
+    public override func accessibilityCell(forColumn column: Int, row: Int) -> Any? {
+        guard column == 0, rowViews.indices.contains(row) else { return nil }
+        return rowViews[row].cell
+    }
+    public override func accessibilitySelectedCells() -> [Any]? {
+        rowViews.filter(\.isSelected).map(\.cell)
+    }
+    public override func accessibilityRowCount() -> Int { rowViews.count }
+    public override func accessibilityRows() -> [Any]? { rowViews }
+    public override func accessibilityVisibleRows() -> [Any]? {
+        rowViews.filter { visibleRect.intersects($0.frame) }
+    }
+    public override func accessibilitySelectedChildren() -> [Any]? { accessibilitySelectedRows() }
+    public override func accessibilitySelectedRows() -> [Any]? { rowViews.filter(\.isSelected) }
+
+    public override func setAccessibilitySelectedRows(_ selectedRows: [Any]?) {
+        guard let selectedRows, selectedRows.count == 1, let row = selectedRows.first as? RowView,
+            row.superview === self
+        else { return }
+        select(row.row.node.id)
+    }
 
     // MARK: Rows
 
+    private final class Cell: NSView {
+        private var row: RowView? { superview as? RowView }
+
+        override func isAccessibilityElement() -> Bool { true }
+        override func accessibilityRole() -> NSAccessibility.Role? { .cell }
+        override func isAccessibilityEnabled() -> Bool { true }
+
+        override func isAccessibilitySelected() -> Bool { row?.isSelected ?? false }
+        override func accessibilityPerformPress() -> Bool { row?.accessibilityPerformPress() ?? false }
+        override func accessibilityPerformShowMenu() -> Bool { row?.accessibilityPerformShowMenu() ?? false }
+        override func accessibilityHelp() -> String? { row?.accessibilityHelp() }
+        override func accessibilityURL() -> URL? { row?.accessibilityURL() }
+    }
+
     private final class RowView: NSView {
-        let row: Row
-        let isOpen: Bool
+        private(set) var row: Row
+        private(set) var isOpen = false
+        let cell = Cell(frame: .zero)
         var isSelected = false
         var onPress: (() -> Void)?
         /// Asks for the row's menu, and answers whether there is one.
         var onShowMenu: (() -> Bool)?
 
-        private let disclosure: IconView
+        private let disclosure = IconView(.chevronRight, side: TreeViewStyle.disclosure)
         private let slot = LeadingSlot(side: TreeViewStyle.leading, tile: .compact)
         private let title = Label(style: TreeViewStyle.text)
 
-        init(_ row: Row, isOpen: Bool) {
+        init(_ row: Row) {
             self.row = row
-            self.isOpen = isOpen
-            disclosure = IconView(isOpen ? .chevronDown : .chevronRight, side: TreeViewStyle.disclosure)
             super.init(frame: .zero)
             wantsLayer = true
-            setAccessibilityIdentifier(row.node.identifier)
-            title.text = row.node.title
             title.takesPointer = false
+            addSubview(cell)
+            cell.setAccessibilityColumnIndexRange(NSRange(location: 0, length: 1))
             title.setAccessibilityElement(false)
+            for view in [disclosure, slot, title] { cell.addSubview(view) }
+        }
+
+        func update(_ row: Row, isOpen: Bool) {
+            self.row = row
+            self.isOpen = isOpen
+            disclosure.icon = isOpen ? .chevronDown : .chevronRight
+            disclosure.isHidden = !row.node.isFolder
+            setAccessibilityIdentifier(row.node.identifier)
+            cell.setAccessibilityIdentifier(row.node.identifier.map { "\($0).name" })
+            cell.setAccessibilityLabel(row.node.title)
+            title.text = row.node.title
             slot.leading = row.node.leading
             slot.isHidden = !slot.isOccupied
-            disclosure.isHidden = !row.node.isFolder
-            for view in [disclosure, slot, title] { addSubview(view) }
+            needsLayout = true
         }
 
         @available(*, unavailable)
@@ -307,6 +391,7 @@ public final class TreeView: InteractiveView {
 
         override func layout() {
             super.layout()
+            cell.frame = bounds
             let style = TreeViewStyle.self
             let markX = style.markX(depth: row.depth)
             func centered(_ x: CGFloat, _ side: CGFloat) -> NSRect {
@@ -332,15 +417,40 @@ public final class TreeView: InteractiveView {
 
         override func isAccessibilityElement() -> Bool { true }
         override func accessibilityRole() -> NSAccessibility.Role? { .row }
+        override func accessibilityChildren() -> [Any]? { [cell] }
         override func accessibilitySubrole() -> NSAccessibility.Subrole? { .outlineRow }
         override func accessibilityLabel() -> String? { row.node.title }
         override func isAccessibilityEnabled() -> Bool { true }
         override func accessibilityDisclosureLevel() -> Int { row.depth }
+        override func accessibilityURL() -> URL? { row.node.url }
+        override func accessibilityHelp() -> String? {
+            if row.node.isFolder {
+                return isOpen ? "Hides the contents of this folder" : "Shows the contents of this folder"
+            }
+            return row.node.url?.absoluteString
+        }
+        override func isAccessibilitySelectorAllowed(_ selector: Selector) -> Bool {
+            if selector == #selector(isAccessibilityDisclosed)
+                || selector == #selector(setAccessibilityDisclosed(_:))
+            {
+                return row.node.isFolder
+            }
+            return super.isAccessibilitySelectorAllowed(selector)
+        }
         override func isAccessibilityDisclosed() -> Bool { isOpen }
+        override func setAccessibilityDisclosed(_ disclosed: Bool) {
+            guard row.node.isFolder, disclosed != isOpen else { return }
+            (superview as? TreeView)?.toggle(row.node.id)
+        }
+        override func accessibilityDisclosedRows() -> Any? {
+            guard isOpen, let tree = superview as? TreeView else { return nil }
+            return tree.rowViews.filter { $0.accessibilityDisclosedByRow() as? RowView === self }
+        }
         override func isAccessibilitySelected() -> Bool { isSelected }
 
         override func accessibilityPerformPress() -> Bool {
-            onPress?()
+            guard let onPress else { return false }
+            onPress()
             return true
         }
 

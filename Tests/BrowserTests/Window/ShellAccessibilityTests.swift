@@ -39,6 +39,8 @@ enum WindowState: Hashable, Sendable, CaseIterable, CustomTestStringConvertible 
     case panel
     case emptyPanel
     case suggestions
+    case downloads
+    case find
     case tabSearch
     /// A tab's menu, opened without a pointer, with its submenu open.
     case tabMenu
@@ -64,7 +66,8 @@ enum WindowState: Hashable, Sendable, CaseIterable, CustomTestStringConvertible 
 
     static var allCases: [WindowState] {
         [
-            .tabs, .folderLists, .overflow, .emptyProfile, .panel, .emptyPanel, .suggestions, .tabSearch,
+            .tabs, .folderLists, .overflow, .emptyProfile, .panel, .emptyPanel, .suggestions, .downloads,
+            .find, .tabSearch,
             .tabMenu, .groupMenu, .bookmarkMenu, .windowMenu, .groupEditor, .bookmarkEditor, .tooltip,
             .dragPreview, .linkStatus, .scrollingPage, .console, .network, .networkEmpty,
         ] + NetworkDetail.Tab.allCases.map(WindowState.networkDetail)
@@ -163,7 +166,9 @@ extension ViewportTests {
             let level = try #require(bookmarks.bar.folders.levels.first)
             let row = try #require(children(of: level.list).first { seen($0).label == "Work" })
             #expect((row as? NSAccessibilityProtocol)?.accessibilityPerformPress() == true)
-            #expect(bookmarks.bar.folders.levels.count == 2)
+            let menus = bookmarks.bar.folders.levels.map(\.panel.window)
+            #expect(menus.map { $0.accessibilityTitle() } == ["Reading", "Work"])
+            #expect(menus.allSatisfy { $0.accessibilityRole() == .menu && $0.accessibilitySubrole() == nil })
         case .panel:
             browser.profile.settings.update { $0.bookmarksPosition = .side }
             let row = try #require(
@@ -174,6 +179,14 @@ extension ViewportTests {
         case .suggestions:
             try typeAddress("example", in: window)
             #expect(window.address.suggestions.isOpen)
+        case .downloads:
+            window.showDownloads(nil)
+            #expect(window.downloadsPanel.panel.isShown)
+        case .find:
+            let pinned = try #require(window.tabs.values.first { window.strip.isPinned($0.id) })
+            window.select(pinned)
+            window.findInPage(nil)
+            #expect(window.chrome?.findBar != nil)
         case .tabSearch:
             window.searchTabs(nil)
         case .tabMenu:
@@ -293,9 +306,20 @@ extension ViewportTests {
     /// The faults automation and assistive technology would meet in a window, one line each.
     private func faults(in window: NSWindow, besides decoration: [NSObject] = []) -> [String] {
         let pressable: Set<NSAccessibility.Role> = [
-            .button, .menuButton, .radioButton, .checkBox, .menuItem, .popUpButton, .row,
+            .button, .menuButton, .radioButton, .checkBox, .menuItem, .popUpButton, .row, .cell,
         ]
         var faults: [String] = []
+        func checkPanels(over parent: NSWindow) {
+            for child in parent.childWindows ?? [] where child.isVisible && child.isAccessibilityElement() {
+                if child.accessibilitySubrole() == .systemDialog
+                    || child.accessibilityTitle()?.isEmpty != false
+                {
+                    faults.append("Unnamed or misclassified panel: \(child)")
+                }
+                checkPanels(over: child)
+            }
+        }
+        checkPanels(over: window)
         let met = elementsMet(in: window)
         for (object, parent) in met {
             guard let element = object as? NSObject & NSAccessibilityProtocol else {

@@ -731,6 +731,15 @@ public final class LogList: KitView {
             ([entry.text] + entry.lines.map(\.text)).joined(separator: "\n")
         }
 
+        override func isAccessibilitySelectorAllowed(_ selector: Selector) -> Bool {
+            if selector == #selector(isAccessibilityExpanded)
+                || selector == #selector(accessibilityPerformPress)
+            {
+                return mark != nil
+            }
+            return super.isAccessibilitySelectorAllowed(selector)
+        }
+
         override func isAccessibilityExpanded() -> Bool { mark == .open }
 
         /// Opens or closes the lines under the message.

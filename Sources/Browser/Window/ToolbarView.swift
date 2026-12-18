@@ -1,7 +1,7 @@
 import AppKit
 import Interface
 
-/// The bar under the strip: navigation, the address field, and the buttons for what is to come.
+/// Navigation, the address field and browser commands below the tab strip.
 /// Presses on its empty space reach the chrome view, which drags the window.
 @MainActor
 final class ToolbarView: NSView {
@@ -28,6 +28,7 @@ final class ToolbarView: NSView {
         forward.isEnabled = false
         downloads.action = #selector(BrowserWindow.showDownloads(_:))
         bookmarksPanel.action = #selector(BrowserWindow.toggleBookmarksPanel(_:))
+        more.opensMenu = true
         more.onPress = { [weak self] in self?.showMenu() }
         address.onLeave = { [weak self] direction in
             guard let self else { return false }

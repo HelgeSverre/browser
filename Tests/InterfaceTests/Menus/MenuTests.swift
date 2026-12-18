@@ -573,6 +573,8 @@ struct MenuTests {
         #expect(menu.accessibilityRole() == .menu)
         #expect(menu.accessibilityLabel() == "Sample")
         #expect(menu.accessibilityIdentifier() == "sample.list")
+        #expect(host.anchor.accessibilityShownMenu() as? NSView === menu)
+        #expect(popup.levels[0].panel.window.accessibilityTitle() == "Sample")
 
         // The items come top to bottom without the separator: a title, the shortcut as help.
         let items = children(of: menu).compactMap { $0 as? NSView }
@@ -581,7 +583,7 @@ struct MenuTests {
             items.map { $0.accessibilityLabel() }
                 == ["New tab", "New window", "Lists", "Notes", "Settings", "Sidebar"]
         )
-        #expect(items.map { $0.accessibilityHelp() } == ["⌘T", "⌘N", nil, nil, "⌘,", nil])
+        #expect(items.map { $0.accessibilityHelp() } == ["⌘T", "⌘N", "Opens a submenu", nil, "⌘,", nil])
         #expect(
             items.map { $0.accessibilityIdentifier() } == [
                 "sample.new-tab", "sample.new-window", "sample.lists", "sample.notes", "sample.settings",
@@ -600,8 +602,9 @@ struct MenuTests {
 
         // Pressing an item with a menu opens it in a panel of its own, named after the item.
         #expect(!items[3].accessibilityPerformPress())
-        #expect(items[2].accessibilityPerformPress())
-        #expect(popup.levels.count == 2 && chosen.isEmpty)
+        #expect(!items[0].accessibilityPerformShowMenu())
+        #expect(items[2].accessibilityPerformShowMenu())
+        try #require(popup.levels.count == 2 && chosen.isEmpty)
         let opened = popup.levels[1].panel.surface
         #expect(opened.accessibilityIdentifier() == "sample.lists.menu")
         #expect(opened.accessibilityLabel() == "Lists")
@@ -618,5 +621,6 @@ struct MenuTests {
         #expect(inner[0].accessibilityPerformPress())
         #expect(chosen == ["Show bar"])
         #expect(!popup.isShown)
+        #expect(host.anchor.accessibilityShownMenu() == nil)
     }
 }

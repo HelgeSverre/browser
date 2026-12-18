@@ -206,9 +206,13 @@ final class TabStripView: NSView {
             followsSelection = true
             runs = strip.runs
         }
+        let previousSelection = selected
         self.strip = strip
         self.content = content
         rebuild()
+        if previousSelection != selected {
+            NSAccessibility.post(element: self, notification: .selectedChildrenChanged)
+        }
     }
 
     private func rebuild() {
@@ -281,12 +285,16 @@ final class TabStripView: NSView {
             chip.count = showsGroupLabels && group.isCollapsed ? members.count : nil
             chip.hue = hue
             line.hue = hue
+            let groupChanged =
+                element.count > 0
+                && (element.isCollapsed != group.isCollapsed || element.count != members.count)
             element.name = group.name
             element.isCollapsed = group.isCollapsed
             element.count = members.count
             element.tabs = group.isCollapsed ? [] : members.compactMap { items[$0] }
             element.setAccessibilityIdentifier("tab-group-\(place + 1)")
             for item in element.tabs { item.setAccessibilityParent(element) }
+            if groupChanged { NSAccessibility.post(element: element, notification: .valueChanged) }
         }
         arrange()
         // Automation addresses a tab by its place among the shown tabs, counted from one. A tab
@@ -372,6 +380,10 @@ final class TabStripView: NSView {
     override func isAccessibilityEnabled() -> Bool { true }
     override func accessibilityValue() -> Any? { selected.flatMap { content[$0]?.title } }
     override func accessibilityChildren() -> [Any]? { orderedElements }
+    override func accessibilitySelectedChildren() -> [Any]? {
+        guard let selected, let tab = items[selected] else { return [] }
+        return [tab]
+    }
 
     /// A tab without a page icon shows its first letter on a hue that stays the same for the title.
     static func hue(for title: String) -> Hue {
@@ -812,14 +824,26 @@ private final class TabGroupElement: NSView {
     override func accessibilityLabel() -> String? { name }
     override func accessibilityParent() -> Any? { strip }
     override func accessibilityChildren() -> [Any]? { tabs }
+    override func isAccessibilityExpanded() -> Bool { !isCollapsed }
+    override func setAccessibilityExpanded(_ expanded: Bool) {
+        if isCollapsed == expanded { _ = accessibilityPerformPress() }
+    }
 
-    override func accessibilityValue() -> Any? {
-        "\(isCollapsed ? "collapsed" : "expanded"), \(count) \(count == 1 ? "tab" : "tabs")"
+    private var tabCount: String { "\(count) \(count == 1 ? "tab" : "tabs")" }
+
+    private var stateDescription: String { "\(isCollapsed ? "collapsed" : "expanded"), \(tabCount)" }
+
+    override func accessibilityValue() -> Any? { stateDescription }
+
+    override func accessibilityHelp() -> String? {
+        "\(isCollapsed ? "Shows" : "Hides") \(tabCount) in this group."
     }
 
     override func accessibilityPerformPress() -> Bool {
         guard let strip else { return false }
+        let wasCollapsed = isCollapsed
         strip.onToggleGroup(id)
+        if wasCollapsed != isCollapsed { announceForAccessibility("\(name), \(stateDescription)") }
         return true
     }
 

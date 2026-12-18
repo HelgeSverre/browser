@@ -34,11 +34,7 @@ final class AddressSuggestions {
         panel.maximumHeight = list.height(forRows: 8)
         panel.automationIdentifier = "address-suggestions-panel"
         list.setAccessibilityIdentifier("address-suggestions")
-        list.onHighlight = { [weak self] _ in
-            guard let self else { return }
-            NSAccessibility.post(element: list, notification: .selectedChildrenChanged)
-            onChange()
-        }
+        list.onHighlight = { [weak self] _ in self?.onChange() }
         list.onActivate = { [weak self] id in
             guard let self, let index = id.base as? Int, rows.indices.contains(index) else { return }
             let chosen = rows[index]
@@ -88,13 +84,10 @@ final class AddressSuggestions {
                     leading: leading(for: suggestion),
                     detail: suggestion.detail,
                     trailing: suggestion.kind.label,
+                    help: suggestion.kind.name,
                     identifier: "suggestion-\(index + 1)"
                 )
             )
-        }
-        // The kit names a row by its texts together; the kind is also given as its help.
-        for (element, suggestion) in zip(list.accessibilityChildren() ?? [], ranked) {
-            (element as? NSView)?.setAccessibilityHelp(suggestion.kind.name)
         }
         let wasOpen = isOpen
         panel.show(relativeTo: anchor, gap: Space.x8, width: anchor.bounds.width)

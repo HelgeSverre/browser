@@ -1050,9 +1050,10 @@ extension ViewportTests {
             ]
         )
         let outline = children(of: panel)[1]
-        #expect((outline as? NSAccessibilityProtocol)?.accessibilityParent() as? NSObject === panel)
+        let tree = try #require(outline as? NSAccessibilityProtocol)
+        #expect(tree.accessibilityParent() as? NSObject === panel)
         func rows() -> [NSAccessibilityProtocol] {
-            children(of: outline).compactMap { $0 as? NSAccessibilityProtocol }
+            (tree.accessibilityRows() ?? []).compactMap { $0 as? NSAccessibilityProtocol }
         }
         func identifiers() -> [String] { rows().map { $0.accessibilityIdentifier() ?? "" } }
 
@@ -1062,16 +1063,36 @@ extension ViewportTests {
                 Seen(identifier: "bookmark-row-2", role: .row, label: "Beta"),
                 Seen(identifier: "bookmark-row-3", role: .row, label: "Reading"),
                 Seen(identifier: "bookmark-row-other", role: .row, label: "Other bookmarks"),
+                Seen(identifier: "tree-column", role: .column, label: "Name"),
             ]
         )
         #expect(rows().allSatisfy { $0.accessibilitySubrole() == .outlineRow })
         #expect(rows().map { $0.accessibilityDisclosureLevel() } == [0, 0, 0, 0])
         #expect(rows().map { $0.isAccessibilityDisclosed() } == [false, false, false, false])
         #expect(rows().map { $0.isAccessibilitySelected() } == [false, false, false, false])
-        #expect((outline as? NSAccessibilityProtocol)?.accessibilitySelectedChildren()?.isEmpty == true)
+        #expect(tree.accessibilitySelectedChildren()?.isEmpty == true)
 
-        // Pressing a folder's row discloses its rows one level in, named by their place.
-        #expect(rows()[2].accessibilityPerformPress())
+        // Expanding a folder must preserve the row that VoiceOver is interacting with.
+        let reading = rows()[2]
+        #expect(tree.accessibilityRowCount() == 4 && tree.accessibilityColumnCount() == 1)
+        let cell = try #require(tree.accessibilityCell(forColumn: 0, row: 2) as? NSAccessibilityProtocol)
+        #expect(cell.accessibilityRole() == .cell && cell.accessibilityLabel() == "Reading")
+        #expect(cell.accessibilityRowIndexRange() == NSRange(location: 2, length: 1))
+        #expect(cell.accessibilityParent() as? NSView === reading as? NSView)
+        #expect(cell.isAccessibilityEnabled())
+        #expect(rows()[0].accessibilityURL()?.path == "/start")
+        #expect(reading.accessibilityURL() == nil)
+        #expect(cell.accessibilityPerformPress())
+        #expect(tree.accessibilitySelectedCells()?.first as? NSAccessibilityProtocol === cell)
+        #expect(rows()[2] === reading)
+        #expect(reading.isAccessibilityDisclosed())
+        #expect(rows()[3].accessibilityDisclosedByRow() as? NSView === reading as? NSView)
+        #expect((reading.accessibilityDisclosedRows() as? [NSView])?.count == 3)
+        #expect(tree.accessibilitySelectedRows()?.first as? NSView === reading as? NSView)
+        reading.setAccessibilityDisclosed(false)
+        #expect(!reading.isAccessibilityDisclosed() && tree.accessibilityRowCount() == 4)
+        reading.setAccessibilityDisclosed(true)
+        try #require(rows().count == 7)
         #expect(rows()[5].accessibilityPerformPress())
         #expect(rows()[7].accessibilityPerformPress())
         #expect(
@@ -1088,7 +1109,7 @@ extension ViewportTests {
             ]
         )
         #expect(rows().map { $0.isAccessibilitySelected() }.firstIndex(of: true) == 7)
-        let chosen = (outline as? NSAccessibilityProtocol)?.accessibilitySelectedChildren()
+        let chosen = tree.accessibilitySelectedChildren()
         #expect(chosen?.count == 1 && (chosen?.first as? NSObject).map(seen)?.label == "Other bookmarks")
 
         // Pressing a link's row opens it and selects the row.

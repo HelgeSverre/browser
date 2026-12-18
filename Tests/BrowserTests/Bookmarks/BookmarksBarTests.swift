@@ -322,7 +322,7 @@ extension ViewportTests {
         #expect(star.accessibilityValue() as? Int == 1)
         #expect(star.accessibilityLabel() == "Edit Bookmark")
         // The tooltip names what a press does now, with the key.
-        #expect(star.accessibilityHelp() == "Edit Bookmark, ⌘D")
+        #expect(star.accessibilityHelp() == "⌘D")
 
         await load("/control", in: tab)
         #expect(star.isEnabled && !star.isOn)
@@ -897,9 +897,15 @@ extension ViewportTests {
         var opened: String?
         bar.onOpen = { url, _ in opened = url.path }
         #expect(folder.accessibilityPerformPress())
-        // Moving over a nested folder keeps the keys in the current list until Return.
+        // Moving over a nested folder leaves the keys in the parent until it is opened.
         for _ in 0..<3 { NSApp.sendEvent(try keyEvent("\u{F701}", code: kVK_DownArrow, in: host)) }
         #expect(bar.folders.levels.last?.list.highlightedID == AnyHashable(ids["Work"]))
+        NSApp.sendEvent(try keyEvent("\u{F703}", code: kVK_RightArrow, in: host))
+        #expect(bar.folders.levels.last?.list.highlightedID == AnyHashable(ids["Epsilon"]))
+        NSApp.sendEvent(try keyEvent("\u{F702}", code: kVK_LeftArrow, in: host))
+        #expect(bar.folders.levels.count == 1)
+        #expect(bar.folders.levels.first?.list.highlightedID == AnyHashable(ids["Work"]))
+        #expect(opened == nil)
         NSApp.sendEvent(try keyEvent("\u{F700}", code: kVK_UpArrow, in: host))
         NSApp.sendEvent(try keyEvent("\r", code: kVK_Return, in: host))
         #expect(opened == "/links" && !folder.isOpen)
@@ -1337,6 +1343,8 @@ extension ViewportTests {
         // An item speaks for its button and title.
         #expect(items.allSatisfy { children(of: $0).isEmpty })
         #expect(controls.allSatisfy { $0.isAccessibilityEnabled() })
+        let expanded = #selector(NSView.isAccessibilityExpanded)
+        #expect(controls.map { $0.isAccessibilitySelectorAllowed(expanded) } == [false, false, true, true])
         #expect(controls.map { $0.isAccessibilityExpanded() } == [false, false, false, false])
         // A link shows the menu of a right click on it; pressing it opens it.
         #expect(controls[0].accessibilityPerformShowMenu())
@@ -1362,6 +1370,11 @@ extension ViewportTests {
         #expect(seen(surface) == Seen(identifier: "bookmark-3.menu", role: .group, label: "Reading"))
         let list = try #require(children(of: surface).first)
         #expect(seen(list) == Seen(identifier: "bookmark-3.menu.list", role: .menu, label: "Reading"))
+        let first = try #require(children(of: list).first as? NSAccessibilityProtocol)
+        #expect(
+            first.accessibilityHelp()
+                == browser.profile.bookmarks.value.node(ids["Gamma"])?.url?.absoluteString
+        )
         #expect(
             children(of: list).map(seen) == [
                 Seen(identifier: "bookmark-row-3-1", role: .menuItem, label: "Gamma"),

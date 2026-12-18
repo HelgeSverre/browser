@@ -59,10 +59,18 @@ final class BookmarkBarItem: NSView {
     override func isAccessibilityElement() -> Bool { true }
     override func accessibilityRole() -> NSAccessibility.Role? { kind == .folder ? .menuButton : .button }
     override func accessibilityLabel() -> String? { title }
+    override func accessibilityHelp() -> String? {
+        kind == .folder ? "Shows the bookmarks in this folder" : nil
+    }
     override func isAccessibilityEnabled() -> Bool { true }
     override func accessibilityChildren() -> [Any]? { [] }
     override func accessibilityHitTest(_ point: NSPoint) -> Any? { self }
     override func isAccessibilityExpanded() -> Bool { isOpen }
+
+    override func isAccessibilitySelectorAllowed(_ selector: Selector) -> Bool {
+        if selector == #selector(isAccessibilityExpanded) { return kind == .folder }
+        return super.isAccessibilitySelectorAllowed(selector)
+    }
 
     override func accessibilityValue() -> Any? {
         if case .link(let url) = kind { url.absoluteString } else { nil }
