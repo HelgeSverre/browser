@@ -22,6 +22,8 @@ extension ViewportTests {
         #expect(source.viewport.isHidden && !child.viewport.isHidden)
         #expect(source.viewport.content.visibility.hidden)
         #expect(child.current?.absoluteString == "about:blank")
+        #expect(child.addressText == "https://example.test/slow")
+        #expect(!window.toolbar.reload.isEnabled)
         #expect(!child.canGoBack)
         return (window, source, child)
     }
@@ -47,6 +49,8 @@ extension ViewportTests {
         await source.viewport.evaluate("child.location = '/receiver'", in: console)
         try await waitFor { child.current?.path == "/receiver" }
         #expect(child.title == "id=shared first 1 https://example.test/launch")
+        #expect(child.addressText == child.current?.absoluteString)
+        #expect(other.toolbar.reload.isEnabled)
         #expect(!child.canGoBack)
         try await waitFor { source.title == "received/first" }
 
@@ -59,6 +63,43 @@ extension ViewportTests {
         #expect(other.selectedTab === copy)
         await source.viewport.evaluate("document.title = String(child.closed)", in: console)
         #expect(source.title == "true")
+    }
+
+    @Test func auxiliaryNavigationPreservesAnAddressDraftAndItsFocus() async throws {
+        let browser = makeBrowser()
+        defer {
+            for tab in browser.tabs { tab.close() }
+            TabPages.finishRead()
+        }
+        let (window, source, child) = try await openPendingAuxiliaryTab(in: browser)
+        let console = try #require(await source.viewport.content.console)
+        let draft = "unfinished"
+        let editor = try typeAddress(draft, in: window)
+        try #require(child.addressText == draft)
+        await source.viewport.evaluate("child.location = '/receiver'", in: console)
+        try await waitFor { child.current?.path == "/receiver" }
+        #expect(child.addressText == draft)
+        #expect(window.address.displayedText == draft)
+        #expect(window.window?.firstResponder === editor)
+    }
+
+    @Test func auxiliaryNavigationUsesTheCommittedHistoryBeforeTheWindowCatchesUp() async throws {
+        let browser = makeBrowser()
+        defer {
+            for tab in browser.tabs { tab.close() }
+            TabPages.finishRead()
+        }
+        let (_, source, child) = try await openPendingAuxiliaryTab(in: browser)
+        let console = try #require(await source.viewport.content.console)
+        // The opener can hear from a document after it commits on the document
+        // executor and before the window receives that navigation's result.
+        let first = try #require(URL(string: "https://example.test/start"))
+        _ = try await child.viewport.content.navigate(to: first, context: child.context)
+        await source.viewport.evaluate("child.location = '/two'", in: console)
+        try await waitFor { child.current?.path == "/two" }
+        child.previous()
+        await child.loading?.value
+        #expect(child.current == first)
     }
 
     @Test func closingAnAuxiliaryTabCancelsItsPendingRequest() async throws {

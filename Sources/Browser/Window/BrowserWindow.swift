@@ -403,6 +403,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, TabHost {
     private func refreshControls() {
         toolbar.back.isEnabled = shown?.canGoBack == true
         toolbar.forward.isEnabled = shown?.canGoForward == true
+        toolbar.reload.isEnabled = shown?.canReload == true
         bookmarks.refreshStar()
         developer.refreshPrompt()
     }

@@ -22,7 +22,7 @@ extension BrowserWindow: NSMenuItemValidation {
                 title: "Reload",
                 action: #selector(reload(_:)),
                 key: "r",
-                isEnabled: { $0.selectedTab?.current != nil }
+                isEnabled: { $0.selectedTab?.canReload == true }
             ),
             MenuCommand(
                 menu: .go,

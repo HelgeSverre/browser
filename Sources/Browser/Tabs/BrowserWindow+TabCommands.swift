@@ -25,7 +25,7 @@ extension BrowserWindow {
     private func canRun(_ command: TabCommand, on tab: BrowserTab) -> Bool {
         guard tabs[tab.id] === tab else { return false }
         switch command {
-        case .reload: return tab.current != nil
+        case .reload: return tab.canReload
         case .duplicate, .pin: return true
         case .closeOthers: return strip.tabs.contains { $0.id != tab.id && !$0.isPinned }
         }

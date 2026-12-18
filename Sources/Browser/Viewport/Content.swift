@@ -126,16 +126,24 @@ actor Content {
         progress: @escaping Page.ProgressHandler = { _ in }
     ) async throws -> Navigation {
         try Task.checkCancellation()
-        // The page holds the latest presented scroll position between tab history updates.
+        let auxiliary: AuxiliaryNavigation? =
+            if case .auxiliary(let request) = action { request } else { nil }
+        // An opener can navigate again after a document commits here but before
+        // the window receives its history. Use the installed page for that request.
         let history =
-            if let page, committed == nil || committed?.current == page.history.current {
+            if let page, auxiliary != nil || committed == nil || committed?.current == page.history.current {
                 page.history
             } else {
                 committed ?? NavigationHistory()
             }
         let submission: FormNavigation? = if case .submit(let form) = action { form } else { nil }
         let reload = action == .userReload || action == .scriptReload
-        let target = entry ?? (reload ? history.current : nil)
+        let target: NavigationHistory.Entry?
+        if let auxiliary {
+            target = auxiliary.replace ? history.current : nil
+        } else {
+            target = entry ?? (reload || context?.isInitialBlank == true ? history.current : nil)
+        }
         let traversing = target != nil && target != history.current
         if let target, !history.contains(target) { throw CancellationError() }
         if traversing, let target, let page, history.current == page.history.current,
@@ -152,8 +160,6 @@ actor Content {
             page.updateFragment(to: url, replace: target != nil)
             return Navigation(page)
         }
-        let auxiliary: AuxiliaryNavigation? =
-            if case .auxiliary(let request) = action { request } else { nil }
         let source: NavigationSource =
             switch action {
             case .direct: .direct
