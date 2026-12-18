@@ -1590,8 +1590,14 @@ public final class Page {
     }
 
     private func decodedImage(_ file: Response, crop: Bool) -> DecodedImage? {
-        if let existing = decodedImages[file.url] { return existing }
-        let image: DecodedImage
+        // Two requests for one final URL can have different redirect chains.
+        // Never reuse opaque pixels in a readable response.
+        let clean =
+            file.isCORS
+            || !file.crossedOrigin
+                && (file.url.scheme?.lowercased() == "data" || matchesCSPOrigin(file.url, url))
+        if let existing = decodedImages[file.url], existing.originClean == clean { return existing }
+        var image: DecodedImage
         if file.mimeType == "image/svg+xml"
             || (file.mimeType == nil && file.url.pathExtension.lowercased() == "svg")
         {
@@ -1603,6 +1609,7 @@ public final class Page {
             guard let decoded = Self.decode(file.data, keepCropSource: crop) else { return nil }
             image = decoded
         }
+        image.originClean = clean
         decodedImages[file.url] = image
         return image
     }
@@ -1612,9 +1619,9 @@ public final class Page {
         if let key = selection.responsive, let candidate = selection.candidate {
             let adjusted = candidate.adjusted(image)
             responsiveImages[key] = adjusted
-            selection.naturalSize = adjusted.naturalSize
+            selection.image = adjusted
         } else {
-            selection.naturalSize = image.naturalSize
+            selection.image = image
         }
         return true
     }
