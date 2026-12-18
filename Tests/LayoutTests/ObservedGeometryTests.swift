@@ -119,7 +119,7 @@ struct ObservedGeometryTests {
         embeddedContentProvider: LayoutEngine.EmbeddedContentProvider? = nil,
         didPaint: ((CGSize, LayoutResult) -> Void)? = nil
     ) -> LayoutEngine {
-        LayoutEngine(
+        let engine = LayoutEngine(
             document,
             sheet: LayoutEngine.styleSheet(css: css, scriptingEnabled: true, viewportWidth: viewport.width),
             viewport: viewport,
@@ -127,8 +127,9 @@ struct ObservedGeometryTests {
             fontSources: [],
             scale: 1,
             scrollbarStyle: .overlay,
-            embeddedContentProvider: embeddedContentProvider,
-            didPaint: didPaint
+            embeddedContentProvider: embeddedContentProvider
         )
+        engine.paintObserver = { didPaint }
+        return engine
     }
 }

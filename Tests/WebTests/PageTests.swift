@@ -2300,6 +2300,53 @@ import Web
         #expect(network.snapshot.filter { $0.kind == .image }.count == (replaceBeforeDelivery ? 2 : 1))
     }
 
+    @Test(arguments: [
+        "img { display:block; width:7px; height:5px }",
+        "img { display:inline }",
+        // The automatic minimum changes when an image becomes replaced.
+        "body { display:flex; width:9px } img { display:block; width:7px; height:5px }",
+    ])
+    func loadedImagesRepaintTheRetainedTree(css: String) async throws {
+        let source = try pngURL(imageContext(width: 12, height: 8))
+        let session = BrowserSession()
+        let page = Page(
+            html: """
+                <style>\(css)</style>
+                <body><img><img><script>
+                  const list = document.querySelectorAll('img'), a = list[0], b = list[1];
+                  a.srcset = "\(source) 2x";
+                  b.src = "\(source)";
+                  a.onload = () => document.title = [a.width, b.width].join();
+                </script>
+                """,
+            url: origin
+        )
+        let viewport = CGSize(width: 80, height: 48)
+        try await page.prepare(session: session, viewport: .init(size: viewport))
+        let layout = page.makeLayout(viewport: viewport)
+        _ = layout.paint(scroll: 0)
+        var retained: LayoutEngine? = layout
+        var painted: LayoutResult?
+        try await drainImports(on: page, session: session) { update in
+            if update.applyLayout(to: &retained) {
+                painted = retained?.paint(scroll: 0)
+            }
+        }
+        #expect(retained === layout)
+        let result = try #require(painted)
+        let bitmap = try #require(page.images[source]?.bitmap)
+        let drawn = result.displayList.commands.compactMap { command -> CGSize? in
+            guard case .image(let image, let rect, _) = command, image === bitmap else { return nil }
+            return rect.size
+        }
+        let expected =
+            css.contains("display:inline")
+            ? [CGSize(width: 6, height: 4), CGSize(width: 12, height: 8)]
+            : Array(repeating: CGSize(width: 7, height: 5), count: 2)
+        #expect(drawn == expected)
+        #expect(page.title == expected.map { String(Int($0.width)) }.joined(separator: ","))
+    }
+
     @Test(arguments: [(16_385, 5), (5, 16_385), (16_385, 1)])
     func replacedElementsAndBackgroundsUseOriginalImageDimensions(width: Int, height: Int) async throws {
         let bitmap = try imageContext(width: width, height: height)

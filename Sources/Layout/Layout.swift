@@ -51,7 +51,9 @@ public final class LayoutEngine {
     private let interactionCandidates: [Node]
     private var userActionMatcher: UserActionMatcher?
     private let embeddedContentProvider: EmbeddedContentProvider?
-    private let didPaint: ((CGSize, LayoutResult) -> Void)?
+    package typealias PaintObserver = (CGSize, LayoutResult) -> Void
+    /// Look up the observer at paint time so registration never invalidates layout.
+    package var paintObserver: (() -> PaintObserver?)?
     package var didPresent: ((LayoutEngine, LayoutViewport) -> Void)?
 
     package func clientBoxes(scroll: Double) -> [ObjectIdentifier: ClientBox] {
@@ -153,8 +155,7 @@ public final class LayoutEngine {
         scrollOffsets: ElementScrollOffsets = ElementScrollOffsets(),
         imageProvider: ((Node) -> DecodedImage?)? = nil,
         canvasProvider: CanvasProvider? = nil,
-        embeddedContentProvider: EmbeddedContentProvider? = nil,
-        didPaint: ((CGSize, LayoutResult) -> Void)? = nil
+        embeddedContentProvider: EmbeddedContentProvider? = nil
     ) {
         let tree = PreparedLayout(
             document,
@@ -168,25 +169,40 @@ public final class LayoutEngine {
             imageProvider: imageProvider,
             canvasProvider: canvasProvider
         )
-        self.init(tree, embeddedContentProvider: embeddedContentProvider, didPaint: didPaint)
+        self.init(tree, embeddedContentProvider: embeddedContentProvider)
     }
 
     package init(
         _ tree: PreparedLayout,
         requestFonts: ((Set<String>) -> Void)? = nil,
-        embeddedContentProvider: EmbeddedContentProvider? = nil,
-        didPaint: ((CGSize, LayoutResult) -> Void)? = nil
+        embeddedContentProvider: EmbeddedContentProvider? = nil
     ) {
         engine = tree.engine
         root = tree.root
         engine.requestFonts = requestFonts
         self.embeddedContentProvider = embeddedContentProvider
-        self.didPaint = didPaint
         // Tree order survives reflow, scrolling and changes to paint order.
         interactionCandidates = tree.root.node.flatTreeDescendants.filter(\.canReceiveInteraction)
         engine.layoutDocument(root)
         userActionMatcher = engine.sheet.userActionMatcher(in: tree.root.node)
     }
+
+    /// Image arrivals don't change selector matches. Keep the cascade even
+    /// when a newly replaced inline or an intrinsic size requires reflow.
+    package func refreshImages(_ images: [String: DecodedImage], provider: @escaping (Node) -> DecodedImage?)
+        -> Bool
+    {
+        switch engine.updateImages(in: root, images: images, provider: provider) {
+        case .paint: return false
+        case .reflow: root = engine.reflow(root)
+        case .rebuild: root = engine.build(root.node)
+        }
+        textIndex = nil
+        engine.layoutDocument(root)
+        didLayoutEmbeddedViewports?(embeddedViewports())
+        return true
+    }
+
     public func resize(to size: CGSize, scale: Double? = nil, scrollbarStyle: ScrollbarStyle? = nil) {
         let newScale = scale.map(Engine.validScale) ?? engine.scale
         let newStyle = scrollbarStyle ?? engine.scrollbarStyle
@@ -230,7 +246,7 @@ public final class LayoutEngine {
         palette: SelectionPalette = .fallback,
         publishesGeometry: Bool = true
     ) -> LayoutResult {
-        let observer = publishesGeometry ? didPaint : nil
+        let observer = publishesGeometry ? paintObserver?() : nil
         let result = engine.paint(
             root,
             scroll: scroll,
@@ -513,6 +529,9 @@ final class Box {
     let spacing: TextSpacing
     var color: Color
     var image: DecodedImage?
+    // A flex automatic minimum can depend on image content even when
+    // both of the element's dimensions are definite.
+    var measuredIntrinsicWidth = false
     var select: SelectControl?
     private(set) var canvasSize: CGSize?
     var isReplaced: Bool { image != nil || canvasSize != nil || node.tag == "svg" || node.tag == "iframe" }
@@ -1124,6 +1143,7 @@ final class Engine {
         percentagesAreAuto: Bool,
         maxContent: Bool = false
     ) -> Double {
+        box.measuredIntrinsicWidth = true
         if box.node.tag == "#text" {
             return preferredInlineWidth(of: box, width: width, percentagesAreAuto: percentagesAreAuto)
         }
@@ -1189,6 +1209,7 @@ final class Engine {
 
     /// Measure a prepared box's content before any specified width caps its automatic minimum.
     func minimumContentWidth(of box: Box, width: Double) -> Double {
+        box.measuredIntrinsicWidth = true
         if box.node.tag == "#text" { return minimumTextWidth(box) }
         if box.isReplaced || box.isTable || box.usesNativeRange || box.usesTextControl {
             return intrinsicContentWidth(of: box, width: width, percentagesAreAuto: true, maxContent: true)

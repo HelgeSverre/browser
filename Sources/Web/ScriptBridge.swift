@@ -46,6 +46,7 @@ final class ScriptBridge {
     }
     let clientGeometry: ClientGeometry?
     var scrollChanged = false
+    var needsPaint = false
     var scrollWake: AsyncStream<Void>.Continuation?
     private var pendingScrolls: [Node] = []
     let rectangles: RectangleInterfaces

@@ -381,6 +381,40 @@ import Web
         #expect(page.diagnostics.isEmpty)
     }
 
+    @Test func firstObserversRegisteredAfterPaintUseTheRetainedLayout() async throws {
+        let page = Page(
+            html: """
+                <!doctype html><style>body{margin:0} section{height:10px;overflow:hidden} div{height:20px}</style>
+                <section><div></div></section>
+                """,
+            url: url
+        )
+        try await page.prepare(session: session, viewport: .init(size: viewport))
+        let layout = page.makeLayout(viewport: viewport)
+        _ = layout.paint(scroll: 0)
+        var retained: LayoutEngine? = layout
+        for (observer, property, expected) in [
+            ("IntersectionObserver", "intersectionRatio", "0.5"),
+            ("ResizeObserver", "contentRect.height", "20"),
+        ] {
+            let update = try #require(
+                try await page.evaluateConsole(
+                    """
+                    new \(observer)(entries => document.title = String(entries[0].\(property)))
+                      .observe(document.querySelector("div"));
+                    """,
+                    in: page.console,
+                    session: session
+                )
+            )
+            #expect(update.applyLayout(to: &retained))
+            #expect(retained === layout)
+            #expect(page.nextTaskDeadline == nil)
+            _ = layout.paint(scroll: 0)
+            #expect(try await page.runDueTask(session: session)?.title == expected)
+        }
+    }
+
     @Test func reportsEdgesAndThresholdsAfterPaintingScrollAndResize() async throws {
         let page = Page(
             html: """

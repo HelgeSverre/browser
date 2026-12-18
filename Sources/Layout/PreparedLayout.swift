@@ -38,7 +38,7 @@ package final class PreparedLayout {
     /// The initial load runs before line breaking. Consult the same cluster
     /// matcher used for shaping on transformed text, including pseudo boxes.
     package func requestedFonts() -> Set<String> {
-        visit { box in
+        root.visitStyleTree { box in
             guard box.fontCascade.hasPendingFaces else { return }
             let text: String
             if box.node.tag == "#text", !box.isCollapsibleWhitespace {
@@ -58,7 +58,7 @@ package final class PreparedLayout {
     package func updateFonts(_ sources: [FontSource]) {
         engine.fonts = FontBook(sources: sources, viewportWidth: engine.viewport.width)
         var selects: [Box] = []
-        visit { box in
+        root.visitStyleTree { box in
             if box.fontCascade.hasPendingFaces { box.refreshFonts(using: engine.fonts) }
             if box.select != nil { selects.append(box) }
         }
@@ -67,23 +67,52 @@ package final class PreparedLayout {
     }
 
     package func updateImages(_ images: [String: DecodedImage], provider: @escaping (Node) -> DecodedImage?) {
-        engine.images = images
-        engine.imageProvider = provider
-        guard !images.isEmpty else { return }
-        var suppressesFallback = false
-        visit { box in
-            if let image = provider(box.node) ?? box.node.imageSource.flatMap({ images[$0] }) {
-                box.image = image
-                if !box.styleChildren.isEmpty { suppressesFallback = true }
+        if engine.updateImages(in: root, images: images, provider: provider) == .rebuild {
+            root = engine.build(root.node)
+        }
+    }
+}
+
+extension Engine {
+    enum ImageUpdate { case paint, reflow, rebuild }
+
+    func updateImages(
+        in root: Box,
+        images: [String: DecodedImage],
+        provider: @escaping (Node) -> DecodedImage?
+    ) -> ImageUpdate {
+        self.images = images
+        imageProvider = provider
+        guard !images.isEmpty else { return .paint }
+        var update = ImageUpdate.paint
+        root.visitStyleTree { box in
+            guard let image = provider(box.node) ?? box.node.imageSource.flatMap({ images[$0] }) else {
+                return
+            }
+            let previous = box.image?.naturalSize
+            box.image = image
+            guard previous != image.naturalSize else { return }
+            if !box.styleChildren.isEmpty {
+                // Replacement suppresses fallback content, including generated boxes.
+                update = .rebuild
+            } else if update == .paint && !box.hasFixedImageGeometry {
+                update = .reflow
             }
         }
-        // A successful replacement can suppress an object's entire fallback
-        // subtree, including any text that would otherwise demand a font.
-        if suppressesFallback { root = engine.build(root.node) }
+        return update
+    }
+}
+
+extension Box {
+    fileprivate var hasFixedImageGeometry: Bool {
+        node.tag == "img" && (display == "block" || display == "inline-block")
+            && !measuredIntrinsicWidth && !overflow.scrollable && frame.height > 0
+            && dimension("width", 0, percentagesAreAuto: true) != nil
+            && dimension("height", 0, percentagesAreAuto: true) != nil
     }
 
-    private func visit(_ body: (Box) -> Void) {
-        var stack = [root]
+    fileprivate func visitStyleTree(_ body: (Box) -> Void) {
+        var stack = [self]
         while let box = stack.popLast() {
             body(box)
             stack.append(contentsOf: box.styleChildren)
