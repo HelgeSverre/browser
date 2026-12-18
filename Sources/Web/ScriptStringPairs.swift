@@ -18,8 +18,7 @@ extension JSContext {
             pairs.append((fields[0], fields[1]))
         }
         if !sequence {
-            try forEachRecordEntry(object) { name, value in
-                try validate(name)
+            try forEachRecordEntry(object, validatingKey: validate) { name, value in
                 let text = try string(value)
                 try validate(text)
                 pairs.append((name, text))

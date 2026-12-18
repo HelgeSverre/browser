@@ -341,6 +341,11 @@ struct WorkerLoadingTests {
     }
 
     @Test(arguments: [false, true])
+    func headersIterateLiveGuardedPairsInBothRealms(inWorker: Bool) async throws {
+        try await runChecks(WorkerTransport.headerChecks, worker: inWorker ? "headers.js" : nil)
+    }
+
+    @Test(arguments: [false, true])
     func responseMethodsConsumeOnlyTheirReceiver(inWorker: Bool) async throws {
         try await runChecks(WorkerTransport.bodyChecks, worker: inWorker ? "bodies.js" : nil)
     }
@@ -1186,6 +1191,30 @@ private final class WorkerTransport: URLProtocol, @unchecked Sendable {
         """
     }
 
+    static let headerChecks = reporting(
+        """
+          const headers = new Headers([["Z", "last"], ["a", "1"], ["A", "2"],
+            ["Set-Cookie", "b=2"], ["set-cookie", "a=1"]]);
+          const copy = new Headers(headers);
+          if ([...copy.keys()].join() !== "a,set-cookie,set-cookie,z" ||
+              copy.getSetCookie().join() !== "b=2,a=1") return "order";
+          for (const list of [new Request("detail", {headers}).headers, new Response(null, {headers}).headers]) {
+            const seen = [];
+            list.forEach(function(value, name, owner) {
+              if (this !== seen || owner !== list) throw new Error("receiver");
+              this.push(name + "=" + value);
+              if (name === "a") {
+                owner.set("B", "added");
+                owner.delete("z");
+                owner.append("Set-Cookie", "c=3");
+              }
+            }, seen);
+            if (seen.join("/") !== "a=1, 2/b=added" || list.getSetCookie().length) return "mutation";
+          }
+          return "passed";
+        """
+    )
+
     static let requestChecks = reporting(
         """
           const controller = new AbortController();
@@ -1426,6 +1455,7 @@ private final class WorkerTransport: URLProtocol, @unchecked Sendable {
             headers["Content-Type"] = "application/wasm"
             binary = Data(repeating: 0, count: 16 * 1024 * 1024)
         case "/dir/response.js": body = Self.constructorChecks
+        case "/dir/headers.js": body = Self.headerChecks
         case "/dir/request.js": body = Self.requestChecks
         case "/dir/wasm.js": body = Self.wasmChecks
         case "/dir/callback.wasm", "/dir/unavailable":

@@ -45,7 +45,7 @@ package struct FetchHeader: Sendable {
 
     private static let forbidden: Set<String> = [
         "accept-charset", "accept-encoding", "access-control-request-headers",
-        "access-control-request-method",
+        "access-control-request-method", "available-dictionary", "dictionary-id",
         "connection", "content-length", "cookie", "cookie2", "date", "dnt", "expect", "host", "keep-alive",
         "origin", "referer", "set-cookie", "te", "trailer", "transfer-encoding", "upgrade", "via",
     ]
