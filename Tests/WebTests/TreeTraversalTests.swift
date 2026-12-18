@@ -891,6 +891,38 @@ import Testing
         )
     }
 
+    @Test func namedNodeListsFollowDocumentOrderAndExactAttributeValues() async throws {
+        try await check(
+            "<div name=A><i name=A></i></div><b id=A name=a></b><svg name=A></svg>",
+            #"""
+            const find = Document.prototype.getElementsByName;
+            check(rejects("TypeError", () => find.call(root, "A")) &&
+              rejects("TypeError", () => document.getElementsByName()), "receiver and arity");
+            const [host, next, svg] = root.children, child = host.firstChild;
+            const list = find.call(document, {toString() { return "A"; }});
+            check(list instanceof NodeList && list.length === 2 &&
+              list[0] === host && list.item(1) === child, "HTML names only");
+            next.setAttribute("name", "A");
+            svg.append(child);
+            const order = [...list];
+            check(order.length === 3 && order[0] === host && order[1] === next && order[2] === child, "move");
+            host.attachShadow({mode: "open"}).append(next);
+            host.removeAttribute("name");
+            check(list.length === 1 && list[0] === child && list.item(1) === null, "tree boundary");
+            const other = document.implementation.createHTMLDocument();
+            const moved = other.getElementsByName("A");
+            other.body.append(child);
+            check(!list.length && moved[0] === child, "new document");
+            child.setAttribute("name", "\uD800");
+            const exact = other.getElementsByName("\uD800");
+            check(!moved.length && exact[0] === child &&
+              !other.getElementsByName("\uFFFD").length, "UTF-16");
+            child.remove();
+            check(!exact.length, "removal");
+            """#
+        )
+    }
+
     @Test func documentFragmentsHaveIndependentLiveChildrenAndScopedQueries() async throws {
         try await check(
             "<i id=key></i>",
