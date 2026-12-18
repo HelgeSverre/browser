@@ -9,6 +9,9 @@ section > div > div > div + div { background:#2f5fd0 }
 div > div > div > div { display:table-row }
 b { display:table-cell; height:24px; border:1px solid white }
 section:first-of-type b { background:transparent }
+section:nth-of-type(n+3) > div > div { width:50%; box-sizing:border-box; border-spacing:4px 3px; padding:4px }
+section:nth-of-type(n+3) b { border:0 }
+section:nth-of-type(n+3) b:first-child { width:25% }
 </style>
 <section title="Transparent cells reveal column and row group layers"><div><div>
 <span><span></span><span></span></span>
@@ -20,3 +23,11 @@ section:first-of-type b { background:transparent }
 <div><div><b></b><b></b><b></b></div></div>
 <div><div><b></b><b></b><b></b></div><div><b></b><b></b><b></b></div></div>
 </div></div></section>
+<section title="Fixed layout reserves separated borders and outer spacing"><div>
+<div style="table-layout:fixed;border:2px solid"><div>
+<div><b></b><b></b></div><div><b></b><b></b></div>
+</div></div></div></section>
+<section title="Collapsed layout ignores border spacing and table padding"><div>
+<div style="border-collapse:collapse"><div>
+<div><b></b><b></b></div><div><b></b><b></b></div>
+</div></div></div></section>

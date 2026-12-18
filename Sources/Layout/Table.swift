@@ -13,6 +13,7 @@ struct TableBackground {
 
 extension Box {
     var isTable: Bool { display == "table" || display == "inline-table" }
+    var hasCollapsedBorders: Bool { isTable && self["border-collapse"] == "collapse" }
 
     var isTableTrack: Bool {
         switch display {
@@ -118,7 +119,7 @@ extension Engine {
             table: box,
             available: width,
             spacing: spacing.horizontal,
-            requested: parseWidthHint(box, basis: width)?.resolved(against: width)
+            definiteWidth: parseWidthHint(box, basis: width) != nil
         )
         let gridWidth = trackTotal(columns, gap: spacing.horizontal)
 
@@ -158,10 +159,20 @@ extension Engine {
         let (columnOrigins, _) = trackOrigins(columns, gap: spacing.horizontal)
         let (rowOrigins, totalHeight) = trackOrigins(rowHeights, gap: spacing.vertical)
         TableGrid.place(grid.rows) { index in
-            CGRect(x: 0, y: rowOrigins[index], width: gridWidth, height: rowHeights[index])
+            CGRect(
+                x: spacing.horizontal,
+                y: spacing.vertical + rowOrigins[index],
+                width: gridWidth,
+                height: rowHeights[index]
+            )
         }
         TableGrid.place(grid.columns) { index in
-            CGRect(x: columnOrigins[index], y: 0, width: columns[index], height: totalHeight)
+            CGRect(
+                x: spacing.horizontal + columnOrigins[index],
+                y: spacing.vertical,
+                width: columns[index],
+                height: totalHeight
+            )
         }
         for (index, slot) in grid.slots.enumerated() {
             let rowEnd = min(rowHeights.count, slot.row + slot.rowSpan)
@@ -169,7 +180,10 @@ extension Engine {
             let measuredHeight = slot.cell.frame.height
             slot.cell.frame.origin = CGPoint(x: columnOrigins[slot.column], y: 0)
             slot.cell.frame.size.height = height
-            let origin = CGPoint(x: columnOrigins[slot.column], y: rowOrigins[slot.row])
+            let origin = CGPoint(
+                x: spacing.horizontal + columnOrigins[slot.column],
+                y: spacing.vertical + rowOrigins[slot.row]
+            )
             slot.cell.tableBackgrounds.removeAll(keepingCapacity: true)
             if slot.column < grid.columns.count {
                 grid.columns[slot.column].addBackgrounds(to: slot.cell, at: origin)
@@ -178,7 +192,7 @@ extension Engine {
             let offset = cellBaselines[index].map { rowBaselines[slot.row] - $0 }
             alignCellContents(slot.cell, measuredHeight: measuredHeight, baselineOffset: offset)
         }
-        return totalHeight
+        return totalHeight + 2 * spacing.vertical
     }
 
     /// The caller already checked for a definite width. Resolving a cyclic
@@ -192,9 +206,9 @@ extension Engine {
             table: box,
             available: width,
             spacing: spacing.horizontal,
-            requested: nil
+            definiteWidth: false
         )
-        return trackTotal(columns, gap: spacing.horizontal)
+        return trackTotal(columns, gap: spacing.horizontal) + 2 * spacing.horizontal
     }
 }
 
@@ -343,7 +357,8 @@ extension Engine {
     }
 
     fileprivate func tableSpacing(_ table: Box, basis: Double) -> TableSpacing {
-        let legacy = Double(table.node["cellspacing"] ?? "") ?? 0
+        if table.hasCollapsedBorders { return TableSpacing(horizontal: 0, vertical: 0) }
+        let legacy = max(0, Double(table.node["cellspacing"] ?? "") ?? 0)
         let value = table["border-spacing"].trimmingCharacters(in: .whitespacesAndNewlines)
         guard !value.isEmpty else { return TableSpacing(horizontal: legacy, vertical: legacy) }
         let values = value.split(whereSeparator: \.isWhitespace)
@@ -358,25 +373,27 @@ extension Engine {
         table: Box,
         available: Double,
         spacing: Double,
-        requested: Double?
+        definiteWidth: Bool
     ) -> [Double] {
         guard grid.columnCount > 0 else { return [] }
+        // The caller resolved the table's width and removed padding and borders.
+        // CSS Tables §3.9 distributes the remainder after all N + 1 gutters.
+        let budget = max(0, available - Double(grid.columnCount + 1) * spacing)
         var minimum = grid.columnHints.map { $0 ?? 0 }
         var maximum = minimum
 
         // Fully specified columns constrain spanning cells. Excess content overflows.
-        if let requested, grid.columnHints.allSatisfy({ $0 != nil }) {
-            let declared = trackTotal(minimum, gap: spacing)
-            if declared >= requested { return minimum }
+        if definiteWidth, grid.columnHints.allSatisfy({ $0 != nil }) {
+            if minimum.reduce(0, +) >= budget { return minimum }
         }
 
-        let fixed = table["table-layout"] == "fixed" && requested != nil
+        let fixed = table["table-layout"] == "fixed" && definiteWidth
         let candidates = fixed ? grid.slots.filter { $0.row == 0 } : grid.slots
         var percentageTargets = [Double?](repeating: nil, count: minimum.count)
         for slot in candidates {
             let widthHint = parseWidthHint(slot.cell, basis: available)
-            if case .percentage(let percentage) = widthHint, let requested {
-                let target = requested * percentage / 100 / Double(slot.columnSpan)
+            if case .percentage(let percentage) = widthHint, definiteWidth {
+                let target = budget * percentage / 100 / Double(slot.columnSpan)
                 for index in slot.column..<min(minimum.count, slot.column + slot.columnSpan) {
                     percentageTargets[index] = max(percentageTargets[index] ?? 0, target)
                 }
@@ -411,8 +428,6 @@ extension Engine {
             }
         }
 
-        let spacingWidth = Double(max(0, minimum.count - 1)) * spacing
-        let budget = max(0, (requested ?? available) - spacingWidth)
         let minimumTotal = minimum.reduce(0, +)
         let maximumTotal = maximum.reduce(0, +)
         var columns = maximum
@@ -427,8 +442,7 @@ extension Engine {
             }
         }
 
-        let natural = trackTotal(columns, gap: spacing)
-        var extra = max(0, (requested ?? natural) - natural)
+        var extra = definiteWidth ? max(0, budget - columns.reduce(0, +)) : 0
         if extra > 0 {
             let needs = columns.indices.map { max(0, (percentageTargets[$0] ?? columns[$0]) - columns[$0]) }
             let totalNeed = needs.reduce(0, +)
