@@ -13,6 +13,9 @@ extension Engine {
         percentagesAreAuto: Bool,
         constraint: WidthConstraint
     ) -> Double {
+        // A percentage item width depends on the container width we measure
+        // under an intrinsic constraint (CSS Sizing §5.2.1).
+        let cyclic = percentagesAreAuto || constraint != .available
         let isColumn = flexDirection(of: box).isColumn
         // Flexbox §9.9.1.3: a wrapping row can put each item on its own
         // line at min-content, so no inter-item gaps contribute to its width.
@@ -30,7 +33,7 @@ extension Engine {
                     flexWidth(
                         of: item,
                         width: width,
-                        percentagesAreAuto: percentagesAreAuto,
+                        percentagesAreAuto: cyclic,
                         maxContent: constraint == .maxContent
                     ).size
             }
@@ -46,6 +49,7 @@ extension Engine {
                     let minimum = flexRowMinimum(
                         of: item,
                         width: width,
+                        percentagesAreAuto: cyclic,
                         measured: constraint == .minContent ? itemWidth : nil
                     )
                     if flex.grow == 0 { itemWidth = min(itemWidth, basis) }
@@ -98,8 +102,7 @@ extension Engine {
                 start: false
             )
             let item = items[index].box
-            let own = item["align-self"].lowercased()
-            let alignment = own.isEmpty || own == "auto" ? defaultAlignment : own
+            let alignment = flexAlignment(of: item, default: defaultAlignment)
             if !alignment.isEmpty, alignment != "normal" { items[index].alignment = alignment }
             let extra = isColumn ? item.extras.height : item.extras.width
             let properties = flexProperties(of: item)
@@ -207,6 +210,40 @@ extension Engine {
 
         return isColumn ? usedMain : usedCross
     }
+
+    private func flexAlignment(of item: Box, default alignment: String) -> String {
+        let own = item["align-self"].lowercased()
+        return own.isEmpty || own == "auto" ? alignment : own
+    }
+
+    // Flexbox §4.1. The static position treats the child's margin box as
+    // the only item in the content box, without flexing or sharing free space.
+    func staticFlexOffset(of child: Box, in box: Box, size: CGSize) -> CGPoint {
+        let (column, reverse) = flexDirection(of: box)
+        let width = size.width - child.frame.width - child.margin.horizontal
+        let height = size.height - child.frame.height - child.margin.vertical
+        func offset(_ alignment: String, horizontal: Bool, reversed: Bool) -> Double {
+            let free = horizontal ? width : height
+            let rtl = horizontal && box["direction"] == "rtl"
+            switch alignment {
+            case "start", "self-start": return rtl ? free : 0
+            case "end", "self-end": return rtl ? 0 : free
+            case "left" where horizontal: return 0
+            case "right" where horizontal: return free
+            default:
+                let start = Self.distributeContent(alignment, free: free, count: 1, baseGap: 0).start
+                return reversed != rtl ? free - start : start
+            }
+        }
+        let main = offset(box["justify-content"].lowercased(), horizontal: !column, reversed: reverse)
+        let cross = offset(
+            flexAlignment(of: child, default: box["align-items"].lowercased()),
+            horizontal: column,
+            reversed: box["flex-wrap"] == "wrap-reverse"
+        )
+        return column ? CGPoint(x: cross, y: main) : CGPoint(x: main, y: cross)
+    }
+
     static func distributeContent(
         _ rawAlignment: String,
         free: Double,
@@ -325,10 +362,15 @@ extension Engine {
 
     // The automatic minimum depends on overflow and content regardless of
     // the flex basis. A definite preferred width caps it (Flexbox §4.5).
-    private func flexRowMinimum(of item: Box, width: Double, measured: Double? = nil) -> Double {
+    private func flexRowMinimum(
+        of item: Box,
+        width: Double,
+        percentagesAreAuto: Bool = false,
+        measured: Double? = nil
+    ) -> Double {
         if let minimum = item.dimension("min-width", width) { return minimum }
         if item.overflow.scrollable { return 0 }
-        if let specified = item.dimension("width", width, percentagesAreAuto: true) {
+        if let specified = item.dimension("width", width, percentagesAreAuto: percentagesAreAuto) {
             return min(specified, minimumContentWidth(of: item, width: width))
         }
         let content = measured ?? minimumContentWidth(of: item, width: width)

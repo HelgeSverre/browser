@@ -1458,6 +1458,41 @@ struct ViewportTests {
         #expect(window.window?.title == "First")
     }
 
+    @Test func fragmentNavigationRestoresScrollAndSkipsMissingTargets() async throws {
+        let content = Content()
+        let url = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString + ".html")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try """
+        <style>
+          html { scroll-padding:10% 0 } body { margin:0 }
+          div { height:200px; scroll-margin-top:15px }
+        </style>
+        <div></div><div id="two words"></div>
+        """.write(to: url, atomically: true, encoding: .utf8)
+        func paint(_ scroll: Double = 0) async throws -> Double? {
+            let request = FrameRequest(size: CGSize(width: 250, height: 100), scale: 1, scroll: scroll)
+            return try await content.frame(for: request, target: nil)?.request.scroll
+        }
+        let first = try await content.navigate(to: url)
+        #expect(try await paint(80) == 80)
+        let hash = try #require(URL(string: "#two%20words", relativeTo: url)?.absoluteURL)
+        let second = try await content.navigate(to: hash)
+        #expect(try await paint() == 175)
+        #expect(try await paint(110) == 110)
+        _ = try await content.navigate(to: url, replacing: first.history.current)
+        #expect(try await paint() == 80)
+        _ = try await content.navigate(to: hash, replacing: second.history.current)
+        #expect(try await paint() == 110)
+        _ = try await content.navigate(to: hash)
+        #expect(try await paint() == 175)
+        let missing = try #require(URL(string: "#missing", relativeTo: url)?.absoluteURL)
+        let third = try await content.navigate(to: missing)
+        #expect(third.history.previous == second.history.current)
+        #expect(try await paint() == 175)
+        _ = try await content.navigate(to: #require(URL(string: "#TOP", relativeTo: url)?.absoluteURL))
+        #expect(try await paint() == 0)
+    }
+
     @Test func sameDocumentFragmentPreservesLoadedPageUntilReload() async throws {
         let content = Content()
         let url = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString + ".html")

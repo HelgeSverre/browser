@@ -283,7 +283,7 @@ final class MutationObserverInstaller {
         let previousSibling = bridge.wrap(mutation.previousSibling)
         let nextSibling = bridge.wrap(mutation.nextSibling)
         let attributeName = mutation.attributeName.map(JSValue.string) ?? .null
-        let oldValue = mutation.oldValue.map(JSValue.string) ?? .null
+        let oldValue = mutation.oldValue.map(JSValue.domString) ?? .null
         record.defineAccessor("type", getter: { .string(mutation.type.rawValue) })
         record.defineAccessor("target", getter: { target })
         record.defineAccessor("addedNodes", getter: { addedNodes })

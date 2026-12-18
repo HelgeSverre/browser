@@ -99,12 +99,12 @@ extension JSParser {
         switch current.kind {
         case .keyword("function"): statement = try functionDeclaration(.list, isDefault: isDefault)
         case .identifier("async") where startsAsyncFunction:
-            advance()
             statement = try functionDeclaration(.list, isAsync: true, isDefault: isDefault)
         case .keyword("class"):
             if isDefault, peek() == .punctuator("{") || peek() == .keyword("extends") {
+                let start = index
                 advance()
-                return try defaultExport(.class(classDefinition(name: nil)))
+                return try defaultExport(.class(classDefinition(start: start, name: nil)))
             }
             statement = try classDeclaration()
         case _ where isDefault:

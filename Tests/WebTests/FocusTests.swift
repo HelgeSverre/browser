@@ -209,6 +209,13 @@ import Testing
         interaction.focus.focus(link, visible: true)
         let linkResult = try interaction.handle(.key(enter, down: true))
         #expect(linkResult.link?.href == "/next")
+        #expect(linkResult.link?.opener == false)
+        for (rel, expected) in [
+            ("external Opener", true), ("opener noopener", false), ("noreferrer opener", false),
+        ] {
+            link.setAttribute("rel", value: rel)
+            #expect(try interaction.handle(.key(enter, down: true)).link?.opener == expected)
+        }
         #expect(linkResult.handledKeyboardActivation)
 
         interaction.focus.focus(button, visible: true)

@@ -38,7 +38,7 @@ final class Viewport: NSView, NSMenuItemValidation {
         return layer
     }()
     enum LinkDisposition {
-        case currentTab, newTab, backgroundTab
+        case currentTab, newTab, backgroundTab, auxiliaryTab
     }
 
     var onLink: (URL, LinkDisposition) -> Void = { _, _ in }
@@ -724,7 +724,8 @@ final class Viewport: NSView, NSMenuItemValidation {
 
     private func followLink(_ link: DocumentLink, disposition: LinkDisposition?) {
         guard let url = link.destination else { return }
-        onLink(url, disposition ?? (link.target?.lowercased() == "_blank" ? .newTab : .currentTab))
+        let blank: LinkDisposition = link.opensWithOpener ? .auxiliaryTab : .newTab
+        onLink(url, disposition ?? (link.target?.lowercased() == "_blank" ? blank : .currentTab))
     }
 
     override func keyDown(with event: NSEvent) {

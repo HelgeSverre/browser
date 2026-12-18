@@ -735,6 +735,53 @@ import Testing
         #expect(result == .value("true"))
     }
 
+    @Test func abortRemovesPendingListenersBeforeTheAbortEvent() async throws {
+        let page = Page(
+            html: """
+                <button></button><script>
+                  const button = document.querySelector("button"), controller = new AbortController();
+                  const signal = controller.signal, log = [];
+                  signal.onabort = () => button.dispatchEvent(new Event("note"));
+                  signal.addEventListener("abort", () => log.push("self"), {signal});
+                  button.addEventListener("note", () => controller.abort(), {once:true});
+                  button.addEventListener("note", () => log.push("late"), {signal});
+                  button.addEventListener("note", () => log.push("kept"));
+                  button.dispatchEvent(new Event("note"));
+                  document.title = log.join();
+                </script>
+                """,
+            url: url
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "kept,kept")
+    }
+
+    @Test func abortOnlyRemovesTheOriginalRegistration() async {
+        let result = await DedicatedWorkerRuntime().run(
+            """
+            const first = new AbortController(), second = new AbortController();
+            const log = [], listener = event => log.push(event.detail);
+            addEventListener("note", listener, {signal:first.signal, once:true});
+            addEventListener("note", listener, {signal:second.signal});
+            addEventListener("note", listener, {signal:second.signal, capture:true});
+            second.abort();
+            dispatchEvent(new CustomEvent("note", {detail:"first"}));
+            addEventListener("note", listener, {signal:second.signal});
+            dispatchEvent(new CustomEvent("note", {detail:"aborted"}));
+            addEventListener("note", listener);
+            first.abort();
+            dispatchEvent(new CustomEvent("note", {detail:"new"}));
+            const options = {get signal() { log.push("read"); }};
+            removeEventListener("note", listener, options);
+            try { addEventListener("note", 42, options); } catch (e) { log.push(e.name); }
+            try { addEventListener("note", null, {signal:null}); } catch (e) { log.push(e.name); }
+            log.join()
+            """
+        )
+        #expect(result == .value("first,new,TypeError,TypeError"))
+    }
+
     @Test func abortPreservesTheFirstReasonAcrossReentrantDispatch() async {
         let result = await DedicatedWorkerRuntime().run(
             """
@@ -823,6 +870,15 @@ import Testing
         """
         const target = new EventTarget();
         (() => {
+          const controller = new AbortController();
+          target.addEventListener("note", () => controller, {signal: controller.signal});
+          controller.abort(controller);
+          track(controller.signal);
+        })()
+        """,
+        """
+        const target = new EventTarget();
+        (() => {
           const detail = {};
           const event = new CustomEvent("note", { detail });
           detail.event = event;
@@ -845,7 +901,7 @@ import Testing
         (() => {
           const controller = new AbortController();
           const listener = () => controller.abort();
-          controller.signal.addEventListener("abort", listener, {once: true});
+          controller.signal.addEventListener("abort", listener, {once: true, signal: controller.signal});
           track(controller.signal);
         })()
         """,

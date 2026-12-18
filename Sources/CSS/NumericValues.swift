@@ -285,6 +285,10 @@ enum CSSPropertyValue {
 
     private static func normalizedTransform(_ input: String) -> String? {
         if input.lowercased() == "none" { return "none" }
+        return visitTransforms(input) { _, _ in true } ? input : nil
+    }
+
+    fileprivate static func visitTransforms(_ input: String, _ visit: (String, String) -> Bool) -> Bool {
         var index = input.startIndex
         var found = false
         while index < input.endIndex {
@@ -297,16 +301,17 @@ enum CSSPropertyValue {
             {
                 index = input.index(after: index)
             }
-            guard index > nameStart, index < input.endIndex, input[index] == "(" else { return nil }
+            guard index > nameStart, index < input.endIndex, input[index] == "(" else { return false }
             let name = input[nameStart..<index].lowercased()
-            guard transformFunctions.contains(String(name)) else { return nil }
-            guard let end = matchingParen(in: input, from: index) else { return nil }
+            guard transformFunctions.contains(name),
+                let end = matchingParen(in: input, from: index)
+            else { return false }
             let body = String(input[input.index(after: index)..<end])
-            guard !body.isEmpty, !containsMalformedDecimal(body) else { return nil }
+            guard !body.isEmpty, !containsMalformedDecimal(body), visit(name, body) else { return false }
             index = input.index(after: end)
             found = true
         }
-        return found ? input : nil
+        return found
     }
 
     private static let transformFunctions: Set<String> = [
@@ -327,6 +332,49 @@ enum CSSPropertyValue {
     fileprivate static func serialize(_ number: Double) -> String {
         if let integer = Int(exactly: number) { return String(integer) }
         return String(format: "%.15g", locale: Locale(identifier: "en_US_POSIX"), number)
+    }
+}
+
+extension CSSLength {
+    /// Translations compose by addition. Only consume the list when every
+    /// other operation is an identity, so an unsupported transform stays whole.
+    package func translation(for transform: String, size: CGSize) -> CGPoint? {
+        var offset = CGPoint.zero
+        let supported = CSSPropertyValue.visitTransforms(transform) { name, body in
+            let args = CSSComponentScanner.splitTopLevel(body, separator: ",", keepEmptyLast: true)
+            guard let first = args.first else { return false }
+            switch (name, args.count) {
+            case ("translatex", 1), ("translate", 1):
+                guard let x = resolve(first, basis: size.width) else { return false }
+                offset.x += x
+            case ("translatey", 1):
+                guard let y = resolve(first, basis: size.height) else { return false }
+                offset.y += y
+            case ("translate", 2), ("translate3d", 3):
+                guard let x = resolve(first, basis: size.width),
+                    let y = resolve(args[1], basis: size.height),
+                    args.count == 2 || zeroDepth(args[2])
+                else { return false }
+                offset.x += x
+                offset.y += y
+            case ("translatez", 1):
+                return zeroDepth(first)
+            case ("rotate", 1), ("rotatex", 1), ("rotatey", 1), ("rotatez", 1),
+                ("skewx", 1), ("skewy", 1), ("skew", 1...2):
+                return args.allSatisfy { cssAngle($0) == 0 }
+            case ("scale", 1...2), ("scale3d", 3), ("scalex", 1), ("scaley", 1), ("scalez", 1):
+                return args.allSatisfy {
+                    $0.hasSuffix("%") ? cssNumber(String($0.dropLast())) == 100 : cssNumber($0) == 1
+                }
+            default: return false
+            }
+            return offset.x.isFinite && offset.y.isFinite
+        }
+        return supported ? offset : nil
+    }
+
+    private func zeroDepth(_ value: String) -> Bool {
+        !value.contains("%") && resolve(value, basis: 0) == 0
     }
 }
 

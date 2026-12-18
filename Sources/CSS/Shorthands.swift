@@ -75,6 +75,21 @@ extension CSSParser {
             }
             return wrapping(name, values: values, make: declaration)
         case "margin", "padding": return quad(name)
+        case "scroll-margin", "scroll-padding":
+            let longhands = ["top", "right", "bottom", "left"].map { name + "-" + $0 }
+            if let expanded = expandPendingOrWide(longhands: longhands) { return expanded }
+            guard (1...4).contains(values.count),
+                values.allSatisfy({ token in
+                    if name == "scroll-padding" {
+                        return token.lowercased() == "auto"
+                            || isLengthOrPercentage(token, allowNegative: false)
+                    }
+                    return !token.hasSuffix("%") && isLengthOrPercentage(token)
+                })
+            else { return [] }
+            return quad(name)
+        case "scroll-margin-block-start": return [declaration("scroll-margin-top", value)]
+        case "scroll-padding-block-start": return [declaration("scroll-padding-top", value)]
         case "inset":
             return quad(name).map { declaration(String($0.name.dropFirst(6)), $0.value) }
         case "inline-size": return [declaration("width", value)]

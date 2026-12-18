@@ -3,6 +3,9 @@
 section > div { display:flex; gap:8px }
 b { width:14ch; padding:8px }
 span { display:inline-block }
+section > div > div { width:100px; line-height:24px }
+div > div > b { display:inline-block; width:53px; padding:0; vertical-align:top }
+div > div > b + b { float:right; width:47px }
 </style>
 <section title="Nonbreaking spaces"><div><b>Depart at 10 am <span>today</span></b><b>Depart at 10&nbsp;am <span>today</span></b><b>Depart at&nbsp;10&nbsp;am <span>today</span></b></div></section>
 <section title="Hyphen opportunities"><div><b>Check north-east route</b><b style="hyphens:manual">Check north&shy;east route</b><b style="hyphens:none">Check north&shy;east route</b></div></section>
@@ -10,3 +13,4 @@ span { display:inline-block }
 <section title="Long token minimum"><div style="width:32ch"><b style="width:auto;flex:1">abcdefghijklmnopqrst</b><b style="width:auto;flex:1;overflow-wrap:anywhere">abcdefghijklmnopqrst</b></div></section>
 <section title="Visible and nonbreaking hyphens"><div style="width:33ch"><b style="hyphens:none">Go high-low now</b><b>Go high&#x2010;low now</b><b>Go high&#x2011;low now</b></div></section>
 <section title="Pretty wrapping across a color change"><div style="text-wrap:pretty"><b style="width:14.5ch">river banks in winter sunset sky</b><b style="width:14.5ch"><span style="display:inline;color:yellow">river</span> banks in winter sunset sky</b></div></section>
+<section title="A float after an inline box"><div><div><b></b><b style="width:46px"></b></div><div><b></b> <b style="float:left"></b></div><div><b></b><b style="width:48px"></b></div></div></section>

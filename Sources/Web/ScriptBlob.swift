@@ -2,10 +2,21 @@ import Foundation
 import JavaScript
 
 /// File API byte snapshots shared by the Window and Worker bindings.
-final class ScriptBlob: Sendable {
+final class ScriptBlob: JSImmutableClone {
     let bytes: Data
     let type: String
     private let file: FileInfo?
+    var name: String? { file?.name }
+
+    struct Prototypes {
+        let blob: JSObject
+        let file: JSObject
+        let formData: JSObject
+    }
+
+    var structuredCloneByteCount: Int {
+        bytes.count + type.utf8.count + (file.map { $0.name.utf8.count + MemoryLayout<Double>.size } ?? 0)
+    }
 
     private struct FileInfo: Sendable {
         let name: String
@@ -69,7 +80,33 @@ final class ScriptBlob: Sendable {
     private init(bytes: Data, type: String, file: FileInfo? = nil) {
         self.file = file
         self.bytes = bytes
-        self.type = type.utf8.allSatisfy { (0x20...0x7E).contains($0) } ? type.lowercased() : ""
+        self.type = type
+    }
+
+    convenience init(bytes: Data, type: String, name: String, lastModified: Double? = nil) {
+        let time = lastModified ?? (Date().timeIntervalSince1970 * 1000).rounded(.down)
+        self.init(bytes: bytes, type: type, file: FileInfo(name: name, lastModified: time))
+    }
+
+    func asFile(named filename: String?) -> ScriptBlob {
+        if file != nil && filename == nil { return self }
+        return ScriptBlob(
+            bytes: bytes,
+            type: type,
+            name: filename ?? "blob",
+            lastModified: file?.lastModified
+        )
+    }
+
+    private static func normalizedType(_ type: String) -> String {
+        type.utf8.allSatisfy { (0x20...0x7E).contains($0) } ? type.lowercased() : ""
+    }
+
+    // Fetch supplies an already serialized MIME type. Its parameter values are case-sensitive.
+    static func value(bytes: Data, type: String, prototype: JSObject, in context: JSContext) -> JSValue {
+        let object = context.makeHostObject(prototype: prototype)
+        object.hostState = ScriptBlob(bytes: bytes, type: type)
+        return .object(object)
     }
 
     private convenience init(_ args: [JSValue], isFile: Bool = false, in context: JSContext) throws {
@@ -116,13 +153,11 @@ final class ScriptBlob: Sendable {
             try context.hostIterationStep()
             bytes.append(try part.snapshot(in: context, nativeEndings: nativeEndings))
         }
-        let file = name.map {
-            FileInfo(
-                name: $0,
-                lastModified: lastModified ?? (Date().timeIntervalSince1970 * 1000).rounded(.down)
-            )
+        if let name {
+            self.init(bytes: bytes, type: Self.normalizedType(type), name: name, lastModified: lastModified)
+        } else {
+            self.init(bytes: bytes, type: Self.normalizedType(type))
         }
-        self.init(bytes: bytes, type: type, file: file)
     }
 
     static func require(_ receiver: JSValue) throws -> ScriptBlob {
@@ -150,10 +185,11 @@ final class ScriptBlob: Sendable {
         case .undefined: type = ""
         case let value: type = try context.string(value)
         }
-        return ScriptBlob(bytes: bytes.subdata(in: start..<max(start, end)), type: type)
+        return ScriptBlob(bytes: bytes.subdata(in: start..<max(start, end)), type: Self.normalizedType(type))
     }
 
-    static func install(in context: JSContext, streams: ScriptStreams.Readable) {
+    @discardableResult
+    static func install(in context: JSContext, streams: ScriptStreams.Readable) -> Prototypes {
         let interface = context.installHostInterface("Blob", length: 0) { [weak context] object, args in
             guard let context else { throw JSError.host("Context closed") }
             object.hostState = try ScriptBlob(args, in: context)
@@ -168,6 +204,8 @@ final class ScriptBlob: Sendable {
         }
         file.getter("name") { .string(try FileInfo.require($0).name) }
         file.getter("lastModified") { .number(try FileInfo.require($0).lastModified) }
+        let filePrototype = file.prototype
+        context.registerClonePrototype(for: ScriptBlob.self) { $0.file == nil ? prototype : filePrototype }
 
         interface.method("slice", length: 0) { [weak context] receiver, args in
             guard let context else { throw JSError.host("Context closed") }
@@ -176,19 +214,19 @@ final class ScriptBlob: Sendable {
             object.hostState = blob
             return .object(object)
         }
-        ScriptBodyInit.installReaders(on: interface, in: context, includeJSON: false) { receiver, complete in
-            try complete(.success(require(receiver).bytes))
+        ScriptBodyInit.installReaders(on: interface, in: context) { receiver, complete in
+            try complete(.success(require(receiver).bytes), nil)
         }
         interface.method("stream", length: 0) { [weak context] receiver, _ in
             guard let context else { throw JSError.host("Context closed") }
-            let bytes = try require(receiver).bytes
-            let chunk = bytes.isEmpty ? nil : try context.makeUint8Array(copying: Array(bytes))
-            return try streams.buffered(chunk: chunk, in: context).0
+            return try streams.buffered(require(receiver).bytes, in: context).0
         }
         interface.method("textStream", length: 0) { [weak context] receiver, _ in
             guard let context else { throw JSError.host("Context closed") }
             let text = ScriptBodyInit.decodeText(try require(receiver).bytes)
             return try streams.buffered(chunk: text.isEmpty ? nil : .string(text), in: context).0
         }
+        let formData = ScriptFormData.install(in: context, filePrototype: file.prototype)
+        return Prototypes(blob: prototype, file: file.prototype, formData: formData)
     }
 }

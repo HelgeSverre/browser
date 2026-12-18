@@ -10,6 +10,18 @@ public struct ElementSelector: Sendable {
         selectors = Selector.list(source)
     }
 
+    /// CSSOM consumes a single pseudo-element selector, without trimming
+    /// whitespace or admitting other selectors before or after the name.
+    package static func pseudoElementName(_ source: String) -> String? {
+        guard source.first == ":" else { return nil }
+        let doubleColon = source.hasPrefix("::")
+        let identifier = String(source.dropFirst(doubleColon ? 2 : 1))
+        guard let name = cssUnescapeIdentifier(identifier)?.asciiLowercased,
+            pseudoElements.contains(name), doubleColon || legacyPseudoElements.contains(name)
+        else { return nil }
+        return name
+    }
+
     /// Parses a selector list for DOM APIs, where an invalid list is an error
     /// instead of a selector that simply has no matches.
     public init?(validating source: String) {
@@ -649,7 +661,7 @@ private struct SelectorParser {
                     let colon = index - 1
                     let pseudoElement = take(":")
                     guard let name = identifier()?.lowercased() else { return [] }
-                    if pseudoElement || ["before", "after", "first-line", "first-letter"].contains(name) {
+                    if pseudoElement || legacyPseudoElements.contains(name) {
                         guard depth == 0, pseudoElements.contains(name), next != "("
                         else { return [] }
                         self.pseudoElement = name
@@ -936,6 +948,8 @@ private let pseudoClasses: Set<String> = [
     "popover-open", "read-only", "read-write", "required", "root", "scope", "seeking", "stalled",
     "target", "target-within", "user-invalid", "valid", "visited", "volume-locked",
 ]
+
+private let legacyPseudoElements: Set<String> = ["before", "after", "first-line", "first-letter"]
 
 private let pseudoElements: Set<String> = [
     "-webkit-scrollbar", "-webkit-scrollbar-thumb", "-webkit-scrollbar-track", "after", "backdrop",

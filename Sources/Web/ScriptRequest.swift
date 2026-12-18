@@ -24,30 +24,13 @@ final class ScriptRequest: JSReferenceHolder {
     private let options: Options
     private let headers: ScriptHeaders
     private let signal: JSValue
+    private var body: ScriptFetchBody?
+    // The transport currently supports buffered uploads only.
     private var bytes: Data?
-    private var used = false
-    private var readable: JSValue?
-    private weak var stream: ScriptStream?
 
     func visitReferences(_ graph: inout JSReferenceGraph) {
         graph.visit(signal)
-        graph.visit(readable)
-    }
-
-    private var bodyUsed: Bool { used || stream?.disturbed == true }
-
-    private func checkBody() throws {
-        guard !bodyUsed, stream?.reader == nil else { throw JSError.type("Request body is unusable") }
-    }
-
-    private func consume() throws -> Data {
-        guard let bytes else { return Data() }
-        try checkBody()
-        try stream?.consumeBufferedBody()
-        used = true
-        // A consumed body is still non-null, but no longer needs its backing data.
-        self.bytes = Data()
-        return bytes
+        body?.visitReferences(&graph)
     }
 
     static func parse(_ address: String, base: URLRecord?) throws -> URLRecord {
@@ -64,6 +47,31 @@ final class ScriptRequest: JSReferenceHolder {
         return request
     }
 
+    private struct RequestInit {
+        let input: JSValue
+        let context: JSContext
+        private(set) var isEmpty = true
+
+        mutating func field(_ name: String) throws -> JSValue? {
+            switch input {
+            case .null, .undefined: return nil
+            case .object: break
+            default: throw JSError.type("Invalid request options")
+            }
+            let value = try context.property(name, of: input)
+            if case .undefined = value { return nil }
+            isEmpty = false
+            return value
+        }
+
+        mutating func string(_ key: String, allowed: [String]? = nil) throws -> String? {
+            guard let value = try field(key) else { return nil }
+            let text = try context.string(value)
+            if let allowed, !allowed.contains(text) { throw JSError.type("Invalid request " + key) }
+            return text
+        }
+    }
+
     init(
         _ arguments: [JSValue],
         in context: JSContext,
@@ -75,33 +83,15 @@ final class ScriptRequest: JSReferenceHolder {
         guard let input = arguments.first else { throw JSError.type("Missing request URL") }
         let source = try? Self.require(input)
         let address = try source?.url ?? context.string(input)
-        let initValue = arguments.dropFirst().first ?? .undefined
         var options = source?.options ?? Options()
-        var hasOptions = false
-        func field(_ name: String) throws -> JSValue? {
-            switch initValue {
-            case .null, .undefined: return nil
-            case .object: break
-            default: throw JSError.type("Invalid request options")
-            }
-            let value = try context.property(name, of: initValue)
-            if case .undefined = value { return nil }
-            hasOptions = true
-            return value
-        }
-        func string(_ key: String, allowed: [String]? = nil) throws -> String? {
-            guard let value = try field(key) else { return nil }
-            let text = try context.string(value)
-            if let allowed, !allowed.contains(text) { throw JSError.type("Invalid request " + key) }
-            return text
-        }
+        var dictionary = RequestInit(input: arguments.dropFirst().first ?? .undefined, context: context)
 
         // Web IDL converts dictionary members in lexicographic order before
         // resolving URLs, extracting bytes or transferring the original body.
-        let bodyValue = try field("body") ?? .null
-        guard !streams.contains(bodyValue) else { throw JSError.type("Unsupported streaming upload") }
-        let body = try ScriptBodyInit(bodyValue, in: context)
-        if let cache = try string(
+        let bodyValue = try dictionary.field("body") ?? .null
+        let streaming = streams.contains(bodyValue)
+        let body = try streaming ? nil : ScriptBodyInit(bodyValue, in: context)
+        if let cache = try dictionary.string(
             "cache",
             allowed: [
                 "default", "no-store", "reload", "no-cache", "force-cache", "only-if-cached",
@@ -109,38 +99,38 @@ final class ScriptRequest: JSReferenceHolder {
         ) {
             options.cache = cache
         }
-        if let credentials = try string("credentials") {
+        if let credentials = try dictionary.string("credentials") {
             guard let value = ScriptCredentials(rawValue: credentials) else {
                 throw JSError.type("Invalid credentials")
             }
             options.credentials = value
         }
-        _ = try string("duplex", allowed: ["half"])
-        let fields = try field("headers").map { try ScriptHeaders.entries($0, in: context) }
-        if let integrity = try string("integrity") { options.integrity = integrity }
-        if let keepalive = try field("keepalive") { options.keepalive = keepalive.isTruthy }
-        let method = try string("method")
+        let duplex = try dictionary.string("duplex", allowed: ["half"])
+        let fields = try dictionary.field("headers").map { try ScriptHeaders.entries($0, in: context) }
+        if let integrity = try dictionary.string("integrity") { options.integrity = integrity }
+        if let keepalive = try dictionary.field("keepalive") { options.keepalive = keepalive.isTruthy }
+        let method = try dictionary.string("method")
         if let method { try ScriptHeaders.validateByteString(method) }
-        if let mode = try string("mode", allowed: ["navigate", "cors", "same-origin", "no-cors"]) {
+        if let mode = try dictionary.string("mode", allowed: ["navigate", "cors", "same-origin", "no-cors"]) {
             options.mode = mode
         }
-        _ = try string("priority", allowed: ["auto", "high", "low"])
-        if let redirect = try string("redirect", allowed: ["follow", "error", "manual"]) {
+        _ = try dictionary.string("priority", allowed: ["auto", "high", "low"])
+        if let redirect = try dictionary.string("redirect", allowed: ["follow", "error", "manual"]) {
             options.redirect = redirect
         }
-        let referrer = try string("referrer")
-        let policy = try string("referrerPolicy")
+        let referrer = try dictionary.string("referrer")
+        let policy = try dictionary.string("referrerPolicy")
         if let policy, !policy.isEmpty, ReferrerPolicy(rawValue: policy) == nil {
             throw JSError.type("Invalid referrer policy")
         }
-        let parent = try field("signal") ?? source?.signal ?? .null
+        let parent = try dictionary.field("signal") ?? source?.signal ?? .null
         let sourceSignal: ScriptAbortSignal?
         if case .null = parent {
             sourceSignal = nil
         } else {
             sourceSignal = try ScriptAbortSignal.require(parent, in: context)
         }
-        if let window = try field("window") {
+        if let window = try dictionary.field("window") {
             guard case .null = window else { throw JSError.type("Invalid request window") }
         }
 
@@ -156,7 +146,7 @@ final class ScriptRequest: JSReferenceHolder {
             url = record.href
             blob = record.get(.protocol) == "blob:" ? environment.policy.blobURLs.resolve(record.href) : nil
         }
-        if hasOptions {
+        if !dictionary.isEmpty {
             options.referrer = "about:client"
             options.referrerPolicy = policy.flatMap(ReferrerPolicy.init(rawValue:))
         }
@@ -185,17 +175,29 @@ final class ScriptRequest: JSReferenceHolder {
             fields ?? source?.headers.entries ?? [],
             guardKind: options.mode == "no-cors" ? .noCORS : .request
         )
-        guard !["GET", "HEAD"].contains(options.method) || (body == nil && source?.bytes == nil) else {
+        guard !["GET", "HEAD"].contains(options.method) || (!streaming && body == nil && source?.body == nil)
+        else {
             throw JSError.type("GET and HEAD requests cannot have a body")
         }
-        if let body {
-            bytes = try body.extract(in: context, headers: headers)
-        } else {
-            try source?.checkBody()
-            bytes = source?.bytes
-        }
         signal = try ScriptAbortSignal.dependent(on: sourceSignal, in: context, events: events)
-        if body == nil, !cloning { _ = try source?.consume() }
+        if streaming {
+            guard duplex != nil, !options.keepalive, options.mode != "no-cors" else {
+                throw JSError.type("Invalid streaming request options")
+            }
+            self.body = try ScriptFetchBody(bodyValue, using: streams)
+        } else if let body {
+            let data = try body.extract(in: context, headers: headers)
+            bytes = data
+            self.body = try ScriptFetchBody(streams.buffered(data, in: context))
+        } else {
+            if source?.body != nil, source?.bytes == nil, options.mode == "no-cors" {
+                throw JSError.type("A streaming request requires CORS or same-origin mode")
+            }
+            bytes = source?.bytes
+            self.body =
+                try cloning ? source?.body?.clone(using: streams) : source?.body?.proxy(using: streams)
+            if !cloning { source?.bytes = nil }
+        }
     }
 
     static func install(
@@ -203,6 +205,7 @@ final class ScriptRequest: JSReferenceHolder {
         events: EventInterfaces,
         streams: ScriptStreams.Readable,
         headers: JSObject,
+        bodyPrototypes: ScriptBlob.Prototypes,
         settings: @escaping () -> Settings
     ) {
         let make = {
@@ -255,23 +258,21 @@ final class ScriptRequest: JSReferenceHolder {
             return .boolean(false)
         }
         interface.getter("signal") { try require($0).signal }
-        interface.getter("body") { [weak context] receiver in
-            guard let context else { throw JSError.host("Request realm closed") }
-            let request = try require(receiver)
-            guard let bytes = request.bytes else { return .null }
-            if let readable = request.readable { return readable }
-            let (readable, stream) = try streams.buffered(bytes, in: context)
-            if request.used { try stream.consumeBufferedBody() }
-            request.readable = readable
-            request.stream = stream
-            return readable
-        }
-        interface.getter("bodyUsed") { .boolean(try require($0).bodyUsed) }
+        interface.getter("body") { try require($0).body?.value ?? .null }
+        interface.getter("bodyUsed") { .boolean(try require($0).body?.stream.disturbed ?? false) }
         ScriptHeaders.installGetter(on: interface, prototype: headers, in: context) {
             try require($0).headers
         }
-        ScriptBodyInit.installReaders(on: interface, in: context) { receiver, complete in
-            try complete(.success(require(receiver).consume()))
+        ScriptBodyInit.installReaders(on: interface, in: context, bodyPrototypes: bodyPrototypes) {
+            receiver,
+            complete in
+            let request = try require(receiver)
+            let headers = request.headers
+            guard let body = request.body else {
+                return try complete(.success(Data()), headers.get("content-type"))
+            }
+            try body.consume { try complete($0, headers.get("content-type")) }
+            request.bytes = nil
         }
     }
 
@@ -301,13 +302,10 @@ final class ScriptRequest: JSReferenceHolder {
             options.cache == "default"
         else { throw JSError.type("Unsupported fetch options") }
 
-        // The transport can send a UTF-8 text POST to the same origin.
-        // Never silently turn other requests into a GET or change their content type.
+        // Only buffered uploads can be replayed across redirects by this transport.
+        guard body == nil || bytes != nil else { throw JSError.type("Unsupported streaming upload") }
         guard let method = FetchMethod(options.method, body: bytes) else {
             throw JSError.type("Unsupported fetch method")
-        }
-        guard bytes == nil || headers.get("content-type") == FetchHeader.textContentType else {
-            throw JSError.type("Unsupported POST content type")
         }
         let client = settings.client
         let referrer: RequestReferrer?

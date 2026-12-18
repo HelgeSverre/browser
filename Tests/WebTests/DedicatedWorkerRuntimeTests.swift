@@ -1,3 +1,4 @@
+import JavaScript
 import Testing
 
 @testable import Web
@@ -30,6 +31,29 @@ struct DedicatedWorkerRuntimeTests {
         #expect(await DedicatedWorkerRuntime().run("typeof navigator.label") == .value("undefined"))
     }
 
+    @Test func nativeEventsDrainMicrotasksBetweenListenersButNestedDispatchDoesNot() async throws {
+        let context = JSContext()
+        let worker = DedicatedWorkerRuntime()
+        defer {
+            context.invalidate()
+            worker.terminate()
+        }
+        _ = await worker.run(
+            """
+            const order = [];
+            addEventListener("message", () => {
+              order.push("first");
+              queueMicrotask(() => order.push("job"));
+            });
+            addEventListener("message", () => order.push("second"));
+            dispatchEvent(new Event("message"));
+            """
+        )
+        worker.post(try context.serializeStructuredClone(.null))
+        let result = await worker.run("order.join()")
+        #expect(result == .value("first,second,job,first,job,second"))
+    }
+
     @Test func workerGlobalsAndMicrotasksStayIsolated() async {
         let first = DedicatedWorkerRuntime(limits: .init(maximumJobsPerCheckpoint: 1))
         let second = DedicatedWorkerRuntime()
@@ -51,6 +75,10 @@ struct DedicatedWorkerRuntimeTests {
         }
         #expect(await first.run("label") == .value("first-job"))
         #expect(await second.run("typeof label") == .value("undefined"))
+        #expect(
+            await second.run("[typeof sessionStorage, typeof Storage, typeof StorageEvent].join()")
+                == .value("undefined,undefined,undefined")
+        )
     }
 
     @Test(arguments: ["while (true) {}", "btoa('a'.repeat(1024))", "atob('AAAA'.repeat(256))"])

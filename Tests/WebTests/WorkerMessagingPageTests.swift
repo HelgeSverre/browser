@@ -6,6 +6,132 @@ import Testing
 
 @Suite("Worker owner tasks")
 struct WorkerMessagingPageTests {
+    @Test(arguments: ["classic", "module"])
+    func workerChildrenOwnTheirGlobalsAndReceiveTransferredPorts(_ type: String) async throws {
+        let page = Page(
+            html: """
+                <script>
+                  const worker = new Worker("jobs/relay.js");
+                  worker.onmessage = e => document.title = e.data;
+                </script>
+                """,
+            url: URL(string: "https://example.test/")!
+        )
+        defer { page.close() }
+        page.workerScriptLoader = { url in
+            switch url.path {
+            case "/jobs/relay.js":
+                return """
+                    self.marker = true;
+                    const child = new Worker("echo.js", {name: "inner", type: "\(type)"});
+                    const {port1, port2} = new MessageChannel();
+                    port1.postMessage(9);
+                    child.postMessage(port2, [port2]);
+                    child.onmessage = e => {
+                      close();
+                      postMessage([e.isTrusted, e.data].join());
+                    };
+                    """
+            case "/jobs/echo.js":
+                return """
+                    onmessage = e => {
+                      e.data.onmessage = message => {
+                        close();
+                        postMessage([name, typeof marker, message.data].join());
+                      };
+                    };
+                    """
+            default: throw URLError(.badURL)
+            }
+        }
+        try await run(page, until: "true,inner,undefined,9")
+    }
+
+    @Test func broadcastsAreRestrictedToTheSameSessionAndPartition() async throws {
+        let session = BrowserSession()
+        let url = URL(string: "https://a.example.test/")!
+        let other = URL(string: "https://b.example.test/")!
+        for (owner, address, ancestors, sandboxed, expected) in [
+            (session, url, [URL](), false, true),
+            (BrowserSession(), url, [], false, false),
+            (session, other, [], false, false),
+            (session, url, [other], false, false),
+            (session, url, [other, url], false, false),
+            (session, url, [], true, false),
+        ] {
+            let receiver = Page(
+                html: """
+                    <title>waiting</title><script>
+                      new BroadcastChannel('topic').onmessage = e => {
+                        document.title = [e.origin, e.data, e.isTrusted].join();
+                      };
+                    </script>
+                    """,
+                url: address,
+                scripting: true,
+                navigationContext: .sameSite,
+                inlineFrameContext: InlineFrameContext(ancestorURLs: ancestors, sandboxedOrigin: sandboxed)
+            )
+            defer { receiver.close() }
+            try await receiver.prepare(session: owner)
+            let sender = Page(
+                html: "<script>new BroadcastChannel('topic').postMessage(7)</script>",
+                url: url
+            )
+            try await sender.prepare(session: session)
+            sender.close()
+            #expect(receiver.title == "waiting")
+            _ = try await receiver.runDueTask(session: owner)
+            #expect(receiver.title == (expected ? "https://a.example.test,7,true" : "waiting"))
+            #expect(receiver.diagnostics.isEmpty && sender.diagnostics.isEmpty)
+        }
+    }
+
+    @Test func broadcastsCloneForEachListenerAndRespectWorkerShutdown() async throws {
+        let page = Page(
+            html: """
+                <script>
+                  const a = new BroadcastChannel('data'), b = new BroadcastChannel('data');
+                  const output = [];
+                  a.onmessage = e => {
+                    if (e.data === 'ready') {
+                      const value = {count: 4};
+                      a.postMessage(value);
+                      value.count++;
+                    } else {
+                      output.push(e.data.count);
+                      e.data.count = 0;
+                    }
+                  };
+                  b.addEventListener('message', e => {
+                    if (e.data === 'ready') return;
+                    if (e.data.count === 4) { b.close(); return; }
+                    output.push(e.data.count);
+                  });
+                  new BroadcastChannel('data').onmessage = e => {
+                    if (e.data !== 'ready' && e.data.count !== 4)
+                      document.title = output.concat(e.data.count, e.origin, e.isTrusted).join();
+                  };
+                  new Worker('relay.js');
+                </script>
+                """,
+            url: URL(string: "https://example.test/")!
+        )
+        defer { page.close() }
+        page.workerScriptLoader = { _ in
+            """
+            const channel = new BroadcastChannel('data');
+            channel.onmessage = e => {
+                channel.postMessage({count: e.data.count + 1});
+                close();
+                channel.postMessage({count: -1});
+            };
+            channel.postMessage('ready');
+            """
+        }
+        try await run(page, until: "5,5,https://example.test,true")
+    }
+
     @Test func workerAndDocumentShareBlobURLsAndRevocations() async throws {
         let page = Page(
             html: """
@@ -113,11 +239,57 @@ struct WorkerMessagingPageTests {
         try await run(page, until: scheme == "https" ? "function,string" : "undefined,undefined")
     }
 
-    @Test func onlyUncanceledErrorsReachTheOwnerConsole() async throws {
+    @Test(arguments: ["classic", "module"])
+    func workerConsoleSharesTheDocumentStream(_ type: String) async throws {
         let page = Page(
             html: """
                 <script>
-                  const worker = new Worker('jobs.js');
+                  const worker = new Worker('task.js', {type: '\(type)'});
+                  worker.onmessage = e => { console.log(e.data); document.title = 'done'; };
+                </script>
+                """,
+            url: URL(string: "https://example.test/page")!
+        )
+        defer { page.close() }
+        page.workerScriptLoader = { _ in
+            """
+            console.log('old');
+            console.clear();
+            console.info('starting', 2);
+            setTimeout(function finish() {
+              console.debug({ toString() { throw 1; } });
+              console.warn('warning');
+              console.error('error');
+              console.assert(false, 'check');
+              console.trace();
+              setTimeout(() => console.log('late'));
+              close();
+              postMessage('finished');
+            });
+            """
+        }
+        try await run(page, until: "done")
+        let entries = page.console.snapshot
+        #expect(entries.allSatisfy { $0.origin == .console })
+        #expect(entries.map(\.level) == [.info, .debug, .warn, .error, .error, .log, .log])
+        #expect(
+            entries.map(\.text) == [
+                "starting 2", "[Object]", "warning", "error", "Assertion failed: check", "Trace", "finished",
+            ]
+        )
+        #expect(entries.first?.position == .init(address: "https://example.test/task.js", line: 3, column: 1))
+        let frame = try #require(entries.first { $0.text == "Trace" }?.frames.first)
+        #expect(frame.functionName == "finish")
+        #expect(frame.position?.line == 9)
+        #expect(entries.last?.position?.address == "https://example.test/page")
+    }
+
+    @Test(arguments: ["jobs.js", "relay.js"])
+    func onlyUncanceledErrorsReachTheOwnerConsole(_ entry: String) async throws {
+        let page = Page(
+            html: """
+                <script>
+                  const worker = new Worker('\(entry)');
                   worker.onerror = e => { if (e.message.includes('job')) e.preventDefault() };
                   worker.onmessage = e => document.title = e.data;
                 </script>
@@ -125,12 +297,15 @@ struct WorkerMessagingPageTests {
             url: URL(string: "https://example.invalid/document")!
         )
         defer { page.close() }
-        page.workerScriptLoader = { _ in
-            """
-            queueMicrotask(() => { throw new Error('job') });
-            setTimeout(() => { throw new Error('timer') });
-            setTimeout(() => postMessage('finished'));
-            """
+        page.workerScriptLoader = { url in
+            if url.path == "/relay.js" {
+                return "new Worker('jobs.js').onmessage = e => postMessage(e.data)"
+            }
+            return """
+                queueMicrotask(() => { throw new Error('job') });
+                setTimeout(() => { throw new Error('timer') });
+                setTimeout(() => postMessage('finished'));
+                """
         }
         try await run(page, until: "finished")
         let errors = page.console.snapshot.filter { $0.level == .error }

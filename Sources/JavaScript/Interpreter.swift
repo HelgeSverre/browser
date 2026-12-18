@@ -527,8 +527,8 @@ final class JSInterpreter {
     func set(_ object: JSObject, _ key: JSPropertyKey, _ value: JSValue, receiver: JSValue) throws -> Bool {
         if let integerIndex = integerIndexedProperty(object, key), let view = object.typedArray {
             if case .object(let target) = receiver, target === object {
-                let number = try toNumber(value)
-                if case .index(let index) = integerIndex { try view.setElement(at: index, to: number) }
+                let converted = try view.elementKind.convert(value, in: self)
+                if case .index(let index) = integerIndex { try view.setElement(at: index, to: converted) }
                 return true
             }
             guard case .index(let index) = integerIndex, !view.isDetached, index < view.length else {
@@ -953,7 +953,7 @@ final class JSInterpreter {
         switch object.callable {
         case .user(let node, _):
             return node.kind != .normal || node.isOrdinaryConstructor
-        case .builtin(_, let constructs): return constructs
+        case .builtin(_, let constructs, _): return constructs
         case .bound(let target, _, _): return isConstructor(target)
         case .proxy(let constructs): return constructs
         case .native, .host: return true
@@ -1175,7 +1175,7 @@ final class JSInterpreter {
                 throw JSError.reference("host function '\(name)' is unavailable")
             }
             return try callHost(body, arguments: arguments)
-        case .builtin(let body, _): return try body(self, this, arguments, nil)
+        case .builtin(let body, _, _): return try body(self, this, arguments, nil)
         case .bound(let target, let boundThis, let boundArguments):
             return try call(.object(target), this: boundThis, boundArguments + arguments)
         case .user, .proxy: return .undefined
@@ -1253,7 +1253,7 @@ final class JSInterpreter {
             )
             if case .object = result { return result }
             return .object(object)
-        case .builtin(let body, constructs: true):
+        case .builtin(let body, constructs: true, _):
             return try body(self, .undefined, arguments, target)
         case .bound(let boundTarget, _, let boundArguments):
             return try construct(

@@ -2,6 +2,20 @@ import DOM
 import JavaScript
 
 extension ScriptBridge {
+    func constructFormData(_ form: Node, submitter: Node? = nil) throws -> ScriptFormData? {
+        let id = ObjectIdentifier(form)
+        guard let prototypes = fetches.bodyPrototypes, case .object(let receiver) = wrap(form),
+            constructingForms.insert(id).inserted
+        else { return nil }
+        defer { constructingForms.remove(id) }
+        let entries = FormSubmission.entries(of: form, submitter: submitter)
+        let data = ScriptFormData(entries, in: context, filePrototype: prototypes.file)
+        let wrapper = context.makeHostObject(prototype: prototypes.formData)
+        wrapper.hostState = data
+        try events.dispatchFormData(.object(wrapper), on: receiver)
+        return data
+    }
+
     func installDocumentForms(_ prototype: JSHostInterface) {
         let cache = JSHostSlot("forms")
         prototype.getter("forms") { [weak self] receiver in

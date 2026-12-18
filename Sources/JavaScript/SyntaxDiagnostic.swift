@@ -28,7 +28,7 @@ final class JSParseLocations {
     }
 
     subscript(index: Int) -> JSSourcePosition {
-        location(at: lexer.tokenStarts[index])
+        location(at: lexer.tokenRanges[index].lowerBound)
     }
 
     private func location(at target: Int) -> JSSourcePosition {
@@ -54,9 +54,9 @@ final class JSParseLocations {
     func diagnostic(_ failure: JSSyntaxFailure) -> JSSyntaxDiagnostic {
         let offset: Int?
         if let index = failure.tokenIndex {
-            offset = lexer.tokenStarts[index]
+            offset = lexer.tokenRanges[index].lowerBound
         } else {
-            offset = failure.scalarOffset ?? (failure.atEndOfInput ? nil : lexer.tokenStarts.last)
+            offset = failure.scalarOffset ?? (failure.atEndOfInput ? nil : lexer.tokenRanges.last?.lowerBound)
         }
         let position = location(at: offset ?? lexer.scalars.count)
         return JSSyntaxDiagnostic(

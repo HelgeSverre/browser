@@ -27,7 +27,7 @@ Exit **0** means no unapproved differences, **3** means differences to inspect, 
 | G01–G06 | Fixed/fractional tracks, intrinsic widths, limits, repetition, grid lines, implicit tracks |
 | G07–G12 | Placement, names, item alignment, track alignment, stacking, axes and subgrid |
 | T01–T06 | Baselines, breaks, whitespace, spacing, ellipsis, scripts and writing modes |
-| M01–M07 | Toolbars, cards, panes, forms, images, clipped rails and fixed boxes at 390, 1024 and 1280px |
+| M01–M08 | Toolbars, cards, panes, forms, images, clipped rails, fixed boxes and table groups at 390, 1024 and 1280px |
 | PF, PG | Deterministic pairwise flex and grid inputs in `agent/atlas/Permutations.swift` |
 | PW, PM, PR | Three-way wrap thresholds, automatic minima and empty track collapse |
 

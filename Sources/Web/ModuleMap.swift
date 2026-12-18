@@ -41,12 +41,15 @@ final class ModuleMap {
     }
 
     let context: JSContext
+    let resolver: ModuleResolver
     private var failures: [String: Error] = [:]
     private var records: [String: JSModuleRecord] = [:]
     private var referrers: [String: Referrer] = [:]
+    private var dependencies: [String: [JSString: String]] = [:]
 
-    init(context: JSContext) {
+    init(context: JSContext, resolver: ModuleResolver = ModuleResolver()) {
         self.context = context
+        self.resolver = resolver
     }
 
     func register(
@@ -57,12 +60,23 @@ final class ModuleMap {
         credentials: ScriptCredentials,
         policy: ReferrerPolicy
     ) throws {
-        records[identity] = try context.parseModule(
+        let metadata = context.moduleMetadata(base: base, resolver: resolver)
+        if base.scheme == "blob" { metadata["url"] = .string(identity) }
+        let record = try context.parseModule(
             source,
             sourceName: identity,
             sourceStart: sourceStart,
-            importMeta: context.moduleMetadata(base: base)
+            importMeta: metadata
         )
+        // Static imports resolve when the script is prepared. Linking and
+        // graph traversal must use those same identities after later maps.
+        var resolved: [JSString: String] = [:]
+        for request in record.requestedModules {
+            let name = try request.javaScriptSpecifier()
+            resolved[request.specifier] = try resolver.resolve(name, relativeTo: base).absoluteString
+        }
+        dependencies[identity] = resolved
+        records[identity] = record
         referrers[identity] = Referrer(base: base, credentials: credentials, policy: policy)
     }
 
@@ -97,7 +111,7 @@ final class ModuleMap {
             }
             parent = source
         }
-        let url = try resolveModuleSpecifier(request.specifier, relativeTo: parent.base)
+        let url = try resolver.resolve(request.specifier, relativeTo: parent.base)
         return DynamicImport(
             graph: Graph(url.absoluteString, from: parent),
             promise: try context.makePromise()
@@ -162,9 +176,10 @@ final class ModuleMap {
             throw JSError.reference("Module record is unavailable")
         }
         for request in record.requestedModules.reversed() {
-            let specifier = try request.javaScriptSpecifier()
-            let url = try resolveModuleSpecifier(specifier, relativeTo: parent.base)
-            graph.pending.append((url.absoluteString, parent))
+            guard let key = dependencies[identity]?[request.specifier] else {
+                throw JSError.reference("Module dependency is unavailable")
+            }
+            graph.pending.append((key, parent))
         }
     }
 
@@ -182,11 +197,11 @@ final class ModuleMap {
     }
 
     func moduleGraph() throws -> JSModuleGraph {
-        try context.makeModuleGraph(records: records) { [referrers] identity, specifier in
-            guard let source = referrers[identity] else {
-                throw JSError.reference("Module record is unavailable")
+        try context.makeModuleGraph(records: records) { [dependencies] identity, specifier in
+            guard let key = dependencies[identity]?[JSString(specifier)] else {
+                throw JSError.reference("Module dependency is unavailable")
             }
-            return try resolveModuleSpecifier(specifier, relativeTo: source.base).absoluteString
+            return key
         }
     }
 }

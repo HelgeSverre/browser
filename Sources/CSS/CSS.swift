@@ -744,16 +744,27 @@ private let svgPaintProperties: Set<String> = [
 private let svgPresentationProperties = svgPaintProperties.union([
     "color", "display", "visibility", "opacity",
 ])
+private let svgViewportProperties = svgPresentationProperties.union(["width", "height"])
 
 private func svgPresentation(_ node: Node) -> [Declaration] {
-    svgPresentationProperties.compactMap { name in
-        guard let raw = node[name] else { return nil }
-        let text = CSSComponentScanner.strippingComments(raw).trimmingCharacters(in: .cssWhitespace)
-        guard let value = CSSComponentScanner.declarationValue(text, custom: false), !value.important,
-            let normalized = CSSPropertyValue.normalized(value.text, for: name)
-        else { return nil }
-        return Declaration(name: name, value: normalized, important: false)
+    let properties = node.tag == "svg" ? svgViewportProperties : svgPresentationProperties
+    return properties.compactMap { name in
+        guard let raw = node[name], let value = svgPresentationValue(raw, for: name) else { return nil }
+        return Declaration(name: name, value: value, important: false)
     }
+}
+
+/// SVG 2 §4. Unitless presentation lengths use user units, equivalent to
+/// CSS pixels in the outer viewport. CSS declarations still require units.
+package func svgPresentationValue(_ raw: String, for name: String) -> String? {
+    let text = CSSComponentScanner.strippingComments(raw).trimmingCharacters(in: .cssWhitespace)
+    guard let value = CSSComponentScanner.declarationValue(text, custom: false), !value.important else {
+        return nil
+    }
+    if name == "width" || name == "height", let number = cssNumber(value.text) {
+        return number >= 0 ? value.text + "px" : nil
+    }
+    return CSSPropertyValue.normalized(value.text, for: name)
 }
 
 private let inheritedProperties = svgPaintProperties.union([

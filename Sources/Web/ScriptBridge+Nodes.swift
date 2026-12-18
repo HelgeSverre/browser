@@ -199,6 +199,8 @@ extension ScriptBridge {
         let changed =
             !removed.isEmpty
             || children.contains { !$0.isDocumentFragment || !$0.children.isEmpty }
+        // Moving a connected child can invalidate a second parent.
+        let detached = children.allSatisfy { $0.parent == nil && !$0.isDocumentFragment }
         let reactions = customElements.insertionReactions(children, into: parent, removing: removed)
         do {
             let inserted = try parent.insertChildren(children, at: position)
@@ -212,7 +214,7 @@ extension ScriptBridge {
             case .notFound: throw JSHostException("NotFoundError", "Reference node is not a child")
             }
         }
-        if changed { needsLayout = true }
+        if changed { invalidateLayout(changingChildrenOf: detached ? parent : nil) }
         reactions?()
     }
 
@@ -320,12 +322,13 @@ extension ScriptBridge {
             name,
             get: { [weak self] receiver in
                 guard let self else { return .undefined }
-                return .string(try wrappedElement(receiver, as: kind)[attribute] ?? "")
+                let node = try wrappedElement(receiver, as: kind)
+                return .domString(node.attributeList[dom: QualifiedName(attribute)] ?? "")
             },
             set: { [weak self] receiver, value in
                 guard let self else { return }
                 let node = try wrappedElement(receiver, as: kind)
-                node.setAttribute(attribute, value: try context.string(value))
+                node.updateAttribute(QualifiedName(attribute), value: try context.domString(value))
                 attributeDidChange(attribute, on: node)
             }
         )

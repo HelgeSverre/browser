@@ -6,7 +6,7 @@ import JavaScript
 private final class AttributeView {
     let name: QualifiedName
     weak var owner: Node?
-    var detachedValue = ""
+    var detachedValue: DOMString = ""
     weak var detachedDocument: Node?
 
     init(_ name: QualifiedName, owner: Node?) {
@@ -15,7 +15,7 @@ private final class AttributeView {
     }
 
     var document: Node? { owner?.ownerDocument ?? detachedDocument }
-    var value: String { owner?.attributeList[name] ?? detachedValue }
+    var value: DOMString { owner?.attributeList[dom: name] ?? detachedValue }
 
     static func from(_ receiver: JSValue?) throws -> AttributeView {
         guard case .object(let object) = receiver, let attr = object.hostState as? AttributeView else {
@@ -45,15 +45,15 @@ private final class AttributeView {
         for key in ["value", "nodeValue", "textContent"] {
             interface.accessor(
                 key,
-                get: { .string(try from($0).value) },
+                get: { .domString(try from($0).value) },
                 set: { [weak bridge] receiver, input in
                     guard let bridge else { return }
                     let attr = try from(receiver)
-                    let text: String
+                    let text: DOMString
                     if key != "value", case .null = input {
                         text = ""
                     } else {
-                        text = try bridge.context.string(input)
+                        text = try bridge.context.domString(input)
                     }
                     if let owner = attr.owner {
                         bridge.changeAttribute(attr.name, on: owner, to: text)
@@ -92,7 +92,7 @@ private final class AttributeMap: DOMMutationObserver {
 
     func registerTransientMutationNode(_ node: Node) {}
 
-    private func detach(_ name: QualifiedName, value: String) {
+    private func detach(_ name: QualifiedName, value: DOMString) {
         guard let attr = views.removeValue(forKey: name)?.hostState as? AttributeView else { return }
         attr.detachedValue = value
         attr.detachedDocument = attr.owner?.ownerDocument
@@ -133,7 +133,7 @@ private final class AttributeMap: DOMMutationObserver {
         }
         let old = element.attributeList.entry(named: attr.name)
         let previous = attribute(old, in: bridge)
-        if let old { detach(old.name, value: old.value) }
+        if let old { detach(old.name, value: old.domValue) }
         let text = attr.value
         attr.owner = element
         views[attr.name] = object
@@ -165,7 +165,7 @@ final class AttributeInterfaces {
         if !byValue { return a === b }
         return a.name.namespace == b.name.namespace
             && a.name.localName.utf8.elementsEqual(b.name.localName.utf8)
-            && a.value.utf8.elementsEqual(b.value.utf8)
+            && a.value == b.value
     }
 
     static func isAttribute(_ receiver: JSValue) -> Bool {
@@ -249,7 +249,7 @@ final class AttributeInterfaces {
         owner: Node?,
         in bridge: ScriptBridge,
         detachedDocument: Node? = nil,
-        detachedValue: String = ""
+        detachedValue: DOMString = ""
     ) -> JSObject {
         let object = bridge.context.makeHostObject(prototype: attrPrototype)
         let attribute = AttributeView(name, owner: owner)
@@ -339,7 +339,7 @@ final class AttributeInterfaces {
                 let node = try bridge.wrappedElement(from: receiver)
                 let entry = try AttributeArgument(arguments, namespaced: ns, in: bridge).lookup(on: node)
                 switch method {
-                case "getAttribute", "getAttributeNS": return entry.map { .string($0.value) } ?? .null
+                case "getAttribute", "getAttributeNS": return entry.map { .domString($0.domValue) } ?? .null
                 case "hasAttribute", "hasAttributeNS": return .boolean(entry != nil)
                 case "removeAttribute", "removeAttributeNS":
                     if let entry {
@@ -378,7 +378,7 @@ final class AttributeInterfaces {
                 let node = try bridge.wrappedElement(from: receiver)
                 guard arguments.count >= count else { throw JSError.type("Missing attribute argument") }
                 let input = try AttributeArgument(arguments, namespaced: ns, in: bridge)
-                let value = try bridge.context.string(arguments[count - 1])
+                let value = try bridge.context.domString(arguments[count - 1])
                 let name = try input.validated(html: node.namespace == .html)
                 // Setting a value retains the prefix of an existing attribute.
                 let target =
@@ -447,8 +447,8 @@ private struct AttributeArgument {
 }
 
 extension ScriptBridge {
-    func changeAttribute(_ name: QualifiedName, on node: Node, to value: String?) {
-        let previous = node.attributeList[name]
+    func changeAttribute(_ name: QualifiedName, on node: Node, to value: DOMString?) {
+        let previous = node.attributeList[dom: name]
         guard node.updateAttribute(name, value: value) else { return }
         if name.namespace == nil {
             attributeDidChange(name.localName, on: node)

@@ -59,6 +59,35 @@ import Testing
         }
     }
 
+    @Test(arguments: [
+        ("position:relative", CGRect(x: 46, y: 16, width: 48, height: 28)),
+        ("translate:4px 6px", CGRect(x: 50, y: 22, width: 48, height: 28)),
+        ("position:static", CGRect(x: 50, y: 30, width: 100, height: 60)),
+    ])
+    func absoluteInsetsAndPercentagesSkipStaticAncestors(style: String, expected: CGRect) throws {
+        let document = HTMLParser.parse("<main><section><aside></aside></section></main>")
+        let aside = try #require(document.descendants.first { $0.tag == "aside" })
+        let result = LayoutEngine.render(
+            document,
+            css: """
+                body { margin:0 }
+                main { \(style); margin-left:20px; width:80px; height:40px; padding:8px; border:2px solid }
+                section { width:24px; margin-left:14px; padding:4px }
+                aside { position:absolute; right:25%; bottom:25%; width:50%; height:50%; background:red }
+                """,
+            viewport: CGSize(width: 200, height: 120)
+        )
+        let id = ObjectIdentifier(aside)
+        #expect(result.frames[id] == expected)
+        #expect(result.hitRegions.last { $0.nodeID == id }?.rect == expected)
+        #expect(
+            result.displayList.commands.contains {
+                if case .fill(let rect, Color(1, 0, 0, 1), _) = $0 { return rect == expected }
+                return false
+            }
+        )
+    }
+
     @Test(arguments: [0.0, 18, 140])
     func autoWidthAbsoluteTextUsesShrinkToFitAndAnchorsTheChosenInset(width: Double) throws {
         let document = HTMLParser.parse(

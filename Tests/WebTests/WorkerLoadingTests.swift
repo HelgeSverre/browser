@@ -79,8 +79,14 @@ struct WorkerLoadingTests {
             }
             """
         )
+        defer { page.close() }
         let result = "1/TypeError/https://scripts.example.test/lib/value.js"
-        try await drain(page, until: result + result)
+        try await waitForTitle(page, result + result)
+        let logs = page.console.snapshot.filter { $0.origin == .console }
+        #expect(
+            logs.map(\.position?.address)
+                == Array(repeating: "https://scripts.example.test/lib/main.js", count: 2)
+        )
         let requests = WorkerTransport.requests.withLock { $0 }
         #expect(requests.filter { $0.url?.path == "/lib/value.js" }.count == 2)
         #expect(requests.allSatisfy { $0.value(forHTTPHeaderField: "Cookie") == nil })
@@ -121,10 +127,95 @@ struct WorkerLoadingTests {
         #expect(requests.last?.value(forHTTPHeaderField: "Referer") == nil)
     }
 
+    @Test(arguments: ["classic", "module"])
+    func blobWorkerKeepsItsEntryAfterRevocationAndFinishesTheClosingTask(_ mode: String) async throws {
+        let page = try await load(
+            """
+            const source = "onmessage = e => { close(); postMessage([origin, location.origin, " +
+              "location.protocol, location.href === e.data, isSecureContext].join()); };";
+            const url = URL.createObjectURL(new Blob([source], {type: "text/javascript; charset=utf-8"}));
+            const worker = new Worker(url + "#part", {type: "\(mode)"});
+            URL.revokeObjectURL(url);
+            worker.onmessage = e => document.title = e.data;
+            worker.onerror = () => document.title = "error";
+            worker.postMessage(url + "#part");
+            """,
+            policy: ["worker-src 'self'"]
+        )
+        try await drain(
+            page,
+            until: "https://scripts.example.test,https://scripts.example.test,blob:,true,true"
+        )
+        #expect(WorkerTransport.requests.withLock { $0.isEmpty })
+    }
+
+    @Test(arguments: ["connect-src 'self'", "connect-src 'none'", "sandbox allow-scripts"])
+    func blobWorkerInheritsConnectionPolicyWithoutUsingTheOwnerAsABase(_ policy: String) async throws {
+        let page = try await load(
+            """
+            const code = `
+              let relative = false;
+              try { new Request("./item"); relative = true; } catch {}
+              fetch("https://scripts.example.test/api/data").then(r => r.status, e => e.name)
+                .then(result => postMessage(relative ? "relative" : origin + "|" + result));
+            `;
+            const worker = new Worker(URL.createObjectURL(new Blob([code])));
+            worker.onmessage = e => document.title = e.data;
+            """,
+            policy: [policy]
+        )
+        let origin = policy == "sandbox allow-scripts" ? "null" : "https://scripts.example.test"
+        let allowed = policy == "connect-src 'self'"
+        try await drain(page, until: origin + (allowed ? "|200" : "|TypeError"))
+        #expect(
+            WorkerTransport.requests.withLock { $0.compactMap { $0.url?.path } }
+                == (allowed ? ["/api/data"] : [])
+        )
+    }
+
+    @Test(arguments: ["blob:", "'self'"])
+    func blobWorkerUsesItsOriginAndInheritedPolicyForChildScripts(_ sources: String) async throws {
+        let page = try await load(
+            """
+            const code = `
+              const child = new Worker(origin + '/dir/start.js', {name: 'inner'});
+              child.onerror = e => postMessage(e.isTrusted && e.target === child ? "blocked" : "bad");
+              child.onmessage = e => postMessage(e.data);
+            `;
+            const worker = new Worker(URL.createObjectURL(new Blob([code])));
+            worker.onmessage = e => document.title = e.data;
+            """,
+            policy: ["worker-src \(sources)"]
+        )
+        let blocked = sources == "blob:"
+        try await drain(page, until: blocked ? "blocked" : "inner/one/two/one/lib/classic.js")
+        #expect(WorkerTransport.requests.withLock { $0.isEmpty } == blocked)
+    }
+
+    @Test func blobWorkerChecksTypeAndLifetimeBeforeExecution() async throws {
+        let page = try await load(
+            """
+            const script = "postMessage('executed')";
+            const url = URL.createObjectURL(new Blob([script], {type: "text/javascript"}));
+            URL.revokeObjectURL(url);
+            const image = URL.createObjectURL(new Blob([script], {type: "image/png"}));
+            const text = URL.createObjectURL(new Blob([script], {type: "text/plain"}));
+            for (const worker of [new Worker(url), new Worker(image), new Worker(text, {type:"module"})]) {
+              worker.onmessage = e => document.title = e.data;
+              worker.onerror = () => document.title += "x";
+            }
+            """,
+            policy: ["worker-src blob:"]
+        )
+        try await drain(page, until: "xxx")
+        #expect(WorkerTransport.requests.withLock { $0.isEmpty })
+    }
+
     @Test func workerEntryRestrictionsApplyAtEveryHop() async throws {
         let page = try await load(
             """
-            for (const path of ['blocked.js', 'redirect.js', 'wrong.js', 'https://other.example.test/start.js']) {
+            const blob = URL.createObjectURL(new Blob(["postMessage(0)"], {type: "text/javascript"}));
+            for (const path of [blob, 'blocked.js', 'redirect.js', 'wrong.js', 'https://other.example.test/start.js']) {
               const worker = new Worker(path);
               worker.onerror = () => document.title += 'x';
             }
@@ -133,7 +224,7 @@ struct WorkerLoadingTests {
                 "script-src 'unsafe-inline'; child-src 'none'; worker-src https://scripts.example.test/dir/redirect.js https://scripts.example.test/dir/wrong.js https://other.example.test"
             ]
         )
-        try await drain(page, until: "xxxx")
+        try await drain(page, until: "xxxxx")
         #expect(
             WorkerTransport.requests.withLock { $0.compactMap { $0.url?.path }.sorted() } == [
                 "/dir/redirect.js", "/dir/wrong.js",
@@ -250,6 +341,52 @@ struct WorkerLoadingTests {
     @Test(arguments: [false, true])
     func responseMethodsConsumeOnlyTheirReceiver(inWorker: Bool) async throws {
         try await runChecks(WorkerTransport.bodyChecks, worker: inWorker ? "bodies.js" : nil)
+    }
+
+    @Test(arguments: [false, true])
+    func bodyBlobsUseTheCurrentHeadersAndOriginalBytes(inWorker: Bool) async throws {
+        try await runChecks(WorkerTransport.blobChecks, worker: inWorker ? "blobs.js" : nil)
+        let requests = WorkerTransport.requests.withLock { $0.map { $0.url?.path } }
+        #expect(requests == (inWorker ? ["/dir/blobs.js", "/dir/binary"] : ["/dir/binary"]))
+    }
+
+    @Test(arguments: [false, true])
+    func clonesTeeTheCurrentStreamAndKeepIndependentHeaders(inWorker: Bool) async throws {
+        try await runChecks(WorkerTransport.cloneChecks, worker: inWorker ? "clones.js" : nil)
+    }
+
+    @Test(arguments: [false, true])
+    func clonedResponseStreamsShareOneTransfer(cancelBoth: Bool) async throws {
+        let page = try await load(
+            """
+            fetch("held.txt").then(async response => {
+              const clone = response.clone();
+              if (clone.status !== 200 || clone.url !== response.url || clone.type !== response.type ||
+                  clone.headers.get("x-value") !== "ok") return "metadata";
+              try { clone.headers.set("x", "v"); return "mutable"; } catch (e) {}
+              const reader = response.body.getReader({mode: "byob"});
+              const first = await reader.read(new Uint8Array(3));
+              const cancelled = reader.cancel();
+              document.title = new TextDecoder().decode(first.value);
+              const result = \(cancelBoth ? "await clone.body.cancel()" : "await clone.text()");
+              await cancelled;
+              return result ?? "cancelled";
+            }).then(value => document.title = value, e => document.title = String(e));
+            """
+        )
+        defer { page.close() }
+        defer { WorkerTransport.held.withLock { $0 = nil } }
+        if cancelBoth {
+            try await waitForTitle(page, "cancelled")
+            try await waitForCancellation()
+        } else {
+            try await waitForTitle(page, "mis")
+            let stream = try #require(WorkerTransport.held.withLock { $0?.transport })
+            stream.client?.urlProtocol(stream, didLoad: Data("sing".utf8))
+            stream.client?.urlProtocolDidFinishLoading(stream)
+            try await waitForTitle(page, "missing")
+        }
+        #expect(WorkerTransport.requests.withLock { $0.count } == 1)
     }
 
     @Test(arguments: [false, true])
@@ -858,14 +995,15 @@ struct WorkerLoadingTests {
         #expect(WorkerTransport.requests.withLock { $0.contains { $0.url?.path == "/dir/empty" } })
     }
 
-    @Test(arguments: [false, true])
-    func ordinaryBodyReadRejectsAfterHeaders(aborted: Bool) async throws {
+    @Test(arguments: [false, true], ["text", "blob", "clone"])
+    func ordinaryBodyReadRejectsAfterHeaders(aborted: Bool, method: String) async throws {
         let page = try await load(
             """
             const controller = new AbortController(), reason = {};
             fetch(new Request("held.wasm", {signal: controller.signal})).then(r => {
-              const read = r.text();
-              document.title = r.bodyUsed ? "reading" : "unused";
+              const body = \(method == "clone" ? "r.clone()" : "r");
+              const read = body.\(method == "clone" ? "text" : method)();
+              document.title = body.bodyUsed ? "reading" : "unused";
               return read;
             }).then(() => document.title = "unexpected", e => document.title = e === reason ? "aborted" : e.name);
             """
@@ -949,6 +1087,7 @@ struct WorkerLoadingTests {
 
     @Test(arguments: [
         "pending.js", "wait.js", "wait-module.js", "wait-dynamic.js", "wait-fetch.js", "burst.js",
+        "parent.js",
     ])
     func ownerShutdownCancelsNetworkRequests(_ entry: String) async throws {
         let page = try await load(
@@ -1037,9 +1176,11 @@ private final class WorkerTransport: URLProtocol, @unchecked Sendable {
             credentials: "omit", referrerPolicy: "no-referrer"});
           if (await response.text() !== "missing") return "read";
           const bytes = new Uint8Array([65]);
-          const post = new Request("detail", {body: bytes, get method() { bytes[0] = 66; return "post"; }});
+          const post = new Request("detail", {body: bytes, referrerPolicy: "no-referrer",
+            get method() { bytes[0] = 66; return "post"; }});
           bytes[0] = 67;
-          const clone = post.clone(), moved = new Request(post);
+          const clone = post.clone(), moved = new Request(post, {cache: "default"});
+          if (clone.referrerPolicy !== "no-referrer" || moved.referrerPolicy !== "") return "policy";
           if (!post.bodyUsed || moved.bodyUsed || await moved.text() !== "B" || !moved.bodyUsed ||
               await moved.bytes().catch(e => e.name) !== "TypeError") return "body";
           const reader = clone.body.getReader();
@@ -1129,6 +1270,70 @@ private final class WorkerTransport: URLProtocol, @unchecked Sendable {
         """
     )
 
+    static let cloneChecks = reporting(
+        """
+          const fails = f => { try { f(); } catch(e) { return e instanceof TypeError; } };
+          const bytes = new Uint8Array([0, 128, 255]);
+          const stream = new ReadableStream({start(c) { c.enqueue(bytes); c.close(); }});
+          const response = new Response(stream, {status: 202, statusText: "Pending"});
+          if (response.body !== stream) return "identity";
+          for (const value of [response, new Request("upload", {method: "POST", body: bytes})]) {
+            const prior = value.body, lock = prior.getReader();
+            if (!fails(() => value.clone()) || value.bodyUsed) return "locked";
+            lock.releaseLock();
+            const clone = value.clone();
+            if (!prior.locked || value.body === prior || clone.body === value.body ||
+                value.bodyUsed || clone.bodyUsed) return "tee";
+            clone.headers.set("Content-Type", "Text/Custom");
+            if (value.headers.has("content-type")) return "headers";
+            const reader = value.body.getReader(), chunk = (await reader.read()).value;
+            chunk[0] = 42;
+            reader.releaseLock();
+            if (!value.bodyUsed || !fails(() => value.clone())) return "disturbed";
+            const blob = await clone.blob();
+            if (blob.type !== "text/custom" || [...await blob.bytes()].join() !== "0,128,255") return "bytes";
+            if (clone instanceof Response && (clone.status !== 202 || clone.statusText !== "Pending")) return "status";
+          }
+          const empty = new Response("").clone(), none = new Response().clone();
+          if (none.body !== null || await none.text() || none.bodyUsed ||
+              !(empty.body instanceof ReadableStream) || await empty.text() || !empty.bodyUsed) return "empty";
+          return "passed";
+        """
+    )
+
+    static let blobChecks = reporting(
+        #"""
+          const original = Blob, bytes = new Uint8Array([0, 255, 195]);
+          const request = new Request("upload", {method: "POST", body: bytes});
+          const response = new Response(new Blob([bytes], {type: "text/plain"}));
+          bytes.fill(0);
+          const locked = request.body.getReader();
+          const rejected = e => e instanceof TypeError;
+          if (await request.blob().catch(rejected) !== true || request.bodyUsed) return "locked";
+          locked.releaseLock();
+          self.Blob = null;
+          for (const body of [request, response]) {
+            body.headers.set("Content-Type", 'Text/Plain; charset=UTF-8, text/plain; X="A,B"; x=C, */*, broken');
+            Object.defineProperty(body, "headers", {get() { throw "shadow"; }});
+            const blob = await body.blob();
+            if (!(blob instanceof original) || blob.type !== 'text/plain;x="A,B";charset=UTF-8' ||
+                [...await blob.bytes()].join() !== "0,255,195") return "bytes or type";
+            if (!body.bodyUsed || await body.blob().catch(rejected) !== true) return "disturbed";
+          }
+          const none = new Request("unused", {headers: {"Content-Type": "Text/X"}});
+          const empty = new Response("", {headers: {"Content-Type": "invalid"}});
+          if ((await none.blob()).type !== "text/x" || (await none.blob()).size || none.bodyUsed) return "null";
+          const blank = await empty.blob();
+          if (blank.type || blank.size || !empty.bodyUsed) return "empty";
+          if (await Response.prototype.blob.call({}).catch(rejected) !== true) return "brand";
+          const remote = await fetch("binary");
+          const read = remote.blob();
+          if (!remote.bodyUsed || await remote.text().catch(rejected) !== true) return "pending";
+          const result = await read;
+          return result.type === "application/octet-stream" && [...await result.bytes()].join() === "128,0" ? "passed" : "network";
+        """#
+    )
+
     static let bodyChecks = reporting(
         """
           const empty = await fetch("empty"), data = await fetch("/api/data"), none = await fetch("none");
@@ -1209,6 +1414,11 @@ private final class WorkerTransport: URLProtocol, @unchecked Sendable {
         case "/dir/parameters": headers["Content-Type"] = "application/wasm; charset=utf-8"
         case "/dir/semicolon": headers["Content-Type"] = "application/wasm;"
         case "/dir/bodies.js": body = Self.bodyChecks
+        case "/dir/blobs.js": body = Self.blobChecks
+        case "/dir/clones.js": body = Self.cloneChecks
+        case "/dir/binary":
+            headers["Content-Type"] = "Application/Octet-Stream"
+            binary = Data([128, 0])
         case "/dir/empty": break
         case "/dir/leave", "/dir/preserve":
             status = url.path == "/dir/leave" ? 302 : 307
@@ -1328,6 +1538,7 @@ private final class WorkerTransport: URLProtocol, @unchecked Sendable {
         case "/dir/throw.js": body = "throw token"
         case "/dir/pending.js": return
         case "/dir/wait.js": body = "importScripts('pending.js')"
+        case "/dir/parent.js": body = "new Worker('wait.js')"
         case "/dir/wait-module.js": body = "import './pending.js'"
         case "/dir/start.js", "/dir/module.js":
             status = 302
@@ -1343,6 +1554,7 @@ private final class WorkerTransport: URLProtocol, @unchecked Sendable {
             headers["Set-Cookie"] = "color=green; Path=/"
             body = """
                 import './indirect.js'; import {url} from './value.js';
+                console.log(import.meta.url);
                 try { importScripts(); } catch(e) { postMessage(self.count + '/' + e.name + '/' + url) }
                 """
         case "/lib/indirect.js": body = "import './value.js'"

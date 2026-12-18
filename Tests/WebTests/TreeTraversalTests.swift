@@ -837,7 +837,8 @@ import Testing
             check(rejects("TypeError", () => new Script()) && rejects("TypeError", () => Script()) &&
               rejects("TypeError", () => src.get.call(foreign)) &&
               rejects("TypeError", () => src.set.call(root, "file")), "receivers");
-            check(Script.supports("classic") && Script.supports("module") && !Script.supports("Module") &&
+            check(Script.supports("classic") && Script.supports("module") && Script.supports("importmap") &&
+              !Script.supports("Module") && !Script.supports("Importmap") &&
               !Script.supports("text/javascript") && rejects("TypeError", () => Script.supports()), "types");
             window.HTMLScriptElement = null;
             const dynamic = document.createElement("SCRIPT");

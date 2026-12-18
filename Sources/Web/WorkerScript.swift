@@ -35,15 +35,46 @@ struct WorkerOptions: Sendable {
 
 struct WorkerRequest: Sendable {
     let url: URL
+    private let identity: String
+    private let blob: BlobURLStore.Blob?
     let owner: URL
+    let client: URL
     let options: WorkerOptions
     let policy: ScriptPolicy
     let loader: WorkerScriptLoader?
 
+    init(
+        url record: URLRecord,
+        owner: URL,
+        client: URL,
+        options: WorkerOptions,
+        policy: ScriptPolicy,
+        loader: WorkerScriptLoader?
+    ) throws {
+        identity = record.href
+        // Parsing captures the blob synchronously, before the owner can revoke
+        // the URL. Foundation would encode a fragment into an opaque path.
+        let local = record.get(.protocol) == "blob:"
+        guard let url = URL(string: local ? String(record.href.prefix { $0 != "#" }) : record.href)
+        else { throw JSHostException("SyntaxError", "Invalid worker URL") }
+        self.url = url
+        blob = local ? policy.blobURLs.resolve(record.href) : nil
+        self.owner = owner
+        self.client = client
+        self.options = options
+        self.policy = policy
+        self.loader = loader
+    }
+
     func load(session: BrowserSession, imports: WorkerScriptFetch) async throws -> WorkerScript {
         let response: Response
         let boundary = policy.workerEntryPolicy
-        if let loader {
+        if url.scheme == "blob" {
+            guard let local = blob?.response(url: url, range: nil),
+                policy.allowsResolvedBlobScript(local, workerEntry: options)
+            else { throw BrowserSessionError.policyRejected }
+            response = local
+        } else if let loader {
             guard boundary.allows(url) else { throw BrowserSessionError.policyRejected }
             response = Response(
                 data: Data(try await loader(url).utf8),
@@ -55,7 +86,7 @@ struct WorkerRequest: Sendable {
         } else {
             response = try await session.fetchScriptResource(
                 url,
-                from: owner,
+                from: client,
                 credentials: options.credentials,
                 referrer: RequestReferrer(owner, policy: policy.referrerPolicy),
                 requestPolicy: boundary,
@@ -63,21 +94,28 @@ struct WorkerRequest: Sendable {
             )
         }
         guard (200..<300).contains(response.status) else { throw URLError(.badServerResponse) }
-        var policy = ScriptPolicy(
-            documentURL: response.url,
-            headerValues: response.headerValues(for: "Content-Security-Policy"),
-            embedderPolicy: response.headerValues(for: "Cross-Origin-Embedder-Policy").first
-        )
+        // Local-scheme workers inherit the creator's policy container.
+        var policy =
+            blob != nil
+            ? self.policy
+            : ScriptPolicy(
+                documentURL: response.url,
+                headerValues: response.headerValues(for: "Content-Security-Policy"),
+                embedderPolicy: response.headerValues(for: "Cross-Origin-Embedder-Policy").first,
+                ancestorURLs: self.policy.ancestorURLs
+            )
         policy.network = self.policy.network
+        policy.opaqueOrigin = self.policy.opaqueOrigin
         policy.blobURLs = self.policy.blobURLs.worker()
         if let referrerPolicy = response.referrerPolicy { policy.referrerPolicy = referrerPolicy }
         return WorkerScript(
-            identity: url.absoluteString,
+            identity: identity,
             base: response.url,
             source: String(decoding: response.data, as: UTF8.self),
             options: options,
             session: session,
             policy: policy,
+            loader: loader,
             imports: imports
         )
     }
@@ -142,7 +180,17 @@ struct WorkerScript: Sendable {
     let options: WorkerOptions
     let session: BrowserSession
     let policy: ScriptPolicy
+    let loader: WorkerScriptLoader?
     let imports: WorkerScriptFetch
+
+    /// Keep the opaque script base for relative resolution. Only a resolved
+    /// entry with an HTTP(S) creator can supply a network client origin.
+    var client: URL {
+        guard base.scheme == "blob", let origin = URLRecord.parse(identity)?.origin,
+            let url = URL(string: origin), HTTPOrigin(url) != nil
+        else { return base }
+        return url
+    }
 
     func execute(
         in map: ModuleMap,
@@ -158,19 +206,22 @@ struct WorkerScript: Sendable {
             guard !options.module else {
                 throw JSError.type("Cannot import classic scripts into a module worker")
             }
+            // Resolve the full list before execution. An earlier imported
+            // script may revoke the URL of a later one.
             let urls = try paths.map { path in
-                guard let url = URL(string: path, relativeTo: base)?.absoluteURL
+                guard let url = URLRecord.resolve(path, relativeTo: base)
                 else {
                     throw JSHostException("SyntaxError", "Invalid script URL")
                 }
-                return url
+                return (url, url.scheme == "blob" ? policy.blobURLs.resolve(url.absoluteString) : nil)
             }
-            for url in urls {
+            for (url, blob) in urls {
                 let response: Response
                 do {
                     response = try imports.load {
                         try await fetch(
                             url,
+                            blob: blob,
                             kind: .classic(.noCORS),
                             from: base,
                             referrerPolicy: policy.referrerPolicy
@@ -179,7 +230,8 @@ struct WorkerScript: Sendable {
                 } catch {
                     throw JSHostException("NetworkError", "Cannot load imported script")
                 }
-                let opaque = response.crossedOrigin || !matchesCSPOrigin(response.url, base)
+                let opaque =
+                    blob == nil && (response.crossedOrigin || !matchesCSPOrigin(response.url, client))
                 if opaque { mute(response.url.absoluteString) }
                 do {
                     try context.evaluateNestedScript(
@@ -201,6 +253,7 @@ struct WorkerScript: Sendable {
             source,
             identity: identity,
             base: base,
+            sourceStart: .init(address: base.absoluteString),
             credentials: options.credentials,
             policy: policy.referrerPolicy
         )
@@ -214,33 +267,49 @@ struct WorkerScript: Sendable {
 
     private func installLocation(in context: JSContext) {
         let location = context.makeHostObject(prototype: context.installHostInterface("WorkerLocation"))
-        let components = LocationComponents(base)
-        for (key, value) in [("href", components.href), ("hash", components.hash)] + components.readOnlyFields
-        {
-            location.defineAccessor(key) { .string(value) }
+        let address = base.scheme == "blob" ? identity : base.absoluteString
+        guard let record = URLRecord.parse(address) else { return }
+        for field in URLRecord.Component.allCases where field != .username && field != .password {
+            let value = record.get(field)
+            location.defineAccessor(field.rawValue) { .string(value) }
         }
-        location.defineHostFunction("toString") { _ in .string(components.href) }
+        let origin = record.origin
+        location.defineAccessor("origin") { .string(origin) }
+        location.defineHostFunction("toString") { _ in .string(record.href) }
         context.globalObject.defineAccessor("location") { .object(location) }
-        context.globalObject.defineAccessor("origin") { .string(components.origin) }
+        context.globalObject.defineAccessor("origin") { .string(origin) }
     }
 
     func fetchModule(_ url: URL, from referrer: ModuleMap.Referrer) async throws -> Response {
         try await fetch(
             url,
+            blob: url.scheme == "blob" ? policy.blobURLs.resolve(url.absoluteString) : nil,
             kind: .module(referrer.credentials),
             from: referrer.base,
             referrerPolicy: referrer.policy
         )
     }
 
-    private func fetch(_ url: URL, kind: ScriptKind, from parent: URL, referrerPolicy: ReferrerPolicy)
+    private func fetch(
+        _ url: URL,
+        blob: BlobURLStore.Blob?,
+        kind: ScriptKind,
+        from parent: URL,
+        referrerPolicy: ReferrerPolicy
+    )
         async throws -> Response
     {
         let credentials: ScriptCredentials? = if case .module(let mode) = kind { mode } else { nil }
         let response = try await imports.fetch {
-            try await session.fetchScriptResource(
+            if url.scheme == "blob" {
+                guard let response = blob?.response(url: url, range: nil),
+                    policy.allowsResolvedBlobScript(response)
+                else { throw BrowserSessionError.policyRejected }
+                return response
+            }
+            return try await session.fetchScriptResource(
                 url,
-                from: base,
+                from: client,
                 credentials: credentials ?? .sameOrigin,
                 referrer: RequestReferrer(parent, policy: referrerPolicy),
                 requestPolicy: policy.externalScriptRequestPolicy(for: kind),

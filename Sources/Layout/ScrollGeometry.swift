@@ -9,7 +9,7 @@ struct ScrollGeometry {
     let revision: UInt64
     let observed: Bool
     let frames: [ObjectIdentifier: CGRect]
-    let clips: [ObjectIdentifier: CGRect]
+    let clips: ObservationClips
     let overridesNativeFocus: Set<ObjectIdentifier>
     let interactions: InteractionGeometry
     let bands: [ObjectIdentifier: Band]

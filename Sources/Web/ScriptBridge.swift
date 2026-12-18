@@ -23,23 +23,32 @@ final class ScriptBridge {
     let animationFrames: ScriptAnimationFrames
     private let performance: PerformanceTimeline
     let messages: ScriptMessageQueue
+    let storageEvents = DocumentInbox<StorageEventTask>()
+    var storageObjects: [StorageEndpoint: JSObject] = [:]
     private var selectionEvents: [(target: Node, type: String)] = []
     private var pendingSelectionChanges = Set<ObjectIdentifier>()
     let fetches = ScriptFetches()
     var workers: WorkerHost?
     var policy: ScriptPolicy
     var submitForm: ((Node) throws -> Void)?
+    var constructingForms = Set<ObjectIdentifier>()
     private var rejections = JSPendingRejections<PageConsole.Rejection>(limit: .max)
     var cachedNames: [String: [Node]]?
-    var needsLayout = false {
-        didSet {
-            if needsLayout {
-                clientGeometry?.invalidate()
-                cachedNames = nil
-                authorSheets.invalidate()
-            }
+    private var layoutRequired = false
+    var needsLayout: Bool {
+        get { layoutRequired }
+        set {
+            if newValue { invalidateLayout() } else { layoutRequired = false }
         }
     }
+
+    func invalidateLayout(changingChildrenOf parent: Node? = nil, previous: [Node]? = nil) {
+        layoutRequired = true
+        clientGeometry?.invalidate(changingChildrenOf: parent, previous: previous)
+        cachedNames = nil
+        authorSheets.invalidate()
+    }
+
     var styleAttributesChanged = false {
         didSet {
             if styleAttributesChanged { clientGeometry?.invalidate() }
@@ -93,7 +102,7 @@ final class ScriptBridge {
     let history: ScriptHistory
     let focus: DocumentFocus
     var viewportWidth: Double { Double(clientGeometry?.viewport?.size.width ?? 0) }
-    let computedStyle: (Node) -> [String: String]
+    let computedStyle: (Node, String?) -> [String: String]
     var cookies: CookieView?
     var writes: [String] = []
     var parserInsertion: ParserInsertion?
@@ -111,7 +120,7 @@ final class ScriptBridge {
         audio: DocumentAudio = DocumentAudio(),
         clientGeometry: ClientGeometry? = nil,
         screen: ScreenMetrics = ScreenMetrics(size: .zero),
-        computedStyle: @escaping (Node) -> [String: String],
+        computedStyle: @escaping (Node, String?) -> [String: String],
         workerScriptLoader: WorkerScriptLoader? = nil
     ) {
         self.policy = policy
@@ -265,6 +274,7 @@ final class ScriptBridge {
         if let reply = fetches.nextDeadline { deadline = min(deadline ?? reply, reply) }
         if let event = audio.nextDeadline { deadline = min(deadline ?? event, event) }
         if let ready = history.nextDeadline { deadline = min(deadline ?? ready, ready) }
+        if let ready = storageEvents.nextDeadline { deadline = min(deadline ?? ready, ready) }
         if !selectionEvents.isEmpty || imageRequests.hasEvents || messages.hasPending
             || workers?.hasEvents == true
         {
@@ -321,6 +331,12 @@ final class ScriptBridge {
         }
         if let ready = history.nextDeadline, ready == next {
             try history.deliver(in: self)
+            return
+        }
+        if let ready = storageEvents.nextDeadline, ready == next,
+            let event = storageEvents.take(before: ready)?.message
+        {
+            try deliverStorageEvent(event)
             return
         }
         if !selectionEvents.isEmpty {
@@ -384,6 +400,7 @@ final class ScriptBridge {
         timers.cancelAll()
         animationFrames.cancelAll()
         messages.cancelAll()
+        closeStorage()
         fetches.cancelAll()
         workers?.close()
         workers = nil
@@ -537,8 +554,9 @@ final class ScriptBridge {
                 self?.authorSheets.resetRules(in: node)
                 self?.styleSheetObjects[ObjectIdentifier(node)] = nil
             }
+            let previous = node.children
             node.textContent = text
-            self?.needsLayout = true
+            self?.invalidateLayout(changingChildrenOf: node, previous: previous)
         }
         if node.htmlInterface != .webHTMLScriptElement {
             object.defineAccessor("textContent", getter: { .string(node.textContent) }, setter: setText)

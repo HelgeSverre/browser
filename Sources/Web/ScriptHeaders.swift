@@ -14,6 +14,12 @@ final class ScriptHeaders {
         guardKind = .immutable
     }
 
+    init(copying original: ScriptHeaders) {
+        fields = original.fields
+        guardKind = original.guardKind
+        author = original.author
+    }
+
     init(_ entries: [(name: String, value: String)], guardKind: Guard = .response) throws {
         fields = [:]
         self.guardKind = guardKind

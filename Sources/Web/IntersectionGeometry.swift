@@ -47,18 +47,66 @@ struct IntersectionMargin {
         sides = offsets
     }
 
-    func bounds(in viewport: CGSize) -> CGRect {
-        // Both horizontal and vertical percentages use the original root width.
-        let top = sides[0].resolve(viewport.width)
-        let right = sides[1].resolve(viewport.width)
-        let bottom = sides[2].resolve(viewport.width)
-        let left = sides[3].resolve(viewport.width)
+    func expanding(_ rect: CGRect, also margin: IntersectionMargin? = nil) -> CGRect {
+        // Resolve both sets of percentages against the original, undilated width.
+        func offset(_ index: Int) -> Double {
+            sides[index].resolve(rect.width) + (margin?.sides[index].resolve(rect.width) ?? 0)
+        }
+        let top = offset(0)
+        let right = offset(1)
+        let bottom = offset(2)
+        let left = offset(3)
         return CGRect(
-            x: -left,
-            y: -top,
-            width: max(0, viewport.width + left + right),
-            height: max(0, viewport.height + top + bottom)
+            x: rect.minX - left,
+            y: rect.minY - top,
+            width: max(0, rect.width + left + right),
+            height: max(0, rect.height + top + bottom)
         )
+    }
+}
+
+struct IntersectionRoot {
+    let id: ObjectIdentifier?
+    let bounds: CGRect
+    let clip: CGRect
+    let scrollMargin: IntersectionMargin
+
+    init(
+        node: Node?,
+        viewport: CGSize,
+        layout: LayoutResult,
+        margin: IntersectionMargin,
+        scrollMargin: IntersectionMargin
+    ) {
+        id = node.map(ObjectIdentifier.init)
+        self.scrollMargin = scrollMargin
+        let rect: CGRect
+        let scrollable: Bool
+        if let id {
+            guard let frame = layout.frames[id] else {
+                bounds = .zero
+                clip = .null
+                return
+            }
+            (rect, scrollable) = layout.ancestorClips.root(id, frame: frame)
+        } else {
+            rect = CGRect(origin: .zero, size: viewport)
+            scrollable = true
+        }
+        // scrollMargin changes the effective clip, not the reported rootBounds.
+        bounds = margin.expanding(rect)
+        clip = scrollable && !scrollMargin.isZero ? margin.expanding(rect, also: scrollMargin) : bounds
+    }
+
+    func clip(for target: ObjectIdentifier, in layout: LayoutResult) -> CGRect? {
+        guard !clip.isNull else { return nil }
+        if id == nil && scrollMargin.isZero {
+            return layout.ancestorClips[target].map { clip.intersection($0) } ?? clip
+        }
+        let ancestors = layout.ancestorClips.clip(for: target, within: id) {
+            scrollMargin.expanding($0)
+        }
+        return ancestors.map { clip.intersection($0) }
     }
 }
 
@@ -73,35 +121,24 @@ struct IntersectionSample {
     let intersects: Bool
     let ratio: Double
 
-    init(target: Node, time: Double, root: CGRect, layout: LayoutResult) {
+    init(target: Node, time: Double, root: IntersectionRoot, layout: LayoutResult) {
         self.target = target
         self.time = time
-        self.root = root
         let id = ObjectIdentifier(target)
-        guard let rect = layout.frames[id] else {
+        guard let rect = layout.frames[id], let clip = root.clip(for: id, in: layout) else {
+            self.root = .zero
             bounds = .zero
             intersection = .zero
             intersects = false
             ratio = 0
             return
         }
+        self.root = root.bounds
         bounds = rect
-        let overlap = Self.overlap(rect, root)
+        let overlap = rect.intersection(clip)
         intersects = !overlap.isNull
-        let clipped = layout.ancestorClips[id].map { Self.overlap(overlap, $0) } ?? overlap
-        intersection = clipped.isNull ? .zero : clipped
+        intersection = intersects ? overlap : .zero
         let area = rect.width * rect.height
         ratio = area > 0 ? intersection.width * intersection.height / area : (intersects ? 1 : 0)
-    }
-
-    // Retain the location of an edge contact, even when its area is zero.
-    private static func overlap(_ a: CGRect, _ b: CGRect) -> CGRect {
-        guard !a.isNull, !b.isNull else { return .null }
-        let x = max(a.minX, b.minX)
-        let y = max(a.minY, b.minY)
-        let right = min(a.maxX, b.maxX)
-        let bottom = min(a.maxY, b.maxY)
-        guard x <= right, y <= bottom else { return .null }
-        return CGRect(x: x, y: y, width: right - x, height: bottom - y)
     }
 }

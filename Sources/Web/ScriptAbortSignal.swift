@@ -6,7 +6,7 @@ protocol AbortAlgorithm: JSReferenceHolder {
     func abort(reason: JSValue) throws
 }
 
-final class ScriptAbortSignal: JSReferenceHolder {
+final class ScriptAbortSignal: ScriptEventTarget {
     let target = DOMEventTarget()
     let listeners: ScriptEventListeners
     private weak var realm: JSContext?

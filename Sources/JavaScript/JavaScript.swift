@@ -183,6 +183,7 @@ public final class JSContext {
     let interpreter: JSInterpreter
     private var invalidated = false
     package weak var hostObjectCache: (any JSHostObjectCache)?
+    var hostClonePrototypes: [ObjectIdentifier: (any JSImmutableClone) -> JSObject?] = [:]
 
     public init(limits: JSExecutionLimits = .init()) {
         self.limits = limits
@@ -340,7 +341,7 @@ public final class JSContext {
         -> JSValue
     {
         try perform {
-            try JSStructuredCloneReconstructor(interpreter: interpreter).reconstruct(
+            try JSStructuredCloneReconstructor(context: self).reconstruct(
                 clone,
                 transfers: transfers
             )
@@ -503,6 +504,29 @@ public final class JSContext {
         retaining captures: (any JSReferenceHolder)? = nil,
         _ reaction: @escaping (Result<JSValue, any Error>) throws -> Void
     ) throws {
+        try installPromiseObserver(value, retaining: captures, reaction) {
+            try interpreter.promiseResolve(interpreter.realm.adopt(value))
+        }
+    }
+
+    /// Attach reactions to an existing promise without PromiseResolve, which
+    /// would run a script-defined constructor getter on an internal promise.
+    package func observeNativePromise(
+        _ value: JSValue,
+        retaining captures: (any JSReferenceHolder)? = nil,
+        _ reaction: @escaping (Result<JSValue, any Error>) throws -> Void
+    ) throws {
+        try installPromiseObserver(value, retaining: captures, reaction) {
+            try interpreter.requireObject(value, "Promise observer")
+        }
+    }
+
+    private func installPromiseObserver(
+        _ value: JSValue,
+        retaining captures: (any JSReferenceHolder)?,
+        _ reaction: @escaping (Result<JSValue, any Error>) throws -> Void,
+        promise: () throws -> JSObject
+    ) throws {
         try perform {
             if case .object(let object) = value, let realm = object.realm, realm !== interpreter.realm {
                 throw JSError.type("promise input belongs to a different context")
@@ -511,7 +535,7 @@ public final class JSContext {
                 throw JSError.type("promise observer belongs to a different context")
             }
             try interpreter.withActivation {
-                let promise = try interpreter.promiseResolve(interpreter.realm.adopt(value))
+                let promise = try promise()
                 let fulfilled = interpreter.makeBuiltin("", 1) { _, _, arguments, _ in
                     try reaction(.success(arguments.at(0)))
                     return .undefined
@@ -598,6 +622,7 @@ public final class JSContext {
     public func invalidate() {
         guard !invalidated else { return }
         invalidated = true
+        hostClonePrototypes.removeAll()
         interpreter.discardJobs()
         settle()
     }

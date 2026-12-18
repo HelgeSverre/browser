@@ -17,7 +17,7 @@ import Testing
             policy: ScriptPolicy(documentURL: url, headerValues: []),
             now: { .now },
             focus: DocumentFocus(document: document),
-            computedStyle: { _ in [:] }
+            computedStyle: { _, _ in [:] }
         )
         weak var delivered: AnyObject?
         bridge.context.setHostFunction("track") { arguments in

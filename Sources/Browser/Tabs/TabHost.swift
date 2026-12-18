@@ -11,7 +11,7 @@ protocol TabHost: AnyObject {
     var selectedTab: BrowserTab? { get }
 
     func tab(_ tab: BrowserTab, changed change: BrowserTab.Change)
-    func tab(_ tab: BrowserTab, opensTabFor url: URL, from source: URL, selected: Bool)
+    func tab(_ tab: BrowserTab, opensTabFor url: URL, from source: URL, selected: Bool, withOpener: Bool)
     /// The tab refused an address. Only a selected tab may tell the user.
     func tabRejectedInput(_ tab: BrowserTab)
     func close(_ tab: BrowserTab)

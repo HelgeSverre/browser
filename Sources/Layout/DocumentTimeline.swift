@@ -8,9 +8,14 @@ import Graphics
 package final class DocumentTimeline {
     private typealias Instant = ContinuousClock.Instant
 
-    private struct Target: Hashable {
+    package struct Target: Hashable {
         let element: ObjectIdentifier
         let pseudo: String?
+
+        package init(_ node: Node, pseudo: String?) {
+            element = ObjectIdentifier(node)
+            self.pseudo = pseudo
+        }
     }
 
     private struct State {
@@ -149,7 +154,7 @@ package final class DocumentTimeline {
         root.visitStyleTree { box in
             let node = box.isGenerated ? box.node.parent : box.node
             guard let node, node.isElement, box.display != "none" else { return }
-            let key = Target(element: ObjectIdentifier(node), pseudo: box.pseudoElement)
+            let key = Target(node, pseudo: box.pseudoElement)
             let next = resolve(key, node: node, style: box.style, sheet: sheet, at: time)
             current[key] = next
             let wasAttached = box.opacityEffect != nil
@@ -185,7 +190,7 @@ package final class DocumentTimeline {
             guard box.opacityEffect != nil,
                 let node = box.isGenerated ? box.node.parent : box.node
             else { return }
-            let key = Target(element: ObjectIdentifier(node), pseudo: box.pseudoElement)
+            let key = Target(node, pseudo: box.pseudoElement)
             attach(states[key]?.effects, to: box, at: time)
             if box.isInlineContainer, box.opacityEffect == nil { refresh = .rebuild }
         }
@@ -196,9 +201,8 @@ package final class DocumentTimeline {
     package func discardSubtree(_ root: Node) {
         func discard(_ node: Node) {
             guard node.isElement else { return }
-            let id = ObjectIdentifier(node)
             for pseudo in [nil, "before", "after"] {
-                states.removeValue(forKey: Target(element: id, pseudo: pseudo))
+                states.removeValue(forKey: Target(node, pseudo: pseudo))
             }
         }
         discard(root)
@@ -209,15 +213,22 @@ package final class DocumentTimeline {
     /// the next layout. Keep unanimated values in the style cache.
     package func updateStyle(
         for node: Node,
+        pseudo: String?,
         style: [String: String],
         sheet: StyleSheet
     ) {
-        let key = Target(element: ObjectIdentifier(node), pseudo: nil)
+        let key = Target(node, pseudo: pseudo)
+        if pseudo != nil,
+            style["display"] == "none" || ["none", "normal"].contains(style["content"] ?? "normal")
+        {
+            states.removeValue(forKey: key)
+            return
+        }
         states[key] = resolve(key, node: node, style: style, sheet: sheet, at: now())
     }
 
-    package func computedStyle(for node: Node, base: [String: String]) -> [String: String] {
-        let key = Target(element: ObjectIdentifier(node), pseudo: nil)
+    package func computedStyle(for node: Node, pseudo: String?, base: [String: String]) -> [String: String] {
+        let key = Target(node, pseudo: pseudo)
         guard let state = states[key], state.node === node, let effects = state.effects else { return base }
         var result = base
         result["opacity"] = String(format: "%.6g", effects.sample(at: now()).opacity)
