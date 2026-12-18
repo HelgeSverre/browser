@@ -37,38 +37,49 @@ package enum JSTypedElementKind: String, CaseIterable, Sendable {
     case float16 = "Float16Array"
     case float32 = "Float32Array"
     case float64 = "Float64Array"
+    case bigInt64 = "BigInt64Array"
+    case bigUint64 = "BigUint64Array"
+
+    var isBigInt: Bool { self == .bigInt64 || self == .bigUint64 }
+
+    func convert(_ value: JSValue, in interpreter: JSInterpreter) throws -> JSValue {
+        if isBigInt { return .bigInt(try interpreter.toBigInt(value)) }
+        return .number(try interpreter.toNumber(value))
+    }
 
     var byteWidth: Int {
         switch self {
         case .int8, .uint8, .uint8Clamped: 1
         case .int16, .uint16, .float16: 2
         case .int32, .uint32, .float32: 4
-        case .float64: 8
+        case .float64, .bigInt64, .bigUint64: 8
         }
     }
 
     func read(from buffer: JSArrayBuffer, at offset: Int, littleEndian: Bool = UInt16(1).littleEndian == 1)
-        throws -> Double
+        throws -> JSValue
     {
         func load<T: FixedWidthInteger & BitwiseCopyable>(_ type: T.Type) throws -> T {
             let bits = try buffer.integer(at: offset, as: type)
             return littleEndian ? T(littleEndian: bits) : T(bigEndian: bits)
         }
         switch self {
-        case .int8: return Double(try load(Int8.self))
-        case .uint8, .uint8Clamped: return Double(try load(UInt8.self))
-        case .int16: return Double(try load(Int16.self))
-        case .uint16: return Double(try load(UInt16.self))
-        case .int32: return Double(try load(Int32.self))
-        case .uint32: return Double(try load(UInt32.self))
-        case .float16: return JSBinary16.decode(try load(UInt16.self))
-        case .float32: return Double(Float32(bitPattern: try load(UInt32.self)))
-        case .float64: return Double(bitPattern: try load(UInt64.self))
+        case .int8: return .number(Double(try load(Int8.self)))
+        case .uint8, .uint8Clamped: return .number(Double(try load(UInt8.self)))
+        case .int16: return .number(Double(try load(Int16.self)))
+        case .uint16: return .number(Double(try load(UInt16.self)))
+        case .int32: return .number(Double(try load(Int32.self)))
+        case .uint32: return .number(Double(try load(UInt32.self)))
+        case .float16: return .number(JSBinary16.decode(try load(UInt16.self)))
+        case .float32: return .number(Double(Float32(bitPattern: try load(UInt32.self))))
+        case .float64: return .number(Double(bitPattern: try load(UInt64.self)))
+        case .bigInt64, .bigUint64:
+            return .bigInt(JSBigInt(bitPattern: try load(UInt64.self), signed: self == .bigInt64))
         }
     }
 
     func write(
-        _ value: Double,
+        _ value: JSValue,
         to buffer: JSArrayBuffer,
         at offset: Int,
         littleEndian: Bool = UInt16(1).littleEndian == 1
@@ -76,18 +87,21 @@ package enum JSTypedElementKind: String, CaseIterable, Sendable {
         func store<T: FixedWidthInteger & BitwiseCopyable>(_ bits: T) throws {
             try buffer.replaceInteger(littleEndian ? bits.littleEndian : bits.bigEndian, at: offset)
         }
-        switch self {
-        case .int8, .uint8:
+        switch (self, value) {
+        case (.int8, .number(let value)), (.uint8, .number(let value)):
             try store(UInt8(truncatingIfNeeded: JSNumber.toUint32(value)))
-        case .uint8Clamped:
+        case (.uint8Clamped, .number(let value)):
             let clamped = value.isNaN ? 0 : min(max(value, 0), 255)
             try store(UInt8(clamped.rounded(.toNearestOrEven)))
-        case .int16, .uint16:
+        case (.int16, .number(let value)), (.uint16, .number(let value)):
             try store(UInt16(truncatingIfNeeded: JSNumber.toUint32(value)))
-        case .int32, .uint32: try store(JSNumber.toUint32(value))
-        case .float16: try store(JSBinary16.encode(value))
-        case .float32: try store(Float32(value).bitPattern)
-        case .float64: try store(value.bitPattern)
+        case (.int32, .number(let value)), (.uint32, .number(let value)): try store(JSNumber.toUint32(value))
+        case (.float16, .number(let value)): try store(JSBinary16.encode(value))
+        case (.float32, .number(let value)): try store(Float32(value).bitPattern)
+        case (.float64, .number(let value)): try store(value.bitPattern)
+        case (.bigInt64, .bigInt(let integer)), (.bigUint64, .bigInt(let integer)):
+            try store(integer.lowWord)
+        default: throw JSError.type("invalid numeric type for typed array element")
         }
     }
 
@@ -123,12 +137,12 @@ final class JSTypedArray {
     var byteLength: Int { length * elementKind.byteWidth }
     var isDetached: Bool { buffer.isDetached }
 
-    func element(at index: Int) throws -> Double? {
+    func element(at index: Int) throws -> JSValue? {
         guard !isDetached, index >= 0, index < length else { return nil }
         return try elementKind.read(from: buffer, at: byteOffset + index * elementKind.byteWidth)
     }
 
-    func fill(_ value: Double, from start: Int, to end: Int) throws {
+    func fill(_ value: JSValue, from start: Int, to end: Int) throws {
         // Converting any of the three arguments can detach the view, even for an empty range.
         guard !isDetached else { throw JSError.type("ArrayBuffer is detached") }
         guard start < end else { return }
@@ -140,7 +154,7 @@ final class JSTypedArray {
         try buffer.repeatPrefix(of: firstByte..<endByte, length: width)
     }
 
-    func setElement(at index: Int, to value: Double) throws {
+    func setElement(at index: Int, to value: JSValue) throws {
         guard !isDetached, index >= 0, index < length else { return }
         let offset = byteOffset + index * elementKind.byteWidth
         try elementKind.write(value, to: buffer, at: offset)
@@ -325,6 +339,9 @@ extension JSInterpreter {
         snapshot: Bool = false
     ) throws {
         guard !source.isDetached else { throw JSError.type("ArrayBuffer is detached") }
+        guard source.elementKind.isBigInt == target.elementKind.isBigInt else {
+            throw JSError.type("cannot mix BigInt and Number typed arrays")
+        }
         let start = source.byteOffset + range.lowerBound * source.elementKind.byteWidth
         let end = start + range.count * source.elementKind.byteWidth
         let shared = source.buffer === target.buffer
@@ -385,7 +402,8 @@ extension JSInterpreter {
         }
         for index in 0..<length {
             try step()
-            try target.setElement(at: Int(offset) + index, to: toNumber(get(object, String(index))))
+            let value = try target.elementKind.convert(get(object, String(index)), in: self)
+            try target.setElement(at: Int(offset) + index, to: value)
         }
     }
 
@@ -497,7 +515,9 @@ extension JSInterpreter {
         let size = JSValue.number(Double(count))
         let args: [JSValue] = copy ? [size] : [.object(source.bufferObject), .number(Double(offset)), size]
         let result = try constructObject(species, args)
-        guard let target = result.typedArray, !target.isDetached, !copy || target.length >= count else {
+        guard let target = result.typedArray, !target.isDetached, !copy || target.length >= count,
+            target.elementKind.isBigInt == source.elementKind.isBigInt
+        else {
             throw JSError.type("invalid typed array species result")
         }
         if copy && count > 0 {
@@ -508,12 +528,12 @@ extension JSInterpreter {
 
     func typedArrayGet(_ object: JSObject, index: Int) throws -> JSValue {
         guard let view = object.typedArray else { return .undefined }
-        return try view.element(at: index).map(JSValue.number) ?? .undefined
+        return try view.element(at: index) ?? .undefined
     }
 
     func typedArraySet(_ object: JSObject, index: Int, value: JSValue) throws -> Bool {
         guard let view = object.typedArray else { return false }
-        try view.setElement(at: index, to: toNumber(value))
+        try view.setElement(at: index, to: view.elementKind.convert(value, in: self))
         return true
     }
 
@@ -557,7 +577,7 @@ extension JSInterpreter {
                     let view = try interpreter.dataView(of: this, operation: operation)
                     let relative = try interpreter.viewIndex(arguments.at(0), operation: operation)
                     // Both conversions can run user code, including detaching the backing store.
-                    let value = write ? try interpreter.toNumber(arguments.at(1)) : nil
+                    let value = write ? try scalar.convert(arguments.at(1), in: interpreter) : nil
                     let littleEndian = JSInterpreter.toBoolean(arguments.at(write ? 2 : 1))
                     guard !view.isDetached else { throw JSError.type("ArrayBuffer is detached") }
                     guard relative <= view.byteLength, scalar.byteWidth <= view.byteLength - relative else {
@@ -568,7 +588,7 @@ extension JSInterpreter {
                         try scalar.write(value, to: view.buffer, at: offset, littleEndian: littleEndian)
                         return .undefined
                     }
-                    return .number(try scalar.read(from: view.buffer, at: offset, littleEndian: littleEndian))
+                    return try scalar.read(from: view.buffer, at: offset, littleEndian: littleEndian)
                 }
             }
         }
@@ -636,7 +656,7 @@ extension JSInterpreter {
             let view = try interpreter.typedArray(of: this, operation: "TypedArray.prototype.fill")
             guard !view.isDetached else { throw JSError.type("ArrayBuffer is detached") }
             let length = Double(view.length)
-            let value = try interpreter.toNumber(arguments.at(0))
+            let value = try view.elementKind.convert(arguments.at(0), in: interpreter)
             let start = try interpreter.relativeIndex(arguments.at(1), length: length, fallback: 0)
             let end = try interpreter.relativeIndex(arguments.at(2), length: length, fallback: length)
             try view.fill(value, from: Int(start), to: Int(end))

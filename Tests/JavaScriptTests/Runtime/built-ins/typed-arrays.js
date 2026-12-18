@@ -104,6 +104,37 @@ describe("typed arrays", () => {
         expect(data.getFloat16(1, true)).toBe(190 * 2 ** -24);
     });
 
+    test("BigInt views preserve all 64 bits and wrap larger magnitudes", () => {
+        const high = 1n << 63n;
+        const signed = new BigInt64Array([high, -1n, (1n << 90n) + 3n]);
+        const words = new BigUint64Array(signed.buffer);
+        expect(Array.from(signed)).toEqual([-high, -1n, 3n]);
+        expect(Array.from(words)).toEqual([high, 2n * high - 1n, 3n]);
+        words[0] = -(1n << 80n) - 2n;
+        expect(Object.getOwnPropertyDescriptor(signed, "0").value).toBe(-2n);
+        words.set(signed.subarray(0, 2), 1);
+        expect(Array.from(signed.slice(1))).toEqual([-2n, -1n]);
+        const data = new DataView(signed.buffer);
+        data.setBigInt64(1, -3n);
+        expect(data.getBigUint64(1)).toBe(2n * high - 3n);
+        expect(data.getBigInt64(1, true)).toBe(-(1n << 57n) - 1n);
+    });
+
+    test("BigInt elements use ToBigInt and reject mixed content even for empty views", () => {
+        const values = BigUint64Array.from(["12", true, { valueOf() { return 7n; } }]);
+        expect(Array.from(values)).toEqual([12n, 1n, 7n]);
+        values.fill("-5", 1);
+        expect(Array.from(new BigInt64Array(values))).toEqual([12n, -5n, -5n]);
+        expect(() => { values[5] = 7; }).toThrow(TypeError);
+        expect(() => values.fill(1)).toThrow(TypeError);
+        expect(() => values.set(["x"])).toThrow(SyntaxError);
+        expect(() => values.set(new Int8Array())).toThrow(TypeError);
+        expect(() => new Uint32Array(new BigInt64Array())).toThrow(TypeError);
+        values.constructor = { [Symbol.species]: Float64Array };
+        expect(() => values.slice(1, 1)).toThrow(TypeError);
+        expect(() => values.subarray(0, 0)).toThrow(TypeError);
+    });
+
     test("set snapshots overlapping views but reads array-like properties in order", () => {
         const words = Uint32Array.from([4, -1, 7.5]);
         const bytes = new Uint8ClampedArray(words.buffer, 7, 3);

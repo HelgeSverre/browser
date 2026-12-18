@@ -527,8 +527,8 @@ final class JSInterpreter {
     func set(_ object: JSObject, _ key: JSPropertyKey, _ value: JSValue, receiver: JSValue) throws -> Bool {
         if let integerIndex = integerIndexedProperty(object, key), let view = object.typedArray {
             if case .object(let target) = receiver, target === object {
-                let number = try toNumber(value)
-                if case .index(let index) = integerIndex { try view.setElement(at: index, to: number) }
+                let converted = try view.elementKind.convert(value, in: self)
+                if case .index(let index) = integerIndex { try view.setElement(at: index, to: converted) }
                 return true
             }
             guard case .index(let index) = integerIndex, !view.isDetached, index < view.length else {
