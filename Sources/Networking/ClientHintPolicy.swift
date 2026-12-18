@@ -57,6 +57,26 @@ package struct ClientHintPolicy: Sendable {
         return allows(Self.highEntropy, for: origin)
     }
 
+    /// Permissions Policy §7.2. Expose feature names once, even when several
+    /// request fields share their policy. A field name is not a feature name.
+    package static let features = defaults.keys.sorted()
+
+    package func allowsFeature(_ feature: String, for target: HTTPOrigin? = nil) -> Bool {
+        guard Self.defaults[feature] != nil, let target = target ?? origin else { return false }
+        return allows(feature, for: target)
+    }
+
+    package func allowlist(for feature: String) -> [String] {
+        guard let origin, allowsFeature(feature) else { return [] }
+        guard let list = declarations[feature] else {
+            return Self.defaults[feature] == true ? ["*"] : [origin.serialized]
+        }
+        if list.all { return ["*"] }
+        var seen = Set<String>()
+        let entries = list.origins.map(\.serialized) + list.expressions.map(\.source)
+        return entries.filter { seen.insert($0).inserted }
+    }
+
     package func allows(_ hint: ClientHint, for target: URL) -> Bool {
         guard let target = HTTPOrigin(target) else { return false }
         return allows(hint.featureName, for: target)
@@ -159,11 +179,13 @@ package struct ClientHintPolicy: Sendable {
     /// Permissions Policy §4.7 uses CSP scheme and host sources against
     /// serialized origins. Only an empty path or "/" can match that URL.
     private struct Source: Sendable {
+        let source: String
         let scheme: String?
         let host: String?
         let port: String?
 
         init?(_ source: String) {
+            self.source = source
             let value = source.lowercased()
             if ["http:", "https:", "ws:", "wss:"].contains(value) {
                 scheme = String(value.dropLast())

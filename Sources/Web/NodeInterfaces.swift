@@ -79,9 +79,11 @@ struct NodeInterfaces {
         }
         // Collection constructors are visible before the first collection is read.
         _ = bridge.collectionInterfaces
+        let permissions = PermissionsPolicyInterface(bridge)
         document = context.installHostInterface("Document", inheriting: node) { [attributes] interface in
             bridge.installDocumentForms(interface)
             bridge.installDocumentPrototype(interface)
+            permissions.install(on: interface, in: bridge, frame: false)
             bridge.installStyleSheetLists(on: interface, shadow: false)
             bridge.installGlobalEventHandlers(on: interface, document: true)
             attributes.install(onDocument: interface, in: bridge)
@@ -150,7 +152,9 @@ struct NodeInterfaces {
                 }
                 switch kind {
                 case .webHTMLAnchorElement: bridge.installAnchorPrototype(interface)
-                case .webHTMLIFrameElement: bridge.installFramePrototype(interface)
+                case .webHTMLIFrameElement:
+                    bridge.installFramePrototype(interface)
+                    permissions.install(on: interface, in: bridge, frame: true)
                 case .webHTMLImageElement: bridge.installImagePrototype(interface)
                 case .webHTMLButtonElement: bridge.installButtonPrototype(interface)
                 case .webHTMLInputElement, .webHTMLTextAreaElement:
