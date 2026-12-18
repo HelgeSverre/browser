@@ -11,10 +11,9 @@ final class ScriptBridge {
 
     let context = JSContext(limits: .init(), redactThrownValues: true)
     let prompt = ConsolePrompt()
-    let imageRequests = DocumentImages()
-    lazy var scriptLoader = DocumentScriptLoader(context: context) { [weak self] in
-        self?.policy.referrerPolicy ?? .noReferrer
-    }
+    let loader: DocumentLoader
+    let modules: DocumentModules
+    var imageRequests: DocumentImages { loader.images }
     let document: Node
     let implementation = JSHostSlot("implementation")
     let authorSheets: DocumentStyleSheets
@@ -76,7 +75,7 @@ final class ScriptBridge {
     var readyState: ReadyState = .loading
     var pendingLoad: (framesReady: () -> Bool, dispatch: () throws -> Void)?
     private var readyLoad: (() throws -> Void)? {
-        guard let pendingLoad, !scriptLoader.delaysLoad, !imageRequests.hasEvents, pendingLoad.framesReady()
+        guard let pendingLoad, !loader.delaysLoad, !imageRequests.hasEvents, pendingLoad.framesReady()
         else { return nil }
         return pendingLoad.dispatch
     }
@@ -121,6 +120,7 @@ final class ScriptBridge {
 
     init(
         document: Node,
+        loader: DocumentLoader = DocumentLoader(),
         windowTarget: DOMEventTarget = DOMEventTarget(),
         windowDocument: WindowDocument? = nil,
         authorSheets: DocumentStyleSheets,
@@ -136,6 +136,8 @@ final class ScriptBridge {
         computedStyle: @escaping (Node, String?) -> [String: String],
         workerScriptLoader: WorkerScriptLoader? = nil
     ) {
+        self.loader = loader
+        modules = DocumentModules(context: context)
         self.policy = policy
         self.windowTarget = windowTarget
         timers = ScriptTimers(now: now)
@@ -177,6 +179,7 @@ final class ScriptBridge {
         textEncoding = shared.textEncoding
         webAssembly = shared.webAssembly
         performance = shared.performance
+        loader.installModules(modules) { [weak self] in self?.policy.referrerPolicy ?? .noReferrer }
         if let timing = policy.network?.timing { performance.recordNavigation(timing) }
         events.wrapNode = { [weak self] in self?.wrap($0) ?? .null }
         events.installNativeProperties = { [weak self] in self?.installEventProperties(on: $0, for: $1) }
@@ -267,7 +270,6 @@ final class ScriptBridge {
     }
 
     func evaluate(_ source: String, sourceName: String? = nil, sourceStart: JSSourcePosition? = nil) throws {
-        _ = scriptLoader
         _ = try context.reportingExceptions(to: events.reportThrownValue) {
             try context.evaluate(source, sourceName: sourceName, sourceStart: sourceStart)
         }
@@ -359,7 +361,7 @@ final class ScriptBridge {
             let now = timers.now()
             deadline = min(deadline ?? now, now)
         }
-        if let reply = scriptLoader.nextDeadline(now: timers.now()) {
+        if let reply = loader.nextDeadline(now: timers.now()) {
             deadline = min(deadline ?? reply, reply)
         }
         return deadline
@@ -440,7 +442,7 @@ final class ScriptBridge {
                 return
             }
         }
-        if try scriptLoader.deliver(before: timers.nextDeadline, now: timers.now(), execute: execute) {
+        if try loader.deliver(before: timers.nextDeadline, now: timers.now(), execute: execute) {
             return
         }
         if let event = audio.nextDeadline, event <= timers.now(),
@@ -502,8 +504,7 @@ final class ScriptBridge {
         workers?.close()
         workers = nil
         pendingLoad = nil
-        scriptLoader.cancelAll()
-        imageRequests.close()
+        loader.cancelAll()
         mutationObservers.close()
         intersectionObservers.close()
         resizeObservers.close()
@@ -790,7 +791,7 @@ extension ScriptBridge: JSHostObjectCache {
         resizeObservers.visitActiveNodes(retainTree)
         eventListeners.visitActiveNodes(retainTree)
         audio.visitActiveNodes(retainTree)
-        scriptLoader.visitPendingNodes(retainTree)
+        loader.visitPendingNodes(retainTree)
         imageRequests.visitPendingNodes(retainTree)
     }
 

@@ -2368,6 +2368,90 @@ import Web
         #expect(page.title == "31,21,13,")
     }
 
+    @Test(arguments: [false, true])
+    func responsiveImagesTrackViewportAndScaleWithoutInput(scripting: Bool) async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [ImageWidthProtocol.self]
+        let session = BrowserSession(configuration: configuration)
+        let network = NetworkLog()
+        network.isRecording = true
+        let page = Page(
+            html: """
+                <meta http-equiv="Delegate-CH" content="Sec-CH-Width">
+                <picture>
+                  <source media="(min-width: 200px)" srcset="/wide/tile" sizes="20vw">
+                  <img src="/small/tile" sizes="10vw">
+                </picture>
+                <script>
+                  const image = document.querySelector("img");
+                  image.onload = () => document.title += new URL(image.currentSrc).pathname + image.naturalWidth;
+                </script>
+                """,
+            url: origin
+        )
+        defer { page.close() }
+        let narrow = CGSize(width: 100, height: 80)
+        let wide = CGSize(width: 250, height: 80)
+        try await page.prepare(
+            session: session,
+            scripting: scripting,
+            viewport: .init(size: narrow),
+            networkLog: network
+        )
+        try await drainImports(on: page, session: session)
+        let image = try #require(page.document.descendants.first { $0.tag == "img" })
+        func width(_ size: CGSize, scale: Double = 1) -> CGFloat? {
+            page.layout(viewport: size, scale: scale).frames[ObjectIdentifier(image)]?.width
+        }
+        #expect(width(narrow) == 11)
+        #expect(width(wide) == 11)
+        try await drainImports(on: page, session: session)
+        #expect(width(wide) == 51)
+        _ = page.viewportDidResize(to: wide, scale: 2)
+        try await drainImports(on: page, session: session)
+        #expect(width(wide, scale: 2) == 101)
+        _ = page.viewportDidResize(to: .init(width: wide.width, height: 90), scale: 2)
+        try await drainImports(on: page, session: session)
+        #expect(network.snapshot.filter { $0.kind == .image }.count == 3)
+        if scripting { #expect(page.title == "/small/tile11/wide/tile51/wide/tile101") }
+    }
+
+    @Test func responsiveImagesKeepVisiblePixelsWhenAReplacementFails() async throws {
+        let session = BrowserSession()
+        let bitmap = try pngURL(imageContext(width: 20, height: 10))
+        let page = Page(
+            html: """
+                <picture>
+                  <source media="(prefers-color-scheme: dark)" srcset="data:image/png,invalid">
+                  <img srcset="\(bitmap) 20w" sizes="50vw">
+                </picture>
+                <script>
+                  const image = document.querySelector("img");
+                  image.onload = () => document.title += image.naturalWidth + ",";
+                  image.onerror = () => document.title += "error";
+                </script>
+                """,
+            url: origin
+        )
+        defer { page.close() }
+        let size = CGSize(width: 120, height: 100)
+        try await page.prepare(session: session, viewport: .init(size: CGSize(width: 80, height: 100)))
+        try await drainImports(on: page, session: session)
+        // A new density at the same URL reuses the decoded bitmap.
+        _ = page.viewportDidResize(to: size)
+        try await drainImports(on: page, session: session)
+        #expect(page.title == "40,60,")
+        _ = page.viewportDidResize(
+            to: size,
+            preferences: .init(dark: true, reducedMotion: false, reducedTransparency: false)
+        )
+        try await drainImports(on: page, session: session)
+        let image = try #require(page.document.descendants.first { $0.tag == "img" })
+        #expect(page.layout(viewport: size).frames[ObjectIdentifier(image)]?.width == 60)
+        #expect(page.diagnostics.contains(.resourceLoadFailure))
+        #expect(page.title == "40,60,")
+    }
+
     @Test func smallImagesLeaveRoomForLaterScriptLoads() async throws {
         let strips = try (1...72).map { try pngURL(imageContext(width: 1, height: $0)) }
         let later = try pngURL(imageContext(width: 2, height: 3))
