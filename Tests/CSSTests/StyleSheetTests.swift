@@ -441,6 +441,31 @@ struct StyleSheetTests {
         #expect(style["border-top-color"] == "red")
         let inline = Node(tag: "p", attributes: ["style": "color: purple !important"])
         #expect(sheet.style(for: inline)["color"] == "purple")
+
+        // Empty declarations still establish precedence. Named layers from separate
+        // sheets reopen their original slots, while anonymous layers remain distinct.
+        let sources = [
+            "@layer base.first, base.last, theme; @layer { p { top: 1px !important } }",
+            "@layer theme { p { color: teal } } @layer base.last { p { width: 3px !important } }",
+            """
+            @layer base { @layer first { p { width: 7px !important; color: navy } } }
+            @layer { p { top: 2px !important } }
+            """,
+        ]
+        let parsed = sources.map { StyleSheet.parseAuthorSheet($0, viewportWidth: 320) }
+        let target = Node(tag: "p")
+        let initial = StyleSheet(authorSheets: parsed, userAgent: "", viewportWidth: 320).style(for: target)
+        #expect(initial["color"] == "teal")
+        #expect(initial["width"] == "7px")
+        #expect(initial["top"] == "1px")
+        let reordered = StyleSheet(
+            authorSheets: [parsed[1], parsed[2], parsed[0]],
+            userAgent: "",
+            viewportWidth: 320
+        ).style(for: target)
+        #expect(reordered["color"] == "navy")
+        #expect(reordered["width"] == "3px")
+        #expect(reordered["top"] == "2px")
     }
 
     @Test("descendant, child, attribute, ID, class and tag selectors")
