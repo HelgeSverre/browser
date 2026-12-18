@@ -1,6 +1,10 @@
 <!doctype html><meta charset="utf-8"><link rel="stylesheet" href="../common.css"><title>Cross-axis sizing and aspect ratios</title>
-<style>div{display:flex;height:80px;gap:6px}b{width:72px}b:nth-child(2){aspect-ratio:2}b:last-child{height:48px}</style>
+<style>
+div{display:flex;height:80px;gap:6px}b{width:72px}b:nth-child(2){aspect-ratio:2}b:last-child{height:48px}
+section:nth-of-type(5) div::after { content:"";position:absolute;right:0;width:32px;height:24px;background:#0f7480 }
+</style>
 <section title="Stretch auto heights"><div><b></b><b></b><b></b></div></section>
 <section title="Center intrinsic heights"><div style="align-items:center"><b></b><b></b><b></b></div></section>
 <section title="Transfer definite height"><div><b></b><b style="width:auto;height:56px"></b><b></b></div></section>
 <section title="Capped stretch"><div><b style="max-height:40px"></b><b style="align-self:flex-end"></b><b></b></div></section>
+<section title="An absolute generated child shares the centered cross axis"><div style="position:relative;align-items:center"><b style="height:24px"></b></div></section>
