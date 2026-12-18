@@ -125,6 +125,7 @@ public final class DOMEvent {
     package var clipboardData: DataTransfer?
     package var keyboard: KeyboardEventDetails?
     package var relatedTarget: DOMEventTarget?
+    package weak var submitter: Node?
 
     public fileprivate(set) var target: DOMEventTarget?
     public fileprivate(set) var currentTarget: DOMEventTarget?
@@ -233,6 +234,11 @@ public class DOMEventTarget {
             }
             let atTarget = path.isEmpty || target === observer
             if atTarget && adjusted === observer && (!path.isEmpty || event.relatedTarget !== observer) {
+                break
+            }
+            // A composed submit event stops where the form and submitter
+            // retarget to the same host. Always include the dispatch target.
+            if atTarget, !path.isEmpty, event.submitter?.retargeted(against: observer) === target {
                 break
             }
             path.append(

@@ -393,6 +393,7 @@ final class EventInterfaces {
                 let value = try member("submitter")
                 let bridge = context.hostObjectCache as? ScriptBridge
                 let element = try ScriptBridge.submitter(value, in: bridge)
+                event.submitter = element
                 submitter.slot[object] = element == nil ? .null : value
             }
             if name == "FormDataEvent" {

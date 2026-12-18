@@ -104,7 +104,8 @@ extension Page {
             guard valid else { return false }
         }
         let event = DOMEvent(type: "submit", bubbles: true, cancelable: true)
-        event.composed = true
+        event.submitter = submitter
+        event.composed = submitter != nil
         if let scripts, case .object(let receiver) = scripts.wrap(form) {
             try scripts.events.dispatchSubmit(event, on: receiver, submitter: scripts.wrap(submitter))
             return !event.defaultPrevented

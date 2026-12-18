@@ -31,6 +31,22 @@ struct ScriptFormDataTests {
                 form.requestSubmit(send);
                 form.remove();
                 form.requestSubmit();
+
+                const host = document.createElement("div");
+                document.body.append(host);
+                const shadow = host.attachShadow({mode: "open"});
+                shadow.append(form);
+                form.onsubmit = null;
+                shadow.addEventListener("submit", e => {
+                    e.preventDefault();
+                    log.push(e.composed ? e.submitter === send ? "button" : "composed" : "local");
+                });
+                document.addEventListener("submit", () => log.push("outside"));
+                form.requestSubmit();
+                form.requestSubmit(send);
+                send.disabled = false;
+                send.click();
+                form.dispatchEvent(new SubmitEvent("submit", {composed: true, bubbles: true}));
                 document.title = log.join();
                 </script>
                 """,
@@ -39,7 +55,10 @@ struct ScriptFormDataTests {
         defer { page.close() }
         try await page.prepare(session: BrowserSession())
         #expect(page.diagnostics.isEmpty)
-        #expect(page.title == "TypeError,TypeError,NotFoundError,synthetic,none,button,false")
+        #expect(
+            page.title
+                == "TypeError,TypeError,NotFoundError,synthetic,none,button,false,local,button,button,composed,outside"
+        )
     }
 
     @Test func requestedSubmissionSnapshotsOverridesAndEntriesAfterSubmitListeners() async throws {
