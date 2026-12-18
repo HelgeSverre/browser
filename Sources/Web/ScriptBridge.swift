@@ -34,15 +34,21 @@ final class ScriptBridge {
     var constructingForms = Set<ObjectIdentifier>()
     private var rejections = JSPendingRejections<PageConsole.Rejection>(limit: .max)
     var cachedNames: [String: [Node]]?
-    var needsLayout = false {
-        didSet {
-            if needsLayout {
-                clientGeometry?.invalidate()
-                cachedNames = nil
-                authorSheets.invalidate()
-            }
+    private var layoutRequired = false
+    var needsLayout: Bool {
+        get { layoutRequired }
+        set {
+            if newValue { invalidateLayout() } else { layoutRequired = false }
         }
     }
+
+    func invalidateLayout(changingChildrenOf parent: Node? = nil, previous: [Node]? = nil) {
+        layoutRequired = true
+        clientGeometry?.invalidate(changingChildrenOf: parent, previous: previous)
+        cachedNames = nil
+        authorSheets.invalidate()
+    }
+
     var styleAttributesChanged = false {
         didSet {
             if styleAttributesChanged { clientGeometry?.invalidate() }
@@ -96,7 +102,7 @@ final class ScriptBridge {
     let history: ScriptHistory
     let focus: DocumentFocus
     var viewportWidth: Double { Double(clientGeometry?.viewport?.size.width ?? 0) }
-    let computedStyle: (Node) -> [String: String]
+    let computedStyle: (Node, String?) -> [String: String]
     var cookies: CookieView?
     var writes: [String] = []
     var parserInsertion: ParserInsertion?
@@ -114,7 +120,7 @@ final class ScriptBridge {
         audio: DocumentAudio = DocumentAudio(),
         clientGeometry: ClientGeometry? = nil,
         screen: ScreenMetrics = ScreenMetrics(size: .zero),
-        computedStyle: @escaping (Node) -> [String: String],
+        computedStyle: @escaping (Node, String?) -> [String: String],
         workerScriptLoader: WorkerScriptLoader? = nil
     ) {
         self.policy = policy

@@ -37,7 +37,7 @@ func cssSerializedURL(_ source: String) -> String? {
     guard let url = parseURLFunction(input, from: input.startIndex), url.end == input.endIndex else {
         return nil
     }
-    return "url(\"\(serializeURLString(url.value))\")"
+    return "url(\(serializedCSSString(url.value)))"
 }
 
 private func beginsURLFunction(_ css: String, at index: String.Index) -> Bool {
@@ -126,8 +126,9 @@ private func quotedString(in source: String, from opening: String.Index) -> (
     return nil
 }
 
-private func serializeURLString(_ value: String) -> String {
-    var result = ""
+/// CSSOM §2.1, serialize a string.
+package func serializedCSSString(_ value: String) -> String {
+    var result = "\""
     for scalar in value.unicodeScalars {
         switch scalar.value {
         case 0: result.append("\u{FFFD}")
@@ -138,6 +139,7 @@ private func serializeURLString(_ value: String) -> String {
         default: result.unicodeScalars.append(scalar)
         }
     }
+    result.append("\"")
     return result
 }
 

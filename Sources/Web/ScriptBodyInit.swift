@@ -49,7 +49,7 @@ enum ScriptBodyInit {
     static func installReaders(
         on interface: JSHostInterface,
         in context: JSContext,
-        blobPrototype: ScriptBlob.Prototypes? = nil,
+        bodyPrototypes: ScriptBlob.Prototypes? = nil,
         consume:
             @escaping (JSValue, @escaping (Result<Data, any Error>, String?) throws -> Void) throws -> Void
     ) {
@@ -85,16 +85,16 @@ enum ScriptBodyInit {
             try context.resolve(promise, with: .string(decodeText(bytes)))
         }
         // Blob shares the byte and text readers. The remaining readers are specific to Fetch.
-        guard let blobPrototype else { return }
+        guard let bodyPrototypes else { return }
         install("formData") { context, promise, bytes, contentType in
             let entries = try FormDataCodec.parse(bytes, contentType: contentType)
-            let form = context.makeHostObject(prototype: blobPrototype.formData)
-            form.hostState = ScriptFormData(entries, in: context, filePrototype: blobPrototype.file)
+            let form = context.makeHostObject(prototype: bodyPrototypes.formData)
+            form.hostState = ScriptFormData(entries, in: context, filePrototype: bodyPrototypes.file)
             try context.resolve(promise, with: .object(form))
         }
         install("blob") { context, promise, bytes, contentType in
             let type = Response.serializedMediaType(contentType)
-            let blob = ScriptBlob.value(bytes: bytes, type: type, prototype: blobPrototype.blob, in: context)
+            let blob = ScriptBlob.value(bytes: bytes, type: type, prototype: bodyPrototypes.blob, in: context)
             try context.resolve(promise, with: blob)
         }
         install("json") { context, promise, bytes, _ in

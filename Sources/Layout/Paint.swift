@@ -548,7 +548,21 @@ private final class PaintPass {
             }
         }
         guard bounds.intersects(canvas) else { return }
-        if box !== canvasSource {
+        // CSS 2 §17.5.1. Track backgrounds are visible only under cells
+        // originating in that track, including the whole area of a span.
+        for layer in box.tableBackgrounds {
+            guard let source = layer.source else { continue }
+            engine.paintBackground(
+                source,
+                rect: layer.area.offsetBy(dx: local.minX, dy: local.minY),
+                in: space,
+                radii: .zero,
+                tableCell: local,
+                recording: recording,
+                commands: &result.displayList.commands
+            )
+        }
+        if box !== canvasSource && !box.isTableTrack {
             engine.paintBackground(
                 box,
                 rect: local,

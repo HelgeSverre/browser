@@ -125,8 +125,9 @@ extension ScriptBridge {
             authorSheets.resetRules(in: node)
             styleSheetObjects[ObjectIdentifier(node)] = nil
         }
+        let previous = node.children
         node.domTextContent = text
-        needsLayout = true
+        invalidateLayout(changingChildrenOf: node, previous: previous)
         if node.tag == "script" { prepareInsertedScript(node) }
     }
 

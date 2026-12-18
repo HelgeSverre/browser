@@ -80,6 +80,20 @@ public final class LayoutEngine {
         root.resizeBoxes(for: targets, scale: engine.scale)
     }
 
+    /// CSSOM resolves a generated box's physical dimensions before transforms.
+    /// Its parent in the box tree can differ from its originating element.
+    package func generatedSize(for node: Node, pseudoElement: String) -> CGSize? {
+        var pending = [root]
+        while let box = pending.popLast() {
+            if box.pseudoElement == pseudoElement, box.node.parent === node {
+                guard !box.isInlineContainer, box.display != "contents" else { return nil }
+                return box["box-sizing"] == "border-box" ? box.frame.size : box.contentBox(in: box.frame).size
+            }
+            if !box.isGenerated { pending.append(contentsOf: box.children) }
+        }
+        return nil
+    }
+
     /// Report the initial layout and subsequent reflows even for clipped
     /// frames, which never request an embedded display list.
     package var didLayoutEmbeddedViewports: (([ObjectIdentifier: LayoutViewport]) -> Void)? {
@@ -198,6 +212,15 @@ public final class LayoutEngine {
         interactionCandidates = tree.root.node.flatTreeDescendants.filter(\.canReceiveInteraction)
         engine.layoutDocument(root)
         userActionMatcher = engine.sheet.userActionMatcher(in: tree.root.node)
+    }
+
+    /// Rebuild the edited element's boxes to bind the new text nodes. Other
+    /// elements keep their cascade, but line breaks can affect the whole flow.
+    package func reflowText(in element: Node) {
+        textIndex = nil
+        engine.textMeasurements.removeAll(keepingCapacity: true)
+        root = engine.reflow(root, rebuilding: element)
+        engine.layoutDocument(root)
     }
 
     /// Image arrivals don't change selector matches. Keep the cascade even
@@ -658,6 +681,7 @@ final class Box {
         }
     }
     var frame = CGRect.zero
+    var tableBackgrounds: [TableBackground] = []
     var flowOffsetY = 0.0
     let overflow: Overflow
     var overflowExtent = CGSize.zero
@@ -955,8 +979,8 @@ final class Engine {
         value.isFinite && value > 0 ? value : 1
     }
 
-    func reflow(_ box: Box, parent: Box? = nil) -> Box {
-        if box.hasViewportTypography || box.childrenBeforeFlattening != nil {
+    func reflow(_ box: Box, parent: Box? = nil, rebuilding element: Node? = nil) -> Box {
+        if box.node === element || box.hasViewportTypography || box.childrenBeforeFlattening != nil {
             return build(box.node, parent: parent)
         }
         box.viewport = viewport
@@ -967,7 +991,7 @@ final class Engine {
         box.interactionFragments.removeAll(keepingCapacity: true)
         box.decoratedInlines.removeAll(keepingCapacity: true)
         for index in box.children.indices {
-            box.children[index] = reflow(box.children[index], parent: box)
+            box.children[index] = reflow(box.children[index], parent: box, rebuilding: element)
         }
         return box
     }
@@ -1257,7 +1281,7 @@ final class Engine {
         }
         box.margin = edges("margin")
         box.border = edges("border")
-        box.padding = edges("padding")
+        box.padding = box.hasCollapsedBorders ? Edges() : edges("padding")
         box.select?.addInsets(to: &box.padding)
     }
 
