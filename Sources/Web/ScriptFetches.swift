@@ -134,6 +134,7 @@ final class ScriptFetches {
     var now: @Sendable () -> ContinuousClock.Instant = { .now }
     private(set) weak var events: EventInterfaces?
     private(set) var streams: ScriptStreams.Readable?
+    private(set) var blobPrototype: JSObject?
     private var aborts: [Int: FetchAbort] = [:]
     private var nextID = 0
     private(set) var readers: [Int: Reader] = [:]
@@ -158,11 +159,11 @@ final class ScriptFetches {
         self.events = events
         let readable = ScriptStreams.install(in: context)
         streams = readable
-        ScriptBlob.install(in: context, streams: readable)
+        blobPrototype = ScriptBlob.install(in: context, streams: readable)
     }
 
-    func installResponse(in context: JSContext, headers: JSObject) {
-        response = ScriptResponse(in: context, headers: headers)
+    func installResponse(in context: JSContext, headers: JSObject, blobPrototype: JSObject) {
+        response = ScriptResponse(in: context, headers: headers, blobPrototype: blobPrototype)
     }
 
     private final class FetchAbort: AbortAlgorithm {

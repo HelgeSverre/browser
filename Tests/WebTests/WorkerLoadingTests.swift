@@ -253,6 +253,13 @@ struct WorkerLoadingTests {
     }
 
     @Test(arguments: [false, true])
+    func bodyBlobsUseTheCurrentHeadersAndOriginalBytes(inWorker: Bool) async throws {
+        try await runChecks(WorkerTransport.blobChecks, worker: inWorker ? "blobs.js" : nil)
+        let requests = WorkerTransport.requests.withLock { $0.map { $0.url?.path } }
+        #expect(requests == (inWorker ? ["/dir/blobs.js", "/dir/binary"] : ["/dir/binary"]))
+    }
+
+    @Test(arguments: [false, true])
     func constructedResponsesSnapshotTheirBodyAndOwnTheirHeaders(inWorker: Bool) async throws {
         try await runChecks(WorkerTransport.constructorChecks, worker: inWorker ? "response.js" : nil)
     }
@@ -858,13 +865,13 @@ struct WorkerLoadingTests {
         #expect(WorkerTransport.requests.withLock { $0.contains { $0.url?.path == "/dir/empty" } })
     }
 
-    @Test(arguments: [false, true])
-    func ordinaryBodyReadRejectsAfterHeaders(aborted: Bool) async throws {
+    @Test(arguments: [false, true], ["text", "blob"])
+    func ordinaryBodyReadRejectsAfterHeaders(aborted: Bool, method: String) async throws {
         let page = try await load(
             """
             const controller = new AbortController(), reason = {};
             fetch(new Request("held.wasm", {signal: controller.signal})).then(r => {
-              const read = r.text();
+              const read = r.\(method)();
               document.title = r.bodyUsed ? "reading" : "unused";
               return read;
             }).then(() => document.title = "unexpected", e => document.title = e === reason ? "aborted" : e.name);
@@ -1129,6 +1136,39 @@ private final class WorkerTransport: URLProtocol, @unchecked Sendable {
         """
     )
 
+    static let blobChecks = reporting(
+        #"""
+          const original = Blob, bytes = new Uint8Array([0, 255, 195]);
+          const request = new Request("upload", {method: "POST", body: bytes});
+          const response = new Response(new Blob([bytes], {type: "text/plain"}));
+          bytes.fill(0);
+          const locked = request.body.getReader();
+          const rejected = e => e instanceof TypeError;
+          if (await request.blob().catch(rejected) !== true || request.bodyUsed) return "locked";
+          locked.releaseLock();
+          self.Blob = null;
+          for (const body of [request, response]) {
+            body.headers.set("Content-Type", 'Text/Plain; charset=UTF-8, text/plain; X="A,B"; x=C, */*, broken');
+            Object.defineProperty(body, "headers", {get() { throw "shadow"; }});
+            const blob = await body.blob();
+            if (!(blob instanceof original) || blob.type !== 'text/plain;x="A,B";charset=UTF-8' ||
+                [...await blob.bytes()].join() !== "0,255,195") return "bytes or type";
+            if (!body.bodyUsed || await body.blob().catch(rejected) !== true) return "disturbed";
+          }
+          const none = new Request("unused", {headers: {"Content-Type": "Text/X"}});
+          const empty = new Response("", {headers: {"Content-Type": "invalid"}});
+          if ((await none.blob()).type !== "text/x" || (await none.blob()).size || none.bodyUsed) return "null";
+          const blank = await empty.blob();
+          if (blank.type || blank.size || !empty.bodyUsed) return "empty";
+          if (await Response.prototype.blob.call({}).catch(rejected) !== true) return "brand";
+          const remote = await fetch("binary");
+          const read = remote.blob();
+          if (!remote.bodyUsed || await remote.text().catch(rejected) !== true) return "pending";
+          const result = await read;
+          return result.type === "application/octet-stream" && [...await result.bytes()].join() === "128,0" ? "passed" : "network";
+        """#
+    )
+
     static let bodyChecks = reporting(
         """
           const empty = await fetch("empty"), data = await fetch("/api/data"), none = await fetch("none");
@@ -1209,6 +1249,10 @@ private final class WorkerTransport: URLProtocol, @unchecked Sendable {
         case "/dir/parameters": headers["Content-Type"] = "application/wasm; charset=utf-8"
         case "/dir/semicolon": headers["Content-Type"] = "application/wasm;"
         case "/dir/bodies.js": body = Self.bodyChecks
+        case "/dir/blobs.js": body = Self.blobChecks
+        case "/dir/binary":
+            headers["Content-Type"] = "Application/Octet-Stream"
+            binary = Data([128, 0])
         case "/dir/empty": break
         case "/dir/leave", "/dir/preserve":
             status = url.path == "/dir/leave" ? 302 : 307

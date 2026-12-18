@@ -8,15 +8,18 @@ extension ScriptFetches {
         referrerPolicy: ReferrerPolicy? = nil,
         settings: @escaping () -> ScriptRequest.Settings
     ) {
-        guard let events, let streams else { preconditionFailure("Install the realm's streams before fetch") }
+        guard let events, let streams, let blobPrototype else {
+            preconditionFailure("Install the realm's streams and Blob before fetch")
+        }
         blobURLs = settings().policy.blobURLs
         let headers = ScriptHeaders.install(in: context)
-        installResponse(in: context, headers: headers)
+        installResponse(in: context, headers: headers, blobPrototype: blobPrototype)
         ScriptRequest.install(
             in: context,
             events: events,
             streams: streams,
             headers: headers,
+            blobPrototype: blobPrototype,
             settings: settings
         )
         let fetch = context.makeHostFunction("fetch", length: 1) {

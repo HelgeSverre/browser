@@ -69,7 +69,18 @@ final class ScriptBlob: Sendable {
     private init(bytes: Data, type: String, file: FileInfo? = nil) {
         self.file = file
         self.bytes = bytes
-        self.type = type.utf8.allSatisfy { (0x20...0x7E).contains($0) } ? type.lowercased() : ""
+        self.type = type
+    }
+
+    private static func normalizedType(_ type: String) -> String {
+        type.utf8.allSatisfy { (0x20...0x7E).contains($0) } ? type.lowercased() : ""
+    }
+
+    // Fetch supplies an already serialized MIME type. Its parameter values are case-sensitive.
+    static func value(bytes: Data, type: String, prototype: JSObject, in context: JSContext) -> JSValue {
+        let object = context.makeHostObject(prototype: prototype)
+        object.hostState = ScriptBlob(bytes: bytes, type: type)
+        return .object(object)
     }
 
     private convenience init(_ args: [JSValue], isFile: Bool = false, in context: JSContext) throws {
@@ -122,7 +133,7 @@ final class ScriptBlob: Sendable {
                 lastModified: lastModified ?? (Date().timeIntervalSince1970 * 1000).rounded(.down)
             )
         }
-        self.init(bytes: bytes, type: type, file: file)
+        self.init(bytes: bytes, type: Self.normalizedType(type), file: file)
     }
 
     static func require(_ receiver: JSValue) throws -> ScriptBlob {
@@ -150,10 +161,11 @@ final class ScriptBlob: Sendable {
         case .undefined: type = ""
         case let value: type = try context.string(value)
         }
-        return ScriptBlob(bytes: bytes.subdata(in: start..<max(start, end)), type: type)
+        return ScriptBlob(bytes: bytes.subdata(in: start..<max(start, end)), type: Self.normalizedType(type))
     }
 
-    static func install(in context: JSContext, streams: ScriptStreams.Readable) {
+    @discardableResult
+    static func install(in context: JSContext, streams: ScriptStreams.Readable) -> JSObject {
         let interface = context.installHostInterface("Blob", length: 0) { [weak context] object, args in
             guard let context else { throw JSError.host("Context closed") }
             object.hostState = try ScriptBlob(args, in: context)
@@ -176,8 +188,8 @@ final class ScriptBlob: Sendable {
             object.hostState = blob
             return .object(object)
         }
-        ScriptBodyInit.installReaders(on: interface, in: context, includeJSON: false) { receiver, complete in
-            try complete(.success(require(receiver).bytes))
+        ScriptBodyInit.installReaders(on: interface, in: context) { receiver, complete in
+            try complete(.success(require(receiver).bytes), nil)
         }
         interface.method("stream", length: 0) { [weak context] receiver, _ in
             guard let context else { throw JSError.host("Context closed") }
@@ -190,5 +202,6 @@ final class ScriptBlob: Sendable {
             let text = ScriptBodyInit.decodeText(try require(receiver).bytes)
             return try streams.buffered(chunk: text.isEmpty ? nil : .string(text), in: context).0
         }
+        return prototype
     }
 }
