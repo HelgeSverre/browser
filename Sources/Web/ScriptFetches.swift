@@ -154,7 +154,9 @@ final class ScriptFetches {
 
     func installStreams(in context: JSContext, events: EventInterfaces) {
         self.events = events
-        streams = ScriptStreams.install(in: context)
+        let readable = ScriptStreams.install(in: context)
+        streams = readable
+        ScriptBlob.install(in: context, streams: readable)
     }
 
     func installResponse(in context: JSContext, headers: JSObject) {

@@ -5,9 +5,8 @@ import Networking
 /// Convert the BodyInit union before processing the remaining init members. The byte snapshot
 /// happens after the dictionary getters, which can mutate or detach the buffer.
 enum ScriptBodyInit {
-    case buffer(JSValue)
+    case part(ScriptBlob.Part)
     case query(URLQuery)
-    case text(String)
 
     init?(_ value: JSValue, in context: JSContext) throws {
         switch value {
@@ -17,36 +16,34 @@ enum ScriptBodyInit {
                 self = .query(query)
                 return
             }
-            do {
-                try context.validateBufferSource(value, operation: "Body")
-                self = .buffer(value)
-                return
-            } catch JSError.type { break }
         default: break
         }
-        self = .text(try context.string(value))
+        self = .part(try ScriptBlob.Part(value, in: context))
     }
 
     func extract(in context: JSContext, headers: ScriptHeaders) throws -> Data {
         switch self {
-        case .buffer(let value):
-            let bytes = try context.bufferSourceBytes(value, operation: "Body", detachedAsEmpty: true)
-            return Data(bytes)
         case .query(let query):
             try headers.defaultContentType("application/x-www-form-urlencoded;charset=UTF-8")
             return Data(query.serialized.utf8)
-        case .text(let text):
-            try headers.defaultContentType(FetchHeader.textContentType)
-            return Data(text.utf8)
+        case .part(let part):
+            switch part {
+            case .blob(let blob):
+                if !blob.type.isEmpty { try headers.defaultContentType(blob.type) }
+            case .text: try headers.defaultContentType(FetchHeader.textContentType)
+            case .buffer: break
+            }
+            return try part.snapshot(in: context)
         }
     }
 
     static func installReaders(
         on interface: JSHostInterface,
         in context: JSContext,
+        includeJSON: Bool = true,
         consume: @escaping (JSValue, @escaping (Result<Data, any Error>) throws -> Void) throws -> Void
     ) {
-        for name in ["arrayBuffer", "bytes", "text", "json"] {
+        for name in ["arrayBuffer", "bytes", "text", "json"] where includeJSON || name != "json" {
             interface.method(name, length: 0) { [weak context] receiver, _ in
                 guard let context else { return .undefined }
                 let promise = try context.makePromise()
@@ -85,7 +82,7 @@ enum ScriptBodyInit {
         }
     }
 
-    private static func decodeText(_ bytes: Data) -> String {
+    static func decodeText(_ bytes: Data) -> String {
         let start = bytes.starts(with: [0xEF, 0xBB, 0xBF]) ? 3 : 0
         return String(decoding: bytes.dropFirst(start), as: UTF8.self)
     }
