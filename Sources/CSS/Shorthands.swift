@@ -345,7 +345,7 @@ func lengthComponent(_ token: String) -> (number: Double, unit: String)? {
 
 func isLengthOrPercentage(_ token: String, allowNegative: Bool = true) -> Bool {
     if let length = lengthComponent(token) { return allowNegative || length.number >= 0 }
-    return CSSPropertyValue.mathFunction(token) != nil
+    return CSSLength.acceptsCalculation(token)
 }
 
 /// Clockwise from the top edge for sides or the top-left for corners.
