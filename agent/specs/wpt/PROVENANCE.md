@@ -40,3 +40,25 @@ To refresh, copy only the selected files and their dependencies from one upstrea
 ```
 
 Point `BROWSER_WPT_ROOT` at a matching local directory to exercise an expanded manifest without committing it. `BROWSER_WPT_FILTER` selects paths by substring. Keep the manifest, revision and tests together when updating the pin.
+
+## Web API cross-reference
+
+[api-index.tsv](api-index.tsv) records paths from the same WPT Git tree as the selection. Its directory rows are the intersection of actual WPT directories with declared WPT test paths for the [pinned Webref specs with IDL](https://github.com/w3c/webref/blob/8d48b3927592f2bb829c15092eececff61941e56/ed/index.json). Webref test paths for other repositories are excluded. The interface rows list upstream IDL files. The inventory matches a spec shortname first, then its series shortname.
+
+| File | SHA-256 |
+| --- | --- |
+| Webref `index.json` | `7af6b5eddc04e1ab0becddd791fc32bb1c92f50c54df4b346a3038c65f9887b6` |
+| WPT `api-index.tsv` | `cd3bdfcb5d1c3160bde0c2bccde46f677a4b98dca11d25b3585733b04a332531` |
+
+The [indexer](../../qa/index-wpt-apis.swift) looks for HTML and JavaScript filenames containing `idlharness` outside the top-level `resources/` and `tools/` directories. This includes manual tests and helpers. Harness rows record only the literal source array in the first argument of [`idl_test`](https://github.com/web-platform-tests/wpt/blob/67800dc28b488f37022d30fcc34dec51121f2398/resources/idlharness.js). Dependencies in the second argument do not count. Files without a single readable literal call are marked `unresolved`. The inventory also flags targets with a missing interface file, such as the [worklets harness](https://github.com/web-platform-tests/wpt/blob/67800dc28b488f37022d30fcc34dec51121f2398/worklets/idlharness.https.any.js) at this revision. This method can miss tests with other names or custom setup. Neither a directory match nor an IDL target establishes individual member coverage or a passing result.
+
+To refresh, set `WPT` to the upstream Git repository and `WEBREF` to the directory containing the curated Webref index. From the browser checkout run
+
+```sh
+mkdir -p agent/output
+swiftc -parse-as-library Sources/WebAPIInventory/WPTIndex.swift agent/qa/index-wpt-apis.swift -o agent/output/index-wpt-apis
+agent/output/index-wpt-apis "$WPT" "$WEBREF/index.json" > agent/output/api-index.tsv
+diff -u agent/specs/wpt/api-index.tsv agent/output/api-index.tsv
+```
+
+Update `WPTIndex.revision` with the WPT pin. Review changes to literal calls and unresolved rows before replacing the snapshot. The local selection is read separately from [MANIFEST.json](MANIFEST.json) without applying runtime environment filters.

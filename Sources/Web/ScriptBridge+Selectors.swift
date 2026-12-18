@@ -95,14 +95,14 @@ struct CollectionInterfaces {
                     let nodes = try CollectionSource.radioGroup(receiver).nodes()
                     guard let radio = nodes.first(where: { $0.checkableType == .radio && $0.inputChecked })
                     else { return .string("") }
-                    return .string(radio["value"] ?? "on")
+                    return .domString(radio.domControlValue)
                 },
                 set: { [weak bridge] receiver, value in
                     guard let bridge else { return }
                     let source = try CollectionSource.radioGroup(receiver)
-                    let value = try bridge.context.string(value)
+                    let value = try bridge.context.domString(value)
                     let radio = source.nodes().first {
-                        $0.checkableType == .radio && ($0["value"] ?? "on").utf8.elementsEqual(value.utf8)
+                        $0.checkableType == .radio && $0.domControlValue == value
                     }
                     radio?.inputChecked = true
                 }

@@ -1,13 +1,20 @@
+import CSS
 import Foundation
 
 /// The textual subset of CSS Generated Content needed to form anonymous
 /// pseudo-element boxes. Unsupported images, counters and quotes decline to
 /// generate a box instead of fabricating a substitute value.
-enum GeneratedContent {
+package enum GeneratedContent {
     static func text(from value: String?, attribute: (String) -> String?) -> String? {
         guard let value else { return nil }
         var parser = Parser(value)
         return parser.parse(attribute: attribute)
+    }
+
+    /// CSSOM preserves the separate strings in the computed content list.
+    package static func serialized(_ value: String, attribute: (String) -> String?) -> String? {
+        var parser = Parser(value)
+        return parser.parse(attribute: attribute, serializing: true)
     }
 
     private struct Parser {
@@ -16,7 +23,7 @@ enum GeneratedContent {
 
         init(_ value: String) { input = Array(value) }
 
-        mutating func parse(attribute: (String) -> String?) -> String? {
+        mutating func parse(attribute: (String) -> String?, serializing: Bool = false) -> String? {
             skipWhitespace()
             let remaining = String(input[position...]).lowercased()
             if remaining == "none" || remaining == "normal" { return nil }
@@ -25,15 +32,18 @@ enum GeneratedContent {
             while position < input.count {
                 skipWhitespace()
                 guard position < input.count else { break }
+                let text: String
                 if input[position] == "\"" || input[position] == "'" {
                     guard let string = quoted() else { return nil }
-                    result += string
+                    text = string
                 } else if take("attr(") {
                     guard let name = identifier(), take(")") else { return nil }
-                    result += attribute(name.lowercased()) ?? ""
+                    text = attribute(name.lowercased()) ?? ""
                 } else {
                     return nil
                 }
+                if serializing && found { result += " " }
+                result += serializing ? serializedCSSString(text) : text
                 found = true
                 skipWhitespace()
             }

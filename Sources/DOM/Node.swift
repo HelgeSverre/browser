@@ -172,7 +172,7 @@ public final class Node: DOMEventTarget {
             guard oldValue != data else { return }
             nodeDocument?.selectorRevision &+= 1
             queueMutation(
-                DOMMutation(type: .characterData, target: self, oldValue: oldValue)
+                DOMMutation(type: .characterData, target: self, oldValue: .unicode(oldValue))
             )
         }
     }
@@ -646,7 +646,7 @@ public final class Node: DOMEventTarget {
     @discardableResult
     package func setAttribute(_ name: String, value: String) -> Bool {
         guard Self.isValidAttributeName(name) else { return false }
-        return updateAttribute(QualifiedName(attributeKey(name)), value: value)
+        return updateAttribute(QualifiedName(attributeKey(name)), value: .unicode(value))
     }
 
     @discardableResult
@@ -655,10 +655,10 @@ public final class Node: DOMEventTarget {
     }
 
     @discardableResult
-    package func updateAttribute(_ name: QualifiedName, value: String?) -> Bool {
-        let oldValue = attributeList[name]
+    package func updateAttribute(_ name: QualifiedName, value: DOMString?) -> Bool {
+        let oldValue = attributeList[dom: name]
         guard value != nil || oldValue != nil else { return false }
-        attributeList[name] = value
+        attributeList[dom: name] = value
         if name.namespace == nil {
             let key = name.localName
             if key == "slot" { parent?.shadowRoot?.assignSlots() }
@@ -669,7 +669,7 @@ public final class Node: DOMEventTarget {
             inputAttributeChanged(key, presenceChanged: presenceChanged)
         }
         queueMutation(DOMMutation(type: .attributes, target: self, attribute: name, oldValue: oldValue))
-        if name.namespace == nil { valueAttributeChanged(name.localName, oldValue: oldValue) }
+        if name.namespace == nil { valueAttributeChanged(name.localName, oldValue: oldValue?.text) }
         return true
     }
 

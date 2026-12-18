@@ -7,7 +7,7 @@ import Layout
 final class TextEditing {
     weak var geometry: ClientGeometry?
     weak var scrollOffsets: ElementScrollOffsets?
-    private var uncommittedValue: String?
+    private var uncommittedValue: DOMString?
     private var preferredX: Double?
     private var dragAnchor: Range<Int>?
     private var granularity = TextGranularity.character
@@ -19,7 +19,7 @@ final class TextEditing {
     }
 
     private struct Composition {
-        let value: String
+        let value: DOMString
         let text: String
     }
 
@@ -29,7 +29,7 @@ final class TextEditing {
         guard let composition else { return }
         guard let selection = field.textSelection?.range, field["readonly"] == nil,
             let marked = field.markedTextRange, selection.clamped(to: marked) == selection,
-            composition.value.utf8.elementsEqual(field.controlValue.utf8)
+            composition.value == field.domControlValue
         else {
             finishComposition(in: field)
             return
@@ -54,12 +54,13 @@ final class TextEditing {
     ) throws {
         guard let selection = field.textSelection, field["readonly"] == nil else { return }
         let text = field.normalizedLineBreaks(in: string)
-        let value = field.controlValue
+        let value = field.domControlValue
         let range = replacement ?? field.markedTextRange ?? selection.range
-        guard range.lowerBound >= 0, range.upperBound <= value.utf16.count else { return }
+        guard range.lowerBound >= 0, range.upperBound <= value.utf16Count else { return }
         if composition == nil {
             guard !text.isEmpty else { return }
-            let original = field.isPasswordField ? "" : (value as NSString).substring(with: NSRange(range))
+            let original =
+                field.isPasswordField ? "" : (value.text as NSString).substring(with: NSRange(range))
             composition = Composition(value: value, text: "")
             guard try field.dispatchComposition(.start, data: original) else {
                 finishComposition(in: field)
@@ -68,7 +69,7 @@ final class TextEditing {
         }
         func canContinue() -> Bool {
             guard composition != nil, focused(), field.isTextEntryControl, field["readonly"] == nil,
-                field.controlValue.utf8.elementsEqual(value.utf8)
+                field.domControlValue == value
             else {
                 finishComposition(in: field)
                 return false
@@ -86,9 +87,9 @@ final class TextEditing {
         let details = InputEventDetails(data: text, inputType: "insertCompositionText", isComposing: true)
         try field.dispatchComposition(.update, data: text)
         guard canContinue(), try field.dispatchBeforeInput(details), canContinue() else { return }
-        field.replaceControlText(text, in: range)
-        let start = min(range.lowerBound, field.controlValue.utf16.count)
-        let end = min(start + count, field.controlValue.utf16.count)
+        field.replaceControlText(.unicode(text), in: range)
+        let start = min(range.lowerBound, field.domControlValue.utf16Count)
+        let end = min(start + count, field.domControlValue.utf16Count)
         field.markedTextRange = start..<end
         if let selected {
             let selection = selected.clamped(to: 0..<(end - start))
@@ -98,7 +99,7 @@ final class TextEditing {
                 userInitiated: true
             )
         }
-        composition = Composition(value: field.controlValue, text: text)
+        composition = Composition(value: field.domControlValue, text: text)
         granularity = .character
         revealCaret(in: field)
         if uncommittedValue == nil { uncommittedValue = value }
@@ -117,7 +118,7 @@ final class TextEditing {
         dragAnchor = nil
         guard let original = uncommittedValue else { return }
         uncommittedValue = nil
-        guard !original.utf8.elementsEqual(field.controlValue.utf8) else { return }
+        guard original != field.domControlValue else { return }
         _ = try? field.dispatchEvent(DOMEvent(type: "change", bubbles: true))
     }
 
@@ -140,7 +141,7 @@ final class TextEditing {
             hit = offset..<offset
         } else if field.isPasswordField {
             // The mask is one uninterrupted run regardless of the underlying separators.
-            hit = 0..<field.controlValue.utf16.count
+            hit = 0..<field.domControlValue.utf16Count
         } else {
             hit = granularity.range(containing: offset, in: field.controlValue)
         }
@@ -301,9 +302,9 @@ final class TextEditing {
         guard try field.dispatchBeforeInput(details), focused(), field["readonly"] == nil,
             let selection = field.textSelection
         else { return }
-        let value = field.controlValue
+        let value = field.domControlValue
         var range = explicitRange ?? selection.range
-        guard range.lowerBound >= 0, range.upperBound <= value.utf16.count else { return }
+        guard range.lowerBound >= 0, range.upperBound <= value.utf16Count else { return }
         var replacement: String
         switch edit {
         case .cut:
@@ -331,9 +332,9 @@ final class TextEditing {
             }
         }
         granularity = .character
-        field.replaceControlText(replacement, in: range)
+        field.replaceControlText(.unicode(replacement), in: range)
         revealCaret(in: field)
-        guard !value.utf8.elementsEqual(field.controlValue.utf8) else { return }
+        guard value != field.domControlValue else { return }
         if uncommittedValue == nil { uncommittedValue = value }
         let applied =
             details.data == nil ? details : InputEventDetails(data: replacement, inputType: details.inputType)
@@ -424,7 +425,7 @@ final class TextEditing {
                 target = destination(unit, from: active, in: field, backward: backward)
             }
         case .document(let backward):
-            target = backward ? 0 : field.controlValue.utf16.count
+            target = backward ? 0 : field.domControlValue.utf16Count
         case .paragraph(let backward):
             target = TextGranularity.paragraph.destination(
                 from: active,
@@ -467,7 +468,7 @@ final class TextEditing {
 extension Node {
     fileprivate func availableLength(replacing range: Range<Int>) -> Int? {
         guard let attribute = self["maxlength"], let limit = Int(attribute), limit >= 0 else { return nil }
-        return limit - (controlValue.utf16.count - range.count)
+        return limit - (domControlValue.utf16Count - range.count)
     }
 
     fileprivate func allows(_ action: ClipboardAction) -> Bool {
