@@ -131,6 +131,12 @@ extension JSContext {
         interpreter.makeObject(prototype: prototype)
     }
 
+    /// Web IDL legacy aliases expose the same constructor under a second global name.
+    package func installGlobalAlias(_ name: String, for prototype: JSObject) {
+        guard let constructor = prototype["constructor"] else { return }
+        globalObject.defineOwn(name, .hidden(constructor))
+    }
+
     /// Initialize a fresh realm's global object with a host-defined interface.
     package func installGlobalInterface(_ name: String, inheriting parent: JSObject) {
         globalObject.prototype = installHostInterface(name, inheriting: parent)

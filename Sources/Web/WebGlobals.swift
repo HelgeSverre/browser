@@ -12,6 +12,7 @@ enum WebGlobals {
 
     static func installShared(
         in context: JSContext,
+        rectanglePrototype: JSObject,
         events: EventInterfaces,
         clock: PerformanceClock,
         fetches: ScriptFetches,
@@ -20,6 +21,9 @@ enum WebGlobals {
         isSecureContext: Bool
     ) -> SharedSubsystems {
         DOMException.install(in: context)
+        let point = DOMPoint.install(in: context, isWindow: isWindow)
+        DOMQuad.install(in: context, pointPrototype: point, rectanglePrototype: rectanglePrototype)
+        DOMMatrix.install(in: context, isWindow: isWindow, pointPrototype: point)
         let textEncoding = TextEncodingInstaller(context: context)
         let webAssembly = WebAssemblyHost(
             context: context,
