@@ -189,10 +189,12 @@ public final class LayoutEngine {
 
     package init(
         _ tree: PreparedLayout,
+        timeline: DocumentTimeline = DocumentTimeline(),
         requestFonts: ((Set<String>) -> Void)? = nil,
         embeddedContentProvider: EmbeddedContentProvider? = nil
     ) {
         engine = tree.engine
+        engine.timeline = timeline
         root = tree.root
         engine.requestFonts = requestFonts
         self.embeddedContentProvider = embeddedContentProvider
@@ -560,6 +562,7 @@ final class Box {
         || style["border-bottom-right-radius"] != nil || style["border-bottom-left-radius"] != nil
 
     let pseudoElement: String?
+    var opacityEffect: OpacityEffect?
     var cascadedStyle: [String: String]
     var style: [String: String]
     let usedUserSelect: UsedUserSelect
@@ -868,6 +871,7 @@ final class Engine {
     var scale: Double
     var scrollbarStyle: ScrollbarStyle = .overlay
     var sheet: StyleSheet
+    var timeline: DocumentTimeline?
     var images: [String: DecodedImage]
     var imageProvider: ((Node) -> DecodedImage?)?
     var canvasProvider: LayoutEngine.CanvasProvider?
@@ -1165,7 +1169,10 @@ final class Engine {
             return false
         }
         // Opacity and filter can change stacking contexts without reflow.
-        if parent == nil, hasPositionedBoxes { positionedOrder = PositionedOrder(root: box) }
+        if parent == nil {
+            timeline?.update(box, sheet: sheet)
+            if hasPositionedBoxes { positionedOrder = PositionedOrder(root: box) }
+        }
         return true
     }
 
@@ -1349,6 +1356,7 @@ final class Engine {
 
     func layoutDocument(_ root: Box) {
         scrollGeometry = nil
+        timeline?.update(root, sheet: sheet)
         hasScrollContainers = false
         layout(root, width: viewport.width, height: viewport.height)
         if hasFixedBoxes { positionFixedBoxes(in: root) }

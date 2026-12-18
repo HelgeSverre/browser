@@ -65,6 +65,7 @@ public final class Page {
     var plannedSubmissions = [PlannedSubmission]()
     private(set) var sandboxedOrigin = false
     private(set) var frameClock: @Sendable () -> ContinuousClock.Instant = { .now }
+    private var timeline = DocumentTimeline()
     private var timeOrigin: ContinuousClock.Instant?
     let inlineFrameContext: InlineFrameContext
     var inlineFrames: [ObjectIdentifier: InlineFrameDocument] = [:]
@@ -176,18 +177,22 @@ public final class Page {
             computedStyleInputs = inputs
         }
         let id = ObjectIdentifier(node)
-        if let cached = computedStyles[id] { return cached }
+        if let cached = computedStyles[id] { return timeline.computedStyle(for: node, base: cached) }
         var inherited: [String: String] = [:]
         let sheet = styleSheet
+        var displayed = true
         for ancestor in node.flatTreeElementAncestors.reversed() {
             inherited = sheet.style(for: ancestor, inheriting: inherited)
+            if inherited["display"] == "none" || ancestor["hidden"] != nil { displayed = false }
         }
         // Only the connected tree guarantees that removal invalidates the
         // identifier before another node can reuse it.
         if node.root(composed: false) === document {
             computedStyles[id] = inherited
         }
-        return inherited
+        guard node.root(composed: true) === document else { return inherited }
+        timeline.updateStyle(for: node, style: inherited, sheet: sheet, displayed: displayed)
+        return timeline.computedStyle(for: node, base: inherited)
     }
     public private(set) var images: [String: DecodedImage] = [:]
     private var responsiveImages: [ResponsiveImage: DecodedImage] = [:]
@@ -365,6 +370,7 @@ public final class Page {
         let target = LayoutViewport(size: viewport, scale: scale, scrollbarStyle: scrollbarStyle)
         return LayoutEngine(
             layoutTree(for: target),
+            timeline: timeline,
             requestFonts: { [weak documentFonts] in documentFonts?.request($0) },
             embeddedContentProvider: { [weak self] id, size, scale, scrollbarStyle in
                 self?.inlineFrames[id]?.displayList(
@@ -706,6 +712,7 @@ public final class Page {
             scrollOffsets.didScroll = { [weak clientGeometry] node in clientGeometry?.elementDidScroll(node) }
         }
         frameClock = now
+        timeline = DocumentTimeline(now: now)
         self.timeOrigin = timeOrigin ?? now()
         var resources = Resources(base: url, session: session, network: network)
         // A fresh console must see warnings even when preparing the same DOM again.

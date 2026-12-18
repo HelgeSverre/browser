@@ -294,13 +294,15 @@ public struct StyleSheet: Sendable {
         style(for: match(node), inheriting: parent)
     }
 
-    package func opacityAnimations(for node: Node, style: [String: String]) -> [OpacityAnimation] {
+    package func opacityAnimations(
+        for node: Node, style: [String: String], pseudoElement: String? = nil
+    ) -> [OpacityAnimation] {
         guard let names = style["animation-name"], names.lowercased() != "none",
             style["display"]?.lowercased() != "none"
         else { return [] }
         // Animation declarations lose to !important. The computed string alone
         // cannot tell us the priority or the tree scope of the winning name.
-        let matched = match(node)
+        let matched = match(node, pseudoElement: pseudoElement)
         var candidates = cascadeCandidates(for: matched) {
             $0.name == "opacity" || $0.name == "animation-name" || $0.name == "all"
         }
