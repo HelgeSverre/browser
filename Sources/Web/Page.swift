@@ -366,7 +366,10 @@ public final class Page {
     static func initialBlank(window: WindowIdentity, creator: ScriptBridge, request: WindowOpenRequest)
         -> sending Page
     {
-        let base = creator.documentBaseURL.flatMap { URL(string: $0.href) } ?? request.source
+        // A new top-level traversable without an opener has no creator
+        // document. The later navigation still uses the caller's request.
+        let opener = request.noopener ? nil : creator
+        let base = opener.map { $0.documentBaseURL.flatMap { URL(string: $0.href) } ?? request.source }
         let page = Page(
             html: "",
             url: request.initialURL,
@@ -375,16 +378,18 @@ public final class Page {
             inlineFrameContext: .root,
             inheritedBaseURL: base
         )
-        var history = NavigationHistory(opener: request.noopener ? nil : creator.location.history)
+        var history = NavigationHistory(opener: opener?.location.history)
         history.commit(request.initialURL)
         page.location.history = history
         page.windowDocument = WindowDocument(
             window: window,
-            origin: creator.windowDocument.origin,
+            origin: opener?.windowDocument.origin ?? page.windowDocument.origin,
             initialHref: request.initialHref
         )
         page.location.windowDocument = page.windowDocument
-        page.windowDocument.fetchClient.update(url: request.source, base: base, policy: creator.policy)
+        if let opener, let base {
+            page.windowDocument.fetchClient.update(url: request.source, base: base, policy: opener.policy)
+        }
         page.activateWindow()
         return page
     }

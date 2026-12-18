@@ -41,6 +41,23 @@ private final class LifecycleProtocol: WindowPageProtocol, @unchecked Sendable {
 
     override func html(for url: URL) -> String {
         switch url.path {
+        case "/listen":
+            """
+            <script>
+            const child = open("/slow");
+            const listener = () => document.title = "stale";
+            child.onload = listener;
+            </script>
+            """
+        case "/slow":
+            """
+            <script>
+            const script = document.createElement("script");
+            script.src = "/later.js";
+            document.head.appendChild(script);
+            </script>
+            """
+        case "/later.js": "void 0;"
         case "/independent":
             """
             <script>
@@ -215,7 +232,55 @@ struct AuxiliaryContextTests {
         let initial = try #require(child.takeInitialPage())
         defer { initial.close() }
         #expect(initial.windowDocument.opener == nil)
+        #expect(initial.windowDocument.origin.httpOrigin == nil)
+        #expect(initial.linkBaseURL == initial.url)
+        #expect(!initial.windowDocument.fetchClient.isActive)
         let storage = try #require(initial.sessionStorage.area(for: page.url, ancestors: []))
         #expect(storage.get("key") == nil)
+    }
+
+    @Test func replacingAnUnfinishedInitialNavigationDiscardsItsLoadHandler() async throws {
+        let host = Host()
+        let root = AuxiliaryContext(allowWithoutActivation: true) { [weak host] command in
+            host?.commands.withLock { $0.append(command) }
+        }
+        defer { root.close() }
+        let page = try await Page.load(
+            URL(string: "https://example.test/listen")!,
+            session: session,
+            history: NavigationHistory(),
+            context: root
+        )
+        defer { page.close() }
+        guard case .navigate(let context, let navigation) = host.commands.withLock({ $0.last }) else {
+            Issue.record("Expected an initial navigation")
+            return
+        }
+        defer { context.close() }
+        let initial = try #require(context.takeInitialPage())
+        let pending = try await Page.load(
+            navigation.url,
+            session: session,
+            history: initial.history,
+            context: context,
+            auxiliary: navigation,
+            replacing: initial.history.current
+        )
+        initial.close()
+        defer { pending.close() }
+        #expect(pending.isLoadPending)
+        let script = try #require(page.scripts).context
+        #expect(try script.evaluate("child.onload === listener").description == "true")
+        let next = try await Page.load(
+            URL(string: "https://example.test/next")!,
+            session: session,
+            history: pending.history,
+            context: context
+        )
+        defer { next.close() }
+        pending.close()
+        while try await page.runDueTask(session: session) != nil {}
+        #expect(page.title != "stale")
+        #expect(try script.evaluate("child.onload === listener").description == "false")
     }
 }

@@ -123,10 +123,19 @@ final class WindowIdentity: Sendable {
     var active: WindowDocument? { state.withLock { $0.document } }
 
     func activate(_ document: WindowDocument) {
-        state.withLock {
-            if $0.document?.initialHref != nil { $0.firstNavigation = document }
-            $0.document = document
+        let discard = state.withLock { state -> WindowDocument? in
+            defer { state.document = document }
+            if state.document?.initialHref != nil {
+                state.firstNavigation = document
+            } else if let first = state.firstNavigation, first === state.document, first !== document {
+                // A replacement can commit while resources still delay the initial load.
+                state.firstNavigation = nil
+                defer { state.creator = nil }
+                return state.creator
+            }
+            return nil
         }
+        discard?.inbox.post(.discard(self), at: .now)
     }
 
     func detach(_ document: WindowDocument) {
