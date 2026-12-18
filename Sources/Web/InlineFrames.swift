@@ -108,7 +108,7 @@ final class InlineFrameDocument {
 
     /// Rejected navigations retain their empty document. Either outcome
     /// dispatches load without exposing a cross-origin response to the parent.
-    func finishNavigation(screen: ScreenMetrics) throws {
+    func finishNavigation(parent: Page, session: BrowserSession) throws {
         guard !closed, ready != nil else { return }
         let prepared = navigation?.takeResult()
         navigation = nil
@@ -116,10 +116,14 @@ final class InlineFrameDocument {
         if let prepared, let child = prepared.takePage() {
             page.close()
             page = child
-            page.updateScreen(screen)
+            page.updateScreen(parent.screenMetrics)
             layout = nil
             painted = nil
             scroll = 0
+            if case .submit(let request) = child.navigation {
+                start(parent: parent, session: session, submission: request, initialViewport: nil)
+                return
+            }
             // Commit the interactive page now so its timers and script replies
             // can run. Keep the frame load queued until the child's window load.
             if page.isLoadPending {

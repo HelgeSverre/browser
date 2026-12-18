@@ -381,15 +381,15 @@ struct FramePolicyTests {
     @Test("Form actions respect CSP and sandbox independently of the iframe request policy")
     func submissionPolicies() async throws {
         let session = BrowserSession(configuration: FramePolicyProtocol.configuration())
-        func requests(_ policy: String) async throws -> [String] {
+        func requests(_ policy: String, from source: URL? = nil) async throws -> [String] {
             FramePolicyProtocol.reset()
             let page = Page(
                 html: """
                     <iframe name=destination></iframe>
-                    <form target=destination action=/save><input name=q value="a b"></form>
+                    <form target=destination action="https://embedder.example.test/save"><input name=q value="a b"></form>
                     <script>document.forms[0].submit()</script>
                     """,
-                url: embedder
+                url: source ?? embedder
             )
             defer { page.close() }
             try await page.prepare(session: session, policyHeaders: [policy])
@@ -398,8 +398,35 @@ struct FramePolicyTests {
         #expect(try await requests("form-action 'none'").isEmpty)
         #expect(try await requests("frame-src 'none'").isEmpty)
         #expect(try await requests("sandbox allow-scripts allow-same-origin").isEmpty)
+        #expect(try await requests("", from: URL(filePath: "/local/form.html")).isEmpty)
+        #expect(try await requests("sandbox allow-scripts allow-forms") == ["GET /save?q=a+b"])
+        #expect(FramePolicyProtocol.headers.withLock { $0["/save"] } == "")
         let allowed = "default-src 'none'; script-src 'unsafe-inline'; frame-src 'self'"
         #expect(try await requests(allowed) == ["GET /save?q=a+b"])
+    }
+
+    @Test("An initial script navigates only its own context, once, with the last submission")
+    func initialFormNavigation() async throws {
+        FramePolicyProtocol.reset()
+        let session = BrowserSession(configuration: FramePolicyProtocol.configuration())
+        let address = embedder.deletingLastPathComponent().appendingPathComponent("editor")
+        let top = try await Page.load(address, session: session)
+        defer { top.close() }
+        #expect(top.url.path == "/save")
+        #expect(top.url.query == "q=updated")
+        #expect(FramePolicyProtocol.submissions.withLock { $0 } == ["GET /save?q=updated"])
+        #expect(FramePolicyProtocol.headers.withLock { $0["/save"] } == address.absoluteString)
+
+        FramePolicyProtocol.reset()
+        let page = Page(
+            html: "<iframe sandbox='allow-forms allow-scripts allow-same-origin' src=/editor></iframe>",
+            url: embedder
+        )
+        defer { page.close() }
+        try await page.prepare(session: session)
+        #expect(page.url == embedder)
+        #expect(page.inlineFrames.values.first?.page.url.path == "/save")
+        #expect(FramePolicyProtocol.submissions.withLock { $0 } == ["GET /save?q=updated"])
     }
 
     @Test("The iframe referrer attribute takes priority over document policy")
@@ -537,6 +564,19 @@ private final class FramePolicyProtocol: URLProtocol, @unchecked Sendable {
             response = makeResponse(url, 200)
         }
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        if url.path == "/editor" {
+            let html = """
+                <form action=/ignore><input name=q value=initial></form><script>
+                const f = document.forms[0];
+                f.submit();
+                f.action = '/save';
+                f.elements[0].value = 'updated';
+                f.submit();
+                f.elements[0].value = 'later';
+                </script>
+                """
+            client?.urlProtocol(self, didLoad: Data(html.utf8))
+        }
         if url.path == "/final" {
             let html = """
                 <script>

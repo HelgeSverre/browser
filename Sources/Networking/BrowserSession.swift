@@ -198,10 +198,12 @@ public actor BrowserSession {
     ) async throws -> Response {
         // An off-site child cannot submit with the top-level document's
         // SameSite privileges, even when the action points back to that site.
-        let useInitiatorSite = formPost != nil || opaqueInitiator
+        // An embedded navigation has an explicit initiating document even
+        // when the form uses GET and therefore has no request body.
+        let useInitiatorSite = formPost != nil || opaqueInitiator || secureContext != nil
         let site: URL?
         if useInitiatorSite, let topLevel,
-            referrer.flatMap(schemefulSite) != schemefulSite(topLevel)
+            (secureContext ?? referrer).flatMap(schemefulSite) != schemefulSite(topLevel)
         {
             site = nil
         } else {

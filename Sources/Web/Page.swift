@@ -35,7 +35,7 @@ public final class Page {
     private(set) var clientGeometry: ClientGeometry?
     private var formControlsChanged = false
     private var promptResources: Resources?
-    private var navigation: DocumentNavigation?
+    private(set) var navigation: DocumentNavigation?
     public private(set) var diagnostics: [PageDiagnostic] = []
     package private(set) var console = PageConsole()
     private var runtimeFailures: [PageDiagnostic.RuntimeFailure] = []
@@ -563,8 +563,9 @@ public final class Page {
                 requestPolicy: form.map { submission in ResourceRequestPolicy { submission.allows($0) } },
                 downloadFolder: downloadFolder,
                 inspector: inspector,
-                referrerPolicy: form?.referrerPolicy ?? .strictOriginWhenCrossOrigin,
-                formPost: form?.post
+                referrerPolicy: form?.referrerPolicy,
+                formPost: form?.post,
+                opaqueInitiator: form?.opaqueInitiator ?? false
             )
             if let download = response.download { throw DownloadStarted(download: download) }
         }
@@ -1261,7 +1262,7 @@ public final class Page {
                 defer { audio.activated = false }
                 outcome = try handleInput(input)
             } else if let arrival {
-                try arrival.finishNavigation(screen: screenMetrics)
+                try arrival.finishNavigation(parent: self, session: session)
             } else if let preload {
                 try preload.node.dispatchEvent(DOMEvent(type: preload.success ? "load" : "error"))
             }

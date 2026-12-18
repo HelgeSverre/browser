@@ -75,7 +75,8 @@ struct FramePolicy: Sendable {
             referrerPolicy: referrerPolicy,
             secureContext: source,
             inspector: inspector,
-            formPost: submission?.post
+            formPost: submission?.post,
+            opaqueInitiator: submission?.opaqueInitiator ?? false
         )
     }
 
