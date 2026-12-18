@@ -592,8 +592,11 @@ final class Box {
         node.tag == "iframe" ? CGSize(width: 300, height: 150) : nil
     }
     private let aspectRatio: CSSAspectRatio
-    var naturalSize: CGSize? {
-        return node.tag == "svg" ? SVGImage.intrinsicSize(node) : canvasSize ?? image?.naturalSize
+    var naturalDimensions: (size: CGSize, ratio: Double?)? {
+        if node.tag == "svg" { return SVGImage.inlineDimensions(node, lengths: lengths) }
+        guard let size = canvasSize ?? image?.naturalSize else { return nil }
+        let ratio: Double? = size.width > 0 && size.height > 0 ? size.width / size.height : nil
+        return (size, ratio)
     }
 
     /// Only a standalone author ratio can use the border box. Natural ratios
@@ -601,10 +604,7 @@ final class Box {
     var preferredRatio: PreferredRatio? {
         switch aspectRatio {
         case .auto(let fallback):
-            if let size = naturalSize, size.width > 0, size.height > 0 {
-                return PreferredRatio(value: size.width / size.height, insets: extras)
-            }
-            return fallback.map { PreferredRatio(value: $0, insets: extras) }
+            return (naturalDimensions?.ratio ?? fallback).map { PreferredRatio(value: $0, insets: extras) }
         case .ratio(let value):
             return PreferredRatio(value: value, insets: self["box-sizing"] == "border-box" ? .zero : extras)
         }
@@ -727,7 +727,7 @@ final class Box {
             return borderBoxLength(size, extra: extra)
         }
         guard self[axis].isEmpty, ["width", "height"].contains(axis),
-            let hint = node[axis], ["img", "table", "td", "th", "svg", "iframe", "video"].contains(node.tag)
+            let hint = node[axis], ["img", "table", "td", "th", "iframe", "video"].contains(node.tag)
         else { return nil }
         guard
             let size = DimensionHint(html: hint)?.resolved(
@@ -1266,7 +1266,7 @@ final class Engine {
             preferred = box.textControlWidth
         } else if let size = box.nativeControlSize {
             preferred = size.width
-        } else if let size = box.naturalSize {
+        } else if let size = box.naturalDimensions?.size {
             preferred = size.width
         } else if let iframeViewportSize = box.iframeViewportSize {
             preferred = iframeViewportSize.width
@@ -1441,7 +1441,7 @@ final class Engine {
         if box.node.tag == "#text" {
             natural = inline([.box(box, nil)], in: box, y: 0, width: w)
         } else if box.isReplaced {
-            natural = h ?? box.iframeViewportSize?.height ?? box.canvasSize?.height ?? 0
+            natural = h ?? box.iframeViewportSize?.height ?? box.naturalDimensions?.size.height ?? 0
         } else if let size = box.nativeControlSize {
             natural = size.height
         } else if box.usesTextControl {
