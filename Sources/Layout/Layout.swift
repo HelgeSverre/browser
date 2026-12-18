@@ -1354,6 +1354,8 @@ final class Engine {
             preferred = iframeViewportSize.width
         } else if box.isTable {
             preferred = tableWidth(box, width: avail)
+        } else if box.isGrid {
+            preferred = preferredGridWidth(of: box, width: avail, constraint: .maxContent)
         } else if box.isFlex {
             preferred = preferredFlexWidth(
                 of: box,
@@ -1410,7 +1412,9 @@ final class Engine {
         }
         let available = max(0, width - box.extras.width)
         var content = 0.0
-        if box.isFlex {
+        if box.isGrid {
+            content = preferredGridWidth(of: box, width: available, constraint: .minContent)
+        } else if box.isFlex {
             content = preferredFlexWidth(
                 of: box,
                 width: available,
