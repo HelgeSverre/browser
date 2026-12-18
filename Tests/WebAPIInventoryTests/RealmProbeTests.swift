@@ -4,10 +4,11 @@ import Testing
 @testable import WebAPIInventory
 
 struct RealmProbeTests {
-    @Test func blocksOutboundRequests() async throws {
+    @Test(arguments: ["https://probe.test/file", "http://other.test/"])
+    func blocksOutboundRequests(_ address: String) async throws {
         let session = URLSession(configuration: RealmProbe.offlineConfiguration())
         defer { session.invalidateAndCancel() }
-        let url = try #require(URL(string: "https://probe.test/file"))
+        let url = try #require(URL(string: address))
         let error = await #expect(throws: URLError.self) {
             _ = try await session.data(from: url)
         }
@@ -34,6 +35,9 @@ struct RealmProbeTests {
             #expect(snapshot.global["importScripts"]?.callable == true)
             #expect(snapshot.global["document"] == nil)
             #expect(snapshot.global["Image"] == nil)
+            #expect(snapshot.global["PerformanceNavigationTiming"] == nil)
+            #expect(snapshot.instances["PerformanceNavigationTiming"] == nil)
+            #expect(snapshot.instances["PerformanceResourceTiming"] == nil)
         } else {
             #expect(snapshot.global["importScripts"] == nil)
             #expect(snapshot.global["document"] != nil)
@@ -48,10 +52,11 @@ struct RealmProbeTests {
             #expect(snapshot.instances["ResizeObserverSize"]?["inlineSize"] != nil)
             #expect(snapshot.instances["IntersectionObserverEntry"]?["target"] != nil)
             #expect(snapshot.instances["PopStateEvent"]?["state"] != nil)
-            // Preparing inline HTML does not create a navigation entry. The marks and
-            // measures made by other samples must not stand in for a document load.
-            #expect(snapshot.sampleErrors["PerformanceNavigationTiming"] == "undefined")
-            #expect(snapshot.sampleErrors["PerformanceResourceTiming"] == "undefined")
+            #expect(snapshot.prototypeParents["PerformanceNavigationTiming"] == ["PerformanceResourceTiming"])
+            #expect(snapshot.instances["PerformanceNavigationTiming"]?["criticalCHRestart"]?.accessor == true)
+            #expect(snapshot.instances["PerformanceResourceTiming"]?["responseStatus"]?.accessor == true)
+            #expect(snapshot.sampleMismatches["PerformanceNavigationTiming"] == nil)
+            #expect(snapshot.sampleMismatches["PerformanceResourceTiming"] == nil)
         }
         if secure {
             #expect(snapshot.instances["Crypto"]?["randomUUID"]?.callable == true)
