@@ -58,6 +58,7 @@ final class ResponseCollector: NSObject, URLSessionDataDelegate {
         var approved: Response?
         var writer: DownloadWriter?
         var preview = Data()
+        var metrics: URLSessionTaskMetrics?
 
         mutating func read() -> Data {
             let size = min(body.count, chunkSize)
@@ -74,6 +75,7 @@ final class ResponseCollector: NSObject, URLSessionDataDelegate {
     private let hop: NetworkLog.Hop?
     private let streaming: Bool
     private let allowCaching: Bool
+    private let networkHints: NetworkHints?
     private let transfer = Mutex(Transfer())
 
     init(
@@ -82,7 +84,8 @@ final class ResponseCollector: NSObject, URLSessionDataDelegate {
         transfers: DownloadTransfers,
         hop: NetworkLog.Hop?,
         streaming: Bool,
-        allowCaching: Bool = true
+        allowCaching: Bool = true,
+        networkHints: NetworkHints? = nil
     ) {
         self.downloadFolder = downloadFolder
         self.transfers = transfers
@@ -90,6 +93,7 @@ final class ResponseCollector: NSObject, URLSessionDataDelegate {
         self.limit = limit
         self.streaming = streaming
         self.allowCaching = allowCaching
+        self.networkHints = networkHints
     }
 
     func load(_ task: URLSessionDataTask) async throws -> Received {
@@ -259,6 +263,9 @@ final class ResponseCollector: NSObject, URLSessionDataDelegate {
         didFinishCollecting metrics: URLSessionTaskMetrics
     ) {
         hop?.collect(metrics)
+        if networkHints != nil {
+            transfer.withLock { if !$0.closed { $0.metrics = metrics } }
+        }
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
@@ -281,10 +288,14 @@ final class ResponseCollector: NSObject, URLSessionDataDelegate {
                 state.preview = Data()
                 state.approved = nil
                 state.writer = nil
+                state.metrics = nil
             }
             return state
         }
         guard let completed else { return }
+        if completed.error == nil, let metrics = completed.metrics {
+            networkHints?.record(metrics)
+        }
         completed.decision?(.cancel)
         if cancel { task.cancel() }
         if let response = completed.approved {

@@ -62,6 +62,15 @@ package struct ClientHintPolicy: Sendable {
         return allows(hint.featureName, for: target)
     }
 
+    /// A redirect can move an image to a permitted origin. Keep candidate
+    /// widths distinct until the destination is known unless all are denied.
+    package func allowsAnyOrigin(_ hint: ClientHint) -> Bool {
+        let feature = hint.featureName
+        guard origin != nil, inherited?.enabled.contains(feature) != false else { return false }
+        guard let list = declarations[feature] else { return true }
+        return list.all || !list.origins.isEmpty || !list.expressions.isEmpty
+    }
+
     private func allows(_ feature: String, for target: HTTPOrigin) -> Bool {
         guard let origin, inherited?.enabled.contains(feature) != false else { return false }
         if let list = declarations[feature] { return list.matches(target) }

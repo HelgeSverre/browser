@@ -148,6 +148,7 @@ public actor BrowserSession {
     private let session: URLSession
     private var cookieStore = CookieStore()
     private var clientHints = ClientHintStore()
+    private let networkHints = NetworkHints()
     private var preflights = CORSPreflightCache()
     /// Each loader paces its queue using the session's connection setting.
     /// URLSession still manages connections and multiplexing for each host.
@@ -483,7 +484,8 @@ public actor BrowserSession {
     ) async throws -> Transfer {
         let cookieSite = site.flatMap(schemefulSite)
         let requiresHTTPS = kind == .subresource && secureContext?.scheme?.lowercased() == "https"
-        let hints = context ?? (kind == .navigation ? .navigation : nil)
+        var hints = context ?? (kind == .navigation ? .navigation : nil)
+        hints?.network = networkHints
         var restarted = false
         var current = url
         var crossedSite = cookieSite == nil
@@ -566,7 +568,8 @@ public actor BrowserSession {
                     transfers: downloadTransfers,
                     hop: hop,
                     streaming: streaming,
-                    allowCaching: script?.cacheMode != .noStore
+                    allowCaching: script?.cacheMode != .noStore,
+                    networkHints: hints?.network
                 )
                 let task = session.dataTask(with: request)
                 let result = try await collector.load(task)
