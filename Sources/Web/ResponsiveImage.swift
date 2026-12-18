@@ -12,15 +12,18 @@ struct ResponsiveImage: Hashable {
     let sizes: String?
 
     init?(_ node: Node) {
-        guard node.tag == "img", node.namespace == .html, let sources = node["srcset"] else { return nil }
+        guard node.tag == "img", node.namespace == .html,
+            node["srcset"] != nil || (node["sizes"] != nil && node["src"] != nil)
+        else { return nil }
         fallback = node.imageSource
-        srcset = sources
+        srcset = node["srcset"] ?? ""
         sizes = node["sizes"]
     }
 
     struct Candidate {
         let url: String
         let density: Double
+        let imageWidth: Int?
 
         func adjusted(_ image: DecodedImage) -> DecodedImage {
             guard density != 1 else { return image }
@@ -33,9 +36,14 @@ struct ResponsiveImage: Hashable {
         }
     }
 
-    func select(for viewport: LayoutViewport?) -> Candidate? {
+    func select(for viewport: LayoutViewport?, preferences: MediaPreferences) -> Candidate? {
         let scale = viewport?.scale ?? 1
-        let width = sourceSize(in: viewport?.size ?? .zero)
+        let size = viewport?.size ?? .zero
+        // The default 100vw participates in candidate selection. Only a
+        // matching sizes entry can supply a responsive image width hint.
+        let explicit = sourceSize(in: size, preferences: preferences)
+        let width = explicit ?? size.width
+        let imageWidth = explicit.flatMap { Int(exactly: ($0 * scale).rounded(.up)) }
         var best: Candidate?
         var includeFallback = true
         // Prefer the least dense adequate candidate, otherwise the densest.
@@ -48,7 +56,7 @@ struct ResponsiveImage: Hashable {
                     return
                 }
             }
-            best = Candidate(url: url, density: density)
+            best = Candidate(url: url, density: density, imageWidth: imageWidth)
         }
 
         // HTML §4.8.4.3.10. Commas can be part of a URL (including data URLs).
@@ -119,19 +127,21 @@ struct ResponsiveImage: Hashable {
         }
     }
 
-    private func sourceSize(in viewport: CGSize) -> Double {
+    private func sourceSize(in viewport: CGSize, preferences: MediaPreferences) -> Double? {
+        guard let sizes else { return nil }
         let lengths = CSSLength(fontSize: 16, viewport: viewport)
-        for entry in splitTopLevel(sizes ?? "", separator: ",") {
+        for entry in splitTopLevel(sizes, separator: ",") {
             var parts = splitWhitespace(entry)
             guard let length = parts.popLast(), !length.contains("%"),
                 let size = lengths.resolve(length, basis: viewport.width), size >= 0
             else { continue }
             if parts.isEmpty
-                || MediaQuery(parts.joined(separator: " ")).matches(viewportWidth: viewport.width)
+                || MediaQuery(parts.joined(separator: " "), preferences: preferences)
+                    .matches(viewportWidth: viewport.width)
             {
                 return size
             }
         }
-        return viewport.width
+        return nil
     }
 }

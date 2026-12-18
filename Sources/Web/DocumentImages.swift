@@ -10,34 +10,47 @@ final class DocumentImages {
         enum State { case loading, available, broken }
 
         let node: Node
-        let source: String
+        let source: ImageResource<String>
         let url: URL?
         let responsive: ResponsiveImage?
         let candidate: ResponsiveImage.Candidate?
         var state = State.loading
         var naturalSize: CGSize?
 
-        init?(_ node: Node, viewport: LayoutViewport?, base: URLRecord?) {
+        init?(
+            _ node: Node,
+            viewport: LayoutViewport?,
+            base: URLRecord?,
+            resources: Resources,
+            policy: ScriptPolicy
+        ) {
             self.node = node
             responsive = ResponsiveImage(node)
-            candidate = responsive?.select(for: viewport)
+            candidate = responsive?.select(for: viewport, preferences: policy.mediaPreferences)
             guard node["src"] != nil || responsive != nil else { return nil }
-            source = candidate?.url ?? node.imageSource ?? ""
-            url =
-                source.isEmpty || base == nil
-                ? nil : URLRecord.parse(source, base: base).flatMap { URL(string: $0.href) }
+            let address = candidate?.url ?? node.imageSource ?? ""
+            let proposedWidth = candidate?.imageWidth
+            if let base {
+                url =
+                    address.isEmpty
+                    ? nil : URLRecord.parse(address, base: base).flatMap { URL(string: $0.href) }
+            } else {
+                // Without a script realm only opt-in checks need a URL here.
+                url = proposedWidth == nil ? nil : Resources.resolve(address, relativeTo: resources.base)
+            }
+            let width = url.flatMap { resources.negotiatedImageWidth(proposedWidth, for: $0) }
+            source = ImageResource(address, width: width)
         }
 
         func matches(_ node: Node) -> Bool {
             guard node === self.node else { return false }
-            if let responsive { return responsive == ResponsiveImage(node) }
-            return node["srcset"] == nil && source == node["src"]
+            return responsive == ResponsiveImage(node) && (responsive != nil || source.address == node["src"])
         }
     }
 
     private var current: [ObjectIdentifier: Selection] = [:]
     private var modified = Set<ObjectIdentifier>()
-    private var pending: [URL: [Selection]] = [:]
+    private var pending: [ImageResource<URL>: [Selection]] = [:]
     private var events: [(Selection, String)] = []
     private var revision: UInt64?
 
@@ -73,17 +86,33 @@ final class DocumentImages {
         return selection
     }
 
-    func begin(in document: Node, elements: [Node], viewport: LayoutViewport?, base: URLRecord?) -> [String] {
+    func begin(
+        in document: Node,
+        elements: [Node],
+        viewport: LayoutViewport?,
+        base: URLRecord?,
+        resources: Resources,
+        policy: ScriptPolicy
+    ) -> [ImageResource<String>] {
         revision = document.selectorRevision
         return elements.compactMap { node in
-            guard node.tag == "img", node.namespace == .html else { return node.imageSource }
+            guard node.tag == "img", node.namespace == .html else {
+                return node.imageSource.map { ImageResource($0) }
+            }
             let id = ObjectIdentifier(node)
             // Script assignments, including ones made during parsing, use the
             // document loader's policy and share requests with detached images.
-            guard !modified.contains(id), let selection = Selection(node, viewport: viewport, base: base)
+            guard !modified.contains(id),
+                let selection = Selection(
+                    node,
+                    viewport: viewport,
+                    base: base,
+                    resources: resources,
+                    policy: policy
+                )
             else { return nil }
             current[id] = selection
-            return selection.source.isEmpty ? nil : selection.source
+            return selection.source.address.isEmpty ? nil : selection.source
         }
     }
 
@@ -101,14 +130,15 @@ final class DocumentImages {
     func update(
         in bridge: ScriptBridge,
         viewport: LayoutViewport?,
-        cached: (String) -> Bool
+        resources: Resources,
+        cached: (ImageResource<String>) -> Bool
     ) -> Bool {
         guard !modified.isEmpty || revision != bridge.document.selectorRevision else { return false }
         revision = bridge.document.selectorRevision
         let base = bridge.documentBaseURL
         var next: [ObjectIdentifier: Selection] = [:]
-        var groups: [URL: [Selection]] = [:]
-        var order: [URL] = []
+        var groups: [ImageResource<URL>: [Selection]] = [:]
+        var order: [ImageResource<URL>] = []
         var changed = false
         // The realm's wrapper table already owns script-visible detached nodes.
         // No second registry needs to retain discarded subtrees.
@@ -127,7 +157,15 @@ final class DocumentImages {
                 guard previous.state == .loading else { continue }
                 selection = previous
             } else {
-                guard let fresh = Selection(node, viewport: viewport, base: base) else { continue }
+                guard
+                    let fresh = Selection(
+                        node,
+                        viewport: viewport,
+                        base: base,
+                        resources: resources,
+                        policy: bridge.policy
+                    )
+                else { continue }
                 changed = true
                 next[id] = fresh
                 guard let url = fresh.url else {
@@ -141,11 +179,12 @@ final class DocumentImages {
                 selection = fresh
             }
             guard let url = selection.url else { continue }
-            if groups[url] == nil { order.append(url) }
-            if pending[url]?.first?.node === node {
-                groups[url, default: []].insert(selection, at: 0)
+            let request = selection.source.resolved(to: url)
+            if groups[request] == nil { order.append(request) }
+            if pending[request]?.first?.node === node {
+                groups[request, default: []].insert(selection, at: 0)
             } else {
-                groups[url, default: []].append(selection)
+                groups[request, default: []].append(selection)
             }
         }
         modified.removeAll(keepingCapacity: true)
@@ -153,13 +192,15 @@ final class DocumentImages {
         current = next
 
         // Cancel stale owners before reusing their identity for a new URL.
-        for (url, group) in pending where group.first?.node !== groups[url]?.first?.node {
+        for (request, group) in pending where group.first?.node !== groups[request]?.first?.node {
             if let owner = group.first { bridge.scriptLoader.cancelResource(ObjectIdentifier(owner.node)) }
         }
-        for url in order {
-            guard let owner = groups[url]?.first, pending[url]?.first?.node !== owner.node else { continue }
+        for request in order {
+            guard let owner = groups[request]?.first, pending[request]?.first?.node !== owner.node else {
+                continue
+            }
             bridge.scriptLoader.enqueueResource(owner.node) { [policy = bridge.policy] resources in
-                try await resources.image(url, policy: policy)
+                try await resources.image(request.address, policy: policy, imageWidth: request.width)
             }
         }
         pending = groups
@@ -167,8 +208,8 @@ final class DocumentImages {
     }
 
     func finish(_ owner: Node, apply: (Selection) -> Bool) {
-        guard let url = pending.first(where: { $0.value.first?.node === owner })?.key,
-            let group = pending.removeValue(forKey: url)
+        guard let request = pending.first(where: { $0.value.first?.node === owner })?.key,
+            let group = pending.removeValue(forKey: request)
         else { return }
         for selection in group { complete(selection, success: apply(selection)) }
     }

@@ -2236,6 +2236,29 @@ import Web
         #expect(result.frames[ObjectIdentifier(image)]?.size == CGSize(width: 6, height: 4))
     }
 
+    @Test(arguments: ["default", "blocked", "Width", "Sec-CH-Width"])
+    func imageWidthHintsVarySharedRequestsOnlyAfterOptIn(mode: String) async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [ImageWidthProtocol.self]
+        let network = NetworkLog()
+        network.isRecording = true
+        let viewport = LayoutViewport(size: CGSize(width: 101, height: 80), scale: 1.5)
+        let page = try await Page.load(
+            origin.appendingPathComponent(mode),
+            session: BrowserSession(configuration: configuration),
+            viewport: viewport,
+            networkLog: network,
+            waitingFor: .windowLoad()
+        )
+        let enabled = mode == "Width" || mode == "Sec-CH-Width"
+        let widths = enabled ? [17, 17, 153, 1, 2, 2, 31, 17] : Array(repeating: 2, count: 8)
+        #expect(page.title == widths.map(String.init).joined(separator: ","))
+        let result = page.layout(viewport: viewport.size, scale: viewport.scale)
+        let images = page.document.descendants.filter { $0.tag == "img" }
+        #expect(images.compactMap { result.frames[ObjectIdentifier($0)]?.width } == widths.map(CGFloat.init))
+        #expect(network.snapshot.filter { $0.kind == .image }.count == (enabled ? 5 : 1))
+    }
+
     @Test func smallImagesLeaveRoomForLaterScriptLoads() async throws {
         let strips = try (1...72).map { try pngURL(imageContext(width: 1, height: $0)) }
         let later = try pngURL(imageContext(width: 2, height: 3))
@@ -2850,5 +2873,55 @@ import Web
         #expect(iframe.parent?.remove(iframe) == true)
         _ = page.layout(viewport: viewport)
         #expect(try await page.runDueTask(session: BrowserSession(), input: up) == nil)
+    }
+}
+
+private final class ImageWidthProtocol: URLProtocol, @unchecked Sendable {
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func stopLoading() {}
+
+    override func startLoading() {
+        let url = request.url!
+        var headers = ["Content-Type": "text/html"]
+        let body: String
+        if url.lastPathComponent == "tile" {
+            headers = ["Content-Type": "image/svg+xml", "Vary": "Sec-CH-Width, Width"]
+            let hint =
+                request.value(forHTTPHeaderField: "Sec-CH-Width")
+                ?? request.value(forHTTPHeaderField: "Width")
+            let width = hint.flatMap(Int.init) ?? 1
+            body = "<svg xmlns='http://www.w3.org/2000/svg' width='\(width + 1)' height='2'></svg>"
+        } else {
+            switch url.lastPathComponent {
+            case "blocked":
+                headers["Accept-CH"] = "Sec-CH-Width, Width"
+                headers["Permissions-Policy"] = "ch-width=()"
+            case "Width", "Sec-CH-Width": headers["Accept-CH"] = url.lastPathComponent
+            default: break
+            }
+            body = """
+                <style>img { display:block } body { width:200px; background:url(/tile) }</style>
+                <img src="/tile" sizes="10vw">
+                <img srcset="/tile 1x" sizes="(min-width: 100px) calc(8px + 2.25px), 4px">
+                <img src="/tile" sizes="100vw"><img src="/tile" sizes="0px">
+                <img src="/tile"><img src="/tile" sizes="50%, (min-width: 200px) 1px">
+                <script>
+                  for (const size of ["20px", "10vw"]) {
+                    const image = new Image();
+                    image.sizes = size;
+                    image.src = "/tile";
+                    document.body.append(image);
+                  }
+                  window.onload = () => {
+                    document.title = Array.from(document.querySelectorAll("img"), i => i.naturalWidth).join();
+                  };
+                </script>
+                """
+        }
+        let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: headers)!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(body.utf8))
+        client?.urlProtocolDidFinishLoading(self)
     }
 }
