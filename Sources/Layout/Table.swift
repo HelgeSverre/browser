@@ -393,62 +393,70 @@ extension Engine {
         for slot in candidates {
             let widthHint = parseWidthHint(slot.cell, basis: available)
             if case .percentage(let percentage) = widthHint, definiteWidth {
-                let target = budget * percentage / 100 / Double(slot.columnSpan)
+                let target = (budget * percentage / 100 / Double(slot.columnSpan)).layoutUnit(scale: scale)
                 for index in slot.column..<min(minimum.count, slot.column + slot.columnSpan) {
                     percentageTargets[index] = max(percentageTargets[index] ?? 0, target)
                 }
             }
+            let lower: Double
+            let upper: Double
             switch widthHint {
             case .length(let length):
-                grow(&minimum, toFit: length, at: slot.column, span: slot.columnSpan, spacing: spacing)
-                grow(&maximum, toFit: length, at: slot.column, span: slot.columnSpan, spacing: spacing)
+                lower = length
+                upper = length
             case .percentage where !fixed, nil where !fixed:
                 // Round each cell's intrinsic measures up to a layout unit before
                 // sharing them across columns. Glyph advances can lie between units.
-                let minimumContribution = minimumIntrinsicWidth(of: slot.cell, width: available)
+                lower = minimumIntrinsicWidth(of: slot.cell, width: available)
                     .layoutUnit(.up, scale: scale)
-                let maximumContribution = intrinsic(slot.cell, width: available, percentagesAreAuto: true)
+                upper = intrinsic(slot.cell, width: available, percentagesAreAuto: true)
                     .layoutUnit(.up, scale: scale)
-                grow(
-                    &minimum,
-                    toFit: minimumContribution,
-                    at: slot.column,
-                    span: slot.columnSpan,
-                    spacing: spacing
-                )
-                grow(
-                    &maximum,
-                    toFit: max(minimumContribution, maximumContribution),
-                    at: slot.column,
-                    span: slot.columnSpan,
-                    spacing: spacing
-                )
             case .percentage, nil:
-                break
+                continue
             }
+            grow(
+                &minimum,
+                toFit: lower,
+                at: slot.column,
+                span: slot.columnSpan,
+                spacing: spacing,
+                columnScale: scale
+            )
+            grow(
+                &maximum,
+                toFit: max(lower, upper),
+                at: slot.column,
+                span: slot.columnSpan,
+                spacing: spacing,
+                columnScale: scale
+            )
         }
 
         let minimumTotal = minimum.reduce(0, +)
         let maximumTotal = maximum.reduce(0, +)
         var columns = maximum
         if !fixed && budget < maximumTotal {
-            if budget <= minimumTotal {
-                columns = minimum
-            } else {
-                let progress = (budget - minimumTotal) / (maximumTotal - minimumTotal)
-                columns = zip(minimum, maximum).map { lower, upper in
-                    lower + (upper - lower) * progress
-                }
-            }
+            guard budget > minimumTotal else { return minimum }
+            columns = minimum
+            let weights = zip(maximum, minimum).map(-)
+            distribute(
+                budget - minimumTotal,
+                over: columns.indices,
+                into: &columns,
+                weights: weights,
+                scale: scale
+            )
+            return columns
         }
 
-        var extra = definiteWidth ? max(0, budget - columns.reduce(0, +)) : 0
+        var extra = definiteWidth ? max(0, budget - maximumTotal) : 0
         if extra > 0 {
             let needs = columns.indices.map { max(0, (percentageTargets[$0] ?? columns[$0]) - columns[$0]) }
             let totalNeed = needs.reduce(0, +)
             if totalNeed > 0 {
                 let granted = min(extra, totalNeed)
-                for index in columns.indices { columns[index] += granted * needs[index] / totalNeed }
+                let recipients = needs.indices.filter { needs[$0] > 0 }
+                distribute(granted, over: recipients, into: &columns, weights: needs, scale: scale)
                 extra -= granted
             }
         }
@@ -457,13 +465,7 @@ extension Engine {
                 grid.columnHints[$0] == nil && percentageTargets[$0] == nil
             }
             let indices = recipients.isEmpty ? Array(columns.indices) : recipients
-            let weight = indices.reduce(0.0) { $0 + columns[$1] }
-            if weight > 0 {
-                for index in indices { columns[index] += extra * columns[index] / weight }
-            } else {
-                let share = extra / Double(indices.count)
-                for index in indices { columns[index] += share }
-            }
+            distribute(extra, over: indices, into: &columns, weights: columns, scale: scale)
         }
         return columns
     }
@@ -506,12 +508,49 @@ extension Engine {
 
 }
 
-private func grow(_ tracks: inout [Double], toFit width: Double, at start: Int, span: Int, spacing: Double) {
+/// Resolve each share to whole layout units. The last eligible column
+/// absorbs the remainder so the tracks still fill their assigned width.
+private func distribute(
+    _ amount: Double,
+    over indices: some BidirectionalCollection<Int>,
+    into columns: inout [Double],
+    weights: [Double]? = nil,
+    scale: Double
+) {
+    guard let last = indices.last else { return }
+    let total = weights.map { values in indices.reduce(0.0) { $0 + values[$1] } } ?? 0
+    var remaining = amount
+    for index in indices.dropLast() {
+        let share: Double
+        if let weights, total > 0 {
+            share = amount * weights[index] / total
+        } else {
+            share = amount / Double(indices.count)
+        }
+        let allocated = share.layoutUnit(scale: scale)
+        columns[index] += allocated
+        remaining -= allocated
+    }
+    columns[last] += remaining
+}
+
+private func grow(
+    _ tracks: inout [Double],
+    toFit width: Double,
+    at start: Int,
+    span: Int,
+    spacing: Double,
+    columnScale: Double? = nil
+) {
     guard start < tracks.count else { return }
     let end = min(tracks.count, start + span)
     let used = trackSpan(tracks, range: start..<end, gap: spacing)
     let shortage = max(0, width - used)
     guard shortage > 0 else { return }
+    if let columnScale, end - start > 1 {
+        distribute(shortage, over: start..<end, into: &tracks, scale: columnScale)
+        return
+    }
     let share = shortage / Double(end - start)
     for index in start..<end { tracks[index] += share }
 }
