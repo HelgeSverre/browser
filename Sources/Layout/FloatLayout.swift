@@ -29,6 +29,7 @@ extension Engine {
         var y = 0.0
         var adjoining = AdjoiningMargins()
         var inlineRun: [InlineContent] = []
+        var hasInlineFloat = false
         var hasInFlowBox = false
         let collapseStart = inherited != nil && box.border.top == 0 && box.padding.top == 0
         let collapseEnd =
@@ -44,7 +45,7 @@ extension Engine {
                 in: box,
                 y: top,
                 width: width,
-                floats: context.bottom > top ? context : nil
+                floats: hasInlineFloat || context.bottom > top ? context : nil
             )
             if lineHeight > 0 {
                 hasInFlowBox = true
@@ -53,20 +54,17 @@ extension Engine {
                 adjoining = AdjoiningMargins()
             }
             inlineRun.removeAll(keepingCapacity: true)
+            hasInlineFloat = false
         }
 
         func visit(_ child: Box, inlineContext: InlineContext? = nil) {
-            // Float participation is determined before inline collection.
-            // CSS 2.2 blockifies an inline-level floated box, so an inline
-            // `span { float:left }` establishes a block-level float rather
-            // than becoming part of this line's inline formatting context.
             if floatSide(of: child) != nil {
-                flushInlineRun()
                 blockifyFloat(child)
-                // A preceding in-flow end margin moves a following float's
-                // margin box. The float remains out of flow, so retain the
-                // pending margin for a later ordinary sibling.
-                placeFloat(child, in: context, at: y + adjoining.value, height: height)
+                // CSS 2 §10.3.5 sizes a float against the containing block.
+                // Its position depends on the line at its source location.
+                layout(child, width: width, height: height, fitContentWidth: true)
+                inlineRun.append(.float(child))
+                hasInlineFloat = true
                 return
             }
             // CSS 2 §9.2.1.1: an in-flow block splits the surrounding inline
@@ -284,58 +282,21 @@ extension Engine {
 }
 
 extension Engine {
-    fileprivate func placeFloat(
-        _ child: Box,
-        in context: FloatContext,
-        at initialY: Double,
-        height: Double?
-    ) {
+    func placeFloat(_ child: Box, in context: FloatContext, at initialY: Double) {
         guard let side = floatSide(of: child) else { return }
-        let margin = preparedMargin(of: child, available: context.width)
+        let margin = child.margin
+        let outerWidth = child.frame.width + margin.horizontal
         var y = context.cleared(initialY, by: clearMode(of: child))
 
-        while true {
-            let span = context.span(at: y, lineHeight: max(1, child.lineHeight))
-            let availableContent = max(0, span.width - margin.horizontal)
-            let preferred = floatOuterWidth(child, available: span.width, containingWidth: context.width)
-            if preferred > span.width, span.width < context.width, let next = context.nextBottom(after: y) {
-                y = next
-            } else {
-                layout(
-                    child,
-                    width: availableContent,
-                    height: height,
-                    forcedWidth: max(0, preferred - margin.horizontal)
-                )
-                let outerWidth = Double(child.frame.width) + margin.horizontal
-                let x: Double
-                switch side {
-                case .left: x = span.left + margin.left
-                case .right: x = span.right - outerWidth + margin.left
-                }
-                child.frame.origin = CGPoint(x: x, y: y + margin.top)
-                let marginBox = CGRect(
-                    x: child.frame.minX - margin.left,
-                    y: child.frame.minY - margin.top,
-                    width: child.frame.width + margin.horizontal,
-                    height: child.frame.height + margin.vertical
-                )
-                context.add(FloatRecord(side: side, marginBox: marginBox))
-                return
-            }
+        var span = context.span(at: y, lineHeight: child.lineHeight)
+        while outerWidth > span.width, span.width < context.width, let next = context.nextBottom(after: y) {
+            y = next
+            span = context.span(at: y, lineHeight: child.lineHeight)
         }
-    }
-
-    fileprivate func floatOuterWidth(_ child: Box, available: Double, containingWidth: Double) -> Double {
-        if let specified = child.dimension("width", containingWidth) {
-            return specified + child.margin.horizontal
-        }
-        // The full preferred width is an intentionally conservative substitute
-        // for min/max-content sizing until independent intrinsic contributions
-        // are represented. Clamping it produces the CSS shrink-to-fit result
-        // for normal text, images, and legacy fixed-width descendants.
-        let preferred = intrinsic(child, width: max(containingWidth, 1)) + child.margin.horizontal
-        return min(max(0, available), max(0, preferred))
+        let x = side == .left ? span.left : span.right - outerWidth
+        child.frame.origin = CGPoint(x: x + margin.left, y: y + margin.top)
+        let marginBox = CGRect(x: x, y: y, width: outerWidth, height: child.frame.height + margin.vertical)
+        context.add(FloatRecord(side: side, marginBox: marginBox))
     }
 
     fileprivate func preparedMargin(of child: Box, available: Double) -> Edges {

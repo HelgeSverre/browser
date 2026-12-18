@@ -270,6 +270,8 @@ extension Engine {
 
         for child in children {
             switch child {
+            case .float(let box):
+                output.addFloat(box)
             case .edge(let edge, let context):
                 output.add(.edge(edge, context: context))
             case .box(let item, let context):
@@ -444,6 +446,7 @@ private enum InlinePiece {
 }
 
 enum InlineContent {
+    case float(Box)
     case box(Box, InlineContext?)
     case edge(InlineEdge, InlineContext)
 }
@@ -614,6 +617,7 @@ private struct InlineLineAccumulator {
     var cursor: Double
     private(set) var maxLineEnd = 0.0
     private let floats: Engine.FloatContext?
+    private var deferredFloats: [Box] = []
     private var left = 0.0
     private var width: Double
     private let wrapStyle: WrapStyle
@@ -645,6 +649,22 @@ private struct InlineLineAccumulator {
         let span = floats.span(at: cursor, lineHeight: container.lineHeight)
         left = span.left
         width = span.width
+    }
+
+    // CSS 2 §9.5: a fitting float shortens the current line, including
+    // content before it. A wider float waits for the line's final height,
+    // leaving room for following text. Later floats must wait with it.
+    mutating func addFloat(_ box: Box) {
+        guard let floats else { preconditionFailure("Float requires a formatting context") }
+        let occupied = used - (trailingCollapsedSpace?.advance ?? 0)
+        if !deferredFloats.isEmpty
+            || (!items.isEmpty && occupied + box.frame.width + box.margin.horizontal > width)
+        {
+            deferredFloats.append(box)
+        } else {
+            engine.placeFloat(box, in: floats, at: cursor)
+            updateSpan()
+        }
     }
 
     mutating func add(_ item: InlineItem) {
@@ -811,6 +831,10 @@ private struct InlineLineAccumulator {
             paintPending()
         } else if reason == .forced || !items.isEmpty {
             paintCurrentLine()
+            if let floats, !deferredFloats.isEmpty {
+                for box in deferredFloats { engine.placeFloat(box, in: floats, at: cursor) }
+                deferredFloats.removeAll(keepingCapacity: true)
+            }
             if reason != .end { updateSpan() }
         }
         if reason == .end { transition(to: []) }
@@ -1479,13 +1503,19 @@ private struct InlineLineAccumulator {
         used += width
     }
 
-    private mutating func discardTrailingCollapsedSpace() {
+    private var trailingCollapsedSpace: (index: Int, advance: Double)? {
         guard let index = items.lastIndex(where: { !$0.isClosingEdge }),
             items[index].isSpace, engine.whitespaceMode(of: items[index].box).collapses
-        else { return }
-        let last = items.remove(at: index)
+        else { return nil }
+        let last = items[index]
         let previous = items[..<index].last { !$0.joinsText }?.text
-        used -= measure(last) + engine.kerning(from: previous, to: last.text)
+        return (index, measure(last) + engine.kerning(from: previous, to: last.text))
+    }
+
+    private mutating func discardTrailingCollapsedSpace() {
+        guard let space = trailingCollapsedSpace else { return }
+        items.remove(at: space.index)
+        used -= space.advance
     }
 
     private func breakText(_ text: String, box: Box, width: Double, indent: Double) -> [String] {
