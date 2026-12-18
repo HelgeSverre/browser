@@ -96,6 +96,10 @@ final class ClientGeometry {
         currentLayout()?.resizeBoxes(for: targets) ?? [:]
     }
 
+    func generatedSize(for node: Node, pseudoElement: String) -> CGSize? {
+        currentLayout()?.generatedSize(for: node, pseudoElement: pseudoElement)
+    }
+
     func frameViewports() -> [ObjectIdentifier: LayoutViewport] {
         currentLayout()?.embeddedViewports() ?? [:]
     }
