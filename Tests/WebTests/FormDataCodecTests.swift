@@ -72,11 +72,14 @@ struct FormDataCodecTests {
             const fields = new FormData();
             fields.append('a\r"', "b\nc");
             fields.append('f', new File(["x\ry"], 'z\n"'));
+            fields.append("g", new File([], "\u0301p\\q"));
             const text = await new Response(fields).text();
+            const file = (await new Response(fields).formData()).get("g");
             return [text.includes('name="a%0D%0A%22"\r\n\r\nb\r\nc\r\n'),
-              text.includes('filename="z%0A%22"\r\nContent-Type: application/octet-stream\r\n\r\nx\ry\r\n')].join();
+              text.includes('filename="z%0A%22"\r\nContent-Type: application/octet-stream\r\n\r\nx\ry\r\n'),
+              file.name === "\u0301p\\q"].join();
             """#
         )
-        #expect(result == "true,true")
+        #expect(result == "true,true,true")
     }
 }
