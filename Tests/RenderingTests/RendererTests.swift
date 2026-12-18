@@ -484,16 +484,21 @@ final class RendererTests: XCTestCase {
         XCTAssertEqual(pixel(image, x: 90, y: 10), [255, 255, 255, 255])
     }
 
-    func testFixedDescendantPaintAndHitsUseTheEnclosingStackingContext() throws {
-        for (ancestor, fixed, sibling, onTop) in [
-            ("", "", "", true),
-            ("overflow:hidden", "", "", true),
-            ("float:left", "", "", true),
-            ("clip-path:inset(0)", "", "", false),
-            ("", "", "position:relative", false),
-            ("position:relative", "z-index:2", "position:relative;z-index:1", true),
-            ("position:relative;z-index:0", "z-index:2", "position:relative;z-index:1", false),
-            ("opacity:0.5", "z-index:2", "position:relative;z-index:1", false),
+    func testPositionedDescendantPaintAndHitsUseTheEnclosingStackingContext() throws {
+        for (ancestor, position, sibling, onTop) in [
+            ("", "fixed", "", true),
+            ("overflow:hidden", "fixed", "", true),
+            ("float:left", "fixed", "", true),
+            ("clip-path:inset(0)", "fixed", "", false),
+            ("", "fixed", "position:relative", false),
+            ("position:relative", "fixed;z-index:2", "position:relative;z-index:1", true),
+            ("position:relative;z-index:0", "fixed;z-index:2", "position:relative;z-index:1", false),
+            ("opacity:0.5", "fixed;z-index:2", "position:relative;z-index:1", false),
+            ("", "absolute", "", true),
+            ("position:relative;overflow:hidden", "absolute", "", false),
+            ("", "absolute;z-index:-1", "", false),
+            ("position:relative", "absolute;z-index:2", "position:relative;z-index:1", true),
+            ("position:relative;z-index:0", "absolute;z-index:2", "position:relative;z-index:1", false),
         ] {
             let document = HTMLParser.parse("<section><div><a href='/a'></a></div></section><aside></aside>")
             let target = try XCTUnwrap(document.descendants.first { $0.tag == (onTop ? "a" : "aside") })
@@ -502,19 +507,20 @@ final class RendererTests: XCTestCase {
                 css: """
                     body { margin:0 }
                     section { \(ancestor) }
-                    a { display:block; position:fixed; left:2px; top:3px; width:8px; height:6px;
-                        background:lime; \(fixed) }
+                    a { display:block; position:\(position); left:2px; top:3px; width:8px; height:6px;
+                        background:lime }
                     aside { height:80px; background:red; \(sibling) }
                     """,
                 viewport: CGSize(width: 16, height: 16),
                 images: [:],
                 fonts: [:]
             )
-            for scroll in [0.0, 40.0] {
+            for scroll in position.hasPrefix("fixed") ? [0.0, 40.0] : [0.0] {
                 let result = engine.paint(scroll: scroll)
                 let image = try SoftwareRenderer.render(result.displayList)
                 let hit = result.hitRegions.last { $0.contains(CGPoint(x: 5, y: 6)) }
-                let scenario = "ancestor=\(ancestor), fixed=\(fixed), sibling=\(sibling), scroll=\(scroll)"
+                let scenario =
+                    "ancestor=\(ancestor), position=\(position), sibling=\(sibling), scroll=\(scroll)"
                 XCTAssertEqual(
                     pixel(image, x: 5, y: 6),
                     onTop ? [0, 255, 0, 255] : [255, 0, 0, 255],

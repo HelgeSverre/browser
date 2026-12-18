@@ -666,6 +666,7 @@ final class Box {
             engine.hasFixedBoxes = true
         default: positioning = .other
         }
+        if positioning != .static || style["z-index"] != nil { engine.hasPositionedBoxes = true }
         let parentSize = parent?.fontSize ?? 16
         let size =
             CSSLength(fontSize: parentSize, viewport: engine.viewport)
@@ -762,6 +763,7 @@ final class Engine {
     let scrollOffsets: ElementScrollOffsets
     private(set) var hasScrollContainers = false
     fileprivate var hasFixedBoxes = false
+    fileprivate var hasPositionedBoxes = false
     private(set) var positionedOrder: PositionedOrder?
     var fonts: FontBook
     var requestFonts: ((Set<String>) -> Void)?
@@ -818,6 +820,7 @@ final class Engine {
         if parent == nil {
             inlineOutlines.removeAll(keepingCapacity: true)
             hasFixedBoxes = false
+            hasPositionedBoxes = false
         }
         let cascaded = cascadedStyle(for: node, parent: parent)
         let responsiveFont = hasViewportTypography(cascaded)
@@ -1038,7 +1041,7 @@ final class Engine {
             return false
         }
         // Opacity and filter can change stacking contexts without reflow.
-        if parent == nil, hasFixedBoxes { positionedOrder = PositionedOrder(root: box) }
+        if parent == nil, hasPositionedBoxes { positionedOrder = PositionedOrder(root: box) }
         return true
     }
 
@@ -1210,7 +1213,7 @@ final class Engine {
         hasScrollContainers = false
         layout(root, width: viewport.width, height: viewport.height)
         if hasFixedBoxes { positionFixedBoxes(in: root) }
-        positionedOrder = hasFixedBoxes ? PositionedOrder(root: root) : nil
+        positionedOrder = hasPositionedBoxes ? PositionedOrder(root: root) : nil
         columnMinimums.removeAll(keepingCapacity: true)
         // Flex and grid can measure an item several times. Clamp positions only
         // against the final geometry, never against a speculative measurement.
