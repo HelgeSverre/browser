@@ -540,6 +540,54 @@ import Testing
         )
     }
 
+    @Test func adjacentInsertionReportsTheFragmentAndSubsequentMoveInOrder() async throws {
+        try await check(
+            "<b></b><i></i>",
+            #"""
+            const [first, last] = root.children;
+            const observer = new MutationObserver(() => {});
+            observer.observe(root, {childList: true, subtree: true});
+            first.insertAdjacentHTML("afterEND", "a<em>b</em>");
+            const text = first.nextSibling, em = last.previousSibling;
+            check(last.insertAdjacentElement("afterbegin", em) === em, "move");
+            last.insertAdjacentText("beforeend", "<\uD800");
+            const records = observer.takeRecords();
+            check(records.length === 4 && records[0].previousSibling === first &&
+              records[0].nextSibling === last && records[0].addedNodes.length === 2 &&
+              records[0].addedNodes[0] === text && records[0].addedNodes[1] === em, "fragment");
+            check(records[1].target === root && records[1].removedNodes[0] === em &&
+              records[2].target === last && records[2].addedNodes[0] === em &&
+              records[3].previousSibling === em && last.lastChild.data === "<\uD800", "order");
+            check(rejects("TypeError", () => first.insertAdjacentElement("bad", text)) &&
+              rejects("TypeError", () => first.insertAdjacentHTML("bad", Symbol())) &&
+              rejects("TypeError", () => first.insertAdjacentText.call(text, "afterend", "")) &&
+              !observer.takeRecords().length, "conversion before syntax checks");
+            """#
+        )
+    }
+
+    @Test func adjacentMarkupUsesTheParentAfterConversionAndInsertsIntoTheTarget() async throws {
+        try await check(
+            "<table></table><template>original</template>",
+            """
+            const [table, template] = root.children;
+            table.insertAdjacentHTML("beforeend", "<td>one");
+            const row = table.firstChild.firstChild;
+            row.insertAdjacentHTML("afterend", "<tr><td>two");
+            check(row.nextSibling.firstChild.textContent === "two", "table section");
+            const fragment = document.createDocumentFragment();
+            row.insertAdjacentHTML("beforebegin", {
+              toString() { fragment.append(row); return "<b>moved</b>"; }
+            });
+            check(fragment.firstChild.tagName === "B" && row.previousSibling === fragment.firstChild,
+              "converted parent");
+            template.insertAdjacentHTML("afterbegin", "<i>new</i>");
+            check(template.firstChild.textContent === "new" &&
+              template.content.textContent === "original", "template light tree");
+            """
+        )
+    }
+
     @Test func innerHTMLParsesInTheElementsContext() async throws {
         try await check(
             "<table></table><svg></svg><textarea></textarea><style></style>",
