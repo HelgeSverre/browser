@@ -23,6 +23,7 @@ struct RealmSnapshot: Sendable {
     let instances: [String: Properties]
     let sampleErrors: [String: String]
     let sampleMismatches: [String: String]
+    var prototypeParents: [String: [String]] = [:]
 }
 
 enum RealmProbe {
@@ -44,22 +45,27 @@ enum RealmProbe {
             interfaces: interfaces,
             samples: samples ?? InstanceSamples.expressions(worker: worker)
         )
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.protocolClasses = [OfflineProtocol.self]
-        let session = BrowserSession(configuration: configuration)
+        let session = BrowserSession(configuration: offlineConfiguration())
         let origin = URL(string: secure ? "https://probe.test/" : "http://probe.test/")!
-        let owner =
-            worker
-            ? """
-            (() => {
-                const probe = new Worker("probe.js");
-                probe.onmessage = event => document.body.setAttribute("data-result", event.data);
-                probe.onerror = probe.onmessageerror = event => {
-                    document.body.setAttribute("data-error", event.message || event.type);
-                };
-            })();
-            """
-            : "document.body.setAttribute('data-result', \(source));"
+        let owner: String
+        if worker {
+            owner = """
+                (() => {
+                    const probe = new Worker("probe.js");
+                    probe.onmessage = event => document.body.setAttribute("data-result", event.data);
+                    probe.onerror = probe.onmessageerror = event => {
+                        document.body.setAttribute("data-error", event.message || event.type);
+                    };
+                })();
+                """
+        } else {
+            owner = """
+                const collectWindowProbe = (() => {
+                    \(samples == nil ? InstanceSamples.windowTasks : "")
+                    return () => document.body.setAttribute("data-result", \(source));
+                })();
+                """
+        }
         let page = Page(html: "<!doctype html><body><script>\(owner)</script>", url: origin)
         defer { page.close() }
         page.workerScriptLoader = { url in
@@ -85,6 +91,17 @@ enum RealmProbe {
                     break
                 }
             }
+        } else {
+            if samples == nil {
+                // One paint queues the initial observer entries. Drain only ready tasks,
+                // so absent callbacks become sample errors without waiting for a timer.
+                _ = page.layout(viewport: CGSize(width: 320, height: 240))
+                while let deadline = page.nextTaskDeadline, deadline <= .now {
+                    try Task.checkCancellation()
+                    _ = try await page.runDueTask(session: session)
+                }
+            }
+            _ = try await page.evaluateConsole("collectWindowProbe()", in: page.console, session: session)
         }
         guard let result = body?.attributes["data-result"], !result.isEmpty else {
             throw Failure.noResult(
@@ -94,6 +111,12 @@ enum RealmProbe {
         let decoded = try JSONDecoder().decode(Reply.self, from: Data(result.utf8))
         guard decoded.secure == secure else { throw Failure.wrongSecurityContext }
         return decoded.snapshot(worker: worker, interfaces: interfaces)
+    }
+
+    static func offlineConfiguration() -> URLSessionConfiguration {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [OfflineProtocol.self]
+        return configuration
     }
 
     private final class OfflineProtocol: URLProtocol, @unchecked Sendable {
@@ -136,6 +159,10 @@ enum RealmProbe {
             }
             var globals = properties(global)
             let namespaces = statics.mapValues(properties)
+            let names = Dictionary(grouping: prototypes.keys, by: { prototypes[$0]! })
+            let parents = prototypes.mapValues { id in
+                objects[id].parent.flatMap { names[$0]?.sorted() } ?? []
+            }
             // Keep a namespaced interface at its qualified path, even when it is
             // exposed as an accessor and therefore has no traversable data value.
             for path in interfaces {
@@ -152,7 +179,8 @@ enum RealmProbe {
                 prototypes: prototypes.mapValues(properties),
                 instances: instances.mapValues(properties),
                 sampleErrors: sampleErrors,
-                sampleMismatches: sampleMismatches
+                sampleMismatches: sampleMismatches,
+                prototypeParents: parents
             )
         }
     }
@@ -189,7 +217,9 @@ enum RealmProbe {
                         if (d) properties[name] = !("value" in d) ? "accessor" :
                             d.value === null ? "null" : typeof d.value;
                     }
-                    const parent = record(Object.getPrototypeOf(value));
+                    // Object.prototype.toString, for example, provides no evidence of an IDL stringifier.
+                    const proto = Object.getPrototypeOf(value);
+                    const parent = proto === Object.prototype || proto === Function.prototype ? null : record(proto);
                     const id = objects.length;
                     objects.push({ properties, parent });
                     ids.set(value, id);

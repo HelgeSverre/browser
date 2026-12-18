@@ -1,14 +1,38 @@
 import DOM
 
-/// Expressions share a fresh realm. Use detached objects and synchronous factories
-/// so each sample works in any order. The probe checks the resulting prototype chain.
+/// Expressions share a fresh realm. Prefer detached objects and synchronous factories.
+/// Only the Window callbacks below need an initial paint or history task.
 enum InstanceSamples {
+    static let windowTasks = """
+        const captured = Object.create(null);
+        function capture(name, start) {
+            try { start(value => captured[name] = () => value); }
+            catch (error) { captured[name] = () => { throw error; }; }
+        }
+        for (const name of ["ResizeObserver", "IntersectionObserver"]) {
+            capture(name, save => {
+                if (typeof globalThis[name] !== "function") return;
+                const observer = new globalThis[name](entries => {
+                    observer.disconnect();
+                    save(entries[0]);
+                });
+                observer.observe(document.body);
+            });
+        }
+        capture("popstate", save => {
+            addEventListener("popstate", save, {once: true});
+            history.pushState(null, "");
+            history.back();
+        });
+        """
+
     static func expressions(worker: Bool) -> [String: String] {
         var samples = [
             "Crypto": "globalThis.crypto",
             "SubtleCrypto": "globalThis.crypto?.subtle",
             "Performance": "globalThis.performance",
             "PerformanceMark": construct("PerformanceMark", "'sample'"),
+            "File": construct("File", "[], 'sample.txt'"),
             "AbortSignal": "(\(construct("AbortController")))?.signal",
             "URL": construct("URL", "'about:blank'"),
             "Request": construct("Request", "'about:blank'"),
@@ -18,13 +42,33 @@ enum InstanceSamples {
         ]
         for name in [
             "AbortController", "Blob", "DOMException", "DOMRect", "DOMRectReadOnly", "EventTarget",
-            "FormData", "Headers", "Response", "TextDecoder", "TextEncoder", "URLSearchParams",
+            "FileReader", "FormData", "Headers", "MessageChannel", "Response", "TextDecoder", "TextEncoder",
+            "URLSearchParams",
             "XMLHttpRequest",
         ] {
             samples[name] = construct(name)
         }
         samples["XMLHttpRequestEventTarget"] = samples["XMLHttpRequest"]
         samples["PerformanceEntry"] = samples["PerformanceMark"]
+        samples["MessagePort"] = "(\(construct("MessageChannel")))?.port1"
+        samples["BroadcastChannel"] =
+            "(() => { const channel = \(construct("BroadcastChannel", "'sample'")); channel?.close(); return channel; })()"
+        let bytes = construct("ReadableStream", "{type: 'bytes', start(c) { controller = c; }}")
+        samples["ReadableByteStreamController"] = "(() => { let controller; \(bytes); return controller; })()"
+        samples["ReadableStreamBYOBReader"] =
+            "(\(construct("ReadableStream", "{type: 'bytes'}")))?.getReader({mode: 'byob'})"
+        samples["ReadableStreamBYOBRequest"] = """
+            (() => {
+                let controller;
+                const stream = \(bytes);
+                if (!stream) return;
+                const reader = stream.getReader({mode: 'byob'});
+                reader.read(new Uint8Array(1));
+                const request = controller.byobRequest;
+                reader.cancel();
+                return request;
+            })()
+            """
         for strategy in ["CountQueuingStrategy", "ByteLengthQueuingStrategy"] {
             samples[strategy] = construct(strategy, "{highWaterMark: 1}")
         }
@@ -47,6 +91,7 @@ enum InstanceSamples {
 
         var events = ["Event", "CustomEvent", "MessageEvent", "ErrorEvent", "ProgressEvent"]
         if worker {
+            samples["FileReaderSync"] = construct("FileReaderSync")
             samples["WorkerGlobalScope"] = "globalThis"
             samples["DedicatedWorkerGlobalScope"] = "globalThis"
             samples["WorkerNavigator"] = "globalThis.navigator"
@@ -70,6 +115,29 @@ enum InstanceSamples {
     }
 
     private static func addWindowSamples(to samples: inout [String: String]) {
+        samples["Worker"] = """
+            (() => {
+                const worker = \(construct("Worker", "'sample.js'"));
+                worker?.terminate();
+                return worker;
+            })()
+            """
+        samples["ResizeObserverEntry"] = "captured.ResizeObserver?.()"
+        samples["ResizeObserverSize"] = "captured.ResizeObserver?.()?.contentBoxSize?.[0]"
+        samples["IntersectionObserverEntry"] = "captured.IntersectionObserver?.()"
+        samples["PopStateEvent"] = "captured.popstate?.()"
+        samples["MutationRecord"] = """
+            (() => {
+                const observer = \(construct("MutationObserver", "() => {}"));
+                if (!observer) return;
+                const target = document.createElement('div');
+                observer.observe(target, {childList: true});
+                target.appendChild(document.createTextNode('a'));
+                const record = observer.takeRecords()[0];
+                observer.disconnect();
+                return record;
+            })()
+            """
         samples["Window"] = "globalThis"
         samples["Navigator"] = "globalThis.navigator"
         samples["History"] = "globalThis.history"
@@ -100,7 +168,7 @@ enum InstanceSamples {
         samples["NamedNodeMap"] = "\(element)?.attributes"
         samples["NodeList"] = "\(element)?.childNodes"
         samples["HTMLCollection"] = "\(element)?.children"
-        samples["DOMTokenList"] = "\(element)?.classList"
+        samples["DOMTokenList"] = "\(document)?.createElement?.('script')?.blocking ?? \(element)?.classList"
         samples["DOMStringMap"] = "\(element)?.dataset"
         samples["DOMRectList"] = "\(element)?.getClientRects?.()"
         samples["TreeWalker"] = "\(document)?.createTreeWalker?.(\(document))"
