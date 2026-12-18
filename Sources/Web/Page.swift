@@ -791,11 +791,7 @@ public final class Page {
             inlineFrameContext.allowsForms && sandboxPolicies.allSatisfy { $0.contains("allow-forms") }
         document.submitForm = { [weak self] form, trigger in
             guard let self else { return }
-            do {
-                try planSubmission(form, trigger: trigger)
-            } catch {
-                recordRuntimeFailure(error)
-            }
+            performScriptOperation { try planSubmission(form, trigger: trigger) }
         }
         sandboxedOrigin =
             inlineFrameContext.sandboxedOrigin
