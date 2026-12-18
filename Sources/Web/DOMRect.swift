@@ -4,7 +4,7 @@ import Layout
 
 /// Geometry Interfaces stores signed dimensions. The derived edges follow edits
 /// to mutable DOMRects without changing layout or another caller's snapshot.
-private final class Rectangle {
+private struct Rectangle: Sendable {
     var x: Double
     var y: Double
     var width: Double
@@ -24,11 +24,20 @@ private final class Rectangle {
         self.readOnly = readOnly
     }
 
+    /// A setter replaces the snapshot on one wrapper, leaving any already
+    /// serialized values and wrappers in other realms unchanged.
+    final class Snapshot: JSImmutableClone {
+        let value: Rectangle
+        var structuredCloneByteCount: Int { 4 * MemoryLayout<Double>.size }
+
+        init(_ value: Rectangle) { self.value = value }
+    }
+
     static func from(_ receiver: JSValue, mutable: Bool = false) throws -> Rectangle {
-        guard case .object(let object) = receiver, let rect = object.hostState as? Rectangle,
-            !mutable || !rect.readOnly
+        guard case .object(let object) = receiver, let rect = object.hostState as? Snapshot,
+            !mutable || !rect.value.readOnly
         else { throw JSError.type("Expected a rectangle") }
-        return rect
+        return rect.value
     }
 }
 
@@ -50,9 +59,9 @@ struct RectangleInterfaces {
     private let mutable: JSObject
     private let list: JSObject
 
-    init(_ context: JSContext) {
-        self.context = context
-        let fields: [(String, ReferenceWritableKeyPath<Rectangle, Double>)] = [
+    @discardableResult
+    static func install(in context: JSContext) -> (immutable: JSObject, mutable: JSObject) {
+        let fields: [(String, WritableKeyPath<Rectangle, Double>)] = [
             ("x", \.x), ("y", \.y), ("width", \.width), ("height", \.height),
         ]
         let properties: [(String, KeyPath<Rectangle, Double>)] =
@@ -64,12 +73,12 @@ struct RectangleInterfaces {
             let interface = context.installHostInterface(name, length: 0, inheriting: parent) {
                 [weak context] object, arguments in
                 guard let context else { return }
-                let rect = Rectangle(.zero, readOnly: readOnly)
+                var rect = Rectangle(.zero, readOnly: readOnly)
                 for ((_, field), argument) in zip(fields, arguments) {
                     if case .undefined = argument { continue }
                     rect[keyPath: field] = try context.number(argument)
                 }
-                object.hostState = rect
+                object.hostState = Rectangle.Snapshot(rect)
             }
             let prototype = interface.prototype
             if case .object(let constructor) = prototype["constructor"] {
@@ -79,7 +88,7 @@ struct RectangleInterfaces {
                     context.makeHostFunction("fromRect", length: 0) {
                         [weak context, weak prototype] arguments in
                         guard let context, let prototype else { return .undefined }
-                        let rect = Rectangle(.zero, readOnly: readOnly)
+                        var rect = Rectangle(.zero, readOnly: readOnly)
                         let input = arguments.first ?? .undefined
                         switch input {
                         case .undefined, .null: break
@@ -92,7 +101,7 @@ struct RectangleInterfaces {
                         default: throw JSError.type("Expected a rectangle dictionary")
                         }
                         let object = context.makeHostObject(prototype: prototype)
-                        object.hostState = rect
+                        object.hostState = Rectangle.Snapshot(rect)
                         return .object(object)
                     }
                 )
@@ -100,7 +109,7 @@ struct RectangleInterfaces {
             return interface
         }
         let base = install("DOMRectReadOnly")
-        immutable = base.prototype
+        let immutable = base.prototype
         for (name, property) in properties {
             base.getter(name) { .number(try Rectangle.from($0)[keyPath: property]) }
         }
@@ -111,18 +120,32 @@ struct RectangleInterfaces {
             return .object(object)
         }
         let derived = install("DOMRect", parent: immutable)
-        mutable = derived.prototype
+        let mutable = derived.prototype
+        context.registerClonePrototype(for: Rectangle.Snapshot.self) {
+            $0.value.readOnly ? immutable : mutable
+        }
         for (name, field) in fields {
             derived.accessor(
                 name,
                 get: { .number(try Rectangle.from($0, mutable: true)[keyPath: field]) },
                 set: { [weak context] receiver, value in
-                    let rect = try Rectangle.from(receiver, mutable: true)
-                    guard let context else { return }
-                    rect[keyPath: field] = try context.number(value)
+                    _ = try Rectangle.from(receiver, mutable: true)
+                    guard let context, case .object(let object) = receiver else { return }
+                    // Converting a value may run script that edits another coordinate.
+                    let number = try context.number(value)
+                    var rect = try Rectangle.from(receiver)
+                    rect[keyPath: field] = number
+                    object.hostState = Rectangle.Snapshot(rect)
                 }
             )
         }
+        return (immutable, mutable)
+    }
+
+    init(_ context: JSContext) {
+        self.context = context
+        (immutable, mutable) = Self.install(in: context)
+        context.installGlobalAlias("SVGRect", for: mutable)
         list = context.installHostInterface("DOMRectList") { interface in
             interface.getter("length") { .number(Double(try RectangleList.from($0).count)) }
             interface.method("item", length: 1) { [weak context] receiver, arguments in
@@ -138,7 +161,7 @@ struct RectangleInterfaces {
 
     func rectangle(_ frame: CGRect, readOnly: Bool = false) -> JSValue {
         let object = context.makeHostObject(prototype: readOnly ? immutable : mutable)
-        object.hostState = Rectangle(frame, readOnly: readOnly)
+        object.hostState = Rectangle.Snapshot(Rectangle(frame, readOnly: readOnly))
         return .object(object)
     }
 

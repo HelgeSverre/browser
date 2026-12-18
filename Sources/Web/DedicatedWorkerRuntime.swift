@@ -268,6 +268,7 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
                 inheriting: interfaces.targetPrototype
             )
             context.installGlobalInterface("DedicatedWorkerGlobalScope", inheriting: scope)
+            RectangleInterfaces.install(in: context)
             let shared = WebGlobals.installShared(
                 in: context,
                 events: interfaces,
