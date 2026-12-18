@@ -295,11 +295,13 @@ public struct StyleSheet: Sendable {
     }
 
     package func opacityAnimations(
-        for node: Node, style: [String: String], pseudoElement: String? = nil
-    ) -> [OpacityAnimation] {
+        for node: Node,
+        style: [String: String],
+        pseudoElement: String? = nil
+    ) -> (rules: [OpacityAnimation], suppressed: Bool) {
         guard let names = style["animation-name"], names.lowercased() != "none",
             style["display"]?.lowercased() != "none"
-        else { return [] }
+        else { return ([], false) }
         // Animation declarations lose to !important. The computed string alone
         // cannot tell us the priority or the tree scope of the winning name.
         let matched = match(node, pseudoElement: pseudoElement)
@@ -310,17 +312,18 @@ public struct StyleSheet: Sendable {
             candidates["opacity", default: []] += resets
             candidates["animation-name", default: []] += resets
         }
-        guard Candidate.winner(candidates["opacity"] ?? [])?.important != true else { return [] }
+        let suppressed = Candidate.winner(candidates["opacity"] ?? [])?.important == true
         var scope = matched.scope
         if Candidate.winner(candidates["animation-name"] ?? [])?.fromHost == true {
             scope = node.shadowRoot.map(ObjectIdentifier.init)
         }
         let sheet = scope.flatMap { shadowSheets[$0] } ?? self
-        return Self.animations(
+        let rules = Self.animations(
             style: style,
             rules: sheet.keyframes,
             registrations: sheet.registeredProperties
         )
+        return (rules, suppressed)
     }
 
     /// Selector matches depend on the DOM. Keep them separate from media

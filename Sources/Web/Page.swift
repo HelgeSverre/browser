@@ -57,6 +57,7 @@ public final class Page {
     private var viewportWidth: Double = 0
     private var computedStyleInputs: (selectors: UInt64, sheets: UInt64, width: Double) = (0, 0, 0)
     private var computedStyles: [ObjectIdentifier: [String: String]] = [:]
+    private var hiddenStyleRoots = Set<ObjectIdentifier>()
     private let scrollOffsets = ElementScrollOffsets()
     package var workerScriptLoader: WorkerScriptLoader?
     private(set) var framePolicy: ScriptPolicy?
@@ -174,16 +175,19 @@ public final class Page {
         let inputs = (document.selectorRevision, authorSheets.revision, viewportWidth)
         if computedStyleInputs != inputs {
             computedStyles.removeAll(keepingCapacity: true)
+            hiddenStyleRoots.removeAll(keepingCapacity: true)
             computedStyleInputs = inputs
         }
         let id = ObjectIdentifier(node)
         if let cached = computedStyles[id] { return timeline.computedStyle(for: node, base: cached) }
         var inherited: [String: String] = [:]
         let sheet = styleSheet
-        var displayed = true
+        var hiddenRoot: Node?
         for ancestor in node.flatTreeElementAncestors.reversed() {
             inherited = sheet.style(for: ancestor, inheriting: inherited)
-            if inherited["display"] == "none" || ancestor["hidden"] != nil { displayed = false }
+            if hiddenRoot == nil, inherited["display"] == "none" || ancestor["hidden"] != nil {
+                hiddenRoot = ancestor
+            }
         }
         // Only the connected tree guarantees that removal invalidates the
         // identifier before another node can reuse it.
@@ -191,7 +195,13 @@ public final class Page {
             computedStyles[id] = inherited
         }
         guard node.root(composed: true) === document else { return inherited }
-        timeline.updateStyle(for: node, style: inherited, sheet: sheet, displayed: displayed)
+        if let hiddenRoot {
+            if hiddenStyleRoots.insert(ObjectIdentifier(hiddenRoot)).inserted {
+                timeline.discardSubtree(hiddenRoot)
+            }
+            return inherited
+        }
+        timeline.updateStyle(for: node, style: inherited, sheet: sheet)
         return timeline.computedStyle(for: node, base: inherited)
     }
     public private(set) var images: [String: DecodedImage] = [:]
@@ -292,6 +302,7 @@ public final class Page {
         responsiveImages.removeAll()
         audio.close()
         computedStyles.removeAll()
+        hiddenStyleRoots.removeAll()
         console.close()
         promptResources = nil
         scripts?.close()
@@ -1080,6 +1091,7 @@ public final class Page {
 
     private enum TaskSource {
         case document
+        case animation
         case fonts
         case preload
         case frame(InlineFrameDocument)
@@ -1090,6 +1102,9 @@ public final class Page {
     /// Evaluate the next event from each source without keeping a second queue.
     private var nextTask: (source: TaskSource, deadline: ContinuousClock.Instant)? {
         var next = scripts?.nextTaskDeadline.map { (source: TaskSource.document, deadline: $0) }
+        if let time = timeline.nextPaintDeadline, next.map({ time < $0.deadline }) ?? true {
+            next = (.animation, time)
+        }
         if let time = documentFonts?.nextDeadline, next.map({ time < $0.deadline }) ?? true {
             next = (.fonts, time)
         }
@@ -1242,6 +1257,22 @@ public final class Page {
             guard let task = nextTask, task.deadline <= frameClock() else { return nil }
             switch task.source {
             case .document: break
+            case .animation:
+                timeline.requestRepaint()
+                return TaskUpdate(
+                    needsLayout: false,
+                    needsPaint: true,
+                    styleAttributesChanged: false,
+                    userActions: [],
+                    focus: nil,
+                    canceled: false,
+                    handledKeyboardActivation: false,
+                    selectPicker: nil,
+                    clipboardText: nil,
+                    title: nil,
+                    navigation: nil,
+                    link: nil
+                )
             case .preload:
                 guard let event = documentFonts?.preloads.take() else { return nil }
                 if !event.success { record(.resourceLoadFailure) }

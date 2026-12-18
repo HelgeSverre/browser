@@ -31,9 +31,8 @@ package final class DocumentTimeline {
             hold = rule.paused ? elapsed : nil
         }
 
-        func sample(at time: Instant, underlying: Double) -> OpacitySample {
-            let elapsed = (hold ?? (time - start)) / .seconds(1)
-            return rule.sample(elapsed: elapsed, underlying: underlying)
+        func elapsed(at time: Instant) -> Double {
+            (hold ?? (time - start)) / .seconds(1)
         }
     }
 
@@ -47,33 +46,92 @@ package final class DocumentTimeline {
     private final class Effects: Sendable {
         let underlying: Double
         let animations: [Animation]
+        let suppressed: Bool
         let transition: Transition?
 
-        init(underlying: Double, animations: [Animation], transition: Transition?) {
+        init(underlying: Double, animations: [Animation], suppressed: Bool, transition: Transition?) {
             self.underlying = underlying
             self.animations = animations
+            self.suppressed = suppressed
             self.transition = transition
         }
 
-        func sample(at time: Instant) -> (opacity: Double, needsFrame: Bool) {
-            var opacity = underlying
-            var needsFrame = false
+        // Infinite effects and times outside the clock's range have no wakeup.
+        private func deadline(_ seconds: Double, from start: Instant) -> Instant? {
+            guard Int64(exactly: seconds.rounded(.towardZero)) != nil else { return nil }
+            return start + .seconds(seconds)
+        }
+
+        /// The group can be dropped when the last non-filling effect expires.
+        /// A declaration can mask all animations without removing their clocks.
+        var release: Instant? {
+            var end = transition.flatMap { deadline($0.rule.releaseTime, from: $0.start) }
+            guard !suppressed else { return end }
             for animation in animations {
-                let sample = animation.sample(at: time, underlying: opacity)
-                opacity = sample.opacity ?? opacity
-                needsFrame = needsFrame || sample.needsFrame
+                guard let seconds = animation.rule.releaseTime,
+                    let time = deadline(seconds, from: animation.start)
+                else { return nil }
+                end = max(end ?? time, time)
             }
+            return end
+        }
+
+        func animated(at time: Instant, base: Double, suppressed: Bool) -> OpacityFrame {
+            guard !suppressed else { return OpacityFrame(opacity: base, needsFrame: false) }
+            var opacity = base
+            var needsFrame = false
+            var wake: Instant?
+            for animation in animations {
+                let elapsed = animation.elapsed(at: time)
+                let sample = animation.rule.sample(elapsed: elapsed, underlying: opacity)
+                if let value = sample.opacity {
+                    opacity = value
+                    if !sample.usesUnderlying {
+                        // A replacement masks earlier animations until this one changes.
+                        needsFrame = false
+                        wake = nil
+                    }
+                }
+                guard sample.needsFrame else { continue }
+                if elapsed < animation.rule.delay {
+                    if let start = deadline(animation.rule.delay, from: animation.start) {
+                        wake = min(wake ?? start, start)
+                    }
+                } else {
+                    needsFrame = true
+                }
+            }
+            return OpacityFrame(opacity: opacity, needsFrame: needsFrame, wake: wake)
+        }
+
+        func sample(at time: Instant) -> OpacityFrame {
             if let transition {
-                let sample = transition.rule.sample(elapsed: transition.elapsed(at: time))
-                opacity = sample.opacity ?? opacity
-                needsFrame = needsFrame || sample.needsFrame
+                let elapsed = transition.elapsed(at: time)
+                if let opacity = transition.rule.sample(elapsed: elapsed).opacity {
+                    let delay = transition.rule.delay
+                    return OpacityFrame(
+                        opacity: opacity,
+                        needsFrame: elapsed >= delay,
+                        wake: elapsed < delay ? deadline(delay, from: transition.start) : nil
+                    )
+                }
             }
-            return (opacity, needsFrame)
+            return animated(at: time, base: underlying, suppressed: suppressed)
         }
     }
 
     private let now: @Sendable () -> Instant
     private var states = [Target: State]()
+    private var nextRelease: Instant?
+    package private(set) var nextPaintDeadline: ContinuousClock.Instant?
+
+    func didPaint(_ list: DisplayList) {
+        nextPaintDeadline = nextRelease == nil ? nil : list.nextOpacityRelease
+    }
+
+    /// Consume the deadline once. The retained layout refreshes stacking order
+    /// when it paints, even when the document has no JavaScript event loop.
+    package func requestRepaint() { nextPaintDeadline = nil }
 
     package init(now: @escaping @Sendable () -> ContinuousClock.Instant = { .now }) {
         self.now = now
@@ -81,8 +139,12 @@ package final class DocumentTimeline {
 
     /// Resolve an entire style change at the same instant. Omitting the boxes of a
     /// hidden subtree cancels its effects, even if its descendants still have rules.
-    func update(_ root: Box, sheet: StyleSheet) {
+    @discardableResult
+    func update(_ root: Box, sheet: StyleSheet) -> LayoutEngine.AttributeStyleUpdate {
         let time = now()
+        var refresh = LayoutEngine.AttributeStyleUpdate.unchanged
+        nextRelease = nil
+        nextPaintDeadline = nil
         var current = [Target: State](minimumCapacity: states.count)
         root.visitStyleTree { box in
             let node = box.isGenerated ? box.node.parent : box.node
@@ -90,9 +152,57 @@ package final class DocumentTimeline {
             let key = Target(element: ObjectIdentifier(node), pseudo: box.pseudoElement)
             let next = resolve(key, node: node, style: box.style, sheet: sheet, at: time)
             current[key] = next
-            box.opacityEffect = next.effects?.sample(at:)
+            let wasAttached = box.opacityEffect != nil
+            attach(next.effects, to: box, at: time)
+            // A change in cascade priority can suppress an effect even when
+            // the underlying opacity string stays identical.
+            if wasAttached != (box.opacityEffect != nil), refresh != .rebuild {
+                refresh = box.isInlineContainer ? .rebuild : .paint
+            }
         }
         states = current
+        return refresh
+    }
+
+    private func attach(_ effects: Effects?, to box: Box, at time: Instant) {
+        box.opacityEffect = nil
+        guard let effects, !effects.suppressed || effects.transition != nil else { return }
+        let release = effects.release
+        if let end = release {
+            guard time < end else { return }
+            nextRelease = min(nextRelease ?? end, end)
+        }
+        box.opacityEffect = (effects.sample(at:), release)
+    }
+
+    func expireEffects(in root: Box) -> LayoutEngine.AttributeStyleUpdate {
+        guard let nextRelease, now() >= nextRelease else { return .unchanged }
+        let time = now()
+        self.nextRelease = nil
+        nextPaintDeadline = nil
+        var refresh = LayoutEngine.AttributeStyleUpdate.paint
+        root.visitStyleTree { box in
+            guard box.opacityEffect != nil,
+                let node = box.isGenerated ? box.node.parent : box.node
+            else { return }
+            let key = Target(element: ObjectIdentifier(node), pseudo: box.pseudoElement)
+            attach(states[key]?.effects, to: box, at: time)
+            if box.isInlineContainer, box.opacityEffect == nil { refresh = .rebuild }
+        }
+        return refresh
+    }
+
+    /// A style flush for any descendant observes the same hidden subtree.
+    package func discardSubtree(_ root: Node) {
+        func discard(_ node: Node) {
+            guard node.isElement else { return }
+            let id = ObjectIdentifier(node)
+            for pseudo in [nil, "before", "after"] {
+                states.removeValue(forKey: Target(element: id, pseudo: pseudo))
+            }
+        }
+        discard(root)
+        root.flatTreeDescendants.forEach(discard)
     }
 
     /// A synchronous computed style read may start or interrupt an effect before
@@ -100,11 +210,10 @@ package final class DocumentTimeline {
     package func updateStyle(
         for node: Node,
         style: [String: String],
-        sheet: StyleSheet,
-        displayed: Bool
+        sheet: StyleSheet
     ) {
         let key = Target(element: ObjectIdentifier(node), pseudo: nil)
-        states[key] = displayed ? resolve(key, node: node, style: style, sheet: sheet, at: now()) : nil
+        states[key] = resolve(key, node: node, style: style, sheet: sheet, at: now())
     }
 
     package func computedStyle(for node: Node, base: [String: String]) -> [String: String] {
@@ -124,8 +233,15 @@ package final class DocumentTimeline {
     ) -> State {
         let previous = states[key].flatMap { $0.node === node ? $0 : nil }
         let opacity = style["opacity"].flatMap(normalizedComponent) ?? 1
-        let rules = sheet.opacityAnimations(for: node, style: style, pseudoElement: key.pseudo)
-        let transition = transition(from: previous, to: opacity, style: style, sheet: sheet, at: time)
+        let (rules, suppressed) = sheet.opacityAnimations(for: node, style: style, pseudoElement: key.pseudo)
+        let transition = transition(
+            from: previous,
+            to: opacity,
+            suppressed: suppressed,
+            style: style,
+            sheet: sheet,
+            at: time
+        )
         guard !rules.isEmpty || transition != nil else {
             return State(node: node, opacity: opacity, effects: nil)
         }
@@ -135,28 +251,43 @@ package final class DocumentTimeline {
             let index = remaining.lastIndex { $0.rule.name == rule.name }
             return Animation(rule, at: time, matching: index.map { remaining.remove(at: $0) })
         }
-        let effects = Effects(underlying: opacity, animations: animations.reversed(), transition: transition)
+        let effects = Effects(
+            underlying: opacity,
+            animations: animations.reversed(),
+            suppressed: suppressed,
+            transition: transition
+        )
         return State(node: node, opacity: opacity, effects: effects)
     }
 
     private func transition(
         from previous: State?,
         to opacity: Double,
+        suppressed: Bool,
         style: [String: String],
         sheet: StyleSheet,
         at time: Instant
     ) -> Transition? {
-        guard let previous, previous.opacity != opacity || previous.effects?.transition != nil,
-            let rule = sheet.opacityTransition(style: style)
-        else { return nil }
-        if let active = previous.effects?.transition {
+        guard let previous else { return nil }
+        let changed = previous.opacity != opacity || (previous.effects?.suppressed ?? false) != suppressed
+        let active = previous.effects?.transition.flatMap {
+            $0.rule.sample(elapsed: $0.elapsed(at: time)).opacity == nil ? nil : $0
+        }
+        guard changed || active != nil, let rule = sheet.opacityTransition(style: style) else { return nil }
+        // Merely advancing an animation is not a change in the transition's
+        // target. A layout pass must leave the running transition alone.
+        guard changed else { return active }
+        // CSS Transitions §3 uses the previous animations at the same time
+        // on both sides of a style change. A transition overrides that stack.
+        let target =
+            previous.effects?.animated(at: time, base: opacity, suppressed: suppressed).opacity ?? opacity
+        if let active {
             let elapsed = active.elapsed(at: time)
-            if active.rule.to == opacity {
-                return active.rule.sample(elapsed: elapsed).needsFrame ? active : nil
-            }
-            return active.rule.retarget(to: opacity, elapsed: elapsed, transition: rule)
+            if active.rule.to == target { return active }
+            return active.rule.retarget(to: target, elapsed: elapsed, transition: rule)
                 .map { Transition(rule: $0, start: time) }
         }
-        return rule.start(from: previous.opacity, to: opacity).map { Transition(rule: $0, start: time) }
+        let from = previous.effects?.sample(at: time).opacity ?? previous.opacity
+        return rule.start(from: from, to: target).map { Transition(rule: $0, start: time) }
     }
 }

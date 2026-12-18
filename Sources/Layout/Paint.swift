@@ -1021,7 +1021,13 @@ extension Box {
         let filter = self["filter"]
         let transforms = filter.isEmpty || filter == "none" ? [] : colorFilters(filter) ?? []
         guard opacity < 1 || !transforms.isEmpty || opacityEffect != nil else { return nil }
-        return GroupEffects(opacity: opacity, filters: transforms, opacityEffect: opacityEffect)
+        var effects = GroupEffects(
+            opacity: opacity,
+            filters: transforms,
+            opacityEffect: opacityEffect?.sample
+        )
+        effects.opacityRelease = opacityEffect?.release
+        return effects
     }
 }
 

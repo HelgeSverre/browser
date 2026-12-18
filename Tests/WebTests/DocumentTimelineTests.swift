@@ -21,7 +21,7 @@ struct DocumentTimelineTests {
                   @keyframes reveal { from { opacity: 0 } to { opacity: 1 } }
                   div { animation: reveal 2s linear forwards; background: green; height: 25px; opacity: 0 }
                 </style>
-                <div></div>
+                <div>Revealed text</div>
                 <script>const style = getComputedStyle(document.querySelector('div'))</script>
                 """,
             url: origin
@@ -46,6 +46,9 @@ struct DocumentTimelineTests {
         #expect(opacities(updated, at: half) == [0.5])
         #expect(opacities(updated, at: start + .seconds(2)) == [1])
         #expect(!updated.sampled(at: start + .seconds(2)).needsFrame)
+        clock.withLock { $0 = start + .seconds(2) }
+        #expect(layout.matches(for: "Revealed").count == 1)
+        #expect(layout.selectAllText().map { layout.selectedText(in: $0) } == "Revealed text")
     }
 
     @Test func pausedAndHiddenAnimationsStopRequestingFrames() async throws {
@@ -108,6 +111,165 @@ struct DocumentTimelineTests {
         #expect(opacities(restored, at: quarter + .milliseconds(125)) == [0.875])
         #expect(!restored.sampled(at: start + .milliseconds(500)).needsFrame)
         #expect(opacities(fading, at: start + .milliseconds(500)) == [0.5])
+    }
+
+    @Test func aWinningDeclarationSuppressesAnimationOutputWithoutResettingItsClock() async throws {
+        let start = ContinuousClock.now
+        let clock = Mutex(start)
+        let session = BrowserSession()
+        let page = Page(
+            html: """
+                <style>
+                @keyframes reveal { from {opacity:0} to {opacity:1} }
+                main { animation:reveal 1s linear infinite; background:red; height:20px }
+                </style><div><i></i><main></main></div>
+                """,
+            url: origin
+        )
+        defer { page.close() }
+        try await page.prepare(session: session, now: { clock.withLock { $0 } })
+        func frame() -> DisplayList { page.makeLayout(viewport: size).paint(scroll: 0).displayList }
+        let target = try #require(page.document.descendants.first { $0.tag == "main" })
+        _ = frame()
+        let quarter = start + .milliseconds(250)
+        clock.withLock { $0 = quarter }
+        target.attributes["style"] = "opacity:.8 !important"
+        let hidden = frame()
+        #expect(opacities(hidden, at: quarter) == [0.8])
+        #expect(!hidden.sampled(at: quarter).needsFrame)
+        let later = start + .milliseconds(750)
+        clock.withLock { $0 = later }
+        target.attributes["style"] = nil
+        #expect(opacities(frame(), at: later) == [0.75])
+        _ = try await page.evaluateConsole(
+            """
+            const child = document.querySelector("main"), parentBox = child.parentNode;
+            parentBox.style.display = "none";
+            getComputedStyle(parentBox.firstElementChild).display;
+            parentBox.style.display = "block";
+            document.title = getComputedStyle(child).opacity;
+            """,
+            in: page.console,
+            session: session
+        )
+        #expect(page.title == "0")
+    }
+
+    @Test func replacingAnimationsMaskTransitionsAndEarlierAnimationFrames() async throws {
+        let start = ContinuousClock.now
+        let clock = Mutex(start)
+        let page = Page(
+            html: """
+                <style>
+                @keyframes pulse { from {opacity:0} to {opacity:1} }
+                @keyframes hold { to {opacity:.5} }
+                div { animation: pulse 1s infinite, hold 0s forwards;
+                      opacity:0; transition:opacity 1s linear; height:24px; background:green }
+                </style><div></div>
+                """,
+            url: origin
+        )
+        defer { page.close() }
+        try await page.prepare(session: BrowserSession(), scripting: false, now: { clock.withLock { $0 } })
+        func frame() -> DisplayList { page.makeLayout(viewport: size).paint(scroll: 0).displayList }
+        let target = try #require(page.document.descendants.first { $0.tag == "div" })
+        #expect(!frame().sampled(at: start).needsFrame)
+        clock.withLock { $0 = start + .milliseconds(200) }
+        target.attributes["style"] = "opacity:1"
+        let changed = frame()
+        #expect(opacities(changed, at: start + .milliseconds(450)) == [0.5])
+        #expect(!changed.sampled(at: start + .milliseconds(450)).needsFrame)
+    }
+
+    @Test func changingOnlyDeclarationPriorityRefreshesRetainedOpacity() async throws {
+        let start = ContinuousClock.now
+        let clock = Mutex(start)
+        let page = Page(
+            html: """
+                <style>
+                @keyframes tint { from {opacity:0} to {opacity:1} }
+                section { opacity:1; animation:tint 2s linear infinite; background:red; height:10px }
+                section[data-stop] { opacity:1 !important }
+                </style><section></section>
+                """,
+            url: origin
+        )
+        defer { page.close() }
+        try await page.prepare(session: BrowserSession(), scripting: false, now: { clock.withLock { $0 } })
+        let target = try #require(page.document.descendants.first { $0.tag == "section" })
+        let layout = page.makeLayout(viewport: size)
+        let time = start + .seconds(1)
+        clock.withLock { $0 = time }
+        #expect(opacities(layout.paint(scroll: 0).displayList, at: time) == [0.5])
+        target.attributes["data-stop"] = ""
+        #expect(layout.updateAttributeStyles() == .paint)
+        #expect(!layout.paint(scroll: 0).displayList.sampled(at: time).needsFrame)
+        target.attributes["data-stop"] = nil
+        #expect(layout.updateAttributeStyles() == .paint)
+        #expect(opacities(layout.paint(scroll: 0).displayList, at: time) == [0.5])
+    }
+
+    @Test func reflowDoesNotRetargetATransitionToAnAdvancingAnimation() async throws {
+        let start = ContinuousClock.now
+        let clock = Mutex(start)
+        let page = Page(
+            html: """
+                <style>
+                @keyframes reveal { from {opacity:0} to {opacity:1} }
+                div { opacity:0; transition:opacity 1s linear; height:24px; background:green }
+                </style><div></div>
+                """,
+            url: origin
+        )
+        defer { page.close() }
+        try await page.prepare(session: BrowserSession(), scripting: false, now: { clock.withLock { $0 } })
+        let target = try #require(page.document.descendants.first { $0.tag == "div" })
+        _ = page.makeLayout(viewport: size)
+        target.attributes["style"] = "opacity:1; animation:reveal 10s linear forwards"
+        let layout = page.makeLayout(viewport: size)
+        let half = start + .milliseconds(500)
+        let end = start + .seconds(2)
+        clock.withLock { $0 = half }
+        layout.resize(to: CGSize(width: 120, height: 90))
+        let first = layout.paint(scroll: 0).displayList
+        #expect(opacities(first, at: start + .milliseconds(750)) == [0.75])
+        clock.withLock { $0 = end }
+        #expect(opacities(first, at: end) == [0.2])
+        layout.resize(to: size)
+        #expect(opacities(layout.paint(scroll: 0).displayList, at: end) == [0.2])
+    }
+
+    @Test func unfilledAnimationWakesFromDelayAndReleasesItsStackingContext() async throws {
+        let start = ContinuousClock.now
+        let clock = Mutex(start)
+        let session = BrowserSession()
+        let page = Page(
+            html: """
+                <style>
+                @keyframes fade { to { opacity:0 } }
+                div { animation:fade 1s linear 2s; background:blue; height:30px }
+                </style><section style="height:200px"></section><div></div>
+                """,
+            url: origin
+        )
+        defer { page.close() }
+        try await page.prepare(session: session, scripting: false, now: { clock.withLock { $0 } })
+        var layout: LayoutEngine? = page.makeLayout(viewport: size)
+        _ = layout?.paint(scroll: 0)
+        #expect(page.nextTaskDeadline == nil)
+        let frame = try #require(layout?.paint(scroll: 180).displayList)
+        #expect(!frame.sampled(at: start).needsFrame)
+        #expect(frame.sampled(at: start).wake == start + .seconds(2))
+        #expect(opacities(frame, at: start + .milliseconds(2500)) == [0.5])
+        let end = start + .seconds(3)
+        #expect(page.nextTaskDeadline == end)
+        clock.withLock { $0 = end }
+        let update = try await page.runDueTask(session: session)
+        #expect(update?.applyLayout(to: &layout) == true)
+        #expect(page.nextTaskDeadline == nil)
+        let last = try #require(layout?.paint(scroll: 180).displayList)
+        #expect(opacities(last, at: end).isEmpty)
+        #expect(page.nextTaskDeadline == nil)
     }
 
     private func opacities(_ list: DisplayList, at time: ContinuousClock.Instant) -> [Double] {

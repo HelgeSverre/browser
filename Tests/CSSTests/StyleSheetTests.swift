@@ -30,7 +30,7 @@ struct StyleSheetTests {
         #expect(style["animation-delay"] == "0s, 0s")
         let shifted = sheet.style(for: second)
         #expect(shifted["animation-delay"] == "-125ms")
-        let animation = sheet.opacityAnimations(for: second, style: shifted).first
+        let animation = sheet.opacityAnimations(for: second, style: shifted).rules.first
         #expect(animation?.sample(elapsed: 1, underlying: 0).opacity == 1)
     }
 
@@ -83,7 +83,7 @@ struct StyleSheetTests {
         )
         func animations(_ inline: String) -> [OpacityAnimation] {
             let node = Node(tag: "p", attributes: ["style": inline])
-            return sheet.opacityAnimations(for: node, style: sheet.style(for: node))
+            return sheet.opacityAnimations(for: node, style: sheet.style(for: node)).rules
         }
         #expect(
             animations("") == [
@@ -104,7 +104,9 @@ struct StyleSheetTests {
         )
         let changed = try #require(animations("--shade: 75%").first)
         #expect(changed.keyframes.first?.opacity == 0.75)
-        #expect(animations("opacity: 1 !important").isEmpty)
+        let important = Node(tag: "p", attributes: ["style": "opacity: 1 !important"])
+        let overridden = sheet.opacityAnimations(for: important, style: sheet.style(for: important))
+        #expect(overridden.suppressed && overridden.rules == animations(""))
         #expect(animations("display: none").isEmpty)
     }
 
@@ -128,7 +130,7 @@ struct StyleSheetTests {
         )
         let node = Node(tag: "p")
         func frames(_ sheet: StyleSheet) -> [OpacityKeyframe]? {
-            sheet.opacityAnimations(for: node, style: sheet.style(for: node)).first?.keyframes
+            sheet.opacityAnimations(for: node, style: sheet.style(for: node)).rules.first?.keyframes
         }
         #expect(frames(sheet) == [OpacityKeyframe(offset: 1, opacity: 1)])
         #expect(!sheet.mediaChanges(at: 400))

@@ -26,6 +26,8 @@ package struct OpacitySample: Sendable, Equatable {
     /// Nil leaves the underlying value in effect, including during an unfilled delay.
     package let opacity: Double?
     package let needsFrame: Bool
+    /// A missing endpoint interpolates from the earlier effect in the stack.
+    package var usesUnderlying = false
 }
 
 private func interpolateOpacity(from: Double, to: Double, progress: Double) -> Double {
@@ -43,16 +45,23 @@ package struct OpacityAnimation: Equatable, Sendable {
     package let name: String
     let keyframes: [OpacityKeyframe]
     let duration: Double
-    var delay: Double = 0
+    package var delay: Double = 0
     var timing: TimingFunction = .ease
     var iterations: Double = 1
     var direction: AnimationDirection = .normal
     var fill: AnimationFill = .none
     package var paused: Bool = false
 
+    private var activeDuration: Double { duration == 0 ? 0 : duration * iterations }
+
+    /// A filled or paused animation still establishes a stacking context.
+    package var releaseTime: Double? {
+        guard !paused, fill != .forwards, fill != .both else { return nil }
+        return delay + activeDuration
+    }
+
     /// Web Animations §4.7. Elapsed time is in seconds, excluding pauses.
     package func sample(elapsed: Double, underlying: Double) -> OpacitySample {
-        let activeDuration = duration == 0 ? 0 : duration * iterations
         let before = elapsed < delay
         let after = !before && hasEnded(elapsed: elapsed, end: delay + activeDuration)
         let needsFrame = !paused && !after
@@ -76,18 +85,29 @@ package struct OpacityAnimation: Equatable, Sendable {
             before: reversed ? after : before,
             underlying: underlying
         )
-        return OpacitySample(opacity: value, needsFrame: needsFrame)
+        return OpacitySample(
+            opacity: value.opacity,
+            needsFrame: needsFrame,
+            usesUnderlying: value.usesUnderlying
+        )
     }
 
     /// CSS Animations §3. Missing endpoints use the current underlying value.
     /// The lower offset's easing applies even when traversing in reverse.
-    private func opacity(at progress: Double, before: Bool, underlying: Double) -> Double {
+    private func opacity(at progress: Double, before: Bool, underlying: Double) -> (
+        opacity: Double, usesUnderlying: Bool
+    ) {
         let next = timingIntervalEnd(keyframes) { $0.offset > progress || $0.offset == 1 }
         let from = next == 0 ? OpacityKeyframe(offset: 0, opacity: underlying) : keyframes[next - 1]
         let to = next == keyframes.count ? OpacityKeyframe(offset: 1, opacity: underlying) : keyframes[next]
         let distance = (progress - from.offset) / (to.offset - from.offset)
         let eased = (from.timing ?? timing).value(at: distance, before: before)
-        return interpolateOpacity(from: from.opacity, to: to.opacity, progress: eased)
+        let implicitStart = next == 0 && eased != 1
+        let implicitEnd = next == keyframes.count && eased != 0
+        return (
+            interpolateOpacity(from: from.opacity, to: to.opacity, progress: eased),
+            implicitStart || implicitEnd
+        )
     }
 }
 
@@ -115,10 +135,13 @@ package struct RunningOpacityTransition: Equatable, Sendable {
     let reversingStart: Double
     let shorteningFactor: Double
 
+    package var delay: Double { transition.delay }
+    package var releaseTime: Double { delay + transition.duration }
+
     private func progress(elapsed: Double) -> Double? {
         let delay = transition.delay
         if elapsed < delay { return 0 }
-        if hasEnded(elapsed: elapsed, end: delay + transition.duration) { return nil }
+        if hasEnded(elapsed: elapsed, end: releaseTime) { return nil }
         return transition.timing.value(at: (elapsed - delay) / transition.duration)
     }
 

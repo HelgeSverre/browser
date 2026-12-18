@@ -39,6 +39,43 @@ public struct DisplayList: Sendable {
         package let opacities: [Double]
     }
 
+    private struct Clips {
+        let viewport: CGRect
+        var stack: [CGRect] = []
+
+        var visible: CGRect { stack.last ?? viewport }
+
+        mutating func apply(_ command: DrawCommand) {
+            switch command {
+            case .clip(let rect, _): stack.append(visible.intersection(rect))
+            case .clipOut: stack.append(visible)
+            case .restore: _ = stack.popLast()
+            default: break
+            }
+        }
+    }
+
+    /// Only visible stacking contexts need a scheduled repaint on expiry.
+    /// Clipped groups are checked on the next scroll or style change.
+    package var nextOpacityRelease: ContinuousClock.Instant? {
+        var deadline: ContinuousClock.Instant?
+        func visit(_ commands: [DrawCommand], in viewport: CGRect) {
+            var clips = Clips(viewport: viewport)
+            for command in commands {
+                guard case .group(let bounds, let effects, let children) = command else {
+                    clips.apply(command)
+                    continue
+                }
+                let visible = clips.visible.intersection(bounds)
+                guard !visible.isEmpty else { continue }
+                if let end = effects.opacityRelease { deadline = min(deadline ?? end, end) }
+                visit(children, in: visible.applying(effects.transform.inverted()))
+            }
+        }
+        visit(commands, in: CGRect(origin: .zero, size: size))
+        return deadline
+    }
+
     /// Freeze all groups at one instant, including groups in embedded lists.
     /// Copy only arrays along paths to an effect. The retained list stays live.
     package func sampled(at time: ContinuousClock.Instant) -> Sample {
@@ -47,23 +84,17 @@ public struct DisplayList: Sendable {
         var opacities: [Double] = []
         func sample(_ commands: inout [DrawCommand], in viewport: CGRect) -> Bool {
             var changed = false
-            var clips: [CGRect] = []
+            var clips = Clips(viewport: viewport)
             for index in commands.indices {
-                let visible = clips.last ?? viewport
                 switch commands[index] {
-                case .clip(let rect, _):
-                    clips.append(visible.intersection(rect))
-                case .clipOut:
-                    clips.append(visible)
-                case .restore:
-                    _ = clips.popLast()
                 case .group(let bounds, var effects, var children):
-                    let area = visible.intersection(bounds)
+                    let area = clips.visible.intersection(bounds)
                     let effect = effects.opacityEffect
                     if let effect {
                         let value = effect(time)
                         effects.opacity = min(1, max(0, value.opacity))
                         effects.opacityEffect = nil
+                        effects.opacityRelease = nil
                         if !area.isEmpty {
                             opacities.append(effects.opacity)
                             needsFrame = needsFrame || value.needsFrame
@@ -78,7 +109,7 @@ public struct DisplayList: Sendable {
                         changed = true
                     }
                 default:
-                    break
+                    clips.apply(commands[index])
                 }
             }
             return changed
@@ -119,6 +150,7 @@ package typealias OpacityEffect = @Sendable (ContinuousClock.Instant) -> Opacity
 public struct GroupEffects: Sendable {
     public fileprivate(set) var opacity: Double
     package var opacityEffect: OpacityEffect?
+    package var opacityRelease: ContinuousClock.Instant?
     package let filters: [simd_float4x4]
     package var mask: ImageMask?
     package var transform = CGAffineTransform.identity
