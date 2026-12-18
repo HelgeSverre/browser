@@ -2,9 +2,9 @@ import DOM
 import JavaScript
 
 extension Node {
-    /// Install the same matcher for script-created and scriptless documents.
-    /// Invalid patterns impose no constraint.
-    func installControlPatterns() {
+    /// Use the web platform parsers for both scripted and scriptless documents.
+    func installControlValidators() {
+        isAbsoluteURL = { URLRecord.parse($0) != nil }
         func string(_ value: DOMString) -> JSString {
             switch value {
             case .unicode(let text): return JSString(text)

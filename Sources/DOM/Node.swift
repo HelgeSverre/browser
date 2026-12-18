@@ -127,6 +127,7 @@ public final class Node: DOMEventTarget {
     package var focusLabeledControl: ((Node) -> Void)?
     package var submitForm: ((Node, FormSubmissionTrigger) -> Void)?
     package var compilePattern: ((DOMString) -> ((DOMString) -> Bool)?)?
+    package var isAbsoluteURL: ((String) -> Bool)?
 
     // Tentative activation must already be visible to synchronous style and
     // geometry reads. Only committed changes invalidate the retained layout.

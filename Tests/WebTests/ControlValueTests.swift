@@ -180,7 +180,9 @@ import Web
                 const form = document.forms[0], [email, link, number, box] = form.elements;
                 const log = [form.querySelectorAll(":invalid").length];
                 email.value = "a@b, c@example.org";
-                link.value = "https://example.org/";
+                link.value = "https://example.org:65536/";
+                log.push(link.validity.typeMismatch);
+                link.value = "https://example.org:65535/";
                 box.checked = true;
                 number.value = "7";
                 log.push(form.querySelectorAll(":invalid").length);
@@ -194,7 +196,7 @@ import Web
         defer { page.close() }
         try await page.prepare(session: BrowserSession())
         #expect(page.diagnostics.isEmpty)
-        #expect(page.title == "4,1,true")
+        #expect(page.title == "4,true,1,true")
     }
 
     @Test func validationUsesCurrentOwnersAndSnapshotsInvalidControlsBeforeDispatch() async throws {

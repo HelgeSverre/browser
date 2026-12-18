@@ -129,7 +129,10 @@ extension Node {
             if let min = lengthLimit("minlength"), length < min { failures.insert(.tooShort) }
             if let max = lengthLimit("maxlength"), length > max { failures.insert(.tooLong) }
         }
-        if type == "url", URL(string: value.text)?.scheme == nil { failures.insert(.typeMismatch) }
+        if type == "url" {
+            let valid = nodeDocument?.isAbsoluteURL?(value.text) ?? (URL(string: value.text)?.scheme != nil)
+            if !valid { failures.insert(.typeMismatch) }
+        }
         let multiple = type == "email" && self["multiple"] != nil
         if type != "textarea", let pattern = attributeList[dom: QualifiedName("pattern")],
             let matches = nodeDocument?.compilePattern?(pattern)

@@ -325,7 +325,7 @@ public final class Page {
                 sandboxed: inlineFrameContext.sandboxedOrigin
             )
         )
-        document.installControlPatterns()
+        document.installControlValidators()
         document.selectorStateDidChange = { [weak self] requiresLayout in
             self?.clientGeometry?.invalidate()
             if requiresLayout { self?.formControlsChanged = true }
