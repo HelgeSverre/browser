@@ -53,13 +53,18 @@ final class DocumentLocation {
     var history: NavigationHistory
     var url: URL { history.current!.url }
     var pending: DocumentNavigation?
-    var scrollToFragment: String?
+    enum Scroll {
+        case position(Double)
+        case fragment(String)
+    }
+    var pendingScroll: Scroll?
     var fragmentChanged: ((URL, URL) -> Void)?
     private(set) var rejected = false
 
     init(url: URL) {
         history = NavigationHistory()
         history.commit(url)
+        pendingScroll = url.fragment(percentEncoded: true).map(Scroll.fragment)
     }
 
     func takeRequest() -> DocumentNavigation? {
@@ -69,8 +74,16 @@ final class DocumentLocation {
 
     func updateFragment(_ destination: URL, replace: Bool) {
         let old = url
+        pendingScroll = .fragment(destination.fragment(percentEncoded: true) ?? "")
+        guard old.absoluteString != destination.absoluteString else { return }
         history.update(destination, state: nil, replace: replace)
         if old.fragment != destination.fragment { fragmentChanged?(old, destination) }
+    }
+
+    func restoreScroll() {
+        pendingScroll =
+            history.scroll.map(Scroll.position)
+            ?? url.fragment(percentEncoded: true).map(Scroll.fragment)
     }
 
     func install(document: JSObject, window: JSObject) {
@@ -129,7 +142,6 @@ final class DocumentLocation {
         }
         if fragmentChange {
             updateFragment(destination, replace: replace)
-            scrollToFragment = destination.fragment
             pending = nil
         } else {
             pending = .navigate(destination, replace: replace)
