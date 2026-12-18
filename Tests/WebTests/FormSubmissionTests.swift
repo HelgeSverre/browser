@@ -7,6 +7,43 @@ import Testing
 @testable import Web
 
 struct FormSubmissionTests {
+    @Test func enterUsesTheFirstOwnedSubmitButtonOrTheSingleFieldFallbackWithoutScripts() async throws {
+        let url = URL(string: "https://example.org/")!
+        for (controls, expected) in [
+            ("<input type=image form=f name=go><button form=f></button>", "go.x=0&go.y=0&q=v"),
+            ("<button form=f disabled></button><input type=submit form=f>", nil),
+            ("<input form=f type=search>", nil),
+            ("<input form=f type=date>", "q=v"),
+        ] {
+            let page = Page(
+                html: controls + "<form id=f><input name=q value=v></form>",
+                url: url,
+                scripting: false
+            )
+            defer { page.close() }
+            let session = BrowserSession()
+            try await page.prepare(session: session)
+            let field = try #require(page.document.descendants.first { $0["name"] == "q" })
+            let document = ObjectIdentifier(page.document)
+            let focus = DocumentInput(documentID: document, action: .focus(ObjectIdentifier(field)))
+            _ = try await page.runDueTask(session: session, input: focus)
+            let enter = KeyboardEventDetails(key: "Enter", code: "Enter")
+            var key = DocumentInput(documentID: document, action: .key(enter, down: true))
+            key.nativeTextTarget = ObjectIdentifier(field)
+            let update = try await page.runDueTask(session: session, input: key)
+            #expect(update?.handledKeyboardActivation == true)
+            if let expected {
+                guard case .submit(let navigation) = update?.navigation else {
+                    Issue.record("Expected submission for \(controls)")
+                    continue
+                }
+                #expect(navigation.url.query == expected)
+            } else {
+                #expect(update?.navigation == nil)
+            }
+        }
+    }
+
     @Test func getReplacesTheQueryWithLiveSuccessfulEntriesInTreeOrder() throws {
         let document = HTMLParser.parse(
             """

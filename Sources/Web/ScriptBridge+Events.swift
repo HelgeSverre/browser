@@ -9,7 +9,8 @@ extension ScriptBridge {
         "blur", "focus", "keydown", "keypress", "keyup", "load", "resize",
         "auxclick", "dblclick", "mousedown", "mouseenter", "mouseleave", "mousemove", "mouseout",
         "mouseover", "mouseup",
-        "beforeinput", "input", "change", "click", "reset", "formdata", "select", "selectionchange", "scroll",
+        "beforeinput", "input", "change", "click", "reset", "invalid", "submit", "formdata", "select",
+        "selectionchange", "scroll",
         "copy", "cut", "paste", "slotchange",
         "compositionstart", "compositionupdate", "compositionend",
     ]

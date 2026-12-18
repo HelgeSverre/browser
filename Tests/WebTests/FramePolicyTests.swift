@@ -403,6 +403,42 @@ struct FramePolicyTests {
         #expect(FramePolicyProtocol.submissions.withLock { $0 } == ["POST /save"])
     }
 
+    @Test("An uncanceled click replaces a requested submission to the same frame")
+    func requestedSubmissionAndButtonDefaultAction() async throws {
+        for cancelClick in [false, true] {
+            FramePolicyProtocol.reset()
+            let session = BrowserSession(configuration: FramePolicyProtocol.configuration())
+            let page = Page(
+                html: """
+                    <iframe name=sink></iframe>
+                    <form method=post target=_blank>
+                      <input required name=q><input type=submit name=s value=first
+                          formmethod=get formtarget=sink formaction=/save formnovalidate>
+                    </form>
+                    <script>
+                    const form = document.forms[0], [field, button] = form.elements, log = [];
+                    button.onclick = e => {
+                        form.requestSubmit(button);
+                        button.value = "second";
+                        if (\(cancelClick)) e.preventDefault();
+                    };
+                    form.onsubmit = e => log.push(e.submitter.value);
+                    form.onformdata = e => log.push(e.formData.get("s"));
+                    button.click();
+                    document.title = log.join();
+                    </script>
+                    """,
+                url: embedder
+            )
+            defer { page.close() }
+            try await page.prepare(session: session)
+            #expect(page.diagnostics.isEmpty)
+            #expect(page.title == (cancelClick ? "first,first" : "first,first,second,second"))
+            let value = cancelClick ? "first" : "second"
+            #expect(FramePolicyProtocol.submissions.withLock { $0 } == ["GET /save?q=&s=\(value)"])
+        }
+    }
+
     @Test("Form actions respect CSP and sandbox independently of the iframe request policy")
     func submissionPolicies() async throws {
         let session = BrowserSession(configuration: FramePolicyProtocol.configuration())

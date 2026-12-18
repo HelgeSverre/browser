@@ -72,6 +72,11 @@ public final class Node: DOMEventTarget {
     var hasExplicitRadioOwners = false
     var selectionDirty = false
     var valueState: ControlValue?
+    package var customValidity = "" {
+        didSet {
+            if oldValue.isEmpty != customValidity.isEmpty { formControlStateChanged() }
+        }
+    }
     var selectionState: TextControlSelection?
     public var children: [Node] {
         didSet { nodeDocument?.selectorRevision &+= 1 }
@@ -128,6 +133,7 @@ public final class Node: DOMEventTarget {
     package var didAdoptElement: ((Node) -> Void)?
     package var textSelectionDidChange: ((_ control: Node, _ explicit: Bool) -> Void)?
     package var focusLabeledControl: ((Node) -> Void)?
+    package var submitForm: ((Node, FormSubmissionTrigger) -> Void)?
 
     // Tentative activation must already be visible to synchronous style and
     // geometry reads. Only committed changes invalidate the retained layout.

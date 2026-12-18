@@ -11,7 +11,7 @@ import Networking
 /// Page-local resources and DOM. No device state or global browsing history.
 public final class Page {
     public let document: Node
-    private let location: DocumentLocation
+    let location: DocumentLocation
     public var url: URL { location.url }
     private let inheritedBaseURL: URL?
     var baseHref: String?
@@ -28,7 +28,7 @@ public final class Page {
     var sessionStorage: LocalStorage { inlineFrameContext.sessionStorage ?? history.sessionStorage }
     public let navigationContext: NavigationContext
     private let scriptingEnabled: Bool
-    private let interaction: DocumentInteraction
+    let interaction: DocumentInteraction
     let audio = DocumentAudio()
     // Native observers can subscribe before script and frame loads start dispatching events.
     private(set) lazy var windowTarget = DOMEventTarget()
@@ -68,6 +68,7 @@ public final class Page {
     private(set) var permitsScripting = false
     private(set) var permitsForms = true
     var plannedSubmissions = [PlannedSubmission]()
+    var firingSubmissionEvents = Set<ObjectIdentifier>()
     private(set) var sandboxedOrigin = false
     private(set) var frameClock: @Sendable () -> ContinuousClock.Instant = { .now }
     private var timeOrigin: ContinuousClock.Instant?
@@ -300,6 +301,8 @@ public final class Page {
 
     /// Detach document-owned listeners and release the script realm on replacement.
     public func close() {
+        document.submitForm = nil
+        plannedSubmissions.removeAll()
         linkedSheetPreparation = nil
         documentIcons?.close()
         documentIcons = nil
@@ -716,6 +719,14 @@ public final class Page {
             scriptingEnabled && scripting && sandboxPolicies.allSatisfy { $0.contains("allow-scripts") }
         permitsForms =
             inlineFrameContext.allowsForms && sandboxPolicies.allSatisfy { $0.contains("allow-forms") }
+        document.submitForm = { [weak self] form, trigger in
+            guard let self else { return }
+            do {
+                try planSubmission(form, trigger: trigger)
+            } catch {
+                recordRuntimeFailure(error)
+            }
+        }
         sandboxedOrigin =
             inlineFrameContext.sandboxedOrigin
             || sandboxPolicies.contains { !$0.contains("allow-same-origin") }
@@ -971,10 +982,6 @@ public final class Page {
             },
             workerScriptLoader: workerScriptLoader
         )
-        bridge.submitForm = { [weak self, weak bridge] form in
-            guard let bridge else { return }
-            try self?.planSubmission(form, bridge: bridge)
-        }
         func area(_ store: LocalStorage) -> LocalStorage.Area? {
             sandboxedOrigin ? nil : store.area(for: url, ancestors: inlineFrameContext.ancestorURLs)
         }
