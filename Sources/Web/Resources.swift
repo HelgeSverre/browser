@@ -26,13 +26,13 @@ struct Resources: Sendable {
     }
 
     /// Resolve references once so aliases can reuse the same response.
-    func fetch(
-        _ references: Set<String>,
-        policy: ResourceRequestPolicy? = nil,
-        credentials: ScriptCredentials? = nil,
-        referrerPolicy: ReferrerPolicy? = nil,
-        kind: (String) -> NetworkLog.Kind = { _ in .other }
-    )
+    func fetch(_ references: Set<String>, kind: NetworkLog.Kind) async throws -> [String: Response] {
+        try await fetch(references) { [self] url in
+            try await load(url, inspector: network?.source(kind, from: base))
+        }
+    }
+
+    func fetch(_ references: Set<String>, using request: @escaping @Sendable (URL) async throws -> Response)
         async throws -> [String: Response]
     {
         try Task.checkCancellation()
@@ -52,21 +52,7 @@ struct Resources: Sendable {
             var available = session.requestConcurrency
             while true {
                 while available > 0, let url = next.next() {
-                    let inspector = network?.source(pending[url]?.first.map(kind) ?? .other, from: base)
-                    group.addTask { [self] in
-                        guard policy?.allows(url) ?? true else {
-                            inspector?.begin(url).fail(BrowserSessionError.policyRejected)
-                            return (url, nil)
-                        }
-                        let response = try? await load(
-                            url,
-                            inspector: inspector,
-                            policy: policy,
-                            credentials: url.isWebAddress ? credentials : nil,
-                            referrer: referrerPolicy.map { (base, $0) }
-                        )
-                        return (url, response)
-                    }
+                    group.addTask { (url, try? await request(url)) }
                     available -= 1
                 }
                 guard let (url, response) = try await group.next() else { break }
@@ -80,13 +66,48 @@ struct Resources: Sendable {
         return result
     }
 
+    func font(
+        _ target: URL,
+        policy: ScriptPolicy,
+        credentials: ScriptCredentials?,
+        referrer: (source: URL, policy: ReferrerPolicy),
+        integrity: String = ""
+    ) async throws -> Response {
+        try await linkedResource(
+            target,
+            kind: .font,
+            boundary: policy.fontRequestPolicy(cors: credentials != nil),
+            credentials: credentials,
+            referrer: referrer,
+            integrity: integrity
+        )
+    }
+
     func styleSheet(_ address: String?, link: DocumentStyleSheets.Link, policy: ScriptPolicy) async throws
         -> Response
     {
         guard let address, let target = URL(string: address) else { throw URLError(.badURL) }
         let credentials = target.isWebAddress ? link.credentials : nil
-        let boundary = policy.styleSheetPolicy(cors: credentials != nil)
-        let inspector = network?.source(.styleSheet, from: base)
+        return try await linkedResource(
+            target,
+            kind: .styleSheet,
+            boundary: policy.styleSheetPolicy(cors: credentials != nil),
+            credentials: credentials,
+            referrer: (base, link.referrerPolicy ?? policy.referrerPolicy),
+            integrity: link.integrity
+        )
+    }
+
+    private func linkedResource(
+        _ target: URL,
+        kind: NetworkLog.Kind,
+        boundary: ResourceRequestPolicy,
+        credentials: ScriptCredentials?,
+        referrer: (source: URL, policy: ReferrerPolicy),
+        integrity: String
+    ) async throws -> Response {
+        try Task.checkCancellation()
+        let inspector = network?.source(kind, from: referrer.source)
         guard boundary.allows(target) else {
             inspector?.begin(target).fail(BrowserSessionError.policyRejected)
             throw BrowserSessionError.policyRejected
@@ -95,10 +116,10 @@ struct Resources: Sendable {
             target,
             inspector: inspector,
             policy: boundary,
-            credentials: credentials,
-            referrer: (base, link.referrerPolicy ?? policy.referrerPolicy)
+            credentials: target.isWebAddress ? credentials : nil,
+            referrer: referrer
         )
-        try response.verifyScriptIntegrity(link.integrity, from: base)
+        try response.verifyScriptIntegrity(integrity, from: base)
         return response
     }
 
