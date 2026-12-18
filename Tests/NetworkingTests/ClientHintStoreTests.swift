@@ -28,8 +28,11 @@ final class ClientHintStoreTests: XCTestCase {
         try await check(other, "https://origin.test/next", sent: false)
         try await check(session, "https://origin.test:8443/next", sent: false)
         try await check(session, "https://sub.origin.test/next", sent: false)
-        try await check(session, "https://origin.test/reset", sent: true)
-        try await check(session, "https://origin.test/next", sent: false)
+        for path in ["reset", "challenge", "attachment"] {
+            try await check(session, "https://origin.test/\(path)", sent: true)
+            // The next request must omit the hint before its response opts in again.
+            try await check(session, "https://origin.test/start", sent: false)
+        }
     }
 
     func testValidFieldsReplaceTheOptInAndEmptyFieldsClearIt() {
@@ -117,10 +120,13 @@ private final class HintProtocol: URLProtocol, @unchecked Sendable {
         let fields: [String: String] =
             switch url.path {
             case "/start": ["Accept-CH": "Sec-CH-UA-Arch"]
-            case "/reset": ["Clear-Site-Data": "\"clientHints\""]
+            case "/reset", "/challenge": ["Clear-Site-Data": "\"clientHints\""]
+            case "/attachment":
+                ["Content-Disposition": "attachment", "Clear-Site-Data": "\"cache\""]
             default: [:]
             }
-        let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: fields)!
+        let status = url.path == "/challenge" ? 401 : 200
+        let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: fields)!
         let sent = request.value(forHTTPHeaderField: "Sec-CH-UA-Arch") != nil
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: Data((sent ? "yes" : "no").utf8))

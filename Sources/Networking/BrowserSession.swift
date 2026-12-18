@@ -603,10 +603,16 @@ public actor BrowserSession {
                     throw BrowserSessionError.policyRejected
                 }
                 if sendsCredentials { cookieStore.receive(cookies, for: current, context: cookieContext) }
-                if kind == .navigation, let hints, hints.isSecureContext, !hints.isWorkerRequest,
-                    !http.isDownload,
-                    response.status != 401, response.status != 407
-                {
+                let hintNavigation =
+                    kind == .navigation && hints?.isSecureContext == true
+                    && hints?.isWorkerRequest == false
+                if hintNavigation && (http.isDownload || response.status == 401 || response.status == 407) {
+                    // Clear-Site-Data §3.2 applies to credentialed network responses
+                    // even when the response cannot opt in or restart navigation.
+                    if result.transaction?.resourceFetchType != .localCache {
+                        clientHints.clearIfRequested(by: response)
+                    }
+                } else if hintNavigation, let hints {
                     let restart = clientHints.update(
                         from: response,
                         sent: request,
