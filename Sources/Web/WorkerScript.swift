@@ -84,13 +84,16 @@ struct WorkerRequest: Sendable {
             )
             guard boundary.allows(response) else { throw BrowserSessionError.policyRejected }
         } else {
+            var entry = policy.network?.clientHints
+            entry?.isWorkerEntry = true
             response = try await session.fetchScriptResource(
                 url,
                 from: client,
                 credentials: options.credentials,
                 referrer: RequestReferrer(owner, policy: policy.referrerPolicy),
                 requestPolicy: boundary,
-                inspector: policy.network?.source(.script, from: owner, policy: "Worker policy")
+                inspector: policy.network?.source(.script, from: owner, policy: "Worker policy"),
+                clientHints: entry
             )
         }
         guard (200..<300).contains(response.status) else { throw URLError(.badServerResponse) }
@@ -104,7 +107,7 @@ struct WorkerRequest: Sendable {
                 embedderPolicy: response.headerValues(for: "Cross-Origin-Embedder-Policy").first,
                 ancestorURLs: self.policy.ancestorURLs
             )
-        policy.network = self.policy.network
+        policy.network = self.policy.network?.snapshot()
         policy.opaqueOrigin = self.policy.opaqueOrigin
         policy.blobURLs = self.policy.blobURLs.worker()
         if let referrerPolicy = response.referrerPolicy { policy.referrerPolicy = referrerPolicy }
@@ -324,7 +327,8 @@ struct WorkerScript: Sendable {
                 referrer: RequestReferrer(parent, policy: referrerPolicy),
                 requestPolicy: policy.externalScriptRequestPolicy(for: kind),
                 opaqueImport: credentials == nil,
-                inspector: policy.network?.source(.script, from: parent, policy: "Script policy")
+                inspector: policy.network?.source(.script, from: parent, policy: "Script policy"),
+                clientHints: policy.network?.clientHints
             )
         }
         guard (200..<300).contains(response.status),

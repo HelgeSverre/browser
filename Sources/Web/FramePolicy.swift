@@ -76,7 +76,8 @@ struct FramePolicy: Sendable {
             secureContext: source,
             inspector: inspector,
             formPost: submission?.post,
-            opaqueInitiator: submission?.opaqueInitiator ?? false
+            opaqueInitiator: submission?.opaqueInitiator ?? false,
+            clientHints: network?.clientHints
         )
     }
 

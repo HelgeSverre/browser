@@ -51,6 +51,7 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
     private final class Realm: @unchecked Sendable {
         private let limits: JSExecutionLimits
         private let isSecureContext: Bool
+        private let allowsHighEntropyValues: Bool
         private let storageKey: LocalStorage.Key
         private let console: PageConsole
         private var context: JSContext?
@@ -73,11 +74,13 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
         init(
             limits: JSExecutionLimits,
             isSecureContext: Bool,
+            allowsHighEntropyValues: Bool,
             storageKey: LocalStorage.Key,
             console: PageConsole,
             emit: @escaping @Sendable (DedicatedWorkerEvent) throws -> Void
         ) {
             self.isSecureContext = isSecureContext
+            self.allowsHighEntropyValues = allowsHighEntropyValues
             self.storageKey = storageKey
             self.console = console
             self.limits = limits
@@ -276,7 +279,8 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
                 fetches: fetches,
                 timers: timers,
                 isWindow: false,
-                isSecureContext: isSecureContext
+                isSecureContext: isSecureContext,
+                allowsHighEntropyValues: allowsHighEntropyValues
             )
             textEncoding = shared.textEncoding
             webAssembly = shared.webAssembly
@@ -312,6 +316,7 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
     package init(
         limits: JSExecutionLimits = .init(),
         isSecureContext: Bool = false,
+        allowsHighEntropyValues: Bool = true,
         storageKey: LocalStorage.Key = .init(),
         console: PageConsole? = nil,
         onClose: @escaping @Sendable () -> Void = {},
@@ -321,6 +326,7 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
         realm = Realm(
             limits: limits,
             isSecureContext: isSecureContext,
+            allowsHighEntropyValues: allowsHighEntropyValues,
             storageKey: storageKey,
             console: console ?? PageConsole(),
             emit: emit

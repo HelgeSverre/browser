@@ -73,6 +73,7 @@ final class FrameNavigation {
 
     init(
         source: Source,
+        allow: String? = nil,
         policy: FramePolicy,
         context: InlineFrameContext,
         session: BrowserSession,
@@ -86,10 +87,12 @@ final class FrameNavigation {
             let prepared: Prepared?
             do {
                 let response: Response
+                let declaredSource: URL
                 let inheritedPolicy: ScriptPolicy?
                 let baseURL: URL?
                 switch source {
                 case .network(let url):
+                    declaredSource = url
                     response = try await policy.load(url, using: session)
                     guard
                         policy.submission != nil
@@ -100,6 +103,7 @@ final class FrameNavigation {
                     inheritedPolicy = nil
                     baseURL = nil
                 case .inline(let html, let base, let parentPolicy, let navigation):
+                    declaredSource = policy.embedderURL
                     response = Response(
                         data: Data(html.utf8),
                         url: policy.embedderURL,
@@ -122,13 +126,21 @@ final class FrameNavigation {
                     inlineFrameContext: context,
                     inheritedBaseURL: baseURL
                 )
+                let hints = policy.network?.clientHints ?? .navigation
+                let inheritedHints = hints.policy?.inherited(
+                    for: response.url,
+                    allow: allow,
+                    src: declaredSource,
+                    opaque: context.sandboxedOrigin
+                )
                 try await child.prepare(
                     response: response,
                     inheritedPolicy: inheritedPolicy,
+                    inheritedHints: inheritedHints,
                     session: session,
                     viewport: viewport,
                     screen: screen,
-                    network: DocumentNetwork(navigation: policy.network?.navigation),
+                    network: DocumentNetwork(navigation: policy.network?.navigation, hints: hints),
                     timeOrigin: timeOrigin,
                     now: now
                 )

@@ -73,6 +73,7 @@ final class InlineFrameDocument {
             inheritedBaseURL: inheritedBaseURL
         )
         page.activateWindow()
+        page.updatePreferences(parent.displayPreferences)
         page.prepareInlineFrameDocument()
     }
 
@@ -124,6 +125,7 @@ final class InlineFrameDocument {
         )
         navigation = FrameNavigation(
             source: destinationSource,
+            allow: element["allow"],
             policy: policy,
             context: Self.context(for: element, parent: parent, window: page.windowDocument.window),
             session: session,
@@ -146,6 +148,7 @@ final class InlineFrameDocument {
             page = child
             page.activateWindow()
             page.updateScreen(parent.screenMetrics)
+            page.updatePreferences(parent.displayPreferences)
             layout = nil
             painted = nil
             scroll = 0
@@ -176,6 +179,10 @@ final class InlineFrameDocument {
         ) {
             layout = nil
         }
+    }
+
+    func updatePreferences(_ values: ClientHintPreferences) {
+        if page.updatePreferences(values) { layout = nil }
     }
 
     func displayList(viewport: CGSize, scale: Double, scrollbarStyle: ScrollbarStyle) -> DisplayList {
