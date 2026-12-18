@@ -85,7 +85,7 @@ private struct InlineRects {
 }
 
 extension Box {
-    fileprivate var establishesFixedContainingBlock: Bool {
+    var establishesFixedContainingBlock: Bool {
         if !isInlineContainer {
             for name in ["translate", "transform", "rotate", "scale", "perspective"] {
                 if let value = style[name], value != "none" { return true }

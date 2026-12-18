@@ -53,6 +53,50 @@ private final class FlowPaint {
     }
 }
 
+/// CSS Position §2.2. A fixed box belongs to its nearest stacking context,
+/// even through floats, overflow clips and positioned ancestors with auto z-index.
+/// Plan just the contexts with fixed children, in tree order before float painting.
+struct PositionedOrder {
+    private(set) var contexts: [ObjectIdentifier: [ObjectIdentifier]] = [:]
+    private(set) var deferred: Set<ObjectIdentifier> = []
+
+    init(root: Box) {
+        var remaining = [root]
+        while let context = remaining.popLast() {
+            var pending = [(box: Box, allowStatic: Bool)]()
+            var entries = [(id: ObjectIdentifier, level: Int)]()
+            var hasFixed = false
+            func descend(_ box: Box) {
+                for child in box.children.reversed() {
+                    pending.append((child, box.allowsStaticIndex))
+                }
+            }
+            descend(context)
+            while let (box, allowStatic) = pending.popLast() {
+                let level = box.stackLevel(allowStatic: allowStatic)
+                let isolates =
+                    box.positioning == .fixed || box["position"] == "sticky"
+                    || (level != nil && Int(box["z-index"]) != nil)
+                    || box.insetClipPath != nil || box.establishesFixedContainingBlock
+                    || box.groupEffects != nil || box.hasImageMask || box["isolation"] == "isolate"
+                if isolates {
+                    if !box.children.isEmpty { remaining.append(box) }
+                } else {
+                    descend(box)
+                }
+                if let level = level ?? (isolates ? 0 : nil), level >= 0 {
+                    entries.append((ObjectIdentifier(box), level))
+                    if box.positioning == .fixed { hasFixed = true }
+                }
+            }
+            guard hasFixed else { continue }
+            let order = entries.sorted { $0.level < $1.level }.map(\.id)
+            contexts[ObjectIdentifier(context)] = order
+            deferred.formUnion(order)
+        }
+    }
+}
+
 /// Observation clips follow the same draw geometry as HitClip, with the
 /// viewport left for IntersectionObserver's root margin calculation.
 private struct ObservationClips {
@@ -99,6 +143,8 @@ extension Engine {
             ? html?.children.first { $0.node.tag == "body" } : html
         let viewportSpace = PaintSpace(scale: scale)
         let stack = NativeStackLimit()
+        let order = positionedOrder
+        var deferred: [ObjectIdentifier: () -> Void] = [:]
         func visit(
             _ box: Box,
             at point: CGPoint,
@@ -109,7 +155,8 @@ extension Engine {
             enclosingPort: ScrollPort? = nil,
             inheritedVisibility: String = "",
             ancestorTextVisible: Bool = true,
-            flow: FlowPaint? = nil
+            overflowClips: [DrawCommand] = [],
+            flow inheritedFlow: FlowPaint? = nil
         ) {
             guard stack.hasSpace else { return }
             let space = parent.translated(by: box)
@@ -241,6 +288,9 @@ extension Engine {
             let origin = space.map(scrolled).origin
             let clip = box.clipsContents || box.isReplaced && radii != .zero
             var contentClip = hitClip
+            let positioned = order?.contexts[ObjectIdentifier(box)]
+            let flow = positioned == nil ? inheritedFlow : nil
+            var clips = positioned == nil ? overflowClips : []
             var descendantClips = observationClips
             if let pathBounds { descendantClips?.apply(pathBounds, includesFixed: true) }
             if clip {
@@ -248,7 +298,9 @@ extension Engine {
                 let innerRadii =
                     box.overflow.clipsX == box.overflow.clipsY
                     ? radii.inset(from: local, to: area) : .zero
-                result.displayList.commands.append(.clip(space.snapped(area), radii: innerRadii))
+                let command = DrawCommand.clip(space.snapped(area), radii: innerRadii)
+                result.displayList.commands.append(command)
+                if order != nil { clips.append(command) }
                 let rect = space.map(area)
                 contentClip = hitClip.intersecting(rect, radii: innerRadii)
                 descendantClips?.apply(rect, includesFixed: false)
@@ -425,18 +477,35 @@ extension Engine {
             }
             func paintChild(_ child: Box, flow: FlowPaint? = nil) {
                 let fixed = child.positioning == .fixed
-                visit(
-                    child,
-                    at: fixed ? .zero : scrolled.origin,
-                    in: fixed ? viewportSpace : space,
-                    clippingTo: fixed ? fixedClip : contentClip,
-                    fixedClip: fixedClip,
-                    observationClips: childObservationClips?.forChild(fixed: fixed),
-                    enclosingPort: fixed ? nil : port,
-                    inheritedVisibility: visibility,
-                    ancestorTextVisible: textVisible,
-                    flow: flow
-                )
+                let id = ObjectIdentifier(child)
+                let delayed = order?.deferred.contains(id) == true
+                func paint() {
+                    visit(
+                        child,
+                        at: fixed ? .zero : scrolled.origin,
+                        in: fixed ? viewportSpace : space,
+                        clippingTo: fixed ? fixedClip : contentClip,
+                        fixedClip: fixedClip,
+                        observationClips: childObservationClips?.forChild(fixed: fixed),
+                        enclosingPort: fixed ? nil : port,
+                        inheritedVisibility: visibility,
+                        ancestorTextVisible: textVisible,
+                        overflowClips: fixed ? [] : clips,
+                        flow: delayed ? nil : flow
+                    )
+                }
+                if delayed {
+                    // Overflow clips have been restored by the positioned phase.
+                    // Replay them for ordinary descendants. Fixed boxes retain
+                    // the context's clip path but escape intervening overflow.
+                    deferred[id] = {
+                        if !fixed { result.displayList.commands.append(contentsOf: clips) }
+                        paint()
+                        if !fixed { for _ in clips { result.displayList.commands.append(.restore) } }
+                    }
+                } else {
+                    paint()
+                }
             }
 
             // Flex and grid items ignore float. In normal flow, let ordinary
@@ -478,6 +547,10 @@ extension Engine {
                 for child in box.childrenInPaintOrder { paintChild(child) }
             }
             if clip { result.displayList.commands.append(.restore) }
+            if let positioned {
+                // An auto-level ancestor can enqueue further entries in this order.
+                for id in positioned { deferred.removeValue(forKey: id)?() }
+            }
             if let style = box.style["outline-style"]?.lowercased(), style == "solid" || style == "none" {
                 result.overridesNativeFocus.insert(ObjectIdentifier(box.node))
                 if style == "solid" {
