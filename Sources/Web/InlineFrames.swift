@@ -43,7 +43,10 @@ final class InlineFrameDocument {
         let sandbox = FrameSandbox.parse(element["sandbox"])
         let context = parent.inlineFrameContext.descendant(
             embeddedBy: parent.url,
-            sandboxedOrigin: parent.sandboxedOrigin || sandbox?.preservesOrigin != true
+            sandboxedOrigin: parent.sandboxedOrigin || sandbox?.preservesOrigin != true,
+            allowsForms: parent.permitsForms && sandbox?.allowsForms == true,
+            name: element["name"] ?? "",
+            sessionStorage: parent.sessionStorage
         )
         let markup = if case .srcdoc(let value, _) = source { value } else { "" }
         self.element = element
@@ -59,13 +62,25 @@ final class InlineFrameDocument {
         page.prepareInlineFrameDocument()
     }
 
-    func start(parent: Page, session: BrowserSession, initialViewport: @autoclosure () -> LayoutViewport?) {
-        guard !started, !closed else { return }
+    func start(
+        parent: Page,
+        session: BrowserSession,
+        submission: FormNavigation? = nil,
+        initialViewport: @autoclosure () -> LayoutViewport?
+    ) {
+        guard !closed, !started || submission != nil else { return }
         started = true
-        guard case .external(let reference, let sandbox) = source,
-            let url = URL(string: reference, relativeTo: parent.url)?.absoluteURL, url.isWebAddress,
-            !page.inlineFrameContext.ancestorURLs.contains(where: { $0.hasSameDocumentURL(as: url) })
-        else {
+        let url: URL
+        if let submission {
+            inlineLoad = nil
+            url = submission.url
+        } else if case .external(let reference, _) = source,
+            let destination = URL(string: reference, relativeTo: parent.url)?.absoluteURL,
+            destination.isWebAddress,
+            !page.inlineFrameContext.ancestorURLs.contains(where: { $0.hasSameDocumentURL(as: destination) })
+        {
+            url = destination
+        } else {
             inlineLoad = parent.frameClock()
             return
         }
@@ -76,8 +91,9 @@ final class InlineFrameDocument {
             embedderURL: parent.url,
             ancestorURLs: parent.inlineFrameContext.ancestorURLs,
             policy: parent.framePolicy,
-            sandbox: sandbox,
-            referrerPolicy: referrer
+            sandbox: element["sandbox"],
+            referrerPolicy: referrer,
+            submission: submission
         )
         navigation = FrameNavigation(
             url: url,
@@ -93,7 +109,7 @@ final class InlineFrameDocument {
 
     /// Rejected navigations retain their empty document. Either outcome
     /// dispatches load without exposing a cross-origin response to the parent.
-    func finishNavigation(screen: ScreenMetrics) throws {
+    func finishNavigation(parent: Page, session: BrowserSession) throws {
         guard !closed, ready != nil else { return }
         let prepared = navigation?.takeResult()
         navigation = nil
@@ -101,10 +117,14 @@ final class InlineFrameDocument {
         if let prepared, let child = prepared.takePage() {
             page.close()
             page = child
-            page.updateScreen(screen)
+            page.updateScreen(parent.screenMetrics)
             layout = nil
             painted = nil
             scroll = 0
+            if case .submit(let request) = child.navigation {
+                start(parent: parent, session: session, submission: request, initialViewport: nil)
+                return
+            }
             // Commit the interactive page now so its timers and script replies
             // can run. Keep the frame load queued until the child's window load.
             if page.isLoadPending {
@@ -143,7 +163,10 @@ final class InlineFrameDocument {
         self.viewport = LayoutViewport(size: viewport, scale: scale, scrollbarStyle: scrollbarStyle)
         guard let layout else { preconditionFailure("inline frame layout was not created") }
         let contentHeight = layout.contentHeight
-        scroll = min(max(0, page.takeRequestedScroll() ?? scroll), max(0, contentHeight - viewport.height))
+        scroll = min(
+            max(0, page.takeRequestedScroll(in: layout) ?? scroll),
+            max(0, contentHeight - viewport.height)
+        )
         let result = layout.paint(scroll: scroll)
         painted = result
         return result
@@ -183,6 +206,7 @@ extension Page {
     }
 
     func closeInlineFrames() {
+        plannedSubmissions.removeAll()
         for child in inlineFrames.values { child.close() }
         inlineFrames.removeAll()
     }
@@ -211,11 +235,17 @@ extension Page {
 
     func startFrameNavigations(using session: BrowserSession) {
         synchronizeDocument()
+        let submissions = takeFrameSubmissions()
         // Only new external navigations need a measurement. Share one reflow
         // across every frame starting in this turn.
         lazy var viewports = clientGeometry?.frameViewports()
         for (id, child) in inlineFrames {
-            child.start(parent: self, session: session, initialViewport: viewports?[id])
+            child.start(
+                parent: self,
+                session: session,
+                submission: submissions[id],
+                initialViewport: viewports?[id]
+            )
         }
     }
 

@@ -92,11 +92,16 @@ final class URLQuery {
     }
 
     func replace(with query: String?) {
-        pairs = Array((query ?? "").utf8).split(separator: 38).map { field in
+        pairs = Self.parse(Array((query ?? "").utf8))
+        original = query
+    }
+
+    /// Body bytes can mix raw and escaped bytes of a single UTF-8 sequence.
+    static func parse(_ bytes: [UInt8]) -> [Pair] {
+        bytes.split(separator: 38).map { field in
             let split = field.firstIndex(of: 61) ?? field.endIndex
             return (URLCoding.decodeForm(field[..<split]), URLCoding.decodeForm(field[split...].dropFirst()))
         }
-        original = query
     }
 
     var serialized: String {

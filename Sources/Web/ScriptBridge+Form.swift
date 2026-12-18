@@ -2,6 +2,20 @@ import DOM
 import JavaScript
 
 extension ScriptBridge {
+    func constructFormData(_ form: Node, submitter: Node? = nil) throws -> ScriptFormData? {
+        let id = ObjectIdentifier(form)
+        guard let prototypes = fetches.blobPrototype, case .object(let receiver) = wrap(form),
+            constructingForms.insert(id).inserted
+        else { return nil }
+        defer { constructingForms.remove(id) }
+        let entries = FormSubmission.entries(of: form, submitter: submitter)
+        let data = ScriptFormData(entries, in: context, filePrototype: prototypes.file)
+        let wrapper = context.makeHostObject(prototype: prototypes.formData)
+        wrapper.hostState = data
+        try events.dispatchFormData(.object(wrapper), on: receiver)
+        return data
+    }
+
     func installDocumentForms(_ prototype: JSHostInterface) {
         let cache = JSHostSlot("forms")
         prototype.getter("forms") { [weak self] receiver in
@@ -49,6 +63,34 @@ extension ScriptBridge {
         }
 
         guard kind == .webHTMLFormElement else { return }
+        reflectString("target", on: prototype, kind: kind)
+        reflectString("acceptCharset", attribute: "accept-charset", on: prototype, kind: kind)
+        reflectBoolean("noValidate", on: prototype, kind: kind)
+        for name in ["action", "method", "enctype", "encoding"] {
+            let attribute = name == "encoding" ? "enctype" : name
+            prototype.accessor(
+                name,
+                get: { [weak self] receiver in
+                    guard let self else { return .undefined }
+                    let form = try owner(self, receiver)
+                    switch attribute {
+                    case "method": return .string(form.formMethod.rawValue)
+                    case "enctype": return .string(form.formEnctype.rawValue)
+                    default:
+                        guard let action = form["action"], !action.isEmpty else {
+                            return .string(documentMetadata(for: form.ownerDocument)?.address ?? "")
+                        }
+                        return reflectedURL(action, of: form)
+                    }
+                },
+                set: { [weak self] receiver, value in
+                    guard let self else { return }
+                    let form = try owner(self, receiver)
+                    form.setAttribute(attribute, value: try context.string(value))
+                    attributeDidChange(attribute, on: form)
+                }
+            )
+        }
         prototype.getter("length") { [weak self] receiver in
             guard let self else { return .undefined }
             return .number(Double(try owner(self, receiver).formControls.count))
@@ -56,6 +98,13 @@ extension ScriptBridge {
         prototype.method("reset", length: 0) { [weak self] receiver, _ in
             guard let self else { return .undefined }
             try owner(self, receiver).resetForm()
+            return .undefined
+        }
+        prototype.method("submit", length: 0) { [weak self] receiver, _ in
+            guard let self else { return .undefined }
+            let form = try owner(self, receiver)
+            guard form.root(composed: true) === document else { return .undefined }
+            try submitForm?(form)
             return .undefined
         }
     }

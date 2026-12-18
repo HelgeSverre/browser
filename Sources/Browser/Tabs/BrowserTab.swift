@@ -227,6 +227,8 @@ final class BrowserTab: Hashable {
         case .none: break
         case .navigate(let url, let replace):
             navigate(url, action: .initiatedBy(current), replacing: replace ? history.current : nil)
+        case .submit(let form):
+            navigate(form.url, action: .submit(form))
         case .reload:
             navigate(current, action: .scriptReload, replacing: history.current)
         case .traverse(let target):
@@ -239,8 +241,14 @@ final class BrowserTab: Hashable {
         guard let current, url.isWebAddress else { return }
         switch disposition {
         case .currentTab: navigate(url, action: .initiatedBy(current))
-        case .newTab, .backgroundTab:
-            host?.tab(self, opensTabFor: url, from: current, selected: disposition == .newTab)
+        case .newTab, .backgroundTab, .auxiliaryTab:
+            host?.tab(
+                self,
+                opensTabFor: url,
+                from: current,
+                selected: disposition != .backgroundTab,
+                withOpener: disposition == .auxiliaryTab
+            )
         }
     }
 
@@ -249,7 +257,8 @@ final class BrowserTab: Hashable {
     }
 
     /// Load `url`, as a navigation started by the document at `source` when one is given.
-    func open(_ url: URL, from source: URL? = nil) {
+    func open(_ url: URL, from source: URL? = nil, opener: BrowserTab? = nil) {
+        if let opener, history.current == nil { history = NavigationHistory(opener: opener.history) }
         navigate(url, action: source.map(NavigationAction.initiatedBy) ?? .direct)
     }
 

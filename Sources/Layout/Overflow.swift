@@ -136,12 +136,16 @@ extension Box {
         )
     }
 
+    func flowContent(in frame: CGRect) -> CGRect {
+        contentBox(in: frame).offsetBy(dx: 0, dy: flowOffsetY)
+    }
+
     func scrolledContent(in frame: CGRect) -> CGRect {
         // The line formatter already positions descendants of flattened inlines
         // in the containing block, including any start padding and border.
         if isInlineContainer, frame.size == .zero { return frame }
         let origin = scrollOrigin
-        return contentBox(in: frame).offsetBy(dx: -origin.x - scrollOffset.x, dy: -origin.y - scrollOffset.y)
+        return flowContent(in: frame).offsetBy(dx: -origin.x - scrollOffset.x, dy: -origin.y - scrollOffset.y)
     }
 }
 

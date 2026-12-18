@@ -31,7 +31,7 @@ final class DocumentScriptLoader {
     var resources: Resources?
 
     init(context: JSContext, referrerPolicy: @escaping () -> ReferrerPolicy) {
-        map = ModuleMap(context: context)
+        map = ModuleMap(context: context, resolver: ModuleResolver(document: true))
         self.referrerPolicy = referrerPolicy
         context.setDynamicImportHandler { [weak self] request in
             guard let self else { throw JSError.type("Document module loader is closed") }
@@ -39,6 +39,10 @@ final class DocumentScriptLoader {
             self.dynamicImports.append(job)
             return job.value
         }
+    }
+
+    func registerImportMap(_ source: String, base: URLRecord) throws {
+        try map.resolver.merge(map.context.parseJSON(source), base: base)
     }
 
     func enqueue(_ script: DocumentScript, element: Node, address: String, base: URL, policy: ScriptPolicy) {
@@ -99,8 +103,9 @@ final class DocumentScriptLoader {
         {
             if let request = map.pendingFetch(in: graph) {
                 guard active.count < resources.session.requestConcurrency else { return }
+                let integrity = map.resolver.integrityMetadata(for: request.url)
                 start(ObjectIdentifier(graph), module: request, now: now) {
-                    try await resources.module(request, policy: policy)
+                    try await resources.module(request, policy: policy, integrity: integrity)
                 }
             } else {
                 // A cached module has no network reply to timestamp. Keep its
@@ -185,13 +190,22 @@ final class DocumentScriptLoader {
         importReady = nil
     }
 
-    func prepareInline(
-        _ source: String,
+    func prepareEntry(
+        _ script: DocumentScript,
         at base: URL,
-        sourceStart: (line: Int, column: Int)? = nil,
         credentials: ScriptCredentials,
         policy: ScriptPolicy
     ) throws -> String {
+        let source: String
+        switch script.source {
+        case .external(let path):
+            guard !path.isEmpty, let url = URLRecord.resolve(path, relativeTo: base) else {
+                throw URLError(.badURL)
+            }
+            return url.absoluteString
+        case .inline(let text):
+            source = text
+        }
         guard policy.allowsInlineScript else { throw BrowserSessionError.policyRejected }
         defer { nextInlineIdentity += 1 }
         let identity = "inline-module:\(nextInlineIdentity)"
@@ -199,34 +213,13 @@ final class DocumentScriptLoader {
             source,
             identity: identity,
             base: base,
-            sourceStart: sourceStart.map {
+            sourceStart: script.sourceStart.map {
                 JSSourcePosition(address: base.absoluteString, line: $0.line, column: $0.column)
             },
             credentials: credentials,
             policy: policy.referrerPolicy
         )
         return identity
-    }
-
-    func prepareExternal(
-        _ source: String,
-        relativeTo base: URL,
-        integrity: String,
-        credentials: ScriptCredentials,
-        policy: ScriptPolicy,
-        resources: inout Resources
-    ) async throws -> String {
-        guard !source.isEmpty, let url = URL(string: source, relativeTo: base)?.absoluteURL else {
-            throw URLError(.badURL)
-        }
-        try await prepareDependencies(
-            of: url.absoluteString,
-            integrity: integrity,
-            credentials: credentials,
-            policy: policy,
-            resources: &resources
-        )
-        return url.absoluteString
     }
 
     func prepareDependencies(
@@ -247,11 +240,16 @@ final class DocumentScriptLoader {
             while true {
                 try Task.checkCancellation()
                 while available > 0, let request = try map.takeRequest(in: graph) {
+                    let metadata =
+                        request.url.absoluteString == graph.entry && !integrity.isEmpty
+                        ? integrity : map.resolver.integrityMetadata(for: request.url)
                     group.addTask { [resources] in
                         let result: Result<Response, Error>
                         do {
                             try Task.checkCancellation()
-                            result = .success(try await resources.module(request, policy: policy))
+                            result = .success(
+                                try await resources.module(request, policy: policy, integrity: metadata)
+                            )
                         } catch {
                             result = .failure(error)
                         }
@@ -262,12 +260,6 @@ final class DocumentScriptLoader {
                 guard let reply = try await group.next() else { break }
                 try Task.checkCancellation()
                 available += 1
-                // Only the external entry inherits the element's integrity metadata.
-                if reply.request.url.absoluteString == graph.entry,
-                    case .success(let response) = reply.response
-                {
-                    try response.verifyScriptIntegrity(integrity, from: resources.base)
-                }
                 try map.register(reply, in: graph)
             }
         }

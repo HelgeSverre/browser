@@ -15,7 +15,7 @@ struct URLRecord {
     private var fragment: String?
     var query: String?
 
-    private var special: Bool { Self.defaultPorts[scheme] != nil || scheme == "file" }
+    var special: Bool { Self.defaultPorts[scheme] != nil || scheme == "file" }
     private var opaque: Bool { hostname == nil && !path.hasPrefix("/") }
     private var supportsCredentials: Bool { scheme != "file" && hostname?.isEmpty == false }
     private var host: String { (hostname ?? "") + (port.map { ":\($0)" } ?? "") }

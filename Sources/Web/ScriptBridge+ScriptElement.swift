@@ -145,11 +145,30 @@ extension ScriptBridge {
     }
 
     func prepareInsertedScript(_ node: Node) {
-        guard node.tag == "script", let script = node.prepareScript(in: document, parser: false),
-            case .classic = script.kind, case .external(let source) = script.source
+        guard node.tag == "script", let script = node.prepareScript(in: document, parser: false)
         else { return }
+        if case .importMap = script.kind {
+            processImportMap(script)
+            return
+        }
+        guard case .classic = script.kind, case .external(let source) = script.source else { return }
         // Capture both the URL and fetch settings before later mutations.
         let address = source.isEmpty ? "" : URLRecord.parse(source, base: documentBaseURL)?.href ?? ""
         scriptLoader.enqueue(script, element: node, address: address, base: location.url, policy: policy)
+    }
+
+    func processImportMap(_ script: DocumentScript) {
+        guard case .inline(let source) = script.source, let base = documentBaseURL else { return }
+        guard policy.allowsInlineScript else {
+            reportHandlerDiagnostic(.scriptPolicyRejected)
+            return
+        }
+        do {
+            try scriptLoader.registerImportMap(source, base: base)
+        } catch JSError.syntax {
+            reportHandlerDiagnostic(.scriptSyntaxFailure)
+        } catch {
+            reportException(error)
+        }
     }
 }

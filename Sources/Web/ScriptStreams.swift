@@ -1,5 +1,18 @@
 import JavaScript
 
+extension JSContext {
+    /// Streams either schedule a job with undefined or observe a promise
+    /// already created by the stream algorithms.
+    func observeStreamPromise(
+        _ value: JSValue,
+        retaining owner: any JSReferenceHolder,
+        _ reaction: @escaping (Result<JSValue, any Error>) throws -> Void
+    ) throws {
+        if case .undefined = value { return try observePromise(value, retaining: owner, reaction) }
+        try observeNativePromise(value, retaining: owner, reaction)
+    }
+}
+
 /// The controller owns the native state. Endpoints and locks keep it alive via
 /// private slots so references from callbacks back to wrappers are traceable.
 final class ScriptStream: JSReferenceHolder {
@@ -8,7 +21,7 @@ final class ScriptStream: JSReferenceHolder {
 
         var members: [String] {
             switch self {
-            case .readable: ["cancel", "pull", "start", "type"]
+            case .readable: ["autoAllocateChunkSize", "cancel", "pull", "start", "type"]
             case .writable: ["abort", "close", "start", "type", "write"]
             case .transform: ["cancel", "flush", "readableType", "start", "transform", "writableType"]
             }
@@ -34,6 +47,9 @@ final class ScriptStream: JSReferenceHolder {
     }
 
     let readable: StreamStrategy
+    let bytes: StreamBytes?
+    var tee: StreamTee?
+    var cancelSource: (() -> Void)?
     var reader: StreamReader?
     var reads: [JSHostPromise] = []
     var chunks: [StreamChunk] = []
@@ -74,6 +90,8 @@ final class ScriptStream: JSReferenceHolder {
         reads.claimStorage()
         writes.claimStorage()
         graph.visit(record: reader)
+        graph.visit(record: tee)
+        graph.visit(bytes?.request)
         graph.visit(record: writer)
         for request in reads { graph.visit(request) }
         for request in writes { graph.visit(request.promise) }
@@ -89,7 +107,13 @@ final class ScriptStream: JSReferenceHolder {
         writeFailure?.visitReferences(&graph)
     }
 
-    init(_ kind: Kind, controller: JSObject, arguments: [JSValue], context: JSContext) throws {
+    init(
+        _ kind: Kind,
+        controller: JSObject,
+        arguments: [JSValue],
+        context: JSContext,
+        byteStream: Bool = false
+    ) throws {
         self.kind = kind
         realm = context
         owner = controller
@@ -101,13 +125,15 @@ final class ScriptStream: JSReferenceHolder {
             context: context
         )
         let readStrategy = kind == .transform ? arguments.dropFirst(2).first ?? .undefined : .undefined
-        readable = try StreamStrategy(
+        var readable = try StreamStrategy(
             kind == .readable ? strategy : readStrategy,
             defaultMark: kind == .transform ? 0 : 1,
             controller: controller,
             context: context
         )
         let source = arguments.first ?? .undefined
+        var byteMode = byteStream
+        var allocation: Int?
         switch source {
         case .null, .undefined: break
         case .object:
@@ -115,6 +141,17 @@ final class ScriptStream: JSReferenceHolder {
             for name in kind.members {
                 let value = try context.property(name, of: source)
                 if case .undefined = value { continue }
+                if name == "autoAllocateChunkSize" {
+                    allocation = try StreamBytes.count(value, in: context)
+                    continue
+                }
+                if kind == .readable, name == "type" {
+                    guard try context.string(value) == "bytes" else {
+                        throw JSError.type("Invalid stream type")
+                    }
+                    byteMode = true
+                    continue
+                }
                 if name == "type" || name.hasSuffix("Type") {
                     unsupportedType = true
                     continue
@@ -128,6 +165,14 @@ final class ScriptStream: JSReferenceHolder {
             if !methods.isEmpty { receiver[controller] = source }
         default: throw JSError.type("Expected a stream dictionary")
         }
+        if byteMode {
+            try readable.useByteSize(on: controller)
+            guard allocation != 0 else { throw JSError.type("Expected a positive autoAllocateChunkSize") }
+            bytes = StreamBytes(autoAllocate: allocation)
+        } else {
+            bytes = nil
+        }
+        self.readable = readable
         controller.hostState = self
     }
 
@@ -167,6 +212,14 @@ final class ScriptStream: JSReferenceHolder {
     }
 
     func invoke(_ name: String, _ arguments: [JSValue]) throws -> JSValue {
+        if name == "cancel" { cancelSource?() }
+        if let tee {
+            if name == "pull" {
+                try tee.pull(from: self)
+                return .undefined
+            }
+            if name == "cancel" { return try tee.cancel(self, reason: arguments.first ?? .undefined) }
+        }
         let object = try controller
         guard let method = methods[name]?[object] else {
             if name == "transform", let value = arguments.first { try enqueue(value) }
@@ -184,6 +237,8 @@ final class ScriptStream: JSReferenceHolder {
         if let name {
             methods.removeValue(forKey: name)?[owner] = nil
         } else {
+            tee = nil
+            cancelSource = nil
             for slot in methods.values { slot[owner] = nil }
             methods.removeAll()
         }
@@ -194,7 +249,7 @@ final class ScriptStream: JSReferenceHolder {
 
     func observe(_ value: JSValue, then reaction: @escaping Reaction) throws {
         let object = try controller
-        try context.observePromise(value, retaining: object) { [weak object] result in
+        try context.observeStreamPromise(value, retaining: object) { [weak object] result in
             if let stream = object?.hostState as? ScriptStream { try reaction(stream, result) }
         }
     }
@@ -221,7 +276,7 @@ final class ScriptStream: JSReferenceHolder {
         then reaction: ((ScriptStream) throws -> Void)? = nil
     ) throws {
         let state = try Settlement(controller, request)
-        try context.observePromise(value, retaining: state) { [weak state] result in
+        try context.observeNativePromise(value, retaining: state) { [weak state] result in
             guard let state, let stream = state.owner.hostState as? ScriptStream else { return }
             switch result {
             case .success: try stream.context.resolve(state.request, with: .undefined)
@@ -269,7 +324,8 @@ struct StreamChunk {
 }
 
 struct StreamStrategy {
-    let mark: Double
+    private(set) var mark: Double
+    private var explicitMark = false
     private let size = JSHostSlot("size")
 
     init(_ value: JSValue, defaultMark: Double, controller: JSObject, context: JSContext) throws {
@@ -278,7 +334,9 @@ struct StreamStrategy {
         case .object:
             switch try context.property("highWaterMark", of: value) {
             case .undefined: mark = defaultMark
-            case let input: mark = try context.number(input)
+            case let input:
+                mark = try context.number(input)
+                explicitMark = true
             }
             let method = try context.property("size", of: value)
             if case .undefined = method {
@@ -289,6 +347,11 @@ struct StreamStrategy {
         default: throw JSError.type("Expected a queuing strategy")
         }
         guard mark >= 0 else { throw JSError.range("Invalid high water mark") }
+    }
+
+    mutating func useByteSize(on controller: JSObject) throws {
+        guard size[controller] == nil else { throw JSError.range("Byte streams cannot have a size function") }
+        if !explicitMark { mark = 0 }
     }
 
     func measure(_ chunk: JSValue, in stream: ScriptStream) throws -> Double {

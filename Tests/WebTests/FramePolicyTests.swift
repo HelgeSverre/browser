@@ -181,6 +181,31 @@ struct FramePolicyTests {
         #expect(try await embedded(child, headers: ["sandbox allow-scripts allow-same-origin"]) == "private")
     }
 
+    @Test func sessionStorageIsSharedWithSameOriginFramesAndNotifiesOtherWindows() async throws {
+        FramePolicyProtocol.reset()
+        let session = BrowserSession(configuration: FramePolicyProtocol.configuration())
+        let page = Page(
+            html: """
+                <title>top</title><script>
+                  sessionStorage.count = 'parent';
+                  window.addEventListener('storage', e => {
+                    if (e.storageArea === sessionStorage && e.key === 'count' &&
+                        e.url === location.origin + '/session')
+                      document.title += '/' + e.oldValue + '/' + e.newValue;
+                  });
+                </script>
+                <iframe src="/session"></iframe>
+                <iframe src="https://other.test/session"></iframe>
+                """,
+            url: embedder
+        )
+        try await page.prepare(session: session)
+        while try await page.runDueTask(session: session) != nil {}
+        #expect(page.title == "top/parent/child")
+        #expect(page.inlineFrames.values.map { $0.page.title }.sorted() == ["empty", "parent"])
+        #expect(page.diagnostics.isEmpty)
+    }
+
     @Test(arguments: [0, 120])
     func childWindowUsesItsOwnContentBoxBeforeFirstPaintAndOnResize(offset: Int) async throws {
         FramePolicyProtocol.reset()
@@ -341,6 +366,94 @@ struct FramePolicyTests {
         #expect(FramePolicyProtocol.requests.withLock { $0 } == ["embedder.example.test/final"])
     }
 
+    @Test("A direct POST navigates the named frame without validation or a submit event")
+    func directSubmissionTargetsTheFrame() async throws {
+        FramePolicyProtocol.reset()
+        let session = BrowserSession(configuration: FramePolicyProtocol.configuration())
+        let page = Page(
+            html: """
+                <form method=post action="https://child.example.test/save">
+                  <input required><input name=label value=before>
+                </form>
+                <script>
+                const form = document.forms[0], frame = document.createElement('iframe');
+                let loads = 0, submits = 0;
+                form.addEventListener('submit', e => { submits++; e.preventDefault(); });
+                form.target = frame.name = 'sink';
+                frame.addEventListener('load', () => {
+                    if (++loads === 1) {
+                        form.submit();
+                        form.action = '/changed';
+                    } else {
+                        document.title = [loads, submits, frame.getAttribute('name')].join('/');
+                        form.remove();
+                    }
+                });
+                form.appendChild(frame);
+                </script>
+                """,
+            url: embedder
+        )
+        defer { page.close() }
+        try await page.prepare(session: session)
+        #expect(page.title == "2/0/sink")
+        #expect(page.url == embedder)
+        #expect(page.inlineFrames.isEmpty)
+        #expect(FramePolicyProtocol.requests.withLock { $0 } == ["child.example.test/save"])
+        #expect(FramePolicyProtocol.submissions.withLock { $0 } == ["POST /save"])
+    }
+
+    @Test("Form actions respect CSP and sandbox independently of the iframe request policy")
+    func submissionPolicies() async throws {
+        let session = BrowserSession(configuration: FramePolicyProtocol.configuration())
+        func requests(_ policy: String, from source: URL? = nil) async throws -> [String] {
+            FramePolicyProtocol.reset()
+            let page = Page(
+                html: """
+                    <iframe name=destination></iframe>
+                    <form target=destination action="https://embedder.example.test/save"><input name=q value="a b"></form>
+                    <script>document.forms[0].submit()</script>
+                    """,
+                url: source ?? embedder
+            )
+            defer { page.close() }
+            try await page.prepare(session: session, policyHeaders: [policy])
+            return FramePolicyProtocol.submissions.withLock { $0 }
+        }
+        #expect(try await requests("form-action 'none'").isEmpty)
+        #expect(try await requests("frame-src 'none'").isEmpty)
+        #expect(try await requests("sandbox allow-scripts allow-same-origin").isEmpty)
+        #expect(try await requests("", from: URL(filePath: "/local/form.html")).isEmpty)
+        #expect(try await requests("sandbox allow-scripts allow-forms") == ["GET /save?q=a+b"])
+        #expect(FramePolicyProtocol.headers.withLock { $0["/save"] } == "")
+        let allowed = "default-src 'none'; script-src 'unsafe-inline'; frame-src 'self'"
+        #expect(try await requests(allowed) == ["GET /save?q=a+b"])
+    }
+
+    @Test("An initial script navigates only its own context, once, with the last submission")
+    func initialFormNavigation() async throws {
+        FramePolicyProtocol.reset()
+        let session = BrowserSession(configuration: FramePolicyProtocol.configuration())
+        let address = embedder.deletingLastPathComponent().appendingPathComponent("editor")
+        let top = try await Page.load(address, session: session)
+        defer { top.close() }
+        #expect(top.url.path == "/save")
+        #expect(top.url.query == "q=updated")
+        #expect(FramePolicyProtocol.submissions.withLock { $0 } == ["GET /save?q=updated"])
+        #expect(FramePolicyProtocol.headers.withLock { $0["/save"] } == address.absoluteString)
+
+        FramePolicyProtocol.reset()
+        let page = Page(
+            html: "<iframe sandbox='allow-forms allow-scripts allow-same-origin' src=/editor></iframe>",
+            url: embedder
+        )
+        defer { page.close() }
+        try await page.prepare(session: session)
+        #expect(page.url == embedder)
+        #expect(page.inlineFrames.values.first?.page.url.path == "/save")
+        #expect(FramePolicyProtocol.submissions.withLock { $0 } == ["GET /save?q=updated"])
+    }
+
     @Test("The iframe referrer attribute takes priority over document policy")
     func frameRequestReferrer() async throws {
         FramePolicyProtocol.reset()
@@ -384,6 +497,7 @@ struct FramePolicyTests {
 
 private final class FramePolicyProtocol: URLProtocol, @unchecked Sendable {
     static let requests = Mutex<[String]>([])
+    static let submissions = Mutex<[String]>([])
     static let referrers = Mutex<[String?]>([])
     static let cookies = Mutex<[String?]>([])
     static let headers = Mutex<[String: String]>([:])
@@ -397,6 +511,7 @@ private final class FramePolicyProtocol: URLProtocol, @unchecked Sendable {
 
     static func reset() {
         requests.withLock { $0.removeAll() }
+        submissions.withLock { $0.removeAll() }
         referrers.withLock { $0.removeAll() }
         cookies.withLock { $0.removeAll() }
         headers.withLock { $0.removeAll() }
@@ -411,6 +526,10 @@ private final class FramePolicyProtocol: URLProtocol, @unchecked Sendable {
 
     override func startLoading() {
         guard let url = request.url else { return }
+        if url.path == "/save" {
+            let query = url.query.map { "?" + $0 } ?? ""
+            Self.submissions.withLock { $0.append((request.httpMethod ?? "") + " " + url.path + query) }
+        }
         Self.requests.withLock { $0.append("\(url.host ?? "")\(url.path)") }
         Self.referrers.withLock { $0.append(request.value(forHTTPHeaderField: "Referer")) }
         Self.cookies.withLock { $0.append(request.value(forHTTPHeaderField: "Cookie")) }
@@ -470,6 +589,19 @@ private final class FramePolicyProtocol: URLProtocol, @unchecked Sendable {
             response = makeResponse(url, 200)
         }
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        if url.path == "/editor" {
+            let html = """
+                <form action=/ignore><input name=q value=initial></form><script>
+                const f = document.forms[0];
+                f.submit();
+                f.action = '/save';
+                f.elements[0].value = 'updated';
+                f.submit();
+                f.elements[0].value = 'later';
+                </script>
+                """
+            client?.urlProtocol(self, didLoad: Data(html.utf8))
+        }
         if url.path == "/final" {
             let html = """
                 <script>
@@ -478,6 +610,16 @@ private final class FramePolicyProtocol: URLProtocol, @unchecked Sendable {
                     history.pushState(1, '', '/child-state');
                     document.title = 'timer';
                   }, 0);
+                </script>
+                """
+            client?.urlProtocol(self, didLoad: Data(html.utf8))
+        }
+        if url.path == "/session" {
+            let html = """
+                <script>
+                  document.title = sessionStorage.count || 'empty';
+                  sessionStorage.count = 'child';
+                  onstorage = () => document.title = 'self';
                 </script>
                 """
             client?.urlProtocol(self, didLoad: Data(html.utf8))

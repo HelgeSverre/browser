@@ -7,6 +7,123 @@ import XCTest
 
 final class BrowserSessionTests: XCTestCase {
 
+    func testWebSocketHandshakeStoresCookiesOnlyAfterPolicyAndNegotiationSucceed() async throws {
+        let owner = URL(string: "http://127.0.0.1/")!
+        let session = BrowserSession()
+        let headers = [("Set-Cookie", "accepted=yes; Path=/")]
+        try await withWebSocketEchoServer(selectedProtocol: "two", headers: headers) { target in
+            let deny = ResourceRequestPolicy(
+                checkRequest: { _ in true },
+                checkResponse: { response in
+                    XCTAssertEqual(response.status, 101)
+                    XCTAssertTrue(response.headerValues(for: "Set-Cookie").isEmpty)
+                    return false
+                }
+            )
+            do {
+                _ = try await session.openWebSocket(
+                    target,
+                    from: owner,
+                    protocols: ["two"],
+                    requestPolicy: deny
+                )
+                XCTFail("Expected response policy rejection")
+            } catch BrowserSessionError.policyRejected {}
+            let before = await session.documentCookie(for: owner)
+            XCTAssertEqual(before, "")
+            let socket = try await session.openWebSocket(target, from: owner, protocols: ["one", "two"])
+            XCTAssertEqual(socket.selectedProtocol, "two")
+            let after = await session.documentCookie(for: owner)
+            XCTAssertEqual(after, "accepted=yes")
+            socket.close(code: 1000)
+        }
+    }
+
+    func testWebSocketRequiresAnOfferedProtocolWhenNegotiating() async throws {
+        for selection in [nil, "other"] {
+            try await withWebSocketEchoServer(selectedProtocol: selection) { target in
+                do {
+                    _ = try await BrowserSession().openWebSocket(
+                        target,
+                        from: URL(string: "http://127.0.0.1/")!,
+                        protocols: ["one"]
+                    )
+                    XCTFail("Expected a rejected handshake")
+                } catch is URLError {}
+            }
+        }
+    }
+
+    func testWebSocketHandshakeAppliesOriginAndSessionCookiesWithoutFollowingRedirects() async throws {
+        let requests = Mutex<[[String: String]]>([])
+        try await withLoopbackServer { line, fields, _ in
+            requests.withLock { $0.append(fields) }
+            if fields["origin"] == "null" {
+                return ("401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"private\"", "")
+            }
+            if line.hasPrefix("GET /socket ") {
+                return ("302 Found\r\nLocation: /next", "")
+            }
+            return ("403 Forbidden", "")
+        } run: { base in
+            let session = BrowserSession()
+            await session.setDocumentCookie("name=value; SameSite=Strict", for: base)
+            let target = URL(string: "ws://127.0.0.1:\(base.port!)/socket")!
+            let other = URL(string: "http://other.test/path")!
+            for (owner, ancestors, opaque) in [
+                (base, [], false), (other, [], false), (base, [other, base], false), (other, [], true),
+            ] {
+                do {
+                    _ = try await session.openWebSocket(
+                        target,
+                        from: owner,
+                        ancestors: ancestors,
+                        opaqueOrigin: opaque,
+                        protocols: ["a", "b"]
+                    )
+                    XCTFail("Handshake unexpectedly succeeded")
+                } catch is URLError {}
+            }
+            let fields = requests.withLock { $0 }
+            let origin = "http://127.0.0.1:\(base.port!)"
+            XCTAssertEqual(fields.map { $0["origin"] }, [origin, "http://other.test", origin, "null"])
+            XCTAssertEqual(fields.map { $0["cookie"] }, ["name=value", nil, nil, nil])
+            XCTAssertTrue(fields.allSatisfy { $0["authorization"] == nil })
+            XCTAssertEqual(fields.first?["sec-websocket-protocol"], "a, b")
+        }
+    }
+
+    func testWebSocketRejectsUnauthorizedRequestsBeforeConnecting() async throws {
+        let session = BrowserSession()
+        let secure = URL(string: "https://example.test/")!
+        try await withWebSocketEchoServer { url in
+            do {
+                _ = try await session.openWebSocket(url, from: URL(fileURLWithPath: "/local.html"))
+                XCTFail("A file document must not initiate a network handshake")
+            } catch let error as BrowserSessionError {
+                XCTAssertEqual(error, .policyRejected)
+            }
+        }
+        let target = URL(string: "wss://example.test/socket")!
+        let deny = ResourceRequestPolicy { url in
+            XCTAssertEqual(url.absoluteString, "https://example.test/socket")
+            return false
+        }
+        for (url, error) in [
+            (target, BrowserSessionError.policyRejected),
+            (URL(string: "wss://user:password@example.test/")!, .policyRejected),
+            (URL(string: "wss://example.test:25/")!, .policyRejected),
+            (URL(string: "ws://example.test/")!, .mixedContent),
+        ] {
+            do {
+                _ = try await session.openWebSocket(url, from: secure, requestPolicy: deny)
+                XCTFail("Expected handshake rejection")
+            } catch let actual as BrowserSessionError {
+                XCTAssertEqual(actual, error)
+            }
+        }
+    }
+
     func testCrossOriginAncestorSeparatesStorageEvenWhenTheTopOriginMatches() throws {
         let store = BrowserSession().localStorage
         let top = URL(string: "https://a.example.test/")!
@@ -481,6 +598,176 @@ final class BrowserSessionTests: XCTestCase {
             source: .userReload(redirected.navigationContext)
         )
         XCTAssertEqual(String(decoding: reloaded.data, as: UTF8.self), "lax=1")
+    }
+
+    func testFormRedirectUpdatesBodyHeadersAndLaxCookiesForEachMethod() async throws {
+        let source = URL(string: "https://user:secret@sender.test:9443/page?private#fragment")!
+        let action = URL(string: "https://receiver.test/submit")!
+        let form = FormPost(data: Data("item=a+b".utf8), contentType: "application/x-www-form-urlencoded")
+        for status in [301, 302, 303, 307, 308] {
+            let session = BrowserSession(configuration: configuration())
+            await session.setDocumentCookie("public=1; SameSite=None; Secure", for: action)
+            await session.setDocumentCookie("strict=1; SameSite=Strict", for: action)
+            let preservesPost = status == 307 || status == 308
+            StubURLProtocol.handler = { request in
+                let url = request.url!
+                let first = url == action
+                let post = first || preservesPost
+                XCTAssertEqual(request.httpMethod, post ? "POST" : "GET")
+                XCTAssertEqual(requestBody(request), post ? form.data : nil)
+                XCTAssertEqual(
+                    request.value(forHTTPHeaderField: "Content-Type"),
+                    post ? form.contentType : nil
+                )
+                XCTAssertEqual(
+                    request.value(forHTTPHeaderField: "Origin"),
+                    post ? "https://sender.test:9443" : nil
+                )
+                XCTAssertEqual(request.value(forHTTPHeaderField: "Referer"), "https://sender.test:9443/")
+                XCTAssertEqual(
+                    request.value(forHTTPHeaderField: "Cookie"),
+                    post ? "public=1" : "public=1; lax=1"
+                )
+                return first
+                    ? response(url, status, ["Location": "/done", "Set-Cookie": "lax=1; SameSite=Lax"])
+                    : response(url, 200, [:])
+            }
+            let log = NetworkLog()
+            log.isRecording = true
+            let result = try await session.navigate(
+                to: action,
+                source: .initiatedBy(source),
+                inspector: NetworkLog.Source(log.navigate(), kind: .document),
+                formPost: form
+            )
+            XCTAssertEqual(result.navigationContext, .crossSite)
+            XCTAssertEqual(log.snapshot.map(\.method), ["POST", preservesPost ? "POST" : "GET"])
+            XCTAssertEqual(
+                log.snapshot.last?.requestHeaders["content-type"],
+                preservesPost ? [form.contentType] : nil
+            )
+            XCTAssertEqual(log.snapshot.first?.requestHeaders["cookie"], ["[redacted]"])
+        }
+    }
+
+    func testOpaqueFormInitiatorHidesItsAddressButKeepsItsCookieSite() async throws {
+        let session = BrowserSession(configuration: configuration())
+        let source = URL(string: "https://example.test/page?private#part")!
+        let action = URL(string: "https://example.test/send")!
+        let post = FormPost(data: Data("a=b".utf8), contentType: "application/x-www-form-urlencoded")
+        await session.setDocumentCookie("strict=1; SameSite=Strict", for: source)
+        StubURLProtocol.handler = { request in
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Origin"), "null")
+            XCTAssertNil(request.value(forHTTPHeaderField: "Referer"))
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Cookie"), "strict=1")
+            return response(request.url!, 200, [:])
+        }
+        _ = try await session.navigate(
+            to: action,
+            source: .initiatedBy(source),
+            referrerPolicy: .unsafeURL,
+            formPost: post,
+            opaqueInitiator: true
+        )
+        _ = try await session.fetch(
+            action,
+            topLevel: source,
+            referrer: source,
+            referrerPolicy: .unsafeURL,
+            formPost: post,
+            opaqueInitiator: true
+        )
+    }
+
+    func testGetNavigationRequiresAnExplicitReferrerPolicyAndNonopaqueSource() async throws {
+        let session = BrowserSession(configuration: configuration())
+        let source = URL(string: "https://example.test/page?private#part")!
+        let action = URL(string: "https://example.test/search?q=a")!
+        StubURLProtocol.handler = { request in
+            XCTAssertNil(request.value(forHTTPHeaderField: "Origin"))
+            let referrer = request.value(forHTTPHeaderField: "Referer") ?? ""
+            return response(request.url!, 200, [:], Data(referrer.utf8))
+        }
+        let ordinary = try await session.navigate(to: action, source: .initiatedBy(source))
+        XCTAssertTrue(ordinary.data.isEmpty)
+        for opaque in [false, true] {
+            let form = try await session.navigate(
+                to: action,
+                source: .initiatedBy(source),
+                referrerPolicy: .origin,
+                opaqueInitiator: opaque
+            )
+            XCTAssertEqual(String(decoding: form.data, as: UTF8.self), opaque ? "" : "https://example.test/")
+        }
+    }
+
+    func testNestedFormUsesSubmitterOriginAndChecksEveryRedirect() async throws {
+        let top = URL(string: "https://parent.test/home")!
+        let child = URL(string: "https://child.test/page")!
+        let form = FormPost(data: Data("n=1\r\n".utf8), contentType: "text/plain")
+        let session = BrowserSession(configuration: configuration())
+        let log = NetworkLog()
+        log.isRecording = true
+        await session.setDocumentCookie("private=1; SameSite=Strict", for: top)
+        StubURLProtocol.handler = { request in
+            let url = request.url!
+            XCTAssertEqual(request.httpMethod, "POST")
+            XCTAssertEqual(requestBody(request), form.data)
+            XCTAssertNil(request.value(forHTTPHeaderField: "Cookie"))
+            if url == top {
+                XCTAssertEqual(request.value(forHTTPHeaderField: "Origin"), "https://child.test")
+                return response(url, 307, ["Location": child.absoluteString])
+            }
+            XCTAssertEqual(url, child)
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Origin"), "null")
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Referer"), "https://child.test/")
+            return response(url, 308, ["Location": "/blocked"])
+        }
+        do {
+            _ = try await session.fetch(
+                top,
+                topLevel: top,
+                requestPolicy: ResourceRequestPolicy { $0.path != "/blocked" },
+                referrer: child,
+                inspector: NetworkLog.Source(log.navigate(), kind: .document),
+                formPost: form
+            )
+            XCTFail("Submitted to a blocked redirect target")
+        } catch let error as BrowserSessionError {
+            XCTAssertEqual(error, .policyRejected)
+        }
+        XCTAssertEqual(log.snapshot.map(\.status), [307, 308, nil])
+    }
+
+    func testFormRejectsInvalidContentTypesAndRedirectCredentials() async throws {
+        let document = URL(string: "https://example.test/form#fragment")!
+        let action = URL(string: "https://example.test/action")!
+        let multipart = "multipart/form-data; boundary=abc"
+        let session = BrowserSession(configuration: configuration())
+        StubURLProtocol.handler = { request in
+            XCTAssertEqual(request.url, action)
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Content-Type"), multipart)
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Origin"), "null")
+            XCTAssertNil(request.value(forHTTPHeaderField: "Referer"))
+            return response(action, 303, ["Location": "https://user:secret@example.test/"])
+        }
+        for type in ["application/json", multipart + "\r\nBad: value", multipart] {
+            let log = NetworkLog()
+            log.isRecording = true
+            do {
+                _ = try await session.navigate(
+                    to: action,
+                    source: .initiatedBy(document),
+                    inspector: NetworkLog.Source(log.navigate(), kind: .document),
+                    referrerPolicy: .noReferrer,
+                    formPost: FormPost(data: Data("--abc--\r\n".utf8), contentType: type)
+                )
+                XCTFail("Expected form policy rejection")
+            } catch let error as BrowserSessionError {
+                XCTAssertEqual(error, .policyRejected)
+            }
+            XCTAssertEqual(log.snapshot.map(\.status), type == multipart ? [303, nil] : [nil])
+        }
     }
 
     func testReloadRevalidatesAFreshDocumentAndUpdatesTheCachedCopy() async throws {
@@ -1159,6 +1446,19 @@ private final class StubURLProtocol: URLProtocol, @unchecked Sendable {
     }
 
     override func stopLoading() { onStop?() }
+}
+
+private func requestBody(_ request: URLRequest) -> Data? {
+    guard let stream = request.httpBodyStream else { return request.httpBody }
+    stream.open()
+    defer { stream.close() }
+    var data = Data()
+    var buffer = [UInt8](repeating: 0, count: 1024)
+    while true {
+        let count = stream.read(&buffer, maxLength: buffer.count)
+        guard count > 0 else { return count == 0 ? data : nil }
+        data.append(contentsOf: buffer.prefix(count))
+    }
 }
 
 private func response(_ url: URL, _ status: Int, _ headers: [String: String], _ data: Data = Data()) -> (

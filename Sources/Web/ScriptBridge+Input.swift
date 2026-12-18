@@ -45,19 +45,19 @@ extension ScriptBridge {
         property(
             "value",
             reflectsAttribute: false,
-            get: { .string($0.controlValue) },
+            get: { .domString($0.domControlValue) },
             set: { context, node, value in
-                let text: String
-                if case .null = value { text = "" } else { text = try context.string(value) }
-                guard node.setControlValue(text) else {
+                let text: DOMString
+                if case .null = value { text = "" } else { text = try context.domString(value) }
+                guard node.setDOMControlValue(text) else {
                     throw JSHostException("InvalidStateError", "A file input can only be cleared by script")
                 }
             }
         )
         property(
             "defaultValue",
-            get: { .string($0.defaultControlValue) },
-            set: { context, node, value in node.defaultControlValue = try context.string(value) }
+            get: { .domString($0.defaultControlValue) },
+            set: { context, node, value in node.defaultControlValue = try context.domString(value) }
         )
         reflectBoolean("disabled", on: prototype, kind: kind)
         reflectBoolean("readOnly", attribute: "readonly", on: prototype, kind: kind)
@@ -124,7 +124,9 @@ extension ScriptBridge {
         property(
             "type",
             get: { .string($0.inputType) },
-            set: { context, node, value in node.setAttribute("type", value: try context.string(value)) }
+            set: { context, node, value in
+                node.updateAttribute(QualifiedName("type"), value: try context.domString(value))
+            }
         )
     }
 
@@ -202,7 +204,7 @@ extension ScriptBridge {
             guard arguments.count == 1 || arguments.count >= 3 else {
                 throw JSError.type("Expected replacement text and an optional pair of offsets")
             }
-            let replacement = try context.string(arguments[0])
+            let replacement = try context.domString(arguments[0])
             let range: Range<Int>
             var mode = TextControlSelection.Mode.preserve
             if arguments.count == 1 {
@@ -220,7 +222,7 @@ extension ScriptBridge {
                 _ = try selection(node)
                 guard start <= end else {
                     // The dirty flag is set even if the range is invalid.
-                    node.setControlValue(node.controlValue)
+                    node.setDOMControlValue(node.domControlValue)
                     throw JSHostException("IndexSizeError", "Start exceeds end")
                 }
                 range = start..<end

@@ -86,7 +86,7 @@ extension Node {
         userInitiated: Bool = false
     ) {
         guard isTextEntryControl else { return }
-        let upper = min(max(0, end), controlValue.utf16.count)
+        let upper = min(max(0, end), domControlValue.utf16Count)
         let lower = min(max(0, start), upper)
         updateSelection(
             TextControlSelection(range: lower..<upper, direction: direction),
@@ -98,20 +98,21 @@ extension Node {
     /// Both native edits and setRangeText operate on the normalized API value.
     /// Only the script API explicitly requests a new selection after replacement.
     package func replaceControlText(
-        _ replacement: String,
+        _ replacement: DOMString,
         in range: Range<Int>,
         mode: TextControlSelection.Mode? = nil
     ) {
         guard let current = textSelection else { return }
-        var units = Array(controlValue.utf16)
+        var units = domControlValue.utf16
         let replaced = range.clamped(to: units.indices)
-        units.replaceSubrange(replaced, with: replacement.utf16)
-        let changed = writeControlText(String(decoding: units, as: UTF16.self), moveCursor: false)
+        let insertion = replacement.utf16
+        units.replaceSubrange(replaced, with: insertion)
+        let changed = writeControlText(DOMString(utf16: units), moveCursor: false)
 
         let start = replaced.lowerBound
-        let newEnd = start + replacement.utf16.count
+        let newEnd = start + insertion.count
         guard let mode else {
-            let caret = min(controlValue.utf16.count, newEnd)
+            let caret = min(domControlValue.utf16Count, newEnd)
             let collapsed = TextControlSelection(range: caret..<caret)
             updateSelection(collapsed, explicit: false, repaint: !changed)
             return
@@ -137,7 +138,7 @@ extension Node {
     /// A changed value assigned via the IDL setter moves the caret to the end.
     func moveTextCursorToEnd() {
         guard isTextEntryControl else { return }
-        let end = controlValue.utf16.count
+        let end = domControlValue.utf16Count
         updateSelection(TextControlSelection(range: end..<end), explicit: false)
     }
 
@@ -148,7 +149,7 @@ extension Node {
             self.selectionState = nil
             return
         }
-        let length = controlValue.utf16.count
+        let length = domControlValue.utf16Count
         guard selectionState.range.upperBound > length else { return }
         let range = min(selectionState.range.lowerBound, length)..<length
         updateSelection(

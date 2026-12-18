@@ -22,11 +22,11 @@ extension Node {
 
     private func resetControlValue() {
         guard valueState != nil else { return }
-        let prior = controlValue
+        let prior = domControlValue
         // A clean value follows the latest default through the usual sanitizer.
         valueState = nil
         clampTextSelection()
-        if !prior.utf8.elementsEqual(controlValue.utf8) { formControlStateChanged() }
+        if prior != domControlValue { formControlStateChanged() }
     }
 
     func activateResetButton() throws(DOMEventError) {

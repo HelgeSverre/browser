@@ -147,6 +147,32 @@ struct FloatLayoutTests {
         #expect(later.y == first.y + (fits ? 20 : 10))
     }
 
+    @Test(arguments: [("left", 47), ("right", 47), ("right", 48)])
+    func floatAfterWrappedInline(side: String, width: Int) {
+        let atomic = "display:inline-block; vertical-align:top; height:16px"
+        let sample = fixture(
+            [
+                ("first", "\(atomic); width:80px"),
+                ("wrap", "display:inline"),
+                ("before", "\(atomic); width:53px"),
+                ("float", "float:\(side); width:\(width)px; height:12px"),
+                ("after", "\(atomic); width:10px"),
+            ],
+            structure: [("wrap", ["before", "float", "after"])],
+            containerStyle: "width:100px; font:10px/16px Menlo"
+        )
+        let result = render(sample)
+        let first = frame(sample.nodes["first"]!, result)
+        let before = frame(sample.nodes["before"]!, result)
+        let floated = frame(sample.nodes["float"]!, result)
+        let after = frame(sample.nodes["after"]!, result)
+        let fits = width == 47
+        #expect(before.minY == first.maxY)
+        #expect(before.minX == (side == "left" ? floated.maxX : first.minX))
+        #expect(floated.minY == (fits ? before.minY : before.maxY))
+        #expect(after.minY == (fits ? before.maxY : before.minY))
+    }
+
     @Test("a preceding block end margin positions a negative-margin float without shifting a cleared sibling")
     func precedingMarginAndNegativeFloatMargin() {
         let fixture = fixture([
@@ -242,6 +268,22 @@ struct FloatLayoutTests {
         )
         let result = render(fixture)
         #expect(frame(fixture.nodes["float"]!, result).width == 70)
+    }
+
+    @Test(arguments: ["block", "inline-flex"])
+    func percentageChildContributesContentToAutoWidthFloat(display: String) {
+        let sample = fixture(
+            [
+                ("float", "float:right; display:\(display)"),
+                ("inner", "width:100%; max-width:80px"),
+            ],
+            structure: [("float", ["inner"])]
+        )
+        let leaf = Node(tag: "div", attributes: ["style": "width:29px; height:10px"])
+        sample.nodes["inner"]!.append(leaf)
+        let result = render(sample)
+        #expect(frame(sample.nodes["float"]!, result).width == 29)
+        #expect(frame(sample.nodes["inner"]!, result).width == 29)
     }
 
     @Test(

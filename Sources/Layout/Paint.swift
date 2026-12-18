@@ -16,17 +16,26 @@ struct PaintSpace {
     }
 
     func translated(by box: Box) -> Self {
-        let value = box["translate"]
-        guard !value.isEmpty, value != "none" else { return self }
-        let components = splitWhitespace(value)
-        let lengths = box.lengths
-        guard (1...3).contains(components.count),
-            let x = lengths.resolve(components[0], basis: box.frame.width),
-            let y = lengths.resolve(components.dropFirst().first ?? "0", basis: box.frame.height)
-        else { return self }
         var result = self
-        result.offset.x += x
-        result.offset.y += y
+        let value = box["translate"]
+        if !value.isEmpty, value != "none" {
+            let components = splitWhitespace(value)
+            let lengths = box.lengths
+            if (1...3).contains(components.count),
+                let x = lengths.resolve(components[0], basis: box.frame.width),
+                let y = lengths.resolve(components.dropFirst().first ?? "0", basis: box.frame.height)
+            {
+                result.offset.x += x
+                result.offset.y += y
+            }
+        }
+        let transform = box["transform"]
+        if !transform.isEmpty, transform != "none",
+            let translation = box.lengths.translation(for: transform, size: box.frame.size)
+        {
+            result.offset.x += translation.x
+            result.offset.y += translation.y
+        }
         return result
     }
 
@@ -92,22 +101,6 @@ struct PositionedOrder {
             contexts[ObjectIdentifier(context)] = order
             deferred.formUnion(order)
         }
-    }
-}
-
-/// Observation clips follow the same draw geometry as HitClip, with the
-/// viewport left for IntersectionObserver's root margin calculation.
-private struct ObservationClips {
-    var bounds: CGRect = .infinite
-    var fixedBounds: CGRect = .infinite
-
-    mutating func apply(_ rect: CGRect, includesFixed: Bool) {
-        bounds = bounds.intersection(rect)
-        if includesFixed { fixedBounds = fixedBounds.intersection(rect) }
-    }
-
-    func forChild(fixed: Bool) -> Self {
-        fixed ? Self(bounds: fixedBounds, fixedBounds: fixedBounds) : self
     }
 }
 
@@ -228,7 +221,8 @@ private final class PaintPass {
         viewportSpace = PaintSpace(scale: scale)
         order = engine.positionedOrder
         if let retained {
-            result.ancestorClips = retained.clips.mapValues { $0.offsetBy(dx: 0, dy: delta) }
+            result.ancestorClips = retained.clips
+            result.ancestorClips.offsetY = delta
             result.overridesNativeFocus = retained.overridesNativeFocus
             interactions.prepareForScroll(by: delta)
         }
@@ -255,7 +249,7 @@ private final class PaintPass {
             in: viewportSpace,
             clippingTo: HitClip(bounds: canvas),
             fixedClip: HitClip(bounds: canvas),
-            observationClips: observesGeometry && retained == nil ? ObservationClips() : nil
+            observationParent: nil
         )
         // Non-atomic inline boxes are flattened by line layout. Their client
         // bounds are the union of fragments owned by them and their children.
@@ -286,7 +280,7 @@ private final class PaintPass {
         in parent: PaintSpace,
         clippingTo inheritedClip: HitClip,
         fixedClip inheritedFixedClip: HitClip,
-        observationClips: ObservationClips?,
+        observationParent: ObjectIdentifier?,
         enclosingPort: ScrollPort? = nil,
         inheritedVisibility: String = "",
         ancestorTextVisible: Bool = true,
@@ -314,12 +308,7 @@ private final class PaintPass {
             let id = ObjectIdentifier(box.node)
             if let port { result.scrollPorts[id] = port }
             if retained == nil { result.frames[id] = rect }
-            if let observationClips {
-                if !observationClips.bounds.isInfinite {
-                    result.ancestorClips[id] = observationClips.bounds
-                }
-                if box.isInlineContainer { observedInline.insert(id) }
-            }
+            if observesGeometry, retained == nil, box.isInlineContainer { observedInline.insert(id) }
         }
         let cursor = box["cursor"]
         let pointerEvents = box["pointer-events"]
@@ -334,14 +323,16 @@ private final class PaintPass {
                 visibility: visibility
             )
         }
+        let clipPath = box.insetClip(in: local)
+        let pathBounds = clipPath.map(space.map)
+        let observe = observesGeometry && retained == nil && !box.isGenerated
+        if observe { result.ancestorClips.record(box, parent: observationParent, path: pathBounds) }
         if Box.isVisibilityHidden(visibility) { return }
         // Enter every parent before its ordinary and deferred descendants.
         if collecting, !box.children.isEmpty { parents.append(box) }
         if box.select != nil, box.node.isListBox {
             result.listBoxes.append(ListBoxSnapshot(box, rect: rect))
         }
-        let clipPath = box.insetClip(in: local)
-        let pathBounds = clipPath.map(space.map)
         let hitClip = pathBounds.map { inheritedClip.intersecting($0, radii: .zero) } ?? inheritedClip
         let fixedClip =
             pathBounds.map { inheritedFixedClip.intersecting($0, radii: .zero) } ?? inheritedFixedClip
@@ -415,8 +406,6 @@ private final class PaintPass {
         let positioned = order?.contexts[ObjectIdentifier(box)]
         let flow = positioned == nil ? inheritedFlow : nil
         var clips = positioned == nil ? overflowClips : []
-        var descendantClips = observationClips
-        if let pathBounds { descendantClips?.apply(pathBounds, includesFixed: true) }
         if clip {
             let area = box.isReplaced ? content : box.overflow.clip(local.inset(by: box.border))
             let innerRadii =
@@ -427,9 +416,9 @@ private final class PaintPass {
             if order != nil { clips.append(command) }
             let rect = space.map(area)
             contentClip = hitClip.intersecting(rect, radii: innerRadii)
-            descendantClips?.apply(rect, includesFixed: false)
+            if observe { result.ancestorClips.recordOverflow(box, bounds: rect, frame: space.map(local)) }
         }
-        let childObservationClips = descendantClips
+        let childParent = observe ? ObjectIdentifier(box.node) : observationParent
         let paintContents = {
             self.paintBoxContents(
                 box,
@@ -458,7 +447,7 @@ private final class PaintPass {
                     in: fixed ? viewportSpace : space,
                     clippingTo: fixed ? fixedClip : contentClip,
                     fixedClip: fixedClip,
-                    observationClips: childObservationClips?.forChild(fixed: fixed),
+                    observationParent: childParent,
                     enclosingPort: fixed ? nil : port,
                     inheritedVisibility: visibility,
                     ancestorTextVisible: textVisible,

@@ -11,28 +11,13 @@ import Synchronization
 package final class DocumentExecutor: TaskExecutor {
     package static let shared = DocumentExecutor()
 
-    private struct Queue<Element: Sendable>: Sendable {
-        var incoming: [Element] = []
-        var outgoing: [Element] = []
-
-        var isEmpty: Bool { incoming.isEmpty && outgoing.isEmpty }
-
-        mutating func take() -> Element {
-            if outgoing.isEmpty {
-                swap(&incoming, &outgoing)
-                outgoing.reverse()
-            }
-            return outgoing.removeLast()
-        }
-    }
-
     /// Jobs on a contended actor may be drained by another caller's executor,
     /// regardless of the original task preference. Give each document actor a
     /// serial executor that admits one job at a time to the shared pool.
     package final class Serial: SerialExecutor {
         private struct State: Sendable {
             var running = false
-            var waiting = Queue<UnownedJob>()
+            var waiting = TaskQueue<UnownedJob>()
         }
 
         private let state = Mutex(State())
@@ -42,7 +27,7 @@ package final class DocumentExecutor: TaskExecutor {
             let next = UnownedJob(job)
             let start = state.withLock { state in
                 if state.running {
-                    state.waiting.incoming.append(next)
+                    state.waiting.append(next)
                     return false
                 }
                 state.running = true
@@ -62,7 +47,7 @@ package final class DocumentExecutor: TaskExecutor {
         }
     }
 
-    private let jobs = Mutex(Queue<(UnownedJob, Serial?)>())
+    private let jobs = Mutex(TaskQueue<(UnownedJob, Serial?)>())
     private let available = DispatchSemaphore(value: 0)
 
     private init() {
@@ -92,7 +77,7 @@ package final class DocumentExecutor: TaskExecutor {
     }
 
     private func submit(_ job: UnownedJob, on serial: Serial?) {
-        jobs.withLock { $0.incoming.append((job, serial)) }
+        jobs.withLock { $0.append((job, serial)) }
         available.signal()
     }
 }

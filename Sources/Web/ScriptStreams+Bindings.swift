@@ -65,24 +65,53 @@ enum ScriptStreams {
             return endpoint[object] != nil
         }
 
-        func buffered(_ bytes: Data, in context: JSContext) throws -> (JSValue, ScriptStream) {
-            try buffered(chunk: context.makeUint8Array(copying: Array(bytes)), in: context)
+        func stream(_ value: JSValue) throws -> ScriptStream {
+            try endpoint.stream(value)
         }
 
-        func buffered(chunk: JSValue?, in context: JSContext) throws -> (JSValue, ScriptStream) {
+        func buffered(_ bytes: Data, in context: JSContext) throws -> (JSValue, ScriptStream) {
+            try buffered(chunk: nil, bytes: bytes, in: context)
+        }
+
+        func create(byteStream: Bool, in context: JSContext) throws -> (JSValue, ScriptStream) {
             let object = context.makeHostObject(prototype: prototype)
             let owner = try context.makeObject()
             endpoint[object] = .object(owner)
-            let stream = try ScriptStream(.readable, controller: owner, arguments: [], context: context)
+            let stream = try ScriptStream(
+                .readable,
+                controller: owner,
+                arguments: [],
+                context: context,
+                byteStream: byteStream
+            )
+            return (.object(object), stream)
+        }
+
+        func buffered(chunk: JSValue?, bytes: Data? = nil, in context: JSContext) throws -> (
+            JSValue, ScriptStream
+        ) {
+            let (object, stream) = try create(byteStream: bytes != nil, in: context)
+            if let bytes, !bytes.isEmpty {
+                stream.bytes?.append(Array(bytes), in: stream)
+            }
             if let chunk { try stream.enqueue(chunk) }
             try stream.closeReadable()
-            return (.object(object), stream)
+            return (object, stream)
         }
     }
 
     @discardableResult
     static func install(in context: JSContext) -> Readable {
-        installCountStrategy(in: context)
+        installStrategy(
+            "CountQueuingStrategy",
+            in: context,
+            size: context.makeHostFunction("size", length: 0) { _ in .number(1) }
+        )
+        let byteSize = context.makeHostFunction("size", length: 1) { [weak context] args in
+            guard let context else { throw JSError.host("Context closed") }
+            return try context.property("byteLength", of: args.first ?? .undefined)
+        }
+        installStrategy("ByteLengthQueuingStrategy", in: context, size: byteSize)
         let readSlot = JSHostSlot("readable controller")
         let writeSlot = JSHostSlot("writable controller")
         let read = installReadable(in: context, endpoint: readSlot, destination: writeSlot)
@@ -107,10 +136,9 @@ enum ScriptStreams {
         return Readable(prototype: read, endpoint: readSlot)
     }
 
-    private static func installCountStrategy(in context: JSContext) {
+    private static func installStrategy(_ name: String, in context: JSContext, size: JSObject) {
         let mark = JSHostSlot("highWaterMark")
-        let size = context.makeHostFunction("size", length: 0) { _ in .number(1) }
-        let strategy = context.installHostInterface("CountQueuingStrategy", length: 1) {
+        let strategy = context.installHostInterface(name, length: 1) {
             [weak context] object, args in
             guard let context, case .object(let options) = args.first else {
                 throw JSError.type("Expected queuing strategy options")
@@ -126,16 +154,23 @@ enum ScriptStreams {
         }
     }
 
-    private static func installController(_ kind: ScriptStream.Kind, in context: JSContext) -> JSObject {
+    private static func installController(
+        _ kind: ScriptStream.Kind,
+        in context: JSContext,
+        request: JSObject? = nil
+    ) -> JSObject {
         let name: String
         switch kind {
         case .transform: name = "TransformStreamDefaultController"
-        case .readable: name = "ReadableStreamDefaultController"
+        case .readable:
+            name = request == nil ? "ReadableStreamDefaultController" : "ReadableByteStreamController"
         case .writable: name = "WritableStreamDefaultController"
         }
         func require(_ receiver: JSValue) throws -> ScriptStream {
             let stream: ScriptStream = try state(receiver)
-            guard stream.kind == kind else { throw JSError.type("Expected " + name) }
+            guard stream.kind == kind, (stream.bytes != nil) == (request != nil) else {
+                throw JSError.type("Expected " + name)
+            }
             return stream
         }
         return context.installHostInterface(name) { interface in
@@ -146,7 +181,13 @@ enum ScriptStreams {
             }
             guard kind != .writable else { return }
             interface.getter("desiredSize") { try require($0).desiredReadSize }
-            interface.method("enqueue", length: 0) { receiver, args in
+            if let request {
+                interface.getter("byobRequest") { receiver in
+                    let stream = try require(receiver)
+                    return try stream.bytes?.getRequest(stream, prototype: request) ?? .null
+                }
+            }
+            interface.method("enqueue", length: request == nil ? 0 : 1) { receiver, args in
                 try require(receiver).enqueue(args.first ?? .undefined)
                 return .undefined
             }
@@ -175,12 +216,22 @@ enum ScriptStreams {
         -> JSObject
     {
         let controller = installController(.readable, in: context)
+        let byteController = installController(.readable, in: context, request: installRequest(in: context))
         let source = context.installHostInterface("ReadableStream", length: 0) {
             [weak context] object, args in
             guard let context else { throw JSError.host("Context closed") }
             let owner = context.makeHostObject(prototype: controller)
             endpoint[object] = .object(owner)
-            try ScriptStream(.readable, controller: owner, arguments: args, context: context).start()
+            let stream = try ScriptStream(.readable, controller: owner, arguments: args, context: context)
+            if stream.bytes != nil { try context.setPrototype(of: owner, to: byteController) }
+            try stream.start()
+        }
+        source.method("tee", length: 0) { [weak prototype = source.prototype] receiver, _ in
+            guard let prototype else { throw JSError.host("Context closed") }
+            let stream = try endpoint.stream(receiver)
+            let readable = Readable(prototype: prototype, endpoint: endpoint)
+            let branches = try StreamTee.split(stream, using: readable)
+            return try stream.context.makeArray([branches.0, branches.1])
         }
         source.method("pipeTo", length: 1) { [weak context] receiver, args in
             guard let context else { throw JSError.host("Context closed") }
@@ -203,29 +254,77 @@ enum ScriptStreams {
             return readable
         }
         let lock = JSHostSlot("reader controller")
-        func acquire(_ object: JSObject, _ value: JSValue) throws {
-            object.hostState = try StreamReader(stream: endpoint.stream(value))
+        func acquire(_ object: JSObject, _ value: JSValue, byob: Bool) throws {
+            object.hostState = try StreamReader(stream: endpoint.stream(value), byob: byob)
             lock[object] = try endpoint.get(value)
         }
-        let reader = context.installHostInterface("ReadableStreamDefaultReader", length: 1) { object, args in
-            try acquire(object, args.first ?? .undefined)
+
+        func installReader(_ name: String, byob: Bool) -> JSObject {
+            func require(_ value: JSValue) throws -> StreamReader {
+                let reader: StreamReader = try state(value)
+                guard reader.byob == byob else { throw JSError.type("Expected " + name) }
+                return reader
+            }
+            let reader = context.installHostInterface(name, length: 1) { object, args in
+                try acquire(object, args.first ?? .undefined, byob: byob)
+            }
+            reader.promiseGetter("closed", in: context) { try require($0).closed.value }
+            reader.method("read", length: byob ? 1 : 0) { [weak context] receiver, args in
+                guard let context else { throw JSError.host("Context closed") }
+                return try context.streamPromise {
+                    _ = try require(receiver)
+                    if !byob { return try lock.stream(receiver).read() }
+                    let input = args.first ?? .undefined
+                    let view = try context.bufferView(input)
+                    let minimum = try StreamBytes.minimum(args.dropFirst().first ?? .undefined, in: context)
+                    guard view.byteLength > 0, minimum > 0 else {
+                        throw JSError.type("Expected a nonempty read")
+                    }
+                    guard minimum <= view.byteLength / view.elementSize else {
+                        throw JSError.range("Minimum exceeds the view length")
+                    }
+                    // Options conversion can release the lock or detach the view.
+                    return try lock.stream(receiver).read(into: view, minimum: minimum)
+                }
+            }
+            reader.promiseMethod("cancel", in: context) { receiver, reason in
+                _ = try require(receiver)
+                return try lock.stream(receiver).cancel(reason)
+            }
+            reader.method("releaseLock", length: 0) { receiver, _ in
+                let reader = try require(receiver)
+                if case .object(let object) = receiver, lock[object] != nil {
+                    try reader.release(from: lock.stream(receiver))
+                    lock[object] = nil
+                }
+                return .undefined
+            }
+            return reader.prototype
         }
-        let prototype = reader.prototype
+        let prototype = installReader("ReadableStreamDefaultReader", byob: false)
+        let bytePrototype = installReader("ReadableStreamBYOBReader", byob: true)
         source.getter("locked") { .boolean(try endpoint.stream($0).reader != nil) }
         source.method("getReader", length: 0) { [weak context] receiver, args in
             guard let context else { throw JSError.host("Context closed") }
+            _ = try endpoint.get(receiver)
+            var byob = false
             if let options = args.first {
                 switch options {
                 case .undefined, .null: break
                 case .object:
-                    guard case .undefined = try context.property("mode", of: options) else {
-                        throw JSError.type("Expected a default reader")
+                    switch try context.property("mode", of: options) {
+                    case .undefined: break
+                    case let value:
+                        guard try context.string(value) == "byob" else {
+                            throw JSError.type("Invalid reader mode")
+                        }
+                        byob = true
                     }
                 default: throw JSError.type("Expected reader options")
                 }
             }
-            let object = context.makeHostObject(prototype: prototype)
-            try acquire(object, receiver)
+            let object = context.makeHostObject(prototype: byob ? bytePrototype : prototype)
+            try acquire(object, receiver, byob: byob)
             return .object(object)
         }
         source.promiseMethod("cancel", in: context) { receiver, reason in
@@ -233,18 +332,27 @@ enum ScriptStreams {
             guard stream.reader == nil else { throw JSError.type("Readable stream is locked") }
             return try stream.cancel(reason)
         }
-        reader.promiseGetter("closed", in: context) { try (state($0) as StreamReader).closed.value }
-        reader.promiseMethod("read", in: context) { receiver, _ in try lock.stream(receiver).read() }
-        reader.promiseMethod("cancel", in: context) { try lock.stream($0).cancel($1) }
-        reader.method("releaseLock", length: 0) { receiver, _ in
-            let reader: StreamReader = try state(receiver)
-            if case .object(let object) = receiver, lock[object] != nil {
-                try reader.release(from: lock.stream(receiver))
-                lock[object] = nil
-            }
-            return .undefined
-        }
         return source.prototype
+    }
+
+    private static func installRequest(in context: JSContext) -> JSObject {
+        context.installHostInterface("ReadableStreamBYOBRequest") { interface in
+            interface.getter("view") { try (state($0) as StreamByteRequest).view }
+            interface.method("respond", length: 1) { [weak context] receiver, args in
+                guard let context else { throw JSError.host("Context closed") }
+                let request: StreamByteRequest = try state(receiver)
+                let count = try StreamBytes.count(args.first ?? .undefined, in: context)
+                try request.respond(count, in: context)
+                return .undefined
+            }
+            interface.method("respondWithNewView", length: 1) { [weak context] receiver, args in
+                guard let context else { throw JSError.host("Context closed") }
+                let request: StreamByteRequest = try state(receiver)
+                let view = try context.bufferView(args.first ?? .undefined)
+                try request.respond(view.byteLength, replacement: view, in: context)
+                return .undefined
+            }
+        }
     }
 
     private static func installWritable(in context: JSContext, endpoint: JSHostSlot) -> JSObject {

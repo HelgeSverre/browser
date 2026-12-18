@@ -77,6 +77,33 @@ struct StructuredCloneTests {
         #expect(try sender.evaluate("bytes[2]").description == "99")
     }
 
+    @Test("transfer detaches all source views and preserves offsets in the receiving realm")
+    func transfersOverlappingViews() throws {
+        let sender = JSContext()
+        let receiver = JSContext()
+        let source = try sender.evaluate(
+            """
+            const values = new Float64Array([1, -2.5]);
+            const tail = values.subarray(1);
+            const bytes = new Int8Array(values.buffer, 8);
+            [tail, bytes]
+            """
+        )
+        let transfer = try sender.evaluate("[values.buffer]")
+        let clone = try sender.withStructuredClone(source, transfer: .sequence(transfer)) { $0 }
+        #expect(try sender.evaluate("tail.length === 0 && bytes.byteLength === 0").description == "true")
+        receiver.setGlobal("copy", value: try receiver.reconstructStructuredClone(clone))
+        #expect(
+            try receiver.evaluate(
+                """
+                const [tail, bytes] = copy;
+                tail instanceof Float64Array && tail.byteOffset === 8 && tail[0] === -2.5 &&
+                    bytes instanceof Int8Array && tail.buffer === bytes.buffer && bytes.byteOffset === 8
+                """
+            ).description == "true"
+        )
+    }
+
     @Test("cloning rebuilds cycles, repeated references, holes, and array properties")
     func rebuildsGraphInReceivingRealm() throws {
         let sender = JSContext()

@@ -5,6 +5,29 @@ import Layout
 import Testing
 
 @Suite struct SizingTests {
+    @Test(arguments: [
+        ("display:block; min-height:30px", 10),
+        ("display:inline-block; height:40px", 15),
+        ("display:block; height:8px", 5),
+        ("display:flex; height:30px", 5),
+    ])
+    func buttonCentersFlowContentInPositiveFreeSpace(style: String, top: Int) throws {
+        let document = HTMLParser.parse("<button><span></span></button>")
+        let result = LayoutEngine.render(
+            document,
+            css: """
+                body { margin:0 }
+                button { \(style); border:1px solid; padding:4px 0 2px; width:80px }
+                span { display:block; height:12px }
+                """,
+            viewport: CGSize(width: 100, height: 80)
+        )
+        let button = try #require(document.descendants.first { $0.tag == "button" })
+        let span = try #require(document.descendants.first { $0.tag == "span" })
+        let frame = try #require(result.frames[ObjectIdentifier(button)])
+        #expect(result.frames[ObjectIdentifier(span)]?.minY == frame.minY + CGFloat(top))
+    }
+
     @Test(
         "Preferred aspect ratios transfer the definite size and reserve space in normal flow",
         arguments: [
@@ -83,6 +106,32 @@ import Testing
             result.frames[ObjectIdentifier($0)]?.size
         }
         #expect(sizes == [CGSize(width: 46, height: 12), CGSize(width: 60, height: 18)])
+    }
+
+    @Test(
+        "Inline SVG dimensions use the element's length context and the natural ratio for auto",
+        arguments: [
+            ("width='1.5em' height='.5em'", 36, 12),
+            ("width='2.5em' height='1rem' style='font-size:12px'", 30, 16),
+            ("width='2em' viewBox='0 0 3 2'", 48, 32),
+            ("height='.75em' viewBox='0 0 3 2'", 27, 18),
+            ("width='25%' viewBox='0 0 4 1'", 100, 25),
+            ("width='3em' height='16' style='width:54px;height:auto'", 54, 12),
+            ("width='auto' height='1.25em' viewBox='0 0 4 3'", 40, 30),
+            ("width='2em' style='width:40px'", 40, 150),
+            ("height='2em'", 300, 48),
+            ("width='30' height='15' style='padding:2px'", 34, 19),
+        ]
+    )
+    func inlineSVGDimensions(attributes: String, width: Int, height: Int) throws {
+        let document = HTMLParser.parse("<svg \(attributes)></svg>")
+        let svg = try #require(document.descendants.first { $0.tag == "svg" })
+        let result = LayoutEngine.render(
+            document,
+            css: "html { font-size:16px } body { margin:0; font-size:24px }",
+            viewport: CGSize(width: 400, height: 200)
+        )
+        #expect(result.frames[ObjectIdentifier(svg)]?.size == CGSize(width: width, height: height))
     }
 
     @Test func replacedElementPrefersItsNaturalRatioOnlyWithAuto() throws {

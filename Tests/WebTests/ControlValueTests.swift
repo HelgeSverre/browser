@@ -4,6 +4,85 @@ import Testing
 import Web
 
 @Suite struct ControlValueTests {
+    @Test func reflectedAttributesAndLiveValuesKeepCodeUnitsUntilFormEntryCreation() async throws {
+        let page = Page(
+            html: #"""
+                <form><input></form>
+                <script>
+                const form = document.forms[0], field = form.elements[0];
+                const high = "\uD800", low = "\uDC01", repaired = "\uFFFD";
+                field.name = {toString() { return "k" + high; }};
+                const name = field.getAttributeNode("name");
+                field.value = low + "\nX";
+                const data = new FormData(form);
+                const checks = [
+                  field.name === "k" + high && name.value === field.name,
+                  field.value === low + "X",
+                  data.get("k" + repaired) === repaired + "X"
+                ];
+                field.setAttribute("value", high);
+                field.setRangeText("!", 1, 2);
+                checks.push(field.value === low + "!" && field.defaultValue === high);
+                form.reset();
+                checks.push(field.value === high);
+                field.setRangeText(low, 1, 1, "end");
+                checks.push(field.value === high + low && field.selectionStart === 2);
+                const observer = new MutationObserver(() => {});
+                observer.observe(field, {attributes: true, attributeOldValue: true});
+                field.removeAttribute("name");
+                checks.push(name.value === "k" + high && field.name === "" &&
+                  observer.takeRecords()[0].oldValue === name.value);
+                name.value = low;
+                field.setAttributeNode(name);
+                checks.push(field.name === low && field.cloneNode().getAttribute("name") === low);
+                field.name = repaired;
+                field.value = "ok";
+                checks.push(name.value === repaired && field.value === "ok");
+                document.title = checks.join();
+                </script>
+                """#,
+            url: URL(string: "https://example.org/")!
+        )
+        defer { page.close() }
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "true,true,true,true,true,true,true,true,true")
+    }
+
+    @Test func controlSanitizationPreservesSurrogatesAndDistinctRadioNames() async throws {
+        let page = Page(
+            html: #"""
+                <form><input type=email multiple><textarea></textarea><input type=radio><input type=radio></form>
+                <script>
+                const [field, area, a, b] = document.forms[0].elements;
+                const left = "\uD803", right = "\uDFFF", pair = left + right;
+                field.value = " " + left + " , " + right + " ";
+                const log = [field.value === left + "," + right];
+                field.type = "text";
+                field.value = left + "\r\n" + right;
+                area.value = left + "\r\n" + right;
+                log.push(field.value === pair, area.value === left + "\n" + right);
+                a.name = left;
+                b.name = right;
+                a.checked = b.checked = true;
+                log.push(a.checked && b.checked);
+                a.name = b.name = "group";
+                a.value = left;
+                b.value = right;
+                const group = document.forms[0].elements.namedItem("group");
+                group.value = right;
+                log.push(b.checked && group.value === right);
+                document.title = log.join();
+                </script>
+                """#,
+            url: URL(string: "https://example.org/")!
+        )
+        defer { page.close() }
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "true,true,true,true,true")
+    }
+
     @Test func replacementUsesNormalizedUTF16OffsetsAndPreservesSelection() async throws {
         let page = Page(
             html: #"""
@@ -160,6 +239,66 @@ import Web
         try await page.prepare(session: BrowserSession())
         #expect(page.diagnostics.isEmpty)
         #expect(page.title == "true,true,true,two,on,true,1,true,true")
+    }
+
+    @Test func submissionPropertiesReflectTheirContentAttributes() async throws {
+        let page = Page(
+            html: """
+                <base href="/dir/"><form method=invalid enctype=invalid></form>
+                <script>
+                const f = document.forms[0];
+                const log = [f.action === document.URL, f.method, f.encoding];
+                f.action = "save";
+                f.method = "PoSt";
+                f.target = "pane";
+                f.acceptCharset = "UTF-8";
+                f.noValidate = true;
+                f.encoding = "TEXT/PLAIN";
+                log.push(f.action, f.method, f.enctype, f.getAttribute("target"),
+                  f.getAttribute("accept-charset"), f.hasAttribute("novalidate"));
+                f.action = "";
+                f.enctype = "multipart/form-data";
+                log.push(f.action === document.URL, f.encoding);
+                document.title = log.join();
+                </script>
+                """,
+            url: URL(string: "https://example.org/page?old")!
+        )
+        defer { page.close() }
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(
+            page.title == "true,get,application/x-www-form-urlencoded,https://example.org/dir/save,"
+                + "post,text/plain,pane,UTF-8,true,true,multipart/form-data"
+        )
+    }
+
+    @Test func submitRequiresAFormAndIgnoresInactiveDocuments() async throws {
+        let page = Page(
+            html: """
+                <form></form>
+                <script>
+                setTimeout(() => {
+                  const f = document.forms[0], log = [];
+                  try { f.submit.call(document.body); } catch (error) { log.push(error.name); }
+                  f.remove();
+                  log.push(f.submit() === undefined);
+                  document.implementation.createHTMLDocument().body.appendChild(f);
+                  log.push(f.submit() === undefined);
+                  document.title = log.join();
+                }, 0);
+                </script>
+                """,
+            url: URL(string: "https://example.org/")!
+        )
+        defer { page.close() }
+        let session = BrowserSession()
+        try await page.prepare(session: session)
+        while let update = try await page.runDueTask(session: session) {
+            #expect(update.navigation == nil)
+        }
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "TypeError,true,true")
     }
 
     @Test func resetUsesCurrentOwnersAndDefaultsAfterCancelableListeners() async throws {

@@ -6,11 +6,26 @@ import Synchronization
 struct InlineFrameContext: Sendable {
     let ancestorURLs: [URL]
     let sandboxedOrigin: Bool
+    var allowsForms = true
+    var name = ""
+    var sessionStorage: LocalStorage?
 
     static let root = Self(ancestorURLs: [], sandboxedOrigin: false)
 
-    func descendant(embeddedBy url: URL, sandboxedOrigin: Bool) -> Self {
-        Self(ancestorURLs: [url] + ancestorURLs, sandboxedOrigin: sandboxedOrigin)
+    func descendant(
+        embeddedBy url: URL,
+        sandboxedOrigin: Bool,
+        allowsForms: Bool,
+        name: String,
+        sessionStorage: LocalStorage
+    ) -> Self {
+        Self(
+            ancestorURLs: [url] + ancestorURLs,
+            sandboxedOrigin: sandboxedOrigin,
+            allowsForms: allowsForms,
+            name: name,
+            sessionStorage: sessionStorage
+        )
     }
 }
 
@@ -61,7 +76,9 @@ final class FrameNavigation {
             do {
                 let response = try await policy.load(url, using: session)
                 try Task.checkCancellation()
-                guard !context.ancestorURLs.contains(where: { $0.hasSameDocumentURL(as: response.url) })
+                guard
+                    policy.submission != nil
+                        || !context.ancestorURLs.contains(where: { $0.hasSameDocumentURL(as: response.url) })
                 else { throw URLError(.cannotLoadFromNetwork) }
                 let allowScripts =
                     scripting && policy.sandbox?.allowsScripts == true

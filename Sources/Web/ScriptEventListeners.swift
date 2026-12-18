@@ -14,18 +14,44 @@ final class ScriptEventListeners {
         let token: DOMEventListenerToken
         var value: JSValue
         var compile: (() -> JSValue?)?
+        var abort: ListenerAbort?
+    }
+
+    private final class ListenerAbort: AbortAlgorithm {
+        private let signal: JSValue
+        private let removeListener: () -> Void
+
+        init(signal: JSValue, removeListener: @escaping () -> Void) {
+            self.signal = signal
+            self.removeListener = removeListener
+        }
+
+        func visitReferences(_ graph: inout JSReferenceGraph) { graph.visit(signal) }
+
+        func abort(reason: JSValue) { removeListener() }
+
+        func detach() {
+            if case .object(let object) = signal {
+                (object.hostState as? ScriptAbortSignal)?.remove(self)
+            }
+        }
     }
 
     private unowned let context: JSContext
     private let invoke: (JSValue, DOMEvent, _ isHandler: Bool) -> Void
     // The scheduler checks for observation on each scroll. Index by event
     // type so that unrelated targets and event types do not require a scan.
-    private var registrations: [String: [Key: Registration]] = [:]
+    var didChange: (() -> Void)?
+    private var registrations: [String: [Key: Registration]] = [:] {
+        didSet { didChange?() }
+    }
 
     init(context: JSContext, invoke: @escaping (JSValue, DOMEvent, Bool) -> Void) {
         self.context = context
         self.invoke = invoke
     }
+
+    deinit { removeAll() }
 
     func forSingleTarget() -> ScriptEventListeners {
         ScriptEventListeners(context: context, invoke: invoke)
@@ -46,6 +72,7 @@ final class ScriptEventListeners {
     @discardableResult
     private func remove(_ key: Key, for type: String) -> Registration? {
         let removed = registrations[type]?.removeValue(forKey: key)
+        removed?.abort?.detach()
         if registrations[type]?.isEmpty == true { registrations[type] = nil }
         return removed
     }
@@ -54,7 +81,10 @@ final class ScriptEventListeners {
     /// capture the wrapper. DOM dispatch closures hold only the lookup key.
     func visitReferences(_ graph: inout JSReferenceGraph) {
         for group in registrations.values {
-            for registration in group.values { graph.visit(registration.value) }
+            for registration in group.values {
+                graph.visit(registration.value)
+                graph.visit(record: registration.abort)
+            }
         }
     }
 
@@ -65,11 +95,7 @@ final class ScriptEventListeners {
             for: try context.string(arguments[0]),
             on: target,
             adding: adding,
-            options: try DOMEventListenerOptions(
-                arguments.dropFirst(2).first,
-                adding: adding,
-                context: context
-            )
+            options: arguments.dropFirst(2).first ?? .undefined
         )
     }
 
@@ -78,16 +104,36 @@ final class ScriptEventListeners {
         for type: String,
         on target: DOMEventTarget,
         adding: Bool,
-        options: DOMEventListenerOptions = .init()
+        options input: JSValue = .undefined
     ) throws {
+        // Convert the nullable callback before reading the options dictionary.
+        // A null listener still requires all arguments to be valid.
+        let listener: JSObject?
         switch value {
-        case .null, .undefined: return
-        default: break
+        case .null, .undefined: listener = nil
+        case .object(let object): listener = object
+        default: throw JSError.type("Expected a listener")
         }
-        guard case .object(let object) = value else { throw JSError.type("Expected a listener") }
+        var options = DOMEventListenerOptions()
+        var abortSignal: (value: JSValue, source: ScriptAbortSignal)?
+        if case .object = input {
+            options.capture = try context.property("capture", of: input).isTruthy
+            if adding {
+                options.once = try context.property("once", of: input).isTruthy
+                options.passive = try context.property("passive", of: input).isTruthy
+                switch try context.property("signal", of: input) {
+                case .undefined: break
+                case let signal:
+                    abortSignal = (signal, try ScriptAbortSignal.require(signal, in: context))
+                }
+            }
+        } else {
+            options.capture = input.isTruthy
+        }
+        guard let listener else { return }
         let key = Key.listener(
             target: ObjectIdentifier(target),
-            callback: ObjectIdentifier(object),
+            callback: ObjectIdentifier(listener),
             capture: options.capture
         )
         guard adding else {
@@ -96,14 +142,26 @@ final class ScriptEventListeners {
             }
             return
         }
-        guard registrations[type]?[key] == nil else { return }
+        guard abortSignal?.source.aborted != true, registrations[type]?[key] == nil else { return }
         let token = target.addEventListener(type, options: options) { [weak self] event in
             guard let self, let registration = registrations[type]?[key] else { return }
             // Even looking up the listener's method can reenter dispatch.
             if options.once { remove(key, for: type) }
             invoke(registration.value, event, false)
         }
-        registrations[type, default: [:]][key] = Registration(target: target, token: token, value: value)
+        var registration = Registration(target: target, token: token, value: value)
+        if let abortSignal {
+            // A removed or once-only listener can be registered again under the same key.
+            let abort = ListenerAbort(signal: abortSignal.value) { [weak self] in
+                guard let self, registrations[type]?[key]?.token === token,
+                    let removed = remove(key, for: type)
+                else { return }
+                removed.target.removeEventListener(type, token: token)
+            }
+            try abortSignal.source.add(abort)
+            registration.abort = abort
+        }
+        registrations[type, default: [:]][key] = registration
     }
 
     func installHandler(_ type: String, on object: JSObject, target: DOMEventTarget) {
@@ -181,23 +239,10 @@ final class ScriptEventListeners {
     func removeAll() {
         for (type, group) in registrations {
             for registration in group.values {
+                registration.abort?.detach()
                 registration.target.removeEventListener(type, token: registration.token)
             }
         }
         registrations.removeAll()
-    }
-}
-
-extension DOMEventListenerOptions {
-    fileprivate init(_ value: JSValue?, adding: Bool, context: JSContext) throws {
-        if let value, case .object = value {
-            try self.init(
-                capture: context.property("capture", of: value).isTruthy,
-                once: adding && context.property("once", of: value).isTruthy,
-                passive: adding && context.property("passive", of: value).isTruthy
-            )
-        } else {
-            self.init(capture: value?.isTruthy ?? false)
-        }
     }
 }

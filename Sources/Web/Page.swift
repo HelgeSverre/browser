@@ -25,6 +25,7 @@ public final class Page {
     }
 
     package var history: NavigationHistory { location.history }
+    var sessionStorage: LocalStorage { inlineFrameContext.sessionStorage ?? history.sessionStorage }
     public let navigationContext: NavigationContext
     private let scriptingEnabled: Bool
     private let interaction: DocumentInteraction
@@ -35,7 +36,7 @@ public final class Page {
     private(set) var clientGeometry: ClientGeometry?
     private var formControlsChanged = false
     private var promptResources: Resources?
-    private var navigation: DocumentNavigation?
+    private(set) var navigation: DocumentNavigation?
     public private(set) var diagnostics: [PageDiagnostic] = []
     package private(set) var console = PageConsole()
     private var runtimeFailures: [PageDiagnostic.RuntimeFailure] = []
@@ -61,6 +62,8 @@ public final class Page {
     package var workerScriptLoader: WorkerScriptLoader?
     private(set) var framePolicy: ScriptPolicy?
     private(set) var permitsScripting = false
+    private(set) var permitsForms = true
+    var plannedSubmissions = [PlannedSubmission]()
     private(set) var sandboxedOrigin = false
     private(set) var frameClock: @Sendable () -> ContinuousClock.Instant = { .now }
     private var timeOrigin: ContinuousClock.Instant?
@@ -308,13 +311,14 @@ public final class Page {
             }
             return observers.update
         }
-        if let clientGeometry {
-            layout.didPresent = clientGeometry.didPresent
-            if !inlineFrames.isEmpty {
-                layout.didLayoutEmbeddedViewports = { [weak self] viewports in
-                    for (id, viewport) in viewports {
-                        self?.inlineFrames[id]?.resize(to: viewport)
-                    }
+        layout.didPresent = { [weak self] layout, viewport in
+            self?.location.history.scroll = viewport.scroll
+            self?.clientGeometry?.didPresent(layout, viewport: viewport)
+        }
+        if clientGeometry != nil, !inlineFrames.isEmpty {
+            layout.didLayoutEmbeddedViewports = { [weak self] viewports in
+                for (id, viewport) in viewports {
+                    self?.inlineFrames[id]?.resize(to: viewport)
                 }
             }
         }
@@ -382,6 +386,17 @@ public final class Page {
         clientGeometry?.takeRequestedScroll()
     }
 
+    package func takeRequestedScroll(in layout: LayoutEngine, explicit: Double? = nil) -> Double? {
+        defer { location.pendingScroll = nil }
+        if let requested = takeRequestedScroll() ?? explicit { return requested }
+        switch location.pendingScroll {
+        case .position(let offset): return offset
+        case .fragment(let fragment):
+            return layout.fragmentScrollOffset(fragment, from: history.scroll ?? 0)
+        case nil: return nil
+        }
+    }
+
     public func layout(
         viewport: CGSize,
         scroll: Double? = nil,
@@ -390,7 +405,8 @@ public final class Page {
     ) -> LayoutResult {
         let layout = makeLayout(viewport: viewport, scale: scale, scrollbarStyle: scrollbarStyle)
         let offset =
-            takeRequestedScroll() ?? scroll ?? url.fragment.map { layout.scrollOffset(forFragment: $0) } ?? 0
+            takeRequestedScroll(in: layout, explicit: scroll)
+            ?? url.fragment(percentEncoded: true).map { layout.fragmentScrollOffset($0, from: 0) } ?? 0
         return layout.paint(scroll: offset)
     }
 
@@ -455,6 +471,7 @@ public final class Page {
         downloadFolder: URL? = nil,
         networkLog: NetworkLog? = nil,
         history: NavigationHistory,
+        submission: FormNavigation? = nil,
         replacing entry: NavigationHistory.Entry? = nil,
         restoring: Bool = false,
         observeIcons: Bool = false,
@@ -465,6 +482,7 @@ public final class Page {
         if let entry, !history.contains(entry) { throw CancellationError() }
         var target = url
         var navigationSource = source
+        var form = submission
         var attempt: NetworkLog.Navigation?
         defer { attempt?.abort() }
         while true {
@@ -474,6 +492,7 @@ public final class Page {
             let page = try await loadDocument(
                 target,
                 source: navigationSource,
+                form: form,
                 session: session,
                 scripting: scripting,
                 viewport: viewport,
@@ -487,8 +506,14 @@ public final class Page {
                 waitingFor: completion
             )
             try Task.checkCancellation()
+            form = nil
             switch page.navigation {
             case .none, .traverse: break
+            case .submit(let request):
+                form = request
+                target = request.url
+                navigationSource = .initiatedBy(request.source)
+                continue
             case .reload:
                 target = page.url
                 navigationSource = .scriptReload
@@ -513,6 +538,7 @@ public final class Page {
     private static func loadDocument(
         _ url: URL,
         source: NavigationSource,
+        form: FormNavigation?,
         session: BrowserSession,
         scripting: Bool,
         viewport: LayoutViewport?,
@@ -548,8 +574,12 @@ public final class Page {
             response = try await session.navigate(
                 to: url,
                 source: source,
+                requestPolicy: form.map { submission in ResourceRequestPolicy { submission.allows($0) } },
                 downloadFolder: downloadFolder,
-                inspector: inspector
+                inspector: inspector,
+                referrerPolicy: form?.referrerPolicy,
+                formPost: form?.post,
+                opaqueInitiator: form?.opaqueInitiator ?? false
             )
             if let download = response.download { throw DownloadStarted(download: download) }
         }
@@ -563,6 +593,7 @@ public final class Page {
         var provisional = history
         provisional.commit(response.url, replacing: entry, restoring: restoring)
         page.location.history = provisional
+        page.location.restoreScroll()
         await progress(.parsed)
         try await page.prepare(
             response: response,
@@ -659,6 +690,8 @@ public final class Page {
         }
         permitsScripting =
             scriptingEnabled && scripting && sandboxPolicies.allSatisfy { $0.contains("allow-scripts") }
+        permitsForms =
+            inlineFrameContext.allowsForms && sandboxPolicies.allSatisfy { $0.contains("allow-forms") }
         sandboxedOrigin =
             inlineFrameContext.sandboxedOrigin
             || sandboxPolicies.contains { !$0.contains("allow-same-origin") }
@@ -695,6 +728,7 @@ public final class Page {
             ancestorURLs: inlineFrameContext.ancestorURLs
         )
         policy.network = network
+        policy.opaqueOrigin = sandboxedOrigin
         if !sandboxedOrigin {
             policy.blobURLs = session.blobURLs.environment(
                 for: url,
@@ -762,7 +796,21 @@ public final class Page {
                     policy.applyParserPolicy(node)
                 }
             case "script":
-                guard let bridge, let script = node.prepareScript(in: document, parser: true) else { break }
+                guard let bridge, var script = node.prepareScript(in: document, parser: true) else { break }
+                if case .importMap = script.kind {
+                    bridge.processImportMap(script)
+                    break
+                }
+                if case .module(let credentials) = script.kind {
+                    script.moduleEntry = Result {
+                        try bridge.scriptLoader.prepareEntry(
+                            script,
+                            at: linkBaseURL,
+                            credentials: credentials,
+                            policy: bridge.policy
+                        )
+                    }
+                }
                 if script.deferred {
                     deferred.append((node, script, bridge.policy))
                 } else {
@@ -840,8 +888,7 @@ public final class Page {
             try await runTask(using: bridge, session: session, complete)
         }
         startFrameNavigations(using: session)
-        navigation = location.takeRequest()
-        location.scrollToFragment = nil
+        if let request = location.takeRequest() { navigation = request }
         if bridge?.location.rejected == true { record(.navigationPolicyRejected) }
         if permitsScripting && bridge == nil { promptResources = resources }
         bridge?.scriptLoader.resources = resources
@@ -898,10 +945,14 @@ public final class Page {
             computedStyle: { [weak self] node in self?.computedStyle(for: node) ?? [:] },
             workerScriptLoader: workerScriptLoader
         )
-        bridge.installLocalStorage(
-            sandboxedOrigin
-                ? nil : session.localStorage.area(for: url, ancestors: inlineFrameContext.ancestorURLs)
-        )
+        bridge.submitForm = { [weak self, weak bridge] form in
+            guard let bridge else { return }
+            try self?.planSubmission(form, bridge: bridge)
+        }
+        func area(_ store: LocalStorage) -> LocalStorage.Area? {
+            sandboxedOrigin ? nil : store.area(for: url, ancestors: inlineFrameContext.ancestorURLs)
+        }
+        bridge.installStorage(local: area(session.localStorage), session: area(sessionStorage))
         try console.install(in: bridge.context)
         bridge.reportHandlerDiagnostic = { [weak self] in self?.record($0) }
         bridge.reportException = { [weak self] in self?.recordRuntimeFailure($0) }
@@ -948,7 +999,6 @@ public final class Page {
         package let link: DocumentLink?
         package var sourceEntry: NavigationHistory.Entry?
         package var history: NavigationHistory?
-        package var scrollToFragment: String?
 
         /// Apply document changes to the retained layout and report whether the frame needs painting.
         package func applyLayout(to layout: inout LayoutEngine?) -> Bool {
@@ -1071,9 +1121,9 @@ public final class Page {
             }
             if let deadline, deadline <= frameClock() {
                 let update = try await runDueTask(session: session)
-                if target == .window, let request = update?.navigation {
+                if let request = update?.navigation {
                     navigation = request
-                    return
+                    if target == .window { return }
                 }
                 continue
             }
@@ -1104,6 +1154,7 @@ public final class Page {
         var fetching = documentFonts?.isLoading == true
         if let scripts {
             scripts.fetches.observe(wake)
+            scripts.storageEvents.observe { wake.yield() }
             scripts.workers?.observe(wake)
             scripts.scriptLoader.observe(wake)
             let hasAudio = audio.observeTasks(wake)
@@ -1116,7 +1167,7 @@ public final class Page {
                 scripts.resizeObservers.wake = wake
                 fetching =
                     fetching || scripts.intersectionObservers.hasTargets || scripts.resizeObservers.hasTargets
-                    || scripts.eventListeners.observes("scroll")
+                    || scripts.eventListeners.observes("scroll") || scripts.eventListeners.observes("storage")
             }
         }
         for child in inlineFrames.values {
@@ -1240,7 +1291,7 @@ public final class Page {
                 defer { audio.activated = false }
                 outcome = try handleInput(input)
             } else if let arrival {
-                try arrival.finishNavigation(screen: screenMetrics)
+                try arrival.finishNavigation(parent: self, session: session)
             } else if let preload {
                 try preload.node.dispatchEvent(DOMEvent(type: preload.success ? "load" : "error"))
             }
@@ -1279,7 +1330,9 @@ public final class Page {
             try runDirectTask()
             if input != nil { focus = interaction.focus.takeChange() }
         }
-        if scripts?.needsLayout == true { startFrameNavigations(using: session) }
+        if scripts?.needsLayout == true || !plannedSubmissions.isEmpty {
+            startFrameNavigations(using: session)
+        }
         outcome.changes.formUnion(interaction.takePendingChanges())
         if focus != nil { outcome.changes.formUnion([.focus, .focusVisible, .focusWithin]) }
         let styleAttributesChanged = scripts?.styleAttributesChanged == true
@@ -1288,11 +1341,11 @@ public final class Page {
         // A write measured after a mutation may have updated only a provisional
         // layout. Reflow the retained tree from the shared offsets in that case.
         let measuredScroll = scrolled && clientGeometry?.hasPresentedLayout != true
-        defer { location.scrollToFragment = nil }
         return TaskUpdate(
             needsLayout: arrival != nil || scripts?.needsLayout == true || formControlsChanged
                 || measuredScroll,
-            needsPaint: scrolled || scripts?.needsPaint == true || refreshedLayout != nil,
+            needsPaint: scrolled || scripts?.needsPaint == true || refreshedLayout != nil
+                || location.pendingScroll != nil,
             refreshedLayout: refreshedLayout,
             styleAttributesChanged: styleAttributesChanged,
             userActions: outcome.changes,
@@ -1303,10 +1356,16 @@ public final class Page {
             clipboardText: outcome.clipboardText,
             title: scripts?.titleChanged == true ? title : nil,
             navigation: location.takeRequest(),
-            link: outcome.link.map { DocumentLink(href: $0.href, target: $0.target, base: linkBaseURL) },
+            link: outcome.link.map {
+                DocumentLink(
+                    href: $0.href,
+                    target: $0.target,
+                    base: linkBaseURL,
+                    opensWithOpener: $0.opener && !sandboxedOrigin
+                )
+            },
             sourceEntry: sourceEntry,
-            history: revision == history.revision ? nil : history,
-            scrollToFragment: location.scrollToFragment
+            history: revision == history.revision ? nil : history
         )
     }
 
@@ -1324,6 +1383,9 @@ public final class Page {
             ),
             inlineFrames[ObjectIdentifier(child.element)] === child
         else { return nil }
+        if case .submit(let form) = update.navigation {
+            child.start(parent: self, session: session, submission: form, initialViewport: nil)
+        }
         return TaskUpdate(
             needsLayout: child.updateAfterTask(update),
             styleAttributesChanged: false,
@@ -1348,6 +1410,7 @@ public final class Page {
         guard target.document == history.current?.document, history.contains(target) else { return false }
         let old = url
         location.history.commit(target.url, replacing: target, restoring: true)
+        location.restoreScroll()
         scripts?.history.didTraverse(from: old)
         return true
     }
@@ -1569,16 +1632,23 @@ public final class Page {
         case "meta":
             bridge.policy.applyParserPolicy(node)
         case "script":
-            guard node["src"] == nil, case .classic = node.scriptKind else { return false }
+            guard node["src"] == nil else { return false }
+            if case .module = node.scriptKind { return false }
             guard let script = node.prepareScript(in: document, parser: true),
                 case .inline(let source) = script.source
             else { return true }
+            if case .importMap = script.kind {
+                bridge.processImportMap(script)
+                return true
+            }
             guard bridge.policy.allowsInlineScript else {
                 record(.scriptPolicyRejected)
                 return true
             }
             bridge.runWithCheckpoint(at: node) {
-                performScriptOperation { try bridge.evaluate(source) }
+                performScriptOperation {
+                    try bridge.evaluate(source, sourceName: bridge.documentBaseURL?.href)
+                }
             }
         default:
             return false
@@ -1595,9 +1665,10 @@ public final class Page {
         insertion: ParserInsertion? = nil
     ) async throws {
         resources.base = url
-        if case .module(let credentials) = script.kind {
+        if case .module(let credentials) = script.kind, let entry = script.moduleEntry {
             try await executeModule(
-                script,
+                entry,
+                integrity: script.integrity,
                 credentials: credentials,
                 using: bridge,
                 policy: policy,
@@ -1605,6 +1676,7 @@ public final class Page {
             )
             return
         }
+        guard case .classic = script.kind else { return }
         let source: String
         let sourceName: String
         switch script.source {
@@ -1624,7 +1696,7 @@ public final class Page {
                 return
             }
             source = text
-            sourceName = url.absoluteString
+            sourceName = linkBaseURL.absoluteString
         }
         try await runTask(using: bridge, session: resources.session, currentScript: node) {
             bridge.parserInsertion = insertion
@@ -1633,14 +1705,15 @@ public final class Page {
                 bridge.parserInsertion = nil
             }
             let start = script.sourceStart.map {
-                JSSourcePosition(address: sourceName, line: $0.line, column: $0.column)
+                JSSourcePosition(address: url.absoluteString, line: $0.line, column: $0.column)
             }
             try bridge.evaluate(source, sourceName: sourceName, sourceStart: start)
         }
     }
 
     private func executeModule(
-        _ script: DocumentScript,
+        _ prepared: Result<String, Error>,
+        integrity: String,
         credentials: ScriptCredentials,
         using bridge: ScriptBridge,
         policy: ScriptPolicy,
@@ -1648,32 +1721,14 @@ public final class Page {
     ) async throws {
         let moduleLoader = bridge.scriptLoader
         do {
-            let entry: String
-            switch script.source {
-            case .external(let source):
-                entry = try await moduleLoader.prepareExternal(
-                    source,
-                    relativeTo: url,
-                    integrity: script.integrity,
-                    credentials: credentials,
-                    policy: policy,
-                    resources: &resources
-                )
-            case .inline(let source):
-                entry = try moduleLoader.prepareInline(
-                    source,
-                    at: url,
-                    sourceStart: script.sourceStart,
-                    credentials: credentials,
-                    policy: policy
-                )
-                try await moduleLoader.prepareDependencies(
-                    of: entry,
-                    credentials: credentials,
-                    policy: policy,
-                    resources: &resources
-                )
-            }
+            let entry = try prepared.get()
+            try await moduleLoader.prepareDependencies(
+                of: entry,
+                integrity: integrity,
+                credentials: credentials,
+                policy: policy,
+                resources: &resources
+            )
             try await runTask(using: bridge, session: resources.session) {
                 try moduleLoader.evaluate(entry)
             }

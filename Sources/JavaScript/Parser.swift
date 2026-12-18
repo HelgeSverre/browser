@@ -295,6 +295,7 @@ final class JSParser {
             }
             try parser.tokens.checkFailure(at: parser.index)
             try parser.checkDeferredErrors()
+            node.source = .dynamic(head: head, block: block)
             return node
         } catch {
             try parser.tokens.checkFailure(at: parser.index)

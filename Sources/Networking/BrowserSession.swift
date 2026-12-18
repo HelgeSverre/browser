@@ -176,11 +176,72 @@ public actor BrowserSession {
 
     deinit { session.invalidateAndCancel() }
 
+    /// WebSockets use the browsing session's HTTP credentials and site for cookies.
+    /// The transport URL keeps its WebSocket scheme, while policy sees the HTTP upgrade.
+    package func openWebSocket(
+        _ url: URL,
+        from owner: URL,
+        ancestors: [URL] = [],
+        opaqueOrigin: Bool = false,
+        protocols: [String] = [],
+        requestPolicy: ResourceRequestPolicy? = nil
+    ) async throws -> WebSocketConnection {
+        try Task.checkCancellation()
+        let destination = try WebSocketHandshake.httpURL(for: url)
+        guard let client = HTTPOrigin(owner) else { throw BrowserSessionError.policyRejected }
+        let secure =
+            owner.scheme?.lowercased() == "https"
+            || ancestors.contains { $0.scheme?.lowercased() == "https" }
+        if secure, destination.scheme == "http", !destination.isLoopbackAddress {
+            throw BrowserSessionError.mixedContent
+        }
+        guard protocols.allSatisfy(FetchHeader.isToken), Set(protocols).count == protocols.count,
+            requestPolicy?.allows(destination) ?? true
+        else { throw BrowserSessionError.policyRejected }
+        let site = schemefulSite(destination)
+        let sameSite = site == schemefulSite(owner) && ancestors.allSatisfy { schemefulSite($0) == site }
+        let context: CookieContext = sameSite ? .sameSite : .crossSiteSubresource
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
+        request.httpShouldHandleCookies = false
+        request.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
+        request.setValue(opaqueOrigin ? "null" : client.serialized, forHTTPHeaderField: "Origin")
+        if !protocols.isEmpty {
+            request.setValue(protocols.joined(separator: ", "), forHTTPHeaderField: "Sec-WebSocket-Protocol")
+        }
+        request.setValue(
+            cookieStore.requestHeader(for: destination, context: context),
+            forHTTPHeaderField: "Cookie"
+        )
+        let task = session.webSocketTask(with: request)
+        do {
+            let http = try await WebSocketHandshake(protocols: protocols).open(task)
+            try Task.checkCancellation()
+            let (fields, cookies) = responseHeaders(http)
+            let response = Response(
+                data: Data(),
+                url: destination,
+                status: http.statusCode,
+                mimeType: nil,
+                headers: fields,
+                navigationContext: context.navigationContext
+            )
+            guard requestPolicy?.allows(response) ?? true else { throw BrowserSessionError.policyRejected }
+            cookieStore.receive(cookies, for: destination, context: context)
+            return WebSocketConnection(session: self, task: task, response: http)
+        } catch {
+            task.cancel()
+            throw error
+        }
+    }
+
     /// Fetches HTTP(S), applying cookies to each redirect hop.
     ///
     /// An absent `topLevel` represents a top-level navigation. A supplied
     /// top-level URL describes a subresource's site for cookies and prevents
     /// an HTTPS document from loading an HTTP subresource at any hop.
+    /// For a form submission, `referrer` is the submitting document URL,
+    /// before applying its referrer policy. An opaque initiator still has a
+    /// document URL for cookie checks but sends no referrer.
     public func fetch(
         _ url: URL,
         topLevel: URL? = nil,
@@ -189,16 +250,32 @@ public actor BrowserSession {
         referrerPolicy: ReferrerPolicy = .strictOriginWhenCrossOrigin,
         secureContext: URL? = nil,
         maxBytes: Int = .max,
-        inspector: NetworkLog.Source? = nil
+        inspector: NetworkLog.Source? = nil,
+        formPost: FormPost? = nil,
+        opaqueInitiator: Bool = false
     ) async throws -> Response {
-        try await request(
+        // An off-site child cannot submit with the top-level document's
+        // SameSite privileges, even when the action points back to that site.
+        // An embedded navigation has an explicit initiating document even
+        // when the form uses GET and therefore has no request body.
+        let useInitiatorSite = formPost != nil || opaqueInitiator || secureContext != nil
+        let site: URL?
+        if useInitiatorSite, let topLevel,
+            (secureContext ?? referrer).flatMap(schemefulSite) != schemefulSite(topLevel)
+        {
+            site = nil
+        } else {
+            site = topLevel ?? (useInitiatorSite ? referrer : url)
+        }
+        let initiator = opaqueInitiator ? nil : referrer
+        return try await request(
             url,
-            site: topLevel ?? url,
+            site: site,
             secureContext: secureContext ?? topLevel,
-            initialContext: .sameSite,
             kind: topLevel == nil ? .navigation : .subresource,
             requestPolicy: requestPolicy,
-            referrer: referrer.map { RequestReferrer($0, policy: referrerPolicy) },
+            form: formPost.map { FormRequest($0, from: initiator) },
+            referrer: initiator.map { RequestReferrer($0, policy: referrerPolicy) },
             maxBytes: maxBytes,
             inspector: inspector
         ).response
@@ -206,27 +283,39 @@ public actor BrowserSession {
 
     /// Loads a top-level document with the request context established by its source.
     /// A download folder opts in to handing off attachments after the headers pass policy.
+    /// Use `.initiatedBy` for a form submission to identify the submitting document.
+    /// GET navigations opt in to sending a referrer by providing its policy.
     public func navigate(
         to url: URL,
         source: NavigationSource = .direct,
         requestPolicy: ResourceRequestPolicy? = nil,
         downloadFolder: URL? = nil,
-        inspector: NetworkLog.Source? = nil
+        inspector: NetworkLog.Source? = nil,
+        referrerPolicy: ReferrerPolicy? = nil,
+        formPost: FormPost? = nil,
+        opaqueInitiator: Bool = false
     ) async throws -> Response {
-        let provenance: (site: URL?, context: CookieContext) =
+        // RFC 6265bis §5.2.1 uses the sandboxed document's URL for its
+        // cookie site. An opaque origin sends Origin: null and no Referer.
+        let provenance: (site: URL?, initiator: URL?) =
             switch source {
-            case .direct, .scriptReload, .userReload(.sameSite): (url, .sameSite)
-            case .initiatedBy(let initiator): (initiator, .sameSite)
-            case .userReload(.crossSite): (nil, .crossSiteNavigation)
+            case .direct, .scriptReload, .userReload(.sameSite): (formPost == nil ? url : nil, nil)
+            case .initiatedBy(let initiator): (initiator, opaqueInitiator ? nil : initiator)
+            case .userReload(.crossSite): (nil, nil)
             }
+        let referrer = provenance.initiator.flatMap { document -> RequestReferrer? in
+            guard formPost != nil || referrerPolicy != nil else { return nil }
+            return RequestReferrer(document, policy: referrerPolicy ?? .strictOriginWhenCrossOrigin)
+        }
         return try await request(
             url,
             site: provenance.site,
             secureContext: nil,
-            initialContext: provenance.context,
             kind: .navigation,
             cachePolicy: source.cachePolicy,
             requestPolicy: requestPolicy,
+            form: formPost.map { FormRequest($0, from: provenance.initiator) },
+            referrer: referrer,
             downloadFolder: downloadFolder,
             inspector: inspector
         ).response
@@ -344,7 +433,6 @@ public actor BrowserSession {
             url,
             site: owner,
             secureContext: owner,
-            initialContext: .sameSite,
             kind: .subresource,
             requestPolicy: requestPolicy,
             script: script,
@@ -360,11 +448,11 @@ public actor BrowserSession {
         _ url: URL,
         site: URL?,
         secureContext: URL?,
-        initialContext: CookieContext,
         kind: RequestKind,
         cachePolicy: URLRequest.CachePolicy = .useProtocolCachePolicy,
         requestPolicy: ResourceRequestPolicy?,
         script: ScriptRequest? = nil,
+        form: FormRequest? = nil,
         referrer: RequestReferrer? = nil,
         opaqueImport: Bool = false,
         downloadFolder: URL? = nil,
@@ -375,13 +463,15 @@ public actor BrowserSession {
         let cookieSite = site.flatMap(schemefulSite)
         let requiresHTTPS = kind == .subresource && secureContext?.scheme?.lowercased() == "https"
         var current = url
-        var cookieContext = initialContext
+        var crossedSite = cookieSite == nil
         var redirects = 0
         var crossedOrigin = false
         var script = script
+        var form = form
         var referrer = referrer
         while true {
-            let hop = inspector?.begin(current, method: script?.method.name ?? "GET")
+            let method = script?.method.name ?? (form?.post == nil ? "GET" : "POST")
+            let hop = inspector?.begin(current, method: method)
             var received: Response?
             do {
                 try Task.checkCancellation()
@@ -392,15 +482,16 @@ public actor BrowserSession {
                 }
                 // Once a hop crosses sites, returning to the original site cannot
                 // restore stricter cookies for the remainder of this chain.
-                if cookieContext == .sameSite, cookieSite == nil || schemefulSite(current) != cookieSite {
-                    cookieContext = kind.crossSiteContext
-                }
+                crossedSite = crossedSite || schemefulSite(current) != cookieSite
+                let cookieContext: CookieContext =
+                    crossedSite ? kind.crossSiteContext(for: method) : .sameSite
                 guard requestPolicy?.allows(current) ?? true else { throw BrowserSessionError.policyRejected }
                 let sendsCredentials = script?.sendsCredentials ?? true
                 var request = URLRequest(url: current, cachePolicy: cachePolicy)
                 request.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
                 request.httpShouldHandleCookies = false
                 if !opaqueImport { script?.apply(to: &request) }
+                try form?.apply(to: &request, target: current, policy: referrer?.policy ?? .noReferrer)
                 if let header = referrer?.header(for: current) {
                     request.setValue(header, forHTTPHeaderField: "Referer")
                 }
@@ -426,9 +517,7 @@ public actor BrowserSession {
                     if awaitingDecision && !handedOff { collector.cancel(task) }
                 }
                 try Task.checkCancellation()
-                var fields = responseHeaders(http)
-                let cookies = fields.removeValue(forKey: "set-cookie") ?? []
-                fields.removeValue(forKey: "set-cookie2")
+                let (fields, cookies) = responseHeaders(http)
                 var response = Response(
                     data: result.data,
                     url: current,
@@ -462,7 +551,11 @@ public actor BrowserSession {
                     return Transfer(response: response, task: task, collector: collector)
                 }
                 redirects += 1
-                script?.redirect(status: response.status)
+                if method == "POST", [301, 302, 303].contains(response.status) {
+                    script?.convertToGET()
+                    form?.post = nil
+                }
+                form?.redirect(from: current, to: redirected)
                 if let policy = response.referrerPolicy { referrer?.policy = policy }
                 guard redirects <= Self.maximumRedirects else { throw BrowserSessionError.tooManyRedirects }
                 crossedOrigin = crossedOrigin || HTTPOrigin(current) != HTTPOrigin(redirected)
@@ -511,8 +604,9 @@ private enum RequestKind {
     case navigation
     case subresource
 
-    var crossSiteContext: CookieContext {
-        self == .navigation ? .crossSiteNavigation : .crossSiteSubresource
+    func crossSiteContext(for method: String) -> CookieContext {
+        self == .navigation
+            ? .crossSiteNavigation(safe: method == "GET" || method == "HEAD") : .crossSiteSubresource
     }
 }
 
@@ -524,7 +618,7 @@ private enum SameSite: Sendable, Equatable { case strict, lax, none }
 
 private enum CookieContext: Hashable {
     case sameSite
-    case crossSiteNavigation
+    case crossSiteNavigation(safe: Bool)
     case crossSiteSubresource
 
     var navigationContext: NavigationContext {
@@ -535,7 +629,7 @@ private enum CookieContext: Hashable {
         switch attribute {
         case .none: true
         case .strict: self == .sameSite
-        case .lax: self != .crossSiteSubresource
+        case .lax: self == .sameSite || self == .crossSiteNavigation(safe: true)
         }
     }
 }
@@ -864,12 +958,15 @@ private func parseHTTPDate(_ text: String) -> Date? {
     return nil
 }
 
-private func responseHeaders(_ response: HTTPURLResponse) -> [String: [String]] {
-    response.allHeaderFields.reduce(into: [:]) { headers, field in
+private func responseHeaders(_ response: HTTPURLResponse) -> (fields: [String: [String]], cookies: [String]) {
+    var fields = response.allHeaderFields.reduce(into: [String: [String]]()) { headers, field in
         let name = String(describing: field.key).lowercased()
         let values = field.value as? [String] ?? [String(describing: field.value)]
         headers[name, default: []].append(contentsOf: values)
     }
+    let cookies = fields.removeValue(forKey: "set-cookie") ?? []
+    fields.removeValue(forKey: "set-cookie2")
+    return (fields, cookies)
 }
 
 /// A proxy may combine headers. A comma separates cookies only when it starts

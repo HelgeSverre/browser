@@ -23,11 +23,15 @@ final class ScriptBridge {
     let animationFrames: ScriptAnimationFrames
     private let performance: PerformanceTimeline
     let messages: ScriptMessageQueue
+    let storageEvents = DocumentInbox<StorageEventTask>()
+    var storageObjects: [StorageEndpoint: JSObject] = [:]
     private var selectionEvents: [(target: Node, type: String)] = []
     private var pendingSelectionChanges = Set<ObjectIdentifier>()
     let fetches = ScriptFetches()
     var workers: WorkerHost?
     var policy: ScriptPolicy
+    var submitForm: ((Node) throws -> Void)?
+    var constructingForms = Set<ObjectIdentifier>()
     private var rejections = JSPendingRejections<PageConsole.Rejection>(limit: .max)
     var cachedNames: [String: [Node]]?
     var needsLayout = false {
@@ -264,6 +268,7 @@ final class ScriptBridge {
         if let reply = fetches.nextDeadline { deadline = min(deadline ?? reply, reply) }
         if let event = audio.nextDeadline { deadline = min(deadline ?? event, event) }
         if let ready = history.nextDeadline { deadline = min(deadline ?? ready, ready) }
+        if let ready = storageEvents.nextDeadline { deadline = min(deadline ?? ready, ready) }
         if !selectionEvents.isEmpty || imageRequests.hasEvents || messages.hasPending
             || workers?.hasEvents == true
         {
@@ -322,6 +327,12 @@ final class ScriptBridge {
             try history.deliver(in: self)
             return
         }
+        if let ready = storageEvents.nextDeadline, ready == next,
+            let event = storageEvents.take(before: ready)?.message
+        {
+            try deliverStorageEvent(event)
+            return
+        }
         if !selectionEvents.isEmpty {
             let (target, type) = selectionEvents.removeFirst()
             if type == "selectionchange" { pendingSelectionChanges.remove(ObjectIdentifier(target)) }
@@ -333,7 +344,7 @@ final class ScriptBridge {
             return
         }
         if messages.hasPending {
-            try messages.deliver(in: context, events: events, source: window, at: location.url)
+            try messages.deliver(events: events, source: window, at: location.url)
             return
         }
         if try workers?.deliverNext() == true { return }
@@ -383,6 +394,7 @@ final class ScriptBridge {
         timers.cancelAll()
         animationFrames.cancelAll()
         messages.cancelAll()
+        closeStorage()
         fetches.cancelAll()
         workers?.close()
         workers = nil
@@ -569,7 +581,7 @@ final class ScriptBridge {
             )
         }
         if node.htmlInterface == .webHTMLIFrameElement {
-            for attribute in ["src", "srcdoc", "sandbox"] {
+            for attribute in ["src", "srcdoc", "sandbox", "name"] {
                 object.defineAccessor(
                     attribute,
                     getter: { .string(node[attribute] ?? "") },

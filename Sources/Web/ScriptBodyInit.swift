@@ -7,11 +7,16 @@ import Networking
 enum ScriptBodyInit {
     case part(ScriptBlob.Part)
     case query(URLQuery)
+    case form(ScriptFormData)
 
     init?(_ value: JSValue, in context: JSContext) throws {
         switch value {
         case .undefined, .null: return nil
         case .object(let object):
+            if let form = object.hostState as? ScriptFormData {
+                self = .form(form)
+                return
+            }
             if let query = object.hostState as? URLQuery {
                 self = .query(query)
                 return
@@ -23,6 +28,10 @@ enum ScriptBodyInit {
 
     func extract(in context: JSContext, headers: ScriptHeaders) throws -> Data {
         switch self {
+        case .form(let form):
+            let body = FormDataCodec.multipart(form.entries)
+            try headers.defaultContentType(body.contentType)
+            return body.data
         case .query(let query):
             try headers.defaultContentType("application/x-www-form-urlencoded;charset=UTF-8")
             return Data(query.serialized.utf8)
@@ -40,16 +49,24 @@ enum ScriptBodyInit {
     static func installReaders(
         on interface: JSHostInterface,
         in context: JSContext,
-        includeJSON: Bool = true,
-        consume: @escaping (JSValue, @escaping (Result<Data, any Error>) throws -> Void) throws -> Void
+        blobPrototype: ScriptBlob.Prototypes? = nil,
+        consume:
+            @escaping (JSValue, @escaping (Result<Data, any Error>, String?) throws -> Void) throws -> Void
     ) {
-        for name in ["arrayBuffer", "bytes", "text", "json"] where includeJSON || name != "json" {
+        func install(
+            _ name: String,
+            resolve: @escaping (JSContext, JSHostPromise, Data, String?) throws -> Void
+        ) {
             interface.method(name, length: 0) { [weak context] receiver, _ in
                 guard let context else { return .undefined }
                 let promise = try context.makePromise()
                 do {
-                    try consume(receiver) { result in
-                        try Self.settle(promise, method: name, body: result, in: context)
+                    try consume(receiver) { result, type in
+                        do {
+                            try resolve(context, promise, result.get(), type)
+                        } catch {
+                            try context.reject(promise, because: error)
+                        }
                     }
                 } catch {
                     try context.reject(promise, because: error)
@@ -57,28 +74,31 @@ enum ScriptBodyInit {
                 return promise.value
             }
         }
-    }
 
-    private static func settle(
-        _ promise: JSHostPromise,
-        method: String,
-        body: Result<Data, any Error>,
-        in context: JSContext
-    ) throws {
-        do {
-            let bytes = try body.get()
-            switch method {
-            case "arrayBuffer":
-                try context.resolve(promise, with: try context.makeArrayBuffer(copying: Array(bytes)))
-            case "bytes":
-                try context.resolve(promise, with: try context.makeUint8Array(copying: Array(bytes)))
-            case "json":
-                try context.resolve(promise, json: decodeText(bytes))
-            default:
-                try context.resolve(promise, with: .string(decodeText(bytes)))
-            }
-        } catch {
-            try context.reject(promise, because: error)
+        install("arrayBuffer") { context, promise, bytes, _ in
+            try context.resolve(promise, with: try context.makeArrayBuffer(copying: Array(bytes)))
+        }
+        install("bytes") { context, promise, bytes, _ in
+            try context.resolve(promise, with: try context.makeUint8Array(copying: Array(bytes)))
+        }
+        install("text") { context, promise, bytes, _ in
+            try context.resolve(promise, with: .string(decodeText(bytes)))
+        }
+        // Blob shares the byte and text readers. The remaining readers are specific to Fetch.
+        guard let blobPrototype else { return }
+        install("formData") { context, promise, bytes, contentType in
+            let entries = try FormDataCodec.parse(bytes, contentType: contentType)
+            let form = context.makeHostObject(prototype: blobPrototype.formData)
+            form.hostState = ScriptFormData(entries, in: context, filePrototype: blobPrototype.file)
+            try context.resolve(promise, with: .object(form))
+        }
+        install("blob") { context, promise, bytes, contentType in
+            let type = Response.serializedMediaType(contentType)
+            let blob = ScriptBlob.value(bytes: bytes, type: type, prototype: blobPrototype.blob, in: context)
+            try context.resolve(promise, with: blob)
+        }
+        install("json") { context, promise, bytes, _ in
+            try context.resolve(promise, json: decodeText(bytes))
         }
     }
 

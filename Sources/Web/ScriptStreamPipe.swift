@@ -68,7 +68,7 @@ final class StreamPipe: AbortAlgorithm {
         result = try source.context.makePromise(handled: handled)
         guard source.reader == nil, sink.writer == nil else { throw JSError.type("Stream is locked") }
         reader = try StreamReader(stream: source)
-        reader.piping = true
+        reader.internalRead = true
         do {
             writer = try StreamWriter(stream: sink)
         } catch {
@@ -83,6 +83,8 @@ final class StreamPipe: AbortAlgorithm {
         // Dictionary getters can lock either end or throw. Convert before acquiring either lock.
         let settings = try Options(options, in: source.context)
         let pipe = try StreamPipe(source, sink, options: settings, handled: handled)
+        // Piping disturbs the source even when backpressure prevents the first read.
+        source.disturbed = true
         do {
             try pipe.begin()
         } catch {
@@ -96,7 +98,7 @@ final class StreamPipe: AbortAlgorithm {
     private func observe(_ promise: JSValue, then reaction: @escaping (StreamPipe, Outcome) throws -> Void)
         throws
     {
-        try source.context.observePromise(promise, retaining: self) { [weak self] outcome in
+        try source.context.observeStreamPromise(promise, retaining: self) { [weak self] outcome in
             guard let self else { return }
             if case .finished = phase { return }
             do {

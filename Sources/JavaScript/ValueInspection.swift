@@ -174,7 +174,7 @@ extension JSObject {
         }
         if let view = typedArray, !view.isDetached {
             for index in 0..<min(view.length, count) {
-                if let n = try? view.element(at: index) { result.append((String(index), .number(n))) }
+                if let value = try? view.element(at: index) { result.append((String(index), value)) }
             }
         }
         if result.count >= count { return result }

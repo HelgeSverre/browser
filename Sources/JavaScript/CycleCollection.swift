@@ -229,6 +229,7 @@ extension JSObject: JSReferenceHolder {
         graph.visit(homeObject)
         graph.visit(parameterScope)
         graph.visit(primitive)
+        graph.visit(numberFormat?.boundFormat)
         for element in elements { graph.visit(element) }
         for property in storage.values { graph.visit(property) }
         for property in symbolStorage.values { graph.visit(property) }

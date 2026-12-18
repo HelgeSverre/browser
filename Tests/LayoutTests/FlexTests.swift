@@ -179,6 +179,32 @@ struct FlexTests {
         #expect(third.minX - second.maxX == 70)
     }
 
+    @Test(arguments: [
+        ("justify-content:center", "right:8px", 146, 38),
+        ("justify-content:space-around", "bottom:7px", 56, 85),
+        ("flex-direction:column-reverse", "align-self:flex-end", 92, 56),
+        ("flex-direction:row-reverse", "margin:2px 6px 8px 4px", 86, 35),
+        ("justify-content:center", "position:fixed", 56, 38),
+    ])
+    func staticFlexPositionAppliesOnlyOnAutoInsetAxes(container: String, child: String, x: Int, y: Int) throws
+    {
+        let document = HTMLParser.parse("<main><div><span>text</span><aside></aside></div></main>")
+        let result = LayoutEngine.render(
+            document,
+            css: """
+                body { margin:10px }
+                main { position:relative; width:150px; height:80px; padding:6px }
+                div { display:flex; width:90px; height:46px; padding:4px; align-items:center; \(container) }
+                aside { position:absolute; width:18px; height:10px; \(child) }
+                """,
+            viewport: CGSize(width: 240, height: 160)
+        )
+        // Automatic insets align in the flex content box at (20,20). Explicit
+        // insets resolve against the outer positioned padding box at (10,10).
+        let aside = try #require(document.descendants.first { $0.tag == "aside" })
+        #expect(frame(of: aside, in: result).origin == CGPoint(x: x, y: y))
+    }
+
     @Test("column direction resolves the main axis vertically")
     func column() {
         let fixture = flexFixture(
@@ -469,6 +495,10 @@ struct FlexTests {
             ("max-content", "flex:0 0 140px", 400),
             ("max-content", "flex:0 0 140px; width:160px", 320),
             ("240px", "min-width:0", 240),
+            ("240px", "width:50%", 240),
+            ("240px", "flex:0 0 80px; width:50%", 240),
+            ("max-content", "width:50%", 400),
+            ("max-content", "flex:0 0 80px; width:50%", 400),
         ] {
             let fixture = flexFixture(
                 container: "display:flex; width:\(sizing)",
