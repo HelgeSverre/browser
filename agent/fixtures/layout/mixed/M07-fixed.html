@@ -1,10 +1,16 @@
 <!doctype html><meta charset="utf-8"><link rel="stylesheet" href="../common.css"><title>Fixed boxes in offset columns</title>
 <style>
-section > div { display:flex; height:96px }
-div > div { margin-left:38px; padding:8px; flex:1 }
+section:first-of-type > div { display:flex; height:96px }
+section:first-of-type div > div { margin-left:38px; padding:8px; flex:1 }
 b { position:fixed; width:36px; top:24px }
 </style>
 <section title="Static inline starts and viewport insets"><div>
 <div><b></b><b style="left:24px; top:76px"></b></div>
 <div style="direction:rtl"><b></b><b style="right:24px; top:76px"></b></div>
+</div></section>
+<section title="Fixed descendants in shared and separate stacking contexts"><div>
+<div><b style="left:32px;top:172px"></b></div>
+<div style="height:48px;background:#0f7480"></div>
+<div style="position:relative;z-index:0"><b style="left:32px;top:220px;z-index:2"></b></div>
+<div style="height:48px;background:#7445c7;position:relative;z-index:1"></div>
 </div></section>
