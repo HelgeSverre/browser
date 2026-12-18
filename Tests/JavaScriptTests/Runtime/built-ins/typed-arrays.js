@@ -32,6 +32,11 @@ describe("ArrayBuffer transfer", () => {
             expect(() => move.call(source, length)).toThrow(TypeError);
             expect(inner.byteLength).toBe(2);
             expect(() => move.call(source, -1)).toThrow(RangeError);
+
+            expect(inner.slice(2, 1).byteLength).toBe(0);
+            inner.constructor = { [Symbol.species]: function(size) { return inner[method](size); } };
+            expect(() => inner.slice(2, 1)).toThrow(TypeError);
+            expect(inner.detached).toBe(true);
         });
     }
 });

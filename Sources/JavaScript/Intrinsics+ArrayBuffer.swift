@@ -253,12 +253,11 @@ extension JSInterpreter {
             let length = Double(source.byteLength)
             let first = try interpreter.relativeIndex(arguments.at(0), length: length, fallback: 0)
             let final = try interpreter.relativeIndex(arguments.at(1), length: length, fallback: length)
-            let count = max(final - first, 0)
-            let species = try interpreter.speciesConstructor(
-                try interpreter.requireObject(this, "ArrayBuffer.prototype.slice"),
-                default: constructor
-            )
-            guard case .object(let target) = try interpreter.construct(species, [.number(count)]) else {
+            let range = Int(first)..<Int(max(first, final))
+            let species = try interpreter.speciesConstructor(sourceObject, default: constructor)
+            guard
+                case .object(let target) = try interpreter.construct(species, [.number(Double(range.count))])
+            else {
                 throw JSError.type("ArrayBuffer species constructor did not return an object")
             }
             guard target !== sourceObject else {
@@ -268,10 +267,11 @@ extension JSInterpreter {
                 of: .object(target),
                 operation: "ArrayBuffer species constructor"
             )
-            guard destination.byteLength >= Int(count) else {
+            guard destination.byteLength >= range.count else {
                 throw JSError.type("ArrayBuffer species constructor returned a buffer that is too small")
             }
-            try destination.replaceBytes(source.copiedBytes(in: Int(first)..<Int(final)), at: 0)
+            // Even an empty slice must detect a transfer during species construction.
+            try destination.replaceBytes(source.copiedBytes(in: range), at: 0)
             return .object(target)
         }
         method(constructor, "isView", 1) { _, _, arguments, _ in
