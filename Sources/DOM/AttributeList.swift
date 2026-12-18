@@ -23,7 +23,8 @@ package struct QualifiedName: Hashable {
 package struct AttributeList {
     package struct Entry {
         package let name: QualifiedName
-        package let value: String
+        package let domValue: DOMString
+        package var value: String { domValue.text }
     }
 
     package private(set) var entries: [Entry] = []
@@ -59,10 +60,15 @@ package struct AttributeList {
 
     package subscript(name: QualifiedName) -> String? {
         get { entry(named: name)?.value }
+        set { self[dom: name] = newValue.map(DOMString.unicode) }
+    }
+
+    package subscript(dom name: QualifiedName) -> DOMString? {
+        get { entry(named: name)?.domValue }
         set {
             let index = index(of: name)
             if let newValue {
-                let entry = Entry(name: name, value: newValue)
+                let entry = Entry(name: name, domValue: newValue)
                 if let index {
                     entries[index] = entry
                 } else {
@@ -80,7 +86,9 @@ package struct AttributeList {
     }
 
     package mutating func mergeMissing(_ other: Self) {
-        for entry in other.entries where self[entry.name] == nil { self[entry.name] = entry.value }
+        for entry in other.entries where self[dom: entry.name] == nil {
+            self[dom: entry.name] = entry.domValue
+        }
     }
 
     mutating func replace(with newValues: [String: String]) {
