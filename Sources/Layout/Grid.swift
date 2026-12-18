@@ -100,7 +100,12 @@ extension Engine {
             guard measuresRow(placement) else { continue }
             let cellWidth = trackSpan(columnSizes, range: placement.columns, gap: columnOrigin.gap)
             let horizontal = gridSelf(item, axis: .column, container: box)
-            layout(item, width: cellWidth, stretch: (horizontal == "stretch", false))
+            layout(
+                item,
+                width: cellWidth,
+                stretch: (horizontal == "stretch", false),
+                fitContentWidth: horizontal != "stretch"
+            )
             rowSizes[row] = max(rowSizes[row], Double(item.frame.height) + item.margin.vertical)
         }
         gridExpandFlexible(&rowSizes, tracks: rows, available: height ?? 0, gutters: rowGutters)
@@ -135,7 +140,8 @@ extension Engine {
                     item,
                     width: cellWidth,
                     height: cellHeight,
-                    stretch: (horizontal == "stretch", vertical == "stretch")
+                    stretch: (horizontal == "stretch", vertical == "stretch"),
+                    fitContentWidth: horizontal != "stretch"
                 )
             }
             item.frame.origin.x = CGFloat(
@@ -769,8 +775,8 @@ extension Engine {
 
     fileprivate func gridAlignOffset(_ value: String, available: Double, used: Double) -> Double {
         switch value {
-        case "center": return max(0, (available - used) / 2)
-        case "end", "self-end", "flex-end", "right", "bottom": return max(0, available - used)
+        case "center": return (available - used) / 2
+        case "end", "self-end", "flex-end", "right", "bottom": return available - used
         default: return 0
         }
     }

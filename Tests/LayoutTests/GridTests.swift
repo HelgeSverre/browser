@@ -582,6 +582,49 @@ struct GridTests {
         #expect(child.frame.size == CGSize(width: 20, height: 20))
     }
 
+    @Test("Non-stretched grid items fit content in measured and fixed rows", arguments: ["auto", "28px"])
+    func fitsInlineSize(row: String) {
+        let engine = makeEngine()
+        let grid = box(
+            "main",
+            style: [
+                "display": "grid", "grid-template-columns": "140px", "grid-auto-rows": row,
+                "justify-items": "end",
+            ],
+            engine: engine
+        )
+        func item(_ style: [String: String], content: String = "49px") -> Box {
+            let item = box("div", style: style, engine: engine, parent: grid)
+            item.children = [
+                box(
+                    "div",
+                    style: ["display": "block", "width": content, "height": "15px"],
+                    engine: engine,
+                    parent: item
+                )
+            ]
+            return item
+        }
+        let end = item([:])
+        let start = item(["justify-self": "start"])
+        let center = item(["justify-self": "center", "margin-left": "4px", "margin-right": "10px"])
+        let stretch = item(["justify-self": "stretch"])
+        let minimum = item(["min-width": "60px"])
+        let maximum = item(["max-width": "40px"])
+        let overflow = item([:], content: "150px")
+        grid.children = [end, start, center, stretch, minimum, maximum, overflow]
+
+        _ = engine.grid(grid, width: 140, height: nil)
+
+        #expect(end.frame.minX == 91 && end.frame.width == 49)
+        #expect(start.frame.minX == 0 && start.frame.width == 49)
+        #expect(center.frame.minX == 42.5 && center.frame.width == 49)
+        #expect(stretch.frame.width == 140)
+        #expect(minimum.frame.minX == 80 && minimum.frame.width == 60)
+        #expect(maximum.frame.minX == 100 && maximum.frame.width == 40)
+        #expect(overflow.frame.minX == -10 && overflow.frame.width == 150)
+    }
+
     @Test("stretch fills only the automatic dimension of each item on resize")
     func stretchesAutomaticDimensions() throws {
         let document = HTMLParser.parse("<main><div></div><section></section></main>")
