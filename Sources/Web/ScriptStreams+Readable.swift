@@ -2,14 +2,17 @@ import JavaScript
 
 final class StreamReader: JSReferenceHolder {
     var closed: JSHostPromise
+    let byob: Bool
     var piping = false
 
     func visitReferences(_ graph: inout JSReferenceGraph) {
         graph.visit(closed)
     }
 
-    init(stream: ScriptStream) throws {
+    init(stream: ScriptStream, byob: Bool = false) throws {
         guard stream.reader == nil else { throw JSError.type("Readable stream is locked") }
+        guard !byob || stream.bytes != nil else { throw JSError.type("Expected a readable byte stream") }
+        self.byob = byob
         let context = try stream.context
         closed = try context.makePromise(handled: true)
         if let error = stream.readError {
@@ -24,6 +27,7 @@ final class StreamReader: JSReferenceHolder {
         let context = try stream.context
         if stream.readClosed || stream.readError != nil { closed = try context.makePromise(handled: true) }
         let error = context.hostError("TypeError", "Reader released")
+        stream.bytes?.release()
         stream.reader = nil
         try context.reject(closed, because: error)
         try stream.rejectReads(error)
@@ -39,9 +43,10 @@ extension ScriptStream {
     private var canEnqueue: Bool { !readClosing && !readClosed && readError == nil }
     private var hasDemand: Bool { readStarted && canEnqueue && (!reads.isEmpty || readable.mark > readSize) }
 
-    func read() throws -> JSValue {
+    func read(into view: JSBufferView? = nil, minimum: Int = 1) throws -> JSValue {
         disturbed = true
         if let readError { throw readError }
+        if let bytes { return try bytes.read(self, into: view, minimum: minimum) }
         let request = try context.makePromise()
         if readClosed {
             try deliver(request)
@@ -49,7 +54,7 @@ extension ScriptStream {
             let chunk = chunks.removeFirst()
             readSize = max(0, readSize - chunk.size)
             if readClosing && chunks.isEmpty { try closeReadable() } else { try pullIfNeeded() }
-            try deliver(request, chunk.take(from: controller))
+            try deliver(request, chunk.take(from: controller), done: false)
         } else {
             reads.append(request)
             try pullIfNeeded()
@@ -57,25 +62,26 @@ extension ScriptStream {
         return request.value
     }
 
-    private func deliver(_ request: JSHostPromise, _ value: JSValue? = nil) throws {
+    func deliver(_ request: JSHostPromise, _ value: JSValue = .undefined, done: Bool = true) throws {
         // The pipe's internal result must not consult a script-defined Object.prototype.then.
         if reader?.piping == true {
             let result = try context.frozenRecord([
-                ("done", .boolean(value == nil)), ("value", value ?? .undefined),
+                ("done", .boolean(done)), ("value", value),
             ])
             try context.resolve(request, with: .object(result))
             return
         }
         let result = try context.makeObject()
-        result["value"] = value ?? .undefined
-        result["done"] = .boolean(value == nil)
+        result["value"] = value
+        result["done"] = .boolean(done)
         try context.resolve(request, with: .object(result))
     }
 
     func enqueue(_ value: JSValue) throws {
         guard canEnqueue else { throw JSError.type("Stream cannot enqueue") }
+        if let bytes { return try bytes.enqueue(value, in: self) }
         if !reads.isEmpty {
-            try deliver(reads.removeFirst(), value)
+            try deliver(reads.removeFirst(), value, done: false)
         } else {
             do {
                 let size = try readable.measure(value, in: self)
@@ -125,11 +131,19 @@ extension ScriptStream {
     func closeReadable(cancelling: Bool = false) throws {
         guard !readClosed, readError == nil else { return }
         readClosing = true
-        guard chunks.isEmpty else { return }
+        guard chunks.isEmpty, bytes?.hasChunks != true else { return }
+        if bytes?.hasPartialElement == true {
+            let error = try context.hostError("TypeError", "Byte stream ended with an incomplete element")
+            try fail(error)
+            throw error
+        }
         readClosed = true
         try readable.clear(in: self)
         if kind == .readable && !cancelling { clear() }
         if let reader { try context.resolve(reader.closed, with: .undefined) }
+        // Byte sources return ownership of an outstanding view by responding
+        // with zero bytes after close. Cancellation discards it instead.
+        if !cancelling, reader?.byob == true { return }
         let pending = reads
         reads.removeAll()
         for request in pending { try deliver(request) }
@@ -151,6 +165,8 @@ extension ScriptStream {
     }
 
     private func discardChunks() throws {
+        bytes?.discard()
+        readSize = 0
         let owner = try controller
         for chunk in chunks { chunk.take(from: owner) }
         chunks.removeAll()
