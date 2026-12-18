@@ -23,6 +23,11 @@ final class ScriptTimers {
             if case .timer(let timer) = action { return timer.id }
             return nil
         }
+
+        var lostOwner: Bool {
+            if case .task = action { return owner == nil }
+            return false
+        }
     }
 
     let now: @Sendable () -> ContinuousClock.Instant
@@ -37,9 +42,7 @@ final class ScriptTimers {
 
     var nextDeadline: ContinuousClock.Instant? {
         // A native timeout may have lost its last observer since it was queued.
-        while let entry = pending.last, case .task = entry.action, entry.owner == nil {
-            pending.removeLast()
-        }
+        while pending.last?.lostOwner == true { pending.removeLast() }
         return pending.last?.deadline
     }
     var isDue: Bool { nextDeadline.map { $0 <= now() } ?? false }
@@ -118,6 +121,9 @@ final class ScriptTimers {
     }
 
     private func insert(_ task: Entry) {
+        // An earlier interval can keep abandoned long timeouts away from
+        // the head of the queue. Reclaim them before growing its storage.
+        if pending.count == pending.capacity { pending.removeAll(where: \.lostOwner) }
         // Earliest first on removal. Insert before ties so equal deadlines are FIFO.
         let index = pending.firstIndex { $0.deadline <= task.deadline } ?? pending.endIndex
         pending.insert(task, at: index)
