@@ -2,6 +2,13 @@ import DOM
 import Foundation
 import JavaScript
 
+/// Wrapper-owned targets trace their own callbacks so a listener can safely
+/// capture its target without keeping it alive for the lifetime of the realm.
+protocol ScriptEventTarget: JSReferenceHolder {
+    var target: DOMEventTarget { get }
+    var listeners: ScriptEventListeners { get }
+}
+
 /// One event identity per realm. Only the JS wrapper owns the event and the
 /// script values it references. In particular, detail can point back to the event.
 final class EventInterfaces {
@@ -231,7 +238,7 @@ final class EventInterfaces {
                 guard let self else { return .undefined }
                 let object = try receiver(value)
                 guard let target = object.eventTarget else { throw JSError.type("Expected an EventTarget") }
-                let registrations = (object.hostState as? ScriptAbortSignal)?.listeners ?? listeners
+                let registrations = (object.hostState as? ScriptEventTarget)?.listeners ?? listeners
                 try registrations.update(arguments, on: target, adding: adding)
                 return .undefined
             }
@@ -498,7 +505,7 @@ final class EventInterfaces {
 
 extension JSObject {
     var eventTarget: DOMEventTarget? {
-        hostState as? DOMEventTarget ?? (hostState as? ScriptAbortSignal)?.target
+        hostState as? DOMEventTarget ?? (hostState as? ScriptEventTarget)?.target
     }
 }
 

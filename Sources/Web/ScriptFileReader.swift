@@ -5,7 +5,7 @@ import Networking
 
 /// File API §6. The two reader interfaces share argument conversion and
 /// packaging. The asynchronous interface also owns a sequence of reading tasks.
-final class ScriptFileReader: JSReferenceHolder {
+final class ScriptFileReader: ScriptEventTarget {
     private enum Format: String, CaseIterable {
         case text = "readAsText"
         case buffer = "readAsArrayBuffer"
@@ -53,12 +53,19 @@ final class ScriptFileReader: JSReferenceHolder {
     private final class SyncReader {}
 
     private enum State: Int { case empty, loading, done }
-    private let target = DOMEventTarget()
+    let target = DOMEventTarget()
+    let listeners: ScriptEventListeners
+
+    private init(events: EventInterfaces) {
+        listeners = events.listeners.forSingleTarget()
+    }
+
     private var readyState = State.empty
     private var result = JSValue.null
     private var error = JSValue.null
 
     func visitReferences(_ graph: inout JSReferenceGraph) {
+        listeners.visitReferences(&graph)
         graph.visit(result)
         graph.visit(error)
     }
@@ -84,21 +91,14 @@ final class ScriptFileReader: JSReferenceHolder {
             }
         }
 
-        // Leave the public wrapper's host state available to EventTarget.
-        let slot = JSHostSlot("file reader")
         let reader = context.installHostInterface("FileReader", length: 0, inheriting: events.targetPrototype)
         {
-            [weak context] object, _ in
-            guard let context else { throw JSError.host("Context closed") }
-            let storage = try context.makeObject()
-            let state = ScriptFileReader()
-            object.hostState = state.target
-            storage.hostState = state
-            slot[object] = .object(storage)
+            [weak events] object, _ in
+            guard let events else { throw JSError.host("Context closed") }
+            object.hostState = ScriptFileReader(events: events)
         }
         func require(_ value: JSValue) throws -> (JSObject, ScriptFileReader) {
-            guard case .object(let object) = value, case .object(let storage) = slot[object],
-                let state = storage.hostState as? ScriptFileReader
+            guard case .object(let object) = value, let state = object.hostState as? ScriptFileReader
             else { throw JSError.type("Expected a FileReader") }
             return (object, state)
         }
@@ -109,13 +109,13 @@ final class ScriptFileReader: JSReferenceHolder {
         for type in ["loadstart", "progress", "load", "abort", "error", "loadend"] {
             reader.accessor(
                 "on" + type,
-                get: { [weak events] receiver in
-                    let target = try require(receiver).1.target
-                    return events?.listeners.handler(type, on: target) ?? .null
+                get: { receiver in
+                    let state = try require(receiver).1
+                    return state.listeners.handler(type, on: state.target)
                 },
-                set: { [weak events] receiver, value in
-                    let target = try require(receiver).1.target
-                    events?.listeners.setHandler(type, on: target, to: value)
+                set: { receiver, value in
+                    let state = try require(receiver).1
+                    state.listeners.setHandler(type, on: state.target, to: value)
                 }
             )
         }
