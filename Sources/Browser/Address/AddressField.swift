@@ -2,10 +2,9 @@ import AppKit
 import Interface
 import Web
 
-/// The window's address field: a borderless text field in a container drawn from the kit tokens.
-// The container is drawn here until the kit has its field chrome; switch to `FieldChrome` then.
+/// The window's address field: a borderless text field in `FieldChrome`.
 @MainActor
-final class AddressField: NSView, NSTextFieldDelegate {
+final class AddressField: KitView, NSTextFieldDelegate {
     static let height = Height.control
 
     var onFocus: () -> Void = {}
@@ -34,8 +33,7 @@ final class AddressField: NSView, NSTextFieldDelegate {
     private let field = Field()
     private var responderWatch: NSKeyValueObservation?
     private let icon = IconView(.search, side: 15)
-    private let glow = NSView()
-    private let box = NSView()
+    private let chrome = FieldChrome(radius: Radius.field)
     /// What the user typed or the owner set. The field shows a highlighted suggestion's address
     /// in its place without changing it.
     private var typed = ""
@@ -54,11 +52,7 @@ final class AddressField: NSView, NSTextFieldDelegate {
 
     init() {
         super.init(frame: .zero)
-        wantsLayer = true
-        for view in [glow, box] {
-            view.wantsLayer = true
-            addSubview(view)
-        }
+        addSubview(chrome)
         field.isBordered = false
         field.isBezeled = false
         field.drawsBackground = false
@@ -93,11 +87,8 @@ final class AddressField: NSView, NSTextFieldDelegate {
         NSAccessibility.unignoredChildren(from: [field, star])
     }
 
-    required init?(coder: NSCoder) { nil }
-
     override var isFlipped: Bool { true }
     override var mouseDownCanMoveWindow: Bool { false }
-    override var wantsUpdateLayer: Bool { true }
     override var intrinsicContentSize: NSSize { NSSize(width: NSView.noIntrinsicMetric, height: Self.height) }
 
     /// The address or the user's draft of one. Setting it is not typing: it closes the suggestions.
@@ -155,8 +146,7 @@ final class AddressField: NSView, NSTextFieldDelegate {
 
     override func layout() {
         super.layout()
-        box.frame = bounds
-        glow.frame = bounds.insetBy(dx: -3, dy: -3)
+        chrome.frame = bounds
         icon.frame = NSRect(x: Space.x10, y: ((bounds.height - 15) / 2).rounded(), width: 15, height: 15)
         let side = IconButton.Size.field.side
         star.frame = NSRect(
@@ -176,16 +166,10 @@ final class AddressField: NSView, NSTextFieldDelegate {
         )
     }
 
-    override func updateLayer() {
+    override func refresh() {
         let palette = interfaceTheme.palette
-        box.layer?.backgroundColor = palette.field.cgColor
-        box.layer?.cornerRadius = Radius.field
-        box.layer?.borderWidth = 1
-        box.layer?.borderColor = (isFocused ? palette.accent : palette.border).cgColor
-        glow.isHidden = !isFocused
-        glow.layer?.cornerRadius = Radius.field + 3
-        glow.layer?.borderWidth = 3
-        glow.layer?.borderColor = palette.glow.cgColor
+        chrome.isFocused = isFocused
+        chrome.refresh()
         icon.ink = palette.text3
         field.textColor = palette.text.nsColor
         field.placeholderAttributedString = NSAttributedString(
@@ -194,19 +178,16 @@ final class AddressField: NSView, NSTextFieldDelegate {
         )
     }
 
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
-        needsDisplay = true
-    }
-
     /// The field editor sits inside the field while it has the keyboard. Following the window's
     /// first responder sees every way focus arrives and leaves, including a reselection.
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        nonisolated(unsafe) weak let target = self
         responderWatch = window?.observe(\.firstResponder, options: [.initial, .new]) {
-            [weak self] window, _ in
+            window,
+            _ in
             MainActor.assumeIsolated {
-                guard let self else { return }
+                guard let self = target else { return }
                 self.isFocused = (window.firstResponder as? NSView)?.isDescendant(of: self.field) == true
             }
         }
@@ -249,11 +230,6 @@ final class AddressField: NSView, NSTextFieldDelegate {
         suggestions.close()
         onCommit()
     }
-}
-
-/// The border and the glow of a focused field use the accent, which the window's theme root announces.
-extension AddressField: ThemeFollowing {
-    func themeDidChange() { needsDisplay = true }
 }
 
 /// The text field, with a cell that speaks for the whole address.

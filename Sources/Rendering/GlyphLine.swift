@@ -33,9 +33,9 @@ struct GlyphLine {
         func shape(_ ink: CGColor?) -> CTLine {
             CTLineCreateWithAttributedString(attributedText(string, font: font, spacing: spacing, color: ink))
         }
-        let shaped = shape(deferInk ? nil : cgColor(color))
+        let shaped = shape(deferInk ? nil : color.cgColor)
         runs = horizontalRuns(in: shaped, origin: origin.x, scale: scale)
-        line = deferInk && runs == nil ? shape(cgColor(color)) : shaped
+        line = deferInk && runs == nil ? shape(color.cgColor) : shaped
         self.color = color
         self.origin = origin
         self.scale = scale
@@ -81,7 +81,7 @@ struct GlyphLine {
         } else {
             context.translateBy(x: 0, y: baseline)
             context.scaleBy(x: 1, y: -1)
-            context.setFillColor(cgColor(color))
+            context.setFillColor(color.cgColor)
         }
         context.textMatrix = .identity
         context.textPosition = .zero

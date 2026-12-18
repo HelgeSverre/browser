@@ -11,6 +11,17 @@ extension CGFloat {
 /// Straight alpha sRGB components, in the range 0...1.
 public typealias Color = SIMD4<Float>
 
+extension Color {
+    public var cgColor: CGColor {
+        CGColor(
+            srgbRed: CGFloat(Swift.max(0, Swift.min(1, x))),
+            green: CGFloat(Swift.max(0, Swift.min(1, y))),
+            blue: CGFloat(Swift.max(0, Swift.min(1, z))),
+            alpha: CGFloat(Swift.max(0, Swift.min(1, w)))
+        )
+    }
+}
+
 public struct DisplayList: Sendable {
     public var size: CGSize
     public var commands: [DrawCommand]

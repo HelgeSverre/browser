@@ -20,24 +20,10 @@ extension ScriptBridge {
 
     func installFormPrototype(_ prototype: JSHostInterface, kind: WebInterface) {
         func owner(_ bridge: ScriptBridge, _ receiver: JSValue) throws -> Node {
-            let element = try bridge.wrappedElement(from: receiver)
-            guard element.htmlInterface == kind else { throw JSError.type("Expected a \(kind.rawValue)") }
-            return element
+            try bridge.wrappedElement(receiver, as: kind)
         }
 
-        prototype.accessor(
-            "name",
-            get: { [weak self] receiver in
-                guard let self else { return .undefined }
-                return .string(try owner(self, receiver)["name"] ?? "")
-            },
-            set: { [weak self] receiver, value in
-                guard let self else { return }
-                let element = try owner(self, receiver)
-                element.setAttribute("name", value: try context.string(value))
-                attributeDidChange("name", on: element)
-            }
-        )
+        reflectString("name", on: prototype, kind: kind)
         if kind != .webHTMLFormElement {
             prototype.getter("form") { [weak self] receiver in
                 guard let self else { return .undefined }
@@ -75,18 +61,11 @@ extension ScriptBridge {
     }
 
     func installButtonPrototype(_ prototype: JSHostInterface) {
-        func button(_ bridge: ScriptBridge, _ receiver: JSValue) throws -> Node {
-            let node = try bridge.wrappedElement(from: receiver)
-            guard node.htmlInterface == .webHTMLButtonElement else {
-                throw JSError.type("Expected an HTMLButtonElement")
-            }
-            return node
-        }
         prototype.accessor(
             "type",
             get: { [weak self] receiver in
                 guard let self else { return .undefined }
-                let type = try button(self, receiver)["type"]?.asciiLowercased
+                let type = try wrappedElement(receiver, as: .webHTMLButtonElement)["type"]?.asciiLowercased
                 switch type {
                 case "reset": return .string("reset")
                 case "button": return .string("button")
@@ -95,26 +74,11 @@ extension ScriptBridge {
             },
             set: { [weak self] receiver, value in
                 guard let self else { return }
-                try button(self, receiver).setAttribute("type", value: context.string(value))
-                needsLayout = true
+                let node = try wrappedElement(receiver, as: .webHTMLButtonElement)
+                node.setAttribute("type", value: try context.string(value))
+                attributeDidChange("type", on: node)
             }
         )
-        prototype.accessor(
-            "disabled",
-            get: { [weak self] receiver in
-                guard let self else { return .undefined }
-                return .boolean(try button(self, receiver)["disabled"] != nil)
-            },
-            set: { [weak self] receiver, value in
-                guard let self else { return }
-                let node = try button(self, receiver)
-                if value.isTruthy {
-                    node.setAttribute("disabled", value: "")
-                } else {
-                    node.removeAttribute("disabled")
-                }
-                needsLayout = true
-            }
-        )
+        reflectBoolean("disabled", on: prototype, kind: .webHTMLButtonElement)
     }
 }

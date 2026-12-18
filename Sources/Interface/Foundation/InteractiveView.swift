@@ -1,7 +1,7 @@
 import AppKit
 
 /// A `KitView` that follows the pointer and can be pressed.
-public class InteractiveView: KitView {
+open class InteractiveView: KitView {
     /// Replaces the live pointer state when set.
     public var interactionOverride: InteractionOverride? {
         didSet { needsDisplay = true }
@@ -18,7 +18,7 @@ public class InteractiveView: KitView {
     private var tracking: NSTrackingArea?
 
     /// Extra tracking options a subclass needs, such as `.mouseMoved`.
-    var trackingOptions: NSTrackingArea.Options { [] }
+    open var trackingOptions: NSTrackingArea.Options { [] }
 
     public override func updateTrackingAreas() {
         super.updateTrackingAreas()
@@ -49,7 +49,7 @@ public class InteractiveView: KitView {
     }
 
     /// Called when a press ends inside the view.
-    func pressed(at point: NSPoint) {}
+    open func pressed(at point: NSPoint) {}
 
     public override func isAccessibilityElement() -> Bool { true }
     /// A plain view reports no enabled state of its own, which assistive technology reads as

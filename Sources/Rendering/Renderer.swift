@@ -115,7 +115,7 @@ final class SoftwarePass {
             switch command {
             case .fill(let rect, let color, let radii):
                 context.saveGState()
-                context.setFillColor(cgColor(color))
+                context.setFillColor(color.cgColor)
                 context.addPath(radii.path(in: rect))
                 context.fillPath()
                 context.restoreGState()
@@ -137,7 +137,7 @@ final class SoftwarePass {
                     let inner = rect.insetBy(dx: width, dy: width)
                     context.addPath(radii.inset(from: rect, to: inner).path(in: inner))
                 }
-                context.setFillColor(cgColor(color))
+                context.setFillColor(color.cgColor)
                 context.fillPath(using: .evenOdd)
                 context.restoreGState()
 
@@ -740,15 +740,6 @@ private func withFlippedRect(
     context.scaleBy(x: 1, y: -1)
     body()
     context.restoreGState()
-}
-
-func cgColor(_ color: Color) -> CGColor {
-    CGColor(
-        srgbRed: CGFloat(color.x.clamped(to: 0...1)),
-        green: CGFloat(color.y.clamped(to: 0...1)),
-        blue: CGFloat(color.z.clamped(to: 0...1)),
-        alpha: CGFloat(color.w.clamped(to: 0...1))
-    )
 }
 
 func checkedByteCount(bytesPerRow: Int, height: Int) throws -> Int {

@@ -174,23 +174,12 @@ public final class PromptField: KitView, NSTextFieldDelegate {
         self.placeholder = placeholder
         self.label = label
         self.hint = hint
-        let field = Editor()
+        let field = FocusReportingField(font: CodeText.font, singleLine: false)
         editor = field
         super.init(frame: .zero)
         chrome.wantsLayer = true
         glow.isHidden = true
         mark.lineWidth = PromptFieldStyle.markLineWidth
-        field.isBordered = false
-        field.isBezeled = false
-        field.drawsBackground = false
-        field.focusRingType = .none
-        field.font = CodeText.font
-        field.maximumNumberOfLines = 0
-        field.cell?.usesSingleLineMode = false
-        field.cell?.wraps = true
-        field.cell?.isScrollable = false
-        field.cell?.lineBreakMode = .byWordWrapping
-        field.allowsEditingTextAttributes = false
         field.delegate = self
         field.onFocus = { [weak self] in self?.isFocused = true }
         hintLabel.fontOverride = PromptFieldStyle.hintFont
@@ -208,12 +197,8 @@ public final class PromptField: KitView, NSTextFieldDelegate {
         describe()
     }
 
-    /// A system field is represented to assistive technology by its cell, so both are described.
     private func describe() {
-        for element in [editor, editor.cell].compactMap({ $0 as (any NSAccessibilityProtocol)? }) {
-            element.setAccessibilityLabel(label)
-            element.setAccessibilityHelp(disabledReason)
-        }
+        (editor as? FocusReportingField)?.mirrorAccessibility(label: label, help: disabledReason)
     }
 
     public var state: PromptFieldState {
@@ -541,17 +526,6 @@ public final class PromptField: KitView, NSTextFieldDelegate {
             return true
         default:
             return false
-        }
-    }
-
-    /// Reports when the field takes keyboard focus; the field editor then becomes the first responder.
-    private final class Editor: NSTextField {
-        var onFocus: (() -> Void)?
-
-        override func becomeFirstResponder() -> Bool {
-            guard super.becomeFirstResponder() else { return false }
-            onFocus?()
-            return true
         }
     }
 }

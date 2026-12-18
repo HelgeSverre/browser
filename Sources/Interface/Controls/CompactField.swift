@@ -55,17 +55,9 @@ public final class CompactField: KitView, NSTextFieldDelegate {
         self.placeholder = placeholder
         self.label = label
         glyph = IconView(icon, side: CompactFieldStyle.icon)
-        let field = Editor()
+        let field = FocusReportingField(font: CompactFieldStyle.text.font)
         editor = field
         super.init(frame: .zero)
-        field.isBordered = false
-        field.isBezeled = false
-        field.drawsBackground = false
-        field.focusRingType = .none
-        field.font = CompactFieldStyle.text.font
-        field.cell?.usesSingleLineMode = true
-        field.cell?.wraps = false
-        field.cell?.isScrollable = true
         field.delegate = self
         field.onFocus = { [weak self] in self?.isFocused = true }
         for view in [chrome, glyph, field] as [NSView] { addSubview(view) }
@@ -74,9 +66,7 @@ public final class CompactField: KitView, NSTextFieldDelegate {
     }
 
     private func describe() {
-        for element in [editor, editor.cell].compactMap({ $0 as (any NSAccessibilityProtocol)? }) {
-            element.setAccessibilityLabel(label)
-        }
+        (editor as? FocusReportingField)?.mirrorAccessibility(label: label)
     }
 
     public var state: FieldChromeState { FieldChromeState(isFocused: showsFocus ?? isFocused) }
@@ -146,15 +136,5 @@ public final class CompactField: KitView, NSTextFieldDelegate {
         text = ""
         onChange?("")
         return true
-    }
-
-    private final class Editor: NSTextField {
-        var onFocus: (() -> Void)?
-
-        override func becomeFirstResponder() -> Bool {
-            guard super.becomeFirstResponder() else { return false }
-            onFocus?()
-            return true
-        }
     }
 }

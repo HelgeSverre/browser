@@ -428,7 +428,7 @@ final class JSAsyncExecution: JSReferenceHolder {
             return
         }
 
-        let handlerScope = interpreter.makeScope(parent: scope)
+        let handlerScope = interpreter.makeCatchScope(for: parameter, in: scope)
         unowned let frame = self
         func finish(_ result: Result<JSCompletion, Error>) {
             frame.executeFinally(finalizer, after: result, completion: completion)
@@ -436,10 +436,6 @@ final class JSAsyncExecution: JSReferenceHolder {
         guard let parameter else {
             executeBlock(handler, in: handlerScope, completion: finish)
             return
-        }
-        handlerScope.isCatchParameter = parameter.isIdentifier
-        for name in parameter.boundNames {
-            handlerScope.bindings[name] = JSScope.Binding(value: .undefined, initialized: false)
         }
         let binding = nestedExecution(in: handlerScope)
         binding.bind(parameter, to: thrown, mode: .parameter) { [unowned binding] result in
@@ -460,11 +456,14 @@ final class JSAsyncExecution: JSReferenceHolder {
             return
         }
         let depth = keep(Self.held(prior))
+        let unwinding = interpreter.sourceStack?.unwinding
         executeBlock(finalizer, in: scope) { [unowned self] result in
             let prior = self.completion(at: depth)
             self.release(from: depth)
             switch result {
-            case .success(.normal): completion(prior)
+            case .success(.normal):
+                self.interpreter.sourceStack?.unwinding = unwinding
+                completion(prior)
             case .success, .failure: completion(result)
             }
         }

@@ -227,33 +227,28 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
             let context = JSContext(limits: limits, redactThrownValues: true)
             context.enableSourceTracking()
             context.setInterruptionCheck(stopped)
-            DOMException.install(in: context)
-            textEncoding = TextEncodingInstaller(context: context)
-            webAssembly = WebAssemblyHost(
-                context: context,
-                consumeResponse: ScriptResponse.consumeWebAssembly
-            )
             let interfaces = EventInterfaces(context: context, clock: clock, isWindow: false)
             interfaces.reportThrownValue = { [weak self] in self?.report($0) }
             interfaces.reportException = { [weak self] error in
                 if let error = error as? JSError { self?.reportFailure(error) }
             }
-            performance = PerformanceTimeline(
-                context: context,
-                events: interfaces,
-                clock: clock,
-                isWindow: false
-            )
             let scope = context.installHostInterface(
                 "WorkerGlobalScope",
                 inheriting: interfaces.targetPrototype
             )
             context.installGlobalInterface("DedicatedWorkerGlobalScope", inheriting: scope)
-            WebGlobals.install(in: context, isSecureContext: isSecureContext)
-            Navigator.worker.install(in: context)
-            URLBindings.install(in: context)
-            fetches.installStreams(in: context, events: interfaces)
-            timers.install(in: context)
+            let shared = WebGlobals.installShared(
+                in: context,
+                events: interfaces,
+                clock: clock,
+                fetches: fetches,
+                timers: timers,
+                isWindow: false,
+                isSecureContext: isSecureContext
+            )
+            textEncoding = shared.textEncoding
+            webAssembly = shared.webAssembly
+            performance = shared.performance
             events = WorkerEvents(object: context.globalObject, events: interfaces)
             context.setGlobal("self", value: .object(context.globalObject))
             context.setHostFunction("close") { [weak self] _ in

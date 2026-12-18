@@ -4,7 +4,7 @@ import Interface
 /// The foot of the request list: how many requests, how much they carried and how long the page took.
 /// To assistive technology it is one text.
 @MainActor
-final class NetworkTotalsView: ThemedView {
+final class NetworkTotalsView: KitView {
     static let paddingX = Space.x12
     static let paddingY: CGFloat = 5
     static let gap = Space.x16
@@ -18,8 +18,8 @@ final class NetworkTotalsView: ThemedView {
     private var labels: [Label] = []
     private let rule = PaletteFill { $0.border }
 
-    override init() {
-        super.init()
+    init() {
+        super.init(frame: .zero)
         addSubview(rule)
     }
 
@@ -67,6 +67,8 @@ final class NetworkTotalsView: ThemedView {
             )
         }
     }
+
+    override var isFlipped: Bool { true }
 
     override func refresh() {
         let palette = interfaceTheme.palette

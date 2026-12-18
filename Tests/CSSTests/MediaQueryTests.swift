@@ -96,4 +96,13 @@ struct MediaQueryTests {
         #expect(resized.style(for: matched, inheriting: [:])["color"] == "green")
         #expect(resized.resized(to: 960).style(for: matched, inheriting: [:])["color"] == "black")
     }
+
+    @Test("width queries resolve absolute lengths and reject percentages")
+    func mediaLengthUnits() {
+        // 3in = 288px, 300pt = 400px
+        #expect(MediaQuery("(min-width: 3in)").matches(viewportWidth: 300))
+        #expect(!MediaQuery("(min-width: 300pt)").matches(viewportWidth: 300))
+        #expect(MediaQuery("(min-width: 300pt)").matches(viewportWidth: 400))
+        #expect(!MediaQuery("(min-width: 50%)").matches(viewportWidth: 400))
+    }
 }

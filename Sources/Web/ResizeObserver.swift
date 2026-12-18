@@ -82,10 +82,7 @@ final class ResizeObservers {
         let context = bridge.context
         entryPrototype = context.installHostInterface("ResizeObserverEntry")
         sizePrototype = context.installHostInterface("ResizeObserverSize")
-        freeze = Result {
-            let object = context.globalObject["Object"] ?? .undefined
-            return try context.callback(from: context.property("freeze", of: object))
-        }
+        freeze = context.objectFreeze()
         let interface = context.installHostInterface("ResizeObserver", length: 1) {
             [weak self, weak context] object, arguments in
             guard let self, let context else { throw JSError.host("Observer realm is unavailable") }

@@ -8,6 +8,44 @@ package enum DocumentNavigation: Sendable, Equatable {
     case traverse(NavigationHistory.Entry)
 }
 
+struct LocationComponents {
+    let href: String
+    let origin: String
+    let `protocol`: String
+    let host: String
+    let hostname: String
+    let port: String
+    let pathname: String
+    let search: String
+    let hash: String
+
+    init(_ url: URL) {
+        let origin = HTTPOrigin(url)
+        let path = url.path(percentEncoded: true)
+        href = url.absoluteString
+        self.origin = origin?.serialized ?? "null"
+        self.protocol = (url.scheme ?? "") + ":"
+        host = origin?.host ?? ""
+        hostname = origin?.hostname ?? ""
+        port = origin?.port.map(String.init) ?? ""
+        pathname = path.isEmpty ? "/" : path
+        search = url.query(percentEncoded: true).map { $0.isEmpty ? "" : "?" + $0 } ?? ""
+        hash = url.fragment(percentEncoded: true).map { $0.isEmpty ? "" : "#" + $0 } ?? ""
+    }
+
+    var readOnlyFields: [(String, String)] {
+        [
+            ("origin", origin),
+            ("protocol", `protocol`),
+            ("host", host),
+            ("hostname", hostname),
+            ("port", port),
+            ("pathname", pathname),
+            ("search", search),
+        ]
+    }
+}
+
 /// Location and History refer to one active entry. Only the embedder can
 /// commit a new document. The realm may update its own entries synchronously.
 final class DocumentLocation {
@@ -47,35 +85,22 @@ final class DocumentLocation {
         location.defineHostFunction("toString") { [self] _ in .string(url.absoluteString) }
         location.defineAccessor(
             "hash",
-            getter: { [self] in
-                .string(url.fragment.map { $0.isEmpty ? "" : "#" + $0 } ?? "")
-            },
+            getter: { [self] in .string(LocationComponents(url).hash) },
             setter: { [weak self] value in
                 guard let self else { return }
                 let fragment = value.description
                 let target = fragment.hasPrefix("#") ? fragment : "#" + fragment
-                if target != "#" + (url.fragment ?? "") || url.fragment == nil { request(target) }
+                let current = url.fragment(percentEncoded: true)
+                if target != "#" + (current ?? "") || current == nil { request(target) }
             }
         )
-        let origin = HTTPOrigin(url)
-        location.defineAccessor("protocol", getter: { [self] in .string((url.scheme ?? "") + ":") })
-        location.defineAccessor("hostname", getter: { .string(origin?.hostname ?? "") })
-        location.defineAccessor("port", getter: { .string(origin?.port.map(String.init) ?? "") })
-        location.defineAccessor("host", getter: { .string(origin?.host ?? "") })
-        location.defineAccessor("origin", getter: { .string(origin?.serialized ?? "null") })
-        location.defineAccessor(
-            "pathname",
-            getter: { [self] in
-                let path = url.path(percentEncoded: true)
-                return .string(path.isEmpty ? "/" : path)
-            }
-        )
-        location.defineAccessor(
-            "search",
-            getter: { [self] in
-                .string(url.query.map { $0.isEmpty ? "" : "?" + $0 } ?? "")
-            }
-        )
+        location.defineAccessor("protocol", getter: { [self] in .string(LocationComponents(url).protocol) })
+        location.defineAccessor("hostname", getter: { [self] in .string(LocationComponents(url).hostname) })
+        location.defineAccessor("port", getter: { [self] in .string(LocationComponents(url).port) })
+        location.defineAccessor("host", getter: { [self] in .string(LocationComponents(url).host) })
+        location.defineAccessor("origin", getter: { [self] in .string(LocationComponents(url).origin) })
+        location.defineAccessor("pathname", getter: { [self] in .string(LocationComponents(url).pathname) })
+        location.defineAccessor("search", getter: { [self] in .string(LocationComponents(url).search) })
         for name in ["assign", "replace"] {
             location.defineHostFunction(name) { [weak self] args in
                 guard let value = args.first else { throw JSError.type("Missing URL argument") }

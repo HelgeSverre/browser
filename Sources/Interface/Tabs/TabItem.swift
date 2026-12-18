@@ -259,7 +259,7 @@ public final class TabItem: InteractiveView, TooltipOwner {
 
     // MARK: Pointer
 
-    override var trackingOptions: NSTrackingArea.Options { [.mouseMoved] }
+    public override var trackingOptions: NSTrackingArea.Options { [.mouseMoved] }
 
     private func isOverClose(_ event: NSEvent) -> Bool {
         !closeBacking.isHidden && closeRect.contains(convert(event.locationInWindow, from: nil))
@@ -338,7 +338,7 @@ public final class TabItem: InteractiveView, TooltipOwner {
         tooltip.controlLeft(self)
     }
 
-    override func pressed(at point: NSPoint) {
+    public override func pressed(at point: NSPoint) {
         if !closeBacking.isHidden, closeRect.contains(point) {
             onClose?()
         } else {

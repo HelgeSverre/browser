@@ -859,11 +859,7 @@ public final class Page {
     private func styleSheet(for node: Node, response: Response) -> DocumentStyleSheets.Sheet {
         let original = String(decoding: response.data, as: UTF8.self)
         let source = Self.rebaseStyleSheet(original, at: response.url)
-        let sameOrigin =
-            !response.crossedOrigin
-            && (url.isFileURL
-                ? response.url.isFileURL && response.url.host == url.host
-                : HTTPOrigin(url).map { $0 == HTTPOrigin(response.url) } ?? false)
+        let sameOrigin = !response.crossedOrigin && matchesCSPOrigin(response.url, url)
         return DocumentStyleSheets.Sheet(
             node: node,
             source: source,
@@ -1232,6 +1228,17 @@ public final class Page {
         var outcome = DocumentInteraction.Result()
         var focus: FocusChange?
         var refreshedLayout: ObjectIdentifier?
+        func runDirectTask() throws {
+            if let input {
+                audio.activated = input.action.activatesMedia
+                defer { audio.activated = false }
+                outcome = try handleInput(input)
+            } else if let arrival {
+                try arrival.finishNavigation(screen: screenMetrics)
+            } else if let preload {
+                try preload.node.dispatchEvent(DOMEvent(type: preload.success ? "load" : "error"))
+            }
+        }
         if let bridge = scripts {
             let cookies = await session.cookieView(for: url)
             try Task.checkCancellation()
@@ -1244,14 +1251,8 @@ public final class Page {
             let writes = performTask(using: bridge, cookies: cookies) {
                 if let prompt {
                     bridge.evaluatePrompt(prompt.source, in: prompt.console)
-                } else if let input {
-                    audio.activated = input.action.activatesMedia
-                    defer { audio.activated = false }
-                    outcome = try handleInput(input)
-                } else if let arrival {
-                    try arrival.finishNavigation(screen: screenMetrics)
-                } else if let preload {
-                    try preload.node.dispatchEvent(DOMEvent(type: preload.success ? "load" : "error"))
+                } else if input != nil || arrival != nil || preload != nil {
+                    try runDirectTask()
                 } else {
                     try bridge.runNextTask(session: session) { node, result in
                         if node.tag == "link" {
@@ -1268,13 +1269,9 @@ public final class Page {
             if bridge.location.rejected { record(.navigationPolicyRejected) }
             try await commit(writes, using: bridge, session: session)
             guard scripts === bridge else { return nil }
-        } else if let input {
-            outcome = try handleInput(input)
-            focus = interaction.focus.takeChange()
-        } else if let arrival {
-            try arrival.finishNavigation(screen: screenMetrics)
-        } else if let preload {
-            try preload.node.dispatchEvent(DOMEvent(type: preload.success ? "load" : "error"))
+        } else {
+            try runDirectTask()
+            if input != nil { focus = interaction.focus.takeChange() }
         }
         if scripts?.needsLayout == true { startFrameNavigations(using: session) }
         outcome.changes.formUnion(interaction.takePendingChanges())
@@ -1676,15 +1673,10 @@ public final class Page {
             }
         } catch BrowserSessionError.policyRejected, BrowserSessionError.corsRejected {
             record(.scriptPolicyRejected)
-        } catch let diagnostic as JSSyntaxDiagnostic {
-            record(diagnostic.unsupported ? .unsupportedScript : .scriptSyntaxFailure, syntax: diagnostic)
-        } catch JSError.syntax {
-            record(.scriptSyntaxFailure)
-        } catch JSError.budgetExceeded {
-            record(.scriptResourceLimit)
         } catch is CancellationError {
             throw CancellationError()
         } catch {
+            if recordScriptSyntaxOrBudgetFailure(error) { return }
             try Task.checkCancellation()
             record(.resourceLoadFailure)
         }
@@ -1758,13 +1750,25 @@ public final class Page {
     private func performScriptOperation(_ operation: () throws -> Void) {
         do {
             try operation()
-        } catch let diagnostic as JSSyntaxDiagnostic {
-            record(diagnostic.unsupported ? .unsupportedScript : .scriptSyntaxFailure, syntax: diagnostic)
-        } catch JSError.syntax {
-            record(.scriptSyntaxFailure)
         } catch {
-            recordRuntimeFailure(error)
+            if !recordScriptSyntaxOrBudgetFailure(error) { recordRuntimeFailure(error) }
         }
+    }
+
+    private func recordScriptSyntaxOrBudgetFailure(_ error: Error) -> Bool {
+        if let diagnostic = error as? JSSyntaxDiagnostic {
+            record(diagnostic.unsupported ? .unsupportedScript : .scriptSyntaxFailure, syntax: diagnostic)
+            return true
+        }
+        if case JSError.syntax = error {
+            record(.scriptSyntaxFailure)
+            return true
+        }
+        if case JSError.budgetExceeded = error {
+            record(.scriptResourceLimit, details: scripts?.context.takeExceptionDetails())
+            return true
+        }
+        return false
     }
 
     private func recordRuntimeFailure(_ error: Error) {

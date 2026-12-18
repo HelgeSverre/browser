@@ -176,13 +176,9 @@ struct NodeInterfaces {
             "ENTITY_REFERENCE_NODE", "ENTITY_NODE", "PROCESSING_INSTRUCTION_NODE", "COMMENT_NODE",
             "DOCUMENT_NODE", "DOCUMENT_TYPE_NODE", "DOCUMENT_FRAGMENT_NODE", "NOTATION_NODE",
         ]
-        for (index, name) in names.enumerated() {
-            let value = JSValue.number(Double(index + 1))
-            prototype.defineConstant(name, value: value)
-            if case .object(let constructor) = prototype["constructor"] {
-                constructor.defineConstant(name, value: value)
-            }
-        }
+        prototype.defineInterfaceConstants(
+            names.enumerated().map { ($1, .number(Double($0 + 1))) }
+        )
     }
 
     func prototype(for node: Node) -> JSObject {
@@ -225,28 +221,7 @@ extension ScriptBridge {
     fileprivate func installMetaPrototype(_ prototype: JSHostInterface) {
         for property in ["name", "httpEquiv", "content", "media", "scheme"] {
             let attribute = property == "httpEquiv" ? "http-equiv" : property
-            prototype.accessor(
-                property,
-                get: { [weak self] receiver in
-                    guard let self else { return .undefined }
-                    let node = try wrappedMetaElement(from: receiver)
-                    return .string(node[attribute] ?? "")
-                },
-                set: { [weak self] receiver, value in
-                    guard let self else { return }
-                    let node = try wrappedMetaElement(from: receiver)
-                    node.setAttribute(attribute, value: try context.string(value))
-                    needsLayout = true
-                }
-            )
+            reflectString(property, attribute: attribute, on: prototype, kind: .webHTMLMetaElement)
         }
-    }
-
-    fileprivate func wrappedMetaElement(from receiver: JSValue) throws -> Node {
-        let node = try wrappedElement(from: receiver)
-        guard node.namespace == .html, node.tag == "meta" else {
-            throw JSError.type("Expected an HTMLMetaElement")
-        }
-        return node
     }
 }

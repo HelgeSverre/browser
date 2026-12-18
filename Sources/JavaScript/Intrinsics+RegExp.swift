@@ -312,11 +312,7 @@ extension JSInterpreter {
             return .object(object)
         }
         box.object = constructor
-        let species = makeBuiltin("get [Symbol.species]", 0) { _, this, _, _ in this }
-        constructor.defineOwn(
-            .symbol(symbols.species),
-            JSProperty(slot: .accessor(getter: species, setter: nil), writable: false, enumerable: false)
-        )
+        defineSpeciesGetter(on: constructor)
 
         func regExp(_ this: JSValue, _ name: String) throws -> JSObject {
             guard case .object(let object) = this else {

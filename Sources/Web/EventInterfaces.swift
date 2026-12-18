@@ -420,13 +420,11 @@ final class EventInterfaces {
     }
 
     private func installEventMembers(_ interface: JSHostInterface) {
-        for (index, name) in ["NONE", "CAPTURING_PHASE", "AT_TARGET", "BUBBLING_PHASE"].enumerated() {
-            let value = JSValue.number(Double(index))
-            interface.prototype.defineConstant(name, value: value)
-            if case .object(let constructor) = interface.prototype["constructor"] {
-                constructor.defineConstant(name, value: value)
+        interface.defineConstants(
+            ["NONE", "CAPTURING_PHASE", "AT_TARGET", "BUBBLING_PHASE"].enumerated().map {
+                ($1, .number(Double($0)))
             }
-        }
+        )
         interface.getter("type") { .string(try Self.event($0).type) }
         interface.getter("timeStamp") { [timeStamp] value in
             guard case .object(let object) = value, let stamp = timeStamp[object] else {
