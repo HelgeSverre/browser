@@ -213,12 +213,11 @@ struct TableTests {
         let prose = "alpha beta gamma delta epsilon zeta"
         let table = Node(tag: "table", attributes: ["style": "font:17px/22px Menlo"])
         let row = Node(tag: "tr")
-        let first = Node(tag: "td")
-        first.append(Node(tag: "#text", data: prose))
-        let second = Node(tag: "td")
-        second.append(Node(tag: "#text", data: "side"))
-        row.append(first)
-        row.append(second)
+        for text in [prose, "side"] {
+            let cell = Node(tag: "td", attributes: ["style": "padding:0"])
+            cell.append(Node(tag: "#text", data: text))
+            row.append(cell)
+        }
         table.append(row)
 
         let engine = makeEngine(scale: scale)
