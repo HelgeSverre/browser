@@ -188,6 +188,7 @@ public actor BrowserSession {
     ) async throws -> WebSocketConnection {
         try Task.checkCancellation()
         let destination = try WebSocketHandshake.httpURL(for: url)
+        guard let client = HTTPOrigin(owner) else { throw BrowserSessionError.policyRejected }
         let secure =
             owner.scheme?.lowercased() == "https"
             || ancestors.contains { $0.scheme?.lowercased() == "https" }
@@ -203,8 +204,7 @@ public actor BrowserSession {
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
         request.httpShouldHandleCookies = false
         request.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
-        let origin = opaqueOrigin ? nil : HTTPOrigin(owner)
-        request.setValue(origin?.serialized ?? "null", forHTTPHeaderField: "Origin")
+        request.setValue(opaqueOrigin ? "null" : client.serialized, forHTTPHeaderField: "Origin")
         if !protocols.isEmpty {
             request.setValue(protocols.joined(separator: ", "), forHTTPHeaderField: "Sec-WebSocket-Protocol")
         }

@@ -23,6 +23,7 @@ struct WebSocketTests {
                     ws instanceof EventTarget, ws.url, ws.readyState === WebSocket.CONNECTING,
                     ws.protocol, ws.extensions, ws.binaryType,
                     error(() => ws.send("x")), error(() => ws.close(2999)),
+                    error(() => ws.close(undefined, "bye")),
                     error(() => ws.close(1000, "é".repeat(62)))
                   ];
                   ws.close(3000, "é".repeat(61));
@@ -47,8 +48,21 @@ struct WebSocketTests {
         #expect(page.diagnostics.isEmpty)
         #expect(
             page.title
-                == "TypeError|SyntaxError|SyntaxError|SyntaxError|SyntaxError|true|wss://example.test/stream?a|true|||blob|InvalidStateError|InvalidAccessError|SyntaxError|true|5|sync|error|true|true|true|true|1006|false|6"
+                == "TypeError|SyntaxError|SyntaxError|SyntaxError|SyntaxError|true|wss://example.test/stream?a|true|||blob|InvalidStateError|InvalidAccessError|InvalidAccessError|SyntaxError|true|5|sync|error|true|true|true|true|1006|false|6"
         )
+    }
+
+    @Test func connectionSourcesPermitSecureUpgradesOnly() throws {
+        let origin = URL(string: "http://host.test/")!
+        let secure = URL(string: "https://host.test/socket")!
+        for source in ["http:", "http://host.test", "host.test", "'self'", "ws:", "wss:"] {
+            #expect(cspSourceMatches(source, url: secure, documentURL: origin))
+        }
+        for source in ["https:", "wss:", "host.test", "'self'"] {
+            #expect(!cspSourceMatches(source, url: origin, documentURL: secure))
+        }
+        #expect(!cspSourceMatches("'self'", url: URL(string: "https://host.test:8443")!, documentURL: origin))
+        #expect(!matchesCSPOrigin(secure, origin))
     }
 
     @Test func policyFailureIsAsynchronousAndKeepsTheListenerAlive() async throws {

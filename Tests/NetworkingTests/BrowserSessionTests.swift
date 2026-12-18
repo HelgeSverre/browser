@@ -96,6 +96,14 @@ final class BrowserSessionTests: XCTestCase {
     func testWebSocketRejectsUnauthorizedRequestsBeforeConnecting() async throws {
         let session = BrowserSession()
         let secure = URL(string: "https://example.test/")!
+        try await withWebSocketEchoServer { url in
+            do {
+                _ = try await session.openWebSocket(url, from: URL(fileURLWithPath: "/local.html"))
+                XCTFail("A file document must not initiate a network handshake")
+            } catch let error as BrowserSessionError {
+                XCTAssertEqual(error, .policyRejected)
+            }
+        }
         let target = URL(string: "wss://example.test/socket")!
         let deny = ResourceRequestPolicy { url in
             XCTAssertEqual(url.absoluteString, "https://example.test/socket")

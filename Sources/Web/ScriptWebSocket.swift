@@ -73,7 +73,7 @@ final class ScriptWebSocket: ScriptEventTarget {
     private var pendingSends = 0
     private var connectionTask: Task<Void, Never>?
     private weak var connection: WebSocketConnection?
-    private let commands = AsyncStream<Command>.makeStream()
+    private var commands: AsyncStream<Command>.Continuation?
     private let delivered = AsyncStream<Void>.makeStream()
 
     private var mustRetain: Bool {
@@ -130,7 +130,9 @@ final class ScriptWebSocket: ScriptEventTarget {
 
     func start(session: BrowserSession) {
         guard state == .connecting else { return }
-        connectionTask = Task { [request, post, stream = commands.stream, receipts = delivered.stream] in
+        let (stream, continuation) = AsyncStream<Command>.makeStream()
+        commands = continuation
+        connectionTask = Task { [request, post, receipts = delivered.stream] in
             do {
                 let channel = try await request.connect(using: session)
                 defer { channel.cancel() }
@@ -178,7 +180,8 @@ final class ScriptWebSocket: ScriptEventTarget {
 
     private func stop() {
         state = .closed
-        commands.continuation.finish()
+        commands?.finish()
+        commands = nil
         delivered.continuation.finish()
         connectionTask?.cancel()
         connectionTask = nil
@@ -212,18 +215,19 @@ final class ScriptWebSocket: ScriptEventTarget {
         guard state == .open else { return }
         pendingSends += 1
         registration?.refresh()
-        commands.continuation.yield(.send(message, count))
+        commands?.yield(.send(message, count))
     }
 
     private func close(_ arguments: [JSValue], in context: JSContext) throws {
         let code: Int?
-        switch arguments.first ?? .undefined {
-        case .undefined: code = nil
-        case let first:
+        let reasonValue = arguments.dropFirst().first ?? .undefined
+        switch (arguments.first ?? .undefined, reasonValue) {
+        case (.undefined, .undefined): code = nil
+        case (let first, _):
             let value = try context.number(first)
             code = value.isNaN ? 0 : Int(min(65535, max(0, value.rounded(.toNearestOrEven))))
         }
-        let reason = try context.eventString(arguments.dropFirst().first ?? .undefined)
+        let reason = try context.eventString(reasonValue)
         if let code, code != 1000, !(3000...4999).contains(code) {
             throw JSHostException("InvalidAccessError", "Invalid WebSocket close code")
         }
@@ -236,7 +240,7 @@ final class ScriptWebSocket: ScriptEventTarget {
             connectionTask?.cancel()
             post(.failure)
         case .open:
-            commands.continuation.yield(.close(code, reason))
+            commands?.yield(.close(code, reason))
         }
         state = .closing
         registration?.refresh()

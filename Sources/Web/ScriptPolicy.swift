@@ -287,7 +287,13 @@ func cspSourceMatches(_ source: String, url: URL, documentURL: URL) -> Bool {
     let normalized = source.lowercased()
     switch normalized {
     case "'self'":
-        return matchesCSPOrigin(url, documentURL)
+        if matchesCSPOrigin(url, documentURL) { return true }
+        // CSP permits a secure upgrade here. Other same-origin checks
+        // (including worker loading and response access) remain exact.
+        guard documentURL.scheme?.lowercased() == "http", url.scheme?.lowercased() == "https",
+            let source = HTTPOrigin(documentURL), let target = HTTPOrigin(url)
+        else { return false }
+        return source.hostname == target.hostname && source.port == target.port
     case "*":
         return url.isWebAddress
             || url.scheme?.caseInsensitiveCompare(documentURL.scheme ?? "") == .orderedSame
@@ -302,11 +308,15 @@ func cspSourceMatches(_ source: String, url: URL, documentURL: URL) -> Bool {
     return hostSourceMatches(source, url: url, documentURL: documentURL)
 }
 
-// CSP scheme-part matching sees a WebSocket handshake as an HTTP(S) request.
+// CSP §6.7.2.9. A WebSocket handshake reaches policy as an HTTP(S) request.
 private func schemeMatches(_ source: String, url: URL) -> Bool {
     let scheme = url.scheme?.lowercased()
-    return source == scheme || (source == "ws" && (scheme == "http" || scheme == "https" || scheme == "wss"))
-        || (source == "wss" && scheme == "https")
+    switch source {
+    case "http": return scheme == "http" || scheme == "https"
+    case "ws": return scheme == "ws" || scheme == "http" || scheme == "https" || scheme == "wss"
+    case "wss": return scheme == "wss" || scheme == "https"
+    default: return source == scheme
+    }
 }
 
 private func hostSourceMatches(_ source: String, url: URL, documentURL: URL) -> Bool {
@@ -333,9 +343,8 @@ private func hostSourceMatches(_ source: String, url: URL, documentURL: URL) -> 
     } else if HTTPOrigin(url)?.port != nil {
         return false
     }
-    guard
-        expectedScheme.map({ schemeMatches($0, url: url) })
-            ?? (url.scheme?.caseInsensitiveCompare(documentURL.scheme ?? "") == .orderedSame),
+    guard let scheme = expectedScheme ?? documentURL.scheme?.lowercased(),
+        schemeMatches(scheme, url: url),
         hostMatches(hostPattern, targetHost)
     else { return false }
 
