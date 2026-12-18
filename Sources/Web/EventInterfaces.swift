@@ -25,6 +25,9 @@ final class EventInterfaces {
     private let oldURL = EventAttribute("oldURL")
     private let newURL = EventAttribute("newURL")
     private let errorFields = ErrorEventFields()
+    private let closeCode = EventAttribute("code")
+    private let closeReason = EventAttribute("reason")
+    private let wasClean = EventAttribute("wasClean")
     private let wrappers = NSMapTable<DOMEvent, JSObject>(
         keyOptions: [.weakMemory, .objectPointerPersonality],
         valueOptions: .weakMemory
@@ -44,6 +47,7 @@ final class EventInterfaces {
     private lazy var transferPrototype = ScriptDataTransfer.install(in: context)
     private lazy var mousePrototype = installEvent("MouseEvent")
     private lazy var messagePrototype = installEvent("MessageEvent")
+    private lazy var closePrototype = installEvent("CloseEvent")
     private lazy var errorPrototype = installEvent("ErrorEvent")
     private lazy var hashChangePrototype = installEvent("HashChangeEvent")
     private lazy var customPrototype = installEvent("CustomEvent")
@@ -91,6 +95,7 @@ final class EventInterfaces {
         _ = customPrototype
         _ = progressPrototype
         _ = messagePrototype
+        _ = closePrototype
         _ = errorPrototype
         if isWindow {
             _ = hashChangePrototype
@@ -165,15 +170,41 @@ final class EventInterfaces {
             message = (.null, [])
             type = "messageerror"
         }
+        try dispatchMessage(
+            type,
+            on: receiver,
+            data: message.data,
+            origin: origin,
+            source: source,
+            ports: message.ports
+        )
+    }
+
+    func dispatchMessage(
+        _ type: String,
+        on receiver: JSObject,
+        data: JSValue,
+        origin: String,
+        source: JSValue = .null,
+        ports: [JSValue] = []
+    ) throws {
         try dispatch(DOMEvent(type: type), on: receiver, prototype: messagePrototype) { object in
             try messageFields.initialize(
                 object,
                 in: context,
-                data: message.data,
+                data: data,
                 origin: origin,
                 source: source,
-                ports: message.ports
+                ports: ports
             )
+        }
+    }
+
+    func dispatchClose(on receiver: JSObject, code: Int, reason: String, clean: Bool) throws {
+        try dispatch(DOMEvent(type: "close"), on: receiver, prototype: closePrototype) { object in
+            closeCode.slot[object] = .number(Double(code))
+            closeReason.slot[object] = .string(reason)
+            wasClean.slot[object] = .boolean(clean)
         }
     }
 
@@ -349,6 +380,12 @@ final class EventInterfaces {
                     ports: ports
                 )
             }
+            if name == "CloseEvent" {
+                let code = try UInt16(truncatingIfNeeded: context.int32(member("code")))
+                closeCode.slot[object] = .number(Double(code))
+                closeReason.slot[object] = .string(try context.eventString(member("reason")))
+                wasClean.slot[object] = .boolean(try member("wasClean").isTruthy)
+            }
             if name == "ErrorEvent" {
                 let column = try UInt32(bitPattern: context.int32(member("colno")))
                 let error = try Self.detailValue(member("error"))
@@ -393,6 +430,10 @@ final class EventInterfaces {
         }
         if name == "ClipboardEvent" {
             clipboardData.install(on: interface)
+            return interface.prototype
+        }
+        if name == "CloseEvent" {
+            for field in [wasClean, closeCode, closeReason] { field.install(on: interface) }
             return interface.prototype
         }
         if name == "ErrorEvent" {

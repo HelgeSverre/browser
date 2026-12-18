@@ -727,6 +727,7 @@ public final class Page {
             ancestorURLs: inlineFrameContext.ancestorURLs
         )
         policy.network = network
+        policy.opaqueOrigin = sandboxedOrigin
         if !sandboxedOrigin {
             policy.blobURLs = session.blobURLs.environment(
                 for: url,

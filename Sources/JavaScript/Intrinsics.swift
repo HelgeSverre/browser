@@ -1018,10 +1018,9 @@ extension JSInterpreter {
             let radix = try interpreter.stringRadix(arguments.at(0))
             return .string(JSNumber.string(from: value, radix: radix))
         }
-        method(numberPrototype, "toLocaleString", 0) { interpreter, this, _, _ in
-            .string(
-                JSNumber.string(from: try interpreter.thisNumber(this, "Number.prototype.toLocaleString"))
-            )
+        method(numberPrototype, "toLocaleString", 0) { interpreter, this, arguments, _ in
+            let value = try interpreter.thisNumber(this, "Number.prototype.toLocaleString")
+            return try interpreter.localizedNumber(.number(value), arguments)
         }
         method(numberPrototype, "toFixed", 1) { interpreter, this, arguments, _ in
             let value = try interpreter.thisNumber(this, "Number.prototype.toFixed")

@@ -1,4 +1,45 @@
 describe("coercion and numeric formatting", () => {
+    test("localized numbers share grouping, decimal digits and signs across entry points", () => {
+        expect((1234567.89).toLocaleString("en-IN")).toBe("12,34,567.89");
+        expect(new Number(1234.5).toLocaleString("de-DE")).toBe("1.234,5");
+        const formatter = Intl.NumberFormat(["zz-ZZ", "en-US"], { minimumFractionDigits: 2 });
+        const format = formatter.format;
+        expect(format).toBe(formatter.format);
+        expect(formatter.resolvedOptions().locale).toBe("en-US");
+        expect(format(-0)).toBe("-0.00");
+        expect(format(12345)).toBe("12,345.00");
+        expect(format("9007199254740993.25")).toBe("9,007,199,254,740,993.25");
+        expect((1234).toLocaleString("en-US", { useGrouping: "min2" })).toBe("1234");
+        expect((123).toLocaleString("en-US-u-nu-arab")).toBe("١٢٣");
+        expect(formatter.formatToParts(-1234.5).map(p => p.type).join(","))
+            .toBe("minusSign,integer,group,integer,decimal,fraction");
+        expect((9007199254740993n).toLocaleString("en-US")).toBe("9,007,199,254,740,993");
+    });
+
+    test("localized precision rounds decimal ties and preserves the sign of rounded zero", () => {
+        const money = new Intl.NumberFormat("en-US", { style: "currency", currency: "usd" });
+        expect(money.format(1.005)).toBe("$1.01");
+        expect(money.format(-0.001)).toBe("-$0.00");
+        expect((0.375).toLocaleString("en-US", { style: "percent" })).toBe("38%");
+        expect((1234.5).toLocaleString("en-US", { maximumSignificantDigits: 2, useGrouping: false })).toBe("1200");
+        expect((-0).toLocaleString("en-US", { signDisplay: "exceptZero" })).toBe("0");
+        expect((2.5).toLocaleString("en-US", { maximumFractionDigits: 0, roundingMode: "halfEven" })).toBe("2");
+        const quarters = { minimumFractionDigits: 2, maximumFractionDigits: 2, roundingIncrement: 25 };
+        expect((9.875).toLocaleString("en-US", quarters)).toBe("10.00");
+        expect((Infinity).toLocaleString("en-US")).toBe("∞");
+    });
+
+    test("number format validation precedes formatting and rejects incompatible receivers", () => {
+        expect(() => Intl.NumberFormat(["en-US", "en_US"])).toThrow(RangeError);
+        expect(() => Intl.NumberFormat("en", { style: "currency" })).toThrow(TypeError);
+        expect(() => (0).toLocaleString("en", { minimumIntegerDigits: 0 })).toThrow(RangeError);
+        expect(() => Intl.NumberFormat("en", { minimumFractionDigits: 3, maximumFractionDigits: 2 })).toThrow(RangeError);
+        expect(() => Intl.NumberFormat("en", { maximumFractionDigits: 101 })).toThrow(RangeError);
+        expect(() => Intl.NumberFormat("en", { roundingIncrement: 25, maximumSignificantDigits: 1 })).toThrow(TypeError);
+        expect(() => Intl.NumberFormat.prototype.resolvedOptions.call({})).toThrow(TypeError);
+        expect(() => Number.prototype.toLocaleString.call("1", "en_US")).toThrow(TypeError);
+    });
+
     test("primitive conversion, parsing, and equality follow ECMAScript rules", () => {
         const primitive = { valueOf() { return 2; } };
         expect(primitive * 3).toBe(6);

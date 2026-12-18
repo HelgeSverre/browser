@@ -7,6 +7,123 @@ import XCTest
 
 final class BrowserSessionTests: XCTestCase {
 
+    func testWebSocketHandshakeStoresCookiesOnlyAfterPolicyAndNegotiationSucceed() async throws {
+        let owner = URL(string: "http://127.0.0.1/")!
+        let session = BrowserSession()
+        let headers = [("Set-Cookie", "accepted=yes; Path=/")]
+        try await withWebSocketEchoServer(selectedProtocol: "two", headers: headers) { target in
+            let deny = ResourceRequestPolicy(
+                checkRequest: { _ in true },
+                checkResponse: { response in
+                    XCTAssertEqual(response.status, 101)
+                    XCTAssertTrue(response.headerValues(for: "Set-Cookie").isEmpty)
+                    return false
+                }
+            )
+            do {
+                _ = try await session.openWebSocket(
+                    target,
+                    from: owner,
+                    protocols: ["two"],
+                    requestPolicy: deny
+                )
+                XCTFail("Expected response policy rejection")
+            } catch BrowserSessionError.policyRejected {}
+            let before = await session.documentCookie(for: owner)
+            XCTAssertEqual(before, "")
+            let socket = try await session.openWebSocket(target, from: owner, protocols: ["one", "two"])
+            XCTAssertEqual(socket.selectedProtocol, "two")
+            let after = await session.documentCookie(for: owner)
+            XCTAssertEqual(after, "accepted=yes")
+            socket.close(code: 1000)
+        }
+    }
+
+    func testWebSocketRequiresAnOfferedProtocolWhenNegotiating() async throws {
+        for selection in [nil, "other"] {
+            try await withWebSocketEchoServer(selectedProtocol: selection) { target in
+                do {
+                    _ = try await BrowserSession().openWebSocket(
+                        target,
+                        from: URL(string: "http://127.0.0.1/")!,
+                        protocols: ["one"]
+                    )
+                    XCTFail("Expected a rejected handshake")
+                } catch is URLError {}
+            }
+        }
+    }
+
+    func testWebSocketHandshakeAppliesOriginAndSessionCookiesWithoutFollowingRedirects() async throws {
+        let requests = Mutex<[[String: String]]>([])
+        try await withLoopbackServer { line, fields, _ in
+            requests.withLock { $0.append(fields) }
+            if fields["origin"] == "null" {
+                return ("401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"private\"", "")
+            }
+            if line.hasPrefix("GET /socket ") {
+                return ("302 Found\r\nLocation: /next", "")
+            }
+            return ("403 Forbidden", "")
+        } run: { base in
+            let session = BrowserSession()
+            await session.setDocumentCookie("name=value; SameSite=Strict", for: base)
+            let target = URL(string: "ws://127.0.0.1:\(base.port!)/socket")!
+            let other = URL(string: "http://other.test/path")!
+            for (owner, ancestors, opaque) in [
+                (base, [], false), (other, [], false), (base, [other, base], false), (other, [], true),
+            ] {
+                do {
+                    _ = try await session.openWebSocket(
+                        target,
+                        from: owner,
+                        ancestors: ancestors,
+                        opaqueOrigin: opaque,
+                        protocols: ["a", "b"]
+                    )
+                    XCTFail("Handshake unexpectedly succeeded")
+                } catch is URLError {}
+            }
+            let fields = requests.withLock { $0 }
+            let origin = "http://127.0.0.1:\(base.port!)"
+            XCTAssertEqual(fields.map { $0["origin"] }, [origin, "http://other.test", origin, "null"])
+            XCTAssertEqual(fields.map { $0["cookie"] }, ["name=value", nil, nil, nil])
+            XCTAssertTrue(fields.allSatisfy { $0["authorization"] == nil })
+            XCTAssertEqual(fields.first?["sec-websocket-protocol"], "a, b")
+        }
+    }
+
+    func testWebSocketRejectsUnauthorizedRequestsBeforeConnecting() async throws {
+        let session = BrowserSession()
+        let secure = URL(string: "https://example.test/")!
+        try await withWebSocketEchoServer { url in
+            do {
+                _ = try await session.openWebSocket(url, from: URL(fileURLWithPath: "/local.html"))
+                XCTFail("A file document must not initiate a network handshake")
+            } catch let error as BrowserSessionError {
+                XCTAssertEqual(error, .policyRejected)
+            }
+        }
+        let target = URL(string: "wss://example.test/socket")!
+        let deny = ResourceRequestPolicy { url in
+            XCTAssertEqual(url.absoluteString, "https://example.test/socket")
+            return false
+        }
+        for (url, error) in [
+            (target, BrowserSessionError.policyRejected),
+            (URL(string: "wss://user:password@example.test/")!, .policyRejected),
+            (URL(string: "wss://example.test:25/")!, .policyRejected),
+            (URL(string: "ws://example.test/")!, .mixedContent),
+        ] {
+            do {
+                _ = try await session.openWebSocket(url, from: secure, requestPolicy: deny)
+                XCTFail("Expected handshake rejection")
+            } catch let actual as BrowserSessionError {
+                XCTAssertEqual(actual, error)
+            }
+        }
+    }
+
     func testCrossOriginAncestorSeparatesStorageEvenWhenTheTopOriginMatches() throws {
         let store = BrowserSession().localStorage
         let top = URL(string: "https://a.example.test/")!

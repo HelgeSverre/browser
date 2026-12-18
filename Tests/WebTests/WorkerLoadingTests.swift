@@ -173,6 +173,25 @@ struct WorkerLoadingTests {
         )
     }
 
+    @Test(arguments: ["blob:", "'self'"])
+    func blobWorkerUsesItsOriginAndInheritedPolicyForChildScripts(_ sources: String) async throws {
+        let page = try await load(
+            """
+            const code = `
+              const child = new Worker(origin + '/dir/start.js', {name: 'inner'});
+              child.onerror = e => postMessage(e.isTrusted && e.target === child ? "blocked" : "bad");
+              child.onmessage = e => postMessage(e.data);
+            `;
+            const worker = new Worker(URL.createObjectURL(new Blob([code])));
+            worker.onmessage = e => document.title = e.data;
+            """,
+            policy: ["worker-src \(sources)"]
+        )
+        let blocked = sources == "blob:"
+        try await drain(page, until: blocked ? "blocked" : "inner/one/two/one/lib/classic.js")
+        #expect(WorkerTransport.requests.withLock { $0.isEmpty } == blocked)
+    }
+
     @Test func blobWorkerChecksTypeAndLifetimeBeforeExecution() async throws {
         let page = try await load(
             """
@@ -1028,6 +1047,7 @@ struct WorkerLoadingTests {
 
     @Test(arguments: [
         "pending.js", "wait.js", "wait-module.js", "wait-dynamic.js", "wait-fetch.js", "burst.js",
+        "parent.js",
     ])
     func ownerShutdownCancelsNetworkRequests(_ entry: String) async throws {
         let page = try await load(
@@ -1444,6 +1464,7 @@ private final class WorkerTransport: URLProtocol, @unchecked Sendable {
         case "/dir/throw.js": body = "throw token"
         case "/dir/pending.js": return
         case "/dir/wait.js": body = "importScripts('pending.js')"
+        case "/dir/parent.js": body = "new Worker('wait.js')"
         case "/dir/wait-module.js": body = "import './pending.js'"
         case "/dir/start.js", "/dir/module.js":
             status = 302

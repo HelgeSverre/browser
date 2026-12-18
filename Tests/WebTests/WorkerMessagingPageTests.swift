@@ -6,6 +6,47 @@ import Testing
 
 @Suite("Worker owner tasks")
 struct WorkerMessagingPageTests {
+    @Test(arguments: ["classic", "module"])
+    func workerChildrenOwnTheirGlobalsAndReceiveTransferredPorts(_ type: String) async throws {
+        let page = Page(
+            html: """
+                <script>
+                  const worker = new Worker("jobs/relay.js");
+                  worker.onmessage = e => document.title = e.data;
+                </script>
+                """,
+            url: URL(string: "https://example.test/")!
+        )
+        defer { page.close() }
+        page.workerScriptLoader = { url in
+            switch url.path {
+            case "/jobs/relay.js":
+                return """
+                    self.marker = true;
+                    const child = new Worker("echo.js", {name: "inner", type: "\(type)"});
+                    const {port1, port2} = new MessageChannel();
+                    port1.postMessage(9);
+                    child.postMessage(port2, [port2]);
+                    child.onmessage = e => {
+                      close();
+                      postMessage([e.isTrusted, e.data].join());
+                    };
+                    """
+            case "/jobs/echo.js":
+                return """
+                    onmessage = e => {
+                      e.data.onmessage = message => {
+                        close();
+                        postMessage([name, typeof marker, message.data].join());
+                      };
+                    };
+                    """
+            default: throw URLError(.badURL)
+            }
+        }
+        try await run(page, until: "true,inner,undefined,9")
+    }
+
     @Test func broadcastsAreRestrictedToTheSameSessionAndPartition() async throws {
         let session = BrowserSession()
         let url = URL(string: "https://a.example.test/")!
@@ -243,11 +284,12 @@ struct WorkerMessagingPageTests {
         #expect(entries.last?.position?.address == "https://example.test/page")
     }
 
-    @Test func onlyUncanceledErrorsReachTheOwnerConsole() async throws {
+    @Test(arguments: ["jobs.js", "relay.js"])
+    func onlyUncanceledErrorsReachTheOwnerConsole(_ entry: String) async throws {
         let page = Page(
             html: """
                 <script>
-                  const worker = new Worker('jobs.js');
+                  const worker = new Worker('\(entry)');
                   worker.onerror = e => { if (e.message.includes('job')) e.preventDefault() };
                   worker.onmessage = e => document.title = e.data;
                 </script>
@@ -255,12 +297,15 @@ struct WorkerMessagingPageTests {
             url: URL(string: "https://example.invalid/document")!
         )
         defer { page.close() }
-        page.workerScriptLoader = { _ in
-            """
-            queueMicrotask(() => { throw new Error('job') });
-            setTimeout(() => { throw new Error('timer') });
-            setTimeout(() => postMessage('finished'));
-            """
+        page.workerScriptLoader = { url in
+            if url.path == "/relay.js" {
+                return "new Worker('jobs.js').onmessage = e => postMessage(e.data)"
+            }
+            return """
+                queueMicrotask(() => { throw new Error('job') });
+                setTimeout(() => { throw new Error('timer') });
+                setTimeout(() => postMessage('finished'));
+                """
         }
         try await run(page, until: "finished")
         let errors = page.console.snapshot.filter { $0.level == .error }

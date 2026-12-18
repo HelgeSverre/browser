@@ -1,5 +1,4 @@
 import Foundation
-import Network
 import Networking
 
 /// CSP checks for scripts, inline handlers, fonts, images, media and script-initiated connections.
@@ -10,6 +9,8 @@ struct ScriptPolicy: Sendable {
     var network: DocumentNetwork?
     var blobURLs = BlobURLStore.Environment()
     let isSecureContext: Bool
+    let ancestorURLs: [URL]
+    var opaqueOrigin = false
     private let documentURL: URL
     private var sourceLists: [CSPSourceList] = []
     private var attributeLists: [CSPSourceList] = []
@@ -31,6 +32,7 @@ struct ScriptPolicy: Sendable {
         ancestorURLs: [URL] = []
     ) {
         isSecureContext = Self.isTrustworthy(documentURL) && ancestorURLs.allSatisfy(Self.isTrustworthy)
+        self.ancestorURLs = ancestorURLs
         self.documentURL = documentURL
         self.embedderPolicy = embedderPolicy?.split(separator: ";", maxSplits: 1).first?
             .trimmingCharacters(in: .whitespaces)
@@ -44,12 +46,8 @@ struct ScriptPolicy: Sendable {
             return (url.host(percentEncoded: true) ?? "").isEmpty && url.user == nil && url.password == nil
                 && url.port == nil && url.path.hasPrefix("/")
         }
-        guard HTTPOrigin(url) != nil, let host = url.host else { return false }
-        if url.scheme?.lowercased() == "https" { return true }
-        // Exclude C-string terminators and interface identifiers before parsing.
-        guard !host.utf8.contains(0), !host.contains("%") else { return false }
-        // The entire 127.0.0.0/8 block is trusted, as well as ::1/128.
-        return IPv4Address(host)?.rawValue.first == 127 || IPv6Address(host) == .loopback
+        guard HTTPOrigin(url) != nil else { return false }
+        return url.scheme?.lowercased() == "https" || url.isLoopbackAddress
     }
 
     mutating func enforce(meta value: String) {
@@ -289,7 +287,13 @@ func cspSourceMatches(_ source: String, url: URL, documentURL: URL) -> Bool {
     let normalized = source.lowercased()
     switch normalized {
     case "'self'":
-        return matchesCSPOrigin(url, documentURL)
+        if matchesCSPOrigin(url, documentURL) { return true }
+        // CSP permits a secure upgrade here. Other same-origin checks
+        // (including worker loading and response access) remain exact.
+        guard documentURL.scheme?.lowercased() == "http", url.scheme?.lowercased() == "https",
+            let source = HTTPOrigin(documentURL), let target = HTTPOrigin(url)
+        else { return false }
+        return source.hostname == target.hostname && source.port == target.port
     case "*":
         return url.isWebAddress
             || url.scheme?.caseInsensitiveCompare(documentURL.scheme ?? "") == .orderedSame
@@ -299,9 +303,20 @@ func cspSourceMatches(_ source: String, url: URL, documentURL: URL) -> Bool {
         break
     }
     if normalized.hasSuffix(":"), !normalized.contains("/") {
-        return url.scheme?.caseInsensitiveCompare(String(normalized.dropLast())) == .orderedSame
+        return schemeMatches(String(normalized.dropLast()), url: url)
     }
     return hostSourceMatches(source, url: url, documentURL: documentURL)
+}
+
+// CSP §6.7.2.9. A WebSocket handshake reaches policy as an HTTP(S) request.
+private func schemeMatches(_ source: String, url: URL) -> Bool {
+    let scheme = url.scheme?.lowercased()
+    switch source {
+    case "http": return scheme == "http" || scheme == "https"
+    case "ws": return scheme == "ws" || scheme == "http" || scheme == "https" || scheme == "wss"
+    case "wss": return scheme == "wss" || scheme == "https"
+    default: return source == scheme
+    }
 }
 
 private func hostSourceMatches(_ source: String, url: URL, documentURL: URL) -> Bool {
@@ -328,9 +343,8 @@ private func hostSourceMatches(_ source: String, url: URL, documentURL: URL) -> 
     } else if HTTPOrigin(url)?.port != nil {
         return false
     }
-    guard
-        expectedScheme.map({ url.scheme?.caseInsensitiveCompare($0) == .orderedSame })
-            ?? (url.scheme?.caseInsensitiveCompare(documentURL.scheme ?? "") == .orderedSame),
+    guard let scheme = expectedScheme ?? documentURL.scheme?.lowercased(),
+        schemeMatches(scheme, url: url),
         hostMatches(hostPattern, targetHost)
     else { return false }
 

@@ -2,10 +2,14 @@ import Foundation
 import JavaScript
 
 /// File API byte snapshots shared by the Window and Worker bindings.
-final class ScriptBlob: Sendable {
+final class ScriptBlob: JSImmutableClone {
     let bytes: Data
     let type: String
     private let file: FileInfo?
+
+    var structuredCloneByteCount: Int {
+        bytes.count + type.utf8.count + (file.map { $0.name.utf8.count + MemoryLayout<Double>.size } ?? 0)
+    }
 
     private struct FileInfo: Sendable {
         let name: String
@@ -180,6 +184,8 @@ final class ScriptBlob: Sendable {
         }
         file.getter("name") { .string(try FileInfo.require($0).name) }
         file.getter("lastModified") { .number(try FileInfo.require($0).lastModified) }
+        let filePrototype = file.prototype
+        context.registerClonePrototype(for: ScriptBlob.self) { $0.file == nil ? prototype : filePrototype }
 
         interface.method("slice", length: 0) { [weak context] receiver, args in
             guard let context else { throw JSError.host("Context closed") }
