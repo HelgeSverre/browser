@@ -112,6 +112,10 @@ struct CSSParser {
                 )
             } else if keyword == "@font-", prelude.lowercased() == "@font-face" {
                 if let face = FontFaceRule(body: body, media: media) { parsed.fontFaces.append(face) }
+            } else if prelude.hasPrefix("@"),
+                let rule = KeyframesRule(prelude, body: body, layer: layer, media: media, origin: origin)
+            {
+                parsed.keyframes.append(rule)
             } else if let propertyName = Self.registeredPropertyName(in: prelude) {
                 if let registration = Self.propertyRegistration(in: body) {
                     parsed.registrations.append(
@@ -274,7 +278,9 @@ struct CSSParser {
             case "@property"
             where registeredPropertyName(in: prelude) != nil && propertyRegistration(in: body) != nil:
                 kind = .other
-            case "@keyframes": kind = .keyframes
+            case "@keyframes", "@-webkit-keyframes":
+                guard KeyframesRule.name(in: prelude) != nil else { return nil }
+                kind = .keyframes
             default: return nil
             }
             if kind != .fontFace && kind != .page {
@@ -355,7 +361,16 @@ struct CSSParser {
             guard let value = CSSComponentScanner.declarationValue(rawValue, custom: custom),
                 !rejectsNonzeroUnitlessLength(property: name, value: value.text)
             else { continue }
-            guard let normalized = custom ? value.text : normalizedValue(value.text, for: name)
+            // The cascade expands shorthands in the visitor. Only specified
+            // values need a separate validation pass here.
+            guard
+                let normalized = custom
+                    ? value.text
+                    : normalizedValue(
+                        value.text,
+                        for: name,
+                        validateShorthand: serialize
+                    )
             else { continue }
             visit(
                 CSSSpecifiedDeclaration(
@@ -367,9 +382,12 @@ struct CSSParser {
         }
     }
 
-    static func normalizedValue(_ value: String, for name: String) -> String? {
+    static func normalizedValue(_ value: String, for name: String, validateShorthand: Bool = true) -> String?
+    {
         guard let normalized = CSSPropertyValue.normalized(value, for: name) else { return nil }
-        guard name == "white-space", !CSSPropertyValue.cssWideKeywords.contains(normalized) else {
+        guard validateShorthand, name == "white-space" || name == "animation" || name == "transition",
+            !CSSPropertyValue.cssWideKeywords.contains(normalized)
+        else {
             return normalized
         }
         guard !expand(name: name, value: normalized, important: false).isEmpty else { return nil }

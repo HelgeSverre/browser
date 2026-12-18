@@ -1131,7 +1131,7 @@ private struct InlineLineAccumulator {
                 // glyph receives both halves, including its leading offset.
                 let trailing = engine.kerning(from: item.text, to: next) / 2
                 let paintX = x + paintShift + leading
-                let visibleGroup = !openGroups.contains { $0.group.effects.opacity == 0 }
+                let visibleGroup = !openGroups.contains { $0.group.effects.isAlwaysTransparent }
                 let owner = interactionOwner(for: box.node) ?? interactionOwner(for: container.node)
                 let visible = visibleGroup && !box.isHidden
                 let generated = box.node.parent?.tag == "#generated"
