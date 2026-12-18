@@ -149,7 +149,8 @@ struct FocusTargetTests {
         let point = CGPoint(x: 16, y: 18)
         let start = try #require(engine.textPosition(at: point, scroll: 0))
         let revealed = engine.reveal(link.id, rect: link.bounds)
-        #expect(abs(revealed.maxX - 112) < 0.01)
+        let fraction = link.bounds.maxX - link.bounds.maxX.rounded()
+        #expect(revealed.maxX == 112 + fraction)
         #expect(engine.paint(scroll: 0).focusTargets.first?.bounds == revealed)
         #expect(engine.clientBoxes(scroll: 0)[link.id]?.rects == [revealed])
         #expect(try #require(engine.textPosition(at: point, scroll: 0)) > start)
@@ -162,16 +163,62 @@ struct FocusTargetTests {
             let end = engine.paint(scroll: 0)
             #expect(paintedText(end) == "abcdefghij")
             let target = try #require(end.focusTargets.first)
-            #expect(abs(target.bounds.maxX - CGFloat(width + 8)) < 0.01)
+            #expect(target.bounds.maxX == CGFloat(width + 8) + fraction)
             #expect(end.hitRegions.contains { $0.nodeID == link.id && $0.rect.maxX == target.bounds.maxX })
             #expect(engine.scroll(at: pre, by: right) == right)
         }
         engine.resize(to: CGSize(width: 192, height: 60))
-        #expect(engine.paint(scroll: 0).focusTargets.first?.bounds.maxX == 104)
+        #expect(engine.paint(scroll: 0).focusTargets.first?.bounds.maxX == 104 + fraction)
         #expect(engine.scroll(at: pre, by: left) == .zero)
         #expect(engine.scroll(at: pre, by: left) == left)
         #expect(paintedText(engine.paint(scroll: 0)) == paintedText(initial))
         #expect(engine.paint(scroll: 0).focusTargets.first?.bounds == link.bounds)
+    }
+
+    @Test(arguments: [1.0, 2.0])
+    func fractionalWheelMotionAccumulatesBeforeMovingClippedTargets(scale: Double) throws {
+        let document = parse("<section><a href='/next'></a></section>")
+        let engine = LayoutEngine(
+            document,
+            css: """
+                body { margin:0 }
+                section { width:60px; overflow:auto }
+                a { display:block; margin-left:50.375px; width:20px; height:12px; background:red }
+                """,
+            viewport: CGSize(width: 100, height: 50),
+            images: [:],
+            fonts: [:],
+            scale: scale
+        )
+        let target = try #require(engine.paint(scroll: 0).focusTargets.first)
+        let small = CGVector(dx: 0.25 / scale, dy: 0)
+        #expect(engine.scroll(at: target.id, by: small) == .zero)
+        #expect(engine.paint(scroll: 0).frames[target.id] == target.bounds)
+        #expect(engine.scroll(at: target.id, by: small) == .zero)
+        #expect(engine.paint(scroll: 0).frames[target.id] == target.bounds.offsetBy(dx: -1 / scale, dy: 0))
+        let large = CGVector(dx: 80, dy: 0)
+        #expect(engine.scroll(at: target.id, by: large) == .zero)
+        let end = engine.paint(scroll: 0)
+        let moved = target.bounds.offsetBy(dx: scale == 1 ? -10 : -10.5, dy: 0)
+        #expect(end.frames[target.id] == moved)
+        #expect(engine.clientBoxes(scroll: 0)[target.id]?.rects == [moved])
+        let clip = CGRect(x: 0, y: 0, width: 60, height: 12)
+        #expect(end.hitRegions.last { $0.nodeID == target.id }?.rect == moved.intersection(clip))
+        #expect(
+            end.displayList.commands.contains {
+                if case .clip(let rect, _) = $0 { return rect == clip }
+                return false
+            }
+        )
+        #expect(
+            end.displayList.commands.contains {
+                if case .fill(let rect, _, _) = $0 {
+                    return rect == CGRect(x: 40, y: 0, width: 20, height: 12)
+                }
+                return false
+            }
+        )
+        #expect(engine.scroll(at: target.id, by: large) == large)
     }
 
     @Test func diagonalWheelChainsEachAxisSeparately() throws {

@@ -353,7 +353,8 @@ public final class LayoutEngine {
                 by: CGVector(
                     dx: overflow.allowsWheelX ? remaining.dx : 0,
                     dy: overflow.allowsWheelY ? remaining.dy : 0
-                )
+                ),
+                wheel: true
             )
             if movement.dx != 0 { remaining.dx = 0 }
             if movement.dy != 0 { remaining.dy = 0 }
@@ -374,10 +375,16 @@ public final class LayoutEngine {
         return target
     }
 
-    private func scroll(_ port: ScrollPort, by delta: CGVector) -> CGVector {
+    private func scroll(_ port: ScrollPort, by delta: CGVector, wheel: Bool = false) -> CGVector {
         guard delta.dx.isFinite, delta.dy.isFinite, delta != .zero else { return .zero }
-        let previous = port.box.scrollOffset
-        return scroll(port.box, to: CGPoint(x: previous.x + delta.dx, y: previous.y + delta.dy))
+        let previous = wheel ? port.box.wheelOffset : port.box.scrollOffset
+        let point = CGPoint(x: previous.x + delta.dx, y: previous.y + delta.dy)
+        let movement = scroll(port.box, to: point, wheel: wheel)
+        guard wheel else { return movement }
+        // A fractional wheel movement belongs to this port even before its
+        // visible offset changes. Only chain axes that reached their limit.
+        let next = port.box.wheelOffset
+        return CGVector(dx: next.x - previous.x, dy: next.y - previous.y)
     }
 
     package func scroll(_ client: ClientBox, to point: CGPoint) -> Bool {
@@ -385,11 +392,11 @@ public final class LayoutEngine {
         return scroll(box, to: point) != .zero
     }
 
-    private func scroll(_ box: Box, to point: CGPoint) -> CGVector {
+    private func scroll(_ box: Box, to point: CGPoint, wheel: Bool = false) -> CGVector {
         let previous = box.scrollOffset
-        let next = box.clampedOffset(point)
+        box.setScrollOffset(point, wheel: wheel)
+        let next = box.scrollOffset
         guard next != previous else { return .zero }
-        box.scrollOffset = next
         engine.scrollGeometry = nil
         engine.scrollOffsets[box.node] = next
         textIndex = nil
@@ -608,7 +615,7 @@ final class Box {
     var display: String
     var font: CTFont { fontCascade.primary }
     private(set) var fontCascade: FontCascade
-    private let scale: Double
+    let scale: Double
     var fontMetrics: FontMetrics { fontCascade.metrics(scale: scale) }
     let rootFontSize: Double
     var zeroAdvance: Double { fontCascade.zeroAdvance }
@@ -662,6 +669,8 @@ final class Box {
     let overflow: Overflow
     var overflowExtent = CGSize.zero
     var scrollOffset = CGPoint.zero
+    /// Retain subpixel wheel input between events without shifting painted content.
+    var wheelOffset = CGPoint.zero
     var textGeometry: TextControlGeometry?
     /// First baseline exported by a flex formatting context for inline layout.
     var firstFlexBaseline: Double?
