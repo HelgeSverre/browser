@@ -70,25 +70,7 @@ public final class ScrollPane: KitView {
             width: bounds.width,
             height: max(contentHeight, bounds.height)
         )
-        guard
-            let geometry = ListScrolling.thumb(
-                offset: offset,
-                content: contentHeight,
-                viewport: bounds.height,
-                track: bounds.height - 2 * ListPanelStyle.indicatorMargin,
-                minimumLength: ListPanelStyle.indicatorMinimumLength
-            )
-        else {
-            thumb.isHidden = true
-            return
-        }
-        thumb.isHidden = false
-        thumb.frame = NSRect(
-            x: bounds.width - ListPanelStyle.indicatorMargin - ListPanelStyle.indicatorWidth,
-            y: ListPanelStyle.indicatorMargin + geometry.top,
-            width: ListPanelStyle.indicatorWidth,
-            height: geometry.length
-        )
+        thumb.layout(in: bounds, offset: offset, content: contentHeight, isFlipped: true)
     }
 
     /// The frame of the scroll indicator, or nil while the content fits.
@@ -102,10 +84,7 @@ public final class ScrollPane: KitView {
             super.scrollWheel(with: event)
             return
         }
-        let delta =
-            event.hasPreciseScrollingDeltas
-            ? event.scrollingDeltaY : event.scrollingDeltaY * CodeText.lineHeight
-        scrollOffset -= delta
+        scrollOffset -= ListPanel.ScrollThumb.wheelDelta(for: event, lineHeight: CodeText.lineHeight)
     }
 
     // A press on the pane's empty space stays here: passed on, it would drag the window.

@@ -26,7 +26,13 @@ struct DeclarationTests {
     func invalidDeclarationsAreDiscarded() {
         let node = Node(tag: "div", attributes: ["class": "parser"])
         let sheet = StyleSheet(
-            ".parser { width: 2em; border: 1px solid black; background: yellow; width: 200; border: 5em solid red ! error; background: red pink; }",
+            """
+            .parser {
+                width: 2em; border: 1px solid black; background: yellow; border-radius: max(1px, 2%);
+                width: 200; border: 5em solid red ! error; background: red pink;
+                background: sin(1); border-radius: sign(-2px);
+            }
+            """,
             viewportWidth: 800
         )
         let style = sheet.style(for: node)
@@ -35,6 +41,7 @@ struct DeclarationTests {
         #expect(style["border-top-width"] == "1px")
         #expect(style["border-top-style"] == "solid")
         #expect(style["border-top-color"] == "black")
+        #expect(style["border-top-left-radius"] == "max(1px, 2%)")
         #expect(style["background-color"] == "yellow")
     }
 
@@ -188,5 +195,29 @@ struct DeclarationTests {
         #expect(style["color"] == "red")
         #expect(style["--words"] == "left/* { ; } */right")
         #expect(style["content"] == #""/* literal */""#)
+    }
+
+    @Test("shorthands accept CSS-wide revert keywords and case-insensitive border widths")
+    func shorthandsHandleRevertAndCaseInsensitiveWidths() {
+        let node = Node(tag: "div")
+        let sheet = StyleSheet(
+            """
+            div {
+                border: THICK solid blue;
+                background: red;
+                background: revert;
+                white-space: pre;
+                white-space: revert-layer;
+            }
+            """,
+            viewportWidth: 800
+        )
+
+        let style = sheet.style(for: node)
+        #expect(style["border-top-width"] == "THICK")
+        #expect(style["border-top-style"] == "solid")
+        #expect(style["border-top-color"] == "blue")
+        #expect(style["background-color"] != "red")
+        #expect(style["text-wrap-mode"] != "nowrap")
     }
 }

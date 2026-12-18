@@ -32,11 +32,13 @@ package struct CSSLength {
 
     /// Check the type of a length-percentage expression before the cascade.
     static func accepts(_ value: String) -> Bool {
-        if lengthComponent(value) != nil { return true }
+        lengthComponent(value) != nil || acceptsCalculation(value)
+    }
+
+    static func acceptsCalculation(_ value: String) -> Bool {
+        guard CSSPropertyValue.mathFunction(value) != nil else { return false }
         let context = CSSLength(fontSize: 16, viewport: CGSize(width: 1, height: 1))
-        guard isLengthOrPercentage(value), case .length = context.evaluate(value, basis: 1) else {
-            return false
-        }
+        guard case .length = context.evaluate(value, basis: 1) else { return false }
         return true
     }
 

@@ -40,11 +40,7 @@ private func parseOKLabArguments(_ body: String) -> OKLabArguments? {
     // CSS Color 4's OKLab functions use space-separated components. Commas
     // are intentionally rejected because these functions have no legacy form.
     guard !body.contains(",") else { return nil }
-    let tokens =
-        body
-        .replacingOccurrences(of: "/", with: " / ")
-        .split(whereSeparator: { $0.isWhitespace })
-        .map(String.init)
+    let tokens = splitModernColorArguments(body)
 
     switch tokens.count {
     case 3: return OKLabArguments(components: tokens, alpha: 1)

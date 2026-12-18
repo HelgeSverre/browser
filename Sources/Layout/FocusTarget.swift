@@ -336,7 +336,7 @@ struct InteractionGeometry {
     }
 
     private func isHidden(_ node: Node) -> Bool {
-        ["hidden", "collapse"].contains(styles[ObjectIdentifier(node)]?.visibility)
+        Box.isVisibilityHidden(styles[ObjectIdentifier(node)]?.visibility)
     }
 }
 

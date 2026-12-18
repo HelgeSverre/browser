@@ -96,18 +96,10 @@ public final class TextField: KitView, NSTextFieldDelegate {
     public init(_ text: String = "", placeholder: String = "", label: String) {
         self.placeholder = placeholder
         self.label = label
-        let field = Editor()
+        let field = FocusReportingField(font: TextFieldStyle.text.font)
         editor = field
         super.init(frame: .zero)
         field.stringValue = text
-        field.isBordered = false
-        field.isBezeled = false
-        field.drawsBackground = false
-        field.focusRingType = .none
-        field.font = TextFieldStyle.text.font
-        field.cell?.usesSingleLineMode = true
-        field.cell?.wraps = false
-        field.cell?.isScrollable = true
         field.delegate = self
         field.onFocus = { [weak self] in self?.isFocused = true }
         message.isHidden = true
@@ -119,12 +111,8 @@ public final class TextField: KitView, NSTextFieldDelegate {
         describe()
     }
 
-    /// A system field is represented to assistive technology by its cell, so both are described.
     private func describe() {
-        for element in [editor, editor.cell].compactMap({ $0 as (any NSAccessibilityProtocol)? }) {
-            element.setAccessibilityLabel(label)
-            element.setAccessibilityHelp(invalidMessage)
-        }
+        (editor as? FocusReportingField)?.mirrorAccessibility(label: label, help: invalidMessage)
     }
 
     public var state: FieldChromeState {
@@ -207,16 +195,5 @@ public final class TextField: KitView, NSTextFieldDelegate {
             }
         guard let command, let onCommand else { return false }
         return onCommand(command)
-    }
-
-    /// Reports when the field takes keyboard focus; the field editor then becomes the first responder.
-    private final class Editor: NSTextField {
-        var onFocus: (() -> Void)?
-
-        override func becomeFirstResponder() -> Bool {
-            guard super.becomeFirstResponder() else { return false }
-            onFocus?()
-            return true
-        }
     }
 }

@@ -38,57 +38,39 @@ extension ScriptBridge {
             )
         }
 
-        for key in ["async", "defer", "noModule"] {
-            let attribute = key.asciiLowercased
-            property(
-                key,
-                get: { _, node in .boolean((key == "async" && node.forceAsync) || node[attribute] != nil) },
-                set: { _, node, value in
-                    if key == "async" { node.forceAsync = false }
-                    if value.isTruthy {
-                        node.setAttribute(attribute, value: "")
-                    } else {
-                        node.removeAttribute(attribute)
-                    }
-                }
-            )
+        let kind: WebInterface = .webHTMLScriptElement
+        reflectURL("src", on: prototype, kind: kind)
+        reflectCrossOrigin(on: prototype, kind: kind)
+        reflectReferrerPolicy(on: prototype, kind: kind)
+        reflectString("htmlFor", attribute: "for", on: prototype, kind: kind)
+        for key in ["type", "integrity", "charset", "event"] {
+            reflectString(key, on: prototype, kind: kind)
         }
-
-        for key in [
-            "src", "type", "integrity", "charset", "event", "htmlFor", "crossOrigin", "referrerPolicy",
+        for key in ["defer", "noModule"] {
+            reflectBoolean(key, on: prototype, kind: kind)
+        }
+        property(
+            "async",
+            get: { _, node in .boolean(node.forceAsync || node["async"] != nil) },
+            set: { _, node, value in
+                node.forceAsync = false
+                if value.isTruthy {
+                    node.setAttribute("async", value: "")
+                } else {
+                    node.removeAttribute("async")
+                }
+            }
+        )
+        property(
             "fetchPriority",
-        ] {
-            let attribute = key == "htmlFor" ? "for" : key.asciiLowercased
-            property(
-                key,
-                get: { bridge, node in
-                    let raw = node[attribute]
-                    switch key {
-                    case "src":
-                        return bridge.reflectedURL(raw, of: node)
-                    case "crossOrigin":
-                        guard let raw else { return .null }
-                        return .string(
-                            raw.asciiLowercased == "use-credentials" ? "use-credentials" : "anonymous"
-                        )
-                    case "referrerPolicy":
-                        return .string(ReferrerPolicy(rawValue: raw?.asciiLowercased ?? "")?.rawValue ?? "")
-                    case "fetchPriority":
-                        let keyword = raw?.asciiLowercased ?? ""
-                        return .string(keyword == "high" || keyword == "low" ? keyword : "auto")
-                    default: return .string(raw ?? "")
-                    }
-                },
-                set: { bridge, node, value in
-                    switch (key, value) {
-                    case ("crossOrigin", .null), ("crossOrigin", .undefined):
-                        node.removeAttribute(attribute)
-                    default:
-                        node.setAttribute(attribute, value: try bridge.context.string(value))
-                    }
-                }
-            )
-        }
+            get: { _, node in
+                let keyword = node["fetchpriority"]?.asciiLowercased ?? ""
+                return .string(keyword == "high" || keyword == "low" ? keyword : "auto")
+            },
+            set: { bridge, node, value in
+                node.setAttribute("fetchpriority", value: try bridge.context.string(value))
+            }
+        )
 
         let blocking = JSHostSlot("blocking")
         property(

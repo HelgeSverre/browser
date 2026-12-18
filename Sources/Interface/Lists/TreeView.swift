@@ -266,7 +266,7 @@ public final class TreeView: InteractiveView {
 
     // MARK: Pointer and keys
 
-    override var trackingOptions: NSTrackingArea.Options { [.mouseMoved] }
+    public override var trackingOptions: NSTrackingArea.Options { [.mouseMoved] }
 
     private func row(at point: NSPoint) -> Row? { rowViews.first { $0.frame.contains(point) }?.row }
 
@@ -279,7 +279,7 @@ public final class TreeView: InteractiveView {
         hoveredID = nil
     }
 
-    override func pressed(at point: NSPoint) {
+    public override func pressed(at point: NSPoint) {
         if let row = row(at: point) { press(row.node.id) }
     }
 

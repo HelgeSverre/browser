@@ -149,21 +149,7 @@ extension JSInterpreter {
 
     /// `CompletePropertyDescriptor`, as a stored property.
     private static func completed(_ descriptor: JSPropertyDescriptor) -> JSProperty {
-        var property: JSProperty
-        if descriptor.isAccessor {
-            property = JSProperty(
-                slot: .accessor(getter: descriptor.getter, setter: descriptor.setter),
-                writable: false
-            )
-        } else {
-            property = JSProperty(
-                slot: .data(descriptor.value ?? .undefined),
-                writable: descriptor.writable ?? false
-            )
-        }
-        property.enumerable = descriptor.enumerable ?? false
-        property.configurable = descriptor.configurable ?? false
-        return property
+        completePropertyDescriptor(descriptor)
     }
 
     /// `IsCompatiblePropertyDescriptor`.
@@ -172,24 +158,7 @@ extension JSInterpreter {
         with current: JSProperty?,
         extensible: Bool
     ) -> Bool {
-        guard let current else { return extensible }
-        if current.configurable { return true }
-        if descriptor.configurable == true { return false }
-        if let enumerable = descriptor.enumerable, enumerable != current.enumerable { return false }
-        guard descriptor.isAccessor || descriptor.isData else { return true }
-        switch current.slot {
-        case .accessor(let getter, let setter):
-            guard descriptor.isAccessor else { return false }
-            if descriptor.hasGetter, !JSInterpreter.sameObject(descriptor.getter, getter) { return false }
-            if descriptor.hasSetter, !JSInterpreter.sameObject(descriptor.setter, setter) { return false }
-        case .data(let value):
-            guard !descriptor.isAccessor else { return false }
-            if current.writable { return true }
-            if descriptor.writable == true { return false }
-            if let proposed = descriptor.value, !JSInterpreter.sameValue(proposed, value) { return false }
-        case .host: return !descriptor.isAccessor
-        }
-        return true
+        isCompatiblePropertyDescriptor(descriptor, with: current, extensible: extensible)
     }
 
     /// `FromPropertyDescriptor` for a descriptor that may lack fields.

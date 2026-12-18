@@ -120,11 +120,7 @@ extension JSInterpreter {
 
     func installArrayAdditions(_ array: JSObject) {
         let arrayPrototype = arrayPrototype
-        let species = makeBuiltin("get [Symbol.species]", 0) { _, this, _, _ in this }
-        array.defineOwn(
-            .symbol(symbols.species),
-            JSProperty(slot: .accessor(getter: species, setter: nil), writable: false, enumerable: false)
-        )
+        defineSpeciesGetter(on: array)
 
         method(array, "of", 0) { interpreter, this, arguments, _ in
             let result = try interpreter.arrayFromConstructor(this, length: Double(arguments.count))

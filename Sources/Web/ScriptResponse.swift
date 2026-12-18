@@ -28,16 +28,19 @@ final class ScriptResponse {
 
         fileprivate init(_ response: Response, body: ScriptFetches.Body?, fetches: ScriptFetches) {
             status = response.status
-            statusText = ""
+            let local = response.url.scheme == "blob"
+            statusText = local ? (status == 206 ? "Partial Content" : "OK") : ""
             type = response.isCORS ? "cors" : "basic"
             url = String(response.url.absoluteString.prefix { $0 != "#" })
             redirected = response.redirected
             headers = ScriptHeaders(network: response.headers)
-            if let body, !Self.nullBodyStatuses.contains(status) { content = .stream(body) }
+            if local {
+                content = .bytes(response.data)
+            } else if let body, !Response.isNullBodyStatus(status) {
+                content = .stream(body)
+            }
             self.fetches = fetches
         }
-
-        private static let nullBodyStatuses = [101, 103, 204, 205, 304]
 
         fileprivate init(_ args: [JSValue], in context: JSContext) throws {
             let body = try ScriptBodyInit(args.first ?? .null, in: context)
@@ -72,7 +75,7 @@ final class ScriptResponse {
             redirected = false
             headers = try ScriptHeaders(entries)
             if let body {
-                guard !Self.nullBodyStatuses.contains(code) else {
+                guard !Response.isNullBodyStatus(code) else {
                     throw JSError.type("Response status does not allow a body")
                 }
                 content = .bytes(try body.extract(in: context, headers: headers))

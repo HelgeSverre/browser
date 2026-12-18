@@ -6,6 +6,94 @@ import Testing
 @testable import Web
 
 @Suite struct URLTests {
+    @Test func blobRequestsCaptureBytesBeforeRevocation() async throws {
+        let session = BrowserSession()
+        let page = Page(
+            html: """
+                <script>
+                  const b = new Blob(["café"], {type: "TEXT/PLAIN"});
+                  const u = URL.createObjectURL(b), second = URL.createObjectURL(b);
+                  const saved = new Request(u);
+                  const pending = fetch(u + "#part");
+                  URL.revokeObjectURL(u);
+                  URL.revokeObjectURL(u);
+                  function rejected(p) { return p.then(() => "unexpected success", e => e.name); }
+                  async function read() {
+                    const r = await pending;
+                    const revoked = await rejected(fetch(u));
+                    const head = await rejected(fetch(second, {method: "HEAD"}));
+                    const savedResponse = await fetch(saved);
+                    const part = await fetch(second, {headers: {Range: "bytes=1-2"}});
+                    const body = await r.text();
+                    const copy = await savedResponse.text();
+                    const slice = await part.text();
+                    document.title = [new URL(u).origin, u !== second, r instanceof Response, r.url === u,
+                      r.type, r.status, r.statusText, r.headers.get("Content-Type"),
+                      r.headers.get("Content-Length"), body, copy, revoked, head,
+                      part.status, part.headers.get("Content-Range"), slice].join("|");
+                  }
+                  read().catch(e => document.title = String(e));
+                </script>
+                """,
+            url: URL(string: "https://example.test:8080/path")!
+        )
+        defer { page.close() }
+        try await page.prepare(session: session, policyHeaders: ["connect-src 'self'"])
+        try await drainImports(on: page, session: session)
+        #expect(page.diagnostics.isEmpty)
+        #expect(
+            page.title
+                == "https://example.test:8080|true|true|true|basic|200|OK|text/plain|5|café|café|TypeError|TypeError|206|bytes 1-2/5|af"
+        )
+    }
+
+    @Test func blobURLsRequireTheCreatorsPartitionAndExpireOnClose() async throws {
+        let session = BrowserSession()
+        let origin = URL(string: "https://example.test/")!
+        let other = URL(string: "https://elsewhere.test/")!
+        let owner = Page(
+            html: "<script>document.title = URL.createObjectURL(new Blob(['shared']))</script>",
+            url: origin
+        )
+        try await owner.prepare(session: session)
+        let url = owner.title
+        try #require(url.hasPrefix("blob:https://example.test/"))
+        func check(
+            _ session: BrowserSession,
+            _ address: URL,
+            ancestors: [URL] = [],
+            policy: [String] = [],
+            allowed: Bool = false
+        ) async throws {
+            let reader = Page(
+                html: """
+                    <script>
+                      const pending = fetch('\(url)');
+                      if (\(!allowed && policy.isEmpty)) URL.revokeObjectURL('\(url)');
+                      pending.then(r => r.text(), e => e.name).then(s => document.title = s);
+                    </script>
+                    """,
+                url: address,
+                scripting: true,
+                navigationContext: .sameSite,
+                inlineFrameContext: InlineFrameContext(ancestorURLs: ancestors, sandboxedOrigin: false)
+            )
+            defer { reader.close() }
+            try await reader.prepare(session: session, policyHeaders: policy)
+            try await drainImports(on: reader, session: session)
+            #expect(reader.diagnostics.isEmpty)
+            #expect(reader.title == (allowed ? "shared" : "TypeError"))
+        }
+        try await check(session, other)
+        try await check(BrowserSession(), origin)
+        try await check(session, origin, ancestors: [other])
+        try await check(session, origin, policy: ["sandbox allow-scripts"])
+        try await check(session, origin, policy: ["connect-src 'none'"])
+        try await check(session, origin, allowed: true)
+        owner.close()
+        try await check(session, origin)
+    }
+
     @Test func moduleResolvesRelativePathsAndKeepsOneLiveQuery() async throws {
         let page = Page(
             html: """

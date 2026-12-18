@@ -622,6 +622,44 @@ struct FlexTests {
         #expect(frame(of: fixture.items[1], in: result).minX < frame(of: fixture.items[0], in: result).minX)
     }
 
+    @Test("content-box flex items apply min-width and max-width to content size")
+    func contentBoxFlexWidthLimits() {
+        let growing = flexFixture(
+            container: "display:flex; width:400px; gap:10px 20px",
+            items: [
+                "flex:1 0 0px; max-width:50px; padding:0 10px; border:2px solid black; height:20px",
+                "flex:1 0 0px; height:20px",
+            ]
+        )
+        let growingResult = LayoutEngine.render(
+            growing.document,
+            css: growing.css,
+            viewport: CGSize(width: 500, height: 200)
+        )
+        let grown = frame(of: growing.items[0], in: growingResult)
+        let sibling = frame(of: growing.items[1], in: growingResult)
+        // max-width: 50px content + 20px padding + 4px border = 74px border box
+        #expect(grown.width == 74)
+        // Two-token gap uses column gap (20px) in a row flex container
+        #expect(sibling.minX - grown.maxX == 20)
+
+        let shrinking = flexFixture(
+            container: "display:flex; width:300px",
+            items: [
+                "flex:0 1 200px; min-width:80px; padding:0 5px; height:20px",
+                "flex:0 0 260px; height:20px",
+            ]
+        )
+        let shrinkingResult = LayoutEngine.render(
+            shrinking.document,
+            css: shrinking.css,
+            viewport: CGSize(width: 500, height: 200)
+        )
+        let shrunk = frame(of: shrinking.items[0], in: shrinkingResult)
+        // min-width: 80px content + 10px padding = 90px border box
+        #expect(shrunk.width == 90)
+    }
+
     private func flexFixture(
         container: String,
         items: [String],

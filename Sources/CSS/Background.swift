@@ -7,7 +7,7 @@ let backgroundLonghands = [
 
 func background(_ value: String, make: (String, String) -> Declaration) -> [Declaration] {
     let keyword = value.lowercased()
-    if ["inherit", "initial", "unset"].contains(keyword) {
+    if CSSPropertyValue.cssWideKeywords.contains(keyword) {
         return backgroundLonghands.map { make($0, value) }
     }
     let sources = splitTopLevel(value, separator: ",")

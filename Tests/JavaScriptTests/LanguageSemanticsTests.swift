@@ -661,6 +661,46 @@ struct LanguageSemanticsTests {
     func sloppyBlockFunctionsRemainValid() throws {
         try JSContext().checkSyntax("{ function value() {} function value() {} }")
         try JSContext().checkSyntax("if (true) function value() {}")
+        let result = try JSContext().evaluate(
+            """
+            function* values() {
+                var item = 2;
+                const read = () => item;
+                {
+                    yield [read(), typeof item];
+                    function item() {}
+                }
+            }
+            values().next().value.join()
+            """
+        )
+        #expect(result.description == "2,function")
+    }
+
+    @Test("a suspended finally reports the throw that rejected the async function")
+    func asyncFinallyRejectionFrames() throws {
+        let context = JSContext()
+        context.enableSourceTracking()
+        var sites: [String] = []
+        context.promiseRejectionTracker = { [unowned context] event in
+            guard case .rejected = event else { return }
+            if let name = context.rejectionFrames.first?.functionName { sites.append(name) }
+        }
+        try context.evaluate(
+            """
+            function original() { throw 1; }
+            function replacement() { throw 2; }
+            async function run(replace) {
+                try { original(); }
+                finally { await 0; if (replace) await replacement(); }
+            }
+            run(false);
+            run(true);
+            """,
+            sourceName: "task.js"
+        )
+        #expect(try context.performMicrotaskCheckpoint().uncaughtErrors == [])
+        #expect(sites == ["original", "replacement"])
     }
 
     @Test("regular expression compilation and searching observe execution limits")

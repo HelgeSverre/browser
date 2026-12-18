@@ -4,13 +4,12 @@ import Profile
 
 /// What the panel shows while there are no bookmarks: how to add one, over the import action.
 @MainActor
-final class BookmarksPanelHint: NSView {
+final class BookmarksPanelHint: KitView {
     let action = Button("Import bookmarks", kind: .secondary, size: .medium)
     private let message = NSTextField(wrappingLabelWithString: BookmarksEmptyHint.text)
 
     init() {
         super.init(frame: .zero)
-        wantsLayer = true
         message.font = TextStyle.compact.font
         message.isSelectable = false
         message.setAccessibilityElement(false)
@@ -20,18 +19,10 @@ final class BookmarksPanelHint: NSView {
         action.setAccessibilityIdentifier("bookmarks-import")
     }
 
-    required init?(coder: NSCoder) { nil }
-
     var text: String { message.stringValue }
 
     override var isFlipped: Bool { true }
-    override var wantsUpdateLayer: Bool { true }
-    override func updateLayer() { message.textColor = interfaceTheme.palette.text2.nsColor }
-
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
-        needsDisplay = true
-    }
+    override func refresh() { message.textColor = interfaceTheme.palette.text2.nsColor }
 
     // A text field's cell insets its text by two points on each side.
     private func messageSize(forWidth width: CGFloat) -> NSSize {

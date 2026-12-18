@@ -4,7 +4,7 @@ import Interface
 /// The pane beside the request list: a close button, the tabs, and what the tab in front says
 /// about the selected request.
 @MainActor
-final class NetworkDetailView: ThemedView {
+final class NetworkDetailView: KitView {
     typealias Tab = NetworkDetail.Tab
 
     static let barHeight: CGFloat = 32
@@ -38,11 +38,11 @@ final class NetworkDetailView: ThemedView {
     private(set) var showsRaw = false
     private(set) var response: NetworkDetail.Response?
 
-    override init() {
+    init() {
         headersPane = ScrollPane(headers)
         bodyPane = ScrollPane(body)
         timingPane = ScrollPane(timing)
-        super.init()
+        super.init(frame: .zero)
         setAccessibilityIdentifier("network-detail")
         close.setAccessibilityIdentifier("network-detail-close")
         tabs.setAccessibilityIdentifier("network-detail-tabs")
@@ -177,6 +177,8 @@ final class NetworkDetailView: ThemedView {
             height: noteSize.height
         )
     }
+
+    override var isFlipped: Bool { true }
 
     override func refresh() {
         let palette = interfaceTheme.palette

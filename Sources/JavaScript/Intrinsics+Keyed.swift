@@ -156,14 +156,6 @@ extension JSInterpreter {
         }
     }
 
-    private func speciesGetter(_ constructor: JSObject) {
-        let getter = makeBuiltin("get [Symbol.species]", 0) { _, this, _, _ in this }
-        constructor.defineOwn(
-            .symbol(symbols.species),
-            JSProperty(slot: .accessor(getter: getter, setter: nil), writable: false, enumerable: false)
-        )
-    }
-
     /// Fills a new collection from the iterable given to its constructor through its `adder` method.
     private func populate(_ target: JSObject, from iterable: JSValue, adder name: String, pairs: Bool) throws
     {
@@ -212,7 +204,7 @@ extension JSInterpreter {
                 )
                 return .object(object)
             }
-            speciesGetter(constructor)
+            defineSpeciesGetter(on: constructor)
             defineTag(prototype, name)
 
             if isSet {

@@ -69,6 +69,7 @@ struct WorkerRequest: Sendable {
             embedderPolicy: response.headerValues(for: "Cross-Origin-Embedder-Policy").first
         )
         policy.network = self.policy.network
+        policy.blobURLs = self.policy.blobURLs.worker()
         if let referrerPolicy = response.referrerPolicy { policy.referrerPolicy = referrerPolicy }
         return WorkerScript(
             identity: url.absoluteString,
@@ -213,24 +214,14 @@ struct WorkerScript: Sendable {
 
     private func installLocation(in context: JSContext) {
         let location = context.makeHostObject(prototype: context.installHostInterface("WorkerLocation"))
-        let url = base
-        let origin = HTTPOrigin(url)
-        let path = url.path(percentEncoded: true)
-        let fields = [
-            "href": url.absoluteString,
-            "origin": origin?.serialized ?? "null",
-            "protocol": (url.scheme ?? "") + ":",
-            "host": origin?.host ?? "",
-            "hostname": origin?.hostname ?? "",
-            "port": origin?.port.map(String.init) ?? "",
-            "pathname": path.isEmpty ? "/" : path,
-            "search": url.query(percentEncoded: true).map { $0.isEmpty ? "" : "?" + $0 } ?? "",
-            "hash": url.fragment(percentEncoded: true).map { $0.isEmpty ? "" : "#" + $0 } ?? "",
-        ]
-        for (key, value) in fields { location.defineAccessor(key) { .string(value) } }
-        location.defineHostFunction("toString") { _ in .string(url.absoluteString) }
+        let components = LocationComponents(base)
+        for (key, value) in [("href", components.href), ("hash", components.hash)] + components.readOnlyFields
+        {
+            location.defineAccessor(key) { .string(value) }
+        }
+        location.defineHostFunction("toString") { _ in .string(components.href) }
         context.globalObject.defineAccessor("location") { .object(location) }
-        context.globalObject.defineAccessor("origin") { .string(origin?.serialized ?? "null") }
+        context.globalObject.defineAccessor("origin") { .string(components.origin) }
     }
 
     func fetchModule(_ url: URL, from referrer: ModuleMap.Referrer) async throws -> Response {

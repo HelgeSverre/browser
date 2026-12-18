@@ -174,14 +174,7 @@ extension JSInterpreter {
         {
             // `SetFunctionName` for a key that is only known when the literal is evaluated.
             let prefix = property.kind == .getter ? "get " : property.kind == .setter ? "set " : ""
-            function.defineOwn(
-                "name",
-                JSProperty(
-                    slot: .data(.string(prefix + key.functionName)),
-                    writable: false,
-                    enumerable: false
-                )
-            )
+            setFunctionName(function, key: key, prefix: prefix)
         }
         switch property.kind {
         case .value: object.defineOwn(key, JSProperty(slot: .data(value)))
@@ -194,15 +187,12 @@ extension JSInterpreter {
         case .spread: try copyDataProperties(from: value, to: object)
         case .getter, .setter:
             guard case .object(let function) = value else { return }
-            var getter: JSObject?
-            var setter: JSObject?
-            if case .accessor(let existingGetter, let existingSetter) = object.ownProperty(key)?.slot {
-                (getter, setter) = (existingGetter, existingSetter)
-            }
-            if property.kind == .getter { getter = function } else { setter = function }
-            object.defineOwn(
-                key,
-                JSProperty(slot: .accessor(getter: getter, setter: setter), writable: false)
+            defineAccessor(
+                function,
+                on: object,
+                key: key,
+                isGetter: property.kind == .getter,
+                enumerable: true
             )
         }
     }

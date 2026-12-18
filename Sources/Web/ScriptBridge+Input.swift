@@ -14,11 +14,7 @@ extension ScriptBridge {
 
     func installInputPrototype(_ prototype: JSHostInterface, kind: WebInterface) {
         func input(_ bridge: ScriptBridge, _ receiver: JSValue) throws -> Node {
-            let node = try bridge.wrappedElement(from: receiver)
-            guard node.htmlInterface == kind else {
-                throw JSError.type("Expected a \(kind.rawValue)")
-            }
-            return node
+            try bridge.wrappedElement(receiver, as: kind)
         }
 
         func property(
@@ -63,30 +59,10 @@ extension ScriptBridge {
             get: { .string($0.defaultControlValue) },
             set: { context, node, value in node.defaultControlValue = try context.string(value) }
         )
-        func boolean(_ name: String, _ attribute: String) {
-            property(
-                name,
-                get: { .boolean($0[attribute] != nil) },
-                set: { _, node, value in
-                    if value.isTruthy {
-                        node.setAttribute(attribute, value: "")
-                    } else {
-                        node.removeAttribute(attribute)
-                    }
-                }
-            )
-        }
-        func string(_ name: String) {
-            property(
-                name,
-                get: { .string($0[name] ?? "") },
-                set: { context, node, value in node.setAttribute(name, value: try context.string(value)) }
-            )
-        }
-        boolean("disabled", "disabled")
-        boolean("readOnly", "readonly")
-        string("name")
-        string("placeholder")
+        reflectBoolean("disabled", on: prototype, kind: kind)
+        reflectBoolean("readOnly", attribute: "readonly", on: prototype, kind: kind)
+        reflectString("name", on: prototype, kind: kind)
+        reflectString("placeholder", on: prototype, kind: kind)
         installTextSelection(on: prototype, input: input)
         guard kind == .webHTMLInputElement else {
             prototype.getter("type") { [weak self] receiver in
@@ -142,9 +118,9 @@ extension ScriptBridge {
                 return .undefined
             }
         }
-        boolean("defaultChecked", "checked")
-        boolean("multiple", "multiple")
-        for name in ["min", "max", "step"] { string(name) }
+        reflectBoolean("defaultChecked", attribute: "checked", on: prototype, kind: kind)
+        reflectBoolean("multiple", on: prototype, kind: kind)
+        for name in ["min", "max", "step"] { reflectString(name, on: prototype, kind: kind) }
         property(
             "type",
             get: { .string($0.inputType) },

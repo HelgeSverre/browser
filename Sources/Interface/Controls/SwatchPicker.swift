@@ -151,7 +151,7 @@ public final class SwatchPicker: InteractiveView {
 
     // MARK: Pointer and keys
 
-    override func pressed(at point: NSPoint) {
+    public override func pressed(at point: NSPoint) {
         // The space between two swatches belongs to the nearer one.
         let reach = SwatchPickerStyle.gap / 2
         if let swatch = swatches.first(where: { $0.frame.insetBy(dx: -reach, dy: -reach).contains(point) }) {

@@ -188,11 +188,7 @@ final class DocumentImages {
 
 extension ScriptBridge {
     private func imageElement(_ receiver: JSValue) throws -> Node {
-        let node = try wrappedElement(from: receiver)
-        guard node.htmlInterface == .webHTMLImageElement else {
-            throw JSError.type("Expected an HTMLImageElement")
-        }
-        return node
+        try wrappedElement(receiver, as: .webHTMLImageElement)
     }
 
     func installImagePrototype(_ prototype: JSHostInterface) {
@@ -252,22 +248,8 @@ extension ScriptBridge {
                 }
             )
         }
-        for name in ["src", "srcset", "sizes"] {
-            prototype.accessor(
-                name,
-                get: { [weak self] receiver in
-                    guard let self else { return .undefined }
-                    let node = try imageElement(receiver)
-                    if name == "src" { return reflectedURL(node[name], of: node) }
-                    return .string(node[name] ?? "")
-                },
-                set: { [weak self] receiver, value in
-                    guard let self else { return }
-                    let node = try imageElement(receiver)
-                    node.setAttribute(name, value: try context.string(value))
-                    attributeDidChange(name, on: node)
-                }
-            )
-        }
+        reflectURL("src", on: prototype, kind: .webHTMLImageElement)
+        reflectString("srcset", on: prototype, kind: .webHTMLImageElement)
+        reflectString("sizes", on: prototype, kind: .webHTMLImageElement)
     }
 }

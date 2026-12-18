@@ -10,9 +10,7 @@ extension ScriptBridge {
                 }
                 return select
             }
-            let node = try bridge.wrappedElement(from: receiver)
-            guard node.htmlInterface == kind else { throw JSError.type("Expected an \(kind.rawValue)") }
-            return node
+            return try bridge.wrappedElement(receiver, as: kind)
         }
 
         func property(

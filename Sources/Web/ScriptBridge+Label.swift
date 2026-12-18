@@ -3,34 +3,14 @@ import JavaScript
 
 extension ScriptBridge {
     func installLabelPrototype(_ prototype: JSHostInterface) {
-        func label(_ bridge: ScriptBridge, _ receiver: JSValue) throws -> Node {
-            let node = try bridge.wrappedElement(from: receiver)
-            guard node.htmlInterface == .webHTMLLabelElement else {
-                throw JSError.type("Expected an HTMLLabelElement")
-            }
-            return node
-        }
-
-        prototype.accessor(
-            "htmlFor",
-            get: { [weak self] receiver in
-                guard let self else { return .undefined }
-                return .string(try label(self, receiver)["for"] ?? "")
-            },
-            set: { [weak self] receiver, value in
-                guard let self else { return }
-                let node = try label(self, receiver)
-                node.setAttribute("for", value: try context.string(value))
-                needsLayout = true
-            }
-        )
+        reflectString("htmlFor", attribute: "for", on: prototype, kind: .webHTMLLabelElement)
         prototype.getter("control") { [weak self] receiver in
             guard let self else { return .undefined }
-            return try wrap(label(self, receiver).labeledControl)
+            return try wrap(wrappedElement(receiver, as: .webHTMLLabelElement).labeledControl)
         }
         prototype.getter("form") { [weak self] receiver in
             guard let self else { return .undefined }
-            guard let control = try label(self, receiver).labeledControl,
+            guard let control = try wrappedElement(receiver, as: .webHTMLLabelElement).labeledControl,
                 control.tag != "progress", control.tag != "meter"
             else { return .null }
             return wrap(control.formOwner)

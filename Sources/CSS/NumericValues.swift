@@ -244,7 +244,7 @@ enum CSSPropertyValue {
     static let cssWideKeywords: Set<String> = [
         "inherit", "initial", "unset", "revert", "revert-layer",
     ]
-    private static let lengthUnits: Set<String> = [
+    static let lengthUnits: Set<String> = [
         "cap", "ch", "cm", "cqb", "cqh", "cqi", "cqmax", "cqmin", "cqw", "dvb", "dvh", "dvi",
         "dvmax", "dvmin", "dvw", "em", "ex", "ic", "in", "lh", "lvb", "lvh", "lvi", "lvmax",
         "lvmin", "lvw", "mm", "pc", "pt", "px", "q",
@@ -257,7 +257,7 @@ enum CSSPropertyValue {
         return serialize(number)
     }
 
-    fileprivate static func mathFunction(_ input: String) -> String? {
+    static func mathFunction(_ input: String) -> String? {
         guard let open = input.firstIndex(of: "("), input.last == ")",
             [
                 "calc", "min", "max", "clamp", "round", "mod", "rem", "abs", "sign", "hypot", "pow", "sqrt",
@@ -314,7 +314,7 @@ enum CSSPropertyValue {
         input.contains(/[0-9]\.(?![0-9])/)
     }
 
-    private static func primitive(_ input: String) -> (number: Double, unit: String)? {
+    static func primitive(_ input: String) -> (number: Double, unit: String)? {
         guard let number = numberPrefix(input) else { return nil }
         return (number.value, input[number.end...].lowercased())
     }

@@ -64,7 +64,7 @@ extension Engine {
             return row
         }
         return box.node.listBoxItems.compactMap { item in
-            guard let row = styled(item), !["hidden", "collapse"].contains(row["visibility"]) else {
+            guard let row = styled(item), !Box.isVisibilityHidden(row["visibility"]) else {
                 return nil
             }
             return row

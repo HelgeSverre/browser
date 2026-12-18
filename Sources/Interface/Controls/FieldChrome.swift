@@ -95,3 +95,48 @@ public final class FieldChrome: KitView {
         glow.layer?.borderColor = appearance.glow?.cgColor
     }
 }
+
+/// A borderless `NSTextField` that reports when it takes keyboard focus.
+/// Shared by `TextField`, `CompactField`, and `PromptField`.
+final class FocusReportingField: NSTextField {
+    var onFocus: (() -> Void)?
+
+    convenience init(font: NSFont, singleLine: Bool = true) {
+        self.init(frame: .zero)
+        isBordered = false
+        isBezeled = false
+        drawsBackground = false
+        focusRingType = .none
+        self.font = font
+        if singleLine {
+            cell?.usesSingleLineMode = true
+            cell?.wraps = false
+            cell?.isScrollable = true
+        } else {
+            maximumNumberOfLines = 0
+            cell?.usesSingleLineMode = false
+            cell?.wraps = true
+            cell?.isScrollable = false
+            cell?.lineBreakMode = .byWordWrapping
+            allowsEditingTextAttributes = false
+        }
+    }
+
+    override func becomeFirstResponder() -> Bool {
+        guard super.becomeFirstResponder() else { return false }
+        onFocus?()
+        return true
+    }
+
+    /// A system field is represented to assistive technology by its cell, so both are described.
+    func mirrorAccessibility(label: String) {
+        setAccessibilityLabel(label)
+        cell?.setAccessibilityLabel(label)
+    }
+
+    func mirrorAccessibility(label: String, help: String?) {
+        mirrorAccessibility(label: label)
+        setAccessibilityHelp(help)
+        cell?.setAccessibilityHelp(help)
+    }
+}

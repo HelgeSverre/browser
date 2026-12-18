@@ -3,7 +3,7 @@ import Interface
 
 /// The start and the whole of a request, its parts as bars, and a sentence about them.
 @MainActor
-final class NetworkTimingContent: ThemedView, HeightForWidth {
+final class NetworkTimingContent: KitView, HeightForWidth {
     static let paddingX = Space.x14
     static let paddingY = Space.x12
     static let gap = Space.x6
@@ -15,8 +15,8 @@ final class NetworkTimingContent: ThemedView, HeightForWidth {
     let phases = PhaseBars(label: "Parts of the request")
     let note = WrappedLabel(style: .label)
 
-    override init() {
-        super.init()
+    init() {
+        super.init(frame: .zero)
         total.fontOverride = PhaseBarsStyle.numberFont
         started.setAccessibilityIdentifier("network-timing-start")
         total.setAccessibilityIdentifier("network-timing-total")
@@ -86,6 +86,8 @@ final class NetworkTimingContent: ThemedView, HeightForWidth {
             height: noteHeight(in: bounds.width)
         )
     }
+
+    override var isFlipped: Bool { true }
 
     override func refresh() {
         let palette = interfaceTheme.palette

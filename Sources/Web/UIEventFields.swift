@@ -112,14 +112,11 @@ struct UIEventFields {
             else { throw JSError.type("Expected a KeyboardEvent") }
             return keyboard
         }
-        for (location, suffix) in ["STANDARD", "LEFT", "RIGHT", "NUMPAD"].enumerated() {
-            let name = "DOM_KEY_LOCATION_" + suffix
-            let value = JSValue.number(Double(location))
-            interface.prototype.defineConstant(name, value: value)
-            if case .object(let constructor) = interface.prototype["constructor"] {
-                constructor.defineConstant(name, value: value)
+        interface.defineConstants(
+            ["STANDARD", "LEFT", "RIGHT", "NUMPAD"].enumerated().map {
+                ("DOM_KEY_LOCATION_" + $1, .number(Double($0)))
             }
-        }
+        )
         interface.getter("key") { .string(try keyboard($0).key) }
         interface.getter("code") { .string(try keyboard($0).code) }
         interface.getter("location") { .number(Double(try keyboard($0).location)) }

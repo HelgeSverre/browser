@@ -46,6 +46,14 @@ extension JSInterpreter {
         makeBuiltin("get \(name)", 0, body)
     }
 
+    func defineSpeciesGetter(on constructor: JSObject) {
+        let species = makeBuiltin("get [Symbol.species]", 0) { _, this, _, _ in this }
+        constructor.defineOwn(
+            .symbol(symbols.species),
+            JSProperty(slot: .accessor(getter: species, setter: nil), writable: false, enumerable: false)
+        )
+    }
+
     /// Links a built-in constructor and its prototype without exposing a global binding.
     func makeConstructor(
         _ name: String,

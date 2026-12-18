@@ -24,6 +24,10 @@ public enum NavigationSource: Sendable, Equatable {
 }
 
 public struct Response: Sendable {
+    public static func isNullBodyStatus(_ status: Int) -> Bool {
+        [101, 103, 204, 205, 304].contains(status)
+    }
+
     /// For a streamed attachment the body is delivered here and data remains empty.
     public fileprivate(set) var download: Download?
     public let data: Data
@@ -152,6 +156,7 @@ public actor BrowserSession {
     /// URLSession still manages connections and multiplexing for each host.
     package nonisolated let requestConcurrency: Int
     package nonisolated let localStorage = LocalStorage()
+    package nonisolated let blobURLs = BlobURLStore()
     package nonisolated let downloadTransfers = DownloadTransfers()
 
     public init() {

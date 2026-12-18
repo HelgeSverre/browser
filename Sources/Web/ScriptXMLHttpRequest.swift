@@ -66,13 +66,11 @@ final class ScriptXMLHttpRequest {
             }
             return request
         }
-        for (index, name) in ["UNSENT", "OPENED", "HEADERS_RECEIVED", "LOADING", "DONE"].enumerated() {
-            let value = JSValue.number(Double(index))
-            interface.prototype.defineConstant(name, value: value)
-            if case .object(let constructor) = interface.prototype["constructor"] {
-                constructor.defineConstant(name, value: value)
+        interface.defineConstants(
+            ["UNSENT", "OPENED", "HEADERS_RECEIVED", "LOADING", "DONE"].enumerated().map {
+                ($1, .number(Double($0)))
             }
-        }
+        )
         interface.getter("readyState") { .number(Double(try request($0).state.rawValue)) }
         interface.getter("status") { .number(Double(try request($0).head?.status ?? 0)) }
         // URLSession does not expose a reason phrase.
@@ -213,7 +211,7 @@ final class ScriptXMLHttpRequest {
         }
         guard bridge.fetches.streams?.contains(input) != true else { throw unsupported }
         guard let body = try ScriptBodyInit(input, in: bridge.context) else { return nil }
-        guard case .text(let text) = body else { throw unsupported }
+        guard case .part(.text(let text)) = body else { throw unsupported }
         return text
     }
 
@@ -323,7 +321,7 @@ final class ScriptXMLHttpRequest {
             try change(to: .headersReceived)
         case .bytes(let bytes):
             if case .head = method { return }
-            guard let head, ![101, 103, 204, 205, 304].contains(head.status) else { return }
+            guard let head, !Response.isNullBodyStatus(head.status) else { return }
             loaded += bytes.count
             text += try TextEncodingInstaller.decode(Array(bytes), state: decoder, stream: true)
             let now = bridge.timers.now()

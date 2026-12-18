@@ -135,7 +135,7 @@ package struct AuthorRequestHeaders: Sendable {
                 return ["text/plain", "multipart/form-data", "application/x-www-form-urlencoded"].contains(
                     essence
                 )
-            case "range": return Self.singleRange(value)
+            case "range": return Self.singleRange(value, allowWhitespace: false)?.start != nil
             default: return false
             }
         }
@@ -148,17 +148,30 @@ package struct AuthorRequestHeaders: Sendable {
         }
     }
 
-    private static func singleRange(_ value: String) -> Bool {
-        guard value.hasPrefix("bytes="), let dash = value.firstIndex(of: "-") else { return false }
-        let start = value[..<dash].dropFirst(6)
-        let end = value[value.index(after: dash)...]
+    static func singleRange(_ value: String, allowWhitespace: Bool) -> (start: Int?, end: Int?)? {
+        guard value.hasPrefix("bytes") else { return nil }
+        var input = value.dropFirst(5)
+        func skipWhitespace() {
+            if allowWhitespace { input = input.drop { $0 == " " || $0 == "\t" } }
+        }
+        skipWhitespace()
+        guard input.popFirst() == "=" else { return nil }
+        skipWhitespace()
+        let start = input.prefix { $0.isASCII && $0.isNumber }
+        input = input.dropFirst(start.count)
+        skipWhitespace()
+        guard input.popFirst() == "-" else { return nil }
+        skipWhitespace()
+        let end = input
         let digits: ClosedRange<UInt8> = 48...57
-        guard !start.isEmpty, start.utf8.allSatisfy(digits.contains), end.utf8.allSatisfy(digits.contains)
-        else { return false }
-        if end.isEmpty { return true }
+        guard !start.isEmpty || !end.isEmpty, end.utf8.allSatisfy(digits.contains) else { return nil }
         // The range grammar does not limit decimal positions to machine integers.
-        let a = start.drop { $0 == "0" }
-        let b = end.drop { $0 == "0" }
-        return a.count == b.count ? a <= b : a.count < b.count
+        // Compare exactly before clamping positions beyond any possible Data size.
+        if !start.isEmpty, !end.isEmpty {
+            let a = start.drop { $0 == "0" }
+            let b = end.drop { $0 == "0" }
+            if a.count == b.count ? a > b : a.count > b.count { return nil }
+        }
+        return (start.isEmpty ? nil : Int(start) ?? .max, end.isEmpty ? nil : Int(end) ?? .max)
     }
 }

@@ -4,53 +4,14 @@ import Networking
 
 extension ScriptBridge {
     func installLinkPrototype(_ prototype: JSHostInterface) {
-        for name in [
-            "href", "rel", "media", "type", "as", "hreflang", "integrity", "crossOrigin", "referrerPolicy",
-            "disabled",
-        ] {
-            let attribute = name.asciiLowercased
-            prototype.accessor(
-                name,
-                get: { [weak self] receiver in
-                    guard let self else { return .undefined }
-                    let node = try linkElement(receiver)
-                    let raw = node[attribute]
-                    switch name {
-                    case "href": return reflectedURL(raw, of: node)
-                    case "disabled": return .boolean(raw != nil)
-                    case "crossOrigin":
-                        guard let raw else { return .null }
-                        return .string(
-                            raw.asciiLowercased == "use-credentials" ? "use-credentials" : "anonymous"
-                        )
-                    case "referrerPolicy":
-                        return .string(ReferrerPolicy(rawValue: raw?.asciiLowercased ?? "")?.rawValue ?? "")
-                    default: return .string(raw ?? "")
-                    }
-                },
-                set: { [weak self] receiver, value in
-                    guard let self else { return }
-                    let node = try linkElement(receiver)
-                    switch (name, value) {
-                    case ("disabled", _) where value.isTruthy:
-                        node.setAttribute(attribute, value: "")
-                    case ("disabled", _), ("crossOrigin", .null), ("crossOrigin", .undefined):
-                        node.removeAttribute(attribute)
-                    default:
-                        node.setAttribute(attribute, value: try context.string(value))
-                    }
-                    attributeDidChange(attribute, on: node)
-                }
-            )
+        let kind: WebInterface = .webHTMLLinkElement
+        reflectURL("href", on: prototype, kind: kind)
+        reflectBoolean("disabled", on: prototype, kind: kind)
+        reflectCrossOrigin(on: prototype, kind: kind)
+        reflectReferrerPolicy(on: prototype, kind: kind)
+        for name in ["rel", "media", "type", "as", "hreflang", "integrity"] {
+            reflectString(name, on: prototype, kind: kind)
         }
-    }
-
-    private func linkElement(_ receiver: JSValue) throws -> Node {
-        let node = try wrappedElement(from: receiver)
-        guard node.htmlInterface == .webHTMLLinkElement else {
-            throw JSError.type("Expected an HTMLLinkElement")
-        }
-        return node
     }
 }
 
