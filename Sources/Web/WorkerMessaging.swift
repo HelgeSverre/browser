@@ -13,7 +13,7 @@ final class WorkerMailbox: Sendable {
         var pending: [JSStructuredClone]? = []
         var events: [DedicatedWorkerEvent] = []
         var sender: DispatchSemaphore?
-        var wake: AsyncStream<Void>.Continuation?
+        var wake: (@Sendable () -> Void)?
         var closed = false
 
         mutating func resumeSender() {
@@ -54,7 +54,7 @@ final class WorkerMailbox: Sendable {
     func send(_ event: DedicatedWorkerEvent) throws {
         while true {
             var sender: DispatchSemaphore?
-            let wake = try state.withLock { state -> AsyncStream<Void>.Continuation? in
+            let wake = try state.withLock { state -> (@Sendable () -> Void)? in
                 guard !state.closed else { throw JSHostException("InvalidStateError", "Worker is closed") }
                 guard state.events.count < highWaterMark else {
                     sender = DispatchSemaphore(value: 0)
@@ -65,14 +65,14 @@ final class WorkerMailbox: Sendable {
                 return state.wake
             }
             guard let sender else {
-                wake?.yield()
+                wake?()
                 return
             }
             sender.wait()
         }
     }
 
-    func observe(_ wake: AsyncStream<Void>.Continuation) {
+    func observe(_ wake: @escaping @Sendable () -> Void) {
         state.withLock { if !$0.closed { $0.wake = wake } }
     }
 
@@ -103,7 +103,7 @@ final class WorkerMailbox: Sendable {
             defer { state.wake = nil }
             return state.wake
         }
-        wake?.yield()
+        wake?()
     }
 }
 
@@ -136,16 +136,8 @@ final class WorkerEvents {
         try events.dispatchError(info, on: object, error: error)
     }
 
-    func reportToOwner(_ info: ScriptErrorInfo, in context: JSContext, console: PageConsole?) throws {
-        if try dispatchError(info), try events.dispatchError(info, on: context.globalObject) {
-            console?.append(
-                .error,
-                .exception,
-                info.message,
-                position: info.filename.isEmpty
-                    ? nil : .init(address: info.filename, line: Int(info.line), column: Int(info.column))
-            )
-        }
+    func reportToOwner(_ info: ScriptErrorInfo, in context: JSContext) throws -> Bool {
+        try dispatchError(info) && events.dispatchError(info, on: context.globalObject)
     }
 }
 
@@ -218,7 +210,7 @@ private final class WorkerEndpoint {
         runtime.terminate()
     }
 
-    func deliver(in context: JSContext) throws {
+    func deliver(in context: JSContext, propagate: ((ScriptErrorInfo) -> Void)?) throws {
         guard let event = mailbox.take() else { return }
         switch event {
         case .message(let clone):
@@ -226,7 +218,21 @@ private final class WorkerEndpoint {
         case .startupError:
             try events.startupFailed()
         case .scriptError(let error):
-            try events.reportToOwner(error, in: context, console: console)
+            guard try events.reportToOwner(error, in: context) else { return }
+            // An uncanceled report crosses one mailbox at a time. Only the
+            // outermost owner records it in the document's console.
+            if let propagate {
+                propagate(error)
+            } else {
+                console?.append(
+                    .error,
+                    .exception,
+                    error.message,
+                    position: error.filename.isEmpty
+                        ? nil
+                        : .init(address: error.filename, line: Int(error.line), column: Int(error.column))
+                )
+            }
         }
     }
 }
@@ -234,18 +240,30 @@ private final class WorkerEndpoint {
 final class WorkerHost {
     private let context: JSContext
     private let events: EventInterfaces
+    private let propagate: ((ScriptErrorInfo) -> Void)?
     private var endpoints: [WorkerEndpoint] = []
 
-    init(
+    init(context: JSContext, events: EventInterfaces, propagate: ((ScriptErrorInfo) -> Void)? = nil) {
+        self.context = context
+        self.events = events
+        self.propagate = propagate
+        _ = events.ports
+    }
+
+    convenience init(
         context: JSContext,
         base: URL,
         events: EventInterfaces? = nil,
         policy: (() -> ScriptPolicy)? = nil,
         loader: WorkerScriptLoader? = nil
     ) {
-        self.context = context
-        self.events = events ?? EventInterfaces(context: context)
-        _ = self.events.ports
+        self.init(context: context, events: events ?? EventInterfaces(context: context))
+        install(base: base, client: base, policy: policy, loader: loader)
+    }
+
+    /// A blob worker keeps its opaque base for relative URLs and referrers,
+    /// but uses its creator's origin for network requests.
+    func install(base: URL, client: URL, policy: (() -> ScriptPolicy)?, loader: WorkerScriptLoader?) {
         _ = context.installHostInterface("Worker", length: 1, inheriting: self.events.targetPrototype) {
             [weak self] object, arguments in
             guard let self, let argument = arguments.first else {
@@ -265,6 +283,7 @@ final class WorkerHost {
                     request: try WorkerRequest(
                         url: url,
                         owner: base,
+                        client: client,
                         options: options,
                         policy: policy?() ?? ScriptPolicy(documentURL: base, headerValues: []),
                         loader: loader
@@ -274,14 +293,18 @@ final class WorkerHost {
         }
     }
 
-    /// Start after the owner task commits its synchronous cookie writes.
+    /// Start after the owner task and any synchronous cookie writes finish.
     func startPending(session: BrowserSession) {
         for endpoint in endpoints { endpoint.start(session: session) }
     }
 
     func observe(_ wake: AsyncStream<Void>.Continuation) {
+        observe { wake.yield() }
+    }
+
+    func observe(_ wake: @escaping @Sendable () -> Void) {
         for endpoint in endpoints { endpoint.mailbox.observe(wake) }
-        events.ports.observe { wake.yield() }
+        events.ports.observe(wake)
     }
 
     var hasPending: Bool { endpoints.contains { !$0.mailbox.finished } || events.ports.hasBroadcastListeners }
@@ -294,7 +317,7 @@ final class WorkerHost {
         }
         let endpoint = endpoints.remove(at: index)
         endpoints.append(endpoint)
-        try endpoint.deliver(in: context)
+        try endpoint.deliver(in: context, propagate: propagate)
         return true
     }
 

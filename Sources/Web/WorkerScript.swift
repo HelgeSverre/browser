@@ -38,6 +38,7 @@ struct WorkerRequest: Sendable {
     private let identity: String
     private let blob: BlobURLStore.Blob?
     let owner: URL
+    let client: URL
     let options: WorkerOptions
     let policy: ScriptPolicy
     let loader: WorkerScriptLoader?
@@ -45,6 +46,7 @@ struct WorkerRequest: Sendable {
     init(
         url record: URLRecord,
         owner: URL,
+        client: URL,
         options: WorkerOptions,
         policy: ScriptPolicy,
         loader: WorkerScriptLoader?
@@ -58,6 +60,7 @@ struct WorkerRequest: Sendable {
         self.url = url
         blob = local ? policy.blobURLs.resolve(record.href) : nil
         self.owner = owner
+        self.client = client
         self.options = options
         self.policy = policy
         self.loader = loader
@@ -83,7 +86,7 @@ struct WorkerRequest: Sendable {
         } else {
             response = try await session.fetchScriptResource(
                 url,
-                from: owner,
+                from: client,
                 credentials: options.credentials,
                 referrer: RequestReferrer(owner, policy: policy.referrerPolicy),
                 requestPolicy: boundary,
@@ -112,6 +115,7 @@ struct WorkerRequest: Sendable {
             options: options,
             session: session,
             policy: policy,
+            loader: loader,
             imports: imports
         )
     }
@@ -176,6 +180,7 @@ struct WorkerScript: Sendable {
     let options: WorkerOptions
     let session: BrowserSession
     let policy: ScriptPolicy
+    let loader: WorkerScriptLoader?
     let imports: WorkerScriptFetch
 
     /// Keep the opaque script base for relative resolution. Only a resolved
