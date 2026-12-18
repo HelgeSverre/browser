@@ -358,7 +358,10 @@ extension Engine {
 
     fileprivate func tableSpacing(_ table: Box, basis: Double) -> TableSpacing {
         if table.hasCollapsedBorders { return TableSpacing(horizontal: 0, vertical: 0) }
-        let legacy = max(0, Double(table.node["cellspacing"] ?? "") ?? 0)
+        // HTML presentational hints follow the element, independent of its CSS display.
+        let node = table.node
+        let hint = node.namespace == .html && node.tag == "table" ? node["cellspacing"] : nil
+        let legacy = max(0, Double(hint ?? "") ?? 0)
         let value = table["border-spacing"].trimmingCharacters(in: .whitespacesAndNewlines)
         guard !value.isEmpty else { return TableSpacing(horizontal: legacy, vertical: legacy) }
         let values = value.split(whereSeparator: \.isWhitespace)
@@ -482,8 +485,12 @@ extension Engine {
     }
 
     fileprivate func tableVerticalAlignment(of cell: Box) -> String {
-        let value =
-            cell["vertical-align"].isEmpty ? cell.node["valign"] ?? "baseline" : cell["vertical-align"]
+        var value = cell["vertical-align"]
+        if value.isEmpty {
+            let node = cell.node
+            guard node.namespace == .html, node.tag == "td" || node.tag == "th" else { return "baseline" }
+            value = node["valign"] ?? "baseline"
+        }
         return value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     }
 

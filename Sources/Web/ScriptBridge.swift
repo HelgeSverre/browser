@@ -734,7 +734,7 @@ extension Node {
         case "class", "style", "id", "name", "slot", "is", "part", "exportparts",
             "hidden", "inert", "contenteditable", "tabindex", "autofocus", "disabled",
             "dir", "lang", "title", "role", "width", "height",
-            "colspan", "rowspan", "span", "cellspacing", "valign",
+            "colspan", "rowspan", "span",
             "popover", "draggable", "accesskey", "translate", "form":
             return false
         default: return true
