@@ -60,13 +60,25 @@ private func isCSSSelectorWhitespace(_ character: Character) -> Bool {
 
 /// Class and ~= tokens split on ASCII whitespace. These bytes never occur
 /// within a multi-byte scalar, so their indices can slice the original text.
-func selectorTokens(_ text: String) -> [Substring] {
-    text.utf8.split {
-        switch $0 {
+/// Walk lazily so membership checks stop at the first matching token.
+func selectorTokens(_ text: String) -> some Sequence<Substring> {
+    func isSeparator(_ byte: UInt8) -> Bool {
+        switch byte {
         case 9, 10, 12, 13, 32: true
         default: false
         }
-    }.map { text[$0.startIndex..<$0.endIndex] }
+    }
+
+    let bytes = text.utf8
+    return sequence(state: bytes.startIndex) { cursor -> Substring? in
+        while cursor < bytes.endIndex && isSeparator(bytes[cursor]) { bytes.formIndex(after: &cursor) }
+        guard cursor < bytes.endIndex else { return nil }
+        let start = cursor
+        repeat {
+            bytes.formIndex(after: &cursor)
+        } while cursor < bytes.endIndex && !isSeparator(bytes[cursor])
+        return text[start..<cursor]
+    }
 }
 
 /// The An+B micro-syntax used by structural pseudo-classes. Keeping it typed

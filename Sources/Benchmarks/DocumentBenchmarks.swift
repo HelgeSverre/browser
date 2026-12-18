@@ -10,6 +10,15 @@ enum DocumentBenchmarks {
             parse("html.parse.plain", text: "North and south."),
             parse("html.parse.references", text: "North &#97;nd s&#111;uth."),
             match("css.match.class", selector: "li.marked"),
+            match(
+                "css.match.class-ancestor",
+                selector: ".marked span",
+                candidateTag: "span",
+                pair: """
+                    <li class="entry unmarked compact"><div class="group inner"><span></span></div></li>
+                    <li class="entry marked compact"><div class="group inner"><span></span></div></li>
+                    """
+            ),
             match("css.match.nth-child", selector: "li:nth-child(even)"),
             resize(
                 "layout.resize.grid-start",
@@ -44,16 +53,21 @@ enum DocumentBenchmarks {
         }
     }
 
-    private static func match(_ name: String, selector source: String) -> Benchmark {
+    private static func match(
+        _ name: String,
+        selector source: String,
+        candidateTag: String = "li",
+        pair: String = "<li></li><li class=marked></li>"
+    ) -> Benchmark {
         let rows = 1_024
         return Benchmark(name, units: rows, unit: "elements") {
-            let items = (0..<rows).map { $0.isMultiple(of: 2) ? "<li></li>" : "<li class=marked></li>" }
-                .joined()
+            let items = String(repeating: pair, count: rows / 2)
             let document = HTMLParser.parse("<ul>\(items)</ul>")
             guard let list = document.descendants.first(where: { $0.tag == "ul" }),
-                list.children.count == rows, let selector = ElementSelector(validating: source)
+                let selector = ElementSelector(validating: source)
             else { throw BenchmarkError.invalidResult(name) }
-            let candidates = list.children
+            let candidates = list.descendants.filter { $0.tag == candidateTag }
+            guard candidates.count == rows else { throw BenchmarkError.invalidResult(name) }
             let expected = stride(from: 1, to: rows, by: 2).map { candidates[$0] }
 
             return Trial {
