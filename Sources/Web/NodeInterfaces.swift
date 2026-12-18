@@ -87,13 +87,27 @@ struct NodeInterfaces {
             attributes.install(onDocument: interface, in: bridge)
         }
         let characterData = context.installHostInterface("CharacterData", inheriting: node) { interface in
+            bridge.installCharacterData(on: interface)
             bridge.installChildNodeMethods(on: interface, accepting: \.isCharacterData)
             bridge.installElementSiblings(on: interface, accepting: \.isCharacterData)
         }
-        text = context.installHostInterface("Text", inheriting: characterData) {
-            bridge.installAssignedSlot(on: $0, text: true)
+        func constructor(_ name: String, tag: String) -> JSHostInterface {
+            context.installHostInterface(name, length: 0, inheriting: characterData) {
+                [weak bridge] object, arguments in
+                guard let bridge else { return }
+                let data: DOMString
+                switch arguments.first {
+                case nil, .undefined?: data = ""
+                case let value?: data = try bridge.context.domString(value)
+                }
+                _ = bridge.wrapNewNode(Node(tag: tag, domData: data), using: object)
+            }
         }
-        comment = context.installHostInterface("Comment", inheriting: characterData)
+        let textInterface = constructor("Text", tag: "#text")
+        bridge.installAssignedSlot(on: textInterface, text: true)
+        bridge.installText(on: textInterface)
+        text = textInterface.prototype
+        comment = constructor("Comment", tag: "#comment").prototype
         element = context.installHostInterface(
             "Element",
             inheriting: node,

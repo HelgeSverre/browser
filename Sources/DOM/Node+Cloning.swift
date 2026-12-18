@@ -31,7 +31,7 @@ extension Node {
                 tag: source.tag,
                 namespace: source.namespace,
                 attributes: source.attributeList,
-                data: source.data
+                domData: source.domData
             )
             copy.ownerDocument = document
             copy.checkedState = source.checkedState

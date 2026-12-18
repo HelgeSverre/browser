@@ -42,26 +42,22 @@ private final class AttributeView {
         interface.getter("ownerElement") { [weak bridge] receiver in
             try bridge?.wrap(from(receiver).owner) ?? .null
         }
-        for key in ["value", "nodeValue", "textContent"] {
-            interface.accessor(
-                key,
-                get: { .domString(try from($0).value) },
-                set: { [weak bridge] receiver, input in
-                    guard let bridge else { return }
-                    let attr = try from(receiver)
-                    let text: DOMString
-                    if key != "value", case .null = input {
-                        text = ""
-                    } else {
-                        text = try bridge.context.domString(input)
-                    }
-                    if let owner = attr.owner {
-                        bridge.changeAttribute(attr.name, on: owner, to: text)
-                    } else {
-                        attr.detachedValue = text
-                    }
-                }
-            )
+        interface.accessor(
+            "value",
+            get: AttributeInterfaces.value,
+            set: { [weak bridge] receiver, input in
+                guard let bridge else { return }
+                let attr = try from(receiver)
+                try attr.setValue(bridge.context.domString(input), in: bridge)
+            }
+        )
+    }
+
+    func setValue(_ value: DOMString, in bridge: ScriptBridge) {
+        if let owner {
+            bridge.changeAttribute(name, on: owner, to: value)
+        } else {
+            detachedValue = value
         }
     }
 }
@@ -157,6 +153,14 @@ final class AttributeInterfaces {
 
     static func ownerDocument(of receiver: JSValue) throws -> Node? {
         try AttributeView.from(receiver).document
+    }
+
+    static func value(of receiver: JSValue) throws -> JSValue {
+        .domString(try AttributeView.from(receiver).value)
+    }
+
+    static func setValue(_ value: DOMString, of receiver: JSValue, in bridge: ScriptBridge) throws {
+        try AttributeView.from(receiver).setValue(value, in: bridge)
     }
 
     static func matches(_ lhs: JSValue, _ rhs: JSValue, byValue: Bool) throws -> Bool {

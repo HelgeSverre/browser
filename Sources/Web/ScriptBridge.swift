@@ -541,23 +541,17 @@ final class ScriptBridge {
             installDocument(on: object, for: node, origin: origin, address: address)
             return .object(object)
         }
-        if node.tag == "#doctype" { return .object(object) }
-        let setText: (JSValue) -> Void = { [weak self] value in
-            let text = value.description
-            if node.tag == "style" {
-                self?.authorSheets.resetRules(in: node)
-                self?.styleSheetObjects[ObjectIdentifier(node)] = nil
-            }
-            node.textContent = text
-            self?.needsLayout = true
-        }
-        if node.htmlInterface != .webHTMLScriptElement {
-            object.defineAccessor("textContent", getter: { .string(node.textContent) }, setter: setText)
-        }
         guard node.isElement else { return .object(object) }
         if node.isStyleSheetOwner {
             if node.namespace == .html {
-                object.defineAccessor("innerText", getter: { .string(node.textContent) }, setter: setText)
+                object.defineThrowingAccessor(
+                    "innerText",
+                    getter: { .domString(node.domTextContent) },
+                    setter: { [weak self] value in
+                        guard let self else { return }
+                        try setTextContent(context.domString(value), on: node)
+                    }
+                )
             }
             installStyleSheet(on: object, node: node)
         }

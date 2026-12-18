@@ -89,29 +89,45 @@ extension ScriptBridge {
         }
     }
 
-    func installNodeValues(on object: JSObject, node: Node) {
-        if node.tag == "#document" || node.tag == "#doctype" {
-            object.defineAccessor("textContent", getter: { .null }, setter: { _ in })
-        }
-        guard node.isCharacterData else {
-            object.defineAccessor("nodeValue", getter: { .null })
-            return
-        }
-        let setData: (JSValue) -> Void = { [weak self, weak node] value in
-            guard let node else { return }
-            let data: String
-            if case .null = value {
-                data = ""
-            } else {
-                data = value.description
+    func installNodeValues(on prototype: JSHostInterface) {
+        for key in ["nodeValue", "textContent"] {
+            func applies(to node: Node) -> Bool {
+                node.isCharacterData || (key == "textContent" && (node.isElement || node.isDocumentFragment))
             }
-            guard node.data != data else { return }
-            node.data = data
-            self?.needsLayout = true
+            prototype.accessor(
+                key,
+                get: { [weak self] receiver in
+                    guard let self else { return .undefined }
+                    guard let node = try treeNode(from: receiver) else {
+                        return try AttributeInterfaces.value(of: receiver)
+                    }
+                    return applies(to: node) ? .domString(node.domTextContent) : .null
+                },
+                set: { [weak self] receiver, value in
+                    guard let self else { return }
+                    let node = try treeNode(from: receiver)
+                    let text: DOMString
+                    switch value {
+                    case .null, .undefined: text = ""
+                    default: text = try context.domString(value)
+                    }
+                    guard let node else {
+                        return try AttributeInterfaces.setValue(text, of: receiver, in: self)
+                    }
+                    if applies(to: node) { setTextContent(text, on: node) }
+                }
+            )
         }
-        object.defineAccessor("data", getter: { .string(node.data) }, setter: setData)
-        object.defineAccessor("nodeValue", getter: { .string(node.data) }, setter: setData)
-        object.defineAccessor("length", getter: { .number(Double(node.data.utf16.count)) })
+    }
+
+    func setTextContent(_ text: DOMString, on node: Node) {
+        if node.tag == "style" {
+            authorSheets.resetRules(in: node)
+            styleSheetObjects[ObjectIdentifier(node)] = nil
+        }
+        node.domTextContent = text
+        needsLayout = true
+        if node.tag == "script" { prepareInsertedScript(node) }
     }
 
     func nodeName(of node: Node) -> String {

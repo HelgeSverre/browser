@@ -265,7 +265,7 @@ extension Node {
                 && same(doctypeIdentifiers?.publicID ?? "", other.doctypeIdentifiers?.publicID ?? "")
                 && same(doctypeIdentifiers?.systemID ?? "", other.doctypeIdentifiers?.systemID ?? "")
         case "#text", "#comment":
-            return same(data, other.data)
+            return domData == other.domData
         case "#document-fragment":
             return (shadowOptions == nil) == (other.shadowOptions == nil)
         case "#document":

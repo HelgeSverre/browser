@@ -138,7 +138,7 @@ extension ScriptBridge {
                 guard let self else { return .undefined }
                 let owner = try wrappedParent(receiver, as: .document)
                 guard let value = arguments.first else { throw JSError.type("Missing text") }
-                let node = Node(tag: tag, data: try context.string(value))
+                let node = Node(tag: tag, domData: try context.domString(value))
                 node.ownerDocument = owner
                 return wrapNewNode(node)
             }

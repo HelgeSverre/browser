@@ -89,6 +89,59 @@ import Testing
         )
     }
 
+    @Test func characterDataEditsUseUTF16AfterArgumentConversion() async throws {
+        try await check(
+            "",
+            #"""
+            const high = "\uD800", low = "\uDC07";
+            const text = new Text(high);
+            text.appendData({toString() { text.data = "x" + high; return low; }});
+            check(text.length === 3 && text.substringData(2, -1) === low, "append after conversion");
+            text.insertData(2, "!");
+            check(text.data === "x" + high + "!" + low, "insert between surrogates");
+            text.deleteData(2, 1);
+            check(text.data === "x" + high + low, "rejoin");
+            check(rejects("IndexSizeError", () => text.replaceData(1, 0,
+              {toString() { text.data = ""; return low; }})) && text.length === 0, "live bounds");
+            const attr = document.createAttribute("a");
+            const content = Object.getOwnPropertyDescriptor(Node.prototype, "textContent");
+            content.set.call(attr, high);
+            check(attr.value === high && content.get.call(attr) === high, "attribute");
+            """#
+        )
+    }
+
+    @Test func textNodeBoundariesPreserveUTF16ThroughCloningAndNormalization() async throws {
+        try await check(
+            "<i></i>",
+            #"""
+            const high = "\uD83D", low = "\uDE00", pair = high + low;
+            const parent = root.firstChild;
+            parent.textContent = {toString() { return pair; }};
+            const first = parent.firstChild, last = first.splitText(1);
+            check(first.data === high && last.nodeValue === low && first.wholeText === pair &&
+              root.textContent === pair, "split");
+            const comment = document.createComment(high);
+            parent.append(comment, low);
+            const copy = root.cloneNode(true);
+            check(copy.isEqualNode(root) && copy.firstChild.firstChild.data === high &&
+              copy.textContent === pair + low && !comment.isEqualNode(new Comment("\uFFFD")), "clone");
+            const observer = new MutationObserver(() => {});
+            observer.observe(parent, {subtree:true, childList:true, characterDataOldValue:true});
+            root.normalize();
+            const records = observer.takeRecords();
+            check(first.data === pair && first.nextSibling === comment && last.parentNode === null &&
+              records[0].oldValue === high && records[1].removedNodes[0] === last, "normalize");
+            comment.data = undefined;
+            check(comment.data === "undefined", "non-nullable data");
+            comment.nodeValue = undefined;
+            check(comment.data === "", "nullable nodeValue");
+            check(rejects("TypeError", () => Text.prototype.splitText.call(comment, 0)) &&
+              rejects("TypeError", () => CharacterData.prototype.appendData.call(parent, "")), "receiver");
+            """#
+        )
+    }
+
     @Test func nodeEqualityDistinguishesNamesAndCharacterData() async throws {
         try await check(
             "<i title=é></i>",

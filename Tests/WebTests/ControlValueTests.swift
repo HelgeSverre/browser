@@ -378,6 +378,35 @@ import Web
         #expect(page.title == "false,reset,true,true,false,true,false,reset,true")
     }
 
+    @Test func textAreaDefaultsPreserveDirectTextUntilFormEntryCreation() async throws {
+        let page = Page(
+            html: #"""
+                <form><textarea name="field"></textarea></form>
+                <script>
+                const form = document.forms[0], area = form.elements[0];
+                const high = "\uD834", low = "\uDD1E";
+                area.defaultValue = low + "\r\n";
+                const checks = [area.firstChild.data === low + "\r\n", area.value === low + "\n"];
+                area.value = "dirty";
+                const nested = document.createElement("i");
+                nested.textContent = "inner";
+                area.append(nested, high);
+                area.firstChild.replaceData(0, 1, high);
+                checks.push(area.defaultValue === high + "\r\n" + high, area.value === "dirty");
+                form.reset();
+                checks.push(area.value === high + "\n" + high,
+                  new FormData(form).get("field") === "\uFFFD\n\uFFFD");
+                document.title = checks.join();
+                </script>
+                """#,
+            url: URL(string: "https://example.org/")!
+        )
+        defer { page.close() }
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "true,true,true,true,true,true")
+    }
+
     @Test func programmaticValuesSurviveChangesToTheirDefaultsWithoutUserEvents() async throws {
         let page = Page(
             html: #"""

@@ -52,11 +52,11 @@ extension Node {
     package var defaultControlValue: DOMString {
         get {
             guard tag == "textarea" else { return attributeList[dom: QualifiedName("value")] ?? "" }
-            return .unicode(childTextContent)
+            return domChildTextContent
         }
         set {
             if tag == "textarea" {
-                textContent = newValue.text
+                domTextContent = newValue
             } else {
                 updateAttribute(QualifiedName("value"), value: newValue)
             }

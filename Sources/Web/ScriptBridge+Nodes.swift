@@ -5,7 +5,6 @@ import Networking
 
 extension ScriptBridge {
     func installNodeOperations(on object: JSObject, node: Node) {
-        installNodeValues(on: object, node: node)
         object.defineHostFunction("removeChild") { [weak self, weak node] arguments in
             guard let self, let node else { return .undefined }
             let child = try wrappedNode(from: arguments.first)
@@ -29,6 +28,14 @@ extension ScriptBridge {
 
     func installNodePrototype(on prototype: JSHostInterface) {
         installNodeTraversal(on: prototype)
+        installNodeValues(on: prototype)
+        prototype.method("normalize", length: 0) { [weak self] receiver, _ in
+            guard let self else { return .undefined }
+            if let node = try treeNode(from: receiver), try node.normalize(step: context.hostIterationStep) {
+                needsLayout = true
+            }
+            return .undefined
+        }
         prototype.getter("baseURI") { [weak self] receiver in
             guard let self else { return .undefined }
             let owner =
@@ -167,26 +174,32 @@ extension ScriptBridge {
     /// Web IDL string conversion may reparent the receiver. Finish it before
     /// checking for a parent or allocating text wrappers for an insertion.
     private func insertionNodes(_ arguments: [JSValue], relativeTo child: Node? = nil) throws -> [Node] {
-        let converted = try arguments.map { value -> JSValue in
+        enum Item {
+            case node(JSValue)
+            case text(DOMString)
+        }
+        let converted = try arguments.map { value -> Item in
             try context.hostIterationStep()
             if case .object(let object) = value,
                 nodes[ObjectIdentifier(object)] != nil || AttributeInterfaces.isAttribute(value)
             {
-                return value
+                return .node(value)
             }
-            return .string(try context.string(value))
+            return .text(try context.domString(value))
         }
         if let child, child.parent == nil { return [] }
-        return try converted.map { value in
-            if case .string(let data) = value {
-                let text = Node(tag: "#text", data: data.text)
+        return try converted.map { item in
+            switch item {
+            case .text(let data):
+                let text = Node(tag: "#text", domData: data)
                 _ = wrapNewNode(text)
                 return text
+            case .node(let value):
+                guard let node = try treeNode(from: value) else {
+                    throw JSHostException("HierarchyRequestError", "Cannot insert an attribute")
+                }
+                return node
             }
-            guard let node = try treeNode(from: value) else {
-                throw JSHostException("HierarchyRequestError", "Cannot insert an attribute")
-            }
-            return node
         }
     }
 

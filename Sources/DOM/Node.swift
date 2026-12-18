@@ -163,17 +163,19 @@ public final class Node: DOMEventTarget {
         return event.type == "load" ? nil : documentWindow
     }
 
-    /// Character data for text and comment nodes.
+    /// Scalar projection for parsers, layout and rendering.
     public var data: String {
+        get { domData.text }
+        set { domData = .unicode(newValue) }
+    }
+
+    package var domData: DOMString {
         didSet {
             if tag == "#text", let parent, parent.tag == "textarea", parent.valueState == nil {
                 parent.clampTextSelection()
             }
-            guard oldValue != data else { return }
-            nodeDocument?.selectorRevision &+= 1
-            queueMutation(
-                DOMMutation(type: .characterData, target: self, oldValue: .unicode(oldValue))
-            )
+            if oldValue != domData { nodeDocument?.selectorRevision &+= 1 }
+            queueMutation(DOMMutation(type: .characterData, target: self, oldValue: oldValue))
         }
     }
 
@@ -186,18 +188,27 @@ public final class Node: DOMEventTarget {
         self.init(tag: tag, namespace: namespace, attributes: AttributeList(attributes), data: data)
     }
 
-    package init(
+    package convenience init(
         tag: String,
         namespace: NodeNamespace = .html,
         attributes: AttributeList,
         data: String = ""
+    ) {
+        self.init(tag: tag, namespace: namespace, attributes: attributes, domData: .unicode(data))
+    }
+
+    package init(
+        tag: String,
+        namespace: NodeNamespace = .html,
+        attributes: AttributeList = AttributeList(),
+        domData: DOMString
     ) {
         self.tag = tag
         self.namespace = namespace
         self.isElement = !tag.hasPrefix("#")
         self.attributeList = attributes
         self.children = []
-        self.data = data
+        self.domData = domData
         super.init()
         checkedState.checked = namespace == .html && tag == "input" && attributes["checked"] != nil
         selected = namespace == .html && tag == "option" && attributes["selected"] != nil
@@ -674,35 +685,44 @@ public final class Node: DOMEventTarget {
     }
 
     /// The DOM child text content includes only direct Text children, in tree order.
-    package var childTextContent: String {
-        children.lazy.filter { $0.tag == "#text" }.map(\.data).joined()
+    package var childTextContent: String { domChildTextContent.text }
+
+    package var domChildTextContent: DOMString {
+        var result = DOMString.Builder()
+        for child in children where child.tag == "#text" { result.append(child.domData) }
+        return result.value
     }
 
     /// The concatenated text descendants. Setting it replaces existing children
     /// with one text node, matching the useful DOM-facing `textContent` shape.
     public var textContent: String {
+        get { domTextContent.text }
+        set { domTextContent = .unicode(newValue) }
+    }
+
+    package var domTextContent: DOMString {
         get {
             if tag == "#text" || tag == "#comment" {
-                return data
+                return domData
             }
-            var result = ""
+            var result = DOMString.Builder()
             var pending = Array(children.reversed())
             while let node = pending.popLast() {
                 if node.tag == "#text" {
-                    result += node.data
+                    result.append(node.domData)
                 } else if node.tag != "#comment" {
                     pending.append(contentsOf: node.children.reversed())
                 }
             }
-            return result
+            return result.value
         }
         set {
             if tag == "#text" || tag == "#comment" {
-                data = newValue
+                domData = newValue
                 return
             }
             updateChildren(
-                adding: newValue.isEmpty ? [] : [Node(tag: "#text", data: newValue)],
+                adding: newValue == "" ? [] : [Node(tag: "#text", domData: newValue)],
                 removing: children
             )
         }
