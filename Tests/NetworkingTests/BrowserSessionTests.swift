@@ -422,7 +422,7 @@ final class BrowserSessionTests: XCTestCase {
         let parent = ClientHintPolicy(url: other)
         let frame = ClientHintPolicy(
             url: first,
-            inherited: parent.inherited(for: first, allow: nil, src: first)
+            container: parent.container(allow: nil, src: first)
         )
         _ = try await session.fetch(clear, topLevel: first, clientHints: ClientHintContext(policy: frame))
         let retained = try await session.navigate(to: first)

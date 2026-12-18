@@ -127,16 +127,15 @@ final class FrameNavigation {
                     inheritedBaseURL: baseURL
                 )
                 let hints = policy.network?.clientHints ?? .navigation
-                let inheritedHints = hints.policy?.inherited(
-                    for: response.url,
+                let hintContainer = hints.policy?.container(
                     allow: allow,
                     src: declaredSource,
-                    opaque: context.sandboxedOrigin
+                    sandboxed: context.sandboxedOrigin
                 )
                 try await child.prepare(
                     response: response,
                     inheritedPolicy: inheritedPolicy,
-                    inheritedHints: inheritedHints,
+                    hintContainer: hintContainer,
                     session: session,
                     viewport: viewport,
                     screen: screen,

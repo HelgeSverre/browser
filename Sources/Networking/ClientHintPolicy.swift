@@ -4,9 +4,19 @@ import Network
 /// The client-hint subset of a document's Permissions Policy. A frame inherits
 /// a decision per feature, then applies its own declarations to each request.
 package struct ClientHintPolicy: Sendable {
-    package struct Inheritance: Sendable {
-        fileprivate var enabled: Set<String> = []
-        fileprivate var firstPartyOrigin: HTTPOrigin?
+    /// Keep the container's declaration until the response has established
+    /// the document origin, including any sandbox imposed by CSP.
+    package struct Container: Sendable {
+        fileprivate let parent: ClientHintPolicy
+        fileprivate let allow: String?
+        fileprivate let src: WindowOrigin
+
+        /// An iframe's JS policy reflects its attributes before any navigation.
+        package var declaredPolicy: ClientHintPolicy { ClientHintPolicy(origin: src, container: self) }
+    }
+
+    package func container(allow: String?, src: URL, sandboxed: Bool = false) -> Container {
+        Container(parent: self, allow: allow, src: WindowOrigin(src, sandboxed: sandboxed))
     }
 
     private static let highEntropy = "ch-ua-high-entropy-values"
@@ -16,21 +26,39 @@ package struct ClientHintPolicy: Sendable {
         return features
     }()
 
-    private let origin: HTTPOrigin?
-    private let isLocalFile: Bool
-    private let inherited: Inheritance?
+    private let origin: WindowOrigin
+    private let inherited: Set<String>?
     private var declarations: [String: Allowlist] = [:]
+    package let isFirstParty: Bool
 
     package init(
         url: URL,
         permissionsPolicy: [String] = [],
-        inherited: Inheritance? = nil,
+        container: Container? = nil,
         opaque: Bool = false
     ) {
-        origin = opaque ? nil : HTTPOrigin(url)
-        isLocalFile = url.isFileURL && !opaque
-        self.inherited = inherited
-        guard let origin, let fields = StructuredField.dictionary(permissionsPolicy) else { return }
+        self.init(
+            origin: WindowOrigin(url, sandboxed: opaque),
+            permissionsPolicy: permissionsPolicy,
+            container: container
+        )
+    }
+
+    package init(origin: WindowOrigin, permissionsPolicy: [String] = [], container: Container? = nil) {
+        self.origin = origin
+        if let container {
+            let parent = container.parent
+            isFirstParty = parent.isFirstParty && parent.origin == origin
+            // A declared opaque 'src' matches an opaque child. A tuple 'src'
+            // cannot match a child made opaque only by its response policy.
+            let declared =
+                container.src.httpOrigin == nil && origin.httpOrigin == nil ? origin : container.src
+            inherited = parent.enabledFeatures(for: origin, allow: container.allow, src: declared)
+        } else {
+            isFirstParty = origin.httpOrigin != nil
+            inherited = nil
+        }
+        guard let fields = StructuredField.dictionary(permissionsPolicy) else { return }
         fields: for (feature, member) in fields where Self.defaults[feature] != nil {
             var list = Allowlist()
             for item in member.items {
@@ -49,70 +77,62 @@ package struct ClientHintPolicy: Sendable {
         }
     }
 
-    package var isFirstParty: Bool {
-        guard let origin else { return false }
-        return inherited == nil || inherited?.firstPartyOrigin == origin
-    }
-
-    package var allowsHighEntropyValues: Bool {
-        // A secure local file has no HTTP origin. The JS-only feature still
-        // defaults to * unless its embedding context denied it.
-        guard let origin else { return isLocalFile && inherited?.enabled.contains(Self.highEntropy) != false }
-        return allows(Self.highEntropy, for: origin)
-    }
+    package var allowsHighEntropyValues: Bool { allowsFeature(Self.highEntropy) }
 
     /// Permissions Policy §7.2. Expose feature names once, even when several
     /// request fields share their policy. A field name is not a feature name.
     package static let features = defaults.keys.sorted()
 
     package func allowsFeature(_ feature: String, for target: HTTPOrigin? = nil) -> Bool {
-        guard Self.defaults[feature] != nil, let target = target ?? origin else { return false }
-        return allows(feature, for: target)
+        guard let unrestricted = Self.defaults[feature], inherited?.contains(feature) != false else {
+            return false
+        }
+        let target = target.map(WindowOrigin.tuple) ?? origin
+        if let list = declarations[feature] { return list.matches(target) }
+        return unrestricted || origin == target
     }
 
     package func allowlist(for feature: String) -> [String] {
-        guard let origin, allowsFeature(feature) else { return [] }
+        guard allowsFeature(feature) else { return [] }
         guard let list = declarations[feature] else {
-            return Self.defaults[feature] == true ? ["*"] : [origin.serialized]
+            return Self.defaults[feature] == true ? ["*"] : origin.httpOrigin.map { [$0.serialized] } ?? []
         }
         if list.all { return ["*"] }
         var seen = Set<String>()
-        let entries = list.origins.map(\.serialized) + list.expressions.map(\.source)
+        let entries = list.origins.compactMap { $0.httpOrigin?.serialized } + list.expressions.map(\.source)
         return entries.filter { seen.insert($0).inserted }
     }
 
     package func allows(_ hint: ClientHint, for target: URL) -> Bool {
         guard let target = HTTPOrigin(target) else { return false }
-        return allows(hint.featureName, for: target)
+        return allows(hint, for: target)
+    }
+
+    /// A permission for a local JS API cannot delegate HTTP hints from a
+    /// document that has no HTTP origin.
+    func allows(_ hint: ClientHint, for target: HTTPOrigin) -> Bool {
+        origin.httpOrigin != nil && allowsFeature(hint.featureName, for: target)
     }
 
     /// A redirect can move an image to a permitted origin. Keep candidate
     /// widths distinct until the destination is known unless all are denied.
     package func allowsAnyOrigin(_ hint: ClientHint) -> Bool {
         let feature = hint.featureName
-        guard origin != nil, inherited?.enabled.contains(feature) != false else { return false }
+        guard origin.httpOrigin != nil, inherited?.contains(feature) != false else { return false }
         guard let list = declarations[feature] else { return true }
         return list.all || !list.origins.isEmpty || !list.expressions.isEmpty
     }
 
-    private func allows(_ feature: String, for target: HTTPOrigin) -> Bool {
-        guard let origin, inherited?.enabled.contains(feature) != false else { return false }
-        if let list = declarations[feature] { return list.matches(target) }
-        return Self.defaults[feature] == true || origin == target
-    }
-
     /// Permissions Policy §§9.7–9.8. The parent's explicit policy must allow
     /// both origins. Only the container falls back to the feature's default.
-    package func inherited(for target: URL, allow: String?, src: URL, opaque: Bool = false) -> Inheritance {
-        var result = Inheritance()
-        guard !opaque, let origin, let child = HTTPOrigin(target) else { return result }
-        if isFirstParty, origin == child { result.firstPartyOrigin = origin }
-        let container = directives(allow ?? "", origin: origin, src: src)
+    private func enabledFeatures(for child: WindowOrigin, allow: String?, src: WindowOrigin) -> Set<String> {
+        var result = Set<String>()
+        let container = directives(allow ?? "", src: src)
         for (feature, unrestricted) in Self.defaults {
-            guard inherited?.enabled.contains(feature) != false else { continue }
+            guard inherited?.contains(feature) != false else { continue }
             if let list = declarations[feature], !list.matches(origin) || !list.matches(child) { continue }
             if container[feature]?.matches(child) ?? (unrestricted || origin == child) {
-                result.enabled.insert(feature)
+                result.insert(feature)
             }
         }
         return result
@@ -121,9 +141,9 @@ package struct ClientHintPolicy: Sendable {
     /// Client Hints Infrastructure §3.4. Metadata can add concrete origins,
     /// never a wildcard. It does not update the session's Accept-CH cache.
     package mutating func applyDelegateCH(_ value: String) -> Set<ClientHint> {
-        guard let origin else { return [] }
+        guard origin.httpOrigin != nil else { return [] }
         var requested: Set<ClientHint> = []
-        for (name, targets) in directives(value, origin: origin, src: nil) {
+        for (name, targets) in directives(value, src: nil) {
             guard let hint = ClientHint(rawValue: name) else { continue }
             let feature = hint.featureName
             var list = declarations[feature] ?? Allowlist(all: hint.isDefault, origins: [origin])
@@ -138,9 +158,8 @@ package struct ClientHintPolicy: Sendable {
 
     /// Permissions Policy §9.3. A bare iframe directive names the declared
     /// src origin, which can differ from the final origin after redirects.
-    private func directives(_ value: String, origin: HTTPOrigin, src: URL?) -> [String: Allowlist] {
+    private func directives(_ value: String, src: WindowOrigin?) -> [String: Allowlist] {
         var result: [String: Allowlist] = [:]
-        let declared = src.flatMap(HTTPOrigin.init)
         for clause in value.utf8.split(separator: 0x3B) {
             let tokens = clause.split { $0 == 0x20 || $0 == 0x09 || $0 == 0x0A || $0 == 0x0C || $0 == 0x0D }
             guard let first = tokens.first, first.allSatisfy({ $0 < 128 }) else { continue }
@@ -149,19 +168,19 @@ package struct ClientHintPolicy: Sendable {
             let recognized = src == nil ? ClientHint(rawValue: name) != nil : Self.defaults[name] != nil
             guard recognized, result[name] == nil else { continue }
             var list = Allowlist()
-            if tokens.count == 1, let declared { list.origins.append(declared) }
+            if tokens.count == 1, let src { list.origins.append(src) }
             for token in tokens.dropFirst() {
                 let source = String(decoding: token, as: UTF8.self)
                 switch source.lowercased() {
                 case "*": list.all = true
                 case "'self'": list.origins.append(origin)
                 case "'src'":
-                    if let declared { list.origins.append(declared) }
+                    if let src { list.origins.append(src) }
                 default:
                     if let url = URL(string: source), url.user == nil, url.password == nil,
                         let target = HTTPOrigin(url), !target.hostname.contains("*")
                     {
-                        list.origins.append(target)
+                        list.origins.append(.tuple(target))
                     }
                 }
             }
@@ -172,11 +191,13 @@ package struct ClientHintPolicy: Sendable {
 
     private struct Allowlist: Sendable {
         var all = false
-        var origins: [HTTPOrigin] = []
+        var origins: [WindowOrigin] = []
         var expressions: [Source] = []
 
-        func matches(_ target: HTTPOrigin) -> Bool {
-            all || origins.contains(target) || expressions.contains { $0.matches(target) }
+        func matches(_ target: WindowOrigin) -> Bool {
+            if all || origins.contains(target) { return true }
+            guard let http = target.httpOrigin else { return false }
+            return expressions.contains { $0.matches(http) }
         }
     }
 
@@ -215,10 +236,12 @@ package struct ClientHintPolicy: Sendable {
             } else if target.port != nil {
                 return false
             }
+            // A literal IPv4 entry can name an exact Permissions Policy origin.
+            // Wildcard and suffix matching still require a domain.
+            if host == target.hostname { return true }
             guard !target.hostname.contains(":"), IPv4Address(target.hostname) == nil else { return false }
             if host == "*" { return true }
-            if host.hasPrefix("*.") { return target.hostname.hasSuffix(host.dropFirst()) }
-            return target.hostname == host
+            return host.hasPrefix("*.") && target.hostname.hasSuffix(host.dropFirst())
         }
     }
 }

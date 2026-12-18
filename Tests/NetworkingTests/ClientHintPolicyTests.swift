@@ -41,6 +41,7 @@ struct ClientHintPolicyTests {
             permissionsPolicy: [
                 #"ch-dpr=("http://media.example.test" "https://cdn.test:*" "https://*.*.test")"#,
                 #"ch-ua-arch=("https://*:8443")"#,
+                #"ch-ua-bitness=("http://127.0.0.1:8000")"#,
             ]
         )
         let otherPort = URL(string: "https://cdn.test:8443/")!
@@ -51,13 +52,16 @@ struct ClientHintPolicyTests {
         }
         #expect(policy.allows(high, for: otherPort))
         #expect(!policy.allows(high, for: peer))
+        #expect(policy.allows(.uaBitness, for: URL(string: "http://127.0.0.1:8000")!))
+        #expect(!policy.allows(.uaBitness, for: URL(string: "http://127.0.0.1:8001")!))
+        #expect(!policy.allows(high, for: URL(string: "https://127.0.0.1:8443")!))
     }
 
     @Test func firstPartyStatusRequiresAnUnbrokenChainOfSameOriginFrames() {
         let root = ClientHintPolicy(url: page)
-        let child = ClientHintPolicy(url: page, inherited: root.inherited(for: page, allow: nil, src: page))
-        let cross = ClientHintPolicy(url: peer, inherited: child.inherited(for: peer, allow: nil, src: peer))
-        let nested = ClientHintPolicy(url: page, inherited: cross.inherited(for: page, allow: nil, src: page))
+        let child = ClientHintPolicy(url: page, container: root.container(allow: nil, src: page))
+        let cross = ClientHintPolicy(url: peer, container: child.container(allow: nil, src: peer))
+        let nested = ClientHintPolicy(url: page, container: cross.container(allow: nil, src: page))
         #expect(child.isFirstParty)
         #expect(!cross.isFirstParty)
         #expect(!nested.isFirstParty)
@@ -67,8 +71,8 @@ struct ClientHintPolicyTests {
     @Test func aFrameCanRestrictButNeverRestoreAnInheritedDenial() {
         let parent = ClientHintPolicy(url: page, permissionsPolicy: ["ch-ua-arch=(*)"])
         let allow = "ch-ua-arch; ch-ua-high-entropy-values 'none'"
-        let inherited = parent.inherited(for: peer, allow: allow, src: peer)
-        let child = ClientHintPolicy(url: peer, inherited: inherited)
+        let inherited = parent.container(allow: allow, src: peer)
+        let child = ClientHintPolicy(url: peer, container: inherited)
         #expect(child.allows(high, for: peer))
         #expect(!child.allows(high, for: page))
         #expect(child.allows(low, for: page))
@@ -76,23 +80,59 @@ struct ClientHintPolicyTests {
         let grandchild = ClientHintPolicy(
             url: third,
             permissionsPolicy: ["ch-ua-high-entropy-values=*"],
-            inherited: child.inherited(for: third, allow: "ch-ua-high-entropy-values *", src: third)
+            container: child.container(allow: "ch-ua-high-entropy-values *", src: third)
         )
         #expect(!grandchild.allowsHighEntropyValues)
 
         for denied in [
-            parent.inherited(for: peer, allow: nil, src: peer),
-            parent.inherited(for: peer, allow: allow, src: third),
-            parent.inherited(for: peer, allow: "ch-ua-arch 'self'; ch-ua-arch *", src: peer),
-            parent.inherited(for: peer, allow: "ch-ua-arch *", src: peer, opaque: true),
+            parent.container(allow: nil, src: peer),
+            parent.container(allow: allow, src: third),
+            parent.container(allow: "ch-ua-arch 'self'; ch-ua-arch *", src: peer),
         ] {
             let restricted = ClientHintPolicy(
                 url: peer,
                 permissionsPolicy: ["ch-ua-arch=*"],
-                inherited: denied
+                container: denied
             )
             #expect(!restricted.allows(high, for: peer))
         }
+    }
+
+    @Test func opaqueDocumentsSeparateLocalPermissionsFromNetworkDelegation() {
+        let feature = "ch-ua-high-entropy-values"
+        let root = ClientHintPolicy(url: page)
+        let sandbox = root.container(allow: "ch-ua-arch *", src: peer, sandboxed: true)
+        let child = ClientHintPolicy(
+            url: peer,
+            permissionsPolicy: ["\(feature)=(self), ch-ua-arch=*"],
+            container: sandbox,
+            opaque: true
+        )
+        #expect(child.allowsHighEntropyValues)
+        #expect(!child.allowsFeature(feature, for: HTTPOrigin(peer)))
+        #expect(!child.isFirstParty)
+        #expect(!child.allows(low, for: peer))
+        #expect(!child.allowsAnyOrigin(high))
+        #expect(!child.allows(high, for: peer))
+        let context = ClientHintContext(policy: child, requested: [high])
+        #expect(context.sent(for: peer, persisted: [low]).isEmpty)
+        #expect(context.available(for: peer).isEmpty)
+        let denied = ClientHintPolicy(
+            url: peer,
+            permissionsPolicy: ["\(feature)=()"],
+            container: sandbox,
+            opaque: true
+        )
+        #expect(!denied.allowsHighEntropyValues)
+        let nested = denied.container(allow: "\(feature) *", src: third, sandboxed: true)
+        #expect(!nested.declaredPolicy.allowsHighEntropyValues)
+        let explicit = ClientHintPolicy(
+            url: page,
+            permissionsPolicy: ["\(feature)=(self \"https://media.example.test\")"]
+        )
+        let container = explicit.container(allow: "\(feature) *", src: peer)
+        #expect(ClientHintPolicy(url: peer, container: container).allowsHighEntropyValues)
+        #expect(!ClientHintPolicy(url: peer, container: container, opaque: true).allowsHighEntropyValues)
     }
 
     @Test func delegatingARequestDoesNotGrantAChildWhenTheParentIsExcluded() {
@@ -101,13 +141,13 @@ struct ClientHintPolicyTests {
             permissionsPolicy: ["ch-ua-arch=(\"https://media.example.test\")"]
         )
         #expect(parent.allows(high, for: peer))
-        let inherited = parent.inherited(for: peer, allow: "ch-ua-arch *", src: peer)
-        #expect(!ClientHintPolicy(url: peer, inherited: inherited).allows(high, for: peer))
+        let inherited = parent.container(allow: "ch-ua-arch *", src: peer)
+        #expect(!ClientHintPolicy(url: peer, container: inherited).allows(high, for: peer))
 
         let defaults = ClientHintPolicy(url: page)
         #expect(!defaults.allows(high, for: peer))
-        let explicit = defaults.inherited(for: peer, allow: "ch-ua-arch 'SRC'", src: peer)
-        #expect(ClientHintPolicy(url: peer, inherited: explicit).allows(high, for: peer))
+        let explicit = defaults.container(allow: "ch-ua-arch 'SRC'", src: peer)
+        #expect(ClientHintPolicy(url: peer, container: explicit).allows(high, for: peer))
     }
 
     @Test func delegateCHAddsOnlyConcreteOriginsToTheRequestedFeature() {

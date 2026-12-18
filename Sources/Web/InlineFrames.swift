@@ -296,8 +296,8 @@ extension Page {
         policy.blobURLs = creator.blobURLs
         policy.network = creator.network?.snapshot()
         if let network = policy.network {
-            let inherited = network.clientHints.policy?.inherited(for: url, allow: element["allow"], src: url)
-            network.clientHints.policy = ClientHintPolicy(url: url, inherited: inherited)
+            let container = network.clientHints.policy?.container(allow: element["allow"], src: url)
+            network.clientHints.policy = ClientHintPolicy(origin: windowDocument.origin, container: container)
         }
         for node in elements where node.tag == "meta" { policy.applyParserPolicy(node) }
         baseHref = elements.firstBaseHref

@@ -3,26 +3,6 @@ import JavaScript
 import Networking
 import Synchronization
 
-enum WindowOrigin: Equatable, Sendable {
-    case tuple(HTTPOrigin)
-    case opaque(UUID)
-
-    init(_ url: URL, sandboxed: Bool) {
-        if !sandboxed, let origin = HTTPOrigin(url) {
-            self = .tuple(origin)
-        } else {
-            self = .opaque(UUID())
-        }
-    }
-
-    var httpOrigin: HTTPOrigin? {
-        if case .tuple(let origin) = self { return origin }
-        return nil
-    }
-
-    var serialized: String { httpOrigin?.serialized ?? "null" }
-}
-
 /// Browsing context identity survives document replacement. The only shared
 /// reference into a document is a weak link to its message destination.
 final class WindowIdentity: Sendable {
