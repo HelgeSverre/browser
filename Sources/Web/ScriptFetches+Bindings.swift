@@ -35,12 +35,13 @@ extension ScriptFetches {
                     streams: streams,
                     settings: settings
                 )
+                let client = settings()
                 try request.start(
                     promise,
                     with: self,
                     in: context,
-                    settings: settings(),
-                    defaultPolicy: referrerPolicy
+                    settings: client,
+                    defaultPolicy: referrerPolicy ?? client.policy.referrerPolicy
                 )
             } catch {
                 try context.reject(promise, because: error)

@@ -154,10 +154,12 @@ struct WorkerLoadingTests {
         let page = try await load(
             """
             const code = `
+              const original = origin;
+              self.origin = "shadow";
               let relative = false;
               try { new Request("./item"); relative = true; } catch {}
               fetch("https://scripts.example.test/api/data").then(r => r.status, e => e.name)
-                .then(result => postMessage(relative ? "relative" : origin + "|" + result));
+                .then(result => postMessage(relative ? "relative" : [original, origin, result].join("|")));
             `;
             const worker = new Worker(URL.createObjectURL(new Blob([code])));
             worker.onmessage = e => document.title = e.data;
@@ -166,7 +168,7 @@ struct WorkerLoadingTests {
         )
         let origin = policy == "sandbox allow-scripts" ? "null" : "https://scripts.example.test"
         let allowed = policy == "connect-src 'self'"
-        try await drain(page, until: origin + (allowed ? "|200" : "|TypeError"))
+        try await drain(page, until: origin + "|shadow" + (allowed ? "|200" : "|TypeError"))
         #expect(
             WorkerTransport.requests.withLock { $0.compactMap { $0.url?.path } }
                 == (allowed ? ["/api/data"] : [])
@@ -977,6 +979,9 @@ struct WorkerLoadingTests {
         #expect(requests.first?.value(forHTTPHeaderField: "Access-Control-Request-Method") == "PUT")
         #expect(requests.first?.value(forHTTPHeaderField: "Access-Control-Request-Headers") == nil)
         #expect(requests.last?.value(forHTTPHeaderField: "Access-Control-Request-Method") == "CUSTOM")
+        #expect(
+            requests.allSatisfy { $0.value(forHTTPHeaderField: "Referer") == "https://scripts.example.test/" }
+        )
     }
 
     @Test func requestStateAndUnsupportedModesRejectBeforeNetworking() async throws {

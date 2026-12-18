@@ -277,7 +277,13 @@ struct WorkerScript: Sendable {
         location.defineAccessor("origin") { .string(origin) }
         location.defineHostFunction("toString") { _ in .string(record.href) }
         context.globalObject.defineAccessor("location") { .object(location) }
-        context.globalObject.defineAccessor("origin") { .string(origin) }
+        // [Replaceable] shadows only the global property. The worker's client
+        // origin, location and network permissions stay bound to its script.
+        context.globalObject.defineAccessor(
+            "origin",
+            getter: { .string(origin) },
+            setter: { [weak context] value in context?.setGlobal("origin", value: value) }
+        )
     }
 
     func fetchModule(_ url: URL, from referrer: ModuleMap.Referrer) async throws -> Response {
