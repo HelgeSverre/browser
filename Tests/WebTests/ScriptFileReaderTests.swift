@@ -1,4 +1,5 @@
 import Foundation
+import JavaScript
 import Networking
 import Testing
 
@@ -66,6 +67,41 @@ struct ScriptFileReaderTests {
         try await drainImports(on: page, session: session)
         #expect(page.diagnostics.isEmpty)
         #expect(page.title == "2||AbortError|1||start|next|start|data:application/octet-stream;base64,|end")
+    }
+
+    @Test func aQueuedReadKeepsTheReaderAliveUntilItsEventsFinish() throws {
+        let context = JSContext()
+        let events = EventInterfaces(context: context)
+        let timers = ScriptTimers(now: { .now })
+        defer { withExtendedLifetime(events) { context.invalidate() } }
+        let streams = ScriptStreams.install(in: context)
+        _ = ScriptBlob.install(in: context, streams: streams)
+        ScriptFileReader.install(in: context, events: events, timers: timers, isWindow: true)
+        weak var reader: JSObject?
+        context.setHostFunction("track") { args in
+            if case .object(let object) = args.first { reader = object }
+            return .undefined
+        }
+        try autoreleasepool {
+            try context.evaluate(
+                """
+                let complete = false;
+                (() => {
+                  const reader = new FileReader();
+                  track(reader);
+                  reader.onload = () => complete = reader.result === "ok";
+                  reader.addEventListener("loadend", () => reader.result);
+                  reader.readAsText(new Blob(["ok"]));
+                })()
+                """
+            )
+            context.collectCycles()
+            #expect(reader != nil)
+            while timers.isDue { try timers.runNext(in: context) }
+            #expect(try context.evaluate("complete").description == "true")
+        }
+        context.collectCycles()
+        #expect(reader == nil)
     }
 
     @Test func workerSyncReadsUseTheSameBytesAndTextDecoding() async {
