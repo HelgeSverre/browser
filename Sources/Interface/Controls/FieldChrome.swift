@@ -129,12 +129,14 @@ final class FocusReportingField: NSTextField {
     }
 
     /// A system field is represented to assistive technology by its cell, so both are described.
-    func mirrorAccessibility(label: String, help: String? = nil) {
-        for element in [self, cell].compactMap({ $0 as (any NSAccessibilityProtocol)? }) {
-            element.setAccessibilityLabel(label)
-            if help != nil || element.accessibilityHelp() != nil {
-                element.setAccessibilityHelp(help)
-            }
-        }
+    func mirrorAccessibility(label: String) {
+        setAccessibilityLabel(label)
+        cell?.setAccessibilityLabel(label)
+    }
+
+    func mirrorAccessibility(label: String, help: String?) {
+        mirrorAccessibility(label: label)
+        setAccessibilityHelp(help)
+        cell?.setAccessibilityHelp(help)
     }
 }

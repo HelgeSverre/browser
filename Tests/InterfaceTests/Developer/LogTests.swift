@@ -644,6 +644,15 @@ struct LogComponentTests {
         #expect(field.intrinsicContentSize.height == 24)
         #expect(field.editor.accessibilityLabel() == "Filter messages")
         #expect(field.editor.accessibilityIdentifier() == "filter")
+        let help = "Escape clears the filter."
+        field.editor.setAccessibilityHelp(help)
+        field.editor.cell?.setAccessibilityHelp(help)
+        field.label = "Filter requests"
+        #expect(field.editor.accessibilityLabel() == field.label)
+        #expect(field.editor.cell?.accessibilityLabel() == field.label)
+        #expect(field.editor.accessibilityHelp() == help)
+        #expect(field.editor.cell?.accessibilityHelp() == help)
+
         var changes: [String] = []
         field.onChange = { changes.append($0) }
         let editor = NSTextView()
