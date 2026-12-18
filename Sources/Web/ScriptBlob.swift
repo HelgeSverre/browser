@@ -5,6 +5,28 @@ import JavaScript
 final class ScriptBlob: Sendable {
     let bytes: Data
     let type: String
+    private let file: FileInfo?
+
+    private struct FileInfo: Sendable {
+        let name: String
+        let lastModified: Double
+
+        static func require(_ receiver: JSValue) throws -> Self {
+            guard let file = try ScriptBlob.require(receiver).file else {
+                throw JSError.type("Expected a File")
+            }
+            return file
+        }
+
+        // Web IDL long long truncates and wraps modulo 2^64.
+        static func milliseconds(_ value: Double) -> Double {
+            guard value.isFinite else { return 0 }
+            let residue = value.rounded(.towardZero).truncatingRemainder(dividingBy: 0x1p64)
+            if residue >= 0x1p63 { return residue - 0x1p64 }
+            if residue < -0x1p63 { return residue + 0x1p64 }
+            return residue == 0 ? 0 : residue
+        }
+    }
 
     /// Convert the Web IDL union while iterating. A later part or an options
     /// getter can still change or detach a buffer before its bytes are copied.
@@ -44,22 +66,26 @@ final class ScriptBlob: Sendable {
         }
     }
 
-    private init(bytes: Data, type: String) {
+    private init(bytes: Data, type: String, file: FileInfo? = nil) {
+        self.file = file
         self.bytes = bytes
         self.type = type.utf8.allSatisfy { (0x20...0x7E).contains($0) } ? type.lowercased() : ""
     }
 
-    private convenience init(_ args: [JSValue], in context: JSContext) throws {
+    private convenience init(_ args: [JSValue], isFile: Bool = false, in context: JSContext) throws {
+        guard !isFile || args.count >= 2 else { throw JSError.type("File requires parts and a name") }
         var parts: [Part] = []
         switch args.first ?? .undefined {
-        case .undefined: break
+        case .undefined where !isFile: break
         case let input:
             let iterable = try context.forEachIterable(input) { parts.append(try Part($0, in: context)) }
             guard iterable else { throw JSError.type("Expected an iterable of Blob parts") }
         }
+        let name = isFile ? try context.string(args[1]) : nil
+        var lastModified: Double?
         var nativeEndings = false
         var type = ""
-        let options = args.dropFirst().first ?? .undefined
+        let options = args.dropFirst(isFile ? 2 : 1).first ?? .undefined
         switch options {
         case .undefined, .null: break
         case .object:
@@ -76,6 +102,13 @@ final class ScriptBlob: Sendable {
             case .undefined: break
             case let value: type = try context.string(value)
             }
+            // Inherited dictionary members are converted before FilePropertyBag's own member.
+            if isFile {
+                switch try context.property("lastModified", of: options) {
+                case .undefined: break
+                case let value: lastModified = FileInfo.milliseconds(try context.number(value))
+                }
+            }
         default: throw JSError.type("Invalid Blob options")
         }
         var bytes = Data()
@@ -83,7 +116,13 @@ final class ScriptBlob: Sendable {
             try context.hostIterationStep()
             bytes.append(try part.snapshot(in: context, nativeEndings: nativeEndings))
         }
-        self.init(bytes: bytes, type: type)
+        let file = name.map {
+            FileInfo(
+                name: $0,
+                lastModified: lastModified ?? (Date().timeIntervalSince1970 * 1000).rounded(.down)
+            )
+        }
+        self.init(bytes: bytes, type: type, file: file)
     }
 
     static func require(_ receiver: JSValue) throws -> ScriptBlob {
@@ -122,6 +161,14 @@ final class ScriptBlob: Sendable {
         interface.getter("size") { .number(Double(try require($0).bytes.count)) }
         interface.getter("type") { .string(try require($0).type) }
         let prototype = interface.prototype
+        let file = context.installHostInterface("File", length: 2, inheriting: prototype) {
+            [weak context] object, args in
+            guard let context else { throw JSError.host("Context closed") }
+            object.hostState = try ScriptBlob(args, isFile: true, in: context)
+        }
+        file.getter("name") { .string(try FileInfo.require($0).name) }
+        file.getter("lastModified") { .number(try FileInfo.require($0).lastModified) }
+
         interface.method("slice", length: 0) { [weak context] receiver, args in
             guard let context else { throw JSError.host("Context closed") }
             let blob = try require(receiver).slice(args, in: context)

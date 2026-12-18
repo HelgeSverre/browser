@@ -75,6 +75,25 @@ struct ScriptBlobTests {
         #expect(await worker.run("rejected") == .value("true"))
     }
 
+    @Test func filesInheritBlobReadsAndSlicesDropFileMetadata() async {
+        let worker = DedicatedWorkerRuntime()
+        defer { worker.terminate() }
+        let result = await worker.run(
+            #"""
+            const file = new File([new Blob(["ok"])], "a/\uD800", {type: "A/B", lastModified: -4.8});
+            const part = file.slice();
+            const getter = Object.getOwnPropertyDescriptor(File.prototype, "name").get;
+            function fails(f) { try { f(); } catch (error) { return error instanceof TypeError; } }
+            [file instanceof Blob, file instanceof File, file.name, file.size, file.type,
+             file.lastModified, part instanceof File, part instanceof Blob, fails(() => getter.call(part)),
+             fails(() => new File([])), fails(() => new File(undefined, "a"))].join("|")
+            """#
+        )
+        #expect(result == .value("true|true|a/�|2|a/b|-4|false|true|true|true|true"))
+        _ = await worker.run("let value; new Blob([file, part]).text().then(text => value = text)")
+        #expect(await worker.run("value") == .value("okok"))
+    }
+
     @Test func streamsReturnFreshReadersAndCloseAtEnd() async {
         let worker = DedicatedWorkerRuntime()
         defer { worker.terminate() }
