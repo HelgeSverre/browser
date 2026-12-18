@@ -53,9 +53,9 @@ private final class FlowPaint {
     }
 }
 
-/// CSS Position §2.2. A fixed box belongs to its nearest stacking context,
-/// even through floats, overflow clips and positioned ancestors with auto z-index.
-/// Plan just the contexts with fixed children, in tree order before float painting.
+/// CSS 2 Appendix E.2, steps 8–9. Nonnegative positioned descendants paint
+/// after in-flow content in their nearest stacking context. An auto z-index
+/// on a relative or absolute ancestor leaves them in the same context.
 struct PositionedOrder {
     private(set) var contexts: [ObjectIdentifier: [ObjectIdentifier]] = [:]
     private(set) var deferred: Set<ObjectIdentifier> = []
@@ -65,7 +65,6 @@ struct PositionedOrder {
         while let context = remaining.popLast() {
             var pending = [(box: Box, allowStatic: Bool)]()
             var entries = [(id: ObjectIdentifier, level: Int)]()
-            var hasFixed = false
             func descend(_ box: Box) {
                 for child in box.children.reversed() {
                     pending.append((child, box.allowsStaticIndex))
@@ -86,10 +85,9 @@ struct PositionedOrder {
                 }
                 if let level = level ?? (isolates ? 0 : nil), level >= 0 {
                     entries.append((ObjectIdentifier(box), level))
-                    if box.positioning == .fixed { hasFixed = true }
                 }
             }
-            guard hasFixed else { continue }
+            guard !entries.isEmpty else { continue }
             let order = entries.sorted { $0.level < $1.level }.map(\.id)
             contexts[ObjectIdentifier(context)] = order
             deferred.formUnion(order)
