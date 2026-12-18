@@ -22,7 +22,7 @@ package struct HTTPOrigin: Equatable, Sendable {
     }
 }
 
-/// The supported Fetch methods and the optional UTF-8 body of a string POST.
+/// The supported Fetch methods and the optional buffered body of a POST.
 package enum FetchMethod: Sendable {
     case get
     case head
@@ -104,8 +104,11 @@ struct ScriptRequest {
             request.setValue(origin.serialized, forHTTPHeaderField: "Origin")
             if let body {
                 request.httpBody = body
-                if request.value(forHTTPHeaderField: "Content-Type") == nil {
-                    request.setValue(FetchHeader.textContentType, forHTTPHeaderField: "Content-Type")
+                if !body.isEmpty, request.value(forHTTPHeaderField: "Content-Type") == nil {
+                    // URLSession otherwise labels nonempty untyped bytes as
+                    // application/x-www-form-urlencoded. It sends an empty
+                    // field on the wire when no media type was specified.
+                    request.setValue("", forHTTPHeaderField: "Content-Type")
                 }
             }
         }

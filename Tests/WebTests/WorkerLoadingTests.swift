@@ -1176,9 +1176,11 @@ private final class WorkerTransport: URLProtocol, @unchecked Sendable {
             credentials: "omit", referrerPolicy: "no-referrer"});
           if (await response.text() !== "missing") return "read";
           const bytes = new Uint8Array([65]);
-          const post = new Request("detail", {body: bytes, get method() { bytes[0] = 66; return "post"; }});
+          const post = new Request("detail", {body: bytes, referrerPolicy: "no-referrer",
+            get method() { bytes[0] = 66; return "post"; }});
           bytes[0] = 67;
-          const clone = post.clone(), moved = new Request(post);
+          const clone = post.clone(), moved = new Request(post, {cache: "default"});
+          if (clone.referrerPolicy !== "no-referrer" || moved.referrerPolicy !== "") return "policy";
           if (!post.bodyUsed || moved.bodyUsed || await moved.text() !== "B" || !moved.bodyUsed ||
               await moved.bytes().catch(e => e.name) !== "TypeError") return "body";
           const reader = clone.body.getReader();

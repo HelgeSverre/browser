@@ -409,6 +409,61 @@ import Web
         )
     }
 
+    @Test func computedPseudoStylesInheritFromTheirOriginAndStayLive() async throws {
+        let page = Page(
+            html: #"""
+                <style>
+                  p::before { color: var(--ink); content: "A" }
+                  p:after { background-color: currentColor; content: attr(data-mark) '!' }
+                  p.active::before { --ink: blue }
+                </style>
+                <p style="color: red; --ink: green; position: relative"></p>
+                <script>
+                  const p = document.querySelector("p");
+                  const before = getComputedStyle(p, ":be\\66 ore");
+                  const after = getComputedStyle(p, {toString() { return "::AFTER"; }});
+                  const log = [before.color, before.content, after.backgroundColor, after.position, after.content];
+                  p.className = "active";
+                  p.setAttribute("data-mark", "B");
+                  log.push(before.getPropertyValue("--ink"), before.color, getComputedStyle(p).color, after.content);
+                  document.styleSheets[0].cssRules[1].style.color = "purple";
+                  log.push(after.color, after.backgroundColor);
+                  document.title = log.join("|");
+                </script>
+                """#,
+            url: origin
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(
+            page.title == #"rgb(0, 128, 0)|"A"|rgb(255, 0, 0)|static|"" "!"|blue|rgb(0, 0, 255)|"#
+                + #"rgb(255, 0, 0)|"B" "!"|rgb(128, 0, 128)|rgb(128, 0, 128)"#
+        )
+    }
+
+    @Test func computedStyleOnlyParsesArgumentsStartingWithAColon() async throws {
+        let page = Page(
+            html: """
+                <section style="color: green"></section>
+                <script>
+                  const node = document.querySelector("section");
+                  const read = pseudo => getComputedStyle(node, pseudo);
+                  const ordinary = [null, undefined, "", "before", " ::after"];
+                  const invalid = [":hover", "::unknown", "::before ", "::after()", ":hover::before", "::part(x)"];
+                  document.title = ordinary.every(name => read(name).color === "rgb(0, 128, 0)") &&
+                    invalid.every(name => {
+                      const style = read(name);
+                      return style.length === 0 && style.color === "" && style.getPropertyValue("opacity") === "";
+                    });
+                </script>
+                """,
+            url: origin
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "true")
+    }
+
     @Test func computedFontWeightTracksTheParentWithoutRepeatingRelativeSteps() async throws {
         let page = Page(
             html: """
@@ -554,6 +609,41 @@ import Web
         let host = try #require(page.document.descendants.first { $0.tag == "div" })
         let inner = try #require(host.shadowRoot?.children.first)
         #expect(result.frames[ObjectIdentifier(inner)]?.size == CGSize(width: 55, height: 45))
+    }
+
+    @Test func synchronousTextMeasurementsRespectLineBreaksAndChildSelectors() async throws {
+        let page = Page(
+            html: """
+                <style>
+                  main { white-space: pre; line-height: 20px }
+                  main:empty { height: 7px }
+                  main:has(> i) + aside { height: 11px }
+                </style>
+                <main>a<i>!</i></main><aside></aside>
+                <script>
+                  const box = document.querySelector('main'), suffix = box.lastChild;
+                  const sibling = box.nextElementSibling;
+                  const values = [box.offsetHeight, sibling.offsetHeight];
+                  box.textContent = 'b\\nc';
+                  box.appendChild(suffix);
+                  values.push(box.offsetHeight, sibling.offsetHeight);
+                  box.textContent = 'd';
+                  values.push(box.offsetHeight, sibling.offsetHeight);
+                  box.textContent = 'e\\nf';
+                  values.push(box.offsetHeight);
+                  box.textContent = '';
+                  values.push(box.offsetHeight);
+                  document.title = values.join(',');
+                </script>
+                """,
+            url: origin
+        )
+        try await page.prepare(
+            session: BrowserSession(),
+            viewport: .init(size: CGSize(width: 200, height: 100))
+        )
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "20,11,40,11,20,0,40,7")
     }
 
     @Test func nestedShadowHostsCascadeAcrossContextsAndInheritCustomProperties() async throws {
