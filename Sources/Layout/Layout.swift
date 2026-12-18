@@ -980,7 +980,8 @@ final class Engine {
     }
 
     func reflow(_ box: Box, parent: Box? = nil, rebuilding element: Node? = nil) -> Box {
-        if box.node === element || box.hasViewportTypography || box.childrenBeforeFlattening != nil {
+        let flattened = box.childrenBeforeFlattening != nil
+        if box.node === element || (element == nil && (box.hasViewportTypography || flattened)) {
             return build(box.node, parent: parent)
         }
         box.viewport = viewport
@@ -990,9 +991,16 @@ final class Engine {
         box.textSources.removeAll(keepingCapacity: true)
         box.interactionFragments.removeAll(keepingCapacity: true)
         box.decoratedInlines.removeAll(keepingCapacity: true)
+        // Text-only reflow keeps the viewport and cascade. Visit the original
+        // children so even a boxless target is found with its inherited style.
+        if let original = box.childrenBeforeFlattening {
+            box.children = original
+            box.childrenBeforeFlattening = nil
+        }
         for index in box.children.indices {
             box.children[index] = reflow(box.children[index], parent: box, rebuilding: element)
         }
+        if flattened { prepareFormattingChildren(of: box) }
         return box
     }
 
@@ -1041,14 +1049,18 @@ final class Engine {
                 box.hasViewportTypography = box.hasViewportTypography || generated.hasViewportTypography
             }
         }
-        // CSS Display §2.5. Generate children (including pseudo-elements)
-        // with their own inherited style before removing boxless wrappers.
+        prepareFormattingChildren(of: box)
+        return box
+    }
+
+    // CSS Display §2.5. Generate children (including pseudo-elements)
+    // with their own inherited style before removing boxless wrappers.
+    private func prepareFormattingChildren(of box: Box) {
         if box.children.contains(where: { $0.display == "contents" }) {
             box.childrenBeforeFlattening = box.children
             box.children = box.children.flatMap { $0.display == "contents" ? $0.children : [$0] }
         }
         if box.display != "contents" { fixupTableChildren(of: box) }
-        return box
     }
 
     private func hasViewportTypography(_ cascaded: [String: String]) -> Bool {
