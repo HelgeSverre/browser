@@ -8,6 +8,74 @@ import Testing
 @Suite struct StyleSheetCacheTests {
     private let origin = URL(string: "https://example.test/document")!
 
+    @Test func mediaListEditsUpdateGroupedStylesUntilRuleRemoval() async throws {
+        let page = Page(
+            html: """
+                <style>
+                  div { height: 7px }
+                  @media PRINT { div { height: 19px } }
+                </style>
+                <div></div>
+                <script>
+                  const sheet = document.styleSheets[0];
+                  const rule = sheet.cssRules[1], list = rule.media;
+                  const box = document.querySelector('div');
+                  const log = [list[0], box.offsetHeight];
+                  rule.media = {toString() { return 'all and (PREFERS-COLOR-SCHEME:light)'; }};
+                  log.push(list === rule.media, rule.conditionText, box.offsetHeight);
+                  rule.cssRules[0].style.height = '23px';
+                  log.push(box.offsetHeight);
+                  list.mediaText = 'print, bad$, print';
+                  list.deleteMedium('PRINT');
+                  list.appendMedium('screen, print');
+                  log.push(String(list), box.offsetHeight);
+                  list.mediaText = null;
+                  log.push(list.length, box.offsetHeight);
+                  sheet.deleteRule(1);
+                  list.appendMedium('screen');
+                  log.push(list.item(0), box.offsetHeight);
+                  document.title = log.join('|');
+                </script>
+                """,
+            url: origin
+        )
+        try await page.prepare(
+            session: BrowserSession(),
+            viewport: .init(size: CGSize(width: 240, height: 160))
+        )
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "print|7|true|(prefers-color-scheme: light)|19|23|not all|7|0|23|screen|7")
+    }
+
+    @Test func nestedMediaAssignmentsForwardToTheCurrentSetter() async throws {
+        let page = Page(
+            html: """
+                <style>div { height: 9px; @media print { height: 18px } }</style>
+                <div></div>
+                <script>
+                  const style = document.styleSheets[0].cssRules[0];
+                  const rule = style.cssRules[0];
+                  const box = document.querySelector('div');
+                  const log = [rule instanceof CSSMediaRule, rule.media instanceof MediaList, box.offsetHeight];
+                  rule.media = 'screen';
+                  log.push(box.offsetHeight, rule.parentRule === style);
+                  Object.defineProperty(rule.media, 'mediaText', {set(input) { throw input; }});
+                  const token = {};
+                  try { rule.media = token; } catch (value) { log.push(value === token); }
+                  log.push(rule.conditionText);
+                  document.title = log.join('|');
+                </script>
+                """,
+            url: origin
+        )
+        try await page.prepare(
+            session: BrowserSession(),
+            viewport: .init(size: CGSize(width: 240, height: 160))
+        )
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "true|true|9|18|true|true|screen")
+    }
+
     @Test func displayPreferencesUpdateStyleAndQueriesWithoutResizing() async throws {
         let page = Page(
             html: """
