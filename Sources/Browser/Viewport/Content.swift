@@ -44,6 +44,8 @@ struct Frame: Sendable {
     var scrolling: ScrollContent?
     var scrollPreviewUnavailable = false
     var isScrollPreview = false
+    /// Retain the visible commands only while another sample can change the image.
+    var animation: WindowAnimation?
 }
 
 enum NavigationAction: Sendable, Equatable {
@@ -107,6 +109,7 @@ actor Content {
         history committed: NavigationHistory? = nil,
         replacing entry: NavigationHistory.Entry? = nil,
         downloadFolder: URL? = nil,
+        preview: Page.LoadingPreview? = nil,
         progress: @escaping Page.ProgressHandler = { _ in }
     ) async throws -> Navigation {
         try Task.checkCancellation()
@@ -157,6 +160,7 @@ actor Content {
             replacing: target,
             restoring: traversing || reload,
             observeIcons: true,
+            preview: preview,
             isolation: self,
             progress: progress
         )
