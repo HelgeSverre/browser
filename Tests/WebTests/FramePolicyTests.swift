@@ -507,6 +507,148 @@ struct FramePolicyTests {
         #expect(next.acceptedClientHints.isEmpty)
     }
 
+    @Test(arguments: [false, true])
+    func frameFetchUsesTheActiveDocumentsBaseAndPolicy(_ dynamic: Bool) async throws {
+        FramePolicyProtocol.reset()
+        let session = BrowserSession(configuration: FramePolicyProtocol.configuration())
+        let page = Page(
+            html: """
+                <iframe src="/view\(dynamic ? "?dynamic" : "")" allow="ch-ua-mobile 'none'"></iframe>
+                <script>
+                const child = document.querySelector("iframe");
+                async function read() {
+                  const request = child.contentWindow.fetch;
+                  const reason = {};
+                  try { await request("cancelled", {signal: AbortSignal.abort(reason)}); return; }
+                  catch (error) { if (error !== reason) return; }
+                  const response = await request("result");
+                  if (request !== child.contentWindow.fetch || !(response instanceof Response)) return;
+                  const text = await response.text();
+                  try { await request("https://other.example.test/blocked"); }
+                  catch (e) { document.title = text + ":" + e.name; }
+                }
+                child.onload = () => \(dynamic ? "child.contentWindow.postMessage('move', '*')" : "read()");
+                onmessage = read;
+                </script>
+                """,
+            url: embedder
+        )
+        defer { page.close() }
+        try await page.prepare(session: session, policyHeaders: ["connect-src 'none'"])
+        try await drainImports(on: page, session: session)
+        let path = dynamic ? "/moved/result" : "/assets/result"
+        #expect(page.title == "restricted:TypeError")
+        #expect(
+            FramePolicyProtocol.requests.withLock { $0 } == [
+                "embedder.example.test/view", "embedder.example.test" + path,
+            ]
+        )
+        #expect(
+            FramePolicyProtocol.headers.withLock { $0[path] } == "https://embedder.example.test/"
+                + (dynamic ? "updated" : "view")
+        )
+    }
+
+    @Test func initialFrameFetchInheritsTheParentBaseAndRechecksAfterCoercion() async throws {
+        FramePolicyProtocol.reset()
+        let session = BrowserSession(configuration: FramePolicyProtocol.configuration())
+        let page = Page(
+            html: """
+                <base href="/initial/"><iframe allow="ch-ua-mobile 'none'"></iframe>
+                <script>
+                const frame = document.querySelector("iframe");
+                const request = frame.contentWindow.fetch;
+                request("result").then(r => r.text()).then(text => {
+                  request({toString() { frame.remove(); return "detached" }})
+                    .catch(e => document.title = text + ":" + e.name);
+                });
+                </script>
+                """,
+            url: embedder
+        )
+        defer { page.close() }
+        try await page.prepare(session: session)
+        try await drainImports(on: page, session: session)
+        #expect(page.title == "restricted:TypeError")
+        #expect(FramePolicyProtocol.requests.withLock { $0 } == ["embedder.example.test/initial/result"])
+    }
+
+    @Test func savedFetchCannotFollowAWindowAcrossDocuments() async throws {
+        FramePolicyProtocol.reset()
+        let session = BrowserSession(configuration: FramePolicyProtocol.configuration())
+        let page = Page(
+            html: """
+                <title>start</title><iframe src=/one></iframe><script>
+                const frame = document.querySelector("iframe");
+                let saved;
+                frame.onload = async () => {
+                  if (!saved) {
+                    saved = frame.contentWindow.fetch;
+                    frame.src = "/two";
+                    return;
+                  }
+                  if (frame.getAttribute("src") === "/two") {
+                    if (saved === frame.contentWindow.fetch) return;
+                    try { await saved("/stale"); }
+                    catch { document.title += ":stale"; }
+                    frame.src = "https://child.example.test/next";
+                  } else {
+                    try { frame.contentWindow.fetch; }
+                    catch (e) { document.title += ":" + e.name; }
+                  }
+                };
+                </script>
+                """,
+            url: embedder
+        )
+        defer { page.close() }
+        try await page.prepare(session: session)
+        try await drainImports(on: page, session: session)
+        #expect(page.title == "start:stale:SecurityError")
+        #expect(
+            FramePolicyProtocol.requests.withLock { $0 } == [
+                "embedder.example.test/one", "embedder.example.test/two", "child.example.test/next",
+            ]
+        )
+    }
+
+    @Test func detachingTheFetchClientCancelsItsTransfer() async throws {
+        FramePolicyProtocol.reset()
+        let session = BrowserSession(configuration: FramePolicyProtocol.configuration())
+        let page = Page(
+            html: """
+                <title>start</title><iframe src=/one></iframe><script>
+                const frame = document.querySelector("iframe");
+                frame.onload = () => frame.contentWindow.fetch("/held")
+                  .catch(e => document.title = e.name);
+                </script>
+                """,
+            url: embedder
+        )
+        defer { page.close() }
+        try await page.prepare(session: session)
+        let end = ContinuousClock.now + .seconds(3)
+        while !FramePolicyProtocol.requests.withLock({ $0.contains("embedder.example.test/held") }),
+            ContinuousClock.now < end
+        {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        try #require(FramePolicyProtocol.requests.withLock { $0.contains("embedder.example.test/held") })
+        _ = try await page.evaluateConsole(
+            "document.querySelector('iframe').remove()",
+            in: page.console,
+            session: session
+        )
+        try #require(page.inlineFrameCount == 0)
+        try await drainImports(on: page, session: session)
+        // URLProtocol.stopLoading runs independently of promise rejection.
+        while !FramePolicyProtocol.cancelled.withLock({ $0 }), ContinuousClock.now < end {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(FramePolicyProtocol.cancelled.withLock { $0 })
+        #expect(page.title == "TypeError")
+    }
+
     @Test func movingAFrameDiscardsItsBrowsingContext() async throws {
         let page = Page(
             html: """
@@ -956,6 +1098,26 @@ private final class FramePolicyProtocol: URLProtocol, @unchecked Sendable {
                 )</script>
                 """
             client?.urlProtocol(self, didLoad: Data(html.utf8))
+        }
+        if url.path == "/view" {
+            var html = """
+                <meta http-equiv="Content-Security-Policy" content="connect-src 'self'">
+                <base href="/assets/">
+                """
+            if url.query == "dynamic" {
+                html += """
+                    <script>onmessage = () => {
+                      document.querySelector("base").setAttribute("href", "/moved/");
+                      history.replaceState(null, "", "/updated");
+                      parent.postMessage("ready", "*");
+                    }</script>
+                    """
+            }
+            client?.urlProtocol(self, didLoad: Data(html.utf8))
+        }
+        if url.lastPathComponent == "result" {
+            let restricted = request.value(forHTTPHeaderField: "sec-ch-ua-mobile") == nil
+            client?.urlProtocol(self, didLoad: Data((restricted ? "restricted" : "enabled").utf8))
         }
         if url.path == "/notify" {
             let html = "<script>top.postMessage('ready', '*')</script>"

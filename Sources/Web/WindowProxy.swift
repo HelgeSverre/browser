@@ -67,12 +67,66 @@ final class WindowIdentity: Sendable {
 
     func detach(_ document: WindowDocument) {
         state.withLock { if $0.document === document { $0.document = nil } }
+        document.fetchClient.close()
+    }
+}
+
+/// A proxy borrows request settings, never the target's JSContext. The
+/// target document can cancel its transfers even on a different executor.
+final class WindowFetchClient: Sendable {
+    private struct State {
+        var settings: (url: URL, base: URL, policy: ScriptPolicy)?
+        var cancellations: [UUID: @Sendable () -> Void] = [:]
+    }
+
+    private let state = Mutex(State())
+
+    var isActive: Bool { state.withLock { $0.settings != nil } }
+
+    func update(url: URL, base: URL, policy: ScriptPolicy) {
+        state.withLock { $0.settings = (url, base, policy) }
+    }
+
+    func settings() throws -> ScriptRequest.Settings {
+        guard let snapshot = state.withLock({ $0.settings }) else {
+            throw JSError.type("The document is no longer active")
+        }
+        return (snapshot.url, { URLRecord.parse(snapshot.base.absoluteString) }, snapshot.policy)
+    }
+
+    func start(
+        _ operation: @escaping @Sendable () async -> Void,
+        onClose: @escaping @Sendable () -> Void
+    ) -> Task<Void, Never>? {
+        let id = UUID()
+        return state.withLock { value in
+            guard value.settings != nil else { return nil }
+            let task = Task {
+                await operation()
+                self.state.withLock { $0.cancellations[id] = nil }
+            }
+            value.cancellations[id] = {
+                task.cancel()
+                onClose()
+            }
+            return task
+        }
+    }
+
+    func close() {
+        let cancellations = state.withLock {
+            let cancellations = $0.cancellations
+            $0 = State()
+            return cancellations
+        }
+        for cancel in cancellations.values { cancel() }
     }
 }
 
 final class WindowDocument: Sendable {
     let window: WindowIdentity
     let origin: WindowOrigin
+    let fetchClient = WindowFetchClient()
     let inbox = DocumentInbox<WindowMessage>()
     let listening = Atomic(false)
     private let children = Mutex<[WindowIdentity]>([])
@@ -124,6 +178,8 @@ private final class WindowProxy {
     private weak var object: JSObject?
     private weak var lastDocument: WindowDocument?
     private var exceptions: JSHostExceptionType?
+    private weak var fetchDocument: WindowDocument?
+    private var fetch: JSObject?
 
     private var destination: WindowDocument? {
         guard let target else { return nil }
@@ -161,6 +217,22 @@ private final class WindowProxy {
         return destination?.origin == bridge.windowDocument.origin
     }
 
+    private func fetchMethod(for document: WindowDocument, in bridge: ScriptBridge) -> JSObject {
+        if fetchDocument === document, let fetch { return fetch }
+        let method = bridge.fetches.makeFetch(in: bridge.context, client: document.fetchClient) {
+            [weak bridge, weak document] in
+            // Argument conversion can execute script and remove the frame.
+            guard let bridge, let document,
+                bridge.windowDocument.window.resolve(document.window) === document,
+                document.origin == bridge.windowDocument.origin
+            else { throw JSError.type("The document is no longer active") }
+            return try document.fetchClient.settings()
+        }
+        fetchDocument = document
+        fetch = method
+        return method
+    }
+
     private func checkAccess() throws {
         guard sameOrigin else { throw JSHostException("SecurityError", "Cross-origin window access") }
     }
@@ -174,7 +246,7 @@ private final class WindowProxy {
                         "window", "self", "frames", "length", "parent", "top", "opener", "closed",
                         "postMessage",
                     ]
-                    + (self.sameOrigin ? ["origin", "DOMException"] : [])
+                    + (self.sameOrigin ? ["origin", "DOMException", "fetch"] : [])
             },
             read: { key in
                 guard let bridge = self.bridge else { return nil }
@@ -199,6 +271,7 @@ private final class WindowProxy {
                         throw JSHostException("SecurityError", "Cross-origin window access")
                     }
                     switch key {
+                    case "fetch": return .object(self.fetchMethod(for: document, in: bridge))
                     case "DOMException":
                         return self.exceptionType(for: document).map { .object($0.constructor) }
                     case "origin": return .string(document.origin.serialized)

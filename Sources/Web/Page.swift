@@ -1057,6 +1057,7 @@ public final class Page {
         // precede its final load event. Meta CSP above has already updated the
         // policy supplied to each child loader.
         framePolicy = bridge?.policy ?? policy
+        windowDocument.fetchClient.update(url: url, base: linkBaseURL, policy: bridge?.policy ?? policy)
         let loadDeadline: ContinuousClock.Instant?
         switch completion {
         case .interactive: loadDeadline = nil
@@ -2063,6 +2064,7 @@ public final class Page {
             baseHref = authorSheets.current.baseHref
             reconcileFontLinks(policy: bridge.policy)
         }
+        windowDocument.fetchClient.update(url: url, base: linkBaseURL, policy: bridge.policy)
         bridge.fetches.startPending(session: session, now: bridge.timers.now)
         if let resources = bridge.scriptLoader.resources { updateImages(using: bridge, resources: resources) }
         bridge.scriptLoader.startPending(policy: bridge.policy, now: bridge.timers.now)
