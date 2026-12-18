@@ -3,17 +3,6 @@ import HTML
 import JavaScript
 import Networking
 
-/// A windowless HTML document inherits the creator's origin, independently of its URL.
-private final class DocumentImplementation {
-    let origin: HTTPOrigin?
-    let address: String
-
-    init(origin: HTTPOrigin?, address: String) {
-        self.address = address
-        self.origin = origin
-    }
-}
-
 private final class DOMParser {}
 
 extension ScriptBridge {
@@ -38,24 +27,12 @@ extension ScriptBridge {
         }
     }
 
-    func installDOMImplementation(_ interface: JSHostInterface) {
-        interface.method("createHTMLDocument", length: 0) { [weak self] receiver, arguments in
-            guard let self, case .object(let object) = receiver,
-                let creator = object.hostState as? DocumentImplementation
-            else { throw JSError.type("Expected a DOMImplementation") }
-            let title: String?
-            switch arguments.first {
-            case nil, .undefined?: title = nil
-            case let value?: title = try context.string(value)
-            }
-            return createHTMLDocument(title: title, origin: creator.origin)
-        }
-    }
-
     func installDocument(on object: JSObject, for node: Node, origin: HTTPOrigin?, address: String) {
         let instance = context.makeHostObject(prototype: nodeInterfaces.implementation)
-        instance.hostState = DocumentImplementation(origin: origin, address: address)
+        instance.hostState = DocumentImplementation(document: node, origin: origin, address: address)
         implementation[object] = .object(instance)
+        // A retained implementation can expose the same wrapper via a new doctype's ownerDocument.
+        JSHostSlot("associated document")[instance] = .object(object)
         object.defineAccessor("domain") { .string(origin?.hostname ?? "") }
         installElementCollections(on: object, scope: node)
         object.defineAccessor("compatMode") { .string(node.quirksMode ? "BackCompat" : "CSS1Compat") }
@@ -64,7 +41,7 @@ extension ScriptBridge {
             object.defineAccessor(name) { .null }
         }
         for (name, value) in [
-            ("URL", address), ("documentURI", address), ("contentType", "text/html"),
+            ("URL", address), ("documentURI", address), ("contentType", node.contentType.rawValue),
             ("readyState", "complete"),
             ("characterSet", "UTF-8"), ("charset", "UTF-8"), ("inputEncoding", "UTF-8"),
         ] {
@@ -110,39 +87,7 @@ extension ScriptBridge {
                 if owner === document { titleChanged = true }
             }
         )
-        for (method, length) in [("createElement", 1), ("createElementNS", 2)] {
-            prototype.method(method, length: length) { [weak self] receiver, arguments in
-                guard let self else { return .undefined }
-                let owner = try wrappedParent(receiver, as: .document)
-                guard arguments.count >= length else { throw JSError.type("Missing element name") }
-                var namespace: NodeNamespace?
-                if method == "createElementNS" {
-                    switch arguments[0] {
-                    case .null, .undefined: namespace = .other(nil)
-                    default: namespace = NodeNamespace(uri: try context.string(arguments[0]))
-                    }
-                }
-                let name = try context.string(arguments[length - 1])
-                let node: Node
-                do {
-                    node = try Node.element(named: name, namespace: namespace)
-                } catch let error as Node.ElementNameError {
-                    throw JSHostException(error.rawValue, "Invalid element name or namespace")
-                }
-                node.ownerDocument = owner
-                return customElements.create(node)
-            }
-        }
-        for (method, tag) in [("createTextNode", "#text"), ("createComment", "#comment")] {
-            prototype.method(method, length: 1) { [weak self] receiver, arguments in
-                guard let self else { return .undefined }
-                let owner = try wrappedParent(receiver, as: .document)
-                guard let value = arguments.first else { throw JSError.type("Missing text") }
-                let node = Node(tag: tag, domData: try context.domString(value))
-                node.ownerDocument = owner
-                return wrapNewNode(node)
-            }
-        }
+        installNodeFactories(on: prototype)
         prototype.method("importNode", length: 1) { [weak self] receiver, arguments in
             guard let self else { return .undefined }
             let owner = try wrappedParent(receiver, as: .document)

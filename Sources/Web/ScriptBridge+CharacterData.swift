@@ -4,7 +4,7 @@ import JavaScript
 extension ScriptBridge {
     private func characterData(_ receiver: JSValue, textOnly: Bool = false) throws -> Node {
         let node = try wrappedNode(from: receiver)
-        guard textOnly ? node.tag == "#text" : node.isCharacterData else {
+        guard textOnly ? node.isText : node.isCharacterData else {
             throw JSError.type(textOnly ? "Expected Text" : "Expected CharacterData")
         }
         return node

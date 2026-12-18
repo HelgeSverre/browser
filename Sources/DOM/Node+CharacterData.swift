@@ -1,4 +1,7 @@
 extension Node {
+    package var isText: Bool { tag == "#text" || tag == "#cdata-section" }
+    package var isCharacterData: Bool { isText || tag == "#comment" || tag == "#processing-instruction" }
+
     package func appendData(_ text: DOMString) {
         var result = DOMString.Builder()
         result.append(domData)
@@ -11,10 +14,10 @@ extension Node {
             return domData
         }
         var start = index
-        while start > 0, parent.children[start - 1].tag == "#text" { start -= 1 }
+        while start > 0, parent.children[start - 1].isText { start -= 1 }
         var result = DOMString.Builder()
         for sibling in parent.children[start...] {
-            guard sibling.tag == "#text" else { break }
+            guard sibling.isText else { break }
             result.append(sibling.domData)
         }
         return result.value
@@ -29,6 +32,7 @@ extension Node {
             guard index < parent.children.count else { continue }
             try step()
             let node = parent.children[index]
+            // Normalize only exclusive Text nodes. CDATA sections delimit runs.
             if node.tag != "#text" {
                 pending.append((parent, index + 1))
                 if !node.children.isEmpty { pending.append((node, 0)) }

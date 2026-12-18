@@ -3,6 +3,15 @@ import HTML
 import JavaScript
 import Networking
 
+extension Node.InsertionError {
+    fileprivate var exception: JSHostException {
+        switch self {
+        case .hierarchyRequest: JSHostException("HierarchyRequestError", "Cannot insert this node here")
+        case .notFound: JSHostException("NotFoundError", "Reference node is not a child")
+        }
+    }
+}
+
 extension ScriptBridge {
     func installNodeOperations(on object: JSObject, node: Node) {
         object.defineHostFunction("removeChild") { [weak self, weak node] arguments in
@@ -42,19 +51,36 @@ extension ScriptBridge {
                 try treeNode(from: receiver)?.nodeDocument ?? AttributeInterfaces.ownerDocument(of: receiver)
             return .string(baseURL(for: owner)?.href ?? "")
         }
-        for (name, length) in [("appendChild", 1), ("insertBefore", 2)] {
+        for (name, length) in [("appendChild", 1), ("insertBefore", 2), ("replaceChild", 2)] {
             prototype.method(name, length: length) { [weak self] receiver, arguments in
                 guard let self else { return .undefined }
-                let parent = try wrappedNode(from: receiver)
+                let parent = try treeNode(from: receiver)
                 guard arguments.count >= length else { throw JSError.type("Missing argument to \(name)") }
-                let child = try wrappedNode(from: arguments[0])
-                let reference: Node?
-                switch length == 2 ? arguments[1] : .null {
-                case .null, .undefined: reference = nil
-                case let value: reference = try wrappedNode(from: value)
+                let child = try treeNode(from: arguments[0])
+                let replacing = name == "replaceChild"
+                let referenceValue: JSValue?
+                switch (replacing, length == 2 ? arguments[1] : .null) {
+                case (false, .null), (false, .undefined): referenceValue = nil
+                case (_, let value): referenceValue = value
+                }
+                let reference = try referenceValue.flatMap(treeNode(from:))
+                // An Attr is a Node for Web IDL, but has no place in the tree.
+                // Preserve the DOM order of parent, cycle, reference and node checks.
+                guard let parent, let child, referenceValue == nil || reference != nil else {
+                    if let parent, parent.isParentNode,
+                        child?.isHostIncludingInclusiveAncestor(of: parent) != true,
+                        referenceValue != nil, reference?.parent !== parent
+                    {
+                        throw Node.InsertionError.notFound.exception
+                    }
+                    throw Node.InsertionError.hierarchyRequest.exception
+                }
+                if replacing, let reference {
+                    try insertChildren([child], into: parent, at: .replace(reference))
+                    return arguments[1]
                 }
                 try insertChildren([child], into: parent, at: .before(reference))
-                return wrap(child)
+                return arguments[0]
             }
         }
         prototype.method("cloneNode", length: 0) { [weak self] receiver, arguments in
@@ -63,7 +89,7 @@ extension ScriptBridge {
         }
         prototype.getter("nodeName") { [weak self] receiver in
             guard let self else { return .undefined }
-            return .string(try nodeName(of: wrappedNode(from: receiver)))
+            return try nodeName(of: wrappedNode(from: receiver))
         }
         prototype.getter("nodeType") { [weak self] receiver in
             guard let self else { return .undefined }
@@ -221,11 +247,7 @@ extension ScriptBridge {
                 prepareConnectedScripts(inserted, in: parent)
             }
         } catch {
-            switch error {
-            case .hierarchyRequest:
-                throw JSHostException("HierarchyRequestError", "Cannot insert this node here")
-            case .notFound: throw JSHostException("NotFoundError", "Reference node is not a child")
-            }
+            throw error.exception
         }
         if changed { invalidateLayout(changingChildrenOf: detached ? parent : nil) }
         reactions?()
@@ -266,7 +288,7 @@ extension ScriptBridge {
         }
         prototype.getter("tagName") { [weak self] receiver in
             guard let self else { return .undefined }
-            return .string(nodeName(of: try wrappedElement(from: receiver)))
+            return try nodeName(of: wrappedElement(from: receiver))
         }
         prototype.getter("namespaceURI") { [weak self] receiver in
             guard let self else { return .undefined }

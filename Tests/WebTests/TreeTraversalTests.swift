@@ -386,6 +386,41 @@ import Testing
         )
     }
 
+    @Test func replaceChildGroupsFragmentInsertionAndReportsSiblingAdoptionFirst() async throws {
+        try await check(
+            "<i></i>old<b></b>",
+            """
+            const left = root.firstChild, old = left.nextSibling, right = root.lastChild;
+            const fragment = document.implementation.createHTMLDocument().createDocumentFragment();
+            fragment.append("one", "two");
+            const a = fragment.firstChild, b = fragment.lastChild;
+            const observer = new MutationObserver(() => {});
+            for (const target of [root, fragment]) observer.observe(target, {childList:true});
+            const replace = Node.prototype.replaceChild;
+            check(root.replaceChild === replace && replace.length === 2 &&
+              replace.call(root, fragment, old) === old && !old.parentNode &&
+              a.ownerDocument === document && b.ownerDocument === document, "adoption");
+            let records = observer.takeRecords(), change = records[1];
+            check(records.length === 2 && records[0].target === fragment &&
+              records[0].removedNodes.length === 2 && change.target === root &&
+              change.previousSibling === left && change.nextSibling === right &&
+              change.removedNodes[0] === old && change.addedNodes.length === 2 &&
+              change.addedNodes[0] === a && change.addedNodes[1] === b, "combined record");
+            check(root.replaceChild(b, a) === a && left.nextSibling === b, "next sibling");
+            records = observer.takeRecords();
+            check(records.length === 2 && records[0].removedNodes[0] === b &&
+              records[1].removedNodes[0] === a && records[1].addedNodes[0] === b &&
+              records[1].nextSibling === right, "adopt before replacing");
+            check(root.replaceChild(b, b) === b && b.nextSibling === right, "same node");
+            records = observer.takeRecords();
+            check(records.length === 2 && records[0].removedNodes[0] === b &&
+              !records[1].removedNodes.length && records[1].addedNodes[0] === b, "reinsert");
+            check(root.replaceChild(fragment, b) === b && left.nextSibling === right &&
+              observer.takeRecords().length === 1, "empty fragment");
+            """
+        )
+    }
+
     @Test func insertBeforeRejectsInvalidArgumentsWithoutMovingNodes() async throws {
         try await check(
             "<i>old</i>",
@@ -403,8 +438,96 @@ import Testing
               rejects("HierarchyRequestError", () => document.insertBefore(text, null)), "precedence");
             check(rejects("NotFoundError", () => root.insertBefore(item, text)) &&
               rejects("NotFoundError", () => root.insertBefore(item, outside)), "wrong parent");
+            const attr = document.createAttribute("key");
+            check(rejects("TypeError", () => root.replaceChild(item, null)) &&
+              rejects("TypeError", () => root.replaceChild.call({}, item, text)) &&
+              rejects("HierarchyRequestError", () => text.replaceChild(item, outside)) &&
+              rejects("HierarchyRequestError", () => item.replaceChild(root, attr)) &&
+              rejects("NotFoundError", () => root.replaceChild(item, attr)) &&
+              rejects("NotFoundError", () => root.replaceChild(attr, outside)) &&
+              rejects("HierarchyRequestError", () => root.replaceChild(attr, item)), "replacement");
             check(root.firstChild === item && item.firstChild === text && !observer.takeRecords().length, "unchanged");
             """
+        )
+    }
+
+    @Test func xmlDocumentsAdoptDoctypesAfterValidatingTheRoot() async throws {
+        try await check(
+            "",
+            """
+            const impl = document.implementation, type = impl.createDocumentType("p:Box", "id", "/path");
+            check(type instanceof DocumentType && type.ownerDocument === document &&
+              type.name === "p:Box" && type.publicId === "id" && type.systemId === "/path", "doctype");
+            const xml = impl.createDocument("urn:shapes", type.name, type), box = xml.documentElement;
+            check(xml instanceof XMLDocument && xml instanceof Document && xml.defaultView === null &&
+              xml.domain === document.domain && xml.contentType === "application/xml", "document");
+            check(xml.firstChild === type && type.nextSibling === box && type.ownerDocument === xml &&
+              box.nodeName === "p:Box" && box.prefix === "p" && box.namespaceURI === "urn:shapes" &&
+              box.localName === "Box" && box.ownerDocument === xml, "root and type");
+            check(rejects("NamespaceError", () => impl.createDocument(null, "p:Box", type)) &&
+              rejects("InvalidCharacterError", () => impl.createDocument("urn:x", "bad name", type)) &&
+              rejects("TypeError", () => impl.createDocument(null, "", box)) &&
+              rejects("InvalidCharacterError", () => impl.createDocumentType("x>", "", "")) &&
+              xml.doctype === type, "failure is atomic");
+            const next = xml.implementation.createDocument(null, null, type);
+            check(next.documentElement === null && xml.doctype === null && next.doctype === type &&
+              type.ownerDocument === next && xml.implementation.createDocumentType("", "", "").ownerDocument === xml,
+              "adoption");
+            const item = xml.createElement("More:Data");
+            check(item.localName === "More:Data" && item.prefix === null && item.namespaceURI === null &&
+              xml.createAttribute("Name").name === "Name", "case-sensitive names");
+            const xhtml = impl.createDocument("http://www.w3.org/1999/xhtml", "html");
+            const elem = xhtml.createElement("div");
+            elem.setAttribute("Key", "X");
+            check(xhtml.contentType === "application/xhtml+xml" && elem instanceof HTMLElement &&
+              elem.tagName === "div" && elem.getAttribute("key") === null && elem.getAttribute("Key") === "X",
+              "XHTML");
+            """
+        )
+    }
+
+    @Test func cdataParticipatesInWholeTextButStaysSeparateWhenNormalized() async throws {
+        try await check(
+            "",
+            """
+            check(rejects("NotSupportedError", () => document.createCDATASection("]]>")), "HTML");
+            const xml = document.implementation.createDocument("http://www.w3.org/2000/svg", "svg");
+            check(rejects("InvalidCharacterError", () => xml.createCDATASection("a]]>b")), "terminator");
+            const text = xml.createCDATASection("bc"), element = xml.documentElement;
+            check(text instanceof CDATASection && text instanceof Text && text.nodeName === "#cdata-section" &&
+              text.nodeType === Node.CDATA_SECTION_NODE && text.ownerDocument === xml &&
+              rejects("HierarchyRequestError", () => xml.appendChild(text)), "type");
+            element.append("a", text, "d");
+            element.normalize();
+            check(text.wholeText === "abcd" && text.splitText(1).constructor === Text &&
+              element.textContent === "abcd" && text.nodeValue === "b", "text");
+            const copy = xml.cloneNode(true);
+            check(copy instanceof XMLDocument && copy.contentType === "image/svg+xml" &&
+              copy.documentElement.childNodes[1] instanceof CDATASection && copy.isEqualNode(xml), "copy");
+            """
+        )
+    }
+
+    @Test func processingInstructionsHaveAnImmutableXmlNameAndMutableData() async throws {
+        try await check(
+            "",
+            #"""
+            for (const name of ["1a", "a b", "a\uD800", "\u{F0000}"]) {
+              check(rejects("InvalidCharacterError", () => document.createProcessingInstruction(name, "")), name);
+            }
+            check(rejects("InvalidCharacterError", () => document.createProcessingInstruction("a", "x?>y")),
+              "terminator");
+            const pi = document.createProcessingInstruction("a:\u{10000}", "b");
+            check(pi instanceof ProcessingInstruction && pi instanceof CharacterData && !(pi instanceof Text) &&
+              pi.nodeType === Node.PROCESSING_INSTRUCTION_NODE && pi.target === "a:\u{10000}" &&
+              pi.nodeName === pi.target && pi.ownerDocument === document, "instruction");
+            const xml = document.implementation.createDocument(null, "root");
+            xml.documentElement.append("a", pi, "b");
+            pi.appendData("c");
+            check(pi.ownerDocument === xml && pi.textContent === "bc" && xml.documentElement.textContent === "ab" &&
+              pi.isEqualNode(pi.cloneNode()) && !pi.isEqualNode(xml.createProcessingInstruction("z", "bc")),
+              "data and target");
+            """#
         )
     }
 
@@ -843,6 +966,25 @@ import Testing
         #expect(owner != nil)
         page.close()
         #expect(owner == nil)
+    }
+
+    @Test func retainedImplementationKeepsItsAssociatedDocument() async throws {
+        let page = Page(
+            html: """
+                <script>
+                  const factory = document.implementation.createDocument(null, "tree").implementation;
+                </script>
+                """,
+            url: URL(string: "https://example.test/")!
+        )
+        try await page.prepare(session: BrowserSession())
+        let bridge = try #require(page.scripts)
+        bridge.context.collectCycles()
+        let same = try bridge.context.evaluate(
+            "factory.createDocumentType('x', '', '').ownerDocument.implementation === factory"
+        )
+        #expect(same.isTruthy)
+        page.close()
     }
 
     @Test func nestedTemplateContentsShareAnInertOwnerUntilAdoption() async throws {
@@ -1298,6 +1440,8 @@ import Testing
             observer.observe(document, { childList: true, subtree: true });
             const html = document.documentElement;
             check(rejects("HierarchyRequestError", () => document.replaceChildren(f)) &&
+              rejects("HierarchyRequestError", () => document.replaceChild(f, html)) &&
+              rejects("NotFoundError", () => root.replaceChild(f, nested)) &&
               rejects("HierarchyRequestError", () => nested.appendChild(f)) &&
               rejects("HierarchyRequestError", () => f.appendChild(f)) &&
               rejects("NotFoundError", () => root.insertBefore(f, a)) &&

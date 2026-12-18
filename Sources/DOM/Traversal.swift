@@ -183,6 +183,8 @@ extension Node {
         case "#doctype": 10
         case "#document-fragment": 11
         case "#text": 3
+        case "#cdata-section": 4
+        case "#processing-instruction": 7
         case "#comment": 8
         default: 1
         }
@@ -261,10 +263,13 @@ extension Node {
         guard same(tag, other.tag) else { return false }
         switch tag {
         case "#doctype":
-            return same(data, other.data)
-                && same(doctypeIdentifiers?.publicID ?? "", other.doctypeIdentifiers?.publicID ?? "")
-                && same(doctypeIdentifiers?.systemID ?? "", other.doctypeIdentifiers?.systemID ?? "")
-        case "#text", "#comment":
+            return domData == other.domData
+                && (doctypeIdentifiers?.publicID ?? "") == (other.doctypeIdentifiers?.publicID ?? "")
+                && (doctypeIdentifiers?.systemID ?? "") == (other.doctypeIdentifiers?.systemID ?? "")
+        case "#processing-instruction":
+            return same(processingInstructionTarget ?? "", other.processingInstructionTarget ?? "")
+                && domData == other.domData
+        case "#text", "#comment", "#cdata-section":
             return domData == other.domData
         case "#document-fragment":
             return (shadowOptions == nil) == (other.shadowOptions == nil)
