@@ -113,6 +113,51 @@ struct WorkerMessagingPageTests {
         try await run(page, until: scheme == "https" ? "function,string" : "undefined,undefined")
     }
 
+    @Test(arguments: ["classic", "module"])
+    func workerConsoleSharesTheDocumentStream(_ type: String) async throws {
+        let page = Page(
+            html: """
+                <script>
+                  const worker = new Worker('task.js', {type: '\(type)'});
+                  worker.onmessage = e => { console.log(e.data); document.title = 'done'; };
+                </script>
+                """,
+            url: URL(string: "https://example.test/page")!
+        )
+        defer { page.close() }
+        page.workerScriptLoader = { _ in
+            """
+            console.log('old');
+            console.clear();
+            console.info('starting', 2);
+            setTimeout(function finish() {
+              console.debug({ toString() { throw 1; } });
+              console.warn('warning');
+              console.error('error');
+              console.assert(false, 'check');
+              console.trace();
+              setTimeout(() => console.log('late'));
+              close();
+              postMessage('finished');
+            });
+            """
+        }
+        try await run(page, until: "done")
+        let entries = page.console.snapshot
+        #expect(entries.allSatisfy { $0.origin == .console })
+        #expect(entries.map(\.level) == [.info, .debug, .warn, .error, .error, .log, .log])
+        #expect(
+            entries.map(\.text) == [
+                "starting 2", "[Object]", "warning", "error", "Assertion failed: check", "Trace", "finished",
+            ]
+        )
+        #expect(entries.first?.position == .init(address: "https://example.test/task.js", line: 3, column: 1))
+        let frame = try #require(entries.first { $0.text == "Trace" }?.frames.first)
+        #expect(frame.functionName == "finish")
+        #expect(frame.position?.line == 9)
+        #expect(entries.last?.position?.address == "https://example.test/page")
+    }
+
     @Test func onlyUncanceledErrorsReachTheOwnerConsole() async throws {
         let page = Page(
             html: """

@@ -51,6 +51,7 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
     private final class Realm: @unchecked Sendable {
         private let limits: JSExecutionLimits
         private let isSecureContext: Bool
+        private let console: PageConsole
         private var context: JSContext?
         private var closeRequested = false
         private var reportingError = false
@@ -70,9 +71,11 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
         init(
             limits: JSExecutionLimits,
             isSecureContext: Bool,
+            console: PageConsole,
             emit: @escaping @Sendable (DedicatedWorkerEvent) throws -> Void
         ) {
             self.isSecureContext = isSecureContext
+            self.console = console
             self.limits = limits
             self.emit = emit
         }
@@ -81,8 +84,8 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
             -> DedicatedWorkerTaskResult
         {
             guard !closeRequested else { return .terminated }
-            let context = context ?? makeContext(stopped: stopped)
             do {
+                let context = try context ?? makeContext(stopped: stopped)
                 let value = try evaluate(context)
                 return try finish(value.description, in: context, stopped: stopped)
             } catch let error as JSError {
@@ -223,9 +226,9 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
             context = nil
         }
 
-        private func makeContext(stopped: @escaping @Sendable () -> Bool) -> JSContext {
+        private func makeContext(stopped: @escaping @Sendable () -> Bool) throws -> JSContext {
             let context = JSContext(limits: limits, redactThrownValues: true)
-            context.enableSourceTracking()
+            try console.install(in: context)
             context.setInterruptionCheck(stopped)
             let interfaces = EventInterfaces(context: context, clock: clock, isWindow: false)
             interfaces.reportThrownValue = { [weak self] in self?.report($0) }
@@ -276,11 +279,17 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
     package init(
         limits: JSExecutionLimits = .init(),
         isSecureContext: Bool = false,
+        console: PageConsole? = nil,
         onClose: @escaping @Sendable () -> Void = {},
         emit: @escaping @Sendable (DedicatedWorkerEvent) throws -> Void = { _ in }
     ) {
         self.onClose = onClose
-        realm = Realm(limits: limits, isSecureContext: isSecureContext, emit: emit)
+        realm = Realm(
+            limits: limits,
+            isSecureContext: isSecureContext,
+            console: console ?? PageConsole(),
+            emit: emit
+        )
     }
 
     deinit {

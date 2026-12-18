@@ -201,6 +201,7 @@ struct WorkerScript: Sendable {
             source,
             identity: identity,
             base: base,
+            sourceStart: .init(address: base.absoluteString),
             credentials: options.credentials,
             policy: policy.referrerPolicy
         )
