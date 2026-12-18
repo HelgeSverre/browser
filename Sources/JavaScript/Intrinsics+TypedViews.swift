@@ -1,27 +1,107 @@
-/// Integer-indexed views over the byte storage owned by an ArrayBuffer.
+/// Swift's Float16 is unavailable on Intel Macs. Round binary64 directly
+/// to binary16 to avoid double rounding through binary32.
+private enum JSBinary16 {
+    static func encode(_ value: Double) -> UInt16 {
+        let sign: UInt16 = value.sign == .minus ? 0x8000 : 0
+        if value.isNaN { return 0x7e00 }
+        if value.magnitude >= 65520 { return sign | 0x7c00 }
+        if value.magnitude < 0x1p-14 {
+            return sign | UInt16((value.magnitude * 0x1p24).rounded(.toNearestOrEven))
+        }
+        // The hidden bit is included in the rounded significand. Adding it
+        // to the biased exponent minus one carries rounding into the exponent.
+        let significand = UInt16((value.significand * 1024).rounded(.toNearestOrEven))
+        let exponent = UInt16(value.exponent + 14) << 10
+        return sign | (exponent + significand)
+    }
+
+    static func decode(_ bits: UInt16) -> Double {
+        let sign: FloatingPointSign = bits & 0x8000 == 0 ? .plus : .minus
+        let exponent = Int(bits >> 10 & 31)
+        let fraction = Double(bits & 1023)
+        if exponent == 31 { return fraction == 0 ? (sign == .minus ? -.infinity : .infinity) : .nan }
+        let significand = exponent == 0 ? fraction : 1024 + fraction
+        return Double(sign: sign, exponent: max(exponent, 1) - 25, significand: significand)
+    }
+}
+
+/// Integer-indexed views and DataView use the same element encodings.
 package enum JSTypedElementKind: String, CaseIterable, Sendable {
+    case int8 = "Int8Array"
     case uint8 = "Uint8Array"
     case uint8Clamped = "Uint8ClampedArray"
     case int16 = "Int16Array"
     case uint16 = "Uint16Array"
     case int32 = "Int32Array"
     case uint32 = "Uint32Array"
+    case float16 = "Float16Array"
+    case float32 = "Float32Array"
+    case float64 = "Float64Array"
+    case bigInt64 = "BigInt64Array"
+    case bigUint64 = "BigUint64Array"
+
+    var isBigInt: Bool { self == .bigInt64 || self == .bigUint64 }
+
+    func convert(_ value: JSValue, in interpreter: JSInterpreter) throws -> JSValue {
+        if isBigInt { return .bigInt(try interpreter.toBigInt(value)) }
+        return .number(try interpreter.toNumber(value))
+    }
 
     var byteWidth: Int {
         switch self {
-        case .uint8, .uint8Clamped: 1
-        case .int16, .uint16: 2
-        case .int32, .uint32: 4
+        case .int8, .uint8, .uint8Clamped: 1
+        case .int16, .uint16, .float16: 2
+        case .int32, .uint32, .float32: 4
+        case .float64, .bigInt64, .bigUint64: 8
         }
     }
 
-    func read(from buffer: JSArrayBuffer, at offset: Int) throws -> Double {
+    func read(from buffer: JSArrayBuffer, at offset: Int, littleEndian: Bool = UInt16(1).littleEndian == 1)
+        throws -> JSValue
+    {
+        func load<T: FixedWidthInteger & BitwiseCopyable>(_ type: T.Type) throws -> T {
+            let bits = try buffer.integer(at: offset, as: type)
+            return littleEndian ? T(littleEndian: bits) : T(bigEndian: bits)
+        }
         switch self {
-        case .uint8, .uint8Clamped: return Double(try buffer.integer(at: offset, as: UInt8.self))
-        case .int16: return Double(try buffer.integer(at: offset, as: Int16.self))
-        case .uint16: return Double(try buffer.integer(at: offset, as: UInt16.self))
-        case .int32: return Double(try buffer.integer(at: offset, as: Int32.self))
-        case .uint32: return Double(try buffer.integer(at: offset, as: UInt32.self))
+        case .int8: return .number(Double(try load(Int8.self)))
+        case .uint8, .uint8Clamped: return .number(Double(try load(UInt8.self)))
+        case .int16: return .number(Double(try load(Int16.self)))
+        case .uint16: return .number(Double(try load(UInt16.self)))
+        case .int32: return .number(Double(try load(Int32.self)))
+        case .uint32: return .number(Double(try load(UInt32.self)))
+        case .float16: return .number(JSBinary16.decode(try load(UInt16.self)))
+        case .float32: return .number(Double(Float32(bitPattern: try load(UInt32.self))))
+        case .float64: return .number(Double(bitPattern: try load(UInt64.self)))
+        case .bigInt64, .bigUint64:
+            return .bigInt(JSBigInt(bitPattern: try load(UInt64.self), signed: self == .bigInt64))
+        }
+    }
+
+    func write(
+        _ value: JSValue,
+        to buffer: JSArrayBuffer,
+        at offset: Int,
+        littleEndian: Bool = UInt16(1).littleEndian == 1
+    ) throws {
+        func store<T: FixedWidthInteger & BitwiseCopyable>(_ bits: T) throws {
+            try buffer.replaceInteger(littleEndian ? bits.littleEndian : bits.bigEndian, at: offset)
+        }
+        switch (self, value) {
+        case (.int8, .number(let value)), (.uint8, .number(let value)):
+            try store(UInt8(truncatingIfNeeded: JSNumber.toUint32(value)))
+        case (.uint8Clamped, .number(let value)):
+            let clamped = value.isNaN ? 0 : min(max(value, 0), 255)
+            try store(UInt8(clamped.rounded(.toNearestOrEven)))
+        case (.int16, .number(let value)), (.uint16, .number(let value)):
+            try store(UInt16(truncatingIfNeeded: JSNumber.toUint32(value)))
+        case (.int32, .number(let value)), (.uint32, .number(let value)): try store(JSNumber.toUint32(value))
+        case (.float16, .number(let value)): try store(JSBinary16.encode(value))
+        case (.float32, .number(let value)): try store(Float32(value).bitPattern)
+        case (.float64, .number(let value)): try store(value.bitPattern)
+        case (.bigInt64, .bigInt(let integer)), (.bigUint64, .bigInt(let integer)):
+            try store(integer.lowWord)
+        default: throw JSError.type("invalid numeric type for typed array element")
         }
     }
 
@@ -57,12 +137,12 @@ final class JSTypedArray {
     var byteLength: Int { length * elementKind.byteWidth }
     var isDetached: Bool { buffer.isDetached }
 
-    func element(at index: Int) throws -> Double? {
+    func element(at index: Int) throws -> JSValue? {
         guard !isDetached, index >= 0, index < length else { return nil }
         return try elementKind.read(from: buffer, at: byteOffset + index * elementKind.byteWidth)
     }
 
-    func fill(_ value: Double, from start: Int, to end: Int) throws {
+    func fill(_ value: JSValue, from start: Int, to end: Int) throws {
         // Converting any of the three arguments can detach the view, even for an empty range.
         guard !isDetached else { throw JSError.type("ArrayBuffer is detached") }
         guard start < end else { return }
@@ -74,20 +154,10 @@ final class JSTypedArray {
         try buffer.repeatPrefix(of: firstByte..<endByte, length: width)
     }
 
-    func setElement(at index: Int, to value: Double) throws {
+    func setElement(at index: Int, to value: JSValue) throws {
         guard !isDetached, index >= 0, index < length else { return }
         let offset = byteOffset + index * elementKind.byteWidth
-        switch elementKind {
-        case .uint8:
-            try buffer.replaceInteger(UInt8(truncatingIfNeeded: JSNumber.toUint32(value)), at: offset)
-        case .uint8Clamped:
-            let clamped = value.isNaN ? 0 : min(max(value, 0), 255)
-            try buffer.replaceInteger(UInt8(clamped.rounded(.toNearestOrEven)), at: offset)
-        case .int16, .uint16:
-            try buffer.replaceInteger(UInt16(truncatingIfNeeded: JSNumber.toUint32(value)), at: offset)
-        case .int32, .uint32:
-            try buffer.replaceInteger(JSNumber.toUint32(value), at: offset)
-        }
+        try elementKind.write(value, to: buffer, at: offset)
     }
 }
 
@@ -125,39 +195,6 @@ struct JSBufferSource {
             throw JSError.range("buffer source range is out of bounds")
         }
         try buffer.replaceBytes(bytes, at: byteOffset + offset)
-    }
-}
-
-private enum JSDataViewScalar: CaseIterable {
-    case int8
-    case uint8
-    case int16
-    case uint16
-    case int32
-    case uint32
-    case float32
-    case float64
-
-    var byteWidth: Int {
-        switch self {
-        case .int8, .uint8: 1
-        case .int16, .uint16: 2
-        case .int32, .uint32, .float32: 4
-        case .float64: 8
-        }
-    }
-
-    var suffix: String {
-        switch self {
-        case .int8: "Int8"
-        case .uint8: "Uint8"
-        case .int16: "Int16"
-        case .uint16: "Uint16"
-        case .int32: "Int32"
-        case .uint32: "Uint32"
-        case .float32: "Float32"
-        case .float64: "Float64"
-        }
     }
 }
 
@@ -302,15 +339,26 @@ extension JSInterpreter {
         snapshot: Bool = false
     ) throws {
         guard !source.isDetached else { throw JSError.type("ArrayBuffer is detached") }
+        guard source.elementKind.isBigInt == target.elementKind.isBigInt else {
+            throw JSError.type("cannot mix BigInt and Number typed arrays")
+        }
         let start = source.byteOffset + range.lowerBound * source.elementKind.byteWidth
         let end = start + range.count * source.elementKind.byteWidth
         let shared = source.buffer === target.buffer
-        if source.elementKind == target.elementKind && (snapshot || !shared) {
-            let bytes = try source.buffer.copiedBytes(in: start..<end)
-            try target.buffer.replaceBytes(
-                bytes,
-                at: target.byteOffset + offset * target.elementKind.byteWidth
-            )
+        if source.elementKind == target.elementKind {
+            let destination = target.byteOffset + offset * target.elementKind.byteWidth
+            // Slice copies bytes forward, including NaN payloads. When the first
+            // write overlaps later input, each subsequent block repeats that prefix.
+            if shared && !snapshot && start < destination && destination < end {
+                let prefix = try source.buffer.copiedBytes(in: start..<destination)
+                try target.buffer.replaceBytes(prefix, at: destination)
+                try target.buffer.repeatPrefix(
+                    of: destination..<(destination + end - start),
+                    length: prefix.count
+                )
+            } else {
+                try target.buffer.replaceBytes(source.buffer.copiedBytes(in: start..<end), at: destination)
+            }
             return
         }
         let input: JSArrayBuffer
@@ -354,7 +402,8 @@ extension JSInterpreter {
         }
         for index in 0..<length {
             try step()
-            try target.setElement(at: Int(offset) + index, to: toNumber(get(object, String(index))))
+            let value = try target.elementKind.convert(get(object, String(index)), in: self)
+            try target.setElement(at: Int(offset) + index, to: value)
         }
     }
 
@@ -466,7 +515,9 @@ extension JSInterpreter {
         let size = JSValue.number(Double(count))
         let args: [JSValue] = copy ? [size] : [.object(source.bufferObject), .number(Double(offset)), size]
         let result = try constructObject(species, args)
-        guard let target = result.typedArray, !target.isDetached, !copy || target.length >= count else {
+        guard let target = result.typedArray, !target.isDetached, !copy || target.length >= count,
+            target.elementKind.isBigInt == source.elementKind.isBigInt
+        else {
             throw JSError.type("invalid typed array species result")
         }
         if copy && count > 0 {
@@ -477,12 +528,12 @@ extension JSInterpreter {
 
     func typedArrayGet(_ object: JSObject, index: Int) throws -> JSValue {
         guard let view = object.typedArray else { return .undefined }
-        return try view.element(at: index).map(JSValue.number) ?? .undefined
+        return try view.element(at: index) ?? .undefined
     }
 
     func typedArraySet(_ object: JSObject, index: Int, value: JSValue) throws -> Bool {
         guard let view = object.typedArray else { return false }
-        try view.setElement(at: index, to: toNumber(value))
+        try view.setElement(at: index, to: view.elementKind.convert(value, in: self))
         return true
     }
 
@@ -516,115 +567,29 @@ extension JSInterpreter {
         return object
     }
 
-    private func dataViewRange(
-        _ view: JSDataView,
-        offset: JSValue,
-        scalar: JSDataViewScalar,
-        operation: String
-    ) throws -> Range<Int> {
-        guard !view.isDetached else { throw JSError.type("ArrayBuffer is detached") }
-        let relative = try viewIndex(offset, operation: operation)
-        guard relative <= view.byteLength, scalar.byteWidth <= view.byteLength - relative else {
-            throw JSError.range("\(operation) is outside the view")
-        }
-        return (view.byteOffset + relative)..<(view.byteOffset + relative + scalar.byteWidth)
-    }
-
-    private func unsignedValue(_ bytes: [UInt8], littleEndian: Bool) -> UInt64 {
-        if littleEndian {
-            return bytes.enumerated().reduce(UInt64(0)) { partial, entry in
-                partial | (UInt64(entry.element) << (8 * entry.offset))
-            }
-        }
-        return bytes.reduce(UInt64(0)) { ($0 << 8) | UInt64($1) }
-    }
-
-    private func bytes(_ value: UInt64, width: Int, littleEndian: Bool) -> [UInt8] {
-        let indexes = littleEndian ? Array(0..<width) : Array((0..<width).reversed())
-        return indexes.map { UInt8((value >> (8 * $0)) & 0xff) }
-    }
-
-    private func numericBits(_ value: JSValue, width: Int) throws -> UInt64 {
-        let number = try toNumber(value)
-        guard number.isFinite, number != 0 else { return 0 }
-        let modulus = Double(UInt64(1) << (width * 8))
-        var remainder = number.rounded(.towardZero).truncatingRemainder(dividingBy: modulus)
-        if remainder < 0 { remainder += modulus }
-        return UInt64(remainder)
-    }
-
-    private func dataViewValue(_ scalar: JSDataViewScalar, bytes: [UInt8], littleEndian: Bool) -> Double {
-        let raw = unsignedValue(bytes, littleEndian: littleEndian)
-        switch scalar {
-        case .int8: return Double(Int8(bitPattern: UInt8(raw)))
-        case .uint8: return Double(UInt8(raw))
-        case .int16: return Double(Int16(bitPattern: UInt16(raw)))
-        case .uint16: return Double(UInt16(raw))
-        case .int32: return Double(Int32(bitPattern: UInt32(raw)))
-        case .uint32: return Double(UInt32(raw))
-        case .float32: return Double(Float32(bitPattern: UInt32(raw)))
-        case .float64: return Double(bitPattern: raw)
-        }
-    }
-
-    private func dataViewBytes(
-        _ scalar: JSDataViewScalar,
-        value: JSValue,
-        littleEndian: Bool
-    ) throws -> [UInt8] {
-        let raw: UInt64
-        switch scalar {
-        case .int8, .uint8: raw = try numericBits(value, width: 1)
-        case .int16, .uint16: raw = try numericBits(value, width: 2)
-        case .int32, .uint32: raw = try numericBits(value, width: 4)
-        case .float32: raw = UInt64(Float32(try toNumber(value)).bitPattern)
-        case .float64: raw = (try toNumber(value)).bitPattern
-        }
-        return bytes(raw, width: scalar.byteWidth, littleEndian: littleEndian)
-    }
-
     private func installDataViewMethods(_ prototype: JSObject) {
-        for scalar in JSDataViewScalar.allCases {
-            method(prototype, "get\(scalar.suffix)", 1) { interpreter, this, arguments, _ in
-                let view = try interpreter.dataView(
-                    of: this,
-                    operation: "DataView.prototype.get\(scalar.suffix)"
-                )
-                let range = try interpreter.dataViewRange(
-                    view,
-                    offset: arguments.at(0),
-                    scalar: scalar,
-                    operation: "DataView.prototype.get\(scalar.suffix)"
-                )
-                let littleEndian = JSInterpreter.toBoolean(arguments.at(1))
-                return .number(
-                    interpreter.dataViewValue(
-                        scalar,
-                        bytes: try view.buffer.copiedBytes(in: range),
-                        littleEndian: littleEndian
-                    )
-                )
-            }
-            method(prototype, "set\(scalar.suffix)", 2) { interpreter, this, arguments, _ in
-                let view = try interpreter.dataView(
-                    of: this,
-                    operation: "DataView.prototype.set\(scalar.suffix)"
-                )
-                let range = try interpreter.dataViewRange(
-                    view,
-                    offset: arguments.at(0),
-                    scalar: scalar,
-                    operation: "DataView.prototype.set\(scalar.suffix)"
-                )
-                try view.buffer.replaceBytes(
-                    interpreter.dataViewBytes(
-                        scalar,
-                        value: arguments.at(1),
-                        littleEndian: JSInterpreter.toBoolean(arguments.at(2))
-                    ),
-                    at: range.lowerBound
-                )
-                return .undefined
+        for scalar in JSTypedElementKind.allCases where scalar != .uint8Clamped {
+            let suffix = scalar.rawValue.dropLast("Array".count)
+            for write in [false, true] {
+                let name = (write ? "set" : "get") + suffix
+                let operation = "DataView.prototype." + name
+                method(prototype, name, write ? 2 : 1) { interpreter, this, arguments, _ in
+                    let view = try interpreter.dataView(of: this, operation: operation)
+                    let relative = try interpreter.viewIndex(arguments.at(0), operation: operation)
+                    // Both conversions can run user code, including detaching the backing store.
+                    let value = write ? try scalar.convert(arguments.at(1), in: interpreter) : nil
+                    let littleEndian = JSInterpreter.toBoolean(arguments.at(write ? 2 : 1))
+                    guard !view.isDetached else { throw JSError.type("ArrayBuffer is detached") }
+                    guard relative <= view.byteLength, scalar.byteWidth <= view.byteLength - relative else {
+                        throw JSError.range("\(operation) is outside the view")
+                    }
+                    let offset = view.byteOffset + relative
+                    if let value {
+                        try scalar.write(value, to: view.buffer, at: offset, littleEndian: littleEndian)
+                        return .undefined
+                    }
+                    return try scalar.read(from: view.buffer, at: offset, littleEndian: littleEndian)
+                }
             }
         }
     }
@@ -691,7 +656,7 @@ extension JSInterpreter {
             let view = try interpreter.typedArray(of: this, operation: "TypedArray.prototype.fill")
             guard !view.isDetached else { throw JSError.type("ArrayBuffer is detached") }
             let length = Double(view.length)
-            let value = try interpreter.toNumber(arguments.at(0))
+            let value = try view.elementKind.convert(arguments.at(0), in: interpreter)
             let start = try interpreter.relativeIndex(arguments.at(1), length: length, fallback: 0)
             let end = try interpreter.relativeIndex(arguments.at(2), length: length, fallback: length)
             try view.fill(value, from: Int(start), to: Int(end))
@@ -716,17 +681,16 @@ extension JSInterpreter {
             arguments,
             newTarget in
             guard let newTarget else { throw JSError.type("DataView requires 'new'") }
-            guard case .object(let bufferObject) = arguments.at(0), bufferObject.arrayBuffer != nil else {
+            guard case .object(let bufferObject) = arguments.at(0), let buffer = bufferObject.arrayBuffer
+            else {
                 throw JSError.type("DataView requires an ArrayBuffer")
             }
-            let buffer = try interpreter.attachedArrayBuffer(
-                of: .object(bufferObject),
-                operation: "DataView"
-            )
             let byteOffset = try interpreter.viewIndex(
                 arguments.at(1),
                 operation: "DataView byteOffset"
             )
+            // ToIndex can detach the buffer. Check it before reading the bounds or converting the length.
+            guard !buffer.isDetached else { throw JSError.type("ArrayBuffer is detached") }
             guard byteOffset <= buffer.byteLength else {
                 throw JSError.range("DataView byteOffset is out of range")
             }
