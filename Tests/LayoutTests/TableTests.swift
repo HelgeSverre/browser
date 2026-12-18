@@ -210,7 +210,8 @@ struct TableTests {
         arguments: [1.0, 2.0]
     )
     func distributesAutomaticColumnsBetweenIntrinsicMeasures(scale: Double) {
-        let prose = "alpha beta gamma delta epsilon zeta"
+        let prefix = "alpha beta gamma delta "
+        let prose = prefix + "epsilon zeta"
         let table = Node(tag: "table", attributes: ["style": "font:17px/22px Menlo"])
         let row = Node(tag: "tr")
         for text in [prose, "side"] {
@@ -223,11 +224,11 @@ struct TableTests {
         let engine = makeEngine(scale: scale)
         let tableBox = engine.build(table)
         let cells = tableBox.children[0].children
-        func measure(_ text: String, in cell: Box) -> Double {
+        func measure(_ text: String, in cell: Box) -> CGFloat {
             let advance = engine.textWidth(text, box: cell.children[0])
-            return ceil(advance * 64) / 64
+            return CGFloat(ceil(advance * 64) / 64)
         }
-        let wordWidth = measure("epsilon", in: cells[0])
+        let wordWidth = measure(prefix + "epsilon", in: cells[0]) - measure(prefix, in: cells[0])
         let fullWidth = measure(prose, in: cells[0])
         let sideWidth = measure("side", in: cells[1])
 
