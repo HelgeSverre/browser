@@ -18,10 +18,7 @@ package struct JSBufferView {
 
     /// Take ownership of the entire buffer, including bytes outside the view.
     package func transfer() throws -> [UInt8] {
-        guard storage.isTransferable else { throw JSError.type("ArrayBuffer is not transferable") }
-        let bytes = try storage.copiedBytes()
-        storage.detach()
-        return bytes
+        try storage.transferBytes()
     }
 }
 

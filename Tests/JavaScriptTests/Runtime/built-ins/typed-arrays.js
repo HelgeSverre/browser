@@ -1,3 +1,41 @@
+describe("ArrayBuffer transfer", () => {
+    for (const method of ["transfer", "transferToFixedLength"]) {
+        test(method + " preserves bytes and detaches all source views", () => {
+            const bytes = new Uint8Array([3, 8, 5]);
+            const source = bytes.buffer;
+            const data = new DataView(source);
+            Object.defineProperty(source, "constructor", { get() { throw new Error("species"); } });
+            const moved = source[method]();
+            expect(moved).not.toBe(source);
+            expect(moved.detached).toBe(false);
+            expect(source.detached).toBe(true);
+            expect(source.byteLength).toBe(0);
+            expect(bytes.length).toBe(0);
+            expect(bytes[0]).toBe(undefined);
+            expect(() => data.getUint8(0)).toThrow(TypeError);
+            expect(() => source[method]()).toThrow(TypeError);
+            expect(Array.from(new Uint8Array(moved))).toEqual([3, 8, 5]);
+            const shorter = moved[method](2.9);
+            const longer = shorter[method](4);
+            expect(Array.from(new Uint8Array(longer))).toEqual([3, 8, 0, 0]);
+            expect(longer[method](0).detached).toBe(false);
+        });
+
+        test(method + " checks the receiver before length and attachment after conversion", () => {
+            const move = ArrayBuffer.prototype[method];
+            const source = new ArrayBuffer(2);
+            expect(() => move.call({}, -1)).toThrow(TypeError);
+            expect(() => move.call(source, -1)).toThrow(RangeError);
+            expect(source.detached).toBe(false);
+            let inner;
+            const length = { valueOf() { inner = move.call(source); return 1; } };
+            expect(() => move.call(source, length)).toThrow(TypeError);
+            expect(inner.byteLength).toBe(2);
+            expect(() => move.call(source, -1)).toThrow(RangeError);
+        });
+    }
+});
+
 describe("typed arrays", () => {
     test("only canonical numeric keys use typed element semantics", () => {
         const bytes = new Uint8Array(11);

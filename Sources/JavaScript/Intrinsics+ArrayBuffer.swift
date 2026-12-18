@@ -39,11 +39,15 @@ final class JSArrayBuffer {
         }
     }
 
-    init(byteLength: Int) throws {
+    private static func checkAllocation(_ byteLength: Int) throws {
         try Self.checkLength(byteLength)
         guard byteLength <= JSInterpreter.maximumMaterializedBytes else {
             throw JSError.range("ArrayBuffer storage exceeds physical memory")
         }
+    }
+
+    init(byteLength: Int) throws {
+        try Self.checkAllocation(byteLength)
         storage = Array(repeating: 0, count: byteLength)
         backing = nil
     }
@@ -129,6 +133,20 @@ final class JSArrayBuffer {
         }
     }
 
+    /// Take ownership only after length conversion and allocation checks have succeeded.
+    func transferBytes(toLength length: Int? = nil) throws -> [UInt8] {
+        guard isTransferable else { throw JSError.type("ArrayBuffer is not transferable") }
+        let result = try withBytes { bytes in
+            guard let length, length != bytes.count else { return bytes }
+            try Self.checkAllocation(length)
+            if length < bytes.count { return Array(bytes.prefix(length)) }
+            bytes.append(contentsOf: repeatElement(0, count: length - bytes.count))
+            return bytes
+        }
+        detach()
+        return result
+    }
+
     func detach() { storage = nil }
 }
 
@@ -168,8 +186,8 @@ extension JSInterpreter {
         return storage
     }
 
-    private func arrayBufferLength(_ value: JSValue) throws -> Int {
-        if case .undefined = value { return 0 }
+    private func arrayBufferLength(_ value: JSValue, default defaultLength: Int = 0) throws -> Int {
+        if case .undefined = value { return defaultLength }
         let length = try toIntegerOrInfinity(value)
         guard length.isFinite, length >= 0, length <= Double(JSArrayBuffer.maximumByteLength) else {
             throw JSError.range("invalid ArrayBuffer byte length")
@@ -214,6 +232,18 @@ extension JSInterpreter {
             "detached",
             JSProperty(slot: .accessor(getter: detached, setter: nil), writable: false, enumerable: false)
         )
+        // ArrayBufferCopyAndDetach has the same result for both methods on fixed-length buffers.
+        for name in ["transfer", "transferToFixedLength"] {
+            method(prototype, name, 0) { interpreter, this, arguments, _ in
+                let source = try interpreter.arrayBufferStorage(
+                    of: this,
+                    operation: "ArrayBuffer.prototype.\(name)"
+                )
+                let length = try interpreter.arrayBufferLength(arguments.at(0), default: source.byteLength)
+                let bytes = try source.transferBytes(toLength: length)
+                return .object(try interpreter.makeArrayBuffer(copying: bytes))
+            }
+        }
         method(prototype, "slice", 2) { interpreter, this, arguments, _ in
             let sourceObject = try interpreter.requireObject(this, "ArrayBuffer.prototype.slice")
             let source = try interpreter.attachedArrayBuffer(
