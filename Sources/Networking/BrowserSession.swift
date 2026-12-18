@@ -152,6 +152,7 @@ public actor BrowserSession {
     private static let maximumRedirects = 20
     private let session: URLSession
     private var cookieStore = CookieStore()
+    private var preflights = CORSPreflightCache()
     /// Each loader paces its queue using the session's connection setting.
     /// URLSession still manages connections and multiplexing for each host.
     package nonisolated let requestConcurrency: Int
@@ -369,6 +370,7 @@ public actor BrowserSession {
     package func fetchScriptStream(
         _ url: URL,
         from owner: URL,
+        topLevel: URL? = nil,
         credentials: ScriptCredentials = .sameOrigin,
         referrer: RequestReferrer? = nil,
         requestPolicy: ResourceRequestPolicy? = nil,
@@ -380,6 +382,7 @@ public actor BrowserSession {
         let transfer = try await scriptRequest(
             url,
             from: owner,
+            topLevel: topLevel,
             credentials: credentials,
             referrer: referrer,
             requestPolicy: requestPolicy,
@@ -407,6 +410,7 @@ public actor BrowserSession {
     private func scriptRequest(
         _ url: URL,
         from owner: URL,
+        topLevel: URL? = nil,
         credentials: ScriptCredentials,
         referrer: RequestReferrer?,
         requestPolicy: ResourceRequestPolicy?,
@@ -421,6 +425,7 @@ public actor BrowserSession {
         do {
             script = try ScriptRequest(
                 documentURL: owner,
+                topLevel: topLevel,
                 credentials: opaqueImport ? .sameOrigin : credentials,
                 method: opaqueImport ? .get : method,
                 headers: opaqueImport ? .init() : headers
@@ -471,12 +476,13 @@ public actor BrowserSession {
         var referrer = referrer
         while true {
             let method = script?.method.name ?? (form?.post == nil ? "GET" : "POST")
-            let hop = inspector?.begin(current, method: method)
+            var hop: NetworkLog.Hop?
+            var preflight: CORSPreflight?
             var received: Response?
             do {
                 try Task.checkCancellation()
                 guard current.isHTTP else { throw BrowserSessionError.unsupportedScheme(current.scheme) }
-                try script?.prepare(for: current)
+                let check = try script?.prepare(for: current)
                 guard !requiresHTTPS || current.scheme?.lowercased() == "https" else {
                     throw BrowserSessionError.mixedContent
                 }
@@ -486,13 +492,36 @@ public actor BrowserSession {
                 let cookieContext: CookieContext =
                     crossedSite ? kind.crossSiteContext(for: method) : .sameSite
                 guard requestPolicy?.allows(current) ?? true else { throw BrowserSessionError.policyRejected }
-                let sendsCredentials = script?.sendsCredentials ?? true
                 var request = URLRequest(url: current, cachePolicy: cachePolicy)
                 request.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
                 request.httpShouldHandleCookies = false
-                if !opaqueImport { script?.apply(to: &request) }
+                if !opaqueImport, let script {
+                    script.apply(to: &request)
+                    // Foundation can uppercase additional methods. Never send a different
+                    // method from the one the caller requested and the server authorized.
+                    guard request.httpMethod == method else { throw BrowserSessionError.policyRejected }
+                }
+                let referer = referrer?.header(for: current)
+                if let script, let check {
+                    preflight = check
+                    if !preflights.allows(check) {
+                        hop = inspector?.begin(current, method: "OPTIONS")
+                        let response = try await loadPreflight(check, referrer: referer, hop: hop)
+                        received = response
+                        guard requestPolicy?.allows(response) ?? true else {
+                            throw BrowserSessionError.policyRejected
+                        }
+                        try script.checkCORS(response.headers)
+                        try preflights.validate(response, for: check)
+                        hop?.finish(response)
+                        received = nil
+                    }
+                }
+                hop = inspector?.begin(current, method: method)
+                try Task.checkCancellation()
+                let sendsCredentials = script?.sendsCredentials ?? true
                 try form?.apply(to: &request, target: current, policy: referrer?.policy ?? .noReferrer)
-                if let header = referrer?.header(for: current) {
+                if let header = referer {
                     request.setValue(header, forHTTPHeaderField: "Referer")
                 }
                 if sendsCredentials,
@@ -551,7 +580,9 @@ public actor BrowserSession {
                     return Transfer(response: response, task: task, collector: collector)
                 }
                 redirects += 1
-                if method == "POST", [301, 302, 303].contains(response.status) {
+                if (method == "POST" && [301, 302].contains(response.status))
+                    || (response.status == 303 && method != "GET" && method != "HEAD")
+                {
                     script?.convertToGET()
                     form?.post = nil
                 }
@@ -562,10 +593,40 @@ public actor BrowserSession {
                 hop?.finish(received ?? response)
                 current = redirected
             } catch {
-                hop?.fail(error, response: received)
+                if let preflight { preflights.remove(preflight) }
+                (hop ?? inspector?.begin(current, method: method))?.fail(error, response: received)
                 throw error
             }
         }
+    }
+
+    /// Only the OPTIONS response head matters. Never follow redirects or wait
+    /// for a preflight body, and keep Set-Cookie out of the session.
+    private func loadPreflight(
+        _ preflight: CORSPreflight,
+        referrer: String?,
+        hop: NetworkLog.Hop?
+    ) async throws -> Response {
+        var request = preflight.request(referrer: referrer)
+        hop?.prepare(&request)
+        let collector = ResponseCollector(
+            limit: .max,
+            downloadFolder: nil,
+            transfers: downloadTransfers,
+            hop: hop,
+            streaming: true
+        )
+        let task = session.dataTask(with: request)
+        let http = try await collector.load(task).response
+        defer { collector.cancel(task) }
+        try Task.checkCancellation()
+        return Response(
+            data: Data(),
+            url: preflight.key.url,
+            status: http.statusCode,
+            mimeType: nil,
+            headers: responseHeaders(http).fields
+        )
     }
 
     public func documentCookie(for url: URL) -> String {
@@ -887,7 +948,7 @@ private func defaultPath(for url: URL) -> String {
     return String(path[..<slash])
 }
 
-private func schemefulSite(_ url: URL) -> String? {
+func schemefulSite(_ url: URL) -> String? {
     guard let scheme = url.scheme?.lowercased(), let domain = url.siteDomain else { return nil }
     return scheme + "://" + domain
 }

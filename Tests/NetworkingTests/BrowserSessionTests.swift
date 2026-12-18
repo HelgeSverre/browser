@@ -1131,6 +1131,229 @@ final class BrowserSessionTests: XCTestCase {
         }
     }
 
+    func testPreflightPermissionsExpirePerHeaderAndCredentialsMode() throws {
+        let url = URL(string: "https://api.example.test/path")!
+        let key = CORSPreflight.Key(
+            topLevelSite: "https://example.test",
+            client: "https://example.test",
+            origin: "https://example.test",
+            url: url
+        )
+        func check(_ header: String, credentials: Bool = false) -> CORSPreflight {
+            CORSPreflight(key: key, method: "GET", headers: [header], includeCredentials: credentials)
+        }
+        var cache = CORSPreflightCache()
+        let now = ContinuousClock.now
+        let wildcard = Response(
+            data: Data(),
+            url: url,
+            status: 204,
+            mimeType: nil,
+            headers: ["access-control-allow-headers": ["*"]]
+        )
+        try cache.validate(wildcard, for: check("x-first"), now: now)
+        XCTAssertTrue(cache.allows(check("x-second"), now: now + .seconds(4)))
+        XCTAssertFalse(cache.allows(check("x-second"), now: now + .seconds(5)))
+        XCTAssertFalse(cache.allows(check("authorization"), now: now))
+        XCTAssertFalse(cache.allows(check("x-first", credentials: true), now: now))
+        let permitted = Response(
+            data: Data(),
+            url: url,
+            status: 200,
+            mimeType: nil,
+            headers: ["access-control-allow-headers": ["X-First, X-Other"], "access-control-max-age": ["30"]]
+        )
+        try cache.validate(permitted, for: check("x-first", credentials: true), now: now)
+        XCTAssertTrue(cache.allows(check("x-other"), now: now + .seconds(29)))
+        XCTAssertFalse(cache.allows(check("x-other"), now: now + .seconds(30)))
+        let refresh = Response(
+            data: Data(),
+            url: url,
+            status: 204,
+            mimeType: nil,
+            headers: ["access-control-allow-headers": ["X-Other, X-New"], "access-control-max-age": ["0"]]
+        )
+        try cache.validate(refresh, for: check("x-new"), now: now + .seconds(6))
+        XCTAssertFalse(cache.allows(check("x-other"), now: now + .seconds(6)))
+        XCTAssertTrue(cache.allows(check("x-first"), now: now + .seconds(6)))
+    }
+
+    func testRedirectPreflightsUseTheCurrentURLAndTaintedOrigin() async throws {
+        let owner = URL(string: "https://app.example.test/")!
+        let start = URL(string: "https://api.example.test/start")!
+        let end = URL(string: "https://files.example.test/data")!
+        let session = BrowserSession(configuration: configuration())
+        let options = Mutex<[String]>([])
+        StubURLProtocol.handler = { request in
+            let url = request.url!
+            let origin = request.value(forHTTPHeaderField: "Origin")!
+            var fields = ["Access-Control-Allow-Origin": origin]
+            if request.httpMethod == "OPTIONS" {
+                options.withLock { $0.append(url.path + " " + origin) }
+                fields["Access-Control-Allow-Headers"] = "X-Sample"
+                fields["Access-Control-Max-Age"] = "60"
+                return response(url, 204, fields)
+            }
+            if url == start {
+                fields["Location"] = end.absoluteString
+                return response(url, 307, fields)
+            }
+            return response(url, 200, fields)
+        }
+        var headers = AuthorRequestHeaders()
+        headers.combine(try XCTUnwrap(FetchHeader(name: "X-Sample", value: "one")))
+        for url in [start, end, end, end.appending(queryItems: [URLQueryItem(name: "index", value: "1")])] {
+            let stream = try await session.fetchScriptStream(
+                url,
+                from: owner,
+                method: .post(nil),
+                headers: headers
+            )
+            XCTAssertEqual(stream.head.status, 200)
+        }
+        XCTAssertEqual(
+            options.withLock { $0 },
+            [
+                "/start https://app.example.test", "/data null", "/data https://app.example.test",
+                "/data https://app.example.test",
+            ]
+        )
+    }
+
+    func testPreflightCannotBypassTheRequestPolicyOrTheFinalCORSCheck() async throws {
+        let owner = URL(string: "https://app.example.test/")!
+        let target = URL(string: "https://api.example.test/data")!
+        let session = BrowserSession(configuration: configuration())
+        let methods = Mutex<[String]>([])
+        StubURLProtocol.handler = { request in
+            methods.withLock { $0.append(request.httpMethod!) }
+            if request.httpMethod == "OPTIONS" {
+                return response(
+                    request.url!,
+                    200,
+                    ["Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "*"]
+                )
+            }
+            return response(request.url!, 200, [:])
+        }
+        var headers = AuthorRequestHeaders()
+        headers.combine(try XCTUnwrap(FetchHeader(name: "X-Sample", value: "one")))
+        for (url, allowed) in [
+            (target, false), (URL(string: "https://api.example.test:25/")!, true),
+            (target, true), (target, true),
+        ] {
+            do {
+                _ = try await session.fetchScriptStream(
+                    url,
+                    from: owner,
+                    requestPolicy: ResourceRequestPolicy { _ in allowed },
+                    headers: headers
+                )
+                XCTFail("expected policy or CORS rejection")
+            } catch let error as BrowserSessionError {
+                XCTAssertEqual(error, allowed && url == target ? .corsRejected : .policyRejected)
+            }
+        }
+        // A network error invalidates permissions for the failing URL.
+        XCTAssertEqual(methods.withLock { $0 }, ["OPTIONS", "GET", "OPTIONS", "GET"])
+    }
+
+    func testCORSPreflightSeparatesCredentialsAndAuthorHeadersFromTheActualRequest() async throws {
+        let document = URL(string: "https://app.example.test/page")!
+        let remote = URL(string: "https://api.example.test/data")!
+        let session = BrowserSession(configuration: configuration())
+        await session.setDocumentCookie("user=1; Path=/; Secure", for: remote)
+        let methods = Mutex<[String]>([])
+        StubURLProtocol.handler = { request in
+            methods.withLock { $0.append(request.httpMethod!) }
+            XCTAssertEqual(request.url, remote)
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Origin"), "https://app.example.test")
+            var fields = [
+                "Access-Control-Allow-Origin": "https://app.example.test",
+                "Access-Control-Allow-Credentials": "true",
+            ]
+            if request.httpMethod == "OPTIONS" {
+                XCTAssertEqual(request.value(forHTTPHeaderField: "Access-Control-Request-Method"), "POST")
+                XCTAssertEqual(
+                    request.value(forHTTPHeaderField: "Access-Control-Request-Headers"),
+                    "authorization,content-type,user-agent,x-sample"
+                )
+                for name in ["Cookie", "Authorization", "X-Sample", "Content-Type"] {
+                    XCTAssertNil(request.value(forHTTPHeaderField: name))
+                }
+                XCTAssertNil(requestBody(request))
+                XCTAssertEqual(request.value(forHTTPHeaderField: "User-Agent"), BrowserSession.userAgent)
+                fields["Set-Cookie"] = "ignored=1; Path=/"
+                fields["Access-Control-Allow-Headers"] = "X-Sample, Content-Type, Authorization, User-Agent"
+                return response(remote, 204, fields)
+            }
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Cookie"), "user=1")
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "test")
+            XCTAssertEqual(request.value(forHTTPHeaderField: "User-Agent"), "sample")
+            XCTAssertEqual(request.value(forHTTPHeaderField: "X-Sample"), "one, two")
+            XCTAssertNil(request.value(forHTTPHeaderField: "Access-Control-Request-Headers"))
+            XCTAssertEqual(requestBody(request), Data("{}".utf8))
+            return response(remote, 201, fields)
+        }
+        var headers = AuthorRequestHeaders()
+        for (name, value) in [
+            ("X-Sample", "one"), ("Accept", "text/plain"), ("Content-Type", "application/json"),
+            ("x-sample", "two"), ("Authorization", "test"), ("User-Agent", "sample"),
+        ] {
+            headers.combine(try XCTUnwrap(FetchHeader(name: name, value: value)))
+        }
+        let result = try await session.fetchScriptStream(
+            remote,
+            from: document,
+            credentials: .include,
+            method: .post(Data("{}".utf8)),
+            headers: headers
+        )
+        XCTAssertEqual(result.head.status, 201)
+        XCTAssertTrue(result.head.isCORS)
+        XCTAssertEqual(methods.withLock { $0 }, ["OPTIONS", "POST"])
+    }
+
+    func testFailedCORSPreflightNeverDispatchesTheActualRequest() async throws {
+        let document = URL(string: "https://app.example.test/page")!
+        let remote = URL(string: "https://api.example.test/data")!
+        let origin = "https://app.example.test"
+        var headers = AuthorRequestHeaders()
+        headers.combine(try XCTUnwrap(FetchHeader(name: "Authorization", value: "test")))
+        for (status, allowed, extra, credentials) in [
+            (302, "authorization", ["Location": "/elsewhere"], ScriptCredentials.omit),
+            (403, "authorization", [:], .omit),
+            (200, "*", [:], .omit),
+            (200, "authorization, bad value", [:], .omit),
+            (200, "authorization", ["Access-Control-Allow-Methods": "bad value"], .omit),
+            (200, "authorization", ["Access-Control-Allow-Origin": "null"], .omit),
+            (200, "authorization", ["Access-Control-Allow-Credentials": "True"], .include),
+            (
+                200, "authorization",
+                ["Access-Control-Allow-Origin": "*", "Access-Control-Allow-Credentials": "true"], .include
+            ),
+        ] {
+            let methods = Mutex<[String]>([])
+            StubURLProtocol.handler = { request in
+                methods.withLock { $0.append(request.httpMethod!) }
+                let fields = ["Access-Control-Allow-Origin": origin, "Access-Control-Allow-Headers": allowed]
+                return response(request.url!, status, fields.merging(extra) { _, new in new })
+            }
+            do {
+                _ = try await BrowserSession(configuration: configuration()).fetchScriptStream(
+                    remote,
+                    from: document,
+                    credentials: credentials,
+                    headers: headers
+                )
+                XCTFail("expected CORS rejection")
+            } catch let error as BrowserSessionError {
+                XCTAssertEqual(error, .corsRejected)
+            }
+            XCTAssertEqual(methods.withLock { $0 }, ["OPTIONS"])
+        }
+    }
+
     func testCORSChecksTheCombinedRequestHeaderValue() throws {
         let owner = URL(string: "https://app.example.test/")!
         let remote = URL(string: "https://api.example.test/")!
@@ -1155,13 +1378,8 @@ final class BrowserSessionTests: XCTestCase {
                 headers.combine(try XCTUnwrap(FetchHeader(name: name, value: value)))
             }
             var request = try ScriptRequest(documentURL: owner, credentials: .include, headers: headers)
-            if safe {
-                XCTAssertNoThrow(try request.prepare(for: remote), "\(name) \(values)")
-            } else {
-                XCTAssertThrowsError(try request.prepare(for: remote), "\(name) \(values)") {
-                    XCTAssertEqual($0 as? BrowserSessionError, .corsRejected)
-                }
-            }
+            let preflight = try request.prepare(for: remote)
+            XCTAssertEqual(preflight?.headers, safe ? nil : [name.lowercased()], "\(name) \(values)")
         }
     }
 

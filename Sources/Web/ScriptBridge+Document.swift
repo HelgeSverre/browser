@@ -238,7 +238,9 @@ extension ScriptBridge {
     var documentBaseURL: URLRecord? { baseURL(for: document) }
 
     func documentMetadata(for owner: Node?) -> (origin: HTTPOrigin?, address: String)? {
-        if owner === document { return (HTTPOrigin(location.url), location.url.absoluteString) }
+        if owner === document {
+            return (windowDocument.origin.httpOrigin, location.documentURL.absoluteString)
+        }
         guard case .object(let object) = wrap(owner), case .object(let instance) = implementation[object],
             let state = instance.hostState as? DocumentImplementation
         else { return nil }
@@ -247,7 +249,8 @@ extension ScriptBridge {
 
     func baseURL(for owner: Node?) -> URLRecord? {
         guard let metadata = documentMetadata(for: owner) else { return nil }
-        let fallback = URLRecord.parse(metadata.address)
+        let inherited = owner === document ? location.inheritedBaseURL : nil
+        let fallback = URLRecord.parse(inherited?.absoluteString ?? metadata.address)
         guard let href = owner?.descendants.firstBaseHref else { return fallback }
         return URLRecord.parse(href, base: fallback) ?? fallback
     }

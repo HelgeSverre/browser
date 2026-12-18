@@ -90,6 +90,36 @@ struct SVGImageTests {
         #expect(pixel(image, 42, 42)[3] == 0)
     }
 
+    @Test(arguments: [1.0, 2.0])
+    func transformListsMapSlopedEdgesIntoTheViewBox(scale: Double) throws {
+        func raster(_ path: String, transform: String = "") throws -> Data {
+            let svg = Node(tag: "svg", namespace: .svg, attributes: ["viewBox": "4 2 16 20"])
+            svg.append(Node(tag: "path", namespace: .svg, attributes: ["d": path, "transform": transform]))
+            let image = try #require(
+                SVGImage.rasterize(
+                    svg,
+                    size: CGSize(width: 16, height: 20.5),
+                    scale: scale,
+                    currentColor: Color(0, 0, 0, 1),
+                    sheet: sheet
+                )
+            )
+            return try #require(image.dataProvider?.data) as Data
+        }
+
+        let triangle = "M2 2L24 9L4 22Z"
+        // Project vertices before clipping. A quarter turn about (12, 10)
+        // maps (x, y) to (22 - y, x - 2) before scaling and translation.
+        #expect(
+            try raster(triangle, transform: "translate(4 6) scale(.75)")
+                == raster("M5.5 7.5L22 12.75L7 22.5Z")
+        )
+        #expect(
+            try raster(triangle, transform: "translate(4 2), scale(.75) rotate(90 12 10)")
+                == raster("M19 2L13.75 18.5L4 3.5Z")
+        )
+    }
+
     @Test func composesGroupOpacityOnceAndAcceptsAdjacentArcFlags() throws {
         let svg = Node(tag: "svg", namespace: .svg, attributes: ["viewBox": "0 0 20 10"])
         let group = Node(tag: "g", namespace: .svg, attributes: ["opacity": "0.5"])

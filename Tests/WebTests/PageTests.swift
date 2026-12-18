@@ -615,13 +615,15 @@ import Web
         let page = Page(
             html: """
                 <style>
-                  main { white-space: pre; line-height: 20px }
-                  main:empty { height: 7px }
-                  main:has(> i) + aside { height: 11px }
+                  main { line-height: 20px }
+                  section, div { display: contents }
+                  section { white-space: pre }
+                  article:empty { height: 7px }
+                  article:has(> i) + aside { height: 11px }
                 </style>
-                <main>a<i>!</i></main><aside></aside>
+                <main><section><div><article>a<i>!</i></article><aside></aside></div></section></main>
                 <script>
-                  const box = document.querySelector('main'), suffix = box.lastChild;
+                  const box = document.querySelector('article'), suffix = box.lastChild;
                   const sibling = box.nextElementSibling;
                   const values = [box.offsetHeight, sibling.offsetHeight];
                   box.textContent = 'b\\nc';
@@ -633,6 +635,11 @@ import Web
                   values.push(box.offsetHeight);
                   box.textContent = '';
                   values.push(box.offsetHeight);
+                  const wrapper = box.parentNode, outer = document.querySelector('main');
+                  wrapper.textContent = 'x';
+                  values.push(outer.offsetHeight);
+                  wrapper.textContent = 'y\\nz';
+                  values.push(outer.offsetHeight);
                   document.title = values.join(',');
                 </script>
                 """,
@@ -643,7 +650,7 @@ import Web
             viewport: .init(size: CGSize(width: 200, height: 100))
         )
         #expect(page.diagnostics.isEmpty)
-        #expect(page.title == "20,11,40,11,20,0,40,7")
+        #expect(page.title == "20,11,40,11,20,0,40,7,20,40")
     }
 
     @Test func nestedShadowHostsCascadeAcrossContextsAndInheritCustomProperties() async throws {
@@ -1073,7 +1080,7 @@ import Web
         #expect(page.diagnostics.isEmpty)
     }
 
-    @Test func scriptMutatesTheDocumentTreeAndAttributesWithoutExecutingInsertedScripts() async throws {
+    @Test func scriptMutatesTheDocumentTreeAndAttributesWithInertFragmentScripts() async throws {
         let page = Page(
             html: """
                 <style>#created.live { height: 27px; background: #00ff00 }</style>
@@ -1101,9 +1108,9 @@ import Web
                       moved.parentNode === source && transient.parentNode === null &&
                       created.hasAttribute('class') && attributeRemoved && created.getAttribute('missing') === null &&
                       created.querySelector('i') === null) document.title = created.textContent;
-                  let injected = document.createElement('script');
-                  injected.textContent = "document.title = 'unexpected'";
-                  document.body.appendChild(injected);
+                  const fragment = document.createElement('div');
+                  fragment.innerHTML = "<script>document.title = 'unexpected'<" + "/script>";
+                  document.body.appendChild(fragment.firstChild);
                 </script>
                 """,
             url: origin

@@ -11,6 +11,8 @@ public struct DecodedImage {
         width > 0 && height > 0 && width <= Int.max / 4 / height
     }
 
+    /// Set by the document loader only after checking the response and its redirects.
+    package var originClean = false
     public let bitmap: CGImage
     public package(set) var naturalSize: CGSize
     package let cropSource: CGImage?

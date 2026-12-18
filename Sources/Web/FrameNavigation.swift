@@ -9,8 +9,14 @@ struct InlineFrameContext: Sendable {
     var allowsForms = true
     var name = ""
     var sessionStorage: LocalStorage?
+    var window: WindowIdentity?
 
     static let root = Self(ancestorURLs: [], sandboxedOrigin: false)
+
+    func origin(for url: URL, inheriting: Bool, sandboxed: Bool) -> WindowOrigin {
+        if inheriting, !sandboxed, let creator = window?.embedder { return creator.origin }
+        return WindowOrigin(url, sandboxed: sandboxed)
+    }
 
     func descendant(
         embeddedBy url: URL,
@@ -32,6 +38,11 @@ struct InlineFrameContext: Sendable {
 /// The fetch and preparation task owns the child until it transfers the
 /// finished page to the embedding document's event loop, exactly once.
 final class FrameNavigation {
+    enum Source: Sendable {
+        case network(URL)
+        case inline(String, base: URL, policy: ScriptPolicy, navigation: NavigationContext)
+    }
+
     private final class Delivery: Sendable {
         struct State {
             var wake: AsyncStream<Void>.Continuation?
@@ -61,7 +72,7 @@ final class FrameNavigation {
     private let task: Task<Void, Never>
 
     init(
-        url: URL,
+        source: Source,
         policy: FramePolicy,
         context: InlineFrameContext,
         session: BrowserSession,
@@ -75,25 +86,47 @@ final class FrameNavigation {
         task = Task { [delivery] in
             let prepared: Prepared?
             do {
-                let response = try await policy.load(url, using: session)
+                let response: Response
+                let inheritedPolicy: ScriptPolicy?
+                let baseURL: URL?
+                switch source {
+                case .network(let url):
+                    response = try await policy.load(url, using: session)
+                    guard
+                        policy.submission != nil
+                            || !context.ancestorURLs.contains(where: {
+                                $0.hasSameDocumentURL(as: response.url)
+                            })
+                    else { throw URLError(.cannotLoadFromNetwork) }
+                    inheritedPolicy = nil
+                    baseURL = nil
+                case .inline(let html, let base, let parentPolicy, let navigation):
+                    response = Response(
+                        data: Data(html.utf8),
+                        url: policy.embedderURL,
+                        status: 200,
+                        mimeType: "text/html",
+                        navigationContext: navigation
+                    )
+                    inheritedPolicy = parentPolicy.inheritedByFrame(ancestors: context.ancestorURLs)
+                    baseURL = base
+                }
                 try Task.checkCancellation()
-                guard
-                    policy.submission != nil
-                        || !context.ancestorURLs.contains(where: { $0.hasSameDocumentURL(as: response.url) })
-                else { throw URLError(.cannotLoadFromNetwork) }
                 let allowScripts =
                     scripting && policy.sandbox?.allowsScripts == true
-                    && policy.sandbox?.preservesOrigin == true
+
                 let child = Page(
                     html: String(decoding: response.data, as: UTF8.self),
                     url: response.url,
                     scripting: allowScripts,
                     navigationContext: response.navigationContext,
                     inlineFrameContext: context,
-                    visibility: visibility
+                    visibility: visibility,
+                    inheritedBaseURL: baseURL
                 )
                 try await child.prepare(
                     response: response,
+                    inheritedPolicy: inheritedPolicy,
                     session: session,
                     viewport: viewport,
                     screen: screen,

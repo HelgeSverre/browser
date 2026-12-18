@@ -9,6 +9,7 @@ final class ModuleMap {
         let base: URL
         let credentials: ScriptCredentials
         let policy: ReferrerPolicy
+        var nonce: String? = nil
     }
 
     struct Request: Sendable {
@@ -58,7 +59,8 @@ final class ModuleMap {
         base: URL,
         sourceStart: JSSourcePosition? = nil,
         credentials: ScriptCredentials,
-        policy: ReferrerPolicy
+        policy: ReferrerPolicy,
+        nonce: String? = nil
     ) throws {
         let metadata = context.moduleMetadata(base: base, resolver: resolver)
         if base.scheme == "blob" { metadata["url"] = .string(identity) }
@@ -77,7 +79,7 @@ final class ModuleMap {
         }
         dependencies[identity] = resolved
         records[identity] = record
-        referrers[identity] = Referrer(base: base, credentials: credentials, policy: policy)
+        referrers[identity] = Referrer(base: base, credentials: credentials, policy: policy, nonce: nonce)
     }
 
     func register(_ result: Result<Response, Error>, for request: Request) throws {
@@ -89,7 +91,8 @@ final class ModuleMap {
                 identity: key,
                 base: response.url,
                 credentials: request.referrer.credentials,
-                policy: response.referrerPolicy ?? request.referrer.policy
+                policy: response.referrerPolicy ?? request.referrer.policy,
+                nonce: request.referrer.nonce
             )
         } catch {
             failures[key] = error

@@ -386,19 +386,20 @@ private struct Transform {
             let name = remaining[..<open].trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             guard let close = remaining[open...].firstIndex(of: ")") else { return nil }
             let values = SVGNumbers(String(remaining[remaining.index(after: open)..<close])).values
-            let transform: CGAffineTransform?
+            let transform: CGAffineTransform
             switch name {
             case "translate" where (1...2).contains(values.count):
                 transform = CGAffineTransform(translationX: values[0], y: values.count > 1 ? values[1] : 0)
             case "scale" where (1...2).contains(values.count):
                 transform = CGAffineTransform(scaleX: values[0], y: values.count > 1 ? values[1] : values[0])
             case "rotate" where [1, 3].contains(values.count):
-                var result = CGAffineTransform(rotationAngle: values[0] * .pi / 180)
+                let angle = values[0] * .pi / 180
                 if values.count == 3 {
-                    result = CGAffineTransform(translationX: values[1], y: values[2]).concatenating(result)
-                        .concatenating(CGAffineTransform(translationX: -values[1], y: -values[2]))
+                    transform = CGAffineTransform(translationX: values[1], y: values[2])
+                        .rotated(by: angle).translatedBy(x: -values[1], y: -values[2])
+                } else {
+                    transform = CGAffineTransform(rotationAngle: angle)
                 }
-                transform = result
             case "matrix" where values.count == 6:
                 transform = CGAffineTransform(
                     a: values[0],
@@ -410,9 +411,16 @@ private struct Transform {
                 )
             default: return nil
             }
-            output = output.concatenating(transform!)
-            remaining = remaining[remaining.index(after: close)...]
+            // CSS Transforms §3, §7. Each function acts in the coordinate
+            // system established by its predecessors, like nested SVG groups.
+            output = transform.concatenating(output)
+            remaining = remaining[remaining.index(after: close)...].drop(while: \.isWhitespace)
+            if remaining.first == "," {
+                remaining = remaining.dropFirst().drop(while: \.isWhitespace)
+                guard !remaining.isEmpty else { return nil }
+            }
         }
+        guard remaining.allSatisfy(\.isWhitespace) else { return nil }
         affine = output
     }
 }

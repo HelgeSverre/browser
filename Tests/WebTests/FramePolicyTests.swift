@@ -359,6 +359,228 @@ struct FramePolicyTests {
         #expect(!page.observeTasks(wake).fetching)
     }
 
+    @Test(arguments: ["", "sandbox='allow-scripts'"])
+    func windowMessagesRespectOriginsAndTransferPorts(_ sandbox: String) async throws {
+        FramePolicyProtocol.reset()
+        let session = BrowserSession(configuration: FramePolicyProtocol.configuration())
+        let page = Page(
+            html: """
+                <body><iframe name=peer \(sandbox) src="https://child.example.test/echo"></iframe>
+                <script>
+                const frame = document.querySelector('iframe'), peerWindow = frame.contentWindow;
+                const {port1, port2} = new MessageChannel();
+                port1.onmessage = e => document.title += ':' + e.data;
+                onmessage = e => {
+                  if (e.source === peerWindow && e.isTrusted) document.title += ':' + e.origin + ':' + e.data;
+                };
+                frame.onload = () => {
+                  if (peerWindow !== frame.contentWindow || peerWindow !== frames[0] ||
+                      frames.peer !== peerWindow || peerWindow.closed) return;
+                  try { peerWindow.document; } catch(e) { document.title = e.name; }
+                  peerWindow.postMessage('wrong');
+                  peerWindow.postMessage('tuple', 'https://CHILD.example.test:443/path');
+                  const data = {value: 'echo', port: port2};
+                  peerWindow.postMessage(data, {targetOrigin: '*', transfer: [port2]});
+                  data.value = 'changed';
+                  Promise.resolve().then(() => document.title += ':sent');
+                };
+                </script>
+                """,
+            url: embedder
+        )
+        defer { page.close() }
+        try await page.prepare(session: session)
+        #expect(page.title == "SecurityError:sent")
+        while page.nextTaskDeadline != nil { _ = try await page.runDueTask(session: session) }
+        let origin = sandbox.isEmpty ? "https://child.example.test" : "null"
+        let tuple = sandbox.isEmpty ? ":\(origin):tuple" : ""
+        #expect(page.title == "SecurityError:sent\(tuple):\(origin):echo:port")
+        #expect(page.diagnostics.isEmpty)
+    }
+
+    @Test(arguments: ["", "sandbox='allow-scripts'", "sandbox"])
+    func inlineFrameSenderUsesItsOwnOrigin(_ sandbox: String) async throws {
+        let session = BrowserSession()
+        let page = Page(
+            html: """
+                <title>ready</title><body>
+                <iframe \(sandbox) srcdoc="<script>
+                  let result = origin;
+                  if (location.href !== 'about:srcdoc' || document.URL !== location.href) result = 'unexpected';
+                  if (origin === 'null' && document.domain) result = 'unexpected';
+                  try { document.cookie; } catch (e) { result += '/' + e.name; }
+                  try { localStorage; } catch (e) { result += '/' + e.name; }
+                  const initial = Object.getOwnPropertyDescriptor(window, 'origin');
+                  if (typeof initial.get !== 'function' || typeof initial.set !== 'function') result = 'no accessor';
+                  const replacement = {};
+                  window.origin = replacement;
+                  const own = Object.getOwnPropertyDescriptor(window, 'origin');
+                  if (origin !== replacement || !own.writable || !own.enumerable || !own.configurable)
+                    result = 'not replaced';
+                  parent.postMessage('same');
+                  parent.postMessage(result, '*');
+                </script>"></iframe>
+                <script>
+                onmessage = e => {
+                  if (e.source === frames[0]) document.title += '|' + e.origin + ':' + e.data;
+                };
+                </script>
+                """,
+            url: embedder
+        )
+        defer { page.close() }
+        try await page.prepare(session: session)
+        while page.nextTaskDeadline != nil { _ = try await page.runDueTask(session: session) }
+        let expected =
+            switch sandbox {
+            case "":
+                "ready|https://embedder.example.test:same|https://embedder.example.test:https://embedder.example.test"
+            case "sandbox": "ready"
+            default: "ready|null:null/SecurityError/SecurityError"
+            }
+        #expect(page.title == expected)
+    }
+
+    @Test(arguments: [false, true])
+    func nestedParserMessagesReachTheEmbeddingDocument(_ indirect: Bool) async throws {
+        FramePolicyProtocol.reset()
+        let session = BrowserSession(configuration: FramePolicyProtocol.configuration())
+        let frame =
+            indirect
+            ? #"<iframe srcdoc="<iframe src='/notify'></iframe>"></iframe>"#
+            : #"<iframe src="https://child.example.test/relay"></iframe>"#
+        let page = Page(
+            html: """
+                \(frame)
+                <script>
+                onmessage = e => {
+                  if (frames[0].length === 1 && (e.source === frames[0] || e.source === frames[0][0]))
+                    document.title = e.data;
+                };
+                </script>
+                """,
+            url: embedder
+        )
+        defer { page.close() }
+        try await page.prepare(session: session)
+        while page.nextTaskDeadline != nil { _ = try await page.runDueTask(session: session) }
+        #expect(page.title == "ready")
+    }
+
+    @Test func srcdocInheritsAnOpaqueOriginUntilNavigation() async throws {
+        let session = BrowserSession()
+        let page = Page(
+            html: """
+                <base href="/assets/"><title>start</title>
+                <iframe srcdoc="<script>
+                  const a = document.createElement('a');
+                  a.href = 'item';
+                  parent.postMessage(a.href);
+                </script>"></iframe>
+                <script>
+                const f = document.querySelector('iframe');
+                f.onload = () => {
+                  document.title += ':load';
+                  f.setAttribute('sandbox', 'allow-scripts');
+                };
+                onmessage = e => document.title += ':' + e.origin + ':' + e.data;
+                </script>
+                """,
+            url: URL(fileURLWithPath: "/sample/index.html")
+        )
+        defer { page.close() }
+        try await page.prepare(session: session)
+        while page.nextTaskDeadline != nil { _ = try await page.runDueTask(session: session) }
+        #expect(page.title == "start:load:null:file:///assets/item")
+    }
+
+    @Test func movingAFrameDiscardsItsBrowsingContext() async throws {
+        let page = Page(
+            html: """
+                <div></div><iframe></iframe>
+                <script>
+                const frame = document.querySelector('iframe'), original = frame.contentWindow;
+                document.querySelector('div').appendChild(frame);
+                if (original.closed && frame.contentWindow !== original) document.title = 'new window';
+                </script>
+                """,
+            url: embedder
+        )
+        defer { page.close() }
+        try await page.prepare(session: BrowserSession())
+        #expect(page.title == "new window")
+    }
+
+    @Test func windowArgumentsAreConvertedBeforeOriginValidationAndSerialization() async throws {
+        let page = Page(
+            html: """
+                <iframe></iframe><script>
+                const w = frames[0], buffer = new ArrayBuffer(1), sentinel = {};
+                let result = '';
+                try { w.postMessage(0, {targetOrigin:'bad url', get transfer() { throw sentinel; }}); }
+                catch (e) { if (e === sentinel) result += 'getter'; }
+                const options = Object.create({
+                  get transfer() {
+                    result += ':transfer';
+                    return { [Symbol.iterator]() {
+                      return { next() { result += ':next'; return {done:true}; } };
+                    }};
+                  }
+                });
+                Object.defineProperty(options, 'targetOrigin', {
+                  get() { result += ':target'; return '*'; }
+                });
+                w.postMessage(0, options);
+                try { w.postMessage({get x(){ throw sentinel; }}, undefined, [buffer]); }
+                catch (e) { result += ':' + e.name; }
+                document.title = result + ':' + buffer.byteLength;
+                </script>
+                """,
+            url: embedder
+        )
+        defer { page.close() }
+        try await page.prepare(session: BrowserSession())
+        #expect(page.title == "getter:transfer:next:target:SyntaxError:1")
+    }
+
+    @Test func windowProxiesSurviveNavigationButCloseOnRemoval() async throws {
+        FramePolicyProtocol.reset()
+        let session = BrowserSession(configuration: FramePolicyProtocol.configuration())
+        let page = Page(
+            html: """
+                <body><iframe src=/echo></iframe><script>
+                const f = document.querySelector('iframe'), w = f.contentWindow;
+                let first = true;
+                onmessage = () => document.title += 'stale';
+                f.onload = () => {
+                  if (first) {
+                    first = false;
+                    const ch = new MessageChannel();
+                    try { w.postMessage(0, '*', [ch.port1, ch.port1]); }
+                    catch (e) {
+                      if (e instanceof w.DOMException && !(e instanceof DOMException)) document.title = e.name;
+                    }
+                    w.postMessage('discard');
+                    f.src = 'https://child.example.test/echo';
+                  } else {
+                    if (w === f.contentWindow && w.parent === window) document.title += ':same';
+                    try { w.DOMException; } catch (e) { document.title += ':' + e.name; }
+                    f.remove();
+                    if (f.contentWindow === null && w.closed) document.title += ':closed';
+                    w.postMessage('ignore', '*');
+                  }
+                };
+                </script>
+                """,
+            url: embedder
+        )
+        defer { page.close() }
+        try await page.prepare(session: session)
+        #expect(page.title == "DataCloneError:same:SecurityError:closed")
+        #expect(page.nextTaskDeadline == nil)
+        #expect(page.diagnostics.isEmpty)
+    }
+
     @Test("Replacing a child with srcdoc releases its timers and does not navigate the parent")
     func replacesChildDocument() async throws {
         FramePolicyProtocol.reset()
@@ -609,6 +831,30 @@ private final class FramePolicyProtocol: URLProtocol, @unchecked Sendable {
             response = makeResponse(url, 200)
         }
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        if url.path == "/notify" {
+            let html = "<script>top.postMessage('ready', '*')</script>"
+            client?.urlProtocol(self, didLoad: Data(html.utf8))
+        }
+        if url.path == "/relay" {
+            let html = """
+                <iframe srcdoc="<script>if (parent !== top && parent[0] === self) parent.postMessage('ready');</script>"></iframe>
+                <script>onmessage = e => { if (e.source === frames[0]) top.postMessage(e.data, '*'); };</script>
+                """
+            client?.urlProtocol(self, didLoad: Data(html.utf8))
+        }
+        if url.path == "/echo" {
+            let html = """
+                <script>
+                onmessage = e => {
+                  if (parent === window || e.source !== parent || top !== parent) return;
+                  const port = e.ports[0];
+                  e.source.postMessage(port ? e.data.value : e.data, e.origin);
+                  if (port && port === e.data.port) port.postMessage('port');
+                };
+                </script>
+                """
+            client?.urlProtocol(self, didLoad: Data(html.utf8))
+        }
         if url.path == "/editor" {
             let html = """
                 <form action=/ignore><input name=q value=initial></form><script>

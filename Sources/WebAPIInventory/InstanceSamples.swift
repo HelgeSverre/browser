@@ -45,8 +45,10 @@ enum InstanceSamples {
             // Close before pending connections start. Fetch also blocks port 1 before any I/O.
             "WebSocket": closed("WebSocket", "'wss://127.0.0.1:1/'"),
         ]
+        samples["ImageData"] = construct("ImageData", "1, 1")
         for name in [
-            "AbortController", "Blob", "DOMException", "DOMRect", "DOMRectReadOnly", "EventTarget",
+            "AbortController", "Blob", "DOMException", "DOMMatrix", "DOMMatrixReadOnly", "DOMPoint",
+            "DOMPointReadOnly", "DOMQuad", "DOMRect", "DOMRectReadOnly", "EventTarget",
             "FileReader", "FormData", "Headers", "MessageChannel", "Response", "TextDecoder", "TextEncoder",
             "URLSearchParams", "XMLHttpRequest",
         ] {
@@ -206,7 +208,6 @@ enum InstanceSamples {
             """
         let context = "\(document)?.createElement?.('canvas')?.getContext?.('2d')"
         samples["CanvasRenderingContext2D"] = context
-        samples["ImageData"] = "\(context)?.createImageData?.(1, 1)"
 
         samples["CSSStyleDeclaration"] = "\(element)?.style"
         samples["CSSStyleProperties"] = "\(element)?.style"

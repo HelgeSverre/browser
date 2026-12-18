@@ -172,7 +172,7 @@ final class ScriptRequest: JSReferenceHolder {
         else { throw JSError.type("Invalid request mode") }
         self.options = options
         headers = try ScriptHeaders(
-            fields ?? source?.headers.entries ?? [],
+            fields?.get() ?? source?.headers.entries ?? [],
             guardKind: options.mode == "no-cors" ? .noCORS : .request
         )
         guard !["GET", "HEAD"].contains(options.method) || (!streaming && body == nil && source?.body == nil)

@@ -179,7 +179,7 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
                 policy: { [policy = script.policy] in policy },
                 loader: script.loader
             )
-            fetches.install(in: context, referrerPolicy: script.policy.referrerPolicy) {
+            fetches.install(in: context, isWindow: false, referrerPolicy: script.policy.referrerPolicy) {
                 [base = script.base, client = script.client, policy = script.policy] in
                 (client, { URLRecord.parse(base.absoluteString) }, policy)
             }
@@ -268,8 +268,10 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
                 inheriting: interfaces.targetPrototype
             )
             context.installGlobalInterface("DedicatedWorkerGlobalScope", inheriting: scope)
+            let rectangles = RectangleInterfaces.install(in: context)
             let shared = WebGlobals.installShared(
                 in: context,
+                rectanglePrototype: rectangles.mutable,
                 events: interfaces,
                 clock: clock,
                 fetches: fetches,
@@ -277,6 +279,7 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
                 isWindow: false,
                 isSecureContext: isSecureContext
             )
+            _ = ImageData.install(in: context)
             textEncoding = shared.textEncoding
             webAssembly = shared.webAssembly
             performance = shared.performance

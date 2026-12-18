@@ -409,6 +409,46 @@ extension JSInterpreter {
 }
 
 extension JSContext {
+    /// A read-only host view whose visible properties and permissions may
+    /// change between calls. Reflection must consult the same check as Get.
+    package func makeReadOnlyHostProxy(
+        keys: @escaping () -> [String],
+        read: @escaping (String) throws -> JSValue?,
+        checkWrite: @escaping () throws -> Void
+    ) throws -> JSObject {
+        let handler = interpreter.makeObject(prototype: nil)
+        let target = interpreter.makeObject(prototype: nil)
+        func lookup(_ key: JSValue) throws -> JSValue? {
+            guard case .string(let name) = key else { return nil }
+            return try read(name.text)
+        }
+        interpreter.method(handler, "get", 3) { _, _, args, _ in
+            try lookup(args[1]) ?? .undefined
+        }
+        interpreter.method(handler, "has", 2) { _, _, args, _ in
+            .boolean(try lookup(args[1]) != nil)
+        }
+        interpreter.method(handler, "getOwnPropertyDescriptor", 2) { vm, _, args, _ in
+            guard let value = try lookup(args[1]) else { return .undefined }
+            let descriptor = vm.makeObject(prototype: nil)
+            descriptor["value"] = value
+            descriptor["configurable"] = .boolean(true)
+            return .object(descriptor)
+        }
+        interpreter.method(handler, "ownKeys", 1) { vm, _, _, _ in
+            .object(vm.makeArray(keys().map(JSValue.string)))
+        }
+        for (name, length) in [("set", 4), ("defineProperty", 3), ("deleteProperty", 2)] {
+            interpreter.method(handler, name, length) { _, _, _, _ in
+                try checkWrite()
+                return .boolean(false)
+            }
+        }
+        interpreter.method(handler, "setPrototypeOf", 2) { _, _, _, _ in .boolean(false) }
+        interpreter.method(handler, "preventExtensions", 1) { _, _, _, _ in .boolean(false) }
+        return try interpreter.makeProxy(.object(target), .object(handler))
+    }
+
     /// A dense Array proxy for observable host lists. Keeping values in the
     /// target gives the usual iterator, own keys and cycle collection.
     package func makeObservableArray(
