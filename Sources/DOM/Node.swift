@@ -40,7 +40,7 @@ package struct ShadowRootOptions {
     }
 }
 
-/// A mutable node in an HTML document tree.
+/// A mutable node in a document tree.
 ///
 /// Nodes carry tree data and event listeners. CSS, layout, paint and JavaScript
 /// state belong to their own layers and reference this model through stable DOM
@@ -88,16 +88,7 @@ public final class Node: DOMEventTarget {
     }
     /// A parsed document's mode is fixed even if script removes or replaces its doctype.
     package var quirksMode = false
-    package final class DoctypeIdentifiers {
-        package let publicID: String
-        package let systemID: String
-
-        package init(publicID: String, systemID: String) {
-            self.publicID = publicID
-            self.systemID = systemID
-        }
-    }
-    package var doctypeIdentifiers: DoctypeIdentifiers?
+    var xmlMetadata: XMLMetadata?
     package private(set) var templateContents: Node?
     package var nodeDocument: Node? { tag == "#document" ? self : ownerDocument }
 
@@ -121,6 +112,7 @@ public final class Node: DOMEventTarget {
         if isTemplateDocument { return self }
         if let inertDocument { return inertDocument }
         let owner = Node(tag: "#document")
+        owner.xmlMetadata = xmlMetadata
         owner.isTemplateDocument = true
         inertDocument = owner
         return owner
@@ -177,7 +169,7 @@ public final class Node: DOMEventTarget {
 
     package var domData: DOMString {
         didSet {
-            if tag == "#text", let parent, parent.tag == "textarea", parent.valueState == nil {
+            if isText, let parent, parent.tag == "textarea", parent.valueState == nil {
                 parent.clampTextSelection()
             }
             if oldValue != domData { nodeDocument?.selectorRevision &+= 1 }
@@ -255,7 +247,7 @@ public final class Node: DOMEventTarget {
     }
 
     private func attributeKey(_ name: String) -> String {
-        namespace == .html ? name.asciiLowercased : name
+        usesHTMLCasing ? name.asciiLowercased : name
     }
 
     /// The image used as the replaced content of an HTML element.
@@ -441,7 +433,7 @@ public final class Node: DOMEventTarget {
             var hasDoctype = false
             var hasElement = false
             for node in result {
-                if node.tag == "#text" { throw .hierarchyRequest }
+                if node.isText { throw .hierarchyRequest }
                 if node.tag == "#doctype" {
                     guard !hasDoctype, !hasElement else { throw .hierarchyRequest }
                     hasDoctype = true
@@ -579,9 +571,10 @@ public final class Node: DOMEventTarget {
         return document
     }
 
-    package enum ElementNameError: String, Error {
+    package enum CreationError: String, Error {
         case invalidCharacter = "InvalidCharacterError"
         case namespace = "NamespaceError"
+        case notSupported = "NotSupportedError"
     }
 
     /// DOM §1.4. Both namespace-aware constructors split at the first colon.
@@ -589,7 +582,7 @@ public final class Node: DOMEventTarget {
         _ name: String,
         namespace: String?,
         attribute: Bool
-    ) throws(ElementNameError) -> QualifiedName {
+    ) throws(CreationError) -> QualifiedName {
         var prefix: String?
         var localName = name
         if let colon = name.utf8.firstIndex(of: 58) {
@@ -611,17 +604,19 @@ public final class Node: DOMEventTarget {
         return result
     }
 
-    package static func element(named name: String, namespace: NodeNamespace? = nil) throws(ElementNameError)
+    package func createElement(named name: String, namespace: NodeNamespace? = nil) throws(CreationError)
         -> Node
     {
         let parts: QualifiedName
         if let namespace {
-            parts = try validatedName(name, namespace: namespace.uri, attribute: false)
+            parts = try Self.validatedName(name, namespace: namespace.uri, attribute: false)
         } else {
-            guard isValidElementName(name) else { throw .invalidCharacter }
-            parts = QualifiedName(name.asciiLowercased)
+            guard Self.isValidElementName(name) else { throw .invalidCharacter }
+            parts = QualifiedName(isHTMLDocument ? name.asciiLowercased : name)
         }
-        let node = Node(tag: parts.localName, namespace: namespace ?? .html)
+        let defaultNamespace: NodeNamespace = isHTMLDocument || contentType == .xhtml ? .html : .other(nil)
+        let node = Node(tag: parts.localName, namespace: namespace ?? defaultNamespace)
+        node.ownerDocument = self
         node.prefix = parts.prefix
         node.forceAsync = node.namespace == .html && node.tag == "script"
         return node
@@ -695,7 +690,7 @@ public final class Node: DOMEventTarget {
 
     package var domChildTextContent: DOMString {
         var result = DOMString.Builder()
-        for child in children where child.tag == "#text" { result.append(child.domData) }
+        for child in children where child.isText { result.append(child.domData) }
         return result.value
     }
 
@@ -708,22 +703,22 @@ public final class Node: DOMEventTarget {
 
     package var domTextContent: DOMString {
         get {
-            if tag == "#text" || tag == "#comment" {
+            if isCharacterData {
                 return domData
             }
             var result = DOMString.Builder()
             var pending = Array(children.reversed())
             while let node = pending.popLast() {
-                if node.tag == "#text" {
+                if node.isText {
                     result.append(node.domData)
-                } else if node.tag != "#comment" {
+                } else if !node.children.isEmpty {
                     pending.append(contentsOf: node.children.reversed())
                 }
             }
             return result.value
         }
         set {
-            if tag == "#text" || tag == "#comment" {
+            if isCharacterData {
                 domData = newValue
                 return
             }

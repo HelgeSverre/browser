@@ -38,7 +38,7 @@ extension Node {
             copy.valueState = source.valueState
             copy.prefix = source.prefix
             copy.quirksMode = source.quirksMode
-            copy.doctypeIdentifiers = source.doctypeIdentifiers
+            copy.xmlMetadata = source.xmlMetadata
             if source.namespace == .html, source.tag == "script" {
                 // HTML §4.12.1 propagates already-started, but never parser ownership.
                 copy.forceAsync = source["async"] == nil

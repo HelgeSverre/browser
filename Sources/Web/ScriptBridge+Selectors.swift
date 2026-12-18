@@ -165,7 +165,7 @@ extension ScriptBridge {
             return makeCollection(owner: cachedWrapper(for: scope)) {
                 scope.descendants.filter {
                     $0.isElement
-                        && (name == "*" || $0.qualifiedName == ($0.namespace == .html ? htmlName : name))
+                        && (name == "*" || $0.qualifiedName == ($0.usesHTMLCasing ? htmlName : name))
                 }
             }
         }
