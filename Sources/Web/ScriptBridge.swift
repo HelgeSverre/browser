@@ -224,10 +224,9 @@ final class ScriptBridge {
         installComputedStyle()
         animationFrames.install(in: context)
         installMessaging()
-        fetches.install(in: context) { [weak self] in
+        fetches.install(in: context, isWindow: true) { [weak self] in
             (self?.location.url ?? url, { [weak self] in self?.documentBaseURL }, self?.policy ?? policy)
         }
-        ScriptXMLHttpRequest.install(in: self)
         workers = WorkerHost(
             context: context,
             base: url,
