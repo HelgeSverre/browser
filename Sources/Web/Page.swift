@@ -35,7 +35,7 @@ public final class Page {
     private(set) var clientGeometry: ClientGeometry?
     private var formControlsChanged = false
     private var promptResources: Resources?
-    private var navigation: DocumentNavigation?
+    private(set) var navigation: DocumentNavigation?
     public private(set) var diagnostics: [PageDiagnostic] = []
     package private(set) var console = PageConsole()
     private var runtimeFailures: [PageDiagnostic.RuntimeFailure] = []
@@ -61,6 +61,8 @@ public final class Page {
     package var workerScriptLoader: WorkerScriptLoader?
     private(set) var framePolicy: ScriptPolicy?
     private(set) var permitsScripting = false
+    private(set) var permitsForms = true
+    var plannedSubmissions = [PlannedSubmission]()
     private(set) var sandboxedOrigin = false
     private(set) var frameClock: @Sendable () -> ContinuousClock.Instant = { .now }
     private var timeOrigin: ContinuousClock.Instant?
@@ -455,6 +457,7 @@ public final class Page {
         downloadFolder: URL? = nil,
         networkLog: NetworkLog? = nil,
         history: NavigationHistory,
+        submission: FormNavigation? = nil,
         replacing entry: NavigationHistory.Entry? = nil,
         restoring: Bool = false,
         observeIcons: Bool = false,
@@ -465,6 +468,7 @@ public final class Page {
         if let entry, !history.contains(entry) { throw CancellationError() }
         var target = url
         var navigationSource = source
+        var form = submission
         var attempt: NetworkLog.Navigation?
         defer { attempt?.abort() }
         while true {
@@ -474,6 +478,7 @@ public final class Page {
             let page = try await loadDocument(
                 target,
                 source: navigationSource,
+                form: form,
                 session: session,
                 scripting: scripting,
                 viewport: viewport,
@@ -487,8 +492,14 @@ public final class Page {
                 waitingFor: completion
             )
             try Task.checkCancellation()
+            form = nil
             switch page.navigation {
             case .none, .traverse: break
+            case .submit(let request):
+                form = request
+                target = request.url
+                navigationSource = .initiatedBy(request.source)
+                continue
             case .reload:
                 target = page.url
                 navigationSource = .scriptReload
@@ -513,6 +524,7 @@ public final class Page {
     private static func loadDocument(
         _ url: URL,
         source: NavigationSource,
+        form: FormNavigation?,
         session: BrowserSession,
         scripting: Bool,
         viewport: LayoutViewport?,
@@ -548,8 +560,12 @@ public final class Page {
             response = try await session.navigate(
                 to: url,
                 source: source,
+                requestPolicy: form.map { submission in ResourceRequestPolicy { submission.allows($0) } },
                 downloadFolder: downloadFolder,
-                inspector: inspector
+                inspector: inspector,
+                referrerPolicy: form?.referrerPolicy,
+                formPost: form?.post,
+                opaqueInitiator: form?.opaqueInitiator ?? false
             )
             if let download = response.download { throw DownloadStarted(download: download) }
         }
@@ -659,6 +675,8 @@ public final class Page {
         }
         permitsScripting =
             scriptingEnabled && scripting && sandboxPolicies.allSatisfy { $0.contains("allow-scripts") }
+        permitsForms =
+            inlineFrameContext.allowsForms && sandboxPolicies.allSatisfy { $0.contains("allow-forms") }
         sandboxedOrigin =
             inlineFrameContext.sandboxedOrigin
             || sandboxPolicies.contains { !$0.contains("allow-same-origin") }
@@ -840,7 +858,7 @@ public final class Page {
             try await runTask(using: bridge, session: session, complete)
         }
         startFrameNavigations(using: session)
-        navigation = location.takeRequest()
+        if let request = location.takeRequest() { navigation = request }
         location.scrollToFragment = nil
         if bridge?.location.rejected == true { record(.navigationPolicyRejected) }
         if permitsScripting && bridge == nil { promptResources = resources }
@@ -898,6 +916,10 @@ public final class Page {
             computedStyle: { [weak self] node in self?.computedStyle(for: node) ?? [:] },
             workerScriptLoader: workerScriptLoader
         )
+        bridge.submitForm = { [weak self, weak bridge] form in
+            guard let bridge else { return }
+            self?.planSubmission(form, policy: bridge.policy)
+        }
         bridge.installLocalStorage(
             sandboxedOrigin
                 ? nil : session.localStorage.area(for: url, ancestors: inlineFrameContext.ancestorURLs)
@@ -1071,9 +1093,9 @@ public final class Page {
             }
             if let deadline, deadline <= frameClock() {
                 let update = try await runDueTask(session: session)
-                if target == .window, let request = update?.navigation {
+                if let request = update?.navigation {
                     navigation = request
-                    return
+                    if target == .window { return }
                 }
                 continue
             }
@@ -1240,7 +1262,7 @@ public final class Page {
                 defer { audio.activated = false }
                 outcome = try handleInput(input)
             } else if let arrival {
-                try arrival.finishNavigation(screen: screenMetrics)
+                try arrival.finishNavigation(parent: self, session: session)
             } else if let preload {
                 try preload.node.dispatchEvent(DOMEvent(type: preload.success ? "load" : "error"))
             }
@@ -1279,7 +1301,9 @@ public final class Page {
             try runDirectTask()
             if input != nil { focus = interaction.focus.takeChange() }
         }
-        if scripts?.needsLayout == true { startFrameNavigations(using: session) }
+        if scripts?.needsLayout == true || !plannedSubmissions.isEmpty {
+            startFrameNavigations(using: session)
+        }
         outcome.changes.formUnion(interaction.takePendingChanges())
         if focus != nil { outcome.changes.formUnion([.focus, .focusVisible, .focusWithin]) }
         let styleAttributesChanged = scripts?.styleAttributesChanged == true
@@ -1324,6 +1348,9 @@ public final class Page {
             ),
             inlineFrames[ObjectIdentifier(child.element)] === child
         else { return nil }
+        if case .submit(let form) = update.navigation {
+            child.start(parent: self, session: session, submission: form, initialViewport: nil)
+        }
         return TaskUpdate(
             needsLayout: child.updateAfterTask(update),
             styleAttributesChanged: false,
