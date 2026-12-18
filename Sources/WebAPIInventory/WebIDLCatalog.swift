@@ -18,6 +18,7 @@ struct WebIDLRow: Codable, Hashable {
 struct WebIDLCatalog {
     let specCount: Int
     let definitions: [String: String]
+    let definitionKinds: [String: String]
     let globals: [String: String]
     // Keep the prototype chain as edges. Inherited properties are checked at their owner.
     private(set) var parents: [String: String] = [:]
@@ -85,6 +86,7 @@ struct WebIDLCatalog {
 
         specCount = sources.count
         definitions = originals.mapValues(\.spec)
+        definitionKinds = originals.mapValues(\.definition.type)
         // A [Global] interface can share names with other globals, as in
         // [Global=(Worker,DedicatedWorker)]. Prefer its own [Exposed] identifier.
         var aliases = [String: Set<String>]()
