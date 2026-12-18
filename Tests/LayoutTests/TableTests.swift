@@ -40,7 +40,10 @@ struct TableTests {
 
     @Test("legacy column hints participate in fixed layout")
     func honorsColumnWidths() {
-        let table = Node(tag: "table", attributes: ["width": "240", "cellspacing": "4"])
+        let table = Node(
+            tag: "table",
+            attributes: ["width": "240", "cellspacing": "4", "style": "table-layout:fixed"]
+        )
         let columns = Node(tag: "colgroup")
         columns.append(Node(tag: "col", attributes: ["width": "80"]))
         columns.append(Node(tag: "col"))
@@ -57,11 +60,51 @@ struct TableTests {
         let engine = makeEngine()
         let tableBox = engine.build(table)
         _ = engine.table(tableBox, width: 240)
-        let cells = tableBox.children.last!.children
+        let rowBox = tableBox.children.last!
+        let cells = rowBox.children
+        #expect(rowBox.frame.origin == CGPoint(x: 4, y: 4))
         #expect(cells[0].frame.minX == 0)
         #expect(cells[0].frame.width >= 80)
         #expect(cells[1].frame.minX == cells[0].frame.maxX + 4)
-        #expect(cells[0].frame.width + cells[1].frame.width + 4 == 240)
+        #expect(cells[0].frame.width + cells[1].frame.width + 3 * 4 == 240)
+    }
+
+    @Test(
+        "Use the resolved content width once for percentage tracks",
+        arguments: ["fixed", "auto"],
+        [false, true]
+    )
+    func percentageTrackBudget(layout: String, collapse: Bool) throws {
+        let document = HTMLParser.parse(
+            """
+            <table><tr><td rowspan="2" style="width:25%"></td><td></td><td></td></tr>
+            <tr><td colspan="2"></td></tr></table>
+            """
+        )
+        let result = LayoutEngine.render(
+            document,
+            css: """
+                body { margin:0 }
+                table { width:50%; table-layout:\(layout); border-spacing:4px 3px; padding:4px;
+                    \(collapse ? "border-collapse:collapse" : "border:2px solid") }
+                td { padding:0; height:10px }
+                """,
+            viewport: CGSize(width: 400, height: 100)
+        )
+        let table = try #require(document.descendants.first { $0.tag == "table" })
+        let cells = document.descendants.filter { $0.tag == "td" }.compactMap {
+            result.frames[ObjectIdentifier($0)]
+        }
+        try #require(cells.count == 4)
+        // Two 2px borders, two 4px padding edges and four 4px gutters leave 172px.
+        let first =
+            collapse ? CGRect(x: 0, y: 0, width: 50, height: 20) : CGRect(x: 10, y: 9, width: 43, height: 23)
+        #expect(cells[0] == first)
+        #expect(cells[3].minX == cells[1].minX)
+        #expect(cells[3].maxX == cells[2].maxX)
+        #expect(cells[3].maxX == 200 - first.minX)
+        #expect(cells[3].maxY == first.maxY)
+        #expect(result.frames[ObjectIdentifier(table)]?.height == first.maxY + first.minY)
     }
 
     @Test("colspan reserves adjacent columns and rowspan reserves later rows")
@@ -134,23 +177,90 @@ struct TableTests {
     }
 
     @Test("header groups lead footer groups in the rendered grid")
-    func ordersSections() {
-        let table = Node(tag: "table")
-        let footer = Node(tag: "tfoot")
-        let footerRow = Node(tag: "tr")
-        footerRow.append(Node(tag: "td", data: ""))
-        footer.append(footerRow)
-        let header = Node(tag: "thead")
-        let headerRow = Node(tag: "tr")
-        headerRow.append(Node(tag: "th", data: ""))
-        header.append(headerRow)
-        table.append(footer)
-        table.append(header)
-        let engine = makeEngine()
-        let tableBox = engine.build(table)
-        _ = engine.table(tableBox, width: 100)
-        #expect(headerRowBox(in: tableBox).frame.minY == 0)
-        #expect(footerRowBox(in: tableBox).frame.minY > 0)
+    func ordersSections() throws {
+        let document = HTMLParser.parse(
+            """
+            <table><tr><td><table>
+            <tfoot><tr><td></td></tr></tfoot>
+            <tbody><tr><td></td></tr><tr><td></td></tr></tbody>
+            <thead><tr><td></td></tr></thead>
+            </table></td></tr></table>
+            """
+        )
+        let layout = LayoutEngine(
+            document,
+            css: """
+                table { border-spacing:0; width:80px }
+                table table { width:64px }
+                td { padding:0; border:1px solid }
+                table table td { height:12px }
+                """,
+            viewport: CGSize(width: 160, height: 120),
+            images: [:],
+            fonts: [:]
+        )
+        let clients = layout.clientBoxes(scroll: 0)
+        func rect(_ tag: String) throws -> CGRect {
+            let node = try #require(document.descendants.last { $0.tag == tag })
+            return try #require(clients[ObjectIdentifier(node)]?.rects.first)
+        }
+        let grid = try rect("table")
+        let header = try rect("thead")
+        let body = try rect("tbody")
+        let footer = try rect("tfoot")
+        #expect(header.minY == grid.minY)
+        #expect(header.maxY == body.minY)
+        #expect(body.height == 28)
+        #expect(body.maxY == footer.minY)
+        #expect(footer.maxY == grid.maxY)
+        #expect(header == (try rect("tr")))
+        #expect(footer.width == grid.width)
+    }
+
+    @Test("Spanning table tracks paint through transparent cells and leave gaps clear", arguments: [0, 4])
+    func trackBackgrounds(gap: Int) throws {
+        let document = HTMLParser.parse(
+            """
+            <table><colgroup span="2"></colgroup><colgroup><col span="2"></colgroup>
+            <tbody><tr><td></td><td colspan="2"></td><td></td></tr></tbody>
+            <tbody><tr><td></td><td></td><td></td><td></td></tr></tbody></table>
+            """
+        )
+        let result = LayoutEngine.render(
+            document,
+            css: """
+                table { border-spacing:\(gap)px }
+                colgroup, col { width:20px; background:red }
+                col { background:blue }
+                tbody + tbody { background:lime }
+                td { padding:0; height:12px; background:transparent }
+                """,
+            viewport: CGSize(width: 160, height: 80)
+        )
+        func frames(_ tag: String) -> [CGRect] {
+            document.descendants.filter { $0.tag == tag }.compactMap { result.frames[ObjectIdentifier($0)] }
+        }
+        let cells = frames("td")
+        try #require(cells.count == 7)
+        let inset = -CGFloat(gap)
+        #expect(frames("table") == [cells[0].union(cells[6]).insetBy(dx: inset, dy: inset)])
+        let groups = frames("colgroup")
+        #expect(groups == [cells[0].union(cells[4]), cells[2].union(cells[5])])
+        #expect(frames("col") == [cells[2].union(cells[5])])
+        #expect(frames("tbody") == [cells[0].union(cells[2]), cells[3].union(cells[6])])
+        func color(at point: CGPoint) -> SIMD4<Float>? {
+            result.displayList.commands.reversed().compactMap { command in
+                guard case .fill(let rect, let color, _) = command, rect.contains(point) else { return nil }
+                return color
+            }.first
+        }
+        #expect(color(at: CGPoint(x: cells[1].maxX - 1, y: cells[1].midY)) == SIMD4(1, 0, 0, 1))
+        #expect(color(at: cells[2].origin) == SIMD4(0, 0, 1, 1))
+        #expect(color(at: cells[6].origin) == SIMD4(0, 1, 0, 1))
+        if gap > 0 {
+            #expect(color(at: CGPoint(x: cells[0].maxX + 1, y: cells[0].midY)) == SIMD4(repeating: 1))
+            #expect(color(at: CGPoint(x: cells[2].midX, y: cells[2].maxY + 1)) == SIMD4(repeating: 1))
+        }
     }
 
     @Test("percentage cell widths consume available space without expanding auto tracks")
@@ -421,8 +531,6 @@ struct TableTests {
         )
     }
 
-    private func headerRowBox(in table: Box) -> Box { table.children[1].children[0] }
-    private func footerRowBox(in table: Box) -> Box { table.children[0].children[0] }
     private func textOrigin(in box: Box) -> Double {
         for command in box.lines {
             if case .text(_, _, _, let origin, _) = command { return origin.y }
