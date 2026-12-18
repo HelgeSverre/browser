@@ -39,17 +39,23 @@ final class ClientHintStoreTests: XCTestCase {
             let reply = response(["Accept-CH": fields])
             XCTAssertFalse(store.update(from: reply, sent: request, available: [arch, bits]))
         }
-        apply(["Sec-CH-UA-Arch;note=\"a,b\", Unknown", "SEC-CH-UA-BITNESS"])
+        apply(["Sec-CH-UA-Arch;note=\"a, ,b\", Unknown", "SEC-CH-UA-BITNESS"])
         XCTAssertEqual(store.hints(for: url), [arch, bits])
         apply(["Sec-CH-UA-Arch"])
-        for invalid in [[], ["Sec-CH-UA-Bitness bad"], ["Sec-CH-UA-Bitness", "\"quoted\""]] {
+        for invalid in [
+            [], ["Sec-CH-UA-Bitness bad"], ["Sec-CH-UA-Bitness", "\"quoted\""],
+            ["Sec-CH-UA-Bitness bad, "], ["Sec-CH-UA-Bitness;note=\"a, ,b\" bad"],
+        ] {
             apply(invalid)
             XCTAssertEqual(store.hints(for: url), [arch])
         }
-        for optOut in [[""], ["Sec-CH-UA-Bitness", ""], ["Unknown"]] {
+        for optOut in [
+            [""], ["Sec-CH-UA-Bitness", ""], ["Unknown"], [", Sec-CH-UA-Bitness"],
+            ["Sec-CH-UA-Bitness, "], ["Sec-CH-UA-Bitness, \t, Sec-CH-UA-Arch"],
+        ] {
             apply(["Sec-CH-UA-Arch"])
             apply(optOut)
-            XCTAssertTrue(store.hints(for: url).isEmpty)
+            XCTAssertTrue(store.hints(for: url).isEmpty, "\(optOut)")
         }
     }
 

@@ -21,21 +21,30 @@ package struct ClientHintStore {
         return Set(tokens.compactMap { ClientHint(rawValue: $0.lowercased()) })
     }
 
+    private static func optIn(_ fields: [String]) -> Set<ClientHint>? {
+        guard !fields.isEmpty else { return nil }
+        if let hints = parse(fields) { return hints }
+
+        // Foundation combines repeated field lines with commas. An empty
+        // Accept-CH line clears the opt-in if the other members are valid.
+        let members = FetchHeader.split(fields.joined(separator: ", ")[...], on: ",")
+        let whitespace = CharacterSet(charactersIn: " \t")
+        let nonempty = members.map { $0.trimmingCharacters(in: whitespace) }.filter { !$0.isEmpty }
+        guard nonempty.count < members.count,
+            nonempty.isEmpty || StructuredField.tokenList(nonempty) != nil
+        else { return nil }
+        return []
+    }
+
     /// Client Hints Infrastructure §§3.2–3.3. Only a top-level navigation can
     /// replace the opt-in. The caller limits restarts across the redirect chain.
     mutating func update(from response: Response, sent request: URLRequest, available: Set<ClientHint>)
         -> Bool
     {
         guard let origin = key(for: response.url), let url = request.url, key(for: url) == origin,
-            !clearIfRequested(by: response)
+            !clearIfRequested(by: response),
+            let accepted = Self.optIn(response.headerValues(for: "Accept-CH"))
         else { return false }
-        let fields = response.headerValues(for: "Accept-CH")
-        // An explicit empty line opts out, even when other lines name hints.
-        if fields.contains(where: { $0.trimmingCharacters(in: FetchHeader.whitespace).isEmpty }) {
-            entries.removeValue(forKey: origin)
-            return false
-        }
-        guard let accepted = Self.parse(fields) else { return false }
         let previous = entries[origin] ?? []
         entries[origin] = accepted.isEmpty ? nil : accepted
 
