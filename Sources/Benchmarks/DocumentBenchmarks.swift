@@ -8,6 +8,7 @@ enum DocumentBenchmarks {
     static func make() -> [Benchmark] {
         [
             propertyNames(),
+            authorSheet(),
             parse("html.parse.plain", text: "North and south."),
             parse("html.parse.references", text: "North &#97;nd s&#111;uth."),
             match("css.match.class", selector: "li.marked"),
@@ -34,6 +35,40 @@ enum DocumentBenchmarks {
                 layout: "display:flex;flex-direction:column;align-items:flex-start"
             ),
         ]
+    }
+
+    private static func authorSheet() -> Benchmark {
+        let count = 128
+        let rules = (0..<count).map { index in
+            """
+            .entry-\(index), .alternate-\(index) {
+                --gap: \(index)px;
+                --label: "row \(index); end";
+                margin: 0 var(--gap);
+                width: calc(100% - var(--gap, 1px));
+                color: blue !important;
+                color: red;
+            }
+            """
+        }.joined(separator: "\n")
+        let source = "@media (min-width: 600px) {\n\(rules)\n}"
+        return Benchmark("css.parse.author-sheet", units: source.utf8.count, unit: "bytes") {
+            let probes = [0, count / 2, count - 1].map { index in
+                (index, Node(tag: "p", attributes: ["class": "entry-\(index)"]))
+            }
+            return Trial {
+                StyleSheet.parseAuthorSheet(source, viewportWidth: 800)
+            } check: { parsed in
+                let sheet = StyleSheet(authorSheets: [parsed], userAgent: "", viewportWidth: 800)
+                return probes.allSatisfy { index, node in
+                    let style = sheet.style(for: node)
+                    return style["--label"] == "\"row \(index); end\""
+                        && style["margin-right"] == "\(index)px"
+                        && style["width"] == "calc(100% - \(index)px)"
+                        && style["color"] == "blue"
+                }
+            }
+        }
     }
 
     private static func parse(_ name: String, text: String) -> Benchmark {

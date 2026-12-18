@@ -7,15 +7,11 @@ import DOM
 /// layout. This extension deliberately keeps flex-specific state ephemeral so
 /// that a box can be laid out again after a style or viewport change.
 extension Engine {
-    enum FlexWidthConstraint {
-        case available, minContent, maxContent
-    }
-
     func preferredFlexWidth(
         of box: Box,
         width: Double,
         percentagesAreAuto: Bool,
-        constraint: FlexWidthConstraint
+        constraint: WidthConstraint
     ) -> Double {
         let isColumn = flexDirection(of: box).isColumn
         // Flexbox §9.9.1.3: a wrapping row can put each item on its own

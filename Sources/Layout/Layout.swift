@@ -674,6 +674,7 @@ final class Box {
             engine.hasFixedBoxes = true
         default: positioning = .other
         }
+        if positioning != .static || style["z-index"] != nil { engine.hasPositionedBoxes = true }
         let parentSize = parent?.fontSize ?? 16
         let size =
             CSSLength(fontSize: parentSize, viewport: engine.viewport)
@@ -770,6 +771,7 @@ final class Engine {
     let scrollOffsets: ElementScrollOffsets
     private(set) var hasScrollContainers = false
     fileprivate(set) var hasFixedBoxes = false
+    fileprivate var hasPositionedBoxes = false
     private(set) var positionedOrder: PositionedOrder?
     var scrollGeometry: ScrollGeometry?
     var fonts: FontBook
@@ -832,6 +834,7 @@ final class Engine {
             inlineOutlines.removeAll(keepingCapacity: true)
             generatedAttributes.removeAll(keepingCapacity: true)
             hasFixedBoxes = false
+            hasPositionedBoxes = false
         }
         let cascaded = cascadedStyle(for: node, parent: parent)
         let responsiveFont = hasViewportTypography(cascaded)
@@ -1059,7 +1062,7 @@ final class Engine {
             return false
         }
         // Opacity and filter can change stacking contexts without reflow.
-        if parent == nil, hasFixedBoxes { positionedOrder = PositionedOrder(root: box) }
+        if parent == nil, hasPositionedBoxes { positionedOrder = PositionedOrder(root: box) }
         return true
     }
 
@@ -1112,6 +1115,10 @@ final class Engine {
         box.border = edges("border")
         box.padding = edges("padding")
         box.select?.addInsets(to: &box.padding)
+    }
+
+    enum WidthConstraint {
+        case available, minContent, maxContent
     }
 
     func intrinsic(
@@ -1169,7 +1176,7 @@ final class Engine {
                 of: box,
                 width: avail,
                 percentagesAreAuto: percentagesAreAuto,
-                maxContent: maxContent
+                constraint: maxContent ? .maxContent : .available
             )
         }
         let maximum = box.dimension("max-width", width) ?? (maxContent ? .infinity : width)
@@ -1195,6 +1202,7 @@ final class Engine {
     }
 
     func minimumIntrinsicWidth(of box: Box, width: Double) -> Double {
+        guard NativeStackLimit().hasSpace else { return 0 }
         prepare(box, width: width)
         if let specified = box.dimension("width", width, percentagesAreAuto: true) { return specified }
         return minimumContentWidth(of: box, width: width)
@@ -1216,7 +1224,12 @@ final class Engine {
                 constraint: .minContent
             )
         } else if box["text-wrap-mode"] == "nowrap" {
-            content = preferredInlineWidth(of: box, width: available, percentagesAreAuto: true)
+            content = preferredInlineWidth(
+                of: box,
+                width: available,
+                percentagesAreAuto: true,
+                constraint: .minContent
+            )
         } else {
             for child in box.children where !child.outOfFlow {
                 let childWidth = minimumIntrinsicWidth(of: child, width: available)
@@ -1232,7 +1245,7 @@ final class Engine {
         hasScrollContainers = false
         layout(root, width: viewport.width, height: viewport.height)
         if hasFixedBoxes { positionFixedBoxes(in: root) }
-        positionedOrder = hasFixedBoxes ? PositionedOrder(root: root) : nil
+        positionedOrder = hasPositionedBoxes ? PositionedOrder(root: root) : nil
         columnMinimums.removeAll(keepingCapacity: true)
         // Flex and grid can measure an item several times. Clamp positions only
         // against the final geometry, never against a speculative measurement.

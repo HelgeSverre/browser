@@ -969,6 +969,230 @@ struct ResourceLoadingTests {
         )
     }
 
+    @Test("Font preloads fetch independently of layout and feed late matching rules")
+    func fontPreload() async throws {
+        ResourceSelectionProtocol.reset()
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [ResourceSelectionProtocol.self]
+        let session = BrowserSession(configuration: configuration)
+        let page = Page(
+            html: """
+                <title>events</title><base href="/assets/">
+                <link rel="other PRELOAD" as="FONT" href="extra.ttf" crossorigin type="font/ttf"
+                      onload="document.title += 'x'">
+                <link rel="preload" as="font" href="selected.ttf" crossorigin>
+                <link rel=preload as=font href="./selected.ttf" crossorigin onload="document.title+='x'">
+                <link rel=preload as=font href="wide.ttf" media="(min-width:400px)">
+                <link rel="preload" as="font" href="print.ttf" media="print">
+                <link rel="preload" as="font" href="unsupported.ttf" type="image/png">
+                <style>@font-face { font-family: Idle; src:url(idle.ttf) }</style>
+                <p>A</p>
+                """,
+            url: URL(string: "https://resources.example.test/read/")!
+        )
+        defer { page.close() }
+        let size = CGSize(width: 300, height: 100)
+        try await page.prepare(session: session, viewport: .init(size: size))
+        try await drainImports(on: page, session: session)
+        #expect(page.title == "eventsxx")
+        #expect(page.fonts.isEmpty)
+        #expect(
+            ResourceSelectionProtocol.requested.withLock { $0.sorted() } == ["extra.ttf", "selected.ttf"]
+        )
+        _ = try await page.evaluateConsole(
+            """
+            const style = document.createElement('style');
+            style.textContent = '@font-face { font-family: Late; src:url(./selected.ttf) } p { font-family: Late }';
+            document.head.appendChild(style);
+            """,
+            in: page.console,
+            session: session
+        )
+        _ = page.makeLayout(viewport: size)
+        try await drainImports(on: page, session: session)
+        #expect(page.fonts["Late"]?.count == 1)
+        #expect(
+            ResourceSelectionProtocol.requested.withLock { $0.sorted() } == ["extra.ttf", "selected.ttf"]
+        )
+        _ = page.makeLayout(viewport: CGSize(width: 450, height: 100))
+        try await drainImports(on: page, session: session)
+        #expect(
+            ResourceSelectionProtocol.requested.withLock { $0.sorted() } == [
+                "extra.ttf", "selected.ttf", "wide.ttf",
+            ]
+        )
+    }
+
+    @Test("Preloads created by script stay in their own document")
+    func fontPreloadIsolation() async throws {
+        let session = moduleSession()
+        let url = URL(string: "https://example.test/page")!
+        let first = Page(
+            html: """
+                <script>
+                const link = document.createElement('link');
+                link.rel = 'preload';
+                link.as = 'font';
+                link.crossOrigin = 'anonymous';
+                link.href = '/text';
+                link.onload = () => document.title = 'loaded';
+                document.head.append(link);
+                </script>
+                """,
+            url: url
+        )
+        defer { first.close() }
+        try await first.prepare(session: session)
+        try await drainImports(on: first, session: session)
+        #expect(first.title == "loaded")
+        #expect(ModuleLoadingProtocol.referrer(of: "/text") == url.absoluteString)
+        let second = Page(
+            html: "<style>@font-face{font-family:A;src:url(/text)}p{font-family:A}</style><p>B</p>",
+            url: url
+        )
+        defer { second.close() }
+        try await second.prepare(session: session)
+        #expect(ModuleLoadingProtocol.paths == ["/text", "/text"])
+    }
+
+    @Test(
+        "CSS never consumes a credentialed or opaque preload",
+        arguments: ["", "crossorigin=use-credentials"]
+    )
+    func fontPreloadModes(attribute: String) async throws {
+        let session = moduleSession()
+        let target = URL(string: "https://cdn.example.test/private")!
+        await session.setDocumentCookie("key=secret; Path=/", for: target)
+        let page = Page(
+            html: """
+                <title>pending</title>
+                <link rel=preload as=font href="\(target)" \(attribute) referrerpolicy=no-referrer
+                      onload="document.title='loaded'" onerror="document.title='failed'">
+                <style>@font-face { font-family: Face; src:url(\(target)) } p { font-family: Face }</style>
+                <p>A</p>
+                """,
+            url: URL(string: "https://example.test/doc")!
+        )
+        defer { page.close() }
+        try await page.prepare(session: session)
+        try await drainImports(on: page, session: session)
+        #expect(page.title == "loaded")
+        #expect(page.fonts["Face"] == [Data("public".utf8)])
+        let requests = ModuleLoadingProtocol.requests.withLock { $0 }
+        #expect(requests.count == 2)
+        let privateRead = try #require(
+            requests.first { $0.value(forHTTPHeaderField: "Cookie") == "key=secret" }
+        )
+        #expect(privateRead.value(forHTTPHeaderField: "Referer") == nil)
+        #expect(
+            privateRead.value(forHTTPHeaderField: "Origin")
+                == (attribute.isEmpty ? nil : "https://example.test")
+        )
+        let css = try #require(requests.first { $0.value(forHTTPHeaderField: "Cookie") == nil })
+        #expect(css.value(forHTTPHeaderField: "Origin") == "https://example.test")
+        #expect(css.value(forHTTPHeaderField: "Referer") == "https://example.test/")
+    }
+
+    @Test("Font preload failures are consumed once and reported to the link")
+    func fontPreloadFailure() async throws {
+        let session = moduleSession()
+        let page = Page(
+            html: """
+                <title>initial</title>
+                <link rel=preload as=font href="/text" crossorigin integrity="sha256-bad" onerror="document.title+='x'">
+                <link rel=preload as=font href="https://cdn.example.test/text" crossorigin onerror="document.title+='x'">
+                <meta http-equiv="content-security-policy" content="font-src 'self'">
+                <link rel=preload as=font href="/move-away" crossorigin onerror="document.title+='x'">
+                <link rel=preload as=font href="https://other.test/blocked" crossorigin onerror="document.title+='x'">
+                <style>@font-face { font-family: Bad; src:url(/text) } p { font-family: Bad }</style>
+                <p>A</p>
+                """,
+            url: URL(string: "https://example.test/")!
+        )
+        defer { page.close() }
+        try await page.prepare(session: session)
+        try await drainImports(on: page, session: session)
+        #expect(page.title == "initialxxxx")
+        #expect(page.fonts.isEmpty)
+        #expect(ModuleLoadingProtocol.paths.sorted() == ["/move-away", "/text", "/text"])
+    }
+
+    @Test("An external sheet supplies its final referrer and policy while the document supplies the origin")
+    func fontSheetReferrer() async throws {
+        let session = moduleSession()
+        let page = Page(
+            html: """
+                <link rel=stylesheet href="/start.css">
+                <link rel=stylesheet href="/plain.css">
+                <base href="/assets/">
+                <style>@font-face { font-family: Inline; src:url(local) } i { font-family: Inline }</style>
+                <p>A</p><i>B</i><b>C</b>
+                """,
+            url: URL(string: "https://example.test/doc")!
+        )
+        defer { page.close() }
+        try await page.prepare(session: session, referrerHeaders: ["no-referrer"])
+        #expect(
+            ModuleLoadingProtocol.paths.sorted() == [
+                "/assets/local", "/dir/face.css", "/plain.css", "/private", "/start.css", "/text",
+            ]
+        )
+        #expect(ModuleLoadingProtocol.referrer(of: "/private") == "https://cdn.example.test/dir/face.css")
+        #expect(ModuleLoadingProtocol.referrer(of: "/assets/local") == nil)
+        #expect(ModuleLoadingProtocol.referrer(of: "/text") == "https://example.test/plain.css")
+        #expect(page.fonts["External"] == [Data("public".utf8)])
+    }
+
+    @Test("Preloads start before a blocking sheet, do not delay load, and cancel on close")
+    func fontPreloadLifetime() async throws {
+        ResourceWindowProtocol.reset()
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [ResourceWindowProtocol.self]
+        let session = BrowserSession(configuration: configuration)
+        let task = Task {
+            let page = Page(
+                html: """
+                    <link rel=preload as=font href=/held crossorigin>
+                    <link rel=stylesheet href=/sheet.css>
+                    <script>window.onload = () => document.title = 'loaded';</script>
+                    """,
+                url: URL(string: "https://example.test/doc")!
+            )
+            defer { page.close() }
+            try await page.prepare(session: session)
+            return page.title
+        }
+        defer { task.cancel() }
+        try await ResourceWindowProtocol.waitForRequests(2)
+        try #require(ResourceWindowProtocol.pending.withLock { $0.first { $0.path == "/sheet.css" } })
+            .finish()
+        try await ResourceWindowProtocol.waitForRequests(0)
+        #expect(try await task.value == "loaded")
+    }
+
+    @Test("Layout waits for a matching in-flight preload and cancels it with preparation")
+    func fontPreloadCancellation() async throws {
+        ResourceWindowProtocol.reset()
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [ResourceWindowProtocol.self]
+        let session = BrowserSession(configuration: configuration)
+        let task = Task {
+            let page = Page(
+                html: """
+                    <link rel=preload as=font href=/held crossorigin>
+                    <style>@font-face{font-family:Face;src:url(/held)}p{font-family:Face}</style><p>A</p>
+                    """,
+                url: URL(string: "https://example.test/doc")!
+            )
+            try await page.prepare(session: session)
+        }
+        defer { task.cancel() }
+        try await ResourceWindowProtocol.waitForRequests(1)
+        task.cancel()
+        await #expect(throws: CancellationError.self) { try await task.value }
+        try await ResourceWindowProtocol.waitForRequests(0)
+    }
+
     @Test("Only matching faces used by visible text and generated content are fetched")
     func unusedFontFacesAreNotFetched() async throws {
         ResourceSelectionProtocol.reset()
@@ -1188,7 +1412,7 @@ private final class ResourceSelectionProtocol: URLProtocol, @unchecked Sendable 
 }
 
 private final class ModuleLoadingProtocol: URLProtocol, @unchecked Sendable {
-    private static let requests = Mutex<[URLRequest]>([])
+    static let requests = Mutex<[URLRequest]>([])
     static var cachePolicy: URLRequest.CachePolicy? { requests.withLock { $0.last?.cachePolicy } }
     static var paths: [String] { requests.withLock { $0.compactMap { $0.url?.path } } }
     static var userAgents: [String?] {
@@ -1226,6 +1450,27 @@ private final class ModuleLoadingProtocol: URLProtocol, @unchecked Sendable {
                     """
                 )
             case "/style": (200, ["Content-Type": "text/css"], "body{color:blue}")
+            case "/start.css": (302, ["Location": "https://cdn.example.test/dir/face.css"], "")
+            case "/plain.css":
+                (
+                    200, ["Content-Type": "text/css"],
+                    "@font-face { font-family: Plain; src:url(text) } b { font-family: Plain }"
+                )
+            case "/dir/face.css":
+                (
+                    200, ["Content-Type": "text/css", "Referrer-Policy": "unsafe-url"],
+                    "@font-face { font-family: External; src:url(../private) } p { font-family: External }"
+                )
+            case "/private":
+                (
+                    200,
+                    [
+                        "Access-Control-Allow-Origin": "https://example.test",
+                        "Access-Control-Allow-Credentials": "true",
+                    ],
+                    request.value(forHTTPHeaderField: "Cookie") == nil ? "public" : "private"
+                )
+            case "/assets/local": (200, [:], "local")
             case "/image": (200, ["Content-Type": "image/png"], "image")
             case "/active.js": (200, ["Content-Type": "text/javascript"], "document.title += '!'")
             case "/script":

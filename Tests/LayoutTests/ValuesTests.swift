@@ -26,6 +26,10 @@ import Testing
         #expect(lengths.resolve("min(40px, 10vw, 100px)", basis: 1) == 40)
         #expect(lengths.resolve("max(2px, 5px)", basis: 1) == 5)
         #expect(lengths.resolve("clamp(10px, 50%, 80px)", basis: 120) == 60)
+        let custom = CSSLength(fontSize: 20, viewport: .zero, rootFontSize: 12, zeroAdvance: 7)
+        let expression = " CaLc(1e1% + 1Em + 2rEm + 3CH)\t"
+        #expect(custom.resolve(expression, basis: 200) == 85)
+        #expect(custom.resolve(expression, basis: 50) == 70)
         #expect(lengths.resolve("auto", basis: 1) == nil)
     }
 
@@ -81,6 +85,7 @@ import Testing
         #expect(parseColor(deep + "red" + String(repeating: ")", count: 24)) == Color(1, 0, 0, 1))
         for value in [
             "1e999px", "1e308in", "2empx", "min(2px,", "max(3px,)", "calc(1px / 0)",
+            "calc(1px)é", "calc(２px)", "calc(2e+px)", "calc(3px 2px)",
             String(repeating: "-", count: 4000) + "1px",
         ] {
             #expect(lengths.resolve(value, basis: 20) == nil)

@@ -815,6 +815,16 @@ package struct ParsedAuthorStyleSheet: Sendable {
     fileprivate let parsed: ParsedStyleSheet
     fileprivate let layers: [LayerRegistry.Entry]
 
+    /// Bind resource references when attaching a sheet, without changing CSSOM text.
+    package func resolvingFontSources(_ resolve: (String) -> String) -> Self {
+        guard !parsed.fontFaces.isEmpty else { return self }
+        var result = parsed
+        for index in result.fontFaces.indices {
+            result.fontFaces[index].source = resolve(parsed.fontFaces[index].source)
+        }
+        return Self(parsed: result, layers: layers)
+    }
+
     /// Layer IDs are local to this parse. Replay declarations in source order, including
     /// empty statements, so named layers reopen and anonymous layers get distinct IDs.
     fileprivate func resolved(in registry: inout LayerRegistry) -> ParsedStyleSheet {

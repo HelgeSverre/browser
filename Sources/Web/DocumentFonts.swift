@@ -7,7 +7,10 @@ import Networking
 /// matching rules and subsequent layouts. Only document tasks install files.
 final class DocumentFonts {
     private let resources: Resources
-    private let policy: ScriptPolicy
+    let preloads: FontPreloads
+    var referrers: [String: (url: URL, policy: ReferrerPolicy?)] = [:]
+    // Script style reads can happen before the parser has applied all meta policies.
+    var policy: ScriptPolicy?
     private let now: @Sendable () -> ContinuousClock.Instant
     private var files: [String: FontFile] = [:]
     private var failed = Set<String>()
@@ -16,15 +19,16 @@ final class DocumentFonts {
     private let inbox = DocumentInbox<[String: Response]>()
     private var task: Task<Void, Never>?
 
-    init(resources: Resources, policy: ScriptPolicy, now: @escaping @Sendable () -> ContinuousClock.Instant) {
+    init(resources: Resources, now: @escaping @Sendable () -> ContinuousClock.Instant) {
         self.resources = resources
-        self.policy = policy
+        preloads = FontPreloads(resources: resources, now: now)
         self.now = now
     }
 
-    deinit { task?.cancel() }
+    deinit { close() }
 
     func close() {
+        preloads.close()
         task?.cancel()
         task = nil
     }
@@ -51,20 +55,40 @@ final class DocumentFonts {
         return result
     }
 
-    private static func fetch(_ paths: Set<String>, using resources: Resources, policy: ScriptPolicy)
-        async throws -> [String: Response]
+    private func batch(_ paths: Set<String>, policy: ScriptPolicy)
+        -> @Sendable () async throws -> [String: Response]
     {
-        try await resources.fetch(
-            paths,
-            policy: policy.fontRequestPolicy,
-            credentials: .sameOrigin,
-            referrerPolicy: policy.referrerPolicy
-        ) { _ in .font }
+        let transfers = preloads.consume(paths)
+        let boundary = policy.fontRequestPolicy(cors: true)
+        return { [resources, referrers] in
+            try await resources.fetch(paths) { url in
+                if let transfer = transfers[url] {
+                    let response = await withTaskCancellationHandler {
+                        await transfer.value
+                    } onCancel: {
+                        transfer.cancel()
+                    }
+                    guard let response, boundary.allows(url), boundary.allows(response.url) else {
+                        throw BrowserSessionError.policyRejected
+                    }
+                    return response
+                }
+                let sheet = referrers[url.absoluteString]
+                return try await resources.font(
+                    url,
+                    policy: policy,
+                    credentials: .sameOrigin,
+                    referrer: (sheet?.url ?? resources.base, sheet?.policy ?? policy.referrerPolicy)
+                )
+            }
+        }
     }
 
     func load(_ paths: Set<String>) async throws -> Bool {
+        guard let policy else { throw CancellationError() }
         let requested = Set(paths.map(key))
-        let replies = try await Self.fetch(requested, using: resources, policy: policy)
+        let fetch = batch(requested, policy: policy)
+        let replies = try await fetch()
         try Task.checkCancellation()
         return install(replies, for: requested)
     }
@@ -81,6 +105,7 @@ final class DocumentFonts {
     }
 
     func request(_ paths: Set<String>) {
+        guard policy != nil else { return }
         for path in paths {
             let id = key(path)
             guard !active.contains(id), !failed.contains(id), files[id] == nil else { continue }
@@ -90,19 +115,21 @@ final class DocumentFonts {
     }
 
     private func startNextBatch() {
-        guard task == nil, !pending.isEmpty else { return }
+        guard task == nil, !pending.isEmpty, let policy else { return }
         active = pending
         pending.removeAll()
-        task = Task { [active, resources, policy, inbox, now] in
-            let replies = (try? await Self.fetch(active, using: resources, policy: policy)) ?? [:]
+        let fetch = batch(active, policy: policy)
+        task = Task { [inbox, now] in
+            let replies = (try? await fetch()) ?? [:]
             inbox.post(replies, at: now())
         }
     }
 
     var nextDeadline: ContinuousClock.Instant? { inbox.nextDeadline }
-    var isLoading: Bool { task != nil }
+    var isLoading: Bool { task != nil || preloads.isLoading }
 
     func observe(_ wake: AsyncStream<Void>.Continuation) {
+        preloads.observe(wake)
         inbox.observe { wake.yield() }
     }
 

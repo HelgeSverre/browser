@@ -3,7 +3,7 @@ import Foundation
 /// Descriptors stay associated with their resource, even when another download fails.
 package struct FontFaceRule: Sendable {
     package let family: String
-    package let source: String
+    package internal(set) var source: String
     package let media: MediaQuery?
     package private(set) var unicodeRange: RangeSet<UInt32>?
     // An omitted or auto descriptor matches normal but does not constrain
