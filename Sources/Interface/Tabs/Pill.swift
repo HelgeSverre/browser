@@ -115,7 +115,7 @@ public final class Pill: InteractiveView {
         label.ink = appearance.ink
     }
 
-    override func pressed(at point: NSPoint) { onPress?() }
+    public override func pressed(at point: NSPoint) { onPress?() }
 
     public override func accessibilityRole() -> NSAccessibility.Role? { .button }
     public override func accessibilityLabel() -> String? { count.map { "\(title), \($0)" } ?? title }

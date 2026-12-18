@@ -1,7 +1,7 @@
 import AppKit
 
 /// A layer-backed view whose look is set by `refresh()`, which AppKit calls through `updateLayer()`.
-public class KitView: NSView, ThemeFollowing {
+open class KitView: NSView, ThemeFollowing {
     public override init(frame: NSRect) {
         super.init(frame: frame)
         wantsLayer = true
@@ -15,9 +15,9 @@ public class KitView: NSView, ThemeFollowing {
     public override func updateLayer() { refresh() }
 
     /// Resolves the style for the current state and theme and applies it. Tests may call it directly.
-    public func refresh() {}
+    open func refresh() {}
 
-    public func themeDidChange() { needsDisplay = true }
+    open func themeDidChange() { needsDisplay = true }
 
     public override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()

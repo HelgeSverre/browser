@@ -4,7 +4,7 @@ import Interface
 /// The Network tool of the developer panel: a filter bar, the requests of the tab in front, their
 /// totals, and a pane about the selected one.
 @MainActor
-final class NetworkToolView: ThemedView {
+final class NetworkToolView: KitView {
     typealias KindFilter = NetworkList.KindFilter
 
     static let barHeight: CGFloat = 34
@@ -55,7 +55,7 @@ final class NetworkToolView: ThemedView {
 
     init(model: NetworkModel) {
         self.model = model
-        super.init()
+        super.init(frame: .zero)
         setAccessibilityIdentifier("network-tool")
         filter.setAccessibilityIdentifier("network-filter")
         kinds.setAccessibilityIdentifier("network-kinds")
@@ -252,6 +252,8 @@ final class NetworkToolView: ThemedView {
             height: button.height
         )
     }
+
+    override var isFlipped: Bool { true }
 
     override func refresh() {
         let palette = interfaceTheme.palette

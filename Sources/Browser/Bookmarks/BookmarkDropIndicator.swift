@@ -7,7 +7,7 @@ import Workspace
 /// that takes the piece. It is decoration: the pointer passes through it and assistive technology
 /// does not meet it.
 @MainActor
-final class BookmarkDropIndicator: NSView {
+final class BookmarkDropIndicator: KitView {
     enum Shape: Equatable {
         case line
         case frame(radius: CGFloat)
@@ -21,13 +21,10 @@ final class BookmarkDropIndicator: NSView {
 
     init() {
         super.init(frame: .zero)
-        wantsLayer = true
         isHidden = true
         setAccessibilityElement(false)
         setAccessibilityIdentifier("bookmark-drop")
     }
-
-    required init?(coder: NSCoder) { nil }
 
     /// Shows the mark at `frame` of `parent`, above everything else `parent` holds.
     func show(_ shape: Shape, at frame: NSRect, in parent: NSView) {
@@ -42,10 +39,9 @@ final class BookmarkDropIndicator: NSView {
 
     func hide() { isHidden = true }
 
-    override var wantsUpdateLayer: Bool { true }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
-    override func updateLayer() {
+    override func refresh() {
         let accent = interfaceTheme.palette.accent
         switch shape {
         case .line:
@@ -58,10 +54,5 @@ final class BookmarkDropIndicator: NSView {
             layer?.borderWidth = Self.frameWidth
             layer?.borderColor = accent.cgColor
         }
-    }
-
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
-        needsDisplay = true
     }
 }

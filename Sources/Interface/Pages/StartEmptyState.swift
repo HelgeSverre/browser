@@ -1,7 +1,7 @@
 import AppKit
 
 /// What the page shows instead of favorites on a fresh profile: how to pin one, and the import.
-public final class StartEmptyState: NSView {
+public final class StartEmptyState: KitView {
     public static let text =
         "Pages you pin will collect here. Pin the page you are on from the Bookmarks menu."
 
@@ -10,26 +10,16 @@ public final class StartEmptyState: NSView {
 
     public init() {
         super.init(frame: .zero)
-        wantsLayer = true
         message.text = Self.text
         message.setAccessibilityElement(false)
         addSubview(message)
         addSubview(importButton)
     }
 
-    @available(*, unavailable)
-    public required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
-
     public override var isFlipped: Bool { true }
-    public override var wantsUpdateLayer: Bool { true }
 
-    public override func updateLayer() {
+    public override func refresh() {
         message.ink = StartPageStyle.message(interfaceTheme)
-    }
-
-    public override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
-        needsDisplay = true
     }
 
     private func messageSize(width: CGFloat) -> NSSize {

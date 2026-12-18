@@ -367,25 +367,12 @@ public final class ListPanel: InteractiveView {
     }
 
     private func layoutIndicator() {
-        let inset = ListPanelStyle.inset
-        guard
-            let geometry = ListScrolling.thumb(
-                offset: offset,
-                content: contentHeight,
-                viewport: bounds.height,
-                track: bounds.height - 2 * inset,
-                minimumLength: ListPanelStyle.indicatorMinimumLength
-            )
-        else {
-            thumb.isHidden = true
-            return
-        }
-        thumb.isHidden = false
-        thumb.frame = NSRect(
-            x: bounds.width - ListPanelStyle.indicatorMargin - ListPanelStyle.indicatorWidth,
-            y: bounds.height - inset - geometry.top - geometry.length,
-            width: ListPanelStyle.indicatorWidth,
-            height: geometry.length
+        thumb.layout(
+            in: bounds,
+            offset: offset,
+            content: contentHeight,
+            inset: ListPanelStyle.inset,
+            isFlipped: false
         )
     }
 
@@ -438,11 +425,7 @@ public final class ListPanel: InteractiveView {
             super.scrollWheel(with: event)
             return
         }
-        // A wheel reports lines; a trackpad reports points, and keeps reporting them with momentum.
-        let delta =
-            event.hasPreciseScrollingDeltas
-            ? event.scrollingDeltaY : event.scrollingDeltaY * density.rowHeight
-        scrollOffset -= delta
+        scrollOffset -= ScrollThumb.wheelDelta(for: event, lineHeight: density.rowHeight)
         layoutSubtreeIfNeeded()
         // The rows move under a pointer that stays where it is.
         follow(pointerAt: convert(event.locationInWindow, from: nil))
@@ -491,7 +474,7 @@ public final class ListPanel: InteractiveView {
 
     // MARK: Pointer and keys
 
-    override var trackingOptions: NSTrackingArea.Options { [.mouseMoved] }
+    public override var trackingOptions: NSTrackingArea.Options { [.mouseMoved] }
 
     /// The enabled row shown under a point. A row scrolled out of view is not under any point.
     private func row(at point: NSPoint) -> ListRow? {
@@ -521,7 +504,7 @@ public final class ListPanel: InteractiveView {
         if highlight == .hover { highlightedID = nil }
     }
 
-    override func pressed(at point: NSPoint) {
+    public override func pressed(at point: NSPoint) {
         if let row = row(at: point) { activate(row.id, byPointer: true) }
     }
 
@@ -586,6 +569,38 @@ public final class ListPanel: InteractiveView {
         func apply(_ color: RGBA) {
             layer?.backgroundColor = color.cgColor
             layer?.cornerRadius = ListPanelStyle.indicatorWidth / 2
+        }
+
+        func layout(
+            in bounds: NSRect,
+            offset: CGFloat,
+            content: CGFloat,
+            inset: CGFloat = ListPanelStyle.indicatorMargin,
+            isFlipped: Bool
+        ) {
+            guard
+                let geometry = ListScrolling.thumb(
+                    offset: offset,
+                    content: content,
+                    viewport: bounds.height,
+                    track: bounds.height - 2 * inset,
+                    minimumLength: ListPanelStyle.indicatorMinimumLength
+                )
+            else {
+                isHidden = true
+                return
+            }
+            isHidden = false
+            frame = NSRect(
+                x: bounds.width - ListPanelStyle.indicatorMargin - ListPanelStyle.indicatorWidth,
+                y: isFlipped ? inset + geometry.top : bounds.height - inset - geometry.top - geometry.length,
+                width: ListPanelStyle.indicatorWidth,
+                height: geometry.length
+            )
+        }
+
+        static func wheelDelta(for event: NSEvent, lineHeight: CGFloat) -> CGFloat {
+            event.hasPreciseScrollingDeltas ? event.scrollingDeltaY : event.scrollingDeltaY * lineHeight
         }
     }
 
