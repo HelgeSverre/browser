@@ -10,6 +10,12 @@ extension Report {
             "\(commit)  \(host.configuration)  \(host.cpu)  \(host.system)",
             "\(samples) samples, \(warmups) warm-ups per workload. Times in milliseconds.",
         ]
+        if let page {
+            lines.append(
+                "Page \(page.url)  \(page.width) × \(page.height) at 1×, fresh sessions, scripts enabled."
+            )
+            lines.append("Event timings start at navigation. Metal includes layout and offscreen readback.")
+        }
         let previous = baseline?.measurements ?? []
         var comparable = true
         if let baseline {
@@ -17,6 +23,9 @@ extension Report {
             if baseline.environment != environment || baseline.warmups != warmups {
                 comparable = false
                 lines.append("Incompatible environment or warm-up count. Timing changes are suppressed.")
+            } else if baseline.page != page {
+                comparable = false
+                lines.append("Different pages or viewports. Timing changes are suppressed.")
             } else {
                 lines.append("Change in median time. Negative means faster.")
             }
@@ -55,15 +64,22 @@ extension Report {
         let names = Set(measurements.map(\.name)).union(skipped.keys)
         for item in previous where !names.contains(item.name) { lines.append("Missing \(item.name)") }
         if let chrome {
-            lines.append(
-                "Chrome \(chrome.version)  Warm batched function calls, excluding parse and startup."
-            )
+            let description =
+                page == nil
+                ? "Warm batched function calls, excluding parse and startup."
+                : "Fresh browser contexts, excluding browser startup."
+            lines.append("Chrome \(chrome.version)  \(description)")
             for reference in chrome.results {
                 guard let current = measurements.first(where: { $0.name == reference.name }) else { continue }
-                let time = try Statistics(reference.nanoseconds).median
+                let stats = try Statistics(reference.nanoseconds)
+                let time = stats.median
                 let ratio = try Statistics(current.nanoseconds).median / time
+                let timing =
+                    page == nil
+                    ? "\(ms(time)) ms/call × \(reference.batchSize) calls/batch"
+                    : "\(ms(time)) ms (P90 \(ms(stats.p90)) ms)"
                 lines.append(
-                    "\(reference.name)  Chrome \(ms(time)) ms/call × \(reference.batchSize) calls/batch"
+                    "\(reference.name)  Chrome \(timing)"
                         + "  Browser / Chrome \(String(format: "%.1f", ratio))×"
                 )
             }

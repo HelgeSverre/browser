@@ -152,7 +152,10 @@ func compare(_ page: Page, id: String, width: Int, environment: String, refresh:
             Bundle(path: "/Applications/Google Chrome.app")?.infoDictionary?["CFBundleShortVersionString"]
             as? String
         guard let chrome else { throw AtlasError("Install Google Chrome in /Applications") }
-        let capture = try hash(Data(contentsOf: URL(fileURLWithPath: "agent/capture-chrome-cdp.swift")))
+        let capture = try hash(
+            Data(contentsOf: URL(fileURLWithPath: "agent/capture-chrome-cdp.swift"))
+                + Data(contentsOf: URL(fileURLWithPath: "Sources/Benchmarks/ChromeDevToolsClient.swift"))
+        )
         let environment =
             "Chrome \(chrome) · \(ProcessInfo.processInfo.operatingSystemVersionString) · sRGB 1× · \(capture)"
         guard baseline == nil || baseline?.environment == environment else {
