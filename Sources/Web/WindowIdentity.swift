@@ -222,7 +222,11 @@ final class WindowDocument: Sendable {
     let inbox = DocumentInbox<Delivery>()
     let listening = Atomic(false)
     private let children = Mutex<[WindowIdentity]>([])
-    private let outbox = Mutex<[(WindowDocument, WindowMessage)]>([])
+    private struct Outbox {
+        var messages: [(WindowDocument, WindowMessage)] = []
+        var disowned: [UUID: WindowDocument] = [:]
+    }
+    private let outbox = Mutex(Outbox())
 
     var frames: [WindowIdentity] {
         get { children.withLock { $0 }.filter { $0.active != nil } }
@@ -240,20 +244,45 @@ final class WindowDocument: Sendable {
         self.origin = origin
     }
 
-    // Parser scripts may run on a separate task. Stage outbound messages until
+    // Parser scripts may run on a separate task. Stage outbound effects until
     // each enclosing navigation commits, including scriptless intermediates.
-    func send(_ message: WindowMessage, to target: WindowDocument, at time: ContinuousClock.Instant) {
-        guard target.listening.load(ordering: .acquiring) else { return }
+    private func pendingSource(to target: WindowDocument) -> WindowDocument? {
         var source = self
         while source !== target {
-            if source.window.active !== source {
-                source.outbox.withLock { $0.append((target, message)) }
-                return
-            }
+            if source.window.active !== source { return source }
             guard let embedder = source.window.embedder else { break }
             source = embedder
         }
-        target.inbox.post(.message(message), at: time)
+        return nil
+    }
+
+    func opener(of target: WindowDocument) -> WindowIdentity? {
+        // Pending writes are visible in the preparing document and its frames.
+        var source = self
+        while source !== target {
+            if source.outbox.withLock({ $0.disowned[target.id] != nil }) { return nil }
+            guard let embedder = source.window.embedder else { break }
+            source = embedder
+        }
+        return target.opener
+    }
+
+    func disownOpener(of target: WindowDocument) {
+        guard target.origin == origin else { return }
+        if let pending = pendingSource(to: target) {
+            pending.outbox.withLock { $0.disowned[target.id] = target }
+        } else {
+            target.disownOpener()
+        }
+    }
+
+    func send(_ message: WindowMessage, to target: WindowDocument, at time: ContinuousClock.Instant) {
+        guard target.listening.load(ordering: .acquiring) else { return }
+        if let pending = pendingSource(to: target) {
+            pending.outbox.withLock { $0.messages.append((target, message)) }
+        } else {
+            target.inbox.post(.message(message), at: time)
+        }
     }
 
     func activate(at time: ContinuousClock.Instant) {
@@ -264,11 +293,12 @@ final class WindowDocument: Sendable {
     func didActivate(at time: ContinuousClock.Instant) {
         if disowned.load(ordering: .acquiring) { window.disownOpener() }
         let pending = outbox.withLock {
-            let messages = $0
-            $0.removeAll()
-            return messages
+            let batch = $0
+            $0 = Outbox()
+            return batch
         }
-        for (target, message) in pending { send(message, to: target, at: time) }
+        for target in pending.disowned.values { disownOpener(of: target) }
+        for (target, message) in pending.messages { send(message, to: target, at: time) }
         flushCommands()
         if loaded.load(ordering: .acquiring) { window.didLoad(self, at: time) }
     }

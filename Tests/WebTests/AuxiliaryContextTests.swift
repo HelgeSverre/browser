@@ -48,6 +48,7 @@ private final class LifecycleProtocol: WindowPageProtocol, @unchecked Sendable {
             if (open("", "_blank", "noopener") === null) document.title = "detached";
             </script>
             """
+        case "/creator": "<script>open()</script>"
         case "/source":
             """
             <base href="/nested/"><script>
@@ -62,9 +63,20 @@ private final class LifecycleProtocol: WindowPageProtocol, @unchecked Sendable {
             <script>
             opener.postMessage("early", "*");
             open();
+            opener.opener = null;
             opener = null;
             close();
             </script>
+            <iframe srcdoc="<script>parent.opener = null;</script>"></iframe>
+            """
+        case "/destination":
+            """
+            <iframe srcdoc="<script>
+            const source = parent.opener;
+            source.opener = null;
+            parent.opener = null;
+            if (source.opener === null && parent.opener === null) document.title = 'cleared';
+            </script>"></iframe>
             """
         default: "<title>Complete</title>"
         }
@@ -82,11 +94,25 @@ struct AuxiliaryContextTests {
             host?.commands.withLock { $0.append(command) }
         }
         defer { root.close() }
-        let page = try await Page.load(
-            URL(string: "https://example.test/source")!,
+        let creator = try await Page.load(
+            URL(string: "https://example.test/creator")!,
             session: session,
             history: NavigationHistory(),
             context: root
+        )
+        defer { creator.close() }
+        guard case .open(let source) = host.commands.withLock({ $0.popLast() }) else {
+            Issue.record("Expected a window with an opener")
+            return
+        }
+        defer { source.close() }
+        let blank = try #require(source.takeInitialPage())
+        defer { blank.close() }
+        let page = try await Page.load(
+            URL(string: "https://example.test/source")!,
+            session: session,
+            history: blank.history,
+            context: source
         )
         defer { page.close() }
         #expect(page.diagnostics.isEmpty)
@@ -135,6 +161,7 @@ struct AuxiliaryContextTests {
         #expect(!context.isClosed)
         #expect(window.active === initial.windowDocument)
         #expect(window.opener === page.windowDocument.window)
+        #expect(page.windowDocument.opener === creator.windowDocument.window)
         #expect(host.commands.withLock { $0.isEmpty })
         #expect(page.nextTaskDeadline == nil)
         let loaded = try await Page.load(
@@ -148,6 +175,9 @@ struct AuxiliaryContextTests {
         initial.close()
         #expect(loaded.history.previous == nil)
         #expect(window.active === loaded.windowDocument)
+        #expect(loaded.inlineFrames.values.first?.page.title == "cleared")
+        #expect(window.opener == nil)
+        #expect(page.windowDocument.opener == nil)
         wake.finish()
         var iterator = signals.makeAsyncIterator()
         #expect(await iterator.next() != nil)

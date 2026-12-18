@@ -182,7 +182,9 @@ private final class WindowProxy {
                     return try bridge.proxy(for: key == "top" ? target.top : target.parent ?? target)
                 case "length": return .number(Double(self.destination?.frames.count ?? 0))
                 case "opener":
-                    guard let opener = self.target?.opener, self.destination != nil else { return .null }
+                    guard let document = self.destination,
+                        let opener = bridge.windowDocument.opener(of: document)
+                    else { return .null }
                     return try bridge.proxy(for: opener)
                 case "closed":
                     return .boolean(
@@ -221,8 +223,8 @@ private final class WindowProxy {
                 case "location":
                     try navigate(value, in: document, replace: false)
                 case "opener":
-                    guard case .null = value else { return false }
-                    document.window.disownOpener()
+                    guard case .null = value, let bridge else { return false }
+                    bridge.windowDocument.disownOpener(of: document)
                 case "onload":
                     guard let events = object?.hostState as? InitialWindowEvents else { return false }
                     events.listeners.setHandler("load", on: events.target, to: value)
