@@ -74,7 +74,8 @@ final class ScriptBridge {
     private var reportingError = false
     private var hasOpaqueScript = false
     var reportHandlerDiagnostic: (PageDiagnostic) -> Void = { _ in }
-    var reportFailure: (Error, JSExceptionDetails?) -> Void = { _, _ in }
+    enum FailureOrigin { case host, uncaught }
+    var reportFailure: (Error, JSExceptionDetails?, FailureOrigin) -> Void = { _, _, _ in }
     private lazy var mutationObservers = MutationObserverInstaller(bridge: self)
     lazy var intersectionObservers = IntersectionObservers(bridge: self)
     lazy var resizeObservers = ResizeObservers(bridge: self)
@@ -250,7 +251,7 @@ final class ScriptBridge {
     }
 
     func reportException(_ error: Error) {
-        reportFailure(error, context.takeExceptionDetails())
+        reportFailure(error, context.takeExceptionDetails(), .host)
     }
 
     /// HTML report an exception. Save the original stack before a listener
@@ -273,7 +274,7 @@ final class ScriptBridge {
         } catch {
             reportException(error)
         }
-        reportFailure(value.redactedError, details)
+        reportFailure(value.redactedError, details, .uncaught)
     }
 
     func dispatchWindowError(_ info: ScriptErrorInfo, error: JSValue = .null) throws -> Bool {

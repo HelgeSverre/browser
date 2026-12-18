@@ -38,6 +38,9 @@ public final class Page {
     private var promptResources: Resources?
     private(set) var navigation: DocumentNavigation?
     public private(set) var diagnostics: [PageDiagnostic] = []
+    /// Diagnostic categories are deduplicated. An uncaught script exception
+    /// must not mask a separate failure in the host.
+    package private(set) var hasHostRuntimeFailure = false
     package private(set) var console = PageConsole()
     private var runtimeFailures: [PageDiagnostic.RuntimeFailure] = []
     let authorSheets: DocumentStyleSheets
@@ -955,7 +958,7 @@ public final class Page {
         bridge.installStorage(local: area(session.localStorage), session: area(sessionStorage))
         try console.install(in: bridge.context)
         bridge.reportHandlerDiagnostic = { [weak self] in self?.record($0) }
-        bridge.reportFailure = { [weak self] in self?.recordRuntimeFailure($0, details: $1) }
+        bridge.reportFailure = { [weak self] in self?.recordRuntimeFailure($0, details: $1, origin: $2) }
         scripts = bridge
         return bridge
     }
@@ -1837,7 +1840,11 @@ public final class Page {
         return false
     }
 
-    private func recordRuntimeFailure(_ error: Error, details: JSExceptionDetails?) {
+    private func recordRuntimeFailure(
+        _ error: Error,
+        details: JSExceptionDetails?,
+        origin: ScriptBridge.FailureOrigin = .host
+    ) {
         if case JSError.budgetExceeded = error {
             record(.scriptResourceLimit, details: details)
             return
@@ -1848,6 +1855,7 @@ public final class Page {
             failure = rejection.failure
             console.record(rejection)
         } else {
+            if origin == .host { hasHostRuntimeFailure = true }
             failure = PageDiagnostic.RuntimeFailure(error)
             console.record(failure, details: details)
         }

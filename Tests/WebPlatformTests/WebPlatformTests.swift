@@ -112,7 +112,7 @@ struct WebPlatformTests {
         #expect(report.status == 0)
         #expect(report.tests.map(\.status) == [1, 0])
         #expect(report.allowsUncaught)
-        #expect(report.unexpected([.scriptRuntimeFailure]) == [.scriptRuntimeFailure])
+        #expect(report.unexpected([.scriptRuntimeFailure], hostFailure: false) == [.scriptRuntimeFailure])
     }
 
     @Test("Only an opted-in passing harness can expect a callback exception", arguments: [true, false])
@@ -123,9 +123,14 @@ struct WebPlatformTests {
                 <script src="/resources/testharness.js"></script>
                 <script src="/resources/testharnessreport.js"></script>
                 <script>
-                  setup({allow_uncaught_exception: \(allow)});
+                  setup({allow_uncaught_exception: true});
+                  if (!\(allow)) setup(() => {}, {allow_uncaught_exception: false});
+                  setup({explicit_done: true});
                   async_test(t => {
-                    addEventListener("error", t.step_func_done(e => assert_equals(e.error, 7)));
+                    addEventListener("error", t.step_func_done(e => {
+                      assert_equals(e.error, 7);
+                      done();
+                    }));
                     setTimeout(() => { throw 7; }, 0);
                   }, "callback");
                 </script>
@@ -138,9 +143,14 @@ struct WebPlatformTests {
         #expect(report.allowsUncaught == allow)
         #expect((report.status == 0) == allow)
         #expect(page.diagnostics == [.scriptRuntimeFailure])
-        #expect(report.unexpected(page.diagnostics) == (allow ? [] : [.scriptRuntimeFailure]))
+        #expect(!page.hasHostRuntimeFailure)
         #expect(
-            report.unexpected([.scriptResourceLimit, .resourceLoadFailure]) == [
+            report.unexpected(page.diagnostics, hostFailure: page.hasHostRuntimeFailure)
+                == (allow ? [] : [.scriptRuntimeFailure])
+        )
+        #expect(report.unexpected(page.diagnostics, hostFailure: true) == [.scriptRuntimeFailure])
+        #expect(
+            report.unexpected([.scriptResourceLimit, .resourceLoadFailure], hostFailure: false) == [
                 .scriptResourceLimit, .resourceLoadFailure,
             ]
         )
@@ -175,7 +185,8 @@ struct WebPlatformTests {
 
     /// Check diagnostics and outstanding resource failures even when no report arrived.
     private func finish(_ page: Page, report: Report? = nil) {
-        let unexpected = report?.unexpected(page.diagnostics) ?? page.diagnostics
+        let unexpected =
+            report?.unexpected(page.diagnostics, hostFailure: page.hasHostRuntimeFailure) ?? page.diagnostics
         #expect(unexpected.isEmpty, "\(page.url) \(unexpected)")
         page.close()
         #expect(throws: Never.self) { try OfflineTransport.checkResources() }
@@ -230,8 +241,9 @@ struct WebPlatformTests {
         let allowsUncaught: Bool
         let tests: [Subtest]
 
-        func unexpected(_ diagnostics: [PageDiagnostic]) -> [PageDiagnostic] {
-            guard allowsUncaught, status == 0, !tests.isEmpty, tests.allSatisfy({ $0.status == 0 })
+        func unexpected(_ diagnostics: [PageDiagnostic], hostFailure: Bool) -> [PageDiagnostic] {
+            guard !hostFailure, allowsUncaught, status == 0, !tests.isEmpty,
+                tests.allSatisfy({ $0.status == 0 })
             else { return diagnostics }
             return diagnostics.filter { $0 != .scriptRuntimeFailure }
         }

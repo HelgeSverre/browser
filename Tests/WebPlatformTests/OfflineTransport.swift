@@ -27,8 +27,21 @@ final class OfflineTransport: OfflineFixtureTransport, @unchecked Sendable {
                 setup({output: false});
                 (function() {
                     let allowsUncaught = false;
-                    add_start_callback(function(properties) {
-                        allowsUncaught = properties.allow_uncaught_exception === true;
+                    // testharness keeps explicit options across setup calls,
+                    // but the start callback receives only the last object.
+                    function remember(properties) {
+                        if (properties && Object.prototype.hasOwnProperty.call(properties, "allow_uncaught_exception"))
+                            allowsUncaught = properties.allow_uncaught_exception === true;
+                    }
+                    const configure = setup;
+                    function trackSetup(first, second) {
+                        remember(arguments.length === 2 ? second : first);
+                        return configure.apply(this, arguments);
+                    }
+                    window.setup = trackSetup;
+                    add_start_callback(remember);
+                    add_result_callback(function() {
+                        if (window.setup === trackSetup) window.setup = configure;
                     });
                     add_completion_callback(function(tests, status) {
                         document.title = JSON.stringify({
