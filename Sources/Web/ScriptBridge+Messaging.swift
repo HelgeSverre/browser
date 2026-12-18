@@ -50,7 +50,33 @@ extension JSContext {
 extension ScriptBridge {
     func installMessaging() {
         let identity = windowDocument.window
-        window.defineAccessor("closed") { .boolean(false) }
+        window.defineAccessor("closed") { [windowDocument] in .boolean(windowDocument.isClosed) }
+        window.defineThrowingAccessor(
+            "opener",
+            getter: { [weak self] in
+                guard let self, let opener = windowDocument.opener else { return .null }
+                return try proxy(for: opener)
+            },
+            setter: { [weak context, windowDocument] value in
+                if case .null = value {
+                    windowDocument.disownOpener()
+                } else {
+                    context?.setGlobal("opener", value: value)
+                }
+            }
+        )
+        window["open"] = .object(
+            context.makeHostFunction("open", length: 0) { [weak self] arguments in
+                guard let self else { return .null }
+                return try openWindow(arguments)
+            }
+        )
+        window["close"] = .object(
+            context.makeHostFunction("close", length: 0) { [weak self] _ in
+                if let self { identity.requestClose(from: windowDocument) }
+                return .undefined
+            }
+        )
         // [Replaceable] changes only the visible property. postMessage and
         // same-origin checks still use the document's origin.
         window.defineThrowingAccessor(
@@ -76,6 +102,25 @@ extension ScriptBridge {
             eventListeners.installHandler(type, on: window, target: windowTarget)
         }
         windowDocument.listening.store(true, ordering: .releasing)
+    }
+
+    private func openWindow(_ arguments: [JSValue]) throws -> JSValue {
+        // HTML Window.open has three optional strings. Only features has
+        // [LegacyNullToEmptyString]. Convert before checking host support.
+        func string(_ index: Int, default fallback: String) throws -> String {
+            guard arguments.indices.contains(index) else { return fallback }
+            let value = arguments[index]
+            if case .undefined = value { return fallback }
+            if index == 2, case .null = value { return "" }
+            return try context.string(value)
+        }
+        let url = try string(0, default: "")
+        let target = try string(1, default: "_blank")
+        let features = try string(2, default: "")
+        guard let request = try WindowOpenRequest(url: url, target: target, features: features, from: self),
+            let opened = windowDocument.window.open(request, from: self)
+        else { return .null }
+        return try proxy(for: opened)
     }
 
     func postMessage(_ arguments: [JSValue], to destination: WindowDocument?) throws {
@@ -131,7 +176,7 @@ extension ScriptBridge {
     }
 
     func deliverMessage() throws {
-        guard let pending = windowDocument.inbox.take(before: nil)?.message,
+        guard let pending = try windowDocument.takeMessage(in: self),
             pending.targetOrigin == nil || pending.targetOrigin == windowDocument.origin
         else { return }
         try events.deliverMessage(
