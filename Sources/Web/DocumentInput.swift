@@ -234,6 +234,12 @@ final class DocumentInteraction {
             let pressed = keyboardPress.first
             if !down, details.code == "Space" { releaseKeyboardPress() }
             guard !result.canceled else { break }
+            if down, let focused, nativeTextTarget == nil || nativeTextTarget == ObjectIdentifier(focused),
+                try implicitlySubmit(details, from: focused)
+            {
+                result.handledKeyboardActivation = true
+                break
+            }
             if down, let nativeTextTarget {
                 guard let focused, ObjectIdentifier(focused) == nativeTextTarget,
                     focus.isFocusedAndEligible(focused), focused.isTextEntryControl,
@@ -338,6 +344,33 @@ final class DocumentInteraction {
         }
         result.changes.formUnion(takePendingChanges())
         return result
+    }
+
+    /// The first submit button is the default even if disabled or outside
+    /// the form. Only a form with no submit button gets the single-field fallback.
+    private func implicitlySubmit(_ key: KeyboardEventDetails, from field: Node) throws -> Bool {
+        guard ActivationKey(key.code) == .enter, !key.isComposing,
+            !key.modifiers.metaKey, !key.modifiers.altKey, !key.modifiers.ctrlKey,
+            field.tag == "input", field.namespace == .html,
+            !ActivationKey.enter.activates(field), focus.isFocusedAndEligible(field)
+        else { return false }
+        // A change listener can update the value, form owner or default button.
+        if field.isTextEntryControl { focus.textEditing.commit(field) }
+        guard let form = field.formOwner else { return false }
+        let controls = form.allFormControls
+        if let button = controls.first(where: \.isFormSubmitter) {
+            if !button.isDisabledFormControl, !key.isRepeat {
+                var mouse = MouseEventDetails()
+                mouse.modifiers = key.modifiers
+                _ = try send("click", to: button, mouse: mouse)
+            }
+            return true
+        }
+        guard field.blocksImplicitSubmission else { return false }
+        if !key.isRepeat, !controls.contains(where: { $0 !== field && $0.blocksImplicitSubmission }) {
+            document.submitForm?(form, .request(nil))
+        }
+        return true
     }
 
     private func handleControlKey(_ key: KeyboardEventDetails, on field: Node) throws -> Bool {

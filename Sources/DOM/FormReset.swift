@@ -28,9 +28,4 @@ extension Node {
         clampTextSelection()
         if prior != domControlValue { formControlStateChanged() }
     }
-
-    func activateResetButton() throws(DOMEventError) {
-        guard self["type"]?.asciiLowercased == "reset", !isDisabledFormControl else { return }
-        try formOwner?.resetForm()
-    }
 }
