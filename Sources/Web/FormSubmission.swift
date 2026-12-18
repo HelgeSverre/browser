@@ -2,35 +2,36 @@ import DOM
 import Foundation
 import Networking
 
-extension Node {
-    var formMethod: FormSubmission.Method {
-        FormSubmission.Method(rawValue: self["method"]?.asciiLowercased ?? "") ?? .get
-    }
-
-    var formEnctype: FormSubmission.Enctype {
-        FormSubmission.Enctype(rawValue: self["enctype"]?.asciiLowercased ?? "") ?? .urlEncoded
-    }
-}
-
 /// HTML §4.10.22. Snapshot the form before queuing a navigation. A direct
 /// submit() has no submit button, validation step or cancelable submit event.
 struct FormSubmission: Sendable {
-    enum Method: String { case get, post, dialog }
+    enum Method: String {
+        case get, post, dialog
+
+        init(_ attribute: String?) {
+            self = Method(rawValue: attribute?.asciiLowercased ?? "") ?? .get
+        }
+    }
 
     enum Enctype: String {
         case urlEncoded = "application/x-www-form-urlencoded"
         case plain = "text/plain"
         case multipart = "multipart/form-data"
+
+        init(_ attribute: String?) {
+            self = Enctype(rawValue: attribute?.asciiLowercased ?? "") ?? .urlEncoded
+        }
     }
 
     let url: URL
     let target: String
     let post: FormPost?
 
-    init?(form: Node, documentURL: URL, baseURL: URL, entries: [FormEntry]? = nil) {
-        let method = form.formMethod
+    init?(form: Node, documentURL: URL, baseURL: URL, entries: [FormEntry]? = nil, submitter: Node? = nil) {
+        let button = submitter?.isFormSubmitter == true ? submitter : nil
+        let method = Method(button?["formmethod"] ?? form["method"])
         guard method != .dialog else { return nil }
-        let action = form["action"] ?? ""
+        let action = button?["formaction"] ?? form["action"] ?? ""
         guard
             var address = URLRecord.parse(
                 action.isEmpty ? documentURL.absoluteString : action,
@@ -38,9 +39,9 @@ struct FormSubmission: Sendable {
             ), ["http:", "https:"].contains(address.get(.protocol))
         else { return nil }
 
-        let entries = entries ?? Self.entries(of: form)
+        let entries = entries ?? Self.entries(of: form, submitter: submitter)
         if method == .post {
-            post = Self.body(entries, type: form.formEnctype)
+            post = Self.body(entries, type: Enctype(button?["formenctype"] ?? form["enctype"]))
         } else {
             address.query = Self.urlEncoded(entries)
             post = nil
@@ -48,7 +49,7 @@ struct FormSubmission: Sendable {
         guard let url = URL(string: address.href) else { return nil }
         self.url = url
         let target =
-            form["target"] ?? form.ownerDocument?.descendants.first {
+            button?["formtarget"] ?? form["target"] ?? form.ownerDocument?.descendants.first {
                 $0.namespace == .html && $0.tag == "base" && $0["target"] != nil
             }?["target"] ?? ""
         self.target =

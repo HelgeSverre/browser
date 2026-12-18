@@ -77,21 +77,12 @@ final class ScriptFormData: JSReferenceHolder {
                 guard let bridge else { throw JSError.type("Expected a form") }
                 form = try bridge.wrappedElement(value, as: .webHTMLFormElement)
             }
-            let submitter: Node?
-            switch args.dropFirst().first ?? .undefined {
-            case .undefined, .null: submitter = nil
-            case let value:
-                guard let element = try bridge?.wrappedElement(from: value), element.namespace == .html
-                else { throw JSError.type("Expected an HTML element") }
-                submitter = element
-            }
+            let submitter = try ScriptBridge.submitter(
+                args.dropFirst().first ?? .undefined,
+                in: bridge,
+                for: form
+            )
             if let form, let bridge {
-                if let submitter {
-                    guard submitter.isFormSubmitter else { throw JSError.type("Expected a submit button") }
-                    guard submitter.formOwner === form else {
-                        throw JSHostException("NotFoundError", "Submitter is not owned by the form")
-                    }
-                }
                 guard let data = try bridge.constructFormData(form, submitter: submitter) else {
                     throw JSHostException("InvalidStateError", "Already constructing form data")
                 }

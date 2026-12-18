@@ -133,6 +133,7 @@ public final class Node: DOMEventTarget {
     package var didAdoptElement: ((Node) -> Void)?
     package var textSelectionDidChange: ((_ control: Node, _ explicit: Bool) -> Void)?
     package var focusLabeledControl: ((Node) -> Void)?
+    package var submitForm: ((Node, FormSubmissionTrigger) -> Void)?
 
     // Tentative activation must already be visible to synchronous style and
     // geometry reads. Only committed changes invalidate the retained layout.

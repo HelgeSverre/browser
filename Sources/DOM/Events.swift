@@ -301,7 +301,7 @@ public class DOMEventTarget {
                     try associated.click(forwardedFrom: event)
                 }
             } else {
-                try control.activateResetButton()
+                try control.activateFormButton()
             }
         }
         return !event.defaultPrevented

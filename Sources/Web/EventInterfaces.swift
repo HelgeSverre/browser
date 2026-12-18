@@ -23,6 +23,7 @@ final class EventInterfaces {
     private let uiFields = UIEventFields()
     private let clipboardData = EventAttribute("clipboardData")
     private let formData = EventAttribute("formData")
+    private let submitter = EventAttribute("submitter")
     private let oldURL = EventAttribute("oldURL")
     private let newURL = EventAttribute("newURL")
     private let errorFields = ErrorEventFields()
@@ -47,6 +48,7 @@ final class EventInterfaces {
     private lazy var inputPrototype = installEvent("InputEvent")
     private lazy var clipboardPrototype = installEvent("ClipboardEvent")
     private lazy var formDataPrototype = installEvent("FormDataEvent")
+    private lazy var submitPrototype = installEvent("SubmitEvent")
     private lazy var transferPrototype = ScriptDataTransfer.install(in: context)
     private lazy var mousePrototype = installEvent("MouseEvent")
     private lazy var messagePrototype = installEvent("MessageEvent")
@@ -103,6 +105,7 @@ final class EventInterfaces {
         _ = errorPrototype
         if isWindow {
             _ = formDataPrototype
+            _ = submitPrototype
             _ = hashChangePrototype
             _ = storagePrototype
             _ = transferPrototype
@@ -235,6 +238,12 @@ final class EventInterfaces {
         let event = DOMEvent(type: "formdata", bubbles: true)
         try dispatch(event, on: receiver, prototype: formDataPrototype) { object in
             formData.slot[object] = data
+        }
+    }
+
+    func dispatchSubmit(_ event: DOMEvent, on receiver: JSObject, submitter value: JSValue) throws {
+        try dispatch(event, on: receiver, prototype: submitPrototype) { object in
+            submitter.slot[object] = value
         }
     }
 
@@ -380,6 +389,12 @@ final class EventInterfaces {
             )
             event.composed = try member("composed").isTruthy
             event.isTrusted = false
+            if name == "SubmitEvent" {
+                let value = try member("submitter")
+                let bridge = context.hostObjectCache as? ScriptBridge
+                let element = try ScriptBridge.submitter(value, in: bridge)
+                submitter.slot[object] = element == nil ? .null : value
+            }
             if name == "FormDataEvent" {
                 let data = try member("formData")
                 _ = try ScriptFormData.require(data)
@@ -466,6 +481,10 @@ final class EventInterfaces {
             return interface.prototype
         }
         if name == "ProgressEvent" { return interface.prototype }
+        if name == "SubmitEvent" {
+            submitter.install(on: interface)
+            return interface.prototype
+        }
         if name == "FormDataEvent" {
             formData.install(on: interface)
             return interface.prototype

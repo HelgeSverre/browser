@@ -1,3 +1,8 @@
+package enum FormSubmissionTrigger {
+    case direct
+    case request(Node?)
+}
+
 extension Node {
     /// HTML §4.10. Listed built-in elements include image buttons. The
     /// historical image exception applies to form.elements alone.
@@ -60,6 +65,23 @@ extension Node {
             default: return self["command"] == nil && self["commandfor"] == nil && parent?.tag != "select"
             }
         default: return false
+        }
+    }
+
+    package var blocksImplicitSubmission: Bool {
+        guard namespace == .html, tag == "input" else { return false }
+        switch inputType {
+        case "text", "search", "url", "tel", "email", "password", "number": return true
+        default: return false
+        }
+    }
+
+    func activateFormButton() throws(DOMEventError) {
+        guard !isDisabledFormControl else { return }
+        if self["type"]?.asciiLowercased == "reset" {
+            try formOwner?.resetForm()
+        } else if isFormSubmitter, let form = formOwner {
+            nodeDocument?.submitForm?(form, .request(self))
         }
     }
 }

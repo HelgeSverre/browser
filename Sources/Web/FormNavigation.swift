@@ -37,18 +37,38 @@ struct PlannedSubmission {
 }
 
 extension Page {
-    func planSubmission(_ form: Node, bridge: ScriptBridge) throws {
-        guard permitsForms, !url.isFileURL,
-            let data = try bridge.constructFormData(form),
-            form.root(composed: true) === document,
+    func planSubmission(_ form: Node, trigger: FormSubmissionTrigger) throws {
+        guard permitsForms, form.root(composed: true) === document,
+            scripts?.constructingForms.contains(ObjectIdentifier(form)) != true
+        else { return }
+
+        let submitter: Node?
+        switch trigger {
+        case .direct: submitter = nil
+        case .request(let button):
+            guard try fireSubmissionEvents(form, submitter: button),
+                form.root(composed: true) === document
+            else { return }
+            submitter = button
+        }
+        let entries: [FormEntry]
+        if let scripts {
+            guard let data = try scripts.constructFormData(form, submitter: submitter) else { return }
+            entries = data.entries
+        } else {
+            entries = FormSubmission.entries(of: form, submitter: submitter)
+        }
+        guard !url.isFileURL, form.root(composed: true) === document,
+            let policy = scripts?.policy ?? framePolicy,
             let submission = FormSubmission(
                 form: form,
                 documentURL: url,
                 baseURL: linkBaseURL,
-                entries: data.entries
+                entries: entries,
+                submitter: submitter
             )
         else { return }
-        let request = FormNavigation(submission, from: self, form: form, policy: bridge.policy)
+        let request = FormNavigation(submission, from: self, form: form, policy: policy)
         guard request.allows(request.url) else { return }
         let frame: Node?
         switch submission.target.asciiLowercased {
@@ -73,13 +93,32 @@ extension Page {
         plannedSubmissions.append(PlannedSubmission(form: form, frame: frame, request: request))
     }
 
+    /// The guard spans validation and submit, but still permits direct submit()
+    /// from either listener. Entry construction has its own reentrancy guard.
+    private func fireSubmissionEvents(_ form: Node, submitter: Node?) throws -> Bool {
+        let id = ObjectIdentifier(form)
+        guard firingSubmissionEvents.insert(id).inserted else { return false }
+        defer { firingSubmissionEvents.remove(id) }
+        if form["novalidate"] == nil, submitter?["formnovalidate"] == nil {
+            let valid = try form.checkValidity { self.interaction.focus.focus($0, visible: true) }
+            guard valid else { return false }
+        }
+        let event = DOMEvent(type: "submit", bubbles: true, cancelable: true)
+        event.composed = true
+        if let scripts, case .object(let receiver) = scripts.wrap(form) {
+            try scripts.events.dispatchSubmit(event, on: receiver, submitter: scripts.wrap(submitter))
+            return !event.defaultPrevented
+        }
+        return try form.dispatchEvent(event)
+    }
+
     func takeFrameSubmissions() -> [ObjectIdentifier: FormNavigation] {
         var byFrame = [ObjectIdentifier: FormNavigation]()
         for submission in plannedSubmissions {
             if let frame = submission.frame {
                 byFrame[ObjectIdentifier(frame)] = submission.request
             } else {
-                scripts?.location.pending = .submit(submission.request)
+                location.pending = .submit(submission.request)
             }
         }
         plannedSubmissions.removeAll()
