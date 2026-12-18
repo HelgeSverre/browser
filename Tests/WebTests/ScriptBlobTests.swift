@@ -11,10 +11,16 @@ struct ScriptBlobTests {
             html: #"""
                 <script>
                   const source = new Uint8Array([0, 1, 66, 67]);
-                  const parts = new Set([new Blob(["\uFEFFé"]), source.subarray(1, 2),
+                  const detached = new Uint8Array([90]);
+                  const parts = new Set([detached, new Blob(["\uFEFFé"]), source.subarray(1, 2),
                     new DataView(source.buffer, 2, 1), new Uint8Array([68]).buffer, "\r\n\uD800"]);
                   const blob = new Blob(parts, {
-                    get type() { source[1] = 65; return "Text/Test"; }, endings: "native"
+                    get type() {
+                      source[1] = 65;
+                      structuredClone(detached.buffer, {transfer: [detached.buffer]});
+                      return "Text/Test";
+                    },
+                    endings: "native"
                   });
                   source.fill(0);
                   (async () => {
@@ -107,11 +113,12 @@ struct ScriptBlobTests {
               first.value[0] = 0;
               const next = await blob.stream().getReader().read();
               result = [stream instanceof ReadableStream, next.value instanceof Uint8Array,
-                next.value.join(), (await reader.read()).done, (await new Blob().stream().getReader().read()).done,
+                [...next.value].join(), (await reader.read()).done, (await new Blob().stream().getReader().read()).done,
                 (await blob.textStream().getReader().read()).value].join("|");
             })();
             """
         )
-        #expect(await worker.run("result") == .value("true|true|72,105|true|true|Hi"))
+        let result = await worker.run("result")
+        #expect(result == .value("true|true|72,105|true|true|Hi"))
     }
 }
