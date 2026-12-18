@@ -1,5 +1,5 @@
 import CoreGraphics
-import CoreText
+@preconcurrency import CoreText
 import simd
 
 /// Snap pixel edges and baselines in backing coordinates. Half-pixel ties
@@ -11,7 +11,7 @@ extension CGFloat {
 /// Straight alpha sRGB components, in the range 0...1.
 public typealias Color = SIMD4<Float>
 
-public struct DisplayList {
+public struct DisplayList: Sendable {
     public var size: CGSize
     public var commands: [DrawCommand]
 
@@ -94,7 +94,9 @@ public enum BitmapSampling: Sendable {
 }
 
 /// CSS pixels from the top left. Text origins specify the baseline.
-public enum DrawCommand {
+/// CTFont is immutable and safe to share across queues. The SDK does not
+/// declare it Sendable. Text layout objects are local to the renderer.
+public enum DrawCommand: Sendable {
     case fill(CGRect, Color, radii: CornerRadii)
     case stroke(CGRect, Color, width: Double, radii: CornerRadii)
     case shadow(BoxShadow)
@@ -121,6 +123,18 @@ extension DrawCommand {
 
     public static func clip(_ rect: CGRect, radius: Double) -> Self {
         .clip(rect, radii: CornerRadii(radius).fitted(to: rect.size))
+    }
+
+    /// Use the same conservative baseline test for retained and newly painted
+    /// lines. Computing exact ink bounds here would shape all offscreen text.
+    package func intersectsVertically(_ area: CGRect) -> Bool {
+        if case .text(_, let font, _, let point, _) = self {
+            let outset = CTFontGetSize(font) * 2
+            return point.y >= area.minY - outset && point.y <= area.maxY + outset
+        }
+        // Keep every clip and restore, even when all its children are culled.
+        guard let bounds = paintBounds else { return true }
+        return bounds.minY <= area.maxY && bounds.maxY >= area.minY
     }
 
     /// Conservative ink bounds used to limit transient compositing surfaces.
@@ -203,7 +217,7 @@ extension DrawCommand {
 
 /// The border box clips an outer shadow. The padding box clips an inset shadow.
 /// Spread and offset only change the silhouette that casts the shadow.
-public struct BoxShadow {
+public struct BoxShadow: Sendable {
     public var box: CGRect
     public let color: Color
     public let radii: CornerRadii
@@ -264,7 +278,7 @@ public struct TilePattern: Sendable {
 
 /// Gradient coordinates are local to the paint box. Stops carry premultiplied
 /// colors so interpolating through transparent black preserves the visible hue.
-public struct Gradient {
+public struct Gradient: Sendable {
     public let origin: SIMD2<Double>
     public let direction: SIMD2<Double>?
     public let repeating: Bool

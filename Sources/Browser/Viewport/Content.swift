@@ -1,5 +1,6 @@
 import AppKit
 import DOM
+import Graphics
 import Layout
 import Metal
 import Networking
@@ -23,23 +24,26 @@ struct FrameRequest: Sendable, Equatable {
 }
 
 struct Frame: Sendable {
-    let image: CGImage?
-    let links: [LinkRegion]
-    let focusTargets: [FocusTarget]
-    let programmaticFocusTargets: [FocusTarget]
+    var image: CGImage?
+    var links: [LinkRegion]
+    var focusTargets: [FocusTarget]
+    var programmaticFocusTargets: [FocusTarget]
     let focusDocuments: [ObjectIdentifier: ObjectIdentifier]
     let overridesNativeFocus: Set<ObjectIdentifier>
-    let inputRegions: [DocumentHitRegion]
+    var inputRegions: [DocumentHitRegion]
     let documentViewports: [DocumentViewport]
     let documentID: ObjectIdentifier
     let hasScripts: Bool
-    let taskDeadlineChanged: Bool
+    var taskDeadlineChanged: Bool
     let hasTextSelection: Bool
-    let focus: FocusChange?
+    var focus: FocusChange?
     let height: Double
-    let request: FrameRequest
+    var request: FrameRequest
     let searchResults: PageSearch.Results
     var listBoxes: [ListBoxSnapshot] = []
+    var scrolling: ScrollContent?
+    var scrollPreviewUnavailable = false
+    var isScrollPreview = false
 }
 
 enum NavigationAction: Sendable, Equatable {
@@ -62,7 +66,7 @@ actor Content {
     private var paintedLayout: LayoutEngine?
     private var textSelection = ViewportSelection()
     private var pendingFragment: String?
-    private var renderer: MetalRenderer?
+    nonisolated let compositor = WindowCompositor()
     /// Whether a task of the document is running, and who waits for it to end.
     private var runsTask = false
     private var taskWaiters: [CheckedContinuation<Void, Never>] = []
@@ -282,7 +286,26 @@ actor Content {
         ) ?? delta
     }
 
-    func frame(for request: FrameRequest, target: WindowTarget?) throws -> Frame? {
+    nonisolated func frame(
+        for request: FrameRequest,
+        target: WindowTarget?,
+        scrolling: ScrollUpdate? = nil
+    ) async throws -> Frame? {
+        // Return to the view directly after drawing. Re-entering the document
+        // actor here can hold a completed drawable behind the next script task.
+        guard
+            let (frame, list) = try await prepareFrame(
+                for: request,
+                scrolling: target == nil ? nil : scrolling
+            )
+        else { return nil }
+        return try await compositor.draw(frame, list: list, target: target, scrolling: scrolling)
+    }
+
+    private func prepareFrame(
+        for request: FrameRequest,
+        scrolling: ScrollUpdate?
+    ) throws -> (Frame, DisplayList)? {
         try Task.checkCancellation()
         guard let page else { return nil }
         let previousDeadline = page.nextTaskDeadline
@@ -306,7 +329,7 @@ actor Content {
         } else if let pendingFragment {
             desired = layout.scrollOffset(forFragment: pendingFragment)
         } else {
-            desired = request.scroll
+            desired = scrolling?.latest ?? request.scroll
         }
         let matches = request.search.results(in: layout)
         var offset =
@@ -327,22 +350,13 @@ actor Content {
         }
         result.highlight(matches, scroll: offset)
         let focusTargets = page.compositedFocusTargets(in: result)
-        let image: CGImage?
-        if let target {
-            let gpu = try renderer ?? MetalRenderer(displaying: target)
-            renderer = gpu
-            try gpu.render(result.displayList, scale: scale, into: target)
-            image = nil
-        } else {
-            image = try SoftwareRenderer.render(result.displayList, scale: scale)
-        }
         paintedLayout = layout
         var completed = request
         completed.scroll = offset
         completed.revealSearch = false
         completed.revealTarget = nil
-        return Frame(
-            image: image,
+        var frame = Frame(
+            image: nil,
             links: result.links,
             focusTargets: focusTargets.focus,
             programmaticFocusTargets: focusTargets.programmatic,
@@ -360,5 +374,28 @@ actor Content {
             searchResults: matches,
             listBoxes: page.compositedListBoxes(in: result)
         )
+        if let scrolling, !frame.hasTextSelection, request.search.query.isEmpty,
+            !request.revealSearch, request.revealTarget == nil, frame.documentViewports.isEmpty
+        {
+            frame.scrolling = scrolling.retained
+            frame.scrollPreviewUnavailable = scrolling.unavailable
+            if !frame.scrollPreviewUnavailable, scrolling.isMoving,
+                frame.scrolling?.snapshot.needsRasterization(at: offset) ?? true
+            {
+                if let (snapshot, document) = layout.scrollSnapshot(
+                    near: offset,
+                    palette: request.selectionPalette
+                ) {
+                    frame.scrolling = ScrollContent(
+                        snapshot: snapshot,
+                        regions: page.inputRegions(in: document)
+                    )
+                } else {
+                    frame.scrolling = nil
+                    frame.scrollPreviewUnavailable = true
+                }
+            }
+        }
+        return (frame, result.displayList)
     }
 }

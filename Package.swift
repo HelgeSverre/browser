@@ -45,7 +45,7 @@ let package = Package(
         .executableTarget(
             name: "Browser",
             dependencies: [
-                "Web", "Rendering", "Networking", "Layout", "DOM", "HTML",
+                "Web", "Rendering", "Networking", "Layout", "DOM", "HTML", "Graphics",
                 "Interface", "Workspace", "Profile",
             ]
         ),

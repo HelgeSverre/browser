@@ -1,0 +1,121 @@
+import CoreGraphics
+import Graphics
+import Layout
+import Rendering
+import Synchronization
+import Web
+
+/// A wheel event can arrive while the document executor is still in layout.
+/// Sample the newest offset again just before rendering the committed frame.
+final class ScrollUpdate: Sendable {
+    let retained: ScrollContent?
+    let unavailable: Bool
+    private let moved: Bool
+    private struct State {
+        var offset: Double?
+        var isRendering = false
+    }
+
+    private let state = Mutex(State())
+
+    init(from previous: Frame?, to request: FrameRequest) {
+        moved = previous.map { $0.request.scroll != request.scroll || $0.isScrollPreview } ?? false
+        var old = previous?.request
+        old?.scroll = request.scroll
+        retained = old == request ? previous?.scrolling : nil
+        unavailable = old == request && previous?.scrollPreviewUnavailable == true
+    }
+
+    var latest: Double? { state.withLock { $0.offset } }
+    var isMoving: Bool { moved || latest != nil }
+    var isRendering: Bool { state.withLock { $0.isRendering } }
+
+    func move(to offset: Double) {
+        state.withLock { $0.offset = offset }
+    }
+
+    /// A subsequent preview would overtake this drawable before the document
+    /// task returns to AppKit. Newer input is already in the pending request.
+    func beginRendering() -> Double? {
+        state.withLock {
+            $0.isRendering = true
+            return $0.offset
+        }
+    }
+}
+
+struct ScrollContent: Sendable {
+    let snapshot: ScrollSnapshot
+    let regions: [DocumentHitRegion]
+
+    func position(_ frame: inout Frame, at offset: Double) -> DisplayList? {
+        // Intermediate frames move in backing pixels. Keep the exact input
+        // for the document paint, including fractional trackpad deltas.
+        let range = ScrollRange(viewportHeight: frame.request.cssSize.height, contentHeight: frame.height)
+        let scroll = range.clamped(CGFloat(offset).snapped(to: frame.request.rasterScale))
+        guard let list = snapshot.displayList(at: scroll) else { return nil }
+        let dy = frame.request.scroll - scroll
+        let shift = CGPoint(x: 0, y: dy)
+        let bounds = CGRect(origin: .zero, size: frame.request.cssSize)
+        func move(_ target: FocusTarget) -> FocusTarget {
+            snapshot.fixed.contains(target.id) ? target : target.offset(by: shift)
+        }
+        frame.request.scroll = scroll
+        frame.isScrollPreview = true
+        frame.inputRegions = regions.compactMap { hit in
+            let fixed = hit.nodeID.map(snapshot.fixed.contains) == true
+            return hit.offset(by: fixed ? 0 : -scroll, clippedTo: bounds)
+        }
+        frame.focusTargets = frame.focusTargets.map(move)
+        frame.programmaticFocusTargets = frame.programmaticFocusTargets.map(move)
+        for i in frame.links.indices where !snapshot.fixed.contains(frame.links[i].nodeID) {
+            frame.links[i].rect.origin.y += dy
+        }
+        for i in frame.listBoxes.indices where !snapshot.fixed.contains(frame.listBoxes[i].id) {
+            frame.listBoxes[i].rect.origin.y += dy
+        }
+        return list
+    }
+}
+
+/// Serializes all draws to one window surface independently of script and
+/// layout. A scroll between commits uses only the last immutable frame.
+actor WindowCompositor {
+    private var renderer: MetalRenderer?
+
+    func draw(_ frame: Frame, list: DisplayList, target: WindowTarget?, scrolling: ScrollUpdate?) throws
+        -> Frame
+    {
+        try Task.checkCancellation()
+        var frame = frame
+        if let target {
+            let commands: DisplayList
+            if let offset = scrolling?.beginRendering(), offset != frame.request.scroll,
+                let content = frame.scrolling,
+                let adjusted = content.position(&frame, at: offset)
+            {
+                commands = adjusted
+            } else {
+                commands = list
+            }
+            let gpu = try renderer ?? MetalRenderer(displaying: target)
+            renderer = gpu
+            try gpu.render(commands, scale: frame.request.rasterScale, into: target)
+        } else {
+            frame.image = try SoftwareRenderer.render(list, scale: frame.request.rasterScale)
+        }
+        return frame
+    }
+
+    func scroll(_ frame: Frame, to offset: Double, target: WindowTarget, during update: ScrollUpdate) throws
+        -> Frame?
+    {
+        try Task.checkCancellation()
+        guard !update.isRendering, let content = frame.scrolling else { return nil }
+        var frame = frame
+        frame.taskDeadlineChanged = false
+        frame.focus = nil
+        guard let list = content.position(&frame, at: offset) else { return nil }
+        return try draw(frame, list: list, target: target, scrolling: nil)
+    }
+}

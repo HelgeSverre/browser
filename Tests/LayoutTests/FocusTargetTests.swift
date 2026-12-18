@@ -59,6 +59,26 @@ struct FocusTargetTests {
         #expect(wide.first?.rects.count == 1)
     }
 
+    @Test(arguments: ["static", "relative"])
+    func nestedOverflowRemainsInteractiveWhenBothParentsScrollOutOfView(_ position: String) throws {
+        let document = parse("<section><article><a href='/a'>link</a></article></section>")
+        let engine = LayoutEngine(
+            document,
+            css: """
+                body { margin:0; height:300px }
+                section, article { height:10px; position:\(position) }
+                a { display:block; height:200px; background:red }
+                """,
+            viewport: CGSize(width: 40, height: 40),
+            images: [:],
+            fonts: [:]
+        )
+        let link = try #require(engine.paint(scroll: 0).links.first)
+        let scrolled = engine.paint(scroll: 100)
+        #expect(scrolled.hitRegions.last?.nodeID == link.nodeID)
+        #expect(scrolled.hitRegions.last?.rect.height == 40)
+    }
+
     @Test func wheelClipsAndMovesOnlyScrollableContents() throws {
         let document = parse("<div><a href='/a'>one</a><a href='/b'>two</a><i></i></div>")
         let engine = LayoutEngine(

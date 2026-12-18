@@ -5,7 +5,7 @@ import Graphics
 /// A clickable fragment and its HTML browsing context target.
 public struct LinkRegion: Sendable, Equatable {
     public let nodeID: ObjectIdentifier
-    public let rect: CGRect
+    public package(set) var rect: CGRect
     public let href: String
     public let target: String?
 }
@@ -42,6 +42,17 @@ public struct FocusTarget: Sendable, Identifiable, Equatable {
     package var textInput: TextInput?
     package var acceptsTextInput: Bool { textInput != nil }
     package var bounds: CGRect { rects.reduce(CGRect.null) { $0.union($1) } }
+
+    package func offset(by point: CGPoint, clippedTo clip: CGRect? = nil) -> Self {
+        var result = self
+        result.rects = rects.map { $0.offsetBy(dx: point.x, dy: point.y) }
+        let local = scrollClip?.offsetBy(dx: point.x, dy: point.y)
+        result.scrollClip = clip.map { local?.intersection($0) ?? $0 } ?? local
+        if let input = textInput, clip != nil || !input.lines.isEmpty {
+            result.textInput?.origin = CGPoint(x: input.origin.x + point.x, y: input.origin.y + point.y)
+        }
+        return result
+    }
 
     public init(id: ObjectIdentifier, href: String?, target: String? = nil, rects: [CGRect], tabIndex: Int?) {
         self.id = id

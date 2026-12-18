@@ -231,6 +231,32 @@ public final class LayoutEngine {
         paintFrame(scroll: scroll, canvasHeight: canvasHeight)
     }
 
+    /// This is not a new document presentation. Avoid publishing a fictitious
+    /// scroll to scripts, observers, child documents or input dispatch.
+    package func scrollSnapshot(near scroll: Double = 0, palette: SelectionPalette) -> (
+        ScrollSnapshot, LayoutResult
+    )? {
+        guard contentHeight > engine.viewport.height, contentHeight.isFinite else { return nil }
+        let recording = ScrollSnapshot.Recording(
+            size: CGSize(width: engine.viewport.width, height: contentHeight),
+            viewport: engine.viewport,
+            scroll: scroll
+        )
+        let result = engine.paint(
+            root,
+            scroll: 0,
+            canvasHeight: contentHeight,
+            scale: engine.scale,
+            candidates: interactionCandidates,
+            embeddedContentProvider: nil,
+            controlSelectionPalette: palette,
+            recording: recording
+        )
+        guard recording.supported, result.embeddedViewports.values.allSatisfy(\.isEmpty) else { return nil }
+        let snapshot = ScrollSnapshot(result.displayList, recording: recording, scale: engine.scale)
+        return (snapshot, result)
+    }
+
     package func paint(scroll: Double, selection: TextSelection?, palette: SelectionPalette) -> LayoutResult {
         guard let selection, !selection.isCollapsed else {
             return paintFrame(scroll: scroll, palette: palette)
@@ -377,7 +403,9 @@ public final class LayoutEngine {
             engine.clearMatches()
             return .rebuild
         }
-        guard !update.previous.isEmpty else { return .unchanged }
+        // Selection colors are resolved when painting the highlighted range,
+        // independently of the normal box styles compared above.
+        guard !update.previous.isEmpty else { return engine.sheet.hasSelectionRules ? .paint : .unchanged }
         textIndex = nil
         return .paint
     }
