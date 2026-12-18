@@ -12,6 +12,7 @@ final class EventInterfaces {
     private let timeStamp = JSHostSlot("timeStamp")
     private let target = JSHostSlot("target")
     private let messageFields: MessageEventFields
+    private(set) lazy var ports = MessagePorts(context: context, events: self)
     private let uiFields = UIEventFields()
     private let clipboardData = EventAttribute("clipboardData")
     private let oldURL = EventAttribute("oldURL")
@@ -142,15 +143,30 @@ final class EventInterfaces {
         return object
     }
 
-    func dispatchMessage(
-        _ type: String,
+    func deliverMessage(
+        _ clone: JSStructuredClone,
         on receiver: JSObject,
-        data: JSValue,
         origin: String = "",
         source: JSValue = .null
     ) throws {
+        let message: (data: JSValue, ports: [JSValue])
+        let type: String
+        do {
+            message = try ports.deserialize(clone)
+            type = "message"
+        } catch is JSStructuredCloneError {
+            message = (.null, [])
+            type = "messageerror"
+        }
         try dispatch(DOMEvent(type: type), on: receiver, prototype: messagePrototype) { object in
-            try messageFields.initialize(object, in: context, data: data, origin: origin, source: source)
+            try messageFields.initialize(
+                object,
+                in: context,
+                data: message.data,
+                origin: origin,
+                source: source,
+                ports: message.ports
+            )
         }
     }
 
@@ -220,7 +236,9 @@ final class EventInterfaces {
                 guard let self else { return .undefined }
                 let object = try receiver(value)
                 guard let target = object.eventTarget else { throw JSError.type("Expected an EventTarget") }
-                let registrations = (object.hostState as? ScriptAbortSignal)?.listeners ?? listeners
+                let registrations =
+                    (object.hostState as? ScriptAbortSignal)?.listeners
+                    ?? (object.hostState as? MessagePort)?.listeners ?? listeners
                 try registrations.update(arguments, on: target, adding: adding)
                 return .undefined
             }
@@ -303,7 +321,7 @@ final class EventInterfaces {
                 let data = try Self.detailValue(member("data"))
                 let lastEventID = try context.eventString(member("lastEventId"))
                 let origin = try context.eventString(member("origin"))
-                try messageFields.validatePorts(member("ports"), in: context)
+                let ports = try messageFields.validatePorts(member("ports"), in: context)
                 let source = try messageFields.validateSource(member("source"), in: context)
                 try messageFields.initialize(
                     object,
@@ -311,7 +329,8 @@ final class EventInterfaces {
                     data: data,
                     origin: origin,
                     lastEventID: lastEventID,
-                    source: source
+                    source: source,
+                    ports: ports
                 )
             }
             if name == "ErrorEvent" {
@@ -380,14 +399,15 @@ final class EventInterfaces {
                 let origin = try context.eventString(argument(4))
                 let lastEventID = try context.eventString(argument(5))
                 let source = try messageFields.validateSource(argument(6), in: context)
-                try messageFields.validatePorts(argument(7), in: context)
+                let ports = try messageFields.validatePorts(argument(7), in: context)
                 try messageFields.initialize(
                     object,
                     in: context,
                     data: Self.detailValue(argument(3)),
                     origin: origin,
                     lastEventID: lastEventID,
-                    source: source
+                    source: source,
+                    ports: ports
                 )
             }
             event.initialize(
@@ -488,6 +508,7 @@ final class EventInterfaces {
 extension JSObject {
     var eventTarget: DOMEventTarget? {
         hostState as? DOMEventTarget ?? (hostState as? ScriptAbortSignal)?.target
+            ?? (hostState as? MessagePort)?.target
     }
 }
 

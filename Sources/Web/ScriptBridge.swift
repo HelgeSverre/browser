@@ -334,7 +334,7 @@ final class ScriptBridge {
             return
         }
         if messages.hasPending {
-            try messages.deliver(in: context, events: events, source: window, at: location.url)
+            try messages.deliver(events: events, source: window, at: location.url)
             return
         }
         if try workers?.deliverNext() == true { return }
