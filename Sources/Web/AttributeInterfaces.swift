@@ -42,26 +42,22 @@ private final class AttributeView {
         interface.getter("ownerElement") { [weak bridge] receiver in
             try bridge?.wrap(from(receiver).owner) ?? .null
         }
-        for key in ["value", "nodeValue", "textContent"] {
-            interface.accessor(
-                key,
-                get: { .domString(try from($0).value) },
-                set: { [weak bridge] receiver, input in
-                    guard let bridge else { return }
-                    let attr = try from(receiver)
-                    let text: DOMString
-                    if key != "value", case .null = input {
-                        text = ""
-                    } else {
-                        text = try bridge.context.domString(input)
-                    }
-                    if let owner = attr.owner {
-                        bridge.changeAttribute(attr.name, on: owner, to: text)
-                    } else {
-                        attr.detachedValue = text
-                    }
-                }
-            )
+        interface.accessor(
+            "value",
+            get: AttributeInterfaces.value,
+            set: { [weak bridge] receiver, input in
+                guard let bridge else { return }
+                let attr = try from(receiver)
+                try attr.setValue(bridge.context.domString(input), in: bridge)
+            }
+        )
+    }
+
+    func setValue(_ value: DOMString, in bridge: ScriptBridge) {
+        if let owner {
+            bridge.changeAttribute(name, on: owner, to: value)
+        } else {
+            detachedValue = value
         }
     }
 }
@@ -157,6 +153,14 @@ final class AttributeInterfaces {
 
     static func ownerDocument(of receiver: JSValue) throws -> Node? {
         try AttributeView.from(receiver).document
+    }
+
+    static func value(of receiver: JSValue) throws -> JSValue {
+        .domString(try AttributeView.from(receiver).value)
+    }
+
+    static func setValue(_ value: DOMString, of receiver: JSValue, in bridge: ScriptBridge) throws {
+        try AttributeView.from(receiver).setValue(value, in: bridge)
     }
 
     static func matches(_ lhs: JSValue, _ rhs: JSValue, byValue: Bool) throws -> Bool {
@@ -263,7 +267,6 @@ final class AttributeInterfaces {
         let id = ObjectIdentifier(element)
         if let existing = collections[id] { return existing }
         let map = AttributeMap(element)
-        let html = element.namespace == .html
         let object = bridge.context.makeHostObject(prototype: mapPrototype)
         object.hostState = map
         func index(_ key: String) -> Int? {
@@ -280,7 +283,8 @@ final class AttributeInterfaces {
                 let entries = map.entries
                 var seen = Set<String>()
                 let names = entries.map { $0.name.qualified }.filter {
-                    (!html || $0 == $0.asciiLowercased) && seen.insert($0).inserted && visible($0)
+                    (map.element?.usesHTMLCasing != true || $0 == $0.asciiLowercased)
+                        && seen.insert($0).inserted && visible($0)
                 }
                 return entries.indices.map(String.init) + names
             },
@@ -288,7 +292,7 @@ final class AttributeInterfaces {
                 guard let bridge else { return nil }
                 if let index = index(key) { return map.item(index, in: bridge).map(JSValue.object) }
                 guard visible(key) else { return nil }
-                guard !html || key == key.asciiLowercased else { return nil }
+                guard map.element?.usesHTMLCasing != true || key == key.asciiLowercased else { return nil }
                 return map.attribute(map.element?.attribute(qualified: key), in: bridge).map(JSValue.object)
             }
         )
@@ -302,7 +306,9 @@ final class AttributeInterfaces {
             interface.method(method, length: ns ? 2 : 1) { [weak bridge] receiver, arguments in
                 guard let bridge else { return .undefined }
                 let document = try bridge.wrappedParent(receiver, as: .document)
-                let name = try AttributeArgument(arguments, namespaced: ns, in: bridge).validated(html: true)
+                let name = try AttributeArgument(arguments, namespaced: ns, in: bridge).validated(
+                    html: document.isHTMLDocument
+                )
                 return .object(
                     bridge.attributeInterfaces.makeAttribute(
                         name,
@@ -356,7 +362,7 @@ final class AttributeInterfaces {
             guard let bridge else { return .undefined }
             let node = try bridge.wrappedElement(from: receiver)
             let input = try AttributeArgument(arguments, namespaced: false, in: bridge)
-            let name = try input.validated(html: node.namespace == .html)
+            let name = try input.validated(html: node.usesHTMLCasing)
             let existing = input.lookup(on: node)
             let present: Bool
             switch arguments.dropFirst().first {
@@ -379,7 +385,7 @@ final class AttributeInterfaces {
                 guard arguments.count >= count else { throw JSError.type("Missing attribute argument") }
                 let input = try AttributeArgument(arguments, namespaced: ns, in: bridge)
                 let value = try bridge.context.domString(arguments[count - 1])
-                let name = try input.validated(html: node.namespace == .html)
+                let name = try input.validated(html: node.usesHTMLCasing)
                 // Setting a value retains the prefix of an existing attribute.
                 let target =
                     ns

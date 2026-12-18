@@ -8,7 +8,7 @@ final class SlotAssignments {
 
 extension Node {
     private var isSlot: Bool { namespace == .html && tag == "slot" }
-    private var isSlottable: Bool { isElement || tag == "#text" }
+    private var isSlottable: Bool { isElement || isText }
 
     /// DOM §4.2.2. A name selects the first matching slot in tree order.
     /// Nested shadow roots have their own distribution, even when a light

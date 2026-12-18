@@ -36,7 +36,6 @@ final class ScriptBridge {
     let fetches = ScriptFetches()
     var workers: WorkerHost?
     var policy: ScriptPolicy
-    var submitForm: ((Node) throws -> Void)?
     var constructingForms = Set<ObjectIdentifier>()
     private var rejections = JSPendingRejections<PageConsole.Rejection>(limit: .max)
     var cachedNames: [String: [Node]]?
@@ -588,8 +587,8 @@ final class ScriptBridge {
         return bind(node, to: object)
     }
 
-    func createHTMLDocument(title: String?, origin: HTTPOrigin?) -> JSValue {
-        return bind(Node.htmlDocument(title: title), origin: origin)
+    func wrapNewDocument(_ node: Node, origin: HTTPOrigin?) -> JSValue {
+        bind(node, origin: origin)
     }
 
     func parseHTMLDocument(_ source: String) -> JSValue {
@@ -660,27 +659,21 @@ final class ScriptBridge {
         if node.isElement { installElementCollections(on: object, scope: node) }
         installNodeOperations(on: object, node: node)
         if node.tag == "#document" {
+            node.installControlValidators()
             installDocument(on: object, for: node, origin: origin, address: address)
             return .object(object)
-        }
-        if node.tag == "#doctype" { return .object(object) }
-        let setText: (JSValue) -> Void = { [weak self] value in
-            let text = value.description
-            if node.tag == "style" {
-                self?.authorSheets.resetRules(in: node)
-                self?.styleSheetObjects[ObjectIdentifier(node)] = nil
-            }
-            let previous = node.children
-            node.textContent = text
-            self?.invalidateLayout(changingChildrenOf: node, previous: previous)
-        }
-        if node.htmlInterface != .webHTMLScriptElement {
-            object.defineAccessor("textContent", getter: { .string(node.textContent) }, setter: setText)
         }
         guard node.isElement else { return .object(object) }
         if node.isStyleSheetOwner {
             if node.namespace == .html {
-                object.defineAccessor("innerText", getter: { .string(node.textContent) }, setter: setText)
+                object.defineThrowingAccessor(
+                    "innerText",
+                    getter: { .domString(node.domTextContent) },
+                    setter: { [weak self] value in
+                        guard let self else { return }
+                        try setTextContent(context.domString(value), on: node)
+                    }
+                )
             }
             installStyleSheet(on: object, node: node)
         }

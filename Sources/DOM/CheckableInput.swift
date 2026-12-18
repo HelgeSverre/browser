@@ -50,7 +50,7 @@ extension Node {
     }
 
     // HTML compares names by code point, including canonically distinct Unicode sequences.
-    private var radioPeers: [Node] {
+    var radioPeers: [Node] {
         let key = QualifiedName("name")
         guard checkableType == .radio, let name = attributeList[dom: key], name != "" else { return [] }
         let tree = root(composed: false)
