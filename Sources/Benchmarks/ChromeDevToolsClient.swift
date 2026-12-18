@@ -2,8 +2,13 @@ import Foundation
 
 /// A single outstanding command at a time. Shared by the offline layout capture and the page benchmark.
 final class ChromeDevToolsClient {
+    // Emulating a different scale from the browser process can rescale
+    // already rounded layout metrics, including text baselines.
+    let deviceScaleFactor: Double
+
     static func withBrowser<Result>(
         arguments: [String] = [],
+        deviceScaleFactor: Double = 1,
         perform: (ChromeDevToolsClient) async throws -> Result
     ) async throws -> Result {
         let chromeURL = URL(fileURLWithPath: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
@@ -22,7 +27,7 @@ final class ChromeDevToolsClient {
                 "--headless=new", "--remote-debugging-port=0", "--disable-background-networking",
                 "--no-first-run", "--no-default-browser-check", "--use-mock-keychain",
                 "--disable-sync", "--disable-extensions", "--user-data-dir=\(profileURL.path)",
-                "--force-color-profile=srgb", "--force-device-scale-factor=1",
+                "--force-color-profile=srgb", "--force-device-scale-factor=\(deviceScaleFactor)",
             ] + arguments + ["about:blank"]
         chrome.standardOutput = FileHandle.nullDevice
         chrome.standardError = FileHandle.nullDevice
@@ -34,7 +39,7 @@ final class ChromeDevToolsClient {
         }
 
         let endpoint = try await devToolsEndpoint(for: chrome, profileURL: profileURL)
-        let client = ChromeDevToolsClient(webSocketURL: endpoint)
+        let client = ChromeDevToolsClient(webSocketURL: endpoint, deviceScaleFactor: deviceScaleFactor)
         defer { client.close() }
         return try await perform(client)
     }
@@ -54,7 +59,7 @@ final class ChromeDevToolsClient {
         _ = try await call(
             "Emulation.setDeviceMetricsOverride",
             parameters: [
-                "width": width, "height": height, "deviceScaleFactor": 1, "mobile": false,
+                "width": width, "height": height, "deviceScaleFactor": deviceScaleFactor, "mobile": false,
             ],
             sessionID: sessionID
         )
@@ -93,7 +98,8 @@ final class ChromeDevToolsClient {
     private var nextIdentifier = 0
     private var loadedSessions = Set<String>()
 
-    private init(webSocketURL: URL) {
+    private init(webSocketURL: URL, deviceScaleFactor: Double) {
+        self.deviceScaleFactor = deviceScaleFactor
         let configuration = URLSessionConfiguration.ephemeral
         configuration.connectionProxyDictionary = [:]
         session = URLSession(configuration: configuration)
