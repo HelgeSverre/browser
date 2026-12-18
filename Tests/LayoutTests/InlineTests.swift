@@ -234,7 +234,9 @@ struct InlineTests {
 
     @Test(arguments: [1.0, 2.0], [0.0, -0.27])
     func inlineFragmentsRoundPaintAdvanceWithoutChangingLinks(scale: Double, tracking: Double) throws {
-        let document = HTMLParser.parse("<a href='#next'><span>AZ</span> <span>CDEMXYZ</span></a>")
+        let document = HTMLParser.parse(
+            "<div style='display:table'><a href='#next'><span>AZ</span> <span>CDEMXYZ</span></a></div>"
+        )
         let result = LayoutEngine.render(
             document,
             css: "body { margin:0; font:18.4px/24px Menlo; letter-spacing:\(tracking)px }",
@@ -261,6 +263,11 @@ struct InlineTests {
         func roundedAdvance(_ run: Run) -> Double { (advance(run) * 64).rounded(.up) / 64 }
 
         let space: Run = (" ", runs[0].font, .zero, runs[0].spacing)
+        let container = try #require(document.descendants.first { $0.tag == "div" })
+        let intrinsic = try #require(result.frames[ObjectIdentifier(container)]).width
+        let units = 64 * scale
+        let expected = [runs[0], space, runs[1]].reduce(0.0) { $0 + ceil(advance($1) * units) / units }
+        #expect(Double(intrinsic) == expected)
         #expect(abs(runs[1].origin.x - roundedAdvance(runs[0]) - roundedAdvance(space)) < 0.000_001)
         #expect(result.links.count == 1)
         let link = result.links[0]

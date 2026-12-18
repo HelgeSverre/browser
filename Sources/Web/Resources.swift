@@ -232,6 +232,7 @@ struct Resources: Sendable {
             url,
             kind: script.kind,
             policy: policy,
+            nonce: script.nonce,
             referrer: (base, script.referrerPolicy ?? policy.referrerPolicy)
         )
         try response.verifyScriptIntegrity(script.integrity, from: base)
@@ -248,6 +249,7 @@ struct Resources: Sendable {
             request.url,
             kind: .module(parent.credentials),
             policy: policy,
+            nonce: parent.nonce,
             initiator: parent.base,
             referrer: (parent.base, parent.policy)
         )
@@ -259,10 +261,11 @@ struct Resources: Sendable {
         _ url: URL,
         kind: ScriptKind,
         policy: ScriptPolicy,
+        nonce: String?,
         initiator: URL? = nil,
         referrer: (source: URL, policy: ReferrerPolicy)? = nil
     ) async throws -> Response {
-        let boundary = policy.externalScriptRequestPolicy(for: kind)
+        let boundary = policy.externalScriptRequestPolicy(for: kind, nonce: nonce)
         let inspector = network?.source(.script, from: initiator ?? base, policy: "Script policy")
         guard boundary.allows(url) else {
             inspector?.begin(url).fail(BrowserSessionError.policyRejected)

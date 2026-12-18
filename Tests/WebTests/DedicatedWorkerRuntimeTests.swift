@@ -5,6 +5,23 @@ import Testing
 
 @Suite("Dedicated worker runtime")
 struct DedicatedWorkerRuntimeTests {
+    @Test func animationCallbacksRequireADocumentOwner() async {
+        let worker = DedicatedWorkerRuntime()
+        defer { worker.terminate() }
+        let result = await worker.run(
+            """
+            function errorName(action) {
+              try { action(); } catch (e) { return e.name; }
+            }
+            [errorName(() => requestAnimationFrame(null)),
+             errorName(() => cancelAnimationFrame()),
+             errorName(() => requestAnimationFrame(() => {})),
+             errorName(() => cancelAnimationFrame(1))].join()
+            """
+        )
+        #expect(result == .value("TypeError,TypeError,NotSupportedError,NotSupportedError"))
+    }
+
     @Test func workerBase64PreservesByteValues() async {
         let worker = DedicatedWorkerRuntime()
         let result = await worker.run(

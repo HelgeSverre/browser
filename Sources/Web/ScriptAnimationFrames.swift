@@ -1,7 +1,7 @@
 import JavaScript
 
-/// Window rendering opportunities share the document's monotonic clock. The
-/// viewport sleeps until the first deadline and paints the resulting changes.
+/// Each global uses its own performance clock. Only the event loop sleeps,
+/// and an empty callback map requests no rendering opportunities.
 final class ScriptAnimationFrames {
     private struct Request {
         let handle: UInt32
@@ -10,13 +10,21 @@ final class ScriptAnimationFrames {
 
     private static let interval = Duration.seconds(1.0 / 60)
     private let clock: PerformanceClock
+    private let supported: () -> Bool
     private var lastHandle: UInt32 = 0
     private var pending: [Request] = []
     private var delivering: [Request] = []
     private(set) var nextDeadline: ContinuousClock.Instant?
 
-    init(clock: PerformanceClock) {
+    init(clock: PerformanceClock, supported: @escaping () -> Bool = { true }) {
         self.clock = clock
+        self.supported = supported
+    }
+
+    private func requireOwner() throws {
+        guard supported() else {
+            throw JSHostException("NotSupportedError", "Animation frames require a document owner")
+        }
     }
 
     func install(in context: JSContext) {
@@ -24,6 +32,7 @@ final class ScriptAnimationFrames {
             [weak self, weak context] arguments in
             guard let self, let context else { return .undefined }
             let callback = try context.callback(from: arguments.first ?? .undefined)
+            try requireOwner()
             return .number(Double(schedule(callback)))
         }
         let cancel = context.makeHostFunction("cancelAnimationFrame", length: 1) {
@@ -31,6 +40,7 @@ final class ScriptAnimationFrames {
             guard let self, let context else { return .undefined }
             guard let value = arguments.first else { throw JSError.type("Missing frame handle") }
             let handle = UInt32(bitPattern: try context.int32(value))
+            try requireOwner()
             pending.removeAll { $0.handle == handle }
             delivering.removeAll { $0.handle == handle }
             if pending.isEmpty { nextDeadline = nil }
@@ -57,7 +67,7 @@ final class ScriptAnimationFrames {
         clock.timestamp(at: instant)
     }
 
-    func run(in bridge: ScriptBridge) {
+    func run(in context: JSContext, events: EventInterfaces) {
         let instant = clock.now()
         guard let deadline = nextDeadline, deadline <= instant else { return }
         let timestamp = timestamp(at: instant)
@@ -67,7 +77,8 @@ final class ScriptAnimationFrames {
         pending.removeAll(keepingCapacity: true)
         nextDeadline = nil
         while !delivering.isEmpty {
-            if bridge.context.interruptionRequested {
+            guard supported() else { return cancelAll() }
+            if context.interruptionRequested {
                 pending.insert(contentsOf: delivering.reversed(), at: 0)
                 delivering.removeAll()
                 nextDeadline = clock.now() + Self.interval
@@ -75,12 +86,12 @@ final class ScriptAnimationFrames {
             }
             let request = delivering.removeLast()
             do {
-                try bridge.context.invoke(request.callback, arguments: [.number(timestamp)])
+                try events.invoke(request.callback, arguments: [.number(timestamp)])
             } catch {
-                bridge.reportException(error)
+                events.reportException(error)
             }
-            // Page performs the final checkpoint at the end of the task.
-            if !delivering.isEmpty { bridge.checkpoint() }
+            // The event loop performs the final checkpoint at the end of the task.
+            if !delivering.isEmpty { events.afterCallback() }
         }
     }
 }

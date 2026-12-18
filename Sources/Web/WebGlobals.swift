@@ -12,6 +12,7 @@ enum WebGlobals {
 
     static func installShared(
         in context: JSContext,
+        rectanglePrototype: JSObject,
         events: EventInterfaces,
         clock: PerformanceClock,
         fetches: ScriptFetches,
@@ -21,6 +22,9 @@ enum WebGlobals {
         allowsHighEntropyValues: Bool = true
     ) -> SharedSubsystems {
         DOMException.install(in: context)
+        let point = DOMPoint.install(in: context, isWindow: isWindow)
+        DOMQuad.install(in: context, pointPrototype: point, rectanglePrototype: rectanglePrototype)
+        DOMMatrix.install(in: context, isWindow: isWindow, pointPrototype: point)
         let textEncoding = TextEncodingInstaller(context: context)
         let webAssembly = WebAssemblyHost(
             context: context,
@@ -42,6 +46,7 @@ enum WebGlobals {
         URLBindings.install(in: context, fetches: fetches)
         fetches.now = timers.now
         fetches.installStreams(in: context, events: events)
+        ScriptAbortSignal.installTimeout(in: context, events: events, timers: timers)
         ScriptFileReader.install(in: context, events: events, timers: timers, isWindow: isWindow)
         timers.install(in: context)
         return SharedSubsystems(

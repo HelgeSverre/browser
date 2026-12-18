@@ -103,6 +103,14 @@ final class Browser: NSObject, NSApplicationDelegate {
         NSApp.activate(ignoringOtherApps: true)
     }
 
+    func applicationDidHide(_ notification: Notification) {
+        for window in windows { window.updateDocumentVisibility() }
+    }
+
+    func applicationDidUnhide(_ notification: Notification) {
+        for window in windows { window.updateDocumentVisibility() }
+    }
+
     /// Open the windows the last session saved, or one window with a start tab when it saved none.
     /// An address given at launch loads in that start tab, or in a new tab of the front restored
     /// window.

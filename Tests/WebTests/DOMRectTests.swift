@@ -1,0 +1,96 @@
+import Foundation
+import JavaScript
+import Networking
+import Testing
+
+@testable import Web
+
+@Suite("Geometry rectangles")
+struct DOMRectTests {
+    @Test func workersConvertInputsAndRecomputeSignedBounds() async {
+        let worker = DedicatedWorkerRuntime()
+        defer { worker.terminate() }
+        let result = await worker.run(
+            """
+            const log = [];
+            const rect = DOMRect.fromRect({
+              get width() { log.push("w"); return "-4"; },
+              get height() { log.push("h"); return -2; },
+              get y() { log.push("y"); },
+              get x() { log.push("x"); return 3; }
+            });
+            const copy = DOMRectReadOnly.fromRect(rect);
+            copy.x = 0;
+            rect.width = { valueOf() { rect.x = 6; return -5; } };
+            const json = rect.toJSON();
+            [typeof DOMRectList, typeof SVGRect, log.join(""), json.left, json.right, json.top,
+              json.bottom, copy.left, copy.right, rect instanceof DOMRectReadOnly,
+              Object.getPrototypeOf(DOMRect) === DOMRectReadOnly, new DOMRect(undefined, "2").y,
+              Number.isNaN(new DOMRectReadOnly(Infinity, 0, -Infinity).right)].join("|")
+            """
+        )
+        #expect(result == .value("undefined|undefined|hwxy|1|6|-2|0|-1|3|true|true|2|true"))
+    }
+
+    @Test func windowAliasAndClientRectsUseTheOriginalPrototypes() async throws {
+        let page = Page(
+            html: """
+                <div style="width: 20px"></div>
+                <script>
+                  const constructor = window.DOMRect;
+                  const alias = Object.getOwnPropertyDescriptor(window, "SVGRect");
+                  window.DOMRect = null;
+                  const element = document.querySelector("div");
+                  const box = element.getBoundingClientRect();
+                  box.width = -3;
+                  const other = element.getClientRects()[0];
+                  document.title = [alias?.value === constructor, alias?.enumerable,
+                    Object.getPrototypeOf(box) === constructor.prototype, other instanceof DOMRectReadOnly,
+                    box.right === box.x, other.width].join();
+                </script>
+                """,
+            url: URL(string: "https://example.test/")!
+        )
+        defer { page.close() }
+        try await page.prepare(
+            session: BrowserSession(),
+            viewport: .init(size: CGSize(width: 80, height: 80))
+        )
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "true,false,true,true,true,20")
+    }
+
+    @Test func cloningAcrossRealmsSnapshotsInternalCoordinatesAndKeepsAliases() async throws {
+        let sender = JSContext()
+        let worker = DedicatedWorkerRuntime()
+        defer {
+            sender.invalidate()
+            worker.terminate()
+        }
+        _ = RectangleInterfaces(sender)
+        let input = try sender.evaluate(
+            """
+            const rect = new DOMRect(-0, 1, -2, NaN);
+            Object.defineProperty(rect, "width", {get() { throw 1; }});
+            [rect, rect, new DOMRectReadOnly(2)]
+            """
+        )
+        let clone = try sender.serializeStructuredClone(input)
+        try sender.evaluate("rect.y = 9")
+        _ = await worker.run(
+            """
+            let result;
+            onmessage = ({data: [a, alias, b]}) => {
+              const y = a.y;
+              a.y = 7;
+              b.x = 0;
+              result = [a === alias, a instanceof DOMRect, b instanceof DOMRectReadOnly, b instanceof DOMRect,
+                Object.is(a.x, -0), y, alias.y, a.width, Number.isNaN(a.top), b.x].join();
+            };
+            """
+        )
+        worker.post(clone)
+        #expect(await worker.run("result") == .value("true,true,true,false,true,1,7,-2,true,2"))
+        #expect(try sender.evaluate("rect.y").description == "9")
+    }
+}

@@ -46,12 +46,25 @@ package struct ScrollSnapshot: Sendable {
         guard covers(scroll: scroll) else { return nil }
         let shift = CGPoint(x: 0, y: -scroll)
         let visible = viewport.offsetBy(dx: 0, dy: scroll)
+        func project(_ command: DrawCommand, in area: CGRect, by offset: CGPoint) -> DrawCommand? {
+            guard command.intersectsVertically(area) else { return nil }
+            // A horizontally scrolling text layer can span the whole document.
+            // Cull its lines before shaping, preserving clips and restores.
+            // Rotations and masks need their original source coordinates.
+            if case .group(let bounds, let effects, let children) = command, !effects.needsRasterization {
+                return .group(
+                    bounds: bounds.offsetBy(dx: offset.x, dy: offset.y),
+                    effects: effects,
+                    commands: children.compactMap { project($0, in: area, by: offset) }
+                )
+            }
+            return offset == .zero ? command : command.offset(offset)
+        }
         var list = DisplayList(size: viewport.size)
         for (index, command) in commands.enumerated() {
-            if anchored.contains(index) {
-                if command.intersectsVertically(viewport) { list.commands.append(command) }
-            } else if command.intersectsVertically(visible) {
-                list.commands.append(command.offset(shift))
+            let fixed = anchored.contains(index)
+            if let item = project(command, in: fixed ? viewport : visible, by: fixed ? .zero : shift) {
+                list.commands.append(item)
             }
         }
         return list

@@ -25,6 +25,27 @@ package struct ScriptErrorInfo: Sendable, Equatable {
     let filename: String
     let line: UInt32
     let column: UInt32
+
+    static let muted = ScriptErrorInfo(message: "Script error.", filename: "", line: 0, column: 0)
+
+    /// Inspect intrinsic values only. An exception can itself have throwing
+    /// getters, proxies or a user-defined string conversion.
+    static func describe(_ value: JSValue, filename: String, position: JSSourcePosition?) -> Self {
+        let message: String
+        switch value.inspection {
+        case .error(let name, let text):
+            message = text.map { name + ": " + jsDisplayText($0) } ?? name
+        case .string(let text): message = jsDisplayText(text)
+        case .object, .array, .function, .proxy: message = "Uncaught exception"
+        default: message = jsDisplayText(value.description)
+        }
+        return Self(
+            message: message,
+            filename: filename,
+            line: UInt32(clamping: position?.line ?? 0),
+            column: UInt32(clamping: position?.column ?? 0)
+        )
+    }
 }
 
 /// Event values are private slots so that cycles through data or error are collectible.

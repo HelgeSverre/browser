@@ -1361,8 +1361,9 @@ private final class WorkerTransport: URLProtocol, @unchecked Sendable {
 
     static let requestChecks = reporting(
         """
-          const controller = new AbortController();
-          const original = new Request("./a/../detail", {method: "get", signal: controller.signal,
+          const controller = new AbortController(), fallback = new AbortController();
+          const signal = AbortSignal.any([fallback.signal, controller.signal]);
+          const original = new Request("./a/../detail", {method: "get", signal,
             headers: {"X-Value": "old", Cookie: "private"}});
           if (!(original instanceof Request) || original.method !== "GET" ||
               original.url !== "https://scripts.example.test/dir/detail" || original.mode !== "cors" ||
@@ -1375,7 +1376,8 @@ private final class WorkerTransport: URLProtocol, @unchecked Sendable {
           const token = {};
           const cancelled = fetch(copy).catch(e => e);
           controller.abort(token);
-          if (await cancelled !== token || original.signal.reason !== token || !copy.signal.aborted ||
+          fallback.abort("late");
+          if (await cancelled !== token || original.signal.reason !== token || copy.signal.reason !== token ||
               await fetch(original).catch(e => e) !== token) return "abort";
           const response = await fetch(copy, {signal: null, headers: {"X-Value": "new"},
             credentials: "omit", referrerPolicy: "no-referrer"});

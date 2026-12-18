@@ -110,11 +110,11 @@ final class WorkerMailbox: Sendable {
 /// Worker-specific handlers use the same listener registry as the rest of their realm.
 final class WorkerEvents {
     private let object: JSObject
-    private let events: EventInterfaces
+    let interfaces: EventInterfaces
 
     init(object: JSObject, events: EventInterfaces) {
         self.object = object
-        self.events = events
+        interfaces = events
         let target = DOMEventTarget()
         object.hostState = target
         for type in ["message", "messageerror", "error"] {
@@ -122,22 +122,22 @@ final class WorkerEvents {
         }
     }
 
-    var ports: MessagePorts { events.ports }
+    var ports: MessagePorts { interfaces.ports }
 
     func deliver(_ clone: JSStructuredClone) throws {
-        try events.deliverMessage(clone, on: object)
+        try interfaces.deliverMessage(clone, on: object)
     }
 
     func startupFailed() throws {
-        try events.dispatch(DOMEvent(type: "error"), on: object)
+        try interfaces.dispatch(DOMEvent(type: "error"), on: object)
     }
 
     func dispatchError(_ info: ScriptErrorInfo, error: JSValue = .null) throws -> Bool {
-        try events.dispatchError(info, on: object, error: error)
+        try interfaces.dispatchError(info, on: object, error: error)
     }
 
     func reportToOwner(_ info: ScriptErrorInfo, in context: JSContext) throws -> Bool {
-        try dispatchError(info) && events.dispatchError(info, on: context.globalObject)
+        try dispatchError(info) && interfaces.dispatchError(info, on: context.globalObject)
     }
 }
 
@@ -154,6 +154,7 @@ private final class WorkerEndpoint {
         context: JSContext,
         object: JSObject,
         interfaces: EventInterfaces,
+        hasDocumentOwner: @escaping @Sendable () -> Bool,
         request: WorkerRequest
     ) {
         let mailbox = WorkerMailbox()
@@ -165,6 +166,7 @@ private final class WorkerEndpoint {
                 ?? true,
             storageKey: interfaces.ports.storageKey,
             console: console,
+            hasDocumentOwner: hasDocumentOwner,
             onClose: { mailbox.close() },
             emit: { try mailbox.send($0) }
         )
@@ -242,12 +244,19 @@ private final class WorkerEndpoint {
 final class WorkerHost {
     private let context: JSContext
     private let events: EventInterfaces
+    private let hasDocumentOwner: @Sendable () -> Bool
     private let propagate: ((ScriptErrorInfo) -> Void)?
     private var endpoints: [WorkerEndpoint] = []
 
-    init(context: JSContext, events: EventInterfaces, propagate: ((ScriptErrorInfo) -> Void)? = nil) {
+    init(
+        context: JSContext,
+        events: EventInterfaces,
+        hasDocumentOwner: @escaping @Sendable () -> Bool,
+        propagate: ((ScriptErrorInfo) -> Void)? = nil
+    ) {
         self.context = context
         self.events = events
+        self.hasDocumentOwner = hasDocumentOwner
         self.propagate = propagate
         _ = events.ports
     }
@@ -259,7 +268,11 @@ final class WorkerHost {
         policy: (() -> ScriptPolicy)? = nil,
         loader: WorkerScriptLoader? = nil
     ) {
-        self.init(context: context, events: events ?? EventInterfaces(context: context))
+        self.init(
+            context: context,
+            events: events ?? EventInterfaces(context: context),
+            hasDocumentOwner: { true }
+        )
         install(base: base, client: base, policy: policy, loader: loader)
     }
 
@@ -282,6 +295,7 @@ final class WorkerHost {
                     context: self.context,
                     object: object,
                     interfaces: self.events,
+                    hasDocumentOwner: self.hasDocumentOwner,
                     request: try WorkerRequest(
                         url: url,
                         owner: base,

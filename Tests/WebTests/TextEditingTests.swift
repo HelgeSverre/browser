@@ -50,7 +50,7 @@ import Testing
         try await send(.key(KeyboardEventDetails(key: "x", code: "KeyX"), down: true))
         let edited = try #require(geometry.box(for: field))
         #expect(edited.scrollOffset.x > end.scrollOffset.x)
-        #expect(edited.scrollOffset.x == edited.scrollSize.width - edited.size.width)
+        #expect(edited.scrollOffset.x == edited.scrollSize.width.rounded() - edited.size.width.rounded())
         try await send(.key(KeyboardEventDetails(key: "Home", code: "Home"), down: true))
         #expect(geometry.box(for: field)?.scrollOffset.x == 0)
         // A redundant move must not leave a pending reveal for a later reflow.

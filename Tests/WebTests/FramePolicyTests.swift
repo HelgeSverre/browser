@@ -181,6 +181,26 @@ struct FramePolicyTests {
         #expect(try await embedded(child, headers: ["sandbox allow-scripts allow-same-origin"]) == "private")
     }
 
+    @Test func nestedFramesInheritVisibilityAndObserveEachTransitionInOrder() async throws {
+        FramePolicyProtocol.reset()
+        let session = BrowserSession(configuration: FramePolicyProtocol.configuration())
+        let page = Page(html: "<iframe src='/container'></iframe>", url: embedder)
+        page.visibility.hidden = true
+        try await page.prepare(session: session)
+        let child = try #require(page.inlineFrames.values.first).page
+        let nested = try #require(child.inlineFrames.values.first).page
+        #expect(nested.title == "hidden")
+
+        for hidden in [false, false, true] {
+            page.visibility.hidden = hidden
+            page.updateVisibility(hidden: hidden)
+        }
+        #expect(nested.title == "hidden")
+        while try await page.runDueTask(session: session) != nil {}
+        #expect(nested.diagnostics.isEmpty)
+        #expect(nested.title == "hidden/visible:false!*/hidden:true!*")
+    }
+
     @Test func sessionStorageIsSharedWithSameOriginFramesAndNotifiesOtherWindows() async throws {
         FramePolicyProtocol.reset()
         let session = BrowserSession(configuration: FramePolicyProtocol.configuration())
@@ -390,7 +410,13 @@ struct FramePolicyTests {
                   if (origin === 'null' && document.domain) result = 'unexpected';
                   try { document.cookie; } catch (e) { result += '/' + e.name; }
                   try { localStorage; } catch (e) { result += '/' + e.name; }
-                  Object.defineProperty(window, 'origin', {value:'forged'});
+                  const initial = Object.getOwnPropertyDescriptor(window, 'origin');
+                  if (typeof initial.get !== 'function' || typeof initial.set !== 'function') result = 'no accessor';
+                  const replacement = {};
+                  window.origin = replacement;
+                  const own = Object.getOwnPropertyDescriptor(window, 'origin');
+                  if (origin !== replacement || !own.writable || !own.enumerable || !own.configurable)
+                    result = 'not replaced';
                   parent.postMessage('same');
                   parent.postMessage(result, '*');
                 </script>"></iframe>
@@ -1187,6 +1213,25 @@ private final class FramePolicyProtocol: URLProtocol, @unchecked Sendable {
                     history.pushState(1, '', '/child-state');
                     document.title = 'timer';
                   }, 0);
+                </script>
+                """
+            client?.urlProtocol(self, didLoad: Data(html.utf8))
+        }
+        if url.path == "/container" {
+            client?.urlProtocol(self, didLoad: Data("<iframe hidden src='/visibility'></iframe>".utf8))
+        }
+        if url.path == "/visibility" {
+            let html = """
+                <script>
+                  document.title = document.visibilityState;
+                  document.onvisibilitychange = event => {
+                    if (event.isTrusted && event.bubbles && !event.cancelable)
+                      document.title += '/' + document.visibilityState + ':' + document.hidden;
+                  };
+                  window.addEventListener('visibilitychange', event => {
+                    if (event.target === document) document.title += '!';
+                    queueMicrotask(() => document.title += '*');
+                  });
                 </script>
                 """
             client?.urlProtocol(self, didLoad: Data(html.utf8))

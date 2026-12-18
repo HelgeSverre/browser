@@ -1,5 +1,6 @@
 import DOM
 import Foundation
+import Graphics
 import JavaScript
 import Layout
 
@@ -16,7 +17,8 @@ final class DocumentImages {
         let candidate: ResponsiveImage.Candidate?
         let autoWidth: Double?
         var state = State.loading
-        var naturalSize: CGSize?
+        var image: DecodedImage?
+        var naturalSize: CGSize? { image?.naturalSize }
 
         init?(
             _ node: Node,

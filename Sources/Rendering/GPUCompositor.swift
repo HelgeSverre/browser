@@ -55,6 +55,8 @@ private struct ClipRegion {
             ? .infinite
             : CGRect(x: CGFloat(rect.x), y: CGFloat(rect.y), width: CGFloat(rect.z), height: CGFloat(rect.w))
     }
+
+    var isIntegral: Bool { exclude == 0 && radii == .zero && bounds == bounds.integral }
 }
 
 private struct TextTextureKey: Hashable {
@@ -308,7 +310,7 @@ final class GPUCompositor {
         origin: CGPoint,
         commandBuffer: any MTLCommandBuffer,
         scale: Double,
-        transparencyLayer: Bool = false
+        layer: GroupEffects? = nil
     ) throws {
         let pass = EncodeContext(
             target: target,
@@ -318,9 +320,16 @@ final class GPUCompositor {
         )
         defer { pass.endEncoding() }
         _ = try beginPass(pass, action: .clear)
+        let plainLayer = layer?.isPlainLayer == true
+        let transparencyLayer = layer?.filters.isEmpty == true && !plainLayer
         var clips: [ClipRegion] = []
         for command in commands {
-            switch command {
+            let isolated = command.isolatedText(
+                underIntegralClip: !transparencyLayer && clips.allSatisfy(\.isIntegral)
+                    ? pixelRect(clips.reduce(pass.viewport) { $0.intersection($1.bounds) }, scale: 1 / scale)
+                    : nil
+            )
+            switch isolated ?? command {
             case .clipOut(let rect, let radii):
                 clips.append(ClipRegion(rect: rect, radii: radii, scale: scale, exclude: true))
             case .clip(let rect, let radii):
@@ -445,10 +454,12 @@ final class GPUCompositor {
                     && clips.allSatisfy {
                         $0.exclude == 0 && BitmapClip($0.bounds, radii: $0.radii).allowsGlyphMask(in: bounds)
                     }
+                let glyphKind: RenderKind =
+                    isolated != nil ? .isolatedGlyphMask : plainLayer ? .layerGlyphMask : .glyphMask
                 try encodeItem(
                     bounds,
                     color: color,
-                    kind: mask ? .glyphMask : .pixelAlignedTexture,
+                    kind: mask ? glyphKind : .pixelAlignedTexture,
                     texture: run.texture,
                     clips: clips,
                     context: pass
@@ -497,7 +508,7 @@ final class GPUCompositor {
                     origin: groupBounds.origin,
                     commandBuffer: commandBuffer,
                     scale: scale,
-                    transparencyLayer: effects.filters.isEmpty
+                    layer: effects
                 )
                 try encodeItem(
                     groupBounds,

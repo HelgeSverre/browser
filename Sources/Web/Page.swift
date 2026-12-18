@@ -7,9 +7,24 @@ import ImageIO
 import JavaScript
 import Layout
 import Networking
+import Synchronization
 
 /// Page-local resources and DOM. No device state or global browsing history.
 public final class Page {
+    /// Navigations can finish in a different tab state than they started in.
+    /// A new realm samples this shared state once, before its first script.
+    /// Standalone pages and conformance harnesses start in the foreground.
+    package final class Visibility: Sendable {
+        private let state = Mutex(false)
+        package init() {}
+        package var hidden: Bool {
+            get { state.withLock { $0 } }
+            set { state.withLock { $0 = newValue } }
+        }
+    }
+
+    let visibility: Visibility
+    private var requestedHidden = false
     public let document: Node
     private let location: DocumentLocation
     public var url: URL { location.url }
@@ -38,6 +53,9 @@ public final class Page {
     private var promptResources: Resources?
     private(set) var navigation: DocumentNavigation?
     public private(set) var diagnostics: [PageDiagnostic] = []
+    /// Diagnostic categories are deduplicated. An uncaught script exception
+    /// must not mask a separate failure in the host.
+    package private(set) var hasHostRuntimeFailure = false
     package private(set) var console = PageConsole()
     private(set) var documentNetwork: DocumentNetwork?
     private var runtimeFailures: [PageDiagnostic.RuntimeFailure] = []
@@ -302,8 +320,10 @@ public final class Page {
         scripting: Bool,
         navigationContext: NavigationContext,
         inlineFrameContext: InlineFrameContext,
+        visibility: Visibility = Visibility(),
         inheritedBaseURL: URL? = nil
     ) {
+        self.visibility = visibility
         self.document = HTMLParser.parse(html, scriptingEnabled: scripting)
         authorSheets = DocumentStyleSheets(document: document)
         interaction = DocumentInteraction(document: document)
@@ -557,6 +577,7 @@ public final class Page {
         viewport: LayoutViewport? = nil,
         screen: ScreenMetrics? = nil,
         preferences: ClientHintPreferences? = nil,
+        visibility: Visibility = Visibility(),
         downloadFolder: URL? = nil,
         networkLog: NetworkLog? = nil,
         history: NavigationHistory,
@@ -588,6 +609,7 @@ public final class Page {
                 viewport: viewport,
                 screen: screen,
                 preferences: preferences,
+                visibility: visibility,
                 downloadFolder: downloadFolder,
                 progress: progress,
                 preview: target == url ? preview : nil,
@@ -636,6 +658,7 @@ public final class Page {
         viewport: LayoutViewport?,
         screen: ScreenMetrics?,
         preferences: ClientHintPreferences?,
+        visibility: Visibility,
         downloadFolder: URL?,
         progress: @escaping ProgressHandler,
         preview: LoadingPreview?,
@@ -693,7 +716,9 @@ public final class Page {
             html: String(decoding: response.data, as: UTF8.self),
             url: response.url,
             scripting: scripting,
-            navigationContext: response.navigationContext
+            navigationContext: response.navigationContext,
+            inlineFrameContext: .root,
+            visibility: visibility
         )
         var provisional = history
         provisional.commit(response.url, replacing: entry, restoring: restoring)
@@ -833,6 +858,10 @@ public final class Page {
         )
         if inlineFrameContext.window == nil { activateWindow() }
         let elements = document.descendants
+        document.hidesNonces = !policyHeaders.isEmpty
+        if document.hidesNonces {
+            for element in elements { element.hideNonce() }
+        }
         if permitsScripting
             || elements.contains(where: {
                 $0.isTextEntryControl || $0.isRangeInput || $0.allowsAutoSizes
@@ -1153,6 +1182,8 @@ public final class Page {
             },
             workerScriptLoader: workerScriptLoader
         )
+        requestedHidden = visibility.hidden
+        bridge.documentHidden = requestedHidden
         bridge.frameWindow = { [weak self] frame in
             guard let self, frame.root(composed: false) === document else { return nil }
             if inlineFrames[ObjectIdentifier(frame)] == nil { synchronizeDocument() }
@@ -1168,7 +1199,7 @@ public final class Page {
         bridge.installStorage(local: area(session.localStorage), session: area(sessionStorage))
         try console.install(in: bridge.context)
         bridge.reportHandlerDiagnostic = { [weak self] in self?.record($0) }
-        bridge.reportException = { [weak self] in self?.recordRuntimeFailure($0) }
+        bridge.reportFailure = { [weak self] in self?.recordRuntimeFailure($0, details: $1, origin: $2) }
         scripts = bridge
         return bridge
     }
@@ -1245,6 +1276,20 @@ public final class Page {
 
     /// After preparation the page may still need document tasks before window.load.
     package var isLoadPending: Bool { scripts?.pendingLoad != nil }
+
+    /// Each active document gets its own task and microtask checkpoint. Keep
+    /// the requested value with the task even if the tab switches back first.
+    package func updateVisibility(hidden: Bool) {
+        if let scripts, requestedHidden != hidden {
+            requestedHidden = hidden
+            scripts.timers.queueTask(for: document) { [weak scripts] _ in
+                guard let scripts else { return }
+                scripts.documentHidden = hidden
+                try scripts.document.dispatchEvent(DOMEvent(type: "visibilitychange", bubbles: true))
+            }
+        }
+        for child in inlineFrames.values { child.page.updateVisibility(hidden: hidden) }
+    }
 
     /// A move to another display can leave every document's viewport unchanged.
     public func updateScreen(_ screen: ScreenMetrics) {
@@ -1774,8 +1819,14 @@ public final class Page {
 
     private func decodedImage(_ file: Response, width: Int?, crop: Bool) -> DecodedImage? {
         let key = ImageResource(file.url, width: width)
-        if let existing = decodedImages[key] { return existing }
-        let image: DecodedImage
+        // Two requests for one final URL can have different redirect chains.
+        // Never reuse opaque pixels in a readable response.
+        let clean =
+            file.isCORS
+            || !file.crossedOrigin
+                && (file.url.scheme?.lowercased() == "data" || matchesCSPOrigin(file.url, url))
+        if let existing = decodedImages[key], existing.originClean == clean { return existing }
+        var image: DecodedImage
         if file.mimeType == "image/svg+xml"
             || (file.mimeType == nil && file.url.pathExtension.lowercased() == "svg")
         {
@@ -1787,6 +1838,7 @@ public final class Page {
             guard let decoded = Self.decode(file.data, keepCropSource: crop) else { return nil }
             image = decoded
         }
+        image.originClean = clean
         decodedImages[key] = image
         return image
     }
@@ -1796,9 +1848,9 @@ public final class Page {
         if let candidate = selection.candidate {
             let adjusted = candidate.adjusted(image)
             responsiveImages[ObjectIdentifier(selection.node)] = adjusted
-            selection.naturalSize = adjusted.naturalSize
+            selection.image = adjusted
         } else {
-            selection.naturalSize = image.naturalSize
+            selection.image = image
         }
         return true
     }
@@ -1873,7 +1925,8 @@ public final class Page {
                 performScriptOperation {
                     try bridge.evaluate(
                         String(decoding: response.data, as: UTF8.self),
-                        sourceName: response.url.absoluteString
+                        sourceName: response.url.absoluteString,
+                        sourceStart: bridge.scriptStart(response)
                     )
                 }
             }
@@ -1935,7 +1988,7 @@ public final class Page {
                 bridge.processImportMap(script)
                 return true
             }
-            guard bridge.policy.allowsInlineScript else {
+            guard bridge.policy.allowsInlineScript(nonce: script.nonce) else {
                 record(.scriptPolicyRejected)
                 return true
             }
@@ -1963,6 +2016,7 @@ public final class Page {
             try await executeModule(
                 entry,
                 integrity: script.integrity,
+                nonce: script.nonce,
                 credentials: credentials,
                 using: bridge,
                 policy: policy,
@@ -1973,33 +2027,35 @@ public final class Page {
         guard case .classic = script.kind else { return }
         let source: String
         let sourceName: String
+        let start: JSSourcePosition?
         switch script.source {
         case .external(let path):
             do {
                 let response = try await resources.script(path, script: script, policy: policy)
                 source = String(decoding: response.data, as: UTF8.self)
                 sourceName = response.url.absoluteString
+                start = bridge.scriptStart(response)
             } catch {
                 try Task.checkCancellation()
                 recordScriptLoadFailure(error)
                 return
             }
         case .inline(let text):
-            guard policy.allowsInlineScript else {
+            guard policy.allowsInlineScript(nonce: script.nonce) else {
                 record(.scriptPolicyRejected)
                 return
             }
             source = text
             sourceName = linkBaseURL.absoluteString
+            start = script.sourceStart.map {
+                JSSourcePosition(address: url.absoluteString, line: $0.line, column: $0.column)
+            }
         }
         try await runTask(using: bridge, session: resources.session, currentScript: node) {
             bridge.parserInsertion = insertion
             defer {
                 insertion?.write("", final: true)
                 bridge.parserInsertion = nil
-            }
-            let start = script.sourceStart.map {
-                JSSourcePosition(address: url.absoluteString, line: $0.line, column: $0.column)
             }
             try bridge.evaluate(source, sourceName: sourceName, sourceStart: start)
         }
@@ -2008,6 +2064,7 @@ public final class Page {
     private func executeModule(
         _ prepared: Result<String, Error>,
         integrity: String,
+        nonce: String?,
         credentials: ScriptCredentials,
         using bridge: ScriptBridge,
         policy: ScriptPolicy,
@@ -2019,6 +2076,7 @@ public final class Page {
             try await moduleLoader.prepareDependencies(
                 of: entry,
                 integrity: integrity,
+                nonce: nonce,
                 credentials: credentials,
                 policy: policy,
                 resources: &resources
@@ -2107,7 +2165,9 @@ public final class Page {
         do {
             try operation()
         } catch {
-            if !recordScriptSyntaxOrBudgetFailure(error) { recordRuntimeFailure(error) }
+            if !recordScriptSyntaxOrBudgetFailure(error) {
+                recordRuntimeFailure(error, details: scripts?.context.takeExceptionDetails())
+            }
         }
     }
 
@@ -2127,9 +2187,13 @@ public final class Page {
         return false
     }
 
-    private func recordRuntimeFailure(_ error: Error) {
+    private func recordRuntimeFailure(
+        _ error: Error,
+        details: JSExceptionDetails?,
+        origin: ScriptBridge.FailureOrigin = .host
+    ) {
         if case JSError.budgetExceeded = error {
-            record(.scriptResourceLimit, details: scripts?.context.takeExceptionDetails())
+            record(.scriptResourceLimit, details: details)
             return
         }
         record(.scriptRuntimeFailure)
@@ -2138,8 +2202,9 @@ public final class Page {
             failure = rejection.failure
             console.record(rejection)
         } else {
+            if origin == .host { hasHostRuntimeFailure = true }
             failure = PageDiagnostic.RuntimeFailure(error)
-            console.record(failure, details: scripts?.context.takeExceptionDetails())
+            console.record(failure, details: details)
         }
         if !runtimeFailures.contains(failure) { runtimeFailures.append(failure) }
     }

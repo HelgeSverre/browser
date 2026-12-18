@@ -4,3 +4,12 @@
 <section title="Unbroken line"><div style="grid-template-columns:max-content 1fr"><b>North east bay</b><b></b></div></section>
 <section title="Fit to limit"><div style="grid-template-columns:fit-content(88px) 1fr"><b>North east bay</b><b></b></div></section>
 <section title="Stretch auto track"><div style="grid-template-columns:auto 96px"><b>North east bay</b><b></b></div></section>
+<section title="Intrinsic fractional columns in a flex row and a definite control">
+<div style="display:flex;width:560px;gap:20px">
+<div style="width:auto;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px">
+<b style="width:24px"></b><b style="width:48px"></b><b style="width:16px"></b></div>
+<div style="width:168px;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px">
+<b style="width:24px"></b><b style="width:48px"></b><b style="width:16px"></b></div>
+<div style="width:max-content;grid-template-columns:1fr 2fr;gap:12px">
+<b style="width:24px"></b><b style="width:48px"></b></div>
+</div></section>

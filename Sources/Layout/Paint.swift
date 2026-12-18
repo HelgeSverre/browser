@@ -355,6 +355,7 @@ private final class PaintPass {
         }
         let imageStart = recording?.uncachedImages.count ?? 0
         let effects = engine.groupEffects(for: box, rect: local, space: space, recording: recording)
+        var scrollLayer: CGRect?
         let textVisible = ancestorTextVisible && effects?.isAlwaysTransparent != true
         // While selecting or scrolling horizontally, expose the original
         // line, including the part normally covered by the ellipsis.
@@ -387,7 +388,7 @@ private final class PaintPass {
             recording?.record(
                 box,
                 commands: start..<result.displayList.commands.count,
-                isolated: effects != nil || clipPath != nil || box.ellipsized != nil
+                isolated: effects != nil || clipPath != nil || scrollLayer != nil || box.ellipsized != nil
             )
         }
         if !rect.isEmpty {
@@ -411,13 +412,20 @@ private final class PaintPass {
             let innerRadii =
                 box.overflow.clipsX == box.overflow.clipsY
                 ? radii.inset(from: local, to: area) : .zero
-            let command = DrawCommand.clip(space.snapped(area), radii: innerRadii)
+            let snapped = space.snapped(area)
+            let command = DrawCommand.clip(snapped, radii: innerRadii)
+            if let port, port.box === box, port.hasScrollableOverflow, box.backgroundColor?.w != 1 {
+                // The renderer clips to its destination after any ancestor
+                // rotation has brought offscreen content into view.
+                scrollLayer = snapped
+            }
             result.displayList.commands.append(command)
             if order != nil { clips.append(command) }
             let rect = space.map(area)
             contentClip = hitClip.intersecting(rect, radii: innerRadii)
             if observe { result.ancestorClips.recordOverflow(box, bounds: rect, frame: space.map(local)) }
         }
+        let contentStart = result.displayList.commands.count
         let childParent = observe ? ObjectIdentifier(box.node) : observationParent
         let paintContents = {
             self.paintBoxContents(
@@ -506,6 +514,9 @@ private final class PaintPass {
         } else {
             paintContents()
             for child in box.childrenInPaintOrder { paintChild(child) }
+        }
+        if let scrollLayer, !scrollLayer.isEmpty {
+            result.displayList.commands.isolateScrollingText(from: contentStart, in: scrollLayer)
         }
         if clip { result.displayList.commands.append(.restore) }
         if collecting, port == nil, layers == nil, effects == nil {
@@ -1039,6 +1050,21 @@ extension GroupEffects {
 }
 
 extension Array where Element == DrawCommand {
+    /// Text on a transparent scrolling layer blends with its siblings before
+    /// the page. Keep the clip outside the layer and bound it to the port,
+    /// regardless of the size of its contents.
+    fileprivate mutating func isolateScrollingText(from start: Int, in bounds: CGRect) {
+        guard
+            self[start...].contains(where: {
+                if case .text = $0 { return true }
+                return false
+            })
+        else { return }
+        let contents = Array(self[start...])
+        removeSubrange(start...)
+        append(.group(bounds: bounds, effects: GroupEffects(opacity: 1), commands: contents))
+    }
+
     mutating func isolate(
         _ effects: GroupEffects,
         from start: Int,

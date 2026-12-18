@@ -212,8 +212,19 @@ final class Viewport: NSView, NSMenuItemValidation {
         pageTasks = nil
     }
 
+    func setDocumentHidden(_ hidden: Bool) {
+        guard content.visibility.hidden != hidden else { return }
+        content.visibility.hidden = hidden
+        enqueue(ViewportInput(action: .visibility(hidden: hidden)))
+    }
+
     func resumePageTasks() {
         guard hasPage, pageTasks == nil else { return }
+        // Navigation pauses the input queue. Reconcile the committed realm
+        // with any tab or window change that happened while loading.
+        if inputPaused {
+            inputs.append(ViewportInput(action: .visibility(hidden: content.visibility.hidden)))
+        }
         inputPaused = false
         let (signals, wake) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
         self.wake = wake
@@ -231,7 +242,11 @@ final class Viewport: NSView, NSMenuItemValidation {
                     let event = inputs.isEmpty ? nil : inputs.removeFirst()
                     let input: DocumentInput?
                     let selection: ViewportSelection.Pointer?
+                    var visibilityChange: Bool?
                     switch event?.action {
+                    case .visibility(let hidden):
+                        visibilityChange = hidden
+                        (input, selection) = (nil, nil)
                     case .key(let key):
                         // A preceding Tab or pointer event can move focus while this key waits.
                         guard let frame = frameData else { continue }
@@ -264,7 +279,11 @@ final class Viewport: NSView, NSMenuItemValidation {
                     case nil:
                         (input, selection) = (nil, nil)
                     }
-                    let update = try await content.nextTask(input: input, selection: selection)
+                    let update = try await content.nextTask(
+                        input: input,
+                        selection: selection,
+                        visibilityChange: visibilityChange
+                    )
                     guard !Task.isCancelled else { return }
                     guard let update else { continue }
                     if let text = update.clipboardText { writeSelectionToPasteboard(text) }
