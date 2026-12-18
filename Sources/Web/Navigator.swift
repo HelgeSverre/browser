@@ -10,6 +10,7 @@ enum Navigator: String {
     func install(
         in context: JSContext,
         timers: ScriptTimers,
+        activation: WindowActivation?,
         isSecureContext: Bool,
         allowsHighEntropyValues: Bool
     ) {
@@ -50,9 +51,25 @@ enum Navigator: String {
                 attribute("userAgentData") { try data.get() }
                 attribute("deviceMemory") { .number(ClientHintPreferences.deviceMemory) }
             }
-            if self == .window {
-                attribute("vendor") { .string("") }
-                context.setGlobal("clientInformation", value: .object(navigator))
+            guard self == .window else { return }
+            attribute("vendor") { .string("") }
+            context.setGlobal("clientInformation", value: .object(navigator))
+            guard let activation else { return }
+            _ = context.installHostInterface("UserActivation") { interface in
+                let state = context.makeHostObject(prototype: interface.prototype)
+                attribute("userActivation") { .object(state) }
+                func flag(_ name: String, _ value: @escaping () -> Bool) {
+                    interface.getter(name) { [weak state] receiver in
+                        guard case .object(let target) = receiver, target === state else {
+                            throw JSError.type(
+                                "UserActivation.\(name) requires a UserActivation receiver"
+                            )
+                        }
+                        return .boolean(value())
+                    }
+                }
+                flag("hasBeenActive") { activation.hasBeenActive }
+                flag("isActive") { [now = timers.now] in activation.isActive(at: now()) }
             }
         }
     }
