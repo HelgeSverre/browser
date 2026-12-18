@@ -39,6 +39,7 @@ public final class Page {
     private(set) var navigation: DocumentNavigation?
     public private(set) var diagnostics: [PageDiagnostic] = []
     package private(set) var console = PageConsole()
+    private(set) var documentNetwork: DocumentNetwork?
     private var runtimeFailures: [PageDiagnostic.RuntimeFailure] = []
     let authorSheets: DocumentStyleSheets
     public var styles: String { authorSheets.current.text }
@@ -51,6 +52,8 @@ public final class Page {
 
     private var parsedAuthorSheets: [ObjectIdentifier: (css: String, sheet: ParsedAuthorStyleSheet)] = [:]
     private var linkedSheetPreparation: LinkedSheetPreparation?
+    private(set) var displayPreferences: ClientHintPreferences?
+    private var mediaPreferences: MediaPreferences { displayPreferences?.mediaPreferences ?? .init() }
     private var composedSheet: (inputs: [SheetCacheKey], sheet: StyleSheet)?
     private var shadowSheets: [[String]: StyleSheet] = [:]
     package private(set) var authorSheetParseCount = 0
@@ -86,7 +89,13 @@ public final class Page {
             let sheet =
                 active[sources] ?? shadowSheets[sources]?.resized(to: viewportWidth)
                 ?? LayoutEngine.styleSheet(
-                    authorSources: sources,
+                    authorSheets: sources.map {
+                        StyleSheet.parseAuthorSheet(
+                            $0,
+                            viewportWidth: viewportWidth,
+                            preferences: mediaPreferences
+                        )
+                    },
                     scriptingEnabled: scriptingEnabled,
                     viewportWidth: viewportWidth
                 )
@@ -139,7 +148,12 @@ public final class Page {
             }
             let sheet =
                 linkedSheetPreparation?.sheet(for: input, unsupported: report)
-                ?? StyleSheet.parseAuthorSheet(input.css, viewportWidth: viewportWidth, unsupported: report)
+                ?? StyleSheet.parseAuthorSheet(
+                    input.css,
+                    viewportWidth: viewportWidth,
+                    preferences: mediaPreferences,
+                    unsupported: report
+                )
             parsedAuthorSheets[input.identifier] = (input.css, sheet)
             authorSheetParseCount += 1
             return sheet
@@ -235,8 +249,9 @@ public final class Page {
         return timeline.computedStyle(for: node, pseudo: pseudoElement, base: inherited)
     }
     public private(set) var images: [String: DecodedImage] = [:]
-    private var responsiveImages: [ResponsiveImage: DecodedImage] = [:]
-    private var decodedImages: [URL: DecodedImage] = [:]
+    private var responsiveImages: [ObjectIdentifier: DecodedImage] = [:]
+    private var decodedImages: [ImageResource<URL>: DecodedImage] = [:]
+    private var imageVariants: [ImageResource<String>: DecodedImage] = [:]
     public private(set) var icon: CGImage?
     private var documentIcons: DocumentIcons?
     package var iconUpdates: AsyncStream<CGImage?>? { documentIcons?.updates }
@@ -327,6 +342,7 @@ public final class Page {
 
     /// Detach document-owned listeners and release the script realm on replacement.
     public func close() {
+        documentNetwork = nil
         linkedSheetPreparation = nil
         documentIcons?.close()
         documentIcons = nil
@@ -336,6 +352,7 @@ public final class Page {
         preparedLayout = nil
         images.removeAll()
         decodedImages.removeAll()
+        imageVariants.removeAll()
         responsiveImages.removeAll()
         audio.close()
         computedStyles.removeAll()
@@ -385,8 +402,19 @@ public final class Page {
         }
     }
 
-    private var imageProvider: (Node) -> DecodedImage? {
-        { [responsiveImages] node in ResponsiveImage(node).flatMap { responsiveImages[$0] } }
+    private var imageProvider: LayoutEngine.ImageProvider {
+        { [responsiveImages, mediaPreferences] node, viewport in
+            let image = responsiveImages[ObjectIdentifier(node)]
+            guard node.parent?.tag == "picture" else { return (image, nil) }
+            // Source eligibility is independent of the final density. Layout
+            // needs the selected size hints before auto widths can be measured.
+            let selected = ResponsiveImage(node)?.select(
+                for: LayoutViewport(size: viewport),
+                preferences: mediaPreferences,
+                autoWidth: nil
+            )
+            return (image, selected?.dimensions)
+        }
     }
 
     private func layoutTree(for viewport: LayoutViewport) -> PreparedLayout {
@@ -497,6 +525,7 @@ public final class Page {
         scripting: Bool = true,
         viewport: LayoutViewport? = nil,
         screen: ScreenMetrics? = nil,
+        preferences: ClientHintPreferences? = nil,
         downloadFolder: URL? = nil,
         networkLog: NetworkLog? = nil,
         waitingFor completion: LoadCompletion = .interactive,
@@ -510,6 +539,7 @@ public final class Page {
             scripting: scripting,
             viewport: viewport,
             screen: screen,
+            preferences: preferences,
             downloadFolder: downloadFolder,
             networkLog: networkLog,
             history: NavigationHistory(),
@@ -526,6 +556,7 @@ public final class Page {
         scripting: Bool = true,
         viewport: LayoutViewport? = nil,
         screen: ScreenMetrics? = nil,
+        preferences: ClientHintPreferences? = nil,
         downloadFolder: URL? = nil,
         networkLog: NetworkLog? = nil,
         history: NavigationHistory,
@@ -556,6 +587,7 @@ public final class Page {
                 scripting: scripting,
                 viewport: viewport,
                 screen: screen,
+                preferences: preferences,
                 downloadFolder: downloadFolder,
                 progress: progress,
                 preview: target == url ? preview : nil,
@@ -603,6 +635,7 @@ public final class Page {
         scripting: Bool,
         viewport: LayoutViewport?,
         screen: ScreenMetrics?,
+        preferences: ClientHintPreferences?,
         downloadFolder: URL?,
         progress: @escaping ProgressHandler,
         preview: LoadingPreview?,
@@ -613,7 +646,11 @@ public final class Page {
         waitingFor completion: LoadCompletion
     ) async throws -> sending Page {
         let timeOrigin = ContinuousClock.now
-        let network = DocumentNetwork(navigation: navigation)
+        var hints = ClientHintContext.navigation
+        hints.preferences =
+            preferences ?? .init(dark: false, reducedMotion: false, reducedTransparency: false)
+        if let viewport { hints.setViewport(viewport.size, scale: viewport.scale) }
+        var network = DocumentNetwork(navigation: navigation, hints: hints)
         let initiator: URL? = if case .initiatedBy(let origin) = source { origin } else { nil }
         let inspector = network.source(.document, from: initiator)
         let response: Response
@@ -640,11 +677,18 @@ public final class Page {
                 inspector: inspector,
                 referrerPolicy: form?.referrerPolicy,
                 formPost: form?.post,
-                opaqueInitiator: form?.opaqueInitiator ?? false
+                opaqueInitiator: form?.opaqueInitiator ?? false,
+                clientHints: hints
             )
             if let download = response.download { throw DownloadStarted(download: download) }
         }
         try Task.checkCancellation()
+        network.timing = NavigationTiming(
+            response: response,
+            origin: timeOrigin,
+            source: source,
+            restoring: restoring
+        )
         let page = Page(
             html: String(decoding: response.data, as: UTF8.self),
             url: response.url,
@@ -702,6 +746,7 @@ public final class Page {
     func prepare(
         response: Response,
         inheritedPolicy: ScriptPolicy? = nil,
+        inheritedHints: ClientHintPolicy.Inheritance? = nil,
         session: BrowserSession,
         viewport: LayoutViewport?,
         screen: ScreenMetrics?,
@@ -712,7 +757,19 @@ public final class Page {
         waitingFor completion: LoadCompletion = .interactive,
         now: @escaping @Sendable () -> ContinuousClock.Instant = { .now }
     ) async throws {
-        try await withTaskExecutorPreference(DocumentExecutor.shared) {
+        var network = network
+        if network.timing == nil, response.navigationTiming != nil {
+            network.timing = NavigationTiming(response: response, origin: timeOrigin)
+        }
+        var hints = network.clientHints
+        if inlineFrameContext.ancestorURLs.isEmpty { hints.requested = response.acceptedClientHints }
+        hints.policy = ClientHintPolicy(
+            url: url,
+            permissionsPolicy: response.headerValues(for: "Permissions-Policy"),
+            inherited: inheritedHints
+        )
+        network.clientHints = hints
+        try await withTaskExecutorPreference(DocumentExecutor.shared) { [network] in
             try await prepare(
                 session: session,
                 scripting: scriptingEnabled,
@@ -749,8 +806,11 @@ public final class Page {
         now: @escaping @Sendable () -> ContinuousClock.Instant
     ) async throws {
         close()
+        documentNetwork = network
         // Headless renders use the initial output canvas as a fixed virtual display.
         screenMetrics = screen ?? ScreenMetrics(size: viewport?.size ?? .zero)
+        displayPreferences = network.clientHints.preferences
+        shadowSheets.removeAll()
         viewportWidth = Double(viewport?.size.width ?? 0)
         console = network.console
         let sandboxPolicies = policyHeaders.flatMap(splitCSPPolicies).compactMap {
@@ -773,7 +833,11 @@ public final class Page {
         )
         if inlineFrameContext.window == nil { activateWindow() }
         let elements = document.descendants
-        if permitsScripting || elements.contains(where: { $0.isTextEntryControl || $0.isRangeInput }) {
+        if permitsScripting
+            || elements.contains(where: {
+                $0.isTextEntryControl || $0.isRangeInput || $0.allowsAutoSizes
+            })
+        {
             clientGeometry = ClientGeometry(viewport: viewport) { [weak self] viewport in
                 self?.buildLayout(
                     viewport: viewport.size,
@@ -809,6 +873,18 @@ public final class Page {
             )
         policy.network = network
         policy.opaqueOrigin = sandboxedOrigin
+        var hints = network.clientHints
+        hints.isSecureContext = policy.isSecureContext
+        if hints.policy == nil || sandboxedOrigin {
+            hints.policy = ClientHintPolicy(url: url, opaque: sandboxedOrigin)
+        }
+        if let viewport { hints.setViewport(viewport.size, scale: viewport.scale) }
+        network.clientHints = hints
+        let metadata = ClientHintMetadata.capture(
+            elements,
+            isTopLevel: inlineFrameContext.ancestorURLs.isEmpty,
+            isSecureContext: policy.isSecureContext
+        )
         if !sandboxedOrigin {
             policy.blobURLs = session.blobURLs.environment(
                 for: url,
@@ -822,18 +898,27 @@ public final class Page {
         defer { if !prepared { fonts.close() } }
         // Discover hints in parser order, before waiting for blocking stylesheets.
         var discoveryPolicy = policy
+        var sheetSettings = [network.clientHints]
+        discoveryPolicy.network = network.snapshot()
         baseHref = nil
-        var sheets: [ObjectIdentifier: String] = [:]
+        var sheets: [ObjectIdentifier: Resources.SheetRequest] = [:]
         for node in elements {
             switch node.tag {
             case "base" where node.namespace == .html && baseHref == nil:
                 baseHref = node["href"]
             case "meta":
+                if let update = metadata[ObjectIdentifier(node)], let current = discoveryPolicy.network {
+                    let next = current.snapshot()
+                    update.apply(to: &next.clientHints)
+                    discoveryPolicy.network = next
+                    sheetSettings.append(next.clientHints)
+                }
                 discoveryPolicy.applyParserPolicy(node)
             case "link":
-                if let link = DocumentStyleSheets.Link(node) {
-                    sheets[ObjectIdentifier(node)] =
-                        Resources.resolve(link.href, relativeTo: linkBaseURL)?.absoluteString
+                if let link = DocumentStyleSheets.Link(node),
+                    let url = Resources.resolve(link.href, relativeTo: linkBaseURL)
+                {
+                    sheets[ObjectIdentifier(node)] = .init(url: url, settings: sheetSettings.count - 1)
                 }
                 fonts.preloads.discover(
                     node,
@@ -845,7 +930,7 @@ public final class Page {
             }
         }
         let addresses = Set(sheets.values)
-        let fetched = try await resources.fetch(addresses, kind: .styleSheet).filter {
+        let fetched = try await resources.fetchStyleSheets(addresses, settings: sheetSettings).filter {
             Self.supportsStyleSheet($0.value)
         }
         await progress(.stylesLoaded)
@@ -870,6 +955,7 @@ public final class Page {
                 }
                 activateStyleSheet(node, externalSheet: externalSheet)
             case "meta":
+                metadata[ObjectIdentifier(node)]?.apply(to: &network.clientHints)
                 if let bridge {
                     bridge.policy.applyParserPolicy(node)
                 } else {
@@ -892,7 +978,9 @@ public final class Page {
                     }
                 }
                 if script.deferred {
-                    deferred.append((node, script, bridge.policy))
+                    var atDiscovery = bridge.policy
+                    if !metadata.isEmpty { atDiscovery.network = network.snapshot() }
+                    deferred.append((node, script, atDiscovery))
                 } else {
                     let pending = try await executeParserScript(
                         script,
@@ -906,6 +994,7 @@ public final class Page {
             }
         }
         try await runTask(using: bridge, session: session) {
+            network.timing?.mark(.domInteractive, at: frameClock())
             bridge?.readyState = .interactive
             try document.dispatchEvent(DOMEvent(type: "readystatechange"))
         }
@@ -913,7 +1002,11 @@ public final class Page {
             let inputs = authorSheets.current.inputs.filter {
                 $0.source?.href != nil && parsedAuthorSheets[$0.identifier]?.css != $0.css
             }
-            linkedSheetPreparation = LinkedSheetPreparation(inputs, viewportWidth: viewportWidth)
+            linkedSheetPreparation = LinkedSheetPreparation(
+                inputs,
+                viewportWidth: viewportWidth,
+                preferences: mediaPreferences
+            )
         }
         defer { linkedSheetPreparation = nil }
         // Parser scripts and the interactive readystatechange handler have
@@ -955,7 +1048,9 @@ public final class Page {
         }
         try await runTask(using: bridge, session: session) {
             if inlineFrameContext.ancestorURLs.isEmpty { network.navigation?.markDOMContentLoaded() }
+            network.timing?.mark(.domContentLoadedEventStart, at: frameClock())
             try document.dispatchEvent(DOMEvent(type: "DOMContentLoaded", bubbles: true))
+            network.timing?.mark(.domContentLoadedEventEnd, at: frameClock())
         }
         await progress(.domReady)
         // Frame load events are observable by the embedding document and must
@@ -976,13 +1071,16 @@ public final class Page {
         }
         resources.base = url
         try await loadAssets(using: resources, viewport: viewport, policy: bridge?.policy ?? policy)
-        if let bridge { updateImages(using: bridge) }
+        if let bridge { updateImages(using: bridge, resources: resources) }
         let complete = { [weak self, weak bridge] in
             guard let self else { return }
+            network.timing?.mark(.domComplete, at: frameClock())
             bridge?.readyState = .complete
             try document.dispatchEvent(DOMEvent(type: "readystatechange"))
             if inlineFrameContext.ancestorURLs.isEmpty { network.navigation?.markLoad() }
+            network.timing?.mark(.loadEventStart, at: frameClock())
             try bridge?.windowTarget.dispatchEvent(DOMEvent(type: "load"), targetOverride: document)
+            network.timing?.mark(.loadEventEnd, at: frameClock())
         }
         if let bridge, bridge.scriptLoader.delaysLoad || bridge.imageRequests.hasEvents {
             bridge.pendingLoad = (
@@ -999,7 +1097,7 @@ public final class Page {
         if permitsScripting && bridge == nil { promptResources = resources }
         bridge?.scriptLoader.resources = resources
         if let bridge {
-            updateImages(using: bridge)
+            updateImages(using: bridge, resources: resources)
             bridge.scriptLoader.startPending(policy: bridge.policy, now: bridge.timers.now)
         }
         if case .windowLoad = completion, navigation == nil {
@@ -1088,8 +1186,11 @@ public final class Page {
         _ = bridge.imageRequests.begin(
             in: document,
             elements: elements,
+            geometry: clientGeometry,
             viewport: clientGeometry?.viewport,
-            base: bridge.documentBaseURL
+            base: bridge.documentBaseURL,
+            resources: resources,
+            policy: framePolicy
         )
         refreshResponsiveImages(bridge.imageRequests)
         bridge.imageRequests.finishInitial(elements, notify: false)
@@ -1157,19 +1258,50 @@ public final class Page {
     package func viewportDidResize(
         to size: CGSize,
         scale: Double = 1,
-        scrollbarStyle: ScrollbarStyle = .overlay
+        scrollbarStyle: ScrollbarStyle = .overlay,
+        preferences: ClientHintPreferences? = nil
     ) -> Bool {
         let previous = clientGeometry?.viewport?.size
+        documentNetwork?.clientHints.setViewport(size, scale: scale)
         clientGeometry?.resize(to: size, scale: scale, scrollbarStyle: scrollbarStyle)
-        if viewportWidth != size.width {
-            viewportWidth = size.width
-            documentIcons?.resize(to: viewportWidth)
-            if let policy = scripts?.policy ?? framePolicy { reconcileFontLinks(policy: policy) }
-        }
+        let widthChanged = viewportWidth != size.width
+        viewportWidth = size.width
+        if updatePreferences(preferences, resizedFrom: previous == size ? nil : previous) { return true }
+        if widthChanged { updateMediaLinks() }
         guard previous != size, let scripts else { return false }
         return withScriptCancellation(using: scripts) {
             scripts.viewportDidResize(from: previous)
         }
+    }
+
+    private func updateMediaLinks() {
+        documentIcons?.resize(to: viewportWidth)
+        if let policy = scripts?.policy ?? framePolicy { reconcileFontLinks(policy: policy) }
+    }
+
+    /// Preference conditions are bound when parsing. Invalidate those sheets
+    /// before listeners measure the document or issue their next request.
+    @discardableResult
+    func updatePreferences(_ values: ClientHintPreferences?, resizedFrom previous: CGSize? = nil) -> Bool {
+        guard let values, displayPreferences != values else { return false }
+        displayPreferences = values
+        documentNetwork?.clientHints.preferences = values
+        linkedSheetPreparation = nil
+        parsedAuthorSheets.removeAll()
+        shadowSheets.removeAll()
+        composedSheet = nil
+        computedStyles.removeAll()
+        hiddenStyleRoots.removeAll()
+        preparedLayout = nil
+        clientGeometry?.invalidate()
+        updateMediaLinks()
+        for child in inlineFrames.values { child.updatePreferences(values) }
+        if let scripts {
+            _ = withScriptCancellation(using: scripts) {
+                scripts.viewportDidResize(from: previous, preferencesChanged: true)
+            }
+        }
+        return true
     }
 
     package func takeFocusChange() -> FocusChange? {
@@ -1518,8 +1650,8 @@ public final class Page {
             ),
             inlineFrames[ObjectIdentifier(child.element)] === child
         else { return nil }
-        if case .submit(let form) = update.navigation {
-            child.start(parent: self, session: session, submission: form, initialViewport: nil)
+        if let navigation = update.navigation {
+            child.navigate(navigation, parent: self, session: session)
         }
         return TaskUpdate(
             needsLayout: child.updateAfterTask(update),
@@ -1560,11 +1692,14 @@ public final class Page {
         let elements = requests.begin(
             in: document,
             elements: nodes,
+            geometry: clientGeometry,
             viewport: viewport,
-            base: scripts?.documentBaseURL
+            base: scripts?.documentBaseURL,
+            resources: resources,
+            policy: policy
         )
-        let sources = cssImages.union(elements)
-        async let imageFiles = resources.fetch(sources, kind: .image)
+        let sources = Set(elements).union(cssImages.map { ImageResource($0) })
+        async let imageFiles = resources.fetchImages(sources)
         guard let fonts = documentFonts else { throw CancellationError() }
         fonts.policy = policy
         let target = viewport ?? LayoutViewport(size: .zero)
@@ -1582,6 +1717,7 @@ public final class Page {
                 scale: target.scale,
                 scrollbarStyle: target.scrollbarStyle,
                 scrollOffsets: scrollOffsets,
+                imageProvider: imageProvider,
                 canvasProvider: canvasProvider
             )
         }
@@ -1595,13 +1731,15 @@ public final class Page {
         for source in sources.sorted() {
             try Task.checkCancellation()
             guard let file = files[source] else { continue }
-            images[source] = decodedImage(file, crop: candidates.contains(file.url))
+            self[image: source] = decodedImage(file, width: source.width, crop: candidates.contains(file.url))
         }
         try Task.checkCancellation()
         refreshResponsiveImages(requests)
         scripts?.imageRequests.finishInitial(nodes)
         if let tree {
-            tree.updateImages(images, provider: imageProvider)
+            if !images.isEmpty || !responsiveImages.isEmpty {
+                tree.updateImages(images, provider: imageProvider)
+            }
             var paths = tree.requestedFonts()
             while !paths.isEmpty {
                 let loaded = try await fonts.load(paths)
@@ -1620,8 +1758,22 @@ public final class Page {
         requests.forEachSelection { _ = applyImage($0) }
     }
 
-    private func decodedImage(_ file: Response, crop: Bool) -> DecodedImage? {
-        if let existing = decodedImages[file.url] { return existing }
+    // CSS images and ordinary img requests use the unqualified URL.
+    // Never publish a width-specific response as that shared fallback.
+    private subscript(image source: ImageResource<String>) -> DecodedImage? {
+        get { source.width == nil ? images[source.address] : imageVariants[source] }
+        set {
+            if source.width == nil {
+                images[source.address] = newValue
+            } else {
+                imageVariants[source] = newValue
+            }
+        }
+    }
+
+    private func decodedImage(_ file: Response, width: Int?, crop: Bool) -> DecodedImage? {
+        let key = ImageResource(file.url, width: width)
+        if let existing = decodedImages[key] { return existing }
         let image: DecodedImage
         if file.mimeType == "image/svg+xml"
             || (file.mimeType == nil && file.url.pathExtension.lowercased() == "svg")
@@ -1634,15 +1786,15 @@ public final class Page {
             guard let decoded = Self.decode(file.data, keepCropSource: crop) else { return nil }
             image = decoded
         }
-        decodedImages[file.url] = image
+        decodedImages[key] = image
         return image
     }
 
     private func applyImage(_ selection: DocumentImages.Selection) -> Bool {
-        guard selection.state != .broken, let image = images[selection.source] else { return false }
-        if let key = selection.responsive, let candidate = selection.candidate {
+        guard selection.state != .broken, let image = self[image: selection.source] else { return false }
+        if let candidate = selection.candidate {
             let adjusted = candidate.adjusted(image)
-            responsiveImages[key] = adjusted
+            responsiveImages[ObjectIdentifier(selection.node)] = adjusted
             selection.naturalSize = adjusted.naturalSize
         } else {
             selection.naturalSize = image.naturalSize
@@ -1650,9 +1802,13 @@ public final class Page {
         return true
     }
 
-    private func updateImages(using bridge: ScriptBridge) {
-        let changed = bridge.imageRequests.update(in: bridge, viewport: clientGeometry?.viewport) {
-            images[$0] != nil
+    private func updateImages(using bridge: ScriptBridge, resources: Resources) {
+        let changed = bridge.imageRequests.update(
+            in: bridge,
+            viewport: clientGeometry?.viewport,
+            resources: resources
+        ) {
+            self[image: $0] != nil
         }
         if changed { refreshResponsiveImages(bridge.imageRequests) }
     }
@@ -1663,8 +1819,10 @@ public final class Page {
         guard scripts === bridge else { return nil }
         var loaded = false
         // Decode once, and only if a current selection still owns this reply.
+        let width = bridge.imageRequests.selection(for: node)?.source.width
         lazy var image: DecodedImage? = {
-            guard let file = try? result.get(), let image = self.decodedImage(file, crop: true) else {
+            guard let file = try? result.get(), let image = self.decodedImage(file, width: width, crop: true)
+            else {
                 self.record(.resourceLoadFailure)
                 return nil
             }
@@ -1672,7 +1830,7 @@ public final class Page {
         }()
         bridge.imageRequests.finish(node) { selection in
             guard let image else { return false }
-            images[selection.source] = image
+            self[image: selection.source] = image
             loaded = true
             return applyImage(selection)
         }
@@ -1906,7 +2064,7 @@ public final class Page {
             reconcileFontLinks(policy: bridge.policy)
         }
         bridge.fetches.startPending(session: session, now: bridge.timers.now)
-        if bridge.scriptLoader.resources != nil { updateImages(using: bridge) }
+        if let resources = bridge.scriptLoader.resources { updateImages(using: bridge, resources: resources) }
         bridge.scriptLoader.startPending(policy: bridge.policy, now: bridge.timers.now)
         bridge.workers?.startPending(session: session)
     }

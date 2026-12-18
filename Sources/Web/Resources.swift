@@ -1,10 +1,44 @@
 import Foundation
 import Networking
 
+/// Image aliases share a transfer only when they request the same variant.
+struct ImageResource<Address: Hashable & Sendable>: Hashable, Sendable {
+    let address: Address
+    let width: Int?
+
+    init(_ address: Address, width: Int? = nil) {
+        self.address = address
+        self.width = width
+    }
+
+    func resolved(to url: URL) -> ImageResource<URL> { ImageResource<URL>(url, width: width) }
+}
+
+extension ImageResource: Comparable where Address == String {
+    static func < (lhs: Self, rhs: Self) -> Bool {
+        if lhs.address != rhs.address { return lhs.address < rhs.address }
+        return (lhs.width ?? -1) < (rhs.width ?? -1)
+    }
+}
+
 struct Resources: Sendable {
     var base: URL
     let session: BrowserSession
     private let network: DocumentNetwork?
+
+    var clientHints: ClientHintContext? { network?.clientHints }
+
+    func negotiatedImageWidth(_ width: Int?, for url: URL) -> Int? {
+        // Keep distinct variants when a redirect could reach an eligible
+        // origin. BrowserSession checks the actual destination on every hop.
+        guard let width, let hints = clientHints, hints.isSecureContext,
+            let scheme = url.scheme?.lowercased(), scheme == "https" || scheme == "http",
+            hints.requested.contains(where: {
+                ($0 == .width || $0 == .legacyWidth) && hints.policy?.allowsAnyOrigin($0) != false
+            })
+        else { return nil }
+        return width
+    }
 
     init(base: URL, session: BrowserSession, network: DocumentNetwork? = nil) {
         self.network = network
@@ -25,29 +59,71 @@ struct Resources: Sendable {
         return URL(string: reference, relativeTo: base)?.absoluteURL
     }
 
-    /// Resolve references once so aliases can reuse the same response.
-    func fetch(_ references: Set<String>, kind: NetworkLog.Kind) async throws -> [String: Response] {
-        try await fetch(references) { [self] url in
-            try await load(url, inspector: network?.source(kind, from: base))
+    /// A link discovered before an opt-in can select a different response
+    /// from a later link with the same href, including after a redirect.
+    struct SheetRequest: Sendable, Hashable, Comparable {
+        let url: URL
+        let settings: Int
+
+        static func < (lhs: Self, rhs: Self) -> Bool {
+            if lhs.settings != rhs.settings { return lhs.settings < rhs.settings }
+            return lhs.url.absoluteString < rhs.url.absoluteString
+        }
+    }
+
+    func fetchStyleSheets(_ requests: Set<SheetRequest>, settings: [ClientHintContext]) async throws
+        -> [SheetRequest: Response]
+    {
+        try await fetch(requests, resolving: { $0 }) { [self] request in
+            try await load(
+                request.url,
+                inspector: network?.source(.styleSheet, from: base),
+                hints: settings[request.settings]
+            )
         }
     }
 
     func fetch(_ references: Set<String>, using request: @escaping @Sendable (URL) async throws -> Response)
         async throws -> [String: Response]
     {
+        try await fetch(references, resolving: { Self.resolve($0, relativeTo: base) }, using: request)
+    }
+
+    func fetchImages(_ references: Set<ImageResource<String>>) async throws -> [ImageResource<String>:
+        Response]
+    {
+        try await fetch(
+            references,
+            resolving: { source in
+                Self.resolve(source.address, relativeTo: base).map(source.resolved)
+            }
+        ) { [self] target in
+            try await load(
+                target.address,
+                inspector: network?.source(.image, from: base),
+                imageWidth: target.width
+            )
+        }
+    }
+
+    private func fetch<Reference: Hashable & Comparable, Target: Hashable & Sendable>(
+        _ references: Set<Reference>,
+        resolving resolve: (Reference) -> Target?,
+        using request: @escaping @Sendable (Target) async throws -> Response
+    ) async throws -> [Reference: Response] {
         try Task.checkCancellation()
-        var pending: [URL: [String]] = [:]
-        var urls: [URL] = []
+        var pending: [Target: [Reference]] = [:]
+        var urls: [Target] = []
         for reference in references.sorted() {
-            guard let target = Self.resolve(reference, relativeTo: base) else { continue }
+            guard let target = resolve(reference) else { continue }
             if pending[target] == nil {
                 urls.append(target)
             }
             pending[target, default: []].append(reference)
         }
 
-        var result: [String: Response] = [:]
-        try await withThrowingTaskGroup(of: (URL, Response?).self) { group in
+        var result: [Reference: Response] = [:]
+        try await withThrowingTaskGroup(of: (Target, Response?).self) { group in
             var next = urls.makeIterator()
             var available = session.requestConcurrency
             while true {
@@ -79,7 +155,8 @@ struct Resources: Sendable {
             boundary: policy.fontRequestPolicy(cors: credentials != nil),
             credentials: credentials,
             referrer: referrer,
-            integrity: integrity
+            integrity: integrity,
+            hints: policy.network?.clientHints
         )
     }
 
@@ -94,7 +171,8 @@ struct Resources: Sendable {
             boundary: policy.styleSheetPolicy(cors: credentials != nil),
             credentials: credentials,
             referrer: (base, link.referrerPolicy ?? policy.referrerPolicy),
-            integrity: link.integrity
+            integrity: link.integrity,
+            hints: policy.network?.clientHints
         )
     }
 
@@ -104,7 +182,8 @@ struct Resources: Sendable {
         boundary: ResourceRequestPolicy,
         credentials: ScriptCredentials?,
         referrer: (source: URL, policy: ReferrerPolicy),
-        integrity: String
+        integrity: String,
+        hints: ClientHintContext?
     ) async throws -> Response {
         try Task.checkCancellation()
         let inspector = network?.source(kind, from: referrer.source)
@@ -117,13 +196,14 @@ struct Resources: Sendable {
             inspector: inspector,
             policy: boundary,
             credentials: target.isWebAddress ? credentials : nil,
-            referrer: referrer
+            referrer: referrer,
+            hints: hints
         )
         try response.verifyScriptIntegrity(integrity, from: base)
         return response
     }
 
-    func image(_ url: URL, policy: ScriptPolicy) async throws -> Response {
+    func image(_ url: URL, policy: ScriptPolicy, imageWidth: Int? = nil) async throws -> Response {
         try Task.checkCancellation()
         let boundary = policy.iconRequestPolicy
         guard boundary.allows(url) else { throw BrowserSessionError.policyRejected }
@@ -131,7 +211,8 @@ struct Resources: Sendable {
             url,
             inspector: network?.source(.image, from: base),
             policy: boundary,
-            referrer: (base, policy.referrerPolicy)
+            referrer: (base, policy.referrerPolicy),
+            imageWidth: imageWidth
         )
     }
 
@@ -192,7 +273,8 @@ struct Resources: Sendable {
             inspector: inspector,
             policy: boundary,
             credentials: kind.corsCredentials(for: url),
-            referrer: referrer
+            referrer: referrer,
+            hints: policy.network?.clientHints
         )
     }
 
@@ -202,8 +284,12 @@ struct Resources: Sendable {
         policy: ResourceRequestPolicy? = nil,
         audio: Bool = false,
         credentials: ScriptCredentials? = nil,
-        referrer: (source: URL, policy: ReferrerPolicy)? = nil
+        referrer: (source: URL, policy: ReferrerPolicy)? = nil,
+        imageWidth: Int? = nil,
+        hints override: ClientHintContext? = nil
     ) async throws -> Response {
+        var hints = override ?? clientHints
+        hints?.imageWidth = imageWidth
         let response: Response
         if let credentials, !base.isFileURL {
             response = try await session.fetchScriptResource(
@@ -212,7 +298,8 @@ struct Resources: Sendable {
                 credentials: credentials,
                 referrer: referrer.map { RequestReferrer($0.source, policy: $0.policy) },
                 requestPolicy: policy,
-                inspector: inspector
+                inspector: inspector,
+                clientHints: hints
             )
         } else if base.isFileURL || url.scheme?.lowercased() == "data" {
             let hop = inspector?.begin(url)
@@ -230,7 +317,8 @@ struct Resources: Sendable {
                 requestPolicy: policy,
                 referrer: referrer?.source,
                 referrerPolicy: referrer?.policy ?? .strictOriginWhenCrossOrigin,
-                inspector: inspector
+                inspector: inspector,
+                clientHints: hints
             )
         }
         guard (200..<300).contains(response.status) else { throw URLError(.badServerResponse) }

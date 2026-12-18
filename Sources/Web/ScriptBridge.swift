@@ -164,11 +164,13 @@ final class ScriptBridge {
             fetches: fetches,
             timers: timers,
             isWindow: true,
-            isSecureContext: policy.isSecureContext
+            isSecureContext: policy.isSecureContext,
+            allowsHighEntropyValues: policy.network?.clientHints.policy?.allowsHighEntropyValues ?? true
         )
         textEncoding = shared.textEncoding
         webAssembly = shared.webAssembly
         performance = shared.performance
+        if let timing = policy.network?.timing { performance.recordNavigation(timing) }
         events.wrapNode = { [weak self] in self?.wrap($0) ?? .null }
         events.installNativeProperties = { [weak self] in self?.installEventProperties(on: $0, for: $1) }
         events.afterCallback = { [weak self] in self?.checkpoint() }
@@ -446,7 +448,7 @@ final class ScriptBridge {
         let name = name.asciiLowercased
         updateContentHandler(name, on: node)
         if node.tag == "img", node.namespace == .html,
-            name == "src" || name == "srcset" || (name == "sizes" && node["srcset"] != nil)
+            name == "src" || name == "srcset" || name == "sizes" || name == "loading"
         {
             imageRequests.sourceDidChange(node)
         }
@@ -459,10 +461,13 @@ final class ScriptBridge {
         }
     }
 
-    func viewportDidResize(from previous: CGSize?) -> Bool {
+    func viewportDidResize(from previous: CGSize?, preferencesChanged: Bool = false) -> Bool {
         let width = viewportWidth
         let widthChanged = Double(previous?.width ?? 0) != width
-        let changed = widthChanged ? mediaQueryLists.filter { $0.update(width: width) } : []
+        let preferences = preferencesChanged ? policy.mediaPreferences : nil
+        let changed =
+            widthChanged || preferencesChanged
+            ? mediaQueryLists.filter { $0.update(width: width, preferences: preferences) } : []
         if previous != nil {
             do {
                 try windowTarget.dispatchEvent(DOMEvent(type: "resize"))

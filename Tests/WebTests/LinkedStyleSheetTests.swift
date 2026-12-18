@@ -236,6 +236,37 @@ struct LinkedStyleSheetTests {
                 == 31
         )
     }
+
+    @Test func optInAppliesOnlyToLaterLinksAndRespectsDocumentOrigin() async throws {
+        let log = NetworkLog()
+        log.isRecording = true
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [LinkedSheetProtocol.self]
+        let session = BrowserSession(configuration: configuration)
+        let page = Page(
+            html: """
+                <head>
+                <link rel=stylesheet href="/direct.css">
+                <meta http-equiv=accept-ch content="Sec-CH-UA-Arch">
+                <link rel=stylesheet href="/same-redirect.css">
+                <base href="https://other.example.test/">
+                <link rel=stylesheet href="opaque.css">
+                </head>
+                """,
+            url: URL(string: "https://origin.example.test/document")!
+        )
+        defer { page.close() }
+        try await page.prepare(session: session, networkLog: log)
+        let requests = log.snapshot.filter { $0.kind == .styleSheet }
+        #expect(requests.count == 4)
+        for request in requests {
+            let optedIn =
+                request.address.hasSuffix("/same-redirect.css")
+                || request.address.hasSuffix("/same-final.css")
+            #expect((request.requestHeaders["sec-ch-ua-arch"] != nil) == optedIn)
+            #expect(request.requestHeaders["sec-ch-ua"] != nil)
+        }
+    }
 }
 
 private final class LinkedSheetProtocol: URLProtocol, @unchecked Sendable {
