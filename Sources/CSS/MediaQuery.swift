@@ -7,11 +7,18 @@ package struct MediaPreferences: Sendable, Hashable {
     let dark: Bool
     let reducedMotion: Bool
     let reducedTransparency: Bool
+    let increasedContrast: Bool
 
-    package init(dark: Bool = false, reducedMotion: Bool = false, reducedTransparency: Bool = false) {
+    package init(
+        dark: Bool = false,
+        reducedMotion: Bool = false,
+        reducedTransparency: Bool = false,
+        increasedContrast: Bool = false
+    ) {
         self.dark = dark
         self.reducedMotion = reducedMotion
         self.reducedTransparency = reducedTransparency
+        self.increasedContrast = increasedContrast
     }
 }
 
@@ -249,6 +256,15 @@ private struct MediaQueryParser {
         case "prefers-color-scheme":
             guard value == "dark" || value == "light" else { return .constant(.unknown) }
             return .constant((value == "dark") == preferences.dark ? .true : .false)
+        case "prefers-contrast":
+            guard ["no-preference", "more", "less", "custom"].contains(value) else {
+                return .constant(.unknown)
+            }
+            let contrast = preferences.increasedContrast ? "more" : "no-preference"
+            return .constant(value == contrast ? .true : .false)
+        case "forced-colors":
+            guard value == "none" || value == "active" else { return .constant(.unknown) }
+            return .constant(value == "none" ? .true : .false)
         case "prefers-reduced-motion", "prefers-reduced-transparency":
             guard value == "reduce" || value == "no-preference" else { return .constant(.unknown) }
             let reduce =
@@ -263,6 +279,8 @@ private struct MediaQueryParser {
         switch name {
         case "width": return .width(0, .greaterThan, false)
         case "hover", "any-hover", "pointer", "any-pointer", "prefers-color-scheme": return .constant(.true)
+        case "prefers-contrast": return .constant(preferences.increasedContrast ? .true : .false)
+        case "forced-colors": return .constant(.false)
         case "prefers-reduced-motion", "prefers-reduced-transparency":
             return feature(name: name, value: "reduce")
         default: return .constant(.unknown)

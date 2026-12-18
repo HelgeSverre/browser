@@ -5,7 +5,12 @@ import Networking
 
 extension ClientHintPreferences {
     var mediaPreferences: MediaPreferences {
-        MediaPreferences(dark: dark, reducedMotion: reducedMotion, reducedTransparency: reducedTransparency)
+        MediaPreferences(
+            dark: dark,
+            reducedMotion: reducedMotion,
+            reducedTransparency: reducedTransparency,
+            increasedContrast: increasedContrast
+        )
     }
 }
 

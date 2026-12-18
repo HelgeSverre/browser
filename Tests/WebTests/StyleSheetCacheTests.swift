@@ -84,6 +84,9 @@ import Testing
                   @media (prefers-color-scheme: dark) and (prefers-reduced-motion) {
                     div { height: 31px }
                   }
+                  @media (prefers-contrast: more) and (forced-colors: none) {
+                    div { height: 44px }
+                  }
                 </style>
                 <div></div>
                 <script>
@@ -92,10 +95,12 @@ import Testing
                   const dark = matchMedia('(prefers-color-scheme: dark)');
                   const motion = matchMedia('(prefers-reduced-motion: reduce)');
                   const glass = matchMedia('(prefers-reduced-transparency)');
+                  const contrast = matchMedia('(prefers-contrast)');
                   const read = () => [dark.matches, motion.matches, glass.matches,
                                       style.height, box.offsetHeight].join(',');
                   document.title = read();
                   dark.onchange = () => document.title += '|' + read();
+                  contrast.onchange = () => document.title += '|' + read();
                   addEventListener('resize', () => document.title += '|resize');
                 </script>
                 """,
@@ -115,10 +120,17 @@ import Testing
         )
         let next = ClientHintPreferences(dark: false, reducedMotion: false, reducedTransparency: true)
         _ = page.viewportDidResize(to: size, preferences: next)
-        _ = page.viewportDidResize(to: size, preferences: next)
+        let contrast = ClientHintPreferences(
+            dark: false,
+            reducedMotion: false,
+            reducedTransparency: true,
+            increasedContrast: true
+        )
+        _ = page.viewportDidResize(to: size, preferences: contrast)
+        _ = page.viewportDidResize(to: size, preferences: contrast)
         #expect(page.diagnostics.isEmpty)
-        #expect(page.title == "true,true,false,31px,31|false,false,true,12px,12")
-        #expect(network.clientHints.preferences == next)
+        #expect(page.title == "true,true,false,31px,31|false,false,true,12px,12|false,false,true,44px,44")
+        #expect(network.clientHints.preferences == contrast)
     }
 
     @Test("A live declaration sees interaction, ancestor attributes and media changes between reads")

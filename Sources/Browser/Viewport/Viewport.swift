@@ -417,7 +417,8 @@ final class Viewport: NSView, NSMenuItemValidation {
         let snapshot = ClientHintPreferences(
             dark: Scheme(effectiveAppearance) == .dark,
             reducedMotion: workspace.accessibilityDisplayShouldReduceMotion,
-            reducedTransparency: workspace.accessibilityDisplayShouldReduceTransparency
+            reducedTransparency: workspace.accessibilityDisplayShouldReduceTransparency,
+            increasedContrast: workspace.accessibilityDisplayShouldIncreaseContrast
         )
         cachedPreferences = snapshot
         return snapshot

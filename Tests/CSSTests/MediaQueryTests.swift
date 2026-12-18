@@ -5,7 +5,7 @@ import Testing
 @Suite("Viewport media queries")
 struct MediaQueryTests {
     @Test func defaultDisplayPreferences() {
-        for feature in ["prefers-reduced-motion", "prefers-reduced-transparency"] {
+        for feature in ["prefers-reduced-motion", "prefers-reduced-transparency", "prefers-contrast"] {
             #expect(MediaQuery("(\(feature): no-preference)").matches(viewportWidth: 360))
             #expect(MediaQuery("not (\(feature))").matches(viewportWidth: 360))
             #expect(!MediaQuery("not (\(feature): none)").matches(viewportWidth: 360))
@@ -14,6 +14,17 @@ struct MediaQueryTests {
             MediaQuery("(prefers-color-scheme) and (prefers-color-scheme: light)").matches(viewportWidth: 360)
         )
         #expect(!MediaQuery("not (prefers-color-scheme: no-preference)").matches(viewportWidth: 360))
+        #expect(MediaQuery("(forced-colors: none)").matches(viewportWidth: 360))
+        #expect(MediaQuery("not (forced-colors)").matches(viewportWidth: 360))
+        #expect(!MediaQuery("not (forced-colors: more)").matches(viewportWidth: 360))
+        for value in ["less", "custom", "more"] {
+            #expect(MediaQuery("not (prefers-contrast: \(value))").matches(viewportWidth: 360))
+        }
+        let contrast = MediaQuery(
+            "(prefers-contrast) and (prefers-contrast: more) and (forced-colors: none)",
+            preferences: .init(increasedContrast: true)
+        )
+        #expect(contrast.matches(viewportWidth: 360))
     }
 
     @Test("legacy minimum and maximum width conditions include their boundaries")
