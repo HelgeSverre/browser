@@ -25,7 +25,7 @@ extension BrowserWindow {
     private func canRun(_ command: TabCommand, on tab: BrowserTab) -> Bool {
         guard tabs[tab.id] === tab else { return false }
         switch command {
-        case .reload: return tab.current != nil
+        case .reload: return tab.canReload
         case .duplicate, .pin: return true
         case .closeOthers: return strip.tabs.contains { $0.id != tab.id && !$0.isPinned }
         }
@@ -57,13 +57,13 @@ extension BrowserWindow {
     /// pinned tabs.
     @discardableResult
     func duplicate(_ tab: BrowserTab) -> BrowserTab {
-        let address = tab.page == nil ? tab.current : nil
+        let address = tab.committedWebPage?.url
         let copy = openTab(
             beside: tab,
             showing: address == nil ? tab.page ?? .start : nil,
             placement: .sameGroup
         )
-        if let address { copy.open(address, opener: tab) }
+        if let address { copy.open(address, copyingSessionFrom: tab) }
         return copy
     }
 

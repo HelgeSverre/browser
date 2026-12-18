@@ -17,18 +17,29 @@ extension Engine {
     ) -> Double {
         var maximum = 0.0
         var line = 0.0
+        var runStart = 0.0
         var pendingSpace: Double?
         var previous: InlineText?
 
+        // Start the next fragment at a layout-unit boundary. Keep the last
+        // fragment fractional until the sizing algorithm rounds the line.
+        func startRun() {
+            if previous != nil {
+                line = runStart + (line - runStart).layoutUnit(.up, scale: scale)
+            }
+            runStart = line
+        }
         func finishLine() {
             maximum = max(maximum, line)
             line = 0
+            runStart = 0
             pendingSpace = nil
             previous = nil
         }
         func append(_ advance: Double, text: InlineText? = nil) {
             if let pendingSpace { line += pendingSpace }
             pendingSpace = nil
+            if previous?.box !== text?.box { startRun() }
             line += advance + kerning(from: previous, to: text)
             previous = text
         }
@@ -39,6 +50,7 @@ extension Engine {
                     case .break: finishLine()
                     case .space(let left, let right):
                         if line > 0, pendingSpace == nil {
+                            if previous?.box !== item { startRun() }
                             let spacing = spaceSpacing(in: item, left: left, right: right)
                             let space = (" ", item, baselineRoot)
                             pendingSpace =

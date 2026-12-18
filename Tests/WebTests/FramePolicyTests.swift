@@ -181,6 +181,26 @@ struct FramePolicyTests {
         #expect(try await embedded(child, headers: ["sandbox allow-scripts allow-same-origin"]) == "private")
     }
 
+    @Test func nestedFramesInheritVisibilityAndObserveEachTransitionInOrder() async throws {
+        FramePolicyProtocol.reset()
+        let session = BrowserSession(configuration: FramePolicyProtocol.configuration())
+        let page = Page(html: "<iframe src='/container'></iframe>", url: embedder)
+        page.visibility.hidden = true
+        try await page.prepare(session: session)
+        let child = try #require(page.inlineFrames.values.first).page
+        let nested = try #require(child.inlineFrames.values.first).page
+        #expect(nested.title == "hidden")
+
+        for hidden in [false, false, true] {
+            page.visibility.hidden = hidden
+            page.updateVisibility(hidden: hidden)
+        }
+        #expect(nested.title == "hidden")
+        while try await page.runDueTask(session: session) != nil {}
+        #expect(nested.diagnostics.isEmpty)
+        #expect(nested.title == "hidden/visible:false!*/hidden:true!*")
+    }
+
     @Test func sessionStorageIsSharedWithSameOriginFramesAndNotifiesOtherWindows() async throws {
         FramePolicyProtocol.reset()
         let session = BrowserSession(configuration: FramePolicyProtocol.configuration())
@@ -230,6 +250,8 @@ struct FramePolicyTests {
         frame.element.attributes["style"] = "width:25%"
         _ = page.layout(viewport: size)
         _ = page.layout(viewport: size)
+        try await drainImports(on: page, session: session)
+        #expect(FramePolicyProtocol.requests.withLock { $0.last } == "child.example.test/resized")
         #expect(frame.page.title == "160x40@640/80x40@640")
         page.updateScreen(ScreenMetrics(size: CGSize(width: 480, height: 640), angle: 90))
         while try await page.runDueTask(session: session) != nil {}
@@ -390,7 +412,13 @@ struct FramePolicyTests {
                   if (origin === 'null' && document.domain) result = 'unexpected';
                   try { document.cookie; } catch (e) { result += '/' + e.name; }
                   try { localStorage; } catch (e) { result += '/' + e.name; }
-                  Object.defineProperty(window, 'origin', {value:'forged'});
+                  const initial = Object.getOwnPropertyDescriptor(window, 'origin');
+                  if (typeof initial.get !== 'function' || typeof initial.set !== 'function') result = 'no accessor';
+                  const replacement = {};
+                  window.origin = replacement;
+                  const own = Object.getOwnPropertyDescriptor(window, 'origin');
+                  if (origin !== replacement || !own.writable || !own.enumerable || !own.configurable)
+                    result = 'not replaced';
                   parent.postMessage('same');
                   parent.postMessage(result, '*');
                 </script>"></iframe>
@@ -507,6 +535,148 @@ struct FramePolicyTests {
         #expect(next.acceptedClientHints.isEmpty)
     }
 
+    @Test(arguments: [false, true])
+    func frameFetchUsesTheActiveDocumentsBaseAndPolicy(_ dynamic: Bool) async throws {
+        FramePolicyProtocol.reset()
+        let session = BrowserSession(configuration: FramePolicyProtocol.configuration())
+        let page = Page(
+            html: """
+                <iframe src="/view\(dynamic ? "?dynamic" : "")" allow="ch-ua-mobile 'none'"></iframe>
+                <script>
+                const child = document.querySelector("iframe");
+                async function read() {
+                  const request = child.contentWindow.fetch;
+                  const reason = {};
+                  try { await request("cancelled", {signal: AbortSignal.abort(reason)}); return; }
+                  catch (error) { if (error !== reason) return; }
+                  const response = await request("result");
+                  if (request !== child.contentWindow.fetch || !(response instanceof Response)) return;
+                  const text = await response.text();
+                  try { await request("https://other.example.test/blocked"); }
+                  catch (e) { document.title = text + ":" + e.name; }
+                }
+                child.onload = () => \(dynamic ? "child.contentWindow.postMessage('move', '*')" : "read()");
+                onmessage = read;
+                </script>
+                """,
+            url: embedder
+        )
+        defer { page.close() }
+        try await page.prepare(session: session, policyHeaders: ["connect-src 'none'"])
+        try await drainImports(on: page, session: session)
+        let path = dynamic ? "/moved/result" : "/assets/result"
+        #expect(page.title == "restricted:TypeError")
+        #expect(
+            FramePolicyProtocol.requests.withLock { $0 } == [
+                "embedder.example.test/view", "embedder.example.test" + path,
+            ]
+        )
+        #expect(
+            FramePolicyProtocol.headers.withLock { $0[path] } == "https://embedder.example.test/"
+                + (dynamic ? "updated" : "view")
+        )
+    }
+
+    @Test func initialFrameFetchInheritsTheParentBaseAndRechecksAfterCoercion() async throws {
+        FramePolicyProtocol.reset()
+        let session = BrowserSession(configuration: FramePolicyProtocol.configuration())
+        let page = Page(
+            html: """
+                <base href="/initial/"><iframe allow="ch-ua-mobile 'none'"></iframe>
+                <script>
+                const frame = document.querySelector("iframe");
+                const request = frame.contentWindow.fetch;
+                request("result").then(r => r.text()).then(text => {
+                  request({toString() { frame.remove(); return "detached" }})
+                    .catch(e => document.title = text + ":" + e.name);
+                });
+                </script>
+                """,
+            url: embedder
+        )
+        defer { page.close() }
+        try await page.prepare(session: session)
+        try await drainImports(on: page, session: session)
+        #expect(page.title == "restricted:TypeError")
+        #expect(FramePolicyProtocol.requests.withLock { $0 } == ["embedder.example.test/initial/result"])
+    }
+
+    @Test func savedFetchCannotFollowAWindowAcrossDocuments() async throws {
+        FramePolicyProtocol.reset()
+        let session = BrowserSession(configuration: FramePolicyProtocol.configuration())
+        let page = Page(
+            html: """
+                <title>start</title><iframe src=/one></iframe><script>
+                const frame = document.querySelector("iframe");
+                let saved;
+                frame.onload = async () => {
+                  if (!saved) {
+                    saved = frame.contentWindow.fetch;
+                    frame.src = "/two";
+                    return;
+                  }
+                  if (frame.getAttribute("src") === "/two") {
+                    if (saved === frame.contentWindow.fetch) return;
+                    try { await saved("/stale"); }
+                    catch { document.title += ":stale"; }
+                    frame.src = "https://child.example.test/next";
+                  } else {
+                    try { frame.contentWindow.fetch; }
+                    catch (e) { document.title += ":" + e.name; }
+                  }
+                };
+                </script>
+                """,
+            url: embedder
+        )
+        defer { page.close() }
+        try await page.prepare(session: session)
+        try await drainImports(on: page, session: session)
+        #expect(page.title == "start:stale:SecurityError")
+        #expect(
+            FramePolicyProtocol.requests.withLock { $0 } == [
+                "embedder.example.test/one", "embedder.example.test/two", "child.example.test/next",
+            ]
+        )
+    }
+
+    @Test func detachingTheFetchClientCancelsItsTransfer() async throws {
+        FramePolicyProtocol.reset()
+        let session = BrowserSession(configuration: FramePolicyProtocol.configuration())
+        let page = Page(
+            html: """
+                <title>start</title><iframe src=/one></iframe><script>
+                const frame = document.querySelector("iframe");
+                frame.onload = () => frame.contentWindow.fetch("/held")
+                  .catch(e => document.title = e.name);
+                </script>
+                """,
+            url: embedder
+        )
+        defer { page.close() }
+        try await page.prepare(session: session)
+        let end = ContinuousClock.now + .seconds(3)
+        while !FramePolicyProtocol.requests.withLock({ $0.contains("embedder.example.test/held") }),
+            ContinuousClock.now < end
+        {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        try #require(FramePolicyProtocol.requests.withLock { $0.contains("embedder.example.test/held") })
+        _ = try await page.evaluateConsole(
+            "document.querySelector('iframe').remove()",
+            in: page.console,
+            session: session
+        )
+        try #require(page.inlineFrameCount == 0)
+        try await drainImports(on: page, session: session)
+        // URLProtocol.stopLoading runs independently of promise rejection.
+        while !FramePolicyProtocol.cancelled.withLock({ $0 }), ContinuousClock.now < end {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(FramePolicyProtocol.cancelled.withLock { $0 })
+        #expect(page.title == "TypeError")
+    }
+
     @Test func movingAFrameDiscardsItsBrowsingContext() async throws {
         let page = Page(
             html: """
@@ -561,13 +731,19 @@ struct FramePolicyTests {
         let session = BrowserSession(configuration: FramePolicyProtocol.configuration())
         let page = Page(
             html: """
-                <body><iframe src=/echo></iframe><script>
+                <body><iframe src="/echo?key=value"></iframe><script>
                 const f = document.querySelector('iframe'), w = f.contentWindow;
-                let first = true;
+                let saved;
+                function denied(read) {
+                  try { read(); } catch (e) { return e.name === "SecurityError"; }
+                  return false;
+                }
                 onmessage = () => document.title += 'stale';
                 f.onload = () => {
-                  if (first) {
-                    first = false;
+                  if (!saved) {
+                    saved = w.location;
+                    if (saved !== w.location || saved.search !== "?key=value" ||
+                        new URL(saved).href !== origin + "/echo?key=value") return;
                     const ch = new MessageChannel();
                     try { w.postMessage(0, '*', [ch.port1, ch.port1]); }
                     catch (e) {
@@ -578,8 +754,10 @@ struct FramePolicyTests {
                   } else {
                     if (w === f.contentWindow && w.parent === window) document.title += ':same';
                     try { w.DOMException; } catch (e) { document.title += ':' + e.name; }
+                    if (!denied(() => w.location) || !denied(() => String(saved))) return;
                     f.remove();
-                    if (f.contentWindow === null && w.closed) document.title += ':closed';
+                    if (f.contentWindow === null && w.closed && denied(() => saved.search))
+                      document.title += ':closed';
                     w.postMessage('ignore', '*');
                   }
                 };
@@ -656,6 +834,42 @@ struct FramePolicyTests {
         #expect(page.inlineFrames.isEmpty)
         #expect(FramePolicyProtocol.requests.withLock { $0 } == ["child.example.test/save"])
         #expect(FramePolicyProtocol.submissions.withLock { $0 } == ["POST /save"])
+    }
+
+    @Test("An uncanceled click replaces a requested submission to the same frame")
+    func requestedSubmissionAndButtonDefaultAction() async throws {
+        for cancelClick in [false, true] {
+            FramePolicyProtocol.reset()
+            let session = BrowserSession(configuration: FramePolicyProtocol.configuration())
+            let page = Page(
+                html: """
+                    <iframe name=sink></iframe>
+                    <form method=post target=_blank>
+                      <input required name=q><input type=submit name=s value=first
+                          formmethod=get formtarget=sink formaction=/save formnovalidate>
+                    </form>
+                    <script>
+                    const form = document.forms[0], [field, button] = form.elements, log = [];
+                    button.onclick = e => {
+                        form.requestSubmit(button);
+                        button.value = "second";
+                        if (\(cancelClick)) e.preventDefault();
+                    };
+                    form.onsubmit = e => log.push(e.submitter.value);
+                    form.onformdata = e => log.push(e.formData.get("s"));
+                    button.click();
+                    document.title = log.join();
+                    </script>
+                    """,
+                url: embedder
+            )
+            defer { page.close() }
+            try await page.prepare(session: session)
+            #expect(page.diagnostics.isEmpty)
+            #expect(page.title == (cancelClick ? "first,first" : "first,first,second,second"))
+            let value = cancelClick ? "first" : "second"
+            #expect(FramePolicyProtocol.submissions.withLock { $0 } == ["GET /save?q=&s=\(value)"])
+        }
     }
 
     @Test("Form actions respect CSP and sandbox independently of the iframe request policy")
@@ -957,6 +1171,26 @@ private final class FramePolicyProtocol: URLProtocol, @unchecked Sendable {
                 """
             client?.urlProtocol(self, didLoad: Data(html.utf8))
         }
+        if url.path == "/view" {
+            var html = """
+                <meta http-equiv="Content-Security-Policy" content="connect-src 'self'">
+                <base href="/assets/">
+                """
+            if url.query == "dynamic" {
+                html += """
+                    <script>onmessage = () => {
+                      document.querySelector("base").setAttribute("href", "/moved/");
+                      history.replaceState(null, "", "/updated");
+                      parent.postMessage("ready", "*");
+                    }</script>
+                    """
+            }
+            client?.urlProtocol(self, didLoad: Data(html.utf8))
+        }
+        if url.lastPathComponent == "result" {
+            let restricted = request.value(forHTTPHeaderField: "sec-ch-ua-mobile") == nil
+            client?.urlProtocol(self, didLoad: Data((restricted ? "restricted" : "enabled").utf8))
+        }
         if url.path == "/notify" {
             let html = "<script>top.postMessage('ready', '*')</script>"
             client?.urlProtocol(self, didLoad: Data(html.utf8))
@@ -1029,6 +1263,25 @@ private final class FramePolicyProtocol: URLProtocol, @unchecked Sendable {
                 """
             client?.urlProtocol(self, didLoad: Data(html.utf8))
         }
+        if url.path == "/container" {
+            client?.urlProtocol(self, didLoad: Data("<iframe hidden src='/visibility'></iframe>".utf8))
+        }
+        if url.path == "/visibility" {
+            let html = """
+                <script>
+                  document.title = document.visibilityState;
+                  document.onvisibilitychange = event => {
+                    if (event.isTrusted && event.bubbles && !event.cancelable)
+                      document.title += '/' + document.visibilityState + ':' + document.hidden;
+                  };
+                  window.addEventListener('visibilitychange', event => {
+                    if (event.target === document) document.title += '!';
+                    queueMicrotask(() => document.title += '*');
+                  });
+                </script>
+                """
+            client?.urlProtocol(self, didLoad: Data(html.utf8))
+        }
         if url.path == "/session" {
             let html = """
                 <script>
@@ -1056,7 +1309,10 @@ private final class FramePolicyProtocol: URLProtocol, @unchecked Sendable {
                   function size() { return innerWidth + 'x' + innerHeight + '@' + screen.width; }
                   screen.orientation.onchange = () => document.title += '/' + size();
                   document.title = size();
-                  window.addEventListener('resize', () => document.title += '/' + size());
+                  window.addEventListener('resize', () => {
+                    document.title += '/' + size();
+                    fetch('/resized');
+                  });
                 </script>
                 """
             client?.urlProtocol(self, didLoad: Data(html.utf8))

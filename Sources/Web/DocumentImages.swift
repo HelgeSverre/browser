@@ -1,11 +1,25 @@
+import CSS
 import DOM
 import Foundation
+import Graphics
 import JavaScript
 import Layout
 
 /// Track the selected source independently of the decoded bitmap. Several
 /// elements can share one request while using different image densities.
 final class DocumentImages {
+    private struct Environment: Equatable {
+        let size: CGSize
+        let scale: Double
+        let preferences: MediaPreferences
+
+        init(_ viewport: LayoutViewport?, _ policy: ScriptPolicy) {
+            size = viewport?.size ?? .zero
+            scale = viewport?.scale ?? 1
+            preferences = policy.mediaPreferences
+        }
+    }
+
     final class Selection {
         enum State { case loading, available, broken }
 
@@ -14,9 +28,19 @@ final class DocumentImages {
         let url: URL?
         let responsive: ResponsiveImage?
         let candidate: ResponsiveImage.Candidate?
-        let autoWidth: Double?
+        var autoWidth: Double?
+        // During an environment update the current request stays visible
+        // until its replacement has been decoded (HTML §4.8.4.3.13).
+        var displayed: Selection?
+        var currentRequest: Selection { displayed ?? self }
+
+        func selectsSameImage(as other: Selection) -> Bool {
+            source == other.source && url == other.url && candidate?.density == other.candidate?.density
+        }
+
         var state = State.loading
-        var naturalSize: CGSize?
+        var image: DecodedImage?
+        var naturalSize: CGSize? { image?.naturalSize }
 
         init?(
             _ node: Node,
@@ -42,8 +66,7 @@ final class DocumentImages {
                     address.isEmpty
                     ? nil : URLRecord.parse(address, base: base).flatMap { URL(string: $0.href) }
             } else {
-                // Without a script realm only opt-in checks need a URL here.
-                url = proposedWidth == nil ? nil : Resources.resolve(address, relativeTo: resources.base)
+                url = address.isEmpty ? nil : Resources.resolve(address, relativeTo: resources.base)
             }
             let width = url.flatMap { resources.negotiatedImageWidth(proposedWidth, for: $0) }
             source = ImageResource(address, width: width)
@@ -60,8 +83,10 @@ final class DocumentImages {
     private var pending: [ImageResource<URL>: [Selection]] = [:]
     private var events: [(Selection, String)] = []
     private var revision: UInt64?
+    private var environment: Environment?
 
     var hasEvents: Bool { !events.isEmpty }
+    var hasResponsiveImages: Bool { current.values.contains { $0.responsive != nil } }
 
     func visitPendingNodes(_ visit: (Node) -> Void) {
         for group in pending.values {
@@ -80,6 +105,8 @@ final class DocumentImages {
         pending.removeAll()
         events.removeAll()
         current.removeAll()
+        revision = nil
+        environment = nil
         modified.removeAll()
     }
 
@@ -90,7 +117,7 @@ final class DocumentImages {
     func selection(for node: Node) -> Selection? {
         let id = ObjectIdentifier(node)
         guard !modified.contains(id), let selection = current[id], selection.matches(node) else { return nil }
-        return selection
+        return selection.currentRequest
     }
 
     private func autoWidths(_ elements: [Node], using geometry: ClientGeometry?) -> [ObjectIdentifier: Double]
@@ -110,6 +137,7 @@ final class DocumentImages {
         resources: Resources,
         policy: ScriptPolicy
     ) -> [ImageResource<String>] {
+        environment = Environment(viewport, policy)
         revision = document.selectorRevision
         let measured = autoWidths(elements, using: geometry)
         return elements.compactMap { node in
@@ -137,48 +165,63 @@ final class DocumentImages {
     func finishInitial(_ elements: [Node], notify: Bool = true) {
         for node in elements {
             guard let selection = current[ObjectIdentifier(node)] else { continue }
-            complete(selection, success: selection.naturalSize != nil, notify: notify)
+            _ = complete(selection, success: selection.naturalSize != nil, notify: notify)
         }
     }
 
     func forEachSelection(_ apply: (Selection) -> Void) {
-        for selection in current.values { apply(selection) }
+        for selection in current.values { apply(selection.currentRequest) }
     }
 
     func update(
-        in bridge: ScriptBridge,
-        viewport: LayoutViewport?,
+        in document: Node,
+        bridge: ScriptBridge?,
+        loader: DocumentLoader,
+        geometry: ClientGeometry?,
         resources: Resources,
+        policy: ScriptPolicy,
         cached: (ImageResource<String>) -> Bool
     ) -> Bool {
-        guard !modified.isEmpty || revision != bridge.document.selectorRevision else { return false }
-        revision = bridge.document.selectorRevision
-        let base = bridge.documentBaseURL
+        let viewport = geometry?.viewport
+        let nextEnvironment = Environment(viewport, policy)
+        let resized = environment != nextEnvironment
+        let mutated = !modified.isEmpty || revision != document.selectorRevision
+        guard mutated || (resized && hasResponsiveImages) else { return false }
+        revision = document.selectorRevision
+        environment = nextEnvironment
+        let base = bridge?.documentBaseURL
         var next: [ObjectIdentifier: Selection] = [:]
         var groups: [ImageResource<URL>: [Selection]] = [:]
         var order: [ImageResource<URL>] = []
         var changed = false
-        // The realm's wrapper table already owns script-visible detached nodes.
-        // No second registry needs to retain discarded subtrees.
-        var elements = bridge.document.descendants.filter { $0.tag == "img" }
-        let measured = autoWidths(elements, using: bridge.clientGeometry)
-        elements.append(
-            contentsOf: bridge.nodes.values.lazy.filter {
-                $0.tag == "img" && $0.ownerDocument === bridge.document
+        // Only mutations can change the set of images. A resize need not walk
+        // every element in a long document.
+        var elements: [Node]
+        if mutated {
+            elements = document.descendants.filter { $0.tag == "img" }
+            if let bridge {
+                elements.append(
+                    contentsOf: bridge.nodes.values.lazy.filter {
+                        $0.tag == "img" && $0.ownerDocument === document
+                    }
+                )
             }
-        )
+        } else {
+            elements = current.values.map(\.node)
+        }
+        let measured = autoWidths(elements, using: geometry)
         for node in elements where node.namespace == .html {
             let id = ObjectIdentifier(node)
             guard next[id] == nil else { continue }
-            let selection: Selection
-            // A previously rendered image retains its last auto width while hidden.
             var autoWidth = measured[id]
-            if autoWidth == nil, node.allowsAutoSizes, node.root(composed: true) === bridge.document {
+            if autoWidth == nil, node.allowsAutoSizes, node.root(composed: true) === document {
                 autoWidth = current[id]?.autoWidth
             }
-            if let previous = self.selection(for: node), previous.autoWidth == autoWidth {
-                next[id] = previous
-                guard previous.state == .loading else { continue }
+            let previous = current[id].flatMap {
+                !modified.contains(id) && (!mutated || $0.matches(node)) ? $0 : nil
+            }
+            let selection: Selection
+            if let previous, previous.autoWidth == autoWidth, !resized || previous.responsive == nil {
                 selection = previous
             } else {
                 guard
@@ -188,21 +231,37 @@ final class DocumentImages {
                         viewport: viewport,
                         base: base,
                         resources: resources,
-                        policy: bridge.policy
+                        policy: policy
                     )
                 else { continue }
-                changed = true
-                next[id] = fresh
-                guard let url = fresh.url else {
-                    complete(fresh, success: false)
-                    continue
+                if let previous, fresh.selectsSameImage(as: previous) {
+                    previous.autoWidth = autoWidth
+                    selection = previous
+                } else if let displayed = previous?.displayed, fresh.selectsSameImage(as: displayed) {
+                    // A second resize can return to the visible image before
+                    // the intervening request has finished.
+                    displayed.autoWidth = autoWidth
+                    selection = displayed
+                } else if let previous, fresh.url == nil {
+                    selection = previous
+                } else {
+                    if let previous, previous.currentRequest.state == .available {
+                        fresh.displayed = previous.currentRequest
+                    }
+                    if fresh.url == nil || cached(fresh.source) {
+                        selection = complete(
+                            fresh,
+                            success: fresh.url.map(policy.iconRequestPolicy.allows) ?? false,
+                            notify: bridge != nil
+                        )
+                    } else {
+                        selection = fresh
+                    }
+                    if selection.currentRequest !== previous?.currentRequest { changed = true }
                 }
-                if cached(fresh.source) {
-                    complete(fresh, success: bridge.policy.iconRequestPolicy.allows(url))
-                    continue
-                }
-                selection = fresh
             }
+            next[id] = selection
+            guard selection.state == .loading else { continue }
             guard let url = selection.url else { continue }
             let request = selection.source.resolved(to: url)
             if groups[request] == nil { order.append(request) }
@@ -218,13 +277,13 @@ final class DocumentImages {
 
         // Cancel stale owners before reusing their identity for a new URL.
         for (request, group) in pending where group.first?.node !== groups[request]?.first?.node {
-            if let owner = group.first { bridge.scriptLoader.cancelResource(ObjectIdentifier(owner.node)) }
+            if let owner = group.first { loader.cancelResource(ObjectIdentifier(owner.node)) }
         }
         for request in order {
             guard let owner = groups[request]?.first, pending[request]?.first?.node !== owner.node else {
                 continue
             }
-            bridge.scriptLoader.enqueueResource(owner.node) { [policy = bridge.policy] resources in
+            loader.enqueueResource(owner.node) { resources in
                 try await resources.image(request.address, policy: policy, imageWidth: request.width)
             }
         }
@@ -232,16 +291,29 @@ final class DocumentImages {
         return changed
     }
 
-    func finish(_ owner: Node, apply: (Selection) -> Bool) {
+    func requestedWidth(for node: Node) -> Int? {
+        current[ObjectIdentifier(node)]?.source.width
+    }
+
+    func finish(_ owner: Node, notify: Bool, apply: (Selection) -> Bool) {
         guard let request = pending.first(where: { $0.value.first?.node === owner })?.key,
             let group = pending.removeValue(forKey: request)
         else { return }
-        for selection in group { complete(selection, success: apply(selection)) }
+        for selection in group {
+            current[ObjectIdentifier(selection.node)] = complete(
+                selection,
+                success: apply(selection),
+                notify: notify
+            )
+        }
     }
 
-    private func complete(_ selection: Selection, success: Bool, notify: Bool = true) {
+    private func complete(_ selection: Selection, success: Bool, notify: Bool) -> Selection {
+        if !success, let displayed = selection.displayed { return displayed }
+        selection.displayed = nil
         selection.state = success ? .available : .broken
         if notify { events.append((selection, success ? "load" : "error")) }
+        return selection
     }
 
     func deliver() throws {

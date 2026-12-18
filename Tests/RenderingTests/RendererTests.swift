@@ -12,11 +12,13 @@ import XCTest
 
 final class RendererTests: XCTestCase {
     func testScrollBetweenPaintsKeepsFixedLayersInFrontOfClippedContent() throws {
+        let lines = (0..<20).map { "row\($0)" }.joined(separator: "\n")
         let layout = LayoutEngine(
             HTMLParser.parse(
                 """
                 <header></header><main><div></div></main><aside><i></i></aside>
                 <svg width="16" height="16"><rect width="12" height="12" fill="blue"/></svg>
+                <pre>\(lines)</pre>
                 """
             ),
             css: """
@@ -27,6 +29,8 @@ final class RendererTests: XCTestCase {
                 aside { position:absolute; top:166px; width:16px; height:44px; transform:rotate(180deg) }
                 i { display:block; height:8px; background:green }
                 svg { position:absolute; top:258px; left:4px }
+                pre { position:absolute; top:0; left:22px; width:16px; margin:0;
+                      overflow:auto; font:10px/15px Menlo }
                 """,
             viewport: CGSize(width: 40, height: 36),
             images: [:],
@@ -1388,7 +1392,96 @@ final class RendererTests: XCTestCase {
                         XCTAssertTrue(try rgbaBytes(renderer.render(list, scale: scale)) == expected)
                     }
                 }
+
+                // Accumulate overlapping glyphs on clear pixels. The layer is
+                // then composited over the page with a single rounded blend.
+                for runs in [[glyphs], [glyphs, glyphs]] {
+                    let group = DrawCommand.group(
+                        bounds: CGRect(origin: .zero, size: size),
+                        effects: GroupEffects(opacity: 1),
+                        commands: runs
+                    )
+                    let isolated = coverage.indices.map { i -> UInt8 in
+                        let channel = i % 4
+                        let a = Int(coverage[i - channel + 3])
+                        func layer(_ value: UInt8) -> Int {
+                            let source = Int(value) * (a + 1) / 256
+                            return runs.count == 1 ? source : source + source * (256 - a) / 256
+                        }
+                        return UInt8(
+                            layer(ink[channel]) + (Int(background[channel]) * (255 - layer(255)) + 127) / 255
+                        )
+                    }
+                    // The glyphs extend past the rounded clip, but the inner
+                    // rectangle cuts off their ink before either corner.
+                    let rounded = DrawCommand.clip(CGRect(x: 0, y: 0, width: 24, height: 24), radius: 2)
+                    for commands: [DrawCommand] in [
+                        [fill, clip, group, .restore],
+                        [fill, rounded, clip, group, .restore, .restore],
+                    ] {
+                        let list = DisplayList(size: size, commands: commands)
+                        XCTAssertTrue(try rgbaBytes(SoftwareRenderer.render(list, scale: scale)) == isolated)
+                        if let renderer {
+                            XCTAssertTrue(try rgbaBytes(renderer.render(list, scale: scale)) == isolated)
+                        }
+                    }
+                }
             }
+        }
+    }
+
+    func testOnlyScrollableTextWithoutAnOpaqueBackingBlendsSeparately() throws {
+        let renderer = MTLCreateSystemDefaultDevice() == nil ? nil : try MetalRenderer()
+        func render(_ overflow: String, width: Int = 64, style: String = "", offset: Double = 0) throws
+            -> [UInt8]
+        {
+            let document = HTMLParser.parse("<div><span>Fig</span></div>")
+            let layout = LayoutEngine(
+                document,
+                css: """
+                    body { margin:0; background:#152637; color:#afd349; font:17px/24px Verdana }
+                    div { width:40px; overflow:\(overflow) }
+                    span { display:block; width:\(width)px }
+                    \(style)
+                    """,
+                viewport: CGSize(width: 44, height: 24),
+                images: [:],
+                fonts: [:],
+                scale: 1
+            )
+            if offset != 0 {
+                _ = layout.paint(scroll: 0)
+                let box = try XCTUnwrap(document.descendants.first { $0.tag == "div" })
+                XCTAssertEqual(
+                    layout.scroll(at: ObjectIdentifier(box), by: CGVector(dx: offset, dy: 0)),
+                    .zero
+                )
+            }
+            let list = layout.paint(scroll: 0).displayList
+            let bytes = rgbaBytes(try SoftwareRenderer.render(list))
+            if let renderer { XCTAssertTrue(try rgbaBytes(renderer.render(list)) == bytes) }
+            return bytes
+        }
+        let direct = try render("hidden")
+        XCTAssertTrue(try render("auto", width: 40) == direct)
+        XCTAssertTrue(try render("auto", style: "span { width:40.375px }") == direct)
+        XCTAssertTrue(try render("auto", style: "div { background:#152637 }") == direct)
+        XCTAssertTrue(try render("auto", style: "span { background:#152637 }") == direct)
+        let isolated = try render("auto")
+        XCTAssertFalse(isolated == direct)
+        XCTAssertTrue(try render("scroll") == isolated)
+        // Rotating around the port center brings the far edge into view.
+        // Keep the text at the same distance from that edge in both ports.
+        let rotation = "div { transform:rotate(180deg) }"
+        let narrow = try render("auto", style: rotation + "span { margin-left:14px }")
+        let wide = try render("auto", style: rotation + "div { width:80px } span { margin-left:54px }")
+        XCTAssertTrue(wide == narrow)
+        let shifted = try render("auto", offset: 7)
+        for row in 0..<24 {
+            let start = row * 44 * 4
+            XCTAssertTrue(
+                shifted[start..<(start + 33 * 4)].elementsEqual(isolated[(start + 7 * 4)..<(start + 40 * 4)])
+            )
         }
     }
 

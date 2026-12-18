@@ -81,6 +81,7 @@ final class FrameNavigation {
         scripting: Bool,
         viewport: LayoutViewport?,
         screen: ScreenMetrics,
+        visibility: Page.Visibility,
         now: @escaping @Sendable () -> ContinuousClock.Instant
     ) {
         let timeOrigin = now()
@@ -122,6 +123,7 @@ final class FrameNavigation {
                     scripting: allowScripts,
                     navigationContext: response.navigationContext,
                     inlineFrameContext: context,
+                    visibility: visibility,
                     inheritedBaseURL: baseURL
                 )
                 let hints = policy.network?.clientHints ?? .navigation

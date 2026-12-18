@@ -69,6 +69,10 @@ struct WorkerRequest: Sendable {
     func load(session: BrowserSession, imports: WorkerScriptFetch) async throws -> WorkerScript {
         let response: Response
         let boundary = policy.workerEntryPolicy
+        // Client Hints Infrastructure §5 excludes the entry script. Permissions
+        // Policy §9.15 also excludes requests made from the worker global.
+        let network = policy.network?.snapshot()
+        network?.clientHints.isWorkerRequest = true
         if url.scheme == "blob" {
             guard let local = blob?.response(url: url, range: nil),
                 policy.allowsResolvedBlobScript(local, workerEntry: options)
@@ -84,16 +88,14 @@ struct WorkerRequest: Sendable {
             )
             guard boundary.allows(response) else { throw BrowserSessionError.policyRejected }
         } else {
-            var entry = policy.network?.clientHints
-            entry?.isWorkerEntry = true
             response = try await session.fetchScriptResource(
                 url,
                 from: client,
                 credentials: options.credentials,
                 referrer: RequestReferrer(owner, policy: policy.referrerPolicy),
                 requestPolicy: boundary,
-                inspector: policy.network?.source(.script, from: owner, policy: "Worker policy"),
-                clientHints: entry
+                inspector: network?.source(.script, from: owner, policy: "Worker policy"),
+                clientHints: network?.clientHints
             )
         }
         guard (200..<300).contains(response.status) else { throw URLError(.badServerResponse) }
@@ -107,7 +109,7 @@ struct WorkerRequest: Sendable {
                 embedderPolicy: response.headerValues(for: "Cross-Origin-Embedder-Policy").first,
                 ancestorURLs: self.policy.ancestorURLs
             )
-        policy.network = self.policy.network?.snapshot()
+        policy.network = network
         policy.opaqueOrigin = self.policy.opaqueOrigin
         policy.blobURLs = self.policy.blobURLs.worker()
         if let referrerPolicy = response.referrerPolicy { policy.referrerPolicy = referrerPolicy }

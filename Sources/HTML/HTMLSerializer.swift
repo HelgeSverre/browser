@@ -48,20 +48,26 @@ package struct HTMLSerializer {
         }
 
         for child in (element.templateContents ?? element).children {
-            switch child.tag {
-            case "#text":
+            if child.isText {
                 try step()
                 if isRawText(element) {
                     try append(child.data)
                 } else {
                     try escape(child.data)
                 }
-            case "#comment":
+            } else if child.tag == "#comment" {
                 try step()
                 try append("<!--")
                 try append(child.data)
                 try append("-->")
-            default:
+            } else if let target = child.processingInstructionTarget {
+                try step()
+                try append("<?")
+                try append(target)
+                try append(" ")
+                try append(child.data)
+                try append("?>")
+            } else {
                 try write(child, includeTags: true)
             }
         }

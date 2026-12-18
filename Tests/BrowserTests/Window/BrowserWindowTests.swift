@@ -7,6 +7,116 @@ import Testing
 
 /// Window cases share the viewport suite, so every AppKit test in the target runs in one series.
 extension ViewportTests {
+    private func openPendingAuxiliaryTab(in browser: Browser) async throws
+        -> (window: BrowserWindow, source: BrowserTab, child: BrowserTab)
+    {
+        let (window, source) = try openWindow(browser)
+        await load("/launch", in: source)
+        #expect(source.title == "blocked")
+        let button = try #require(source.viewport.frameData?.focusTargets.first?.rects.first)
+        try click(source.viewport, at: button)
+        try await waitFor { TabPages.readPending && source.title == "opened" }
+        try #require(browser.tabs.count == 2)
+        let child = try #require(window.selectedTab)
+        try #require(child !== source)
+        #expect(source.viewport.isHidden && !child.viewport.isHidden)
+        #expect(source.viewport.content.visibility.hidden)
+        #expect(child.current?.absoluteString == "about:blank")
+        #expect(child.addressText == "https://example.test/slow")
+        #expect(!window.toolbar.reload.isEnabled)
+        #expect(!child.canGoBack)
+        return (window, source, child)
+    }
+
+    @Test func auxiliaryTabFollowsItsWindowAndKeepsItsOwnHistoryAndStorage() async throws {
+        let browser = makeBrowser()
+        defer {
+            for tab in browser.tabs { tab.close() }
+            TabPages.finishRead()
+        }
+        let (window, source, child) = try await openPendingAuxiliaryTab(in: browser)
+        let console = try #require(await source.viewport.content.console)
+        let other = try #require(browser.moveToNewWindow(child))
+        #expect(window.selectedTab === source && other.selectedTab === child)
+
+        // A failed replacement leaves the initial document available for another navigation.
+        await source.viewport.evaluate("child.location = '/unreachable'", in: console)
+        try await waitFor {
+            if case .failed = child.load { return !TabPages.readPending }
+            return false
+        }
+        #expect(child.addressText == "about:blank")
+        await source.viewport.evaluate("child.location = '/receiver'", in: console)
+        try await waitFor { child.current?.path == "/receiver" }
+        #expect(child.title == "id=shared first 1 https://example.test/launch")
+        #expect(child.addressText == child.current?.absoluteString)
+        #expect(other.toolbar.reload.isEnabled)
+        #expect(!child.canGoBack)
+        try await waitFor { source.title == "received/first" }
+
+        let copy = other.duplicate(child)
+        await copy.loading?.value
+        #expect(copy.title == "independent/second")
+        #expect(!copy.canGoBack)
+        await source.viewport.evaluate("child.postMessage('finish', '*')", in: console)
+        try await waitFor { child.host == nil }
+        #expect(other.selectedTab === copy)
+        await source.viewport.evaluate("document.title = String(child.closed)", in: console)
+        #expect(source.title == "true")
+    }
+
+    @Test func auxiliaryNavigationPreservesAnAddressDraftAndItsFocus() async throws {
+        let browser = makeBrowser()
+        defer {
+            for tab in browser.tabs { tab.close() }
+            TabPages.finishRead()
+        }
+        let (window, source, child) = try await openPendingAuxiliaryTab(in: browser)
+        let console = try #require(await source.viewport.content.console)
+        let draft = "unfinished"
+        let editor = try typeAddress(draft, in: window)
+        try #require(child.addressText == draft)
+        await source.viewport.evaluate("child.location = '/receiver'", in: console)
+        try await waitFor { child.current?.path == "/receiver" }
+        #expect(child.addressText == draft)
+        #expect(window.address.displayedText == draft)
+        #expect(window.window?.firstResponder === editor)
+    }
+
+    @Test func auxiliaryNavigationUsesTheCommittedHistoryBeforeTheWindowCatchesUp() async throws {
+        let browser = makeBrowser()
+        defer {
+            for tab in browser.tabs { tab.close() }
+            TabPages.finishRead()
+        }
+        let (_, source, child) = try await openPendingAuxiliaryTab(in: browser)
+        let console = try #require(await source.viewport.content.console)
+        // The opener can hear from a document after it commits on the document
+        // executor and before the window receives that navigation's result.
+        let first = try #require(URL(string: "https://example.test/start"))
+        _ = try await child.viewport.content.navigate(to: first, context: child.context)
+        await source.viewport.evaluate("child.location = '/two'", in: console)
+        try await waitFor { child.current?.path == "/two" }
+        child.previous()
+        await child.loading?.value
+        #expect(child.current == first)
+    }
+
+    @Test func closingAnAuxiliaryTabCancelsItsPendingRequest() async throws {
+        let browser = makeBrowser()
+        defer {
+            for tab in browser.tabs { tab.close() }
+            TabPages.finishRead()
+        }
+        let (window, source, child) = try await openPendingAuxiliaryTab(in: browser)
+        child.close()
+        try await waitFor { !TabPages.readPending }
+        #expect(window.selectedTab === source)
+        let console = try #require(await source.viewport.content.console)
+        await source.viewport.evaluate("document.title = String(child.closed)", in: console)
+        #expect(source.title == "true")
+    }
+
     @Test func pendingModuleCanPaintWithoutCommittingHistoryOrAcceptingInput() async throws {
         let browser = makeBrowser()
         defer {
@@ -239,6 +349,41 @@ extension ViewportTests {
         #expect(rejections == 1)
         front.viewport.moveFocus(.forward)
         #expect(window.window?.firstResponder is NSTextView)
+    }
+
+    @Test func documentVisibilityFollowsTabSelectionAndWindowOcclusion() async throws {
+        let browser = makeBrowser()
+        let controller = BrowserWindow(
+            browser: browser,
+            session: TabPages.session(),
+            profile: browser.profile
+        )
+        defer { controller.close() }
+        // Supply AppKit's occlusion states without ordering a window on screen.
+        controller.occlusionState = .visible
+        let first = controller.openTab()
+        let second = controller.openTab(beside: first, selected: false)
+        await load("/visibility", in: first)
+        await load("/visibility", in: second)
+        #expect(first.title == "visible")
+        #expect(second.title == "hidden")
+
+        controller.select(second)
+        controller.select(first)
+        await settle(first)
+        await settle(second)
+        #expect(first.title == "visible/hidden/visible")
+        #expect(second.title == "hidden/visible/hidden")
+
+        controller.windowDidChangeOcclusionState(
+            Notification(name: NSWindow.didChangeOcclusionStateNotification, object: controller.window)
+        )
+        await settle(first)
+        #expect(first.title == "visible/hidden/visible/hidden")
+        controller.occlusionState = .visible
+        await settle(first)
+        #expect(first.title == "visible/hidden/visible/hidden/visible")
+        #expect(second.title == "hidden/visible/hidden")
     }
 
     @Test func pageFocusSurvivesSwitchingToAnotherTabAndBack() async throws {

@@ -7,6 +7,7 @@ import Synchronization
 /// inspector nor an outstanding transfer should keep the document alive.
 struct DocumentNetwork: Sendable {
     let navigation: NetworkLog.Navigation?
+    var timing: NavigationTiming?
     let console: PageConsole
     private final class Settings: Sendable {
         let hints: Mutex<ClientHintContext>

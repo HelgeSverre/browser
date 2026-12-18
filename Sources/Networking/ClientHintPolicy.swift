@@ -17,6 +17,7 @@ package struct ClientHintPolicy: Sendable {
     }()
 
     private let origin: HTTPOrigin?
+    private let isLocalFile: Bool
     private let inherited: Inheritance?
     private var declarations: [String: Allowlist] = [:]
 
@@ -27,6 +28,7 @@ package struct ClientHintPolicy: Sendable {
         opaque: Bool = false
     ) {
         origin = opaque ? nil : HTTPOrigin(url)
+        isLocalFile = url.isFileURL && !opaque
         self.inherited = inherited
         guard let origin, let fields = StructuredField.dictionary(permissionsPolicy) else { return }
         fields: for (feature, member) in fields where Self.defaults[feature] != nil {
@@ -53,7 +55,9 @@ package struct ClientHintPolicy: Sendable {
     }
 
     package var allowsHighEntropyValues: Bool {
-        guard let origin else { return false }
+        // A secure local file has no HTTP origin. The JS-only feature still
+        // defaults to * unless its embedding context denied it.
+        guard let origin else { return isLocalFile && inherited?.enabled.contains(Self.highEntropy) != false }
         return allows(Self.highEntropy, for: origin)
     }
 

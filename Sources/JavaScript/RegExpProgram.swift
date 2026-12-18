@@ -1,5 +1,19 @@
 import Foundation
 
+/// A whole-string Unicode Sets match for host APIs. Anchoring the compiled
+/// program preserves the original pattern's syntax and capture numbering.
+package struct JSWholePattern: Sendable {
+    private let program: JSRegExpProgram
+
+    package init(_ source: JSString) throws {
+        program = try JSRegExpProgram(source: source, flags: [.unicodeSets, .sticky], requireEnd: true)
+    }
+
+    package func matches(_ input: JSString) throws -> Bool {
+        try program.firstMatch(in: input.utf16, from: 0, tick: Task.checkCancellation) != nil
+    }
+}
+
 /// A compiled regular expression: a program for a backtracking machine that keeps its choice points
 /// on an explicit stack, so the depth of the match does not depend on the length of the input.
 struct JSRegExpProgram: Sendable {
@@ -45,7 +59,12 @@ struct JSRegExpProgram: Sendable {
     let groupNames: [String?]
     let flags: JSRegExpFlags
 
-    init(source: JSString, flags: JSRegExpFlags, limits: JSExecutionLimits = JSExecutionLimits()) throws {
+    init(
+        source: JSString,
+        flags: JSRegExpFlags,
+        limits: JSExecutionLimits = JSExecutionLimits(),
+        requireEnd: Bool = false
+    ) throws {
         let pattern = try JSRegExpParser.parse(
             source,
             flags: flags,
@@ -57,6 +76,7 @@ struct JSRegExpProgram: Sendable {
         groupNames = pattern.groupNames
         instructions.append(.save(0))
         try compile(pattern)
+        if requireEnd { instructions.append(.lineEnd(multiline: false)) }
         instructions.append(.save(1))
         instructions.append(.accept)
     }

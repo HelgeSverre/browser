@@ -11,10 +11,9 @@ final class ScriptBridge {
 
     let context = JSContext(limits: .init(), redactThrownValues: true)
     let prompt = ConsolePrompt()
-    let imageRequests = DocumentImages()
-    lazy var scriptLoader = DocumentScriptLoader(context: context) { [weak self] in
-        self?.policy.referrerPolicy ?? .noReferrer
-    }
+    let loader: DocumentLoader
+    let modules: DocumentModules
+    var imageRequests: DocumentImages { loader.images }
     let document: Node
     let implementation = JSHostSlot("implementation")
     let authorSheets: DocumentStyleSheets
@@ -22,6 +21,7 @@ final class ScriptBridge {
     let audio: DocumentAudio
     let animationFrames: ScriptAnimationFrames
     private let performance: PerformanceTimeline
+    private var preferDueTimer = false
     let windowDocument: WindowDocument
     let windowProxies = NSMapTable<WindowIdentity, JSObject>(
         keyOptions: [.weakMemory, .objectPointerPersonality],
@@ -36,7 +36,6 @@ final class ScriptBridge {
     let fetches = ScriptFetches()
     var workers: WorkerHost?
     var policy: ScriptPolicy
-    var submitForm: ((Node) throws -> Void)?
     var constructingForms = Set<ObjectIdentifier>()
     private var rejections = JSPendingRejections<PageConsole.Rejection>(limit: .max)
     var cachedNames: [String: [Node]]?
@@ -68,13 +67,14 @@ final class ScriptBridge {
     private var scrollDeadline: ContinuousClock.Instant?
     let rectangles: RectangleInterfaces
     let screen: ScriptScreen
+    var documentHidden = false
     var titleChanged = false
     let windowTarget: DOMEventTarget
     var window: JSObject { context.globalObject }
     var readyState: ReadyState = .loading
     var pendingLoad: (framesReady: () -> Bool, dispatch: () throws -> Void)?
     private var readyLoad: (() throws -> Void)? {
-        guard let pendingLoad, !scriptLoader.delaysLoad, !imageRequests.hasEvents, pendingLoad.framesReady()
+        guard let pendingLoad, !loader.delaysLoad, !imageRequests.hasEvents, pendingLoad.framesReady()
         else { return nil }
         return pendingLoad.dispatch
     }
@@ -83,9 +83,13 @@ final class ScriptBridge {
     var eventListeners: ScriptEventListeners { events.listeners }
     var mediaEvents: [ObjectIdentifier: (media: String, matches: Bool)] = [:]
     private var mediaQueryLists: [ScriptMediaQueryList] = []
-    var reportingHandlerError = false
+    private var mediaUpdateQueued = false
+    private var resizeFrom: CGSize?
+    private var reportingError = false
+    private var hasOpaqueScript = false
     var reportHandlerDiagnostic: (PageDiagnostic) -> Void = { _ in }
-    var reportException: (Error) -> Void = { _ in }
+    enum FailureOrigin { case host, uncaught }
+    var reportFailure: (Error, JSExceptionDetails?, FailureOrigin) -> Void = { _, _, _ in }
     private lazy var mutationObservers = MutationObserverInstaller(bridge: self)
     lazy var intersectionObservers = IntersectionObservers(bridge: self)
     lazy var resizeObservers = ResizeObservers(bridge: self)
@@ -115,6 +119,7 @@ final class ScriptBridge {
 
     init(
         document: Node,
+        loader: DocumentLoader = DocumentLoader(),
         windowTarget: DOMEventTarget = DOMEventTarget(),
         windowDocument: WindowDocument? = nil,
         authorSheets: DocumentStyleSheets,
@@ -130,6 +135,8 @@ final class ScriptBridge {
         computedStyle: @escaping (Node, String?) -> [String: String],
         workerScriptLoader: WorkerScriptLoader? = nil
     ) {
+        self.loader = loader
+        modules = DocumentModules(context: context)
         self.policy = policy
         self.windowTarget = windowTarget
         timers = ScriptTimers(now: now)
@@ -159,20 +166,26 @@ final class ScriptBridge {
         history = ScriptHistory(location: location, context: context, events: events, now: now)
         let shared = WebGlobals.installShared(
             in: context,
+            rectanglePrototype: rectangles.mutable,
             events: events,
             clock: clock,
             fetches: fetches,
             timers: timers,
             isWindow: true,
-            isSecureContext: policy.isSecureContext
+            activation: self.windowDocument.activation,
+            isSecureContext: policy.isSecureContext,
+            allowsHighEntropyValues: policy.network?.clientHints.policy?.allowsHighEntropyValues ?? true
         )
         textEncoding = shared.textEncoding
         webAssembly = shared.webAssembly
         performance = shared.performance
+        loader.installModules(modules) { [weak self] in self?.policy.referrerPolicy ?? .noReferrer }
+        if let timing = policy.network?.timing { performance.recordNavigation(timing) }
         events.wrapNode = { [weak self] in self?.wrap($0) ?? .null }
         events.installNativeProperties = { [weak self] in self?.installEventProperties(on: $0, for: $1) }
         events.afterCallback = { [weak self] in self?.checkpoint() }
         events.reportException = { [weak self] in self?.reportException($0) }
+        events.reportThrownValue = { [weak self] in self?.reportThrownValue($0) }
         context.promiseRejectionTracker = { [weak self] event in
             guard let self else { return }
             rejections.track(event) { reason in
@@ -197,7 +210,6 @@ final class ScriptBridge {
         for name in ["window", "self", "frames"] {
             window.defineAccessor(name) { [weak window] in window.map(JSValue.object) ?? .undefined }
         }
-        window["opener"] = .null
         installWindowNames()
         location.install(document: host, window: window)
         history.install(in: self)
@@ -257,8 +269,54 @@ final class ScriptBridge {
     }
 
     func evaluate(_ source: String, sourceName: String? = nil, sourceStart: JSSourcePosition? = nil) throws {
-        _ = scriptLoader
-        try context.evaluate(source, sourceName: sourceName, sourceStart: sourceStart)
+        _ = try context.reportingExceptions(to: events.reportThrownValue) {
+            try context.evaluate(source, sourceName: sourceName, sourceStart: sourceStart)
+        }
+    }
+
+    func scriptStart(_ response: Response) -> JSSourcePosition {
+        // Attach the fetch decision to the parsed code. Two callbacks with
+        // identical source URLs can have different disclosure requirements.
+        let muted =
+            !response.isCORS && response.url.isWebAddress
+            && (policy.opaqueOrigin || response.crossedOrigin
+                || !matchesCSPOrigin(response.url, location.url))
+        if muted { hasOpaqueScript = true }
+        return JSSourcePosition(address: response.url.absoluteString, redactErrors: muted)
+    }
+
+    func reportException(_ error: Error) {
+        reportFailure(error, context.takeExceptionDetails(), .host)
+    }
+
+    /// HTML report an exception. Save the original stack before a listener
+    /// can throw. A nested failure goes to the console without another event.
+    private func reportThrownValue(_ value: JSValue) {
+        let details = context.takeExceptionDetails()
+        let position = details?.frames.lazy.compactMap(\.position).first
+        // An unlocated throw cannot safely be attributed to a public source.
+        let muted = position?.redactErrors ?? hasOpaqueScript
+        let info: ScriptErrorInfo =
+            muted
+            ? .muted
+            : .describe(
+                value,
+                filename: position?.address ?? location.url.absoluteString,
+                position: position
+            )
+        do {
+            if try !dispatchWindowError(info, error: muted ? .null : value) { return }
+        } catch {
+            reportException(error)
+        }
+        reportFailure(value.redactedError, details, .uncaught)
+    }
+
+    func dispatchWindowError(_ info: ScriptErrorInfo, error: JSValue = .null) throws -> Bool {
+        guard !reportingError else { return true }
+        reportingError = true
+        defer { reportingError = false }
+        return try events.dispatchError(info, on: window, error: error)
     }
 
     /// HTML restores currentScript after script cleanup, including the
@@ -302,7 +360,7 @@ final class ScriptBridge {
             let now = timers.now()
             deadline = min(deadline ?? now, now)
         }
-        if let reply = scriptLoader.nextDeadline(now: timers.now()) {
+        if let reply = loader.nextDeadline(now: timers.now()) {
             deadline = min(deadline ?? reply, reply)
         }
         return deadline
@@ -339,7 +397,7 @@ final class ScriptBridge {
             for target in targets {
                 try target.dispatchEvent(DOMEvent(type: "scroll", bubbles: target === document))
             }
-            animationFrames.run(in: self)
+            animationFrames.run(in: context, events: events)
             return
         }
         if let ready = resizeObservers.deadline, ready == next {
@@ -370,12 +428,20 @@ final class ScriptBridge {
             try imageRequests.deliver()
             return
         }
-        if windowDocument.inbox.nextDeadline != nil {
-            try deliverMessage()
-            return
+        // Alternate when both queues are ready so a stream of messages
+        // cannot starve timers or native tasks, and vice versa.
+        if !preferDueTimer || !timers.isDue {
+            if windowDocument.inbox.nextDeadline != nil {
+                preferDueTimer = true
+                try deliverMessage()
+                return
+            }
+            if try workers?.deliverNext() == true {
+                preferDueTimer = true
+                return
+            }
         }
-        if try workers?.deliverNext() == true { return }
-        if try scriptLoader.deliver(before: timers.nextDeadline, now: timers.now(), execute: execute) {
+        if try loader.deliver(before: timers.nextDeadline, now: timers.now(), execute: execute) {
             return
         }
         if let event = audio.nextDeadline, event <= timers.now(),
@@ -383,18 +449,26 @@ final class ScriptBridge {
         {
             try audio.deliver(in: self, session: session)
         } else if try !fetches.deliver(before: timers.nextDeadline, now: timers.now(), in: context) {
-            try timers.runNext(in: context)
+            preferDueTimer = false
+            _ = try context.reportingExceptions(to: events.reportThrownValue) {
+                try timers.runNext(in: context)
+                return .undefined
+            }
         }
     }
 
     /// Native callbacks may finish with an empty script stack even while
     /// event dispatch continues. A nested callback returns to its caller first.
     func checkpoint() {
-        guard !context.isExecuting else { return }
+        guard !context.isExecuting, !reportingError else { return }
         defer { if needsLayout { reconcileStyleLinks() } }
         do {
             if needsLayout { try audio.reconcile(in: context) }
-            let result = try context.performMicrotaskCheckpoint { reportException($0) }
+            let result = try context.withExceptionCapture { take in
+                try context.performMicrotaskCheckpoint { error in
+                    if let value = take() { reportThrownValue(value) } else { reportException(error) }
+                }
+            }
             if result.pendingJobs == 0 {
                 for rejection in rejections.drain() { reportException(rejection) }
             }
@@ -429,8 +503,7 @@ final class ScriptBridge {
         workers?.close()
         workers = nil
         pendingLoad = nil
-        scriptLoader.cancelAll()
-        imageRequests.close()
+        loader.cancelAll()
         mutationObservers.close()
         intersectionObservers.close()
         resizeObservers.close()
@@ -446,7 +519,7 @@ final class ScriptBridge {
         let name = name.asciiLowercased
         updateContentHandler(name, on: node)
         if node.tag == "img", node.namespace == .html,
-            name == "src" || name == "srcset" || (name == "sizes" && node["srcset"] != nil)
+            name == "src" || name == "srcset" || name == "sizes" || name == "loading"
         {
             imageRequests.sourceDidChange(node)
         }
@@ -459,11 +532,30 @@ final class ScriptBridge {
         }
     }
 
-    func viewportDidResize(from previous: CGSize?) -> Bool {
+    /// Coalesce changes until the document gets a turn. Even without event
+    /// listeners the commit can select new images for this viewport or scale.
+    func mediaEnvironmentDidChange(resizedFrom previous: CGSize?, preferencesChanged: Bool = false) {
         let width = viewportWidth
-        let widthChanged = Double(previous?.width ?? 0) != width
-        let changed = widthChanged ? mediaQueryLists.filter { $0.update(width: width) } : []
-        if previous != nil {
+        if previous?.width != CGFloat(width) || preferencesChanged {
+            let preferences = preferencesChanged ? policy.mediaPreferences : nil
+            for list in mediaQueryLists { list.update(width: width, preferences: preferences) }
+        }
+        if resizeFrom == nil, eventListeners.observes("resize") { resizeFrom = previous }
+        guard !mediaUpdateQueued else { return }
+        guard
+            resizeFrom != nil || mediaQueryLists.contains(where: \.hasChange)
+                || imageRequests.hasResponsiveImages
+        else { return }
+        mediaUpdateQueued = true
+        timers.queueTask(for: document) { [weak self] _ in self?.dispatchMediaChanges() }
+    }
+
+    private func dispatchMediaChanges() {
+        mediaUpdateQueued = false
+        let previous = resizeFrom
+        resizeFrom = nil
+        let changed = mediaQueryLists.filter { $0.takeChange() }
+        if let previous, previous != clientGeometry?.viewport?.size {
             do {
                 try windowTarget.dispatchEvent(DOMEvent(type: "resize"))
             } catch {
@@ -480,10 +572,6 @@ final class ScriptBridge {
                 reportException(error)
             }
         }
-        let requiresLayout = needsLayout || styleAttributesChanged
-        needsLayout = false
-        styleAttributesChanged = false
-        return requiresLayout
     }
 
     func appendMediaQueryList(_ list: ScriptMediaQueryList) {
@@ -499,8 +587,8 @@ final class ScriptBridge {
         return bind(node, to: object)
     }
 
-    func createHTMLDocument(title: String?, origin: HTTPOrigin?) -> JSValue {
-        return bind(Node.htmlDocument(title: title), origin: origin)
+    func wrapNewDocument(_ node: Node, origin: HTTPOrigin?) -> JSValue {
+        bind(node, origin: origin)
     }
 
     func parseHTMLDocument(_ source: String) -> JSValue {
@@ -571,27 +659,21 @@ final class ScriptBridge {
         if node.isElement { installElementCollections(on: object, scope: node) }
         installNodeOperations(on: object, node: node)
         if node.tag == "#document" {
+            node.installControlValidators()
             installDocument(on: object, for: node, origin: origin, address: address)
             return .object(object)
-        }
-        if node.tag == "#doctype" { return .object(object) }
-        let setText: (JSValue) -> Void = { [weak self] value in
-            let text = value.description
-            if node.tag == "style" {
-                self?.authorSheets.resetRules(in: node)
-                self?.styleSheetObjects[ObjectIdentifier(node)] = nil
-            }
-            let previous = node.children
-            node.textContent = text
-            self?.invalidateLayout(changingChildrenOf: node, previous: previous)
-        }
-        if node.htmlInterface != .webHTMLScriptElement {
-            object.defineAccessor("textContent", getter: { .string(node.textContent) }, setter: setText)
         }
         guard node.isElement else { return .object(object) }
         if node.isStyleSheetOwner {
             if node.namespace == .html {
-                object.defineAccessor("innerText", getter: { .string(node.textContent) }, setter: setText)
+                object.defineThrowingAccessor(
+                    "innerText",
+                    getter: { .domString(node.domTextContent) },
+                    setter: { [weak self] value in
+                        guard let self else { return }
+                        try setTextContent(context.domString(value), on: node)
+                    }
+                )
             }
             installStyleSheet(on: object, node: node)
         }
@@ -702,7 +784,7 @@ extension ScriptBridge: JSHostObjectCache {
         resizeObservers.visitActiveNodes(retainTree)
         eventListeners.visitActiveNodes(retainTree)
         audio.visitActiveNodes(retainTree)
-        scriptLoader.visitPendingNodes(retainTree)
+        loader.visitPendingNodes(retainTree)
         imageRequests.visitPendingNodes(retainTree)
     }
 
@@ -733,7 +815,7 @@ extension Node {
         case "class", "style", "id", "name", "slot", "is", "part", "exportparts",
             "hidden", "inert", "contenteditable", "tabindex", "autofocus", "disabled",
             "dir", "lang", "title", "role", "width", "height",
-            "colspan", "rowspan", "span", "cellspacing", "valign",
+            "colspan", "rowspan", "span",
             "popover", "draggable", "accesskey", "translate", "form":
             return false
         default: return true

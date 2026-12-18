@@ -387,7 +387,8 @@ public final class LayoutEngine {
                 by: CGVector(
                     dx: overflow.allowsWheelX ? remaining.dx : 0,
                     dy: overflow.allowsWheelY ? remaining.dy : 0
-                )
+                ),
+                wheel: true
             )
             if movement.dx != 0 { remaining.dx = 0 }
             if movement.dy != 0 { remaining.dy = 0 }
@@ -408,10 +409,16 @@ public final class LayoutEngine {
         return target
     }
 
-    private func scroll(_ port: ScrollPort, by delta: CGVector) -> CGVector {
+    private func scroll(_ port: ScrollPort, by delta: CGVector, wheel: Bool = false) -> CGVector {
         guard delta.dx.isFinite, delta.dy.isFinite, delta != .zero else { return .zero }
-        let previous = port.box.scrollOffset
-        return scroll(port.box, to: CGPoint(x: previous.x + delta.dx, y: previous.y + delta.dy))
+        let previous = wheel ? port.box.wheelOffset : port.box.scrollOffset
+        let point = CGPoint(x: previous.x + delta.dx, y: previous.y + delta.dy)
+        let movement = scroll(port.box, to: point, wheel: wheel)
+        guard wheel else { return movement }
+        // A fractional wheel movement belongs to this port even before its
+        // visible offset changes. Only chain axes that reached their limit.
+        let next = port.box.wheelOffset
+        return CGVector(dx: next.x - previous.x, dy: next.y - previous.y)
     }
 
     package func scroll(_ client: ClientBox, to point: CGPoint) -> Bool {
@@ -419,11 +426,11 @@ public final class LayoutEngine {
         return scroll(box, to: point) != .zero
     }
 
-    private func scroll(_ box: Box, to point: CGPoint) -> CGVector {
+    private func scroll(_ box: Box, to point: CGPoint, wheel: Bool = false) -> CGVector {
         let previous = box.scrollOffset
-        let next = box.clampedOffset(point)
+        box.setScrollOffset(point, wheel: wheel)
+        let next = box.scrollOffset
         guard next != previous else { return .zero }
-        box.scrollOffset = next
         engine.scrollGeometry = nil
         engine.scrollOffsets[box.node] = next
         textIndex = nil
@@ -650,7 +657,7 @@ final class Box {
     var display: String
     var font: CTFont { fontCascade.primary }
     private(set) var fontCascade: FontCascade
-    private let scale: Double
+    let scale: Double
     var fontMetrics: FontMetrics { fontCascade.metrics(scale: scale) }
     let rootFontSize: Double
     var zeroAdvance: Double { fontCascade.zeroAdvance }
@@ -711,6 +718,8 @@ final class Box {
     let overflow: Overflow
     var overflowExtent = CGSize.zero
     var scrollOffset = CGPoint.zero
+    /// Retain subpixel wheel input between events without shifting painted content.
+    var wheelOffset = CGPoint.zero
     var textGeometry: TextControlGeometry?
     /// First baseline exported by a flex formatting context for inline layout.
     var firstFlexBaseline: Double?
@@ -821,7 +830,7 @@ final class Box {
                 percentagesAreAuto: percentagesAreAuto
             )
         else { return nil }
-        guard node.tag == "iframe" else { return size }
+        guard node.tag == "img" || node.tag == "iframe" else { return size }
         return borderBoxLength(size, extra: extra)
     }
 
@@ -1035,7 +1044,8 @@ final class Engine {
     }
 
     func reflow(_ box: Box, parent: Box? = nil, rebuilding element: Node? = nil) -> Box {
-        if box.node === element || box.hasViewportTypography || box.childrenBeforeFlattening != nil {
+        let flattened = box.childrenBeforeFlattening != nil
+        if box.node === element || (element == nil && (box.hasViewportTypography || flattened)) {
             return build(box.node, parent: parent)
         }
         box.viewport = viewport
@@ -1045,9 +1055,16 @@ final class Engine {
         box.textSources.removeAll(keepingCapacity: true)
         box.interactionFragments.removeAll(keepingCapacity: true)
         box.decoratedInlines.removeAll(keepingCapacity: true)
+        // Text-only reflow keeps the viewport and cascade. Visit the original
+        // children so even a boxless target is found with its inherited style.
+        if let original = box.childrenBeforeFlattening {
+            box.children = original
+            box.childrenBeforeFlattening = nil
+        }
         for index in box.children.indices {
             box.children[index] = reflow(box.children[index], parent: box, rebuilding: element)
         }
+        if flattened { prepareFormattingChildren(of: box) }
         return box
     }
 
@@ -1096,14 +1113,18 @@ final class Engine {
                 box.hasViewportTypography = box.hasViewportTypography || generated.hasViewportTypography
             }
         }
-        // CSS Display §2.5. Generate children (including pseudo-elements)
-        // with their own inherited style before removing boxless wrappers.
+        prepareFormattingChildren(of: box)
+        return box
+    }
+
+    // CSS Display §2.5. Generate children (including pseudo-elements)
+    // with their own inherited style before removing boxless wrappers.
+    private func prepareFormattingChildren(of box: Box) {
         if box.children.contains(where: { $0.display == "contents" }) {
             box.childrenBeforeFlattening = box.children
             box.children = box.children.flatMap { $0.display == "contents" ? $0.children : [$0] }
         }
         if box.display != "contents" { fixupTableChildren(of: box) }
-        return box
     }
 
     private func hasViewportTypography(_ cascaded: [String: String]) -> Bool {
@@ -1398,6 +1419,8 @@ final class Engine {
             preferred = iframeViewportSize.width
         } else if box.isTable {
             preferred = tableWidth(box, width: avail)
+        } else if box.isGrid {
+            preferred = preferredGridWidth(of: box, width: avail, constraint: .maxContent)
         } else if box.isFlex {
             preferred = preferredFlexWidth(
                 of: box,
@@ -1454,7 +1477,9 @@ final class Engine {
         }
         let available = max(0, width - box.extras.width)
         var content = 0.0
-        if box.isFlex {
+        if box.isGrid {
+            content = preferredGridWidth(of: box, width: available, constraint: .minContent)
+        } else if box.isFlex {
             content = preferredFlexWidth(
                 of: box,
                 width: available,

@@ -9,7 +9,8 @@ extension ScriptBridge {
         "blur", "focus", "keydown", "keypress", "keyup", "load", "resize",
         "auxclick", "dblclick", "mousedown", "mouseenter", "mouseleave", "mousemove", "mouseout",
         "mouseover", "mouseup",
-        "beforeinput", "input", "change", "click", "reset", "formdata", "select", "selectionchange", "scroll",
+        "beforeinput", "input", "change", "click", "reset", "invalid", "submit", "formdata", "select",
+        "selectionchange", "scroll",
         "copy", "cut", "paste", "slotchange",
         "compositionstart", "compositionupdate", "compositionend",
     ]
@@ -90,9 +91,6 @@ extension ScriptBridge {
     }
 
     private func reportHandlerSyntaxError(_ message: String) {
-        guard !reportingHandlerError else { return }
-        reportingHandlerError = true
-        defer { reportingHandlerError = false }
         let info = ScriptErrorInfo(
             message: "SyntaxError: " + message,
             filename: location.url.absoluteString,
@@ -101,7 +99,7 @@ extension ScriptBridge {
         )
         do {
             let error = try context.rejectionValue(for: JSError.syntax(message))
-            if try events.dispatchError(info, on: window, error: error) {
+            if try dispatchWindowError(info, error: error) {
                 reportHandlerDiagnostic(.scriptSyntaxFailure)
             }
         } catch {
@@ -117,7 +115,9 @@ extension ScriptBridge {
             }
             return bridge.handlerTarget(type, on: node)
         }
-        for type in Self.globalEventHandlerTypes {
+        let types =
+            document ? Self.globalEventHandlerTypes + ["visibilitychange"] : Self.globalEventHandlerTypes
+        for type in types {
             interface.accessor(
                 "on" + type,
                 get: { [weak self] receiver in

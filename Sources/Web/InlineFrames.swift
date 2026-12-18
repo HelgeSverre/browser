@@ -79,11 +79,12 @@ final class InlineFrameDocument {
             scripting: false,
             navigationContext: parent.navigationContext,
             inlineFrameContext: context,
+            visibility: parent.visibility,
             inheritedBaseURL: inheritedBaseURL
         )
         page.activateWindow()
         page.updatePreferences(parent.displayPreferences)
-        page.prepareInlineFrameDocument()
+        page.prepareInlineFrameDocument(inheriting: parent, element: element)
     }
 
     private func canLoad(_ url: URL) -> Bool {
@@ -161,6 +162,7 @@ final class InlineFrameDocument {
             scripting: parent.permitsScripting,
             viewport: viewport ?? initialViewport(),
             screen: parent.screenMetrics,
+            visibility: parent.visibility,
             now: parent.frameClock
         )
     }
@@ -178,6 +180,7 @@ final class InlineFrameDocument {
             page.activateWindow()
             page.updateScreen(parent.screenMetrics)
             page.updatePreferences(parent.displayPreferences)
+            page.updateVisibility(hidden: parent.visibility.hidden)
             layout = nil
             painted = nil
             scroll = 0
@@ -278,12 +281,27 @@ extension Page {
 
     /// The provisional document can paint local styles before embedding
     /// policies exist. Scripted srcdoc uses the navigation path once they do.
-    func prepareInlineFrameDocument() {
+    func prepareInlineFrameDocument(inheriting parent: Page, element: Node) {
         let elements = document.descendants
         authorSheets.begin(elements)
         for element in elements where element.tag == "style" {
             authorSheets.activate(element)
         }
+        // Initial about:blank and scriptless srcdoc may never install a bridge.
+        // They still have an inherited fetch client, including container policy.
+        guard let creator = parent.scripts?.policy ?? parent.framePolicy,
+            !inlineFrameContext.sandboxedOrigin
+        else { return }
+        var policy = creator.inheritedByFrame(ancestors: inlineFrameContext.ancestorURLs)
+        policy.blobURLs = creator.blobURLs
+        policy.network = creator.network?.snapshot()
+        if let network = policy.network {
+            let inherited = network.clientHints.policy?.inherited(for: url, allow: element["allow"], src: url)
+            network.clientHints.policy = ClientHintPolicy(url: url, inherited: inherited)
+        }
+        for node in elements where node.tag == "meta" { policy.applyParserPolicy(node) }
+        baseHref = elements.firstBaseHref
+        windowDocument.fetchClient.update(url: url, base: linkBaseURL, policy: policy)
     }
 
     func activateWindow() {

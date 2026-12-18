@@ -10,12 +10,15 @@ struct NodeInterfaces {
     let documentFragment: JSObject
     private let shadowRoot: JSObject
     private let document: JSObject
+    private let xmlDocument: JSObject
     private let element: JSObject
     let html: JSObject
     let unknownHTML: JSObject
     private let svg: SVGInterfaces
     private let mathML: JSObject
     private let text: JSObject
+    private let cdata: JSObject
+    private let instruction: JSObject
     private let comment: JSObject
 
     /// Resolve shared interfaces and their ancestors once. Each realm installs its own objects in this order.
@@ -70,9 +73,9 @@ struct NodeInterfaces {
                         throw JSError.type("Expected a DocumentType")
                     }
                     switch key {
-                    case "publicId": return .string(type.doctypeIdentifiers?.publicID ?? "")
-                    case "systemId": return .string(type.doctypeIdentifiers?.systemID ?? "")
-                    default: return .string(type.data)
+                    case "publicId": return .domString(type.doctypeIdentifiers?.publicID ?? "")
+                    case "systemId": return .domString(type.doctypeIdentifiers?.systemID ?? "")
+                    default: return .domString(type.domData)
                     }
                 }
             }
@@ -88,14 +91,39 @@ struct NodeInterfaces {
             bridge.installGlobalEventHandlers(on: interface, document: true)
             attributes.install(onDocument: interface, in: bridge)
         }
+        xmlDocument = context.installHostInterface("XMLDocument", inheriting: document)
         let characterData = context.installHostInterface("CharacterData", inheriting: node) { interface in
+            bridge.installCharacterData(on: interface)
             bridge.installChildNodeMethods(on: interface, accepting: \.isCharacterData)
             bridge.installElementSiblings(on: interface, accepting: \.isCharacterData)
         }
-        text = context.installHostInterface("Text", inheriting: characterData) {
-            bridge.installAssignedSlot(on: $0, text: true)
+        func constructor(_ name: String, tag: String) -> JSHostInterface {
+            context.installHostInterface(name, length: 0, inheriting: characterData) {
+                [weak bridge] object, arguments in
+                guard let bridge else { return }
+                let data: DOMString
+                switch arguments.first {
+                case nil, .undefined?: data = ""
+                case let value?: data = try bridge.context.domString(value)
+                }
+                _ = bridge.wrapNewNode(Node(tag: tag, domData: data), using: object)
+            }
         }
-        comment = context.installHostInterface("Comment", inheriting: characterData)
+        let textInterface = constructor("Text", tag: "#text")
+        bridge.installAssignedSlot(on: textInterface, text: true)
+        bridge.installText(on: textInterface)
+        text = textInterface.prototype
+        cdata = context.installHostInterface("CDATASection", inheriting: text)
+        instruction = context.installHostInterface("ProcessingInstruction", inheriting: characterData) {
+            interface in
+            interface.getter("target") { [weak bridge] receiver in
+                guard let target = try bridge?.wrappedNode(from: receiver).processingInstructionTarget else {
+                    throw JSError.type("Expected a ProcessingInstruction")
+                }
+                return .string(target)
+            }
+        }
+        comment = constructor("Comment", tag: "#comment").prototype
         element = context.installHostInterface(
             "Element",
             inheriting: node,
@@ -115,6 +143,7 @@ struct NodeInterfaces {
             configure: {
                 bridge.installGlobalEventHandlers(on: $0)
                 bridge.installDataset(on: $0, namespace: .html)
+                bridge.installNonce(on: $0, namespace: .html)
                 bridge.installOffsets(on: $0)
                 bridge.installClick(on: $0)
             }
@@ -122,6 +151,7 @@ struct NodeInterfaces {
         svg = SVGInterfaces(bridge, inheriting: element)
         mathML = context.installHostInterface("MathMLElement", inheriting: element) {
             bridge.installDataset(on: $0, namespace: .mathML)
+            bridge.installNonce(on: $0, namespace: .mathML)
         }
         var elements = [WebInterface.webHTMLElement: html]
         elements.reserveCapacity(Self.htmlHierarchy.count + 1)
@@ -131,6 +161,7 @@ struct NodeInterfaces {
             }
             return prototype
         }
+        let validityPrototype = bridge.installValidityState()
         for (kind, parent) in Self.htmlHierarchy {
             let inherited = installedPrototype(parent)
             if kind == .webHTMLCanvasElement {
@@ -138,6 +169,14 @@ struct NodeInterfaces {
                 continue
             }
             elements[kind] = context.installHostInterface(kind.rawValue, inheriting: inherited) { interface in
+                switch kind {
+                case .webHTMLButtonElement, .webHTMLFieldSetElement, .webHTMLFormElement,
+                    .webHTMLInputElement,
+                    .webHTMLObjectElement, .webHTMLOutputElement, .webHTMLSelectElement,
+                    .webHTMLTextAreaElement:
+                    bridge.installValidation(interface, kind: kind, validityPrototype: validityPrototype)
+                default: break
+                }
                 switch kind {
                 case .webHTMLButtonElement, .webHTMLFieldSetElement, .webHTMLFormElement,
                     .webHTMLObjectElement, .webHTMLOutputElement, .webHTMLSelectElement:
@@ -188,10 +227,12 @@ struct NodeInterfaces {
 
     func prototype(for node: Node) -> JSObject {
         switch node.tag {
-        case "#document": document
+        case "#document": node.isHTMLDocument ? document : xmlDocument
         case "#doctype": documentType
         case "#document-fragment": node.shadowOptions == nil ? documentFragment : shadowRoot
         case "#text": text
+        case "#cdata-section": cdata
+        case "#processing-instruction": instruction
         case "#comment": comment
         default:
             switch node.namespace {
@@ -203,6 +244,28 @@ struct NodeInterfaces {
             case .other: element
             }
         }
+    }
+}
+
+extension ScriptBridge {
+    func installNonce(on interface: JSHostInterface, namespace: NodeNamespace) {
+        func element(_ bridge: ScriptBridge, _ receiver: JSValue) throws -> Node {
+            let node = try bridge.wrappedElement(from: receiver)
+            guard node.namespace == namespace else { throw JSError.type("Invalid nonce receiver") }
+            return node
+        }
+        interface.accessor(
+            "nonce",
+            get: { [weak self] receiver in
+                guard let self else { return .undefined }
+                return .domString(try element(self, receiver).cryptographicNonce)
+            },
+            set: { [weak self] receiver, value in
+                guard let self else { return }
+                let node = try element(self, receiver)
+                node.cryptographicNonce = try context.domString(value)
+            }
+        )
     }
 }
 

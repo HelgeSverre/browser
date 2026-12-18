@@ -28,8 +28,38 @@ final class ClientHintStoreTests: XCTestCase {
         try await check(other, "https://origin.test/next", sent: false)
         try await check(session, "https://origin.test:8443/next", sent: false)
         try await check(session, "https://sub.origin.test/next", sent: false)
-        try await check(session, "https://origin.test/reset", sent: true)
-        try await check(session, "https://origin.test/next", sent: false)
+        for path in ["reset", "challenge", "attachment"] {
+            try await check(session, "https://origin.test/\(path)", sent: true)
+            // The next request must omit the hint before its response opts in again.
+            try await check(session, "https://origin.test/start", sent: false)
+        }
+    }
+
+    func testCachedClearSiteDataDoesNotRevokeANewerOptIn() async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [HintProtocol.self]
+        let cache = URLCache(memoryCapacity: 1_000_000, diskCapacity: 0)
+        configuration.urlCache = cache
+        let cached = url.deletingLastPathComponent().appending(path: "cached")
+        let fields = [
+            "Cache-Control": "max-age=600", "Clear-Site-Data": "\"clientHints\"",
+            "Accept-CH": "Sec-CH-UA-Bitness",
+        ]
+        let http = HTTPURLResponse(url: cached, statusCode: 200, httpVersion: nil, headerFields: fields)!
+        let data = Data("cached".utf8)
+        cache.storeCachedResponse(CachedURLResponse(response: http, data: data), for: URLRequest(url: cached))
+        let session = BrowserSession(configuration: configuration)
+        _ = try await session.navigate(to: url)
+        let document = try await session.navigate(to: cached)
+        XCTAssertEqual(document.data, data)
+        XCTAssertEqual(document.acceptedClientHints, [arch])
+        let resource = try await session.fetchForScript(cached, from: url)
+        XCTAssertEqual(resource.data, data)
+        let stream = try await session.fetchScriptStream(cached, from: url)
+        let chunk = try await stream.next()
+        XCTAssertEqual(chunk, data)
+        let probe = try await session.navigate(to: url)
+        XCTAssertEqual(probe.data, Data("yes".utf8))
     }
 
     func testValidFieldsReplaceTheOptInAndEmptyFieldsClearIt() {
@@ -108,7 +138,7 @@ final class ClientHintStoreTests: XCTestCase {
 }
 
 private final class HintProtocol: URLProtocol, @unchecked Sendable {
-    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canInit(with request: URLRequest) -> Bool { request.url?.path != "/cached" }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func stopLoading() {}
 
@@ -117,10 +147,13 @@ private final class HintProtocol: URLProtocol, @unchecked Sendable {
         let fields: [String: String] =
             switch url.path {
             case "/start": ["Accept-CH": "Sec-CH-UA-Arch"]
-            case "/reset": ["Clear-Site-Data": "\"clientHints\""]
+            case "/reset", "/challenge": ["Clear-Site-Data": "\"clientHints\""]
+            case "/attachment":
+                ["Content-Disposition": "attachment", "Clear-Site-Data": "\"cache\""]
             default: [:]
             }
-        let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: fields)!
+        let status = url.path == "/challenge" ? 401 : 200
+        let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: fields)!
         let sent = request.value(forHTTPHeaderField: "Sec-CH-UA-Arch") != nil
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: Data((sent ? "yes" : "no").utf8))

@@ -307,6 +307,27 @@ struct WorkerLoadingTests {
         #expect(requests.filter { $0.url?.path == "/dir/missing.js" }.count == 1)
     }
 
+    @Test func dedicatedWorkerRequestsOmitClientHintsWithoutChangingTheCreator() async throws {
+        let page = Page(
+            html: """
+                <meta http-equiv="Accept-CH" content="Sec-CH-UA-Arch">
+                <script>
+                  const worker = new Worker("requests.js");
+                  worker.onmessage = () => fetch("open").then(() => document.title = "done");
+                </script>
+                """,
+            url: document
+        )
+        try await page.prepare(session: session)
+        try await drain(page, until: "done")
+        let requests = WorkerTransport.requests.withLock { $0 }
+        #expect(requests.map { $0.url?.lastPathComponent } == ["requests.js", "empty", "open", "open"])
+        for name in ["Sec-CH-UA", "Sec-CH-UA-Arch"] {
+            #expect(requests.dropLast().allSatisfy { $0.value(forHTTPHeaderField: name) == nil })
+            #expect(requests.last?.value(forHTTPHeaderField: name) != nil)
+        }
+    }
+
     @Test func workerFetchUsesItsResponseURLAndPolicy() async throws {
         let page = try await load(
             """
@@ -1340,8 +1361,9 @@ private final class WorkerTransport: URLProtocol, @unchecked Sendable {
 
     static let requestChecks = reporting(
         """
-          const controller = new AbortController();
-          const original = new Request("./a/../detail", {method: "get", signal: controller.signal,
+          const controller = new AbortController(), fallback = new AbortController();
+          const signal = AbortSignal.any([fallback.signal, controller.signal]);
+          const original = new Request("./a/../detail", {method: "get", signal,
             headers: {"X-Value": "old", Cookie: "private"}});
           if (!(original instanceof Request) || original.method !== "GET" ||
               original.url !== "https://scripts.example.test/dir/detail" || original.mode !== "cors" ||
@@ -1354,7 +1376,8 @@ private final class WorkerTransport: URLProtocol, @unchecked Sendable {
           const token = {};
           const cancelled = fetch(copy).catch(e => e);
           controller.abort(token);
-          if (await cancelled !== token || original.signal.reason !== token || !copy.signal.aborted ||
+          fallback.abort("late");
+          if (await cancelled !== token || original.signal.reason !== token || copy.signal.reason !== token ||
               await fetch(original).catch(e => e) !== token) return "abort";
           const response = await fetch(copy, {signal: null, headers: {"X-Value": "new"},
             credentials: "omit", referrerPolicy: "no-referrer"});
@@ -1623,6 +1646,7 @@ private final class WorkerTransport: URLProtocol, @unchecked Sendable {
                 onmessage = () => postMessage("responsive");
                 """
         case "/dir/request.js": body = Self.requestChecks
+        case "/dir/requests.js": body = "importScripts('empty'); fetch('open').then(() => postMessage(1))"
         case "/dir/wasm.js": body = Self.wasmChecks
         case "/dir/callback.wasm", "/dir/unavailable":
             headers["Content-Type"] = " \tApplication/WASM\t "

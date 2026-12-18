@@ -2,6 +2,7 @@ import DOM
 import Foundation
 import JavaScript
 import Networking
+import Synchronization
 import Testing
 
 @testable import Web
@@ -220,6 +221,60 @@ import Testing
         try await page.prepare(session: BrowserSession())
         #expect(page.title == "xwresetload")
         #expect(page.diagnostics.isEmpty)
+    }
+
+    @Test func callbackExceptionsPreserveTheirValuesAndCanBeCanceled() async throws {
+        let session = BrowserSession()
+        let page = Page(
+            html: """
+                <title>x</title><script>
+                  const marker = new TypeError("sample");
+                  window.onerror = function(message, file, line, column, error) {
+                    if (this === window && error === marker && message.includes("TypeError: sample") &&
+                        file === location.href && line > 0 && column > 0) document.title += "h";
+                    return error === marker;
+                  };
+                  addEventListener("error", event => {
+                    if (event instanceof ErrorEvent && event.isTrusted && event.cancelable &&
+                        event.target === window && !event.bubbles && !event.composed) {
+                      if (event.defaultPrevented && event.error === marker) document.title += "e";
+                      if (event.error === null) {
+                        event.preventDefault();
+                        document.title += "n";
+                      }
+                    }
+                  });
+                  queueMicrotask(() => { throw null });
+                  setTimeout(() => { throw marker });
+                  setTimeout(() => document.title += "t");
+                </script>
+                """,
+            url: url
+        )
+        try await page.prepare(session: session)
+        _ = try await page.runDueTask(session: session)
+        _ = try await page.runDueTask(session: session)
+        #expect(page.title == "xnhet")
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.console.snapshot.isEmpty)
+    }
+
+    @Test func errorsDuringErrorReportingDoNotRedispatchOrReplaceTheOriginal() async throws {
+        let page = Page(
+            html: """
+                <title>x</title><script>
+                  window.onerror = () => { document.title += "e"; throw new Error("inner"); };
+                  document.addEventListener("check", () => { throw new RangeError("outer"); });
+                  document.addEventListener("check", () => document.title += "c");
+                  document.dispatchEvent(new Event("check"));
+                </script>
+                """,
+            url: url
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.title == "xec")
+        #expect(page.console.snapshot.map(\.message) == ["inner", "outer"])
+        #expect(page.console.snapshot.map(\.position?.line) == [2, 3])
     }
 
     @Test func invalidHandlerCanBeReplacedWhileReportingItsSyntaxError() async throws {
@@ -802,6 +857,135 @@ import Testing
         #expect(result == .value("handler,listener,true"))
     }
 
+    @Test func dependentSignalsValidateTheSequenceBeforeChoosingAReason() async {
+        let result = await DedicatedWorkerRuntime().run(
+            """
+            const controller = new AbortController(), reason = {}, log = [];
+            function* sources() {
+              yield controller.signal;
+              controller.abort(reason);
+              yield AbortSignal.abort(null);
+            }
+            const signal = AbortSignal.any(sources());
+            log.push(signal !== controller.signal, signal.reason === reason);
+            function* invalid() {
+              try {
+                yield signal;
+                yield {};
+                log.push("continued");
+              } finally { log.push("closed"); }
+            }
+            try { AbortSignal.any(invalid()); } catch (e) { log.push(e.name); }
+            try { AbortSignal.any({length: 0}); } catch (e) { log.push(e.name); }
+            log.push(AbortSignal.any(new Set()).aborted);
+            log.join()
+            """
+        )
+        #expect(result == .value("true,true,closed,TypeError,TypeError,false"))
+    }
+
+    @Test func dependentSignalsKeepLiveObserversAcrossCollection() throws {
+        let context = JSContext()
+        let events = EventInterfaces(context: context)
+        defer { withExtendedLifetime(events) { context.invalidate() } }
+        weak var tracked: JSObject?
+        context.setHostFunction("track") { arguments in
+            if case .object(let object) = arguments.first { tracked = object }
+            return .undefined
+        }
+        try context.evaluate(
+            """
+            const left = new AbortController(), right = new AbortController(), idle = new AbortController(), log = [];
+            left.signal.onabort = () => { log.push("left"); right.abort("later"); };
+            right.signal.onabort = () => log.push("right");
+            (() => {
+              const first = AbortSignal.any([left.signal, right.signal]);
+              first.onabort = e => log.push("first:" + e.target.reason);
+              const last = AbortSignal.any([first, left.signal, first, idle.signal]);
+              last.addEventListener("abort", e => log.push("last:" + e.target.reason));
+              track(last);
+            })();
+            """
+        )
+        context.collectCycles()
+        #expect(tracked != nil)
+        let order = try autoreleasepool { try context.evaluate("left.abort('one'); log.join()").description }
+        #expect(order == "left,right,first:one,last:one")
+        context.collectCycles()
+        #expect(tracked == nil)
+    }
+
+    @Test func dependentsKeepTimeoutsCreatedDuringArgumentConversion() async throws {
+        let session = BrowserSession()
+        let page = Page(
+            html: """
+                <script>
+                  let yielded = false;
+                  const signal = AbortSignal.any({
+                    [Symbol.iterator]() { return this },
+                    next() {
+                      if (yielded) return {done: true};
+                      yielded = true;
+                      return {value: AbortSignal.timeout(0)};
+                    }
+                  });
+                  const request = new Request('/', {get signal() { return AbortSignal.timeout(0) }});
+                  signal.onabort = () => document.title += 'iterator/' + signal.reason.name;
+                  request.signal.onabort = () => document.title += ' request/' + request.signal.reason.name;
+                </script>
+                """,
+            url: url
+        )
+        try await page.prepare(session: session)
+        page.scripts?.context.collectCycles()
+        while try await page.runDueTask(session: session) != nil {}
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "iterator/TimeoutError request/TimeoutError")
+    }
+
+    @Test func timeoutSignalsUseTheDocumentClockAndStopOnClose() async throws {
+        let clock = Mutex(ContinuousClock.now)
+        let session = BrowserSession()
+        let page = Page(
+            html: """
+                <title>ready</title><script>
+                  const log = [];
+                  for (const value of [-1, Infinity, NaN, 2 ** 53]) {
+                    try { AbortSignal.timeout(value); } catch (e) { log.push(e.name); }
+                  }
+                  const late = AbortSignal.timeout(2 ** 32);
+                  late.onabort = () => document.title = "late";
+                  (() => {
+                    const obsolete = AbortSignal.timeout(1);
+                    obsolete.onabort = () => document.title = "obsolete";
+                    obsolete.onabort = null;
+                  })();
+                  AbortSignal.timeout(-0.5).onabort = () => document.title = log.join();
+                  AbortSignal.any([AbortSignal.timeout("2.9")]).onabort = e => {
+                    const reason = e.target.reason;
+                    document.title = reason.name + ":" + (reason.code === DOMException.TIMEOUT_ERR);
+                  };
+                </script>
+                """,
+            url: url
+        )
+        try await page.prepare(session: session, now: { clock.withLock { $0 } })
+        #expect(page.title == "ready")
+        let bridge = try #require(page.scripts)
+        bridge.context.collectCycles()
+        _ = try await page.runDueTask(session: session)
+        #expect(page.title == "TypeError,TypeError,TypeError,TypeError")
+        #expect(try await page.runDueTask(session: session) == nil)
+        #expect(page.nextTaskDeadline == clock.withLock { $0 + .milliseconds(2) })
+        clock.withLock { $0 += .milliseconds(2) }
+        _ = try await page.runDueTask(session: session)
+        #expect(page.title == "TimeoutError:true")
+        #expect(page.nextTaskDeadline == clock.withLock { $0 + .milliseconds(4_294_967_294) })
+        page.close()
+        #expect(bridge.timers.nextDeadline == nil)
+        #expect(page.diagnostics.isEmpty)
+    }
+
     @Test func abortUsesIntrinsicPrototypesAndChecksReceivers() async throws {
         let page = Page(
             html: """
@@ -867,6 +1051,19 @@ import Testing
     }
 
     @Test(arguments: [
+        """
+        const controller = new AbortController();
+        (() => {
+          const signal = AbortSignal.any([controller.signal]);
+          const listener = () => signal;
+          signal.addEventListener("abort", listener);
+          signal.removeEventListener("abort", listener);
+          signal.onabort = () => signal;
+          signal.onabort = null;
+          signal.addEventListener("other", listener);
+          track(signal);
+        })()
+        """,
         """
         const target = new EventTarget();
         (() => {

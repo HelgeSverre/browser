@@ -2,6 +2,8 @@
 /// of these records retain JavaScript values, source text or environments.
 package struct JSSourcePosition: Sendable {
     package let address: String
+    /// Embedder policy for this evaluation, independent of the display address.
+    package let redactErrors: Bool
     package private(set) var line: Int
     package private(set) var column: Int
 
@@ -15,8 +17,9 @@ package struct JSSourcePosition: Sendable {
         afterCR = scalar == "\r"
     }
 
-    package init(address: String, line: Int = 1, column: Int = 1) {
+    package init(address: String, line: Int = 1, column: Int = 1, redactErrors: Bool = false) {
         self.address = address
+        self.redactErrors = redactErrors
         self.line = line
         self.column = column
     }

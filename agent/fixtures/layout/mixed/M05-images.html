@@ -2,6 +2,7 @@
 <style>
 section > div { display:flex; gap:12px; align-items:center; padding:8px }
 img { background:#e8e9ec }
+#padded img { padding:2px 6px; border:2px solid }
 b { flex:1; padding:8px }
 </style>
 <section title="Intrinsic SVG size"><div><img alt="Sun" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='60'%3E%3Ccircle cx='60' cy='30' r='24' fill='%23B4530A'/%3E%3C/svg%3E"><b>Original</b></div></section>
@@ -11,5 +12,16 @@ b { flex:1; padding:8px }
 <section title="Inline SVG font-relative dimensions and pixel control"><div style="font-size:16px">
 <svg width="2.5em" height="1.5em"><rect width="40" height="24" fill="#2f5fd0"/></svg>
 <svg width="40" height="24"><rect width="40" height="24" fill="#0f7480"/></svg>
+<b></b>
+</div></section>
+<section title="SVG transform list and projected path"><div>
+<svg width="60" height="48" viewBox="0 0 24 24"><path transform="translate(4 2), scale(.75) rotate(90 12 10)" d="M2 2L24 9L4 22Z" fill="#2f5fd0"/></svg>
+<svg width="60" height="48" viewBox="0 0 24 24"><path d="M19 2L13.75 18.5L4 3.5Z" fill="#2f5fd0"/></svg>
+<b></b>
+</div></section>
+<section title="Padded image dimensions from HTML, CSS and border-box HTML"><div id="padded">
+<img alt="Block" width="64" height="32" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='64' height='32'%3E%3Crect width='64' height='32' fill='%232f5fd0'/%3E%3C/svg%3E">
+<img alt="Block" style="width:64px;height:32px" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='64' height='32'%3E%3Crect width='64' height='32' fill='%232f5fd0'/%3E%3C/svg%3E">
+<img alt="Block" width="64" height="32" style="box-sizing:border-box" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='64' height='32'%3E%3Crect width='64' height='32' fill='%232f5fd0'/%3E%3C/svg%3E">
 <b></b>
 </div></section>

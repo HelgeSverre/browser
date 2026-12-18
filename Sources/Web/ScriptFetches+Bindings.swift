@@ -31,11 +31,24 @@ extension ScriptFetches {
             bodyPrototypes: bodyPrototypes,
             settings: settings
         )
-        let fetch = context.makeHostFunction("fetch", length: 1) {
+        let fetch = makeFetch(in: context, referrerPolicy: referrerPolicy, settings: settings)
+        context.setGlobal("fetch", value: .object(fetch))
+    }
+
+    /// A same-origin WindowProxy supplies another document's request settings.
+    /// All script-facing values still belong to this interpreter.
+    func makeFetch(
+        in context: JSContext,
+        referrerPolicy: ReferrerPolicy? = nil,
+        client: WindowFetchClient? = nil,
+        settings: @escaping () throws -> ScriptRequest.Settings
+    ) -> JSObject {
+        context.makeHostFunction("fetch", length: 1) {
             [weak self, weak events, weak context] arguments in
-            guard let self, let context, let events else { return .undefined }
+            guard let self, let context, let events, let streams else { return .undefined }
             let promise = try context.makePromise()
             do {
+                if let client, !client.isActive { throw JSError.type("The document is no longer active") }
                 let request = try ScriptRequest(
                     arguments,
                     in: context,
@@ -43,19 +56,19 @@ extension ScriptFetches {
                     streams: streams,
                     settings: settings
                 )
-                let client = settings()
+                let environment = try settings()
                 try request.start(
                     promise,
                     with: self,
                     in: context,
-                    settings: client,
-                    defaultPolicy: referrerPolicy ?? client.policy.referrerPolicy
+                    settings: environment,
+                    defaultPolicy: referrerPolicy ?? environment.policy.referrerPolicy,
+                    owner: client
                 )
             } catch {
                 try context.reject(promise, because: error)
             }
             return promise.value
         }
-        context.setGlobal("fetch", value: .object(fetch))
     }
 }

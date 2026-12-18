@@ -38,7 +38,11 @@ package struct ClientHintStore {
 
     /// Client Hints Infrastructure §§3.2–3.3. Only a top-level navigation can
     /// replace the opt-in. The caller limits restarts across the redirect chain.
-    mutating func update(from response: Response, sent request: URLRequest, available: Set<ClientHint>)
+    mutating func update(
+        from response: Response,
+        sent request: URLRequest,
+        available: @autoclosure () -> Set<ClientHint>
+    )
         -> Bool
     {
         guard let origin = key(for: response.url), let url = request.url, key(for: url) == origin,
@@ -51,6 +55,7 @@ package struct ClientHintStore {
         guard request.httpMethod == "GET" || request.httpMethod == "HEAD",
             let critical = Self.parse(response.headerValues(for: "Critical-CH"))
         else { return false }
+        let available = available()
         return critical.contains { hint in
             accepted.contains(hint) && !previous.contains(hint) && available.contains(hint)
                 && !hint.isDefault && request.value(forHTTPHeaderField: hint.rawValue) == nil
@@ -62,7 +67,14 @@ package struct ClientHintStore {
     @discardableResult
     mutating func clearIfRequested(by response: Response) -> Bool {
         let fields = response.headerValues(for: "Clear-Site-Data")
-        guard !fields.isEmpty, let origin = key(for: response.url) else { return false }
+        guard !fields.isEmpty, let origin = key(for: response.url), Self.requestsClear(fields) else {
+            return false
+        }
+        entries.removeValue(forKey: origin)
+        return true
+    }
+
+    static func requestsClear(_ fields: [String]) -> Bool {
         // RFC 9110 §5.6.4 quoted-string. A malformed value invalidates the list.
         let quotedString = #/"(?:[\x09\x20-\x21\x23-\x5B\x5D-\x7E\x80-\xFF]|\\[\x09\x20-\x7E\x80-\xFF])*"/#
         var clear = false
@@ -76,7 +88,6 @@ package struct ClientHintStore {
                 }
             }
         }
-        if clear { entries.removeValue(forKey: origin) }
         return clear
     }
 }

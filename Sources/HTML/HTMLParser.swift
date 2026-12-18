@@ -346,7 +346,11 @@ struct Tokenizer {
                 value = decodeCharacterReferences(in: consumeAttributeValue(), inAttribute: true)
             }
             // First attribute wins, as required for duplicate HTML attributes.
-            if attributes[attributeName] == nil { attributes[attributeName] = value }
+            if attributes[attributeName] == nil {
+                attributes[attributeName] = value
+            } else {
+                attributes.hadDuplicateAttribute = true
+            }
         }
 
         guard !incomplete, !name.isEmpty else { return }

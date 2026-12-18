@@ -7,11 +7,26 @@ import ImageIO
 import JavaScript
 import Layout
 import Networking
+import Synchronization
 
 /// Page-local resources and DOM. No device state or global browsing history.
 public final class Page {
+    /// Navigations can finish in a different tab state than they started in.
+    /// A new realm samples this shared state once, before its first script.
+    /// Standalone pages and conformance harnesses start in the foreground.
+    package final class Visibility: Sendable {
+        private let state = Mutex(false)
+        package init() {}
+        package var hidden: Bool {
+            get { state.withLock { $0 } }
+            set { state.withLock { $0 = newValue } }
+        }
+    }
+
+    let visibility: Visibility
+    private var requestedHidden = false
     public let document: Node
-    private let location: DocumentLocation
+    let location: DocumentLocation
     public var url: URL { location.url }
     private var inheritedBaseURL: URL? { location.inheritedBaseURL }
     var baseHref: String?
@@ -28,17 +43,22 @@ public final class Page {
     var sessionStorage: LocalStorage { inlineFrameContext.sessionStorage ?? history.sessionStorage }
     public let navigationContext: NavigationContext
     private let scriptingEnabled: Bool
-    private let interaction: DocumentInteraction
+    let interaction: DocumentInteraction
     let audio = DocumentAudio()
     // Native observers can subscribe before script and frame loads start dispatching events.
     private(set) lazy var windowTarget = DOMEventTarget()
     private(set) var scripts: ScriptBridge?
     private(set) var clientGeometry: ClientGeometry?
     private var formControlsChanged = false
-    private var promptResources: Resources?
+    private let loader = DocumentLoader()
+    private var imageUpdate: ContinuousClock.Instant?
     private(set) var navigation: DocumentNavigation?
     public private(set) var diagnostics: [PageDiagnostic] = []
+    /// Diagnostic categories are deduplicated. An uncaught script exception
+    /// must not mask a separate failure in the host.
+    package private(set) var hasHostRuntimeFailure = false
     package private(set) var console = PageConsole()
+    private(set) var documentNetwork: DocumentNetwork?
     private var runtimeFailures: [PageDiagnostic.RuntimeFailure] = []
     let authorSheets: DocumentStyleSheets
     public var styles: String { authorSheets.current.text }
@@ -51,6 +71,8 @@ public final class Page {
 
     private var parsedAuthorSheets: [ObjectIdentifier: (css: String, sheet: ParsedAuthorStyleSheet)] = [:]
     private var linkedSheetPreparation: LinkedSheetPreparation?
+    private(set) var displayPreferences: ClientHintPreferences?
+    private var mediaPreferences: MediaPreferences { displayPreferences?.mediaPreferences ?? .init() }
     private var composedSheet: (inputs: [SheetCacheKey], sheet: StyleSheet)?
     private var shadowSheets: [[String]: StyleSheet] = [:]
     package private(set) var authorSheetParseCount = 0
@@ -65,6 +87,7 @@ public final class Page {
     private(set) var permitsScripting = false
     private(set) var permitsForms = true
     var plannedSubmissions = [PlannedSubmission]()
+    var firingSubmissionEvents = Set<ObjectIdentifier>()
     private(set) var sandboxedOrigin = false
     private(set) var frameClock: @Sendable () -> ContinuousClock.Instant = { .now }
     private var timeline = DocumentTimeline()
@@ -86,7 +109,13 @@ public final class Page {
             let sheet =
                 active[sources] ?? shadowSheets[sources]?.resized(to: viewportWidth)
                 ?? LayoutEngine.styleSheet(
-                    authorSources: sources,
+                    authorSheets: sources.map {
+                        StyleSheet.parseAuthorSheet(
+                            $0,
+                            viewportWidth: viewportWidth,
+                            preferences: mediaPreferences
+                        )
+                    },
                     scriptingEnabled: scriptingEnabled,
                     viewportWidth: viewportWidth
                 )
@@ -139,7 +168,12 @@ public final class Page {
             }
             let sheet =
                 linkedSheetPreparation?.sheet(for: input, unsupported: report)
-                ?? StyleSheet.parseAuthorSheet(input.css, viewportWidth: viewportWidth, unsupported: report)
+                ?? StyleSheet.parseAuthorSheet(
+                    input.css,
+                    viewportWidth: viewportWidth,
+                    preferences: mediaPreferences,
+                    unsupported: report
+                )
             parsedAuthorSheets[input.identifier] = (input.css, sheet)
             authorSheetParseCount += 1
             return sheet
@@ -235,8 +269,9 @@ public final class Page {
         return timeline.computedStyle(for: node, pseudo: pseudoElement, base: inherited)
     }
     public private(set) var images: [String: DecodedImage] = [:]
-    private var responsiveImages: [ResponsiveImage: DecodedImage] = [:]
-    private var decodedImages: [URL: DecodedImage] = [:]
+    private var responsiveImages: [ObjectIdentifier: DecodedImage] = [:]
+    private var decodedImages: [ImageResource<URL>: DecodedImage] = [:]
+    private var imageVariants: [ImageResource<String>: DecodedImage] = [:]
     public private(set) var icon: CGImage?
     private var documentIcons: DocumentIcons?
     package var iconUpdates: AsyncStream<CGImage?>? { documentIcons?.updates }
@@ -287,8 +322,10 @@ public final class Page {
         scripting: Bool,
         navigationContext: NavigationContext,
         inlineFrameContext: InlineFrameContext,
+        visibility: Visibility = Visibility(),
         inheritedBaseURL: URL? = nil
     ) {
+        self.visibility = visibility
         self.document = HTMLParser.parse(html, scriptingEnabled: scripting)
         authorSheets = DocumentStyleSheets(document: document)
         interaction = DocumentInteraction(document: document)
@@ -304,6 +341,12 @@ public final class Page {
                 sandboxed: inlineFrameContext.sandboxedOrigin
             )
         )
+        location.windowDocument = windowDocument
+        interaction.notifyActivation = { [weak self] input in
+            guard let self else { return }
+            windowDocument.notifyActivation(input, at: frameClock())
+        }
+        document.installControlValidators()
         document.selectorStateDidChange = { [weak self] requiresLayout in
             self?.clientGeometry?.invalidate()
             if requiresLayout { self?.formControlsChanged = true }
@@ -323,10 +366,44 @@ public final class Page {
         return style["display"] != "contents" && !["hidden", "collapse"].contains(style["visibility"])
     }
 
+    static func initialBlank(window: WindowIdentity, creator: ScriptBridge, request: WindowOpenRequest)
+        -> sending Page
+    {
+        // A new top-level traversable without an opener has no creator
+        // document. The later navigation still uses the caller's request.
+        let opener = request.noopener ? nil : creator
+        let base = opener.map { $0.documentBaseURL.flatMap { URL(string: $0.href) } ?? request.source }
+        let page = Page(
+            html: "",
+            url: request.initialURL,
+            scripting: true,
+            navigationContext: .sameSite,
+            inlineFrameContext: .root,
+            inheritedBaseURL: base
+        )
+        var history = NavigationHistory(opener: opener?.location.history)
+        history.commit(request.initialURL)
+        page.location.history = history
+        page.windowDocument = WindowDocument(
+            window: window,
+            origin: opener?.windowDocument.origin ?? page.windowDocument.origin,
+            initialHref: request.initialHref
+        )
+        page.location.windowDocument = page.windowDocument
+        if let opener, let base {
+            page.windowDocument.fetchClient.update(url: request.source, base: base, policy: opener.policy)
+        }
+        page.activateWindow()
+        return page
+    }
+
     deinit { close() }
 
     /// Detach document-owned listeners and release the script realm on replacement.
     public func close() {
+        documentNetwork = nil
+        document.submitForm = nil
+        plannedSubmissions.removeAll()
         linkedSheetPreparation = nil
         documentIcons?.close()
         documentIcons = nil
@@ -336,12 +413,14 @@ public final class Page {
         preparedLayout = nil
         images.removeAll()
         decodedImages.removeAll()
+        imageVariants.removeAll()
         responsiveImages.removeAll()
         audio.close()
         computedStyles.removeAll()
         hiddenStyleRoots.removeAll()
         console.close()
-        promptResources = nil
+        imageUpdate = nil
+        if scripts == nil { loader.cancelAll() }
         windowDocument.window.detach(windowDocument)
         scripts?.close()
         scripts = nil
@@ -385,8 +464,19 @@ public final class Page {
         }
     }
 
-    private var imageProvider: (Node) -> DecodedImage? {
-        { [responsiveImages] node in ResponsiveImage(node).flatMap { responsiveImages[$0] } }
+    private var imageProvider: LayoutEngine.ImageProvider {
+        { [responsiveImages, mediaPreferences] node, viewport in
+            let image = responsiveImages[ObjectIdentifier(node)]
+            guard node.parent?.tag == "picture" else { return (image, nil) }
+            // Source eligibility is independent of the final density. Layout
+            // needs the selected size hints before auto widths can be measured.
+            let selected = ResponsiveImage(node)?.select(
+                for: LayoutViewport(size: viewport),
+                preferences: mediaPreferences,
+                autoWidth: nil
+            )
+            return (image, selected?.dimensions)
+        }
     }
 
     private func layoutTree(for viewport: LayoutViewport) -> PreparedLayout {
@@ -497,6 +587,7 @@ public final class Page {
         scripting: Bool = true,
         viewport: LayoutViewport? = nil,
         screen: ScreenMetrics? = nil,
+        preferences: ClientHintPreferences? = nil,
         downloadFolder: URL? = nil,
         networkLog: NetworkLog? = nil,
         waitingFor completion: LoadCompletion = .interactive,
@@ -510,6 +601,7 @@ public final class Page {
             scripting: scripting,
             viewport: viewport,
             screen: screen,
+            preferences: preferences,
             downloadFolder: downloadFolder,
             networkLog: networkLog,
             history: NavigationHistory(),
@@ -526,9 +618,13 @@ public final class Page {
         scripting: Bool = true,
         viewport: LayoutViewport? = nil,
         screen: ScreenMetrics? = nil,
+        preferences: ClientHintPreferences? = nil,
+        visibility: Visibility = Visibility(),
         downloadFolder: URL? = nil,
         networkLog: NetworkLog? = nil,
         history: NavigationHistory,
+        context: AuxiliaryContext? = nil,
+        auxiliary: AuxiliaryNavigation? = nil,
         submission: FormNavigation? = nil,
         replacing entry: NavigationHistory.Entry? = nil,
         restoring: Bool = false,
@@ -540,7 +636,11 @@ public final class Page {
     ) async throws -> sending Page {
         if let entry, !history.contains(entry) { throw CancellationError() }
         var target = url
-        var navigationSource = source
+        var navigationSource = auxiliary.map { NavigationSource.initiatedBy($0.source) } ?? source
+        var opening = auxiliary
+        if let auxiliary, auxiliary.url != url || context?.isCurrent(auxiliary) != true {
+            throw CancellationError()
+        }
         var form = submission
         var attempt: NetworkLog.Navigation?
         defer { attempt?.abort() }
@@ -551,11 +651,15 @@ public final class Page {
             let page = try await loadDocument(
                 target,
                 source: navigationSource,
+                context: context,
+                auxiliary: opening,
                 form: form,
                 session: session,
                 scripting: scripting,
                 viewport: viewport,
                 screen: screen,
+                preferences: preferences,
+                visibility: visibility,
                 downloadFolder: downloadFolder,
                 progress: progress,
                 preview: target == url ? preview : nil,
@@ -567,6 +671,7 @@ public final class Page {
             )
             try Task.checkCancellation()
             form = nil
+            opening = nil
             switch page.navigation {
             case .none, .traverse: break
             case .submit(let request):
@@ -588,7 +693,16 @@ public final class Page {
             // Commit on the caller's executor after the final suspension, so
             // a cancelled load cannot retire the page the caller still owns.
             try Task.checkCancellation()
-            try attempt?.commit()
+            if let context {
+                try context.commit(
+                    page.windowDocument,
+                    navigation: auxiliary,
+                    log: attempt,
+                    at: page.frameClock()
+                )
+            } else {
+                try attempt?.commit()
+            }
             attempt = nil
             if observeIcons { page.updateIcons(in: page.document.descendants) }
             return page
@@ -598,11 +712,15 @@ public final class Page {
     private static func loadDocument(
         _ url: URL,
         source: NavigationSource,
+        context: AuxiliaryContext?,
+        auxiliary: AuxiliaryNavigation?,
         form: FormNavigation?,
         session: BrowserSession,
         scripting: Bool,
         viewport: LayoutViewport?,
         screen: ScreenMetrics?,
+        preferences: ClientHintPreferences?,
+        visibility: Visibility,
         downloadFolder: URL?,
         progress: @escaping ProgressHandler,
         preview: LoadingPreview?,
@@ -613,7 +731,11 @@ public final class Page {
         waitingFor completion: LoadCompletion
     ) async throws -> sending Page {
         let timeOrigin = ContinuousClock.now
-        let network = DocumentNetwork(navigation: navigation)
+        var hints = ClientHintContext.navigation
+        hints.preferences =
+            preferences ?? .init(dark: false, reducedMotion: false, reducedTransparency: false)
+        if let viewport { hints.setViewport(viewport.size, scale: viewport.scale) }
+        var network = DocumentNetwork(navigation: navigation, hints: hints)
         let initiator: URL? = if case .initiatedBy(let origin) = source { origin } else { nil }
         let inspector = network.source(.document, from: initiator)
         let response: Response
@@ -635,21 +757,33 @@ public final class Page {
             response = try await session.navigate(
                 to: url,
                 source: source,
-                requestPolicy: form.map { submission in ResourceRequestPolicy { submission.allows($0) } },
+                requestPolicy: auxiliary?.requestPolicy
+                    ?? form.map { submission in ResourceRequestPolicy { submission.allows($0) } },
                 downloadFolder: downloadFolder,
                 inspector: inspector,
-                referrerPolicy: form?.referrerPolicy,
+                referrerPolicy: auxiliary?.referrerPolicy ?? form?.referrerPolicy,
                 formPost: form?.post,
-                opaqueInitiator: form?.opaqueInitiator ?? false
+                opaqueInitiator: form?.opaqueInitiator ?? false,
+                clientHints: hints
             )
             if let download = response.download { throw DownloadStarted(download: download) }
         }
         try Task.checkCancellation()
+        network.timing = NavigationTiming(
+            response: response,
+            origin: timeOrigin,
+            source: source,
+            restoring: restoring
+        )
+        var root = InlineFrameContext.root
+        root.window = context?.window(for: response)
         let page = Page(
             html: String(decoding: response.data, as: UTF8.self),
             url: response.url,
             scripting: scripting,
-            navigationContext: response.navigationContext
+            navigationContext: response.navigationContext,
+            inlineFrameContext: root,
+            visibility: visibility
         )
         var provisional = history
         provisional.commit(response.url, replacing: entry, restoring: restoring)
@@ -702,6 +836,7 @@ public final class Page {
     func prepare(
         response: Response,
         inheritedPolicy: ScriptPolicy? = nil,
+        inheritedHints: ClientHintPolicy.Inheritance? = nil,
         session: BrowserSession,
         viewport: LayoutViewport?,
         screen: ScreenMetrics?,
@@ -712,7 +847,19 @@ public final class Page {
         waitingFor completion: LoadCompletion = .interactive,
         now: @escaping @Sendable () -> ContinuousClock.Instant = { .now }
     ) async throws {
-        try await withTaskExecutorPreference(DocumentExecutor.shared) {
+        var network = network
+        if network.timing == nil, response.navigationTiming != nil {
+            network.timing = NavigationTiming(response: response, origin: timeOrigin)
+        }
+        var hints = network.clientHints
+        if inlineFrameContext.ancestorURLs.isEmpty { hints.requested = response.acceptedClientHints }
+        hints.policy = ClientHintPolicy(
+            url: url,
+            permissionsPolicy: response.headerValues(for: "Permissions-Policy"),
+            inherited: inheritedHints
+        )
+        network.clientHints = hints
+        try await withTaskExecutorPreference(DocumentExecutor.shared) { [network] in
             try await prepare(
                 session: session,
                 scripting: scriptingEnabled,
@@ -749,8 +896,11 @@ public final class Page {
         now: @escaping @Sendable () -> ContinuousClock.Instant
     ) async throws {
         close()
+        documentNetwork = network
         // Headless renders use the initial output canvas as a fixed virtual display.
         screenMetrics = screen ?? ScreenMetrics(size: viewport?.size ?? .zero)
+        displayPreferences = network.clientHints.preferences
+        shadowSheets.removeAll()
         viewportWidth = Double(viewport?.size.width ?? 0)
         console = network.console
         let sandboxPolicies = policyHeaders.flatMap(splitCSPPolicies).compactMap {
@@ -760,6 +910,10 @@ public final class Page {
             scriptingEnabled && scripting && sandboxPolicies.allSatisfy { $0.contains("allow-scripts") }
         permitsForms =
             inlineFrameContext.allowsForms && sandboxPolicies.allSatisfy { $0.contains("allow-forms") }
+        document.submitForm = { [weak self] form, trigger in
+            guard let self else { return }
+            performScriptOperation { try planSubmission(form, trigger: trigger) }
+        }
         sandboxedOrigin =
             inlineFrameContext.sandboxedOrigin
             || sandboxPolicies.contains { !$0.contains("allow-same-origin") }
@@ -771,9 +925,18 @@ public final class Page {
                 sandboxed: sandboxedOrigin
             )
         )
+        location.windowDocument = windowDocument
         if inlineFrameContext.window == nil { activateWindow() }
         let elements = document.descendants
-        if permitsScripting || elements.contains(where: { $0.isTextEntryControl || $0.isRangeInput }) {
+        document.hidesNonces = !policyHeaders.isEmpty
+        if document.hidesNonces {
+            for element in elements { element.hideNonce() }
+        }
+        if permitsScripting
+            || elements.contains(where: {
+                $0.isTextEntryControl || $0.isRangeInput || ResponsiveImage($0) != nil
+            })
+        {
             clientGeometry = ClientGeometry(viewport: viewport) { [weak self] viewport in
                 self?.buildLayout(
                     viewport: viewport.size,
@@ -809,6 +972,18 @@ public final class Page {
             )
         policy.network = network
         policy.opaqueOrigin = sandboxedOrigin
+        var hints = network.clientHints
+        hints.isSecureContext = policy.isSecureContext
+        if hints.policy == nil || sandboxedOrigin {
+            hints.policy = ClientHintPolicy(url: url, opaque: sandboxedOrigin)
+        }
+        if let viewport { hints.setViewport(viewport.size, scale: viewport.scale) }
+        network.clientHints = hints
+        let metadata = ClientHintMetadata.capture(
+            elements,
+            isTopLevel: inlineFrameContext.ancestorURLs.isEmpty,
+            isSecureContext: policy.isSecureContext
+        )
         if !sandboxedOrigin {
             policy.blobURLs = session.blobURLs.environment(
                 for: url,
@@ -822,18 +997,27 @@ public final class Page {
         defer { if !prepared { fonts.close() } }
         // Discover hints in parser order, before waiting for blocking stylesheets.
         var discoveryPolicy = policy
+        var sheetSettings = [network.clientHints]
+        discoveryPolicy.network = network.snapshot()
         baseHref = nil
-        var sheets: [ObjectIdentifier: String] = [:]
+        var sheets: [ObjectIdentifier: Resources.SheetRequest] = [:]
         for node in elements {
             switch node.tag {
             case "base" where node.namespace == .html && baseHref == nil:
                 baseHref = node["href"]
             case "meta":
+                if let update = metadata[ObjectIdentifier(node)], let current = discoveryPolicy.network {
+                    let next = current.snapshot()
+                    update.apply(to: &next.clientHints)
+                    discoveryPolicy.network = next
+                    sheetSettings.append(next.clientHints)
+                }
                 discoveryPolicy.applyParserPolicy(node)
             case "link":
-                if let link = DocumentStyleSheets.Link(node) {
-                    sheets[ObjectIdentifier(node)] =
-                        Resources.resolve(link.href, relativeTo: linkBaseURL)?.absoluteString
+                if let link = DocumentStyleSheets.Link(node),
+                    let url = Resources.resolve(link.href, relativeTo: linkBaseURL)
+                {
+                    sheets[ObjectIdentifier(node)] = .init(url: url, settings: sheetSettings.count - 1)
                 }
                 fonts.preloads.discover(
                     node,
@@ -845,7 +1029,7 @@ public final class Page {
             }
         }
         let addresses = Set(sheets.values)
-        let fetched = try await resources.fetch(addresses, kind: .styleSheet).filter {
+        let fetched = try await resources.fetchStyleSheets(addresses, settings: sheetSettings).filter {
             Self.supportsStyleSheet($0.value)
         }
         await progress(.stylesLoaded)
@@ -870,6 +1054,7 @@ public final class Page {
                 }
                 activateStyleSheet(node, externalSheet: externalSheet)
             case "meta":
+                metadata[ObjectIdentifier(node)]?.apply(to: &network.clientHints)
                 if let bridge {
                     bridge.policy.applyParserPolicy(node)
                 } else {
@@ -883,7 +1068,7 @@ public final class Page {
                 }
                 if case .module(let credentials) = script.kind {
                     script.moduleEntry = Result {
-                        try bridge.scriptLoader.prepareEntry(
+                        try bridge.modules.prepareEntry(
                             script,
                             at: linkBaseURL,
                             credentials: credentials,
@@ -892,7 +1077,9 @@ public final class Page {
                     }
                 }
                 if script.deferred {
-                    deferred.append((node, script, bridge.policy))
+                    var atDiscovery = bridge.policy
+                    if !metadata.isEmpty { atDiscovery.network = network.snapshot() }
+                    deferred.append((node, script, atDiscovery))
                 } else {
                     let pending = try await executeParserScript(
                         script,
@@ -906,6 +1093,7 @@ public final class Page {
             }
         }
         try await runTask(using: bridge, session: session) {
+            network.timing?.mark(.domInteractive, at: frameClock())
             bridge?.readyState = .interactive
             try document.dispatchEvent(DOMEvent(type: "readystatechange"))
         }
@@ -913,7 +1101,11 @@ public final class Page {
             let inputs = authorSheets.current.inputs.filter {
                 $0.source?.href != nil && parsedAuthorSheets[$0.identifier]?.css != $0.css
             }
-            linkedSheetPreparation = LinkedSheetPreparation(inputs, viewportWidth: viewportWidth)
+            linkedSheetPreparation = LinkedSheetPreparation(
+                inputs,
+                viewportWidth: viewportWidth,
+                preferences: mediaPreferences
+            )
         }
         defer { linkedSheetPreparation = nil }
         // Parser scripts and the interactive readystatechange handler have
@@ -955,13 +1147,16 @@ public final class Page {
         }
         try await runTask(using: bridge, session: session) {
             if inlineFrameContext.ancestorURLs.isEmpty { network.navigation?.markDOMContentLoaded() }
+            network.timing?.mark(.domContentLoadedEventStart, at: frameClock())
             try document.dispatchEvent(DOMEvent(type: "DOMContentLoaded", bubbles: true))
+            network.timing?.mark(.domContentLoadedEventEnd, at: frameClock())
         }
         await progress(.domReady)
         // Frame load events are observable by the embedding document and must
         // precede its final load event. Meta CSP above has already updated the
         // policy supplied to each child loader.
         framePolicy = bridge?.policy ?? policy
+        windowDocument.fetchClient.update(url: url, base: linkBaseURL, policy: bridge?.policy ?? policy)
         let loadDeadline: ContinuousClock.Instant?
         switch completion {
         case .interactive: loadDeadline = nil
@@ -976,15 +1171,19 @@ public final class Page {
         }
         resources.base = url
         try await loadAssets(using: resources, viewport: viewport, policy: bridge?.policy ?? policy)
-        if let bridge { updateImages(using: bridge) }
+        if let bridge { updateImages(resources: resources, policy: bridge.policy) }
         let complete = { [weak self, weak bridge] in
             guard let self else { return }
+            network.timing?.mark(.domComplete, at: frameClock())
             bridge?.readyState = .complete
             try document.dispatchEvent(DOMEvent(type: "readystatechange"))
             if inlineFrameContext.ancestorURLs.isEmpty { network.navigation?.markLoad() }
+            network.timing?.mark(.loadEventStart, at: frameClock())
             try bridge?.windowTarget.dispatchEvent(DOMEvent(type: "load"), targetOverride: document)
+            network.timing?.mark(.loadEventEnd, at: frameClock())
+            windowDocument.didLoad(at: frameClock())
         }
-        if let bridge, bridge.scriptLoader.delaysLoad || bridge.imageRequests.hasEvents {
+        if let bridge, loader.delaysLoad || loader.images.hasEvents {
             bridge.pendingLoad = (
                 framesReady: { [weak self] in self?.inlineFrames.values.contains(where: \.isLoading) == false
                 },
@@ -996,11 +1195,12 @@ public final class Page {
         startFrameNavigations(using: session)
         if let request = location.takeRequest() { navigation = request }
         if bridge?.location.rejected == true { record(.navigationPolicyRejected) }
-        if permitsScripting && bridge == nil { promptResources = resources }
-        bridge?.scriptLoader.resources = resources
+        if bridge != nil || permitsScripting || loader.images.hasResponsiveImages {
+            loader.resources = resources
+        }
         if let bridge {
-            updateImages(using: bridge)
-            bridge.scriptLoader.startPending(policy: bridge.policy, now: bridge.timers.now)
+            updateImages(resources: resources, policy: bridge.policy)
+            loader.startPending(policy: bridge.policy, now: bridge.timers.now)
         }
         if case .windowLoad = completion, navigation == nil {
             try await waitForLoad(.window, using: session, until: loadDeadline)
@@ -1037,6 +1237,7 @@ public final class Page {
     private func installScripts(policy: ScriptPolicy, session: BrowserSession) throws -> ScriptBridge {
         let bridge = ScriptBridge(
             document: document,
+            loader: loader,
             windowTarget: windowTarget,
             windowDocument: windowDocument,
             authorSheets: authorSheets,
@@ -1054,14 +1255,12 @@ public final class Page {
             },
             workerScriptLoader: workerScriptLoader
         )
+        requestedHidden = visibility.hidden
+        bridge.documentHidden = requestedHidden
         bridge.frameWindow = { [weak self] frame in
             guard let self, frame.root(composed: false) === document else { return nil }
             if inlineFrames[ObjectIdentifier(frame)] == nil { synchronizeDocument() }
             return inlineFrames[ObjectIdentifier(frame)]?.page.windowDocument.window
-        }
-        bridge.submitForm = { [weak self, weak bridge] form in
-            guard let bridge else { return }
-            try self?.planSubmission(form, bridge: bridge)
         }
         func area(_ store: LocalStorage) -> LocalStorage.Area? {
             sandboxedOrigin ? nil : store.area(for: url, ancestors: inlineFrameContext.ancestorURLs)
@@ -1069,7 +1268,7 @@ public final class Page {
         bridge.installStorage(local: area(session.localStorage), session: area(sessionStorage))
         try console.install(in: bridge.context)
         bridge.reportHandlerDiagnostic = { [weak self] in self?.record($0) }
-        bridge.reportException = { [weak self] in self?.recordRuntimeFailure($0) }
+        bridge.reportFailure = { [weak self] in self?.recordRuntimeFailure($0, details: $1, origin: $2) }
         scripts = bridge
         return bridge
     }
@@ -1080,20 +1279,13 @@ public final class Page {
     func consoleBridge(for console: PageConsole) throws -> ScriptBridge? {
         guard self.console === console else { return nil }
         if let scripts { return scripts }
-        guard let resources = promptResources, let framePolicy else { return nil }
+        guard permitsScripting, let resources = loader.resources, let framePolicy else { return nil }
         let bridge = try installScripts(policy: framePolicy, session: resources.session)
         bridge.readyState = .complete
-        bridge.scriptLoader.resources = resources
-        let elements = document.descendants
-        _ = bridge.imageRequests.begin(
-            in: document,
-            elements: elements,
-            viewport: clientGeometry?.viewport,
-            base: bridge.documentBaseURL
-        )
-        refreshResponsiveImages(bridge.imageRequests)
-        bridge.imageRequests.finishInitial(elements, notify: false)
-        promptResources = nil
+        if imageUpdate != nil {
+            imageUpdate = nil
+            bridge.mediaEnvironmentDidChange(resizedFrom: nil)
+        }
         return bridge
     }
 
@@ -1144,6 +1336,20 @@ public final class Page {
     /// After preparation the page may still need document tasks before window.load.
     package var isLoadPending: Bool { scripts?.pendingLoad != nil }
 
+    /// Each active document gets its own task and microtask checkpoint. Keep
+    /// the requested value with the task even if the tab switches back first.
+    package func updateVisibility(hidden: Bool) {
+        if let scripts, requestedHidden != hidden {
+            requestedHidden = hidden
+            scripts.timers.queueTask(for: document) { [weak scripts] _ in
+                guard let scripts else { return }
+                scripts.documentHidden = hidden
+                try scripts.document.dispatchEvent(DOMEvent(type: "visibilitychange", bubbles: true))
+            }
+        }
+        for child in inlineFrames.values { child.page.updateVisibility(hidden: hidden) }
+    }
+
     /// A move to another display can leave every document's viewport unchanged.
     public func updateScreen(_ screen: ScreenMetrics) {
         guard screenMetrics != screen else { return }
@@ -1152,24 +1358,60 @@ public final class Page {
         for child in inlineFrames.values { child.page.updateScreen(screen) }
     }
 
-    /// The embedding surface calls this before reflow so queries and their
-    /// listeners observe the same viewport used for the following paint.
+    /// Update geometry and media matches before reflow. Listener mutations
+    /// are reported by the subsequent document task.
     package func viewportDidResize(
         to size: CGSize,
         scale: Double = 1,
-        scrollbarStyle: ScrollbarStyle = .overlay
+        scrollbarStyle: ScrollbarStyle = .overlay,
+        preferences: ClientHintPreferences? = nil
     ) -> Bool {
-        let previous = clientGeometry?.viewport?.size
+        let previous = clientGeometry?.viewport
+        documentNetwork?.clientHints.setViewport(size, scale: scale)
         clientGeometry?.resize(to: size, scale: scale, scrollbarStyle: scrollbarStyle)
-        if viewportWidth != size.width {
-            viewportWidth = size.width
-            documentIcons?.resize(to: viewportWidth)
-            if let policy = scripts?.policy ?? framePolicy { reconcileFontLinks(policy: policy) }
+        let widthChanged = viewportWidth != size.width
+        viewportWidth = size.width
+        let resizedFrom = previous?.size == size ? nil : previous?.size
+        if updatePreferences(preferences, resizedFrom: resizedFrom) { return true }
+        if widthChanged { updateMediaLinks() }
+        if previous?.size != size || previous?.scale != scale {
+            mediaEnvironmentDidChange(resizedFrom: resizedFrom)
         }
-        guard previous != size, let scripts else { return false }
-        return withScriptCancellation(using: scripts) {
-            scripts.viewportDidResize(from: previous)
+        return false
+    }
+
+    private func mediaEnvironmentDidChange(resizedFrom previous: CGSize?, preferencesChanged: Bool = false) {
+        if let scripts {
+            scripts.mediaEnvironmentDidChange(resizedFrom: previous, preferencesChanged: preferencesChanged)
+        } else if imageUpdate == nil, loader.images.hasResponsiveImages {
+            imageUpdate = frameClock()
         }
+    }
+
+    private func updateMediaLinks() {
+        documentIcons?.resize(to: viewportWidth)
+        if let policy = scripts?.policy ?? framePolicy { reconcileFontLinks(policy: policy) }
+    }
+
+    /// Preference conditions are bound when parsing. Invalidate those sheets
+    /// before listeners measure the document or issue their next request.
+    @discardableResult
+    func updatePreferences(_ values: ClientHintPreferences?, resizedFrom previous: CGSize? = nil) -> Bool {
+        guard let values, displayPreferences != values else { return false }
+        displayPreferences = values
+        documentNetwork?.clientHints.preferences = values
+        linkedSheetPreparation = nil
+        parsedAuthorSheets.removeAll()
+        shadowSheets.removeAll()
+        composedSheet = nil
+        computedStyles.removeAll()
+        hiddenStyleRoots.removeAll()
+        preparedLayout = nil
+        clientGeometry?.invalidate()
+        updateMediaLinks()
+        for child in inlineFrames.values { child.updatePreferences(values) }
+        mediaEnvironmentDidChange(resizedFrom: previous, preferencesChanged: true)
+        return true
     }
 
     package func takeFocusChange() -> FocusChange? {
@@ -1188,7 +1430,9 @@ public final class Page {
     /// Network replies and child timers compete with the document's timers.
     /// Evaluate the next event from each source without keeping a second queue.
     private var nextTask: (source: TaskSource, deadline: ContinuousClock.Instant)? {
-        var next = scripts?.nextTaskDeadline.map { (source: TaskSource.document, deadline: $0) }
+        let documentDeadline =
+            scripts?.nextTaskDeadline ?? imageUpdate ?? loader.nextDeadline(now: frameClock())
+        var next = documentDeadline.map { (source: TaskSource.document, deadline: $0) }
         if let time = timeline.nextPaintDeadline, next.map({ time < $0.deadline }) ?? true {
             next = (.animation, time)
         }
@@ -1269,16 +1513,16 @@ public final class Page {
 
     private func observePendingWork(_ wake: AsyncStream<Void>.Continuation, waitForPaint: Bool) -> Bool {
         documentFonts?.observe(wake)
-        var fetching = documentFonts?.isLoading == true
+        loader.observe(wake)
+        var fetching = documentFonts?.isLoading == true || loader.hasPending
         if let scripts {
             scripts.fetches.observe(wake)
             scripts.windowDocument.inbox.observe { wake.yield() }
             scripts.storageEvents.observe { wake.yield() }
             scripts.workers?.observe(wake)
-            scripts.scriptLoader.observe(wake)
             let hasAudio = audio.observeTasks(wake)
             fetching =
-                fetching || scripts.fetches.hasPending || scripts.scriptLoader.hasPending
+                fetching || scripts.fetches.hasPending
                 || scripts.workers?.hasPending == true || hasAudio
             if waitForPaint {
                 scripts.scrollWake = wake
@@ -1287,6 +1531,7 @@ public final class Page {
                 fetching =
                     fetching || scripts.intersectionObservers.hasTargets || scripts.resizeObservers.hasTargets
                     || scripts.eventListeners.observes("scroll") || scripts.eventListeners.observes("storage")
+                    || windowDocument.window.hasPeers
             }
         }
         for child in inlineFrames.values {
@@ -1420,6 +1665,7 @@ public final class Page {
         var outcome = DocumentInteraction.Result()
         var focus: FocusChange?
         var refreshedLayout: ObjectIdentifier?
+        var imagesNeedLayout = false
         func runDirectTask() throws {
             if let input {
                 audio.activated = input.action.activatesMedia
@@ -1450,7 +1696,11 @@ public final class Page {
                         if node.tag == "link" {
                             try finishStyleSheet(node, result: result, using: bridge)
                         } else if node.tag == "img" {
-                            refreshedLayout = finishImage(node, result: result, using: bridge)
+                            refreshedLayout = finishImage(
+                                node,
+                                result: result,
+                                needsLayout: &imagesNeedLayout
+                            )
                         } else {
                             try executeInsertedScript(node, result: result, using: bridge)
                         }
@@ -1461,9 +1711,19 @@ public final class Page {
             if bridge.location.rejected { record(.navigationPolicyRejected) }
             try await commit(writes, using: bridge, session: session)
             guard scripts === bridge else { return nil }
-        } else {
+        } else if input != nil || arrival != nil || preload != nil {
             try runDirectTask()
             if input != nil { focus = interaction.focus.takeChange() }
+        } else if let resources = loader.resources, let framePolicy {
+            if imageUpdate != nil {
+                imageUpdate = nil
+                imagesNeedLayout = updateImages(resources: resources, policy: framePolicy)
+            } else {
+                _ = try loader.deliver(before: nil, now: frameClock()) { node, result in
+                    refreshedLayout = finishImage(node, result: result, needsLayout: &imagesNeedLayout)
+                }
+            }
+            loader.startPending(policy: framePolicy, now: frameClock)
         }
         if scripts?.needsLayout == true || !plannedSubmissions.isEmpty {
             startFrameNavigations(using: session)
@@ -1478,6 +1738,7 @@ public final class Page {
         let measuredScroll = scrolled && clientGeometry?.hasPresentedLayout != true
         return TaskUpdate(
             needsLayout: arrival != nil || scripts?.needsLayout == true || formControlsChanged
+                || imagesNeedLayout
                 || measuredScroll,
             needsPaint: scrolled || scripts?.needsPaint == true || refreshedLayout != nil
                 || location.pendingScroll != nil,
@@ -1518,8 +1779,8 @@ public final class Page {
             ),
             inlineFrames[ObjectIdentifier(child.element)] === child
         else { return nil }
-        if case .submit(let form) = update.navigation {
-            child.start(parent: self, session: session, submission: form, initialViewport: nil)
+        if let navigation = update.navigation {
+            child.navigate(navigation, parent: self, session: session)
         }
         return TaskUpdate(
             needsLayout: child.updateAfterTask(update),
@@ -1556,15 +1817,18 @@ public final class Page {
         let nodes = document.descendants
         let sheet = styleSheet
         let cssImages = sheet.referencedImages(in: nodes)
-        let requests = scripts?.imageRequests ?? DocumentImages()
+        let requests = loader.images
         let elements = requests.begin(
             in: document,
             elements: nodes,
+            geometry: clientGeometry,
             viewport: viewport,
-            base: scripts?.documentBaseURL
+            base: scripts?.documentBaseURL,
+            resources: resources,
+            policy: policy
         )
-        let sources = cssImages.union(elements)
-        async let imageFiles = resources.fetch(sources, kind: .image)
+        let sources = Set(elements).union(cssImages.map { ImageResource($0) })
+        async let imageFiles = resources.fetchImages(sources)
         guard let fonts = documentFonts else { throw CancellationError() }
         fonts.policy = policy
         let target = viewport ?? LayoutViewport(size: .zero)
@@ -1582,6 +1846,7 @@ public final class Page {
                 scale: target.scale,
                 scrollbarStyle: target.scrollbarStyle,
                 scrollOffsets: scrollOffsets,
+                imageProvider: imageProvider,
                 canvasProvider: canvasProvider
             )
         }
@@ -1595,13 +1860,15 @@ public final class Page {
         for source in sources.sorted() {
             try Task.checkCancellation()
             guard let file = files[source] else { continue }
-            images[source] = decodedImage(file, crop: candidates.contains(file.url))
+            self[image: source] = decodedImage(file, width: source.width, crop: candidates.contains(file.url))
         }
         try Task.checkCancellation()
         refreshResponsiveImages(requests)
-        scripts?.imageRequests.finishInitial(nodes)
+        requests.finishInitial(nodes, notify: scripts != nil)
         if let tree {
-            tree.updateImages(images, provider: imageProvider)
+            if !images.isEmpty || !responsiveImages.isEmpty {
+                tree.updateImages(images, provider: imageProvider)
+            }
             var paths = tree.requestedFonts()
             while !paths.isEmpty {
                 let loaded = try await fonts.load(paths)
@@ -1620,9 +1887,29 @@ public final class Page {
         requests.forEachSelection { _ = applyImage($0) }
     }
 
-    private func decodedImage(_ file: Response, crop: Bool) -> DecodedImage? {
-        if let existing = decodedImages[file.url] { return existing }
-        let image: DecodedImage
+    // CSS images and ordinary img requests use the unqualified URL.
+    // Never publish a width-specific response as that shared fallback.
+    private subscript(image source: ImageResource<String>) -> DecodedImage? {
+        get { source.width == nil ? images[source.address] : imageVariants[source] }
+        set {
+            if source.width == nil {
+                images[source.address] = newValue
+            } else {
+                imageVariants[source] = newValue
+            }
+        }
+    }
+
+    private func decodedImage(_ file: Response, width: Int?, crop: Bool) -> DecodedImage? {
+        let key = ImageResource(file.url, width: width)
+        // Two requests for one final URL can have different redirect chains.
+        // Never reuse opaque pixels in a readable response.
+        let clean =
+            file.isCORS
+            || !file.crossedOrigin
+                && (file.url.scheme?.lowercased() == "data" || matchesCSPOrigin(file.url, url))
+        if let existing = decodedImages[key], existing.originClean == clean { return existing }
+        var image: DecodedImage
         if file.mimeType == "image/svg+xml"
             || (file.mimeType == nil && file.url.pathExtension.lowercased() == "svg")
         {
@@ -1634,52 +1921,66 @@ public final class Page {
             guard let decoded = Self.decode(file.data, keepCropSource: crop) else { return nil }
             image = decoded
         }
-        decodedImages[file.url] = image
+        image.originClean = clean
+        decodedImages[key] = image
         return image
     }
 
     private func applyImage(_ selection: DocumentImages.Selection) -> Bool {
-        guard selection.state != .broken, let image = images[selection.source] else { return false }
-        if let key = selection.responsive, let candidate = selection.candidate {
+        guard selection.state != .broken, let image = self[image: selection.source] else { return false }
+        if let candidate = selection.candidate {
             let adjusted = candidate.adjusted(image)
-            responsiveImages[key] = adjusted
-            selection.naturalSize = adjusted.naturalSize
+            responsiveImages[ObjectIdentifier(selection.node)] = adjusted
+            selection.image = adjusted
         } else {
-            selection.naturalSize = image.naturalSize
+            selection.image = image
         }
         return true
     }
 
-    private func updateImages(using bridge: ScriptBridge) {
-        let changed = bridge.imageRequests.update(in: bridge, viewport: clientGeometry?.viewport) {
-            images[$0] != nil
+    @discardableResult
+    private func updateImages(resources: Resources, policy: ScriptPolicy) -> Bool {
+        let changed = loader.images.update(
+            in: document,
+            bridge: scripts,
+            loader: loader,
+            geometry: clientGeometry,
+            resources: resources,
+            policy: policy
+        ) { self[image: $0] != nil }
+        if changed {
+            refreshResponsiveImages(loader.images)
+            preparedLayout = nil
+            clientGeometry?.invalidate()
+            scripts?.needsLayout = true
         }
-        if changed { refreshResponsiveImages(bridge.imageRequests) }
+        return changed
     }
 
-    private func finishImage(_ node: Node, result: Result<Response, Error>, using bridge: ScriptBridge)
+    private func finishImage(_ node: Node, result: Result<Response, Error>, needsLayout: inout Bool)
         -> ObjectIdentifier?
     {
-        guard scripts === bridge else { return nil }
         var loaded = false
-        // Decode once, and only if a current selection still owns this reply.
+        // A pending replacement can have a different width from the visible image.
+        let width = loader.images.requestedWidth(for: node)
         lazy var image: DecodedImage? = {
-            guard let file = try? result.get(), let image = self.decodedImage(file, crop: true) else {
+            guard let file = try? result.get(), let image = self.decodedImage(file, width: width, crop: true)
+            else {
                 self.record(.resourceLoadFailure)
                 return nil
             }
             return image
         }()
-        bridge.imageRequests.finish(node) { selection in
+        loader.images.finish(node, notify: scripts != nil) { selection in
             guard let image else { return false }
-            images[selection.source] = image
+            self[image: selection.source] = image
             loaded = true
             return applyImage(selection)
         }
         guard loaded else { return nil }
         preparedLayout = nil
         let refreshed = clientGeometry?.refreshImages(images, provider: imageProvider)
-        if refreshed == nil { bridge.needsLayout = true }
+        if refreshed == nil { needsLayout = true }
         return refreshed
     }
 
@@ -1714,7 +2015,8 @@ public final class Page {
                 performScriptOperation {
                     try bridge.evaluate(
                         String(decoding: response.data, as: UTF8.self),
-                        sourceName: response.url.absoluteString
+                        sourceName: response.url.absoluteString,
+                        sourceStart: bridge.scriptStart(response)
                     )
                 }
             }
@@ -1776,7 +2078,7 @@ public final class Page {
                 bridge.processImportMap(script)
                 return true
             }
-            guard bridge.policy.allowsInlineScript else {
+            guard bridge.policy.allowsInlineScript(nonce: script.nonce) else {
                 record(.scriptPolicyRejected)
                 return true
             }
@@ -1804,6 +2106,7 @@ public final class Page {
             try await executeModule(
                 entry,
                 integrity: script.integrity,
+                nonce: script.nonce,
                 credentials: credentials,
                 using: bridge,
                 policy: policy,
@@ -1814,33 +2117,35 @@ public final class Page {
         guard case .classic = script.kind else { return }
         let source: String
         let sourceName: String
+        let start: JSSourcePosition?
         switch script.source {
         case .external(let path):
             do {
                 let response = try await resources.script(path, script: script, policy: policy)
                 source = String(decoding: response.data, as: UTF8.self)
                 sourceName = response.url.absoluteString
+                start = bridge.scriptStart(response)
             } catch {
                 try Task.checkCancellation()
                 recordScriptLoadFailure(error)
                 return
             }
         case .inline(let text):
-            guard policy.allowsInlineScript else {
+            guard policy.allowsInlineScript(nonce: script.nonce) else {
                 record(.scriptPolicyRejected)
                 return
             }
             source = text
             sourceName = linkBaseURL.absoluteString
+            start = script.sourceStart.map {
+                JSSourcePosition(address: url.absoluteString, line: $0.line, column: $0.column)
+            }
         }
         try await runTask(using: bridge, session: resources.session, currentScript: node) {
             bridge.parserInsertion = insertion
             defer {
                 insertion?.write("", final: true)
                 bridge.parserInsertion = nil
-            }
-            let start = script.sourceStart.map {
-                JSSourcePosition(address: url.absoluteString, line: $0.line, column: $0.column)
             }
             try bridge.evaluate(source, sourceName: sourceName, sourceStart: start)
         }
@@ -1849,17 +2154,19 @@ public final class Page {
     private func executeModule(
         _ prepared: Result<String, Error>,
         integrity: String,
+        nonce: String?,
         credentials: ScriptCredentials,
         using bridge: ScriptBridge,
         policy: ScriptPolicy,
         resources: inout Resources
     ) async throws {
-        let moduleLoader = bridge.scriptLoader
+        let moduleLoader = bridge.modules
         do {
             let entry = try prepared.get()
             try await moduleLoader.prepareDependencies(
                 of: entry,
                 integrity: integrity,
+                nonce: nonce,
                 credentials: credentials,
                 policy: policy,
                 resources: &resources
@@ -1905,10 +2212,12 @@ public final class Page {
             baseHref = authorSheets.current.baseHref
             reconcileFontLinks(policy: bridge.policy)
         }
+        windowDocument.fetchClient.update(url: url, base: linkBaseURL, policy: bridge.policy)
         bridge.fetches.startPending(session: session, now: bridge.timers.now)
-        if bridge.scriptLoader.resources != nil { updateImages(using: bridge) }
-        bridge.scriptLoader.startPending(policy: bridge.policy, now: bridge.timers.now)
+        if let resources = loader.resources { updateImages(resources: resources, policy: bridge.policy) }
+        loader.startPending(policy: bridge.policy, now: bridge.timers.now)
         bridge.workers?.startPending(session: session)
+        windowDocument.flushCommands()
     }
 
     private func reconcileFontLinks(policy: ScriptPolicy) {
@@ -1947,7 +2256,9 @@ public final class Page {
         do {
             try operation()
         } catch {
-            if !recordScriptSyntaxOrBudgetFailure(error) { recordRuntimeFailure(error) }
+            if !recordScriptSyntaxOrBudgetFailure(error) {
+                recordRuntimeFailure(error, details: scripts?.context.takeExceptionDetails())
+            }
         }
     }
 
@@ -1967,9 +2278,13 @@ public final class Page {
         return false
     }
 
-    private func recordRuntimeFailure(_ error: Error) {
+    private func recordRuntimeFailure(
+        _ error: Error,
+        details: JSExceptionDetails?,
+        origin: ScriptBridge.FailureOrigin = .host
+    ) {
         if case JSError.budgetExceeded = error {
-            record(.scriptResourceLimit, details: scripts?.context.takeExceptionDetails())
+            record(.scriptResourceLimit, details: details)
             return
         }
         record(.scriptRuntimeFailure)
@@ -1978,8 +2293,9 @@ public final class Page {
             failure = rejection.failure
             console.record(rejection)
         } else {
+            if origin == .host { hasHostRuntimeFailure = true }
             failure = PageDiagnostic.RuntimeFailure(error)
-            console.record(failure, details: scripts?.context.takeExceptionDetails())
+            console.record(failure, details: details)
         }
         if !runtimeFailures.contains(failure) { runtimeFailures.append(failure) }
     }

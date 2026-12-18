@@ -99,7 +99,10 @@ import Testing
                   const read = () => [dark.matches, motion.matches, glass.matches,
                                       style.height, box.offsetHeight].join(',');
                   document.title = read();
-                  dark.onchange = () => document.title += '|' + read();
+                  dark.onchange = () => {
+                    document.cookie = 'mode=light';
+                    queueMicrotask(() => document.title += '|' + read());
+                  };
                   contrast.onchange = () => document.title += '|' + read();
                   addEventListener('resize', () => document.title += '|resize');
                 </script>
@@ -110,9 +113,10 @@ import Testing
         var hints = ClientHintContext.navigation
         hints.preferences = .init(dark: true, reducedMotion: true, reducedTransparency: false)
         let network = DocumentNetwork(navigation: nil, hints: hints)
+        let session = BrowserSession()
         try await page.prepare(
             response: Response(data: Data(), url: origin, status: 200, mimeType: "text/html"),
-            session: BrowserSession(),
+            session: session,
             viewport: .init(size: size),
             screen: nil,
             network: network,
@@ -120,6 +124,9 @@ import Testing
         )
         let next = ClientHintPreferences(dark: false, reducedMotion: false, reducedTransparency: true)
         _ = page.viewportDidResize(to: size, preferences: next)
+        let update = try await page.runDueTask(session: session)
+        #expect(update?.title == "true,true,false,31px,31|false,false,true,12px,12")
+        #expect(await session.documentCookie(for: origin) == "mode=light")
         let contrast = ClientHintPreferences(
             dark: false,
             reducedMotion: false,
@@ -128,6 +135,8 @@ import Testing
         )
         _ = page.viewportDidResize(to: size, preferences: contrast)
         _ = page.viewportDidResize(to: size, preferences: contrast)
+        _ = try await page.runDueTask(session: session)
+        #expect(try await page.runDueTask(session: session) == nil)
         #expect(page.diagnostics.isEmpty)
         #expect(page.title == "true,true,false,31px,31|false,false,true,12px,12|false,false,true,44px,44")
         #expect(network.clientHints.preferences == contrast)
@@ -160,11 +169,10 @@ import Testing
             url: origin
         )
 
-        try await page.prepare(
-            session: BrowserSession(),
-            viewport: .init(size: CGSize(width: 300, height: 100))
-        )
+        let session = BrowserSession()
+        try await page.prepare(session: session, viewport: .init(size: CGSize(width: 300, height: 100)))
         _ = page.viewportDidResize(to: CGSize(width: 500, height: 100))
+        _ = try await page.runDueTask(session: session)
         #expect(page.diagnostics.isEmpty)
         #expect(page.title == "10px|10px|20px|30px|40px")
     }

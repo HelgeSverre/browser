@@ -12,8 +12,7 @@ final class NetworkHints: Sendable {
         monitor.withLock { $0?.cancel() }
     }
 
-    func headers(for url: URL) -> [ClientHint: String] {
-        guard url.scheme?.lowercased() == "https" else { return [:] }
+    private func observePath() {
         monitor.withLock { active in
             guard active == nil else { return }
             let monitor = NWPathMonitor()
@@ -29,6 +28,16 @@ final class NetworkHints: Sendable {
             monitor.start(queue: DispatchQueue(label: "Networking.NetworkHints"))
             active = monitor
         }
+    }
+
+    var savesData: Bool {
+        observePath()
+        return estimates.withLock { $0.constrained }
+    }
+
+    func headers(for url: URL) -> [ClientHint: String] {
+        guard url.scheme?.lowercased() == "https" else { return [:] }
+        observePath()
         return estimates.withLock { $0.headers(for: url, at: Date()) }
     }
 
@@ -93,7 +102,7 @@ final class NetworkHints: Sendable {
     struct Estimates {
         private var samples: [String: Sample] = [:]
         private var connected: Bool?
-        private var constrained = false
+        private(set) var constrained = false
         private var pathStart = Date.distantPast
         private var lastPrune = Date.distantPast
 

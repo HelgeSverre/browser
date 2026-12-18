@@ -138,6 +138,57 @@ struct TableTests {
         #expect(tableBox.children[1].frame.minY > tableBox.children[0].frame.minY)
     }
 
+    @Test("The last column receives the layout units left by proportional shares", arguments: [1, 2])
+    func fractionalColumnShares(items: Int) {
+        let blocks = String(repeating: "<b></b>", count: items)
+        let document = HTMLParser.parse(
+            """
+            <table><tr><td>\(blocks)</td><td>\(blocks)</td><td>\(blocks)</td></tr>
+            <tr><td colspan="2"></td><td></td></tr></table>
+            """
+        )
+        let result = LayoutEngine.render(
+            document,
+            css: """
+                body { margin:0 }
+                table { width:101px; border-spacing:0 }
+                td { padding:0 }
+                b { display:inline-block; width:10px }
+                td + td b { width:20px }
+                td + td + td b { width:30px }
+                """,
+            viewport: CGSize(width: 180, height: 100)
+        )
+        let widths = document.descendants.filter { $0.tag == "td" }.compactMap {
+            result.frames[ObjectIdentifier($0)]?.width
+        }
+        // Both growth beyond max-content and interpolation between intrinsic
+        // sizes split 101px in a 1:2:3 ratio.
+        let first = CGFloat(101 * 64 / 6) / 64
+        let second = CGFloat(101 * 64 / 3) / 64
+        let last = 101 - first - second
+        #expect(widths == [first, second, last, first + second, last])
+    }
+
+    @Test("A spanning cell gives equal tracks the full intrinsic width", arguments: [80, 100])
+    func fractionalColumnSpan(width: Int) {
+        let document = HTMLParser.parse(
+            """
+            <table><tr><td colspan="3"><b></b></td></tr><tr><td></td><td></td><td></td></tr></table>
+            """
+        )
+        let result = LayoutEngine.render(
+            document,
+            css: "table {border-spacing:0} td {padding:0} b {display:block; width:\(width)px}",
+            viewport: CGSize(width: 180, height: 100)
+        )
+        let widths = document.descendants.filter { $0.tag == "td" }.compactMap {
+            result.frames[ObjectIdentifier($0)]?.width
+        }
+        let share = CGFloat(width * 64 / 3) / 64
+        #expect(widths == [CGFloat(width), share, share, CGFloat(width) - 2 * share])
+    }
+
     @Test func rowSpanReservesCellsPastAThousandRows() {
         let table = Node(tag: "table")
         let first = Node(tag: "tr")

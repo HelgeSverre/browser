@@ -2,6 +2,7 @@ import AppKit
 import Interface
 import Networking
 import Profile
+import Web
 import Workspace
 
 /// One window with many tabs. The window owns everything on screen: the strip, the toolbar,
@@ -43,6 +44,11 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, TabHost {
     var selectedTab: BrowserTab? { strip.selected.flatMap { tabs[$0] } }
     /// The tab whose viewport is visible. It differs from `selectedTab` only inside `present()`.
     private(set) var shown: BrowserTab?
+    /// Retain the window's last occlusion notification across tab switches.
+    /// Losing keyboard focus alone leaves document visibility unchanged.
+    var occlusionState: NSWindow.OcclusionState = [] {
+        didSet { updateDocumentVisibility() }
+    }
     let tabStrip = TabStripView()
     let toolbar = ToolbarView()
     var address: AddressField { toolbar.address }
@@ -280,6 +286,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, TabHost {
         tabs[tab.id] = tab
         tab.host = self
         // Every viewport but the shown one is hidden with its page focus suspended.
+        tab.viewport.setDocumentHidden(true)
         tab.viewport.suspendFocus()
         pages.add(tab.viewport)
         showLinkAddresses(of: tab)
@@ -322,6 +329,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, TabHost {
         guard next !== shown else { return }
         if let shown { conceal(shown) }
         shown = next
+        updateDocumentVisibility()
         developer.follow(next)
         guard let next else { return }
         if let view = internalViews[next.id] {
@@ -338,8 +346,9 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, TabHost {
         next.loadRestored()
     }
 
-    /// Hide a tab's viewport without telling its page: the document keeps its focused element.
+    /// Hiding a document preserves its focused element.
     private func conceal(_ tab: BrowserTab) {
+        tab.viewport.setDocumentHidden(true)
         dismissFindBar()
         if let responder = window?.firstResponder as? NSView, responder.isDescendant(of: content(of: tab)) {
             tab.focus = .page
@@ -394,11 +403,14 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, TabHost {
     private func refreshControls() {
         toolbar.back.isEnabled = shown?.canGoBack == true
         toolbar.forward.isEnabled = shown?.canGoForward == true
+        toolbar.reload.isEnabled = shown?.canReload == true
         bookmarks.refreshStar()
         developer.refreshPrompt()
     }
 
     // MARK: - TabHost
+
+    func makeAuxiliaryContext() -> AuxiliaryContext? { browser?.makeAuxiliaryContext() }
 
     func tab(_ tab: BrowserTab, changed change: BrowserTab.Change) {
         guard tabs[tab.id] === tab else { return }
@@ -438,7 +450,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, TabHost {
         openTab(beside: tab, selected: selected, showing: nil).open(
             url,
             from: source,
-            opener: withOpener ? tab : nil
+            copyingSessionFrom: withOpener ? tab : nil
         )
     }
 
@@ -476,6 +488,15 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, TabHost {
     }
 
     func windowDidResignKey(_ notification: Notification) { shown?.viewport.windowDidResignKey() }
+
+    func windowDidChangeOcclusionState(_ notification: Notification) {
+        occlusionState = window?.occlusionState ?? []
+    }
+
+    func updateDocumentVisibility() {
+        let visible = occlusionState.contains(.visible) && !NSApp.isHidden
+        shown?.viewport.setDocumentHidden(!visible)
+    }
 
     func windowDidBecomeKey(_ notification: Notification) {
         if let shown, shown.page == nil { shown.viewport.windowDidBecomeKey() }

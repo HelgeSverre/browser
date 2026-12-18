@@ -13,14 +13,20 @@ final class ScriptTimers {
     private struct Entry {
         enum Action {
             case timer(Timer)
-            case task(ObjectIdentifier, (JSContext) throws -> Void)
+            case task((JSContext) throws -> Void)
         }
         let action: Action
         let deadline: ContinuousClock.Instant
+        weak var owner: AnyObject?
 
         var id: Int32? {
             if case .timer(let timer) = action { return timer.id }
             return nil
+        }
+
+        var lostOwner: Bool {
+            if case .task = action { return owner == nil }
+            return false
         }
     }
 
@@ -34,7 +40,11 @@ final class ScriptTimers {
         self.now = now
     }
 
-    var nextDeadline: ContinuousClock.Instant? { pending.last?.deadline }
+    var nextDeadline: ContinuousClock.Instant? {
+        // A native timeout may have lost its last observer since it was queued.
+        while pending.last?.lostOwner == true { pending.removeLast() }
+        return pending.last?.deadline
+    }
     var isDue: Bool { nextDeadline.map { $0 <= now() } ?? false }
 
     func schedule(_ callback: JSCallback, delay: Int32, arguments: [JSValue], repeats: Bool) -> Int32 {
@@ -53,15 +63,16 @@ final class ScriptTimers {
 
     /// Native tasks share the realm's event loop but have no script-visible
     /// timer ID, repetition or timer nesting delay.
-    func queueTask(for owner: AnyObject, _ callback: @escaping (JSContext) throws -> Void) {
-        insert(Entry(action: .task(ObjectIdentifier(owner), callback), deadline: now()))
+    func queueTask(
+        for owner: AnyObject,
+        after delay: Duration = .zero,
+        _ callback: @escaping (JSContext) throws -> Void
+    ) {
+        insert(Entry(action: .task(callback), deadline: now() + delay, owner: owner))
     }
 
     func cancelTasks(for owner: AnyObject) {
-        pending.removeAll {
-            guard case .task(let id, _) = $0.action else { return false }
-            return id == ObjectIdentifier(owner)
-        }
+        pending.removeAll { $0.owner === owner }
     }
 
     func cancelAll() {
@@ -74,7 +85,7 @@ final class ScriptTimers {
         let task: Timer
         switch entry.action {
         case .timer(let timer): task = timer
-        case .task(_, let callback): return try callback(context)
+        case .task(let callback): return try callback(context)
         }
         runningID = task.id
         nesting = task.level
@@ -110,6 +121,9 @@ final class ScriptTimers {
     }
 
     private func insert(_ task: Entry) {
+        // An earlier interval can keep abandoned long timeouts away from
+        // the head of the queue. Reclaim them before growing its storage.
+        if pending.count == pending.capacity { pending.removeAll(where: \.lostOwner) }
         // Earliest first on removal. Insert before ties so equal deadlines are FIFO.
         let index = pending.firstIndex { $0.deadline <= task.deadline } ?? pending.endIndex
         pending.insert(task, at: index)

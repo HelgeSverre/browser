@@ -77,7 +77,7 @@ final class ScriptRequest: JSReferenceHolder {
         in context: JSContext,
         events: EventInterfaces,
         streams: ScriptStreams.Readable,
-        settings: () -> Settings,
+        settings: () throws -> Settings,
         cloning: Bool = false
     ) throws {
         guard let input = arguments.first else { throw JSError.type("Missing request URL") }
@@ -124,17 +124,17 @@ final class ScriptRequest: JSReferenceHolder {
             throw JSError.type("Invalid referrer policy")
         }
         let parent = try dictionary.field("signal") ?? source?.signal ?? .null
-        let sourceSignal: ScriptAbortSignal?
+        let sourceSignal: ScriptAbortSignal.Parent?
         if case .null = parent {
             sourceSignal = nil
         } else {
-            sourceSignal = try ScriptAbortSignal.require(parent, in: context)
+            sourceSignal = try ScriptAbortSignal.Parent(parent, in: context)
         }
         if let window = try dictionary.field("window") {
             guard case .null = window else { throw JSError.type("Invalid request window") }
         }
 
-        let environment = settings()
+        let environment = try settings()
         if let source {
             url = source.url
             blob = source.blob
@@ -179,7 +179,7 @@ final class ScriptRequest: JSReferenceHolder {
         else {
             throw JSError.type("GET and HEAD requests cannot have a body")
         }
-        signal = try ScriptAbortSignal.dependent(on: sourceSignal, in: context, events: events)
+        signal = ScriptAbortSignal.dependent(on: sourceSignal.map { [$0] } ?? [], in: context, events: events)
         if streaming {
             guard duplex != nil, !options.keepalive, options.mode != "no-cors" else {
                 throw JSError.type("Invalid streaming request options")
@@ -281,7 +281,8 @@ final class ScriptRequest: JSReferenceHolder {
         with fetches: ScriptFetches,
         in context: JSContext,
         settings: Settings,
-        defaultPolicy: ReferrerPolicy?
+        defaultPolicy: ReferrerPolicy?,
+        owner: WindowFetchClient? = nil
     ) throws {
         let signal = try ScriptAbortSignal.require(signal, in: context)
         if signal.aborted { throw JSStoredError.thrown(signal.reason).error }
@@ -293,7 +294,7 @@ final class ScriptRequest: JSReferenceHolder {
                 settings.policy.allowsResolvedBlobConnection(target),
                 let response = blob.response(url: target, range: headers.get("range"))
             else { throw JSError.type("Failed to fetch") }
-            let id = fetches.enqueueLocal(response, for: promise)
+            let id = fetches.enqueueLocal(response, for: .promise(promise, owner))
             try fetches.observeAbort(self.signal, for: id, in: context)
             return
         }
@@ -323,7 +324,7 @@ final class ScriptRequest: JSReferenceHolder {
             )
         }
         let id = fetches.enqueue(
-            .promise(promise),
+            .promise(promise, owner),
             url: target,
             client: client,
             referrer: referrer,

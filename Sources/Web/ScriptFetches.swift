@@ -32,7 +32,7 @@ final class ScriptFetches {
     }
 
     enum Consumer {
-        case promise(JSHostPromise)
+        case promise(JSHostPromise, WindowFetchClient?)
         case stream((Update) throws -> Void)
     }
 
@@ -213,7 +213,7 @@ final class ScriptFetches {
             guard let context, let fetches else { return }
             let consumer = fetches.consumers[id]
             fetches.cancel(id)
-            if case .promise(let promise) = consumer {
+            if case .promise(let promise, _) = consumer {
                 try context.reject(promise, because: JSStoredError.thrown(reason).error)
             } else {
                 state?.abortError = .thrown(reason)
@@ -236,9 +236,9 @@ final class ScriptFetches {
 
     /// A buffered response is ready immediately but is still delivered as a
     /// networking task, so a synchronous abort can cancel it.
-    func enqueueLocal(_ response: Response, for promise: JSHostPromise) -> Int {
+    func enqueueLocal(_ response: Response, for consumer: Consumer) -> Int {
         nextID &+= 1
-        consumers[nextID] = .promise(promise)
+        consumers[nextID] = consumer
         inbox.post(Reply(id: nextID, delivery: .head(response, nil)), at: now())
         return nextID
     }
@@ -322,9 +322,10 @@ final class ScriptFetches {
         while !pending.isEmpty && active.count < session.requestConcurrency {
             let request = pending.removeFirst()
             if request.notifyChunks && deadlines.expired(request.id, at: now()) { continue }
-            active[request.id] = Task { [inbox, deadlines] in
+            let transfer: @Sendable () async -> Void = { [inbox, deadlines] in
                 let body = Body(id: request.id, now: now)
                 do {
+                    try Task.checkCancellation()
                     let stream = try await session.fetchScriptStream(
                         request.url,
                         from: request.client,
@@ -356,6 +357,20 @@ final class ScriptFetches {
                     if !request.notifyChunks { body.finish(error) }
                     inbox.post(Reply(id: request.id, delivery: .finished(success: false)), at: now())
                 }
+            }
+            if case .promise(_, let client?) = consumers[request.id] {
+                // A cancelled producer cannot post to DocumentInbox. The owner
+                // must notify the still-live calling realm when it closes.
+                let failed: @Sendable () -> Void = { [inbox, id = request.id] in
+                    inbox.post(Reply(id: id, delivery: .finished(success: false)), at: now())
+                }
+                if let task = client.start(transfer, onClose: failed) {
+                    active[request.id] = task
+                } else {
+                    failed()
+                }
+            } else {
+                active[request.id] = Task(operation: transfer)
             }
         }
     }
@@ -452,7 +467,14 @@ final class ScriptFetches {
         case .head(let head, let body):
             if case .stream(let update) = consumers[reply.id] {
                 try update(.headers(head))
-            } else if case .promise(let promise) = consumers.removeValue(forKey: reply.id), let response {
+            } else if case .promise(let promise, let owner) = consumers.removeValue(forKey: reply.id),
+                let response
+            {
+                if let owner, !owner.isActive {
+                    cancel(reply.id)
+                    try context.reject(promise, typeError: "The document is no longer active")
+                    return true
+                }
                 let value = response.value(for: head, body: body, fetches: self, in: context)
                 if active[reply.id] == nil {
                     aborts.removeValue(forKey: reply.id)?.remove()
@@ -470,7 +492,7 @@ final class ScriptFetches {
             active.removeValue(forKey: reply.id)
             switch consumers.removeValue(forKey: reply.id) {
             case .stream(let update): try update(success ? .complete : .failure)
-            case .promise(let promise): try context.reject(promise, typeError: "Failed to fetch")
+            case .promise(let promise, _): try context.reject(promise, typeError: "Failed to fetch")
             case nil: break
             }
         case .chunk(let bytes):
