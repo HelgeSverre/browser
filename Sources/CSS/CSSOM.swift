@@ -47,20 +47,22 @@ package struct CSSRule: Sendable {
             var result = ""
             var state = CSSComponentScanner.State()
             var space = false
+            var previous: Unicode.Scalar?
             for index in query.indices {
                 let literal = state.quote != nil || state.escaped
                 let (_, token) = state.consume(query, at: index)
+                defer { previous = token }
                 let character = query[index]
                 if !literal && isCSSWhitespace(character) {
                     space = true
                     continue
                 }
                 let comparison = token == "<" || token == ">" || token == "="
-                let paired = token == "=" && (result.last == "<" || result.last == ">") && space
+                let paired = token == "=" && (previous == "<" || previous == ">")
                 if (space || comparison) && token != ":" && token != ")" && result.last != "(" && !paired {
                     result.append(" ")
                 }
-                result += literal ? String(character) : character.lowercased()
+                result += literal || !character.isASCII ? String(character) : character.lowercased()
                 space = token == ":" || comparison
             }
             return result.hasPrefix("all and ") ? String(result.dropFirst("all and ".count)) : result

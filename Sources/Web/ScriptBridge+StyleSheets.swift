@@ -16,7 +16,12 @@ struct RuleInterfaces {
         let group = context.installHostInterface("CSSGroupingRule", inheriting: rule)
         style = context.installHostInterface("CSSStyleRule", inheriting: group)
         declarations = context.installHostInterface("CSSNestedDeclarations", inheriting: rule)
-        mediaList = context.installHostInterface("MediaList") { interface in
+        mediaList = Self.installMediaList(in: context)
+        media = Self.installMediaRule(in: context, group: group, slot: mediaSlot)
+    }
+
+    private static func installMediaList(in context: JSContext) -> JSObject {
+        context.installHostInterface("MediaList") { interface in
             interface.accessor(
                 "mediaText",
                 get: { try .string(RuleBinding.mediaList($0).rule.mediaText) },
@@ -60,7 +65,10 @@ struct RuleInterfaces {
             }
             context.installArrayLikeIterator(on: interface.prototype)
         }
-        let slot = mediaSlot
+    }
+
+    private static func installMediaRule(in context: JSContext, group: JSObject, slot: JSHostSlot) -> JSObject
+    {
         func list(_ receiver: JSValue) throws -> JSValue {
             guard case .object(let object) = receiver, let list = slot[object] else {
                 throw JSError.type("Expected a CSSMediaRule")
@@ -70,7 +78,7 @@ struct RuleInterfaces {
         let condition = context.installHostInterface("CSSConditionRule", inheriting: group) { interface in
             interface.getter("conditionText") { try .string(RuleBinding.mediaList(list($0)).rule.mediaText) }
         }
-        media = context.installHostInterface("CSSMediaRule", inheriting: condition) { interface in
+        return context.installHostInterface("CSSMediaRule", inheriting: condition) { interface in
             interface.accessor(
                 "media",
                 get: list,
