@@ -395,17 +395,23 @@ public final class Node: DOMEventTarget {
         return additions.reversed().filter { moved.insert(ObjectIdentifier($0)).inserted }.reversed()
     }
 
+    /// Include hosts of both shadow roots and template contents in cycle checks.
+    package func isHostIncludingInclusiveAncestor(of node: Node) -> Bool {
+        var ancestor: Node? = node
+        while let current = ancestor {
+            if current === self { return true }
+            ancestor = current.parent ?? current.documentFragmentHost
+        }
+        return false
+    }
+
     @discardableResult
     package func insertChildren(_ nodes: [Node], at position: ChildInsertion = .before(nil))
         throws(InsertionError) -> [Node]
     {
-        guard isParentNode else { throw .hierarchyRequest }
         // DOM §4.2.3 checks cycles before the reference child's parentage.
-        var ancestor: Node? = self
-        while let current = ancestor {
-            if nodes.contains(where: { $0 === current }) { throw .hierarchyRequest }
-            ancestor = current.parent ?? current.documentFragmentHost
-        }
+        guard isParentNode, !nodes.contains(where: { $0.isHostIncludingInclusiveAncestor(of: self) })
+        else { throw .hierarchyRequest }
         if case .before(let sibling?) = position, sibling.parent !== self { throw .notFound }
         if case .replace(let child) = position, child.parent !== self { throw .notFound }
         let additions = Self.insertionNodes(nodes)
@@ -488,14 +494,7 @@ public final class Node: DOMEventTarget {
                 return false
             }
         }
-        // A node cannot become its own descendant. Rejecting the mutation keeps
-        // traversal, layout and lifetime management finite even for callers
-        // outside the parser.
-        var ancestor: Node? = self
-        while let current = ancestor {
-            if current === child { return false }
-            ancestor = current.parent ?? current.documentFragmentHost
-        }
+        guard !child.isHostIncludingInclusiveAncestor(of: self) else { return false }
         updateChildren(adding: [child])
         return true
     }

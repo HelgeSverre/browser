@@ -333,6 +333,41 @@ import Testing
         )
     }
 
+    @Test func replaceChildGroupsFragmentInsertionAndReportsSiblingAdoptionFirst() async throws {
+        try await check(
+            "<i></i>old<b></b>",
+            """
+            const left = root.firstChild, old = left.nextSibling, right = root.lastChild;
+            const fragment = document.implementation.createHTMLDocument().createDocumentFragment();
+            fragment.append("one", "two");
+            const a = fragment.firstChild, b = fragment.lastChild;
+            const observer = new MutationObserver(() => {});
+            for (const target of [root, fragment]) observer.observe(target, {childList:true});
+            const replace = Node.prototype.replaceChild;
+            check(root.replaceChild === replace && replace.length === 2 &&
+              replace.call(root, fragment, old) === old && !old.parentNode &&
+              a.ownerDocument === document && b.ownerDocument === document, "adoption");
+            let records = observer.takeRecords(), change = records[1];
+            check(records.length === 2 && records[0].target === fragment &&
+              records[0].removedNodes.length === 2 && change.target === root &&
+              change.previousSibling === left && change.nextSibling === right &&
+              change.removedNodes[0] === old && change.addedNodes.length === 2 &&
+              change.addedNodes[0] === a && change.addedNodes[1] === b, "combined record");
+            check(root.replaceChild(b, a) === a && left.nextSibling === b, "next sibling");
+            records = observer.takeRecords();
+            check(records.length === 2 && records[0].removedNodes[0] === b &&
+              records[1].removedNodes[0] === a && records[1].addedNodes[0] === b &&
+              records[1].nextSibling === right, "adopt before replacing");
+            check(root.replaceChild(b, b) === b && b.nextSibling === right, "same node");
+            records = observer.takeRecords();
+            check(records.length === 2 && records[0].removedNodes[0] === b &&
+              !records[1].removedNodes.length && records[1].addedNodes[0] === b, "reinsert");
+            check(root.replaceChild(fragment, b) === b && left.nextSibling === right &&
+              observer.takeRecords().length === 1, "empty fragment");
+            """
+        )
+    }
+
     @Test func insertBeforeRejectsInvalidArgumentsWithoutMovingNodes() async throws {
         try await check(
             "<i>old</i>",
@@ -350,6 +385,14 @@ import Testing
               rejects("HierarchyRequestError", () => document.insertBefore(text, null)), "precedence");
             check(rejects("NotFoundError", () => root.insertBefore(item, text)) &&
               rejects("NotFoundError", () => root.insertBefore(item, outside)), "wrong parent");
+            const attr = document.createAttribute("key");
+            check(rejects("TypeError", () => root.replaceChild(item, null)) &&
+              rejects("TypeError", () => root.replaceChild.call({}, item, text)) &&
+              rejects("HierarchyRequestError", () => text.replaceChild(item, outside)) &&
+              rejects("HierarchyRequestError", () => item.replaceChild(root, attr)) &&
+              rejects("NotFoundError", () => root.replaceChild(item, attr)) &&
+              rejects("NotFoundError", () => root.replaceChild(attr, outside)) &&
+              rejects("HierarchyRequestError", () => root.replaceChild(attr, item)), "replacement");
             check(root.firstChild === item && item.firstChild === text && !observer.takeRecords().length, "unchanged");
             """
         )
@@ -1165,6 +1208,8 @@ import Testing
             observer.observe(document, { childList: true, subtree: true });
             const html = document.documentElement;
             check(rejects("HierarchyRequestError", () => document.replaceChildren(f)) &&
+              rejects("HierarchyRequestError", () => document.replaceChild(f, html)) &&
+              rejects("NotFoundError", () => root.replaceChild(f, nested)) &&
               rejects("HierarchyRequestError", () => nested.appendChild(f)) &&
               rejects("HierarchyRequestError", () => f.appendChild(f)) &&
               rejects("NotFoundError", () => root.insertBefore(f, a)) &&
