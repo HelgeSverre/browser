@@ -77,6 +77,7 @@ struct IconCandidatesTests {
             """
         let expected = ["one", "two", "three", "four", "extra"].map { "https://example.test/" + $0 }
         #expect(candidates(html, csp: ["img-src 'self'"]) == expected)
+        #expect(candidates(html, csp: ["default-src 'nonce-A' 'self' 'strict-dynamic'"]) == expected)
     }
 
     @Test func fallbackUsesTheHTTPDocumentOriginOnlyWhenPermitted() {

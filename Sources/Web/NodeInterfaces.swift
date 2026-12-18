@@ -113,6 +113,7 @@ struct NodeInterfaces {
             configure: {
                 bridge.installGlobalEventHandlers(on: $0)
                 bridge.installDataset(on: $0, namespace: .html)
+                bridge.installNonce(on: $0, namespace: .html)
                 bridge.installOffsets(on: $0)
                 bridge.installClick(on: $0)
             }
@@ -120,6 +121,7 @@ struct NodeInterfaces {
         svg = SVGInterfaces(bridge, inheriting: element)
         mathML = context.installHostInterface("MathMLElement", inheriting: element) {
             bridge.installDataset(on: $0, namespace: .mathML)
+            bridge.installNonce(on: $0, namespace: .mathML)
         }
         var elements = [WebInterface.webHTMLElement: html]
         elements.reserveCapacity(Self.htmlHierarchy.count + 1)
@@ -199,6 +201,28 @@ struct NodeInterfaces {
             case .other: element
             }
         }
+    }
+}
+
+extension ScriptBridge {
+    func installNonce(on interface: JSHostInterface, namespace: NodeNamespace) {
+        func element(_ bridge: ScriptBridge, _ receiver: JSValue) throws -> Node {
+            let node = try bridge.wrappedElement(from: receiver)
+            guard node.namespace == namespace else { throw JSError.type("Invalid nonce receiver") }
+            return node
+        }
+        interface.accessor(
+            "nonce",
+            get: { [weak self] receiver in
+                guard let self else { return .undefined }
+                return .domString(try element(self, receiver).cryptographicNonce)
+            },
+            set: { [weak self] receiver, value in
+                guard let self else { return }
+                let node = try element(self, receiver)
+                node.cryptographicNonce = try context.domString(value)
+            }
+        )
     }
 }
 
