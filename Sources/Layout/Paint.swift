@@ -309,21 +309,34 @@ extension Engine {
                     )
                 }
                 if box.node.tag == "svg", rect.intersects(canvas) {
-                    let size = CGSize(
-                        width: ceil((rect.width - box.extras.width) * scale),
-                        height: ceil((rect.height - box.extras.height) * scale)
-                    )
-                    if box.image?.naturalSize != size {
+                    // A scale change rebuilds the box. During reflow distinct
+                    // CSS viewport sizes can share the same bitmap dimensions.
+                    if box.image?.naturalSize != content.size {
                         box.image = SVGImage.rasterize(
                             box.node,
-                            size: size,
+                            size: content.size,
+                            scale: scale,
                             currentColor: box.color,
                             sheet: sheet,
                             rootStyle: box.style
-                        ).map(DecodedImage.init)
+                        ).map { DecodedImage(bitmap: $0, naturalSize: content.size) }
                     }
-                }
-                if let image = box.image, rect.intersects(canvas) {
+                    if let bitmap = box.image?.bitmap {
+                        // Draw one bitmap pixel per backing pixel. Clip excess
+                        // allocation instead of resampling to the snapped edges.
+                        let clip = space.snapped(content)
+                        let size = CGSize(
+                            width: Double(bitmap.width) / scale,
+                            height: Double(bitmap.height) / scale
+                        )
+                        let destination = CGRect(origin: clip.origin, size: size)
+                        result.displayList.commands.append(
+                            .image(bitmap, destination),
+                            bounds: destination,
+                            clippedTo: clip
+                        )
+                    }
+                } else if let image = box.image, rect.intersects(canvas) {
                     let fitted = box.objectRect(image.naturalSize, in: content)
                     let destination = space.snapped(fitted)
                     let clip = space.snapped(content)
