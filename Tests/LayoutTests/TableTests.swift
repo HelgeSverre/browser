@@ -205,27 +205,45 @@ struct TableTests {
         #expect(abs(cells[0].frame.width + cells[1].frame.width - width) < 0.001)
     }
 
-    @Test("automatic table columns distribute width between word and full-content measures")
-    func distributesAutomaticColumnsBetweenIntrinsicMeasures() {
-        let prose = "alpha beta gamma delta epsilon zeta"
-        let table = Node(tag: "table")
+    @Test(
+        "automatic table columns distribute width between word and full-content measures",
+        arguments: [1.0, 2.0]
+    )
+    func distributesAutomaticColumnsBetweenIntrinsicMeasures(scale: Double) {
+        let prefix = "alpha beta gamma delta "
+        let prose = prefix + "epsilon zeta"
+        let table = Node(tag: "table", attributes: ["style": "font:17px/22px Menlo"])
         let row = Node(tag: "tr")
-        let first = Node(tag: "td")
-        first.append(Node(tag: "#text", data: prose))
-        let second = Node(tag: "td")
-        second.append(Node(tag: "#text", data: "side"))
-        row.append(first)
-        row.append(second)
+        for text in [prose, "side"] {
+            let cell = Node(tag: "td", attributes: ["style": "padding:0"])
+            cell.append(Node(tag: "#text", data: text))
+            row.append(cell)
+        }
         table.append(row)
 
-        let engine = makeEngine()
+        let engine = makeEngine(scale: scale)
         let tableBox = engine.build(table)
-        _ = engine.table(tableBox, width: 160)
         let cells = tableBox.children[0].children
-        let fullWidth = engine.textWidth(prose, box: cells[0].children[0])
+        func measure(_ text: String, in cell: Box) -> CGFloat {
+            let advance = engine.textWidth(text, box: cell.children[0])
+            return CGFloat(ceil(advance * 64) / 64)
+        }
+        let wordWidth = measure(prefix + "epsilon", in: cells[0]) - measure(prefix, in: cells[0])
+        let fullWidth = measure(prose, in: cells[0])
+        let sideWidth = measure("side", in: cells[1])
 
+        _ = engine.table(tableBox, width: 1)
+        #expect(cells[0].frame.width == wordWidth)
+        #expect(cells[1].frame.minX == wordWidth)
+
+        _ = engine.table(tableBox, width: 160)
+        #expect(cells[0].frame.width > wordWidth)
         #expect(cells[0].frame.width < fullWidth)
         #expect(abs(cells[0].frame.width + cells[1].frame.width - 160) < 0.001)
+
+        _ = engine.table(tableBox, width: 520)
+        #expect(cells[0].frame.width == fullWidth)
+        #expect(cells[1].frame.maxX == fullWidth + sideWidth)
     }
 
     @Test("vertical-align and legacy valign position cell content within a row")
@@ -392,12 +410,13 @@ struct TableTests {
         #expect(firstFrame.width + secondFrame.width == (display == "table" ? 320 : 160))
     }
 
-    private func makeEngine() -> Engine {
+    private func makeEngine(scale: Double = 1) -> Engine {
         Engine(
             viewport: CGSize(width: 400, height: 300),
             sheet: StyleSheet(author: "", userAgent: userAgentCSS, viewportWidth: 400),
             images: [:],
-            fonts: FontBook(fonts: [:])
+            fonts: FontBook(fonts: [:]),
+            scale: scale
         )
     }
 

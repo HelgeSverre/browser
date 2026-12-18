@@ -90,19 +90,37 @@ extension Engine {
         guard mode.wraps else { return preferredInlineWidth(of: box, width: 0, percentagesAreAuto: true) }
         let breakWithinWords = box.canBreakLongWords(minContent: true)
         var width = 0.0
+        var advance = 0.0
+
+        // A break opportunity is a position within a run. Round both endpoints
+        // to layout units, keeping fractional advances for the next segment.
+        func measure(_ segment: String) {
+            let start = advance.layoutUnit(.up)
+            advance += textWidth(segment, box: box)
+            width = max(width, advance.layoutUnit(.up) - start)
+        }
+
         for piece in inlinePieces(box, mode: mode) {
-            guard case .word(let word) = piece else { continue }
-            if breakWithinWords {
-                for cluster in word {
-                    width = max(width, textWidth(String(cluster), box: box))
+            switch piece {
+            case .break:
+                advance = 0
+            case .space(let left, let right):
+                if advance > 0 {
+                    advance += textWidth(
+                        " ",
+                        box: box,
+                        spacing: spaceSpacing(in: box, left: left, right: right)
+                    )
                 }
-            } else {
+            case .word(let word) where breakWithinWords:
+                for cluster in word { measure(String(cluster)) }
+            case .word(let word):
                 var start = word.startIndex
                 for end in hyphenBreaks(in: word) {
-                    width = max(width, textWidth(String(word[start..<end]), box: box))
+                    measure(String(word[start..<end]))
                     start = end
                 }
-                width = max(width, textWidth(String(word[start...]), box: box))
+                measure(String(word[start...]))
             }
         }
         return width
