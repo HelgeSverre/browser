@@ -1,10 +1,6 @@
 import DOM
 import JavaScript
 
-extension Node {
-    var isCharacterData: Bool { tag == "#text" || tag == "#comment" }
-}
-
 extension ScriptBridge {
     func installNodeTraversal(on prototype: JSHostInterface) {
         let relations: [(String, KeyPath<Node, Node?>)] = [
@@ -131,14 +127,16 @@ extension ScriptBridge {
         if node.tag == "script" { prepareInsertedScript(node) }
     }
 
-    func nodeName(of node: Node) -> String {
-        if node.tag == "#doctype" { return node.data }
-        if node.tag.hasPrefix("#") { return node.tag }
+    func nodeName(of node: Node) -> JSValue {
+        if node.tag == "#doctype" { return .domString(node.domData) }
+        if !node.isElement { return .string(node.processingInstructionTarget ?? node.tag) }
         let name = node.qualifiedName
-        guard node.namespace == .html else { return name }
-        return String(
-            decoding: name.utf8.map { (97...122).contains($0) ? $0 - 32 : $0 },
-            as: UTF8.self
+        guard node.usesHTMLCasing else { return .string(name) }
+        return .string(
+            String(
+                decoding: name.utf8.map { (97...122).contains($0) ? $0 - 32 : $0 },
+                as: UTF8.self
+            )
         )
     }
 }

@@ -6,7 +6,7 @@ extension ScriptBridge {
         prototype.getter("assignedSlot") { [weak self] receiver in
             guard let self else { return .undefined }
             let node = try wrappedNode(from: receiver)
-            guard text ? node.tag == "#text" : node.isElement else {
+            guard text ? node.isText : node.isElement else {
                 throw JSError.type("Expected a slottable node")
             }
             guard let slot = node.assignedSlot, slot.root(composed: false).shadowOptions?.mode == .open

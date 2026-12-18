@@ -89,7 +89,7 @@ extension ScriptBridge {
         }
         prototype.getter("nodeName") { [weak self] receiver in
             guard let self else { return .undefined }
-            return .string(try nodeName(of: wrappedNode(from: receiver)))
+            return try nodeName(of: wrappedNode(from: receiver))
         }
         prototype.getter("nodeType") { [weak self] receiver in
             guard let self else { return .undefined }
@@ -288,7 +288,7 @@ extension ScriptBridge {
         }
         prototype.getter("tagName") { [weak self] receiver in
             guard let self else { return .undefined }
-            return .string(nodeName(of: try wrappedElement(from: receiver)))
+            return try nodeName(of: wrappedElement(from: receiver))
         }
         prototype.getter("namespaceURI") { [weak self] receiver in
             guard let self else { return .undefined }

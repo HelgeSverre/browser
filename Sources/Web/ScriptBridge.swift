@@ -474,8 +474,8 @@ final class ScriptBridge {
         return bind(node, to: object)
     }
 
-    func createHTMLDocument(title: String?, origin: HTTPOrigin?) -> JSValue {
-        return bind(Node.htmlDocument(title: title), origin: origin)
+    func wrapNewDocument(_ node: Node, origin: HTTPOrigin?) -> JSValue {
+        bind(node, origin: origin)
     }
 
     func parseHTMLDocument(_ source: String) -> JSValue {

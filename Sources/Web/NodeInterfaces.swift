@@ -10,12 +10,15 @@ struct NodeInterfaces {
     let documentFragment: JSObject
     private let shadowRoot: JSObject
     private let document: JSObject
+    private let xmlDocument: JSObject
     private let element: JSObject
     let html: JSObject
     let unknownHTML: JSObject
     private let svg: SVGInterfaces
     private let mathML: JSObject
     private let text: JSObject
+    private let cdata: JSObject
+    private let instruction: JSObject
     private let comment: JSObject
 
     /// Resolve shared interfaces and their ancestors once. Each realm installs its own objects in this order.
@@ -70,9 +73,9 @@ struct NodeInterfaces {
                         throw JSError.type("Expected a DocumentType")
                     }
                     switch key {
-                    case "publicId": return .string(type.doctypeIdentifiers?.publicID ?? "")
-                    case "systemId": return .string(type.doctypeIdentifiers?.systemID ?? "")
-                    default: return .string(type.data)
+                    case "publicId": return .domString(type.doctypeIdentifiers?.publicID ?? "")
+                    case "systemId": return .domString(type.doctypeIdentifiers?.systemID ?? "")
+                    default: return .domString(type.domData)
                     }
                 }
             }
@@ -86,6 +89,7 @@ struct NodeInterfaces {
             bridge.installGlobalEventHandlers(on: interface, document: true)
             attributes.install(onDocument: interface, in: bridge)
         }
+        xmlDocument = context.installHostInterface("XMLDocument", inheriting: document)
         let characterData = context.installHostInterface("CharacterData", inheriting: node) { interface in
             bridge.installCharacterData(on: interface)
             bridge.installChildNodeMethods(on: interface, accepting: \.isCharacterData)
@@ -107,6 +111,16 @@ struct NodeInterfaces {
         bridge.installAssignedSlot(on: textInterface, text: true)
         bridge.installText(on: textInterface)
         text = textInterface.prototype
+        cdata = context.installHostInterface("CDATASection", inheriting: text)
+        instruction = context.installHostInterface("ProcessingInstruction", inheriting: characterData) {
+            interface in
+            interface.getter("target") { [weak bridge] receiver in
+                guard let target = try bridge?.wrappedNode(from: receiver).processingInstructionTarget else {
+                    throw JSError.type("Expected a ProcessingInstruction")
+                }
+                return .string(target)
+            }
+        }
         comment = constructor("Comment", tag: "#comment").prototype
         element = context.installHostInterface(
             "Element",
@@ -203,10 +217,12 @@ struct NodeInterfaces {
 
     func prototype(for node: Node) -> JSObject {
         switch node.tag {
-        case "#document": document
+        case "#document": node.isHTMLDocument ? document : xmlDocument
         case "#doctype": documentType
         case "#document-fragment": node.shadowOptions == nil ? documentFragment : shadowRoot
         case "#text": text
+        case "#cdata-section": cdata
+        case "#processing-instruction": instruction
         case "#comment": comment
         default:
             switch node.namespace {
