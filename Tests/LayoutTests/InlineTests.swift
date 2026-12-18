@@ -696,14 +696,45 @@ struct InlineTests {
         #expect(wrappedLines(words, "balance", width: 1800).map(\.count) == [70, 70])
     }
 
-    @Test(arguments: [137, 152])
-    func prettyWrappingCanRebalanceBothBreaksBeforeAnOrphan(width: Int) throws {
+    @Test(arguments: [137, 152], ["aaaaa", "<span style='color:blue'>aaaaa</span>"])
+    func prettyWrappingCanRebalanceBothBreaksBeforeAnOrphan(width: Int, first: String) {
         func lines(_ wrap: String) -> [[String]] {
-            wrappedLines("aaaaa bbbbb cc dddddd eeeeee fff", wrap, width: width)
+            wrappedLines("\(first) bbbbb cc dddddd eeeeee fff", wrap, width: width)
         }
 
         #expect(lines("wrap") == [["aaaaa", "bbbbb", "cc"], ["dddddd", "eeeeee"], ["fff"]])
         #expect(lines("pretty") == [["aaaaa", "bbbbb"], ["cc", "dddddd"], ["eeeeee", "fff"]])
+    }
+
+    @Test func prettyWrappingRetainsTheSourceAndColorOfAMovedWord() throws {
+        let document = HTMLParser.parse("yarrow lupine ivy orchid lilac <span>aster</span> sa<span>ge</span>")
+        let source = try #require(document.descendants.first { $0.tag == "#text" && $0.data == "aster" })
+        let layout = LayoutEngine(
+            document,
+            css: """
+                body { margin:0; font:16px Menlo; text-wrap:pretty }
+                span { background:yellow; color:blue }
+                """,
+            viewport: CGSize(width: 144, height: 120),
+            images: [:],
+            fonts: [:]
+        )
+        let result = layout.paint(scroll: 0)
+        let selection = try #require(layout.selectAllText())
+        #expect(layout.selectedText(in: selection) == "yarrow lupine ivy orchid lilac aster sage")
+        let moved = try #require(
+            layout.selectionFragments(for: selection, scroll: 0).first {
+                $0.sourceNode == ObjectIdentifier(source)
+            }
+        )
+        let last = try #require(layout.matches(for: "sage").first?.rects.first)
+        #expect(moved.rect.minY == last.minY)
+        #expect(
+            result.displayList.commands.contains { command in
+                guard case .text("aster", _, let color, _, _) = command else { return false }
+                return color == SIMD4(0, 0, 1, 1)
+            }
+        )
     }
 
     @Test(arguments: [135, 144])

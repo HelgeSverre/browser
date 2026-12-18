@@ -842,18 +842,23 @@ private struct InlineLineAccumulator {
     private mutating func improveEnding() {
         let final = pending.count - 1
         let minimum = width / 3
-        guard final > 0, pending[final].width < minimum, pending[final].items.count == 1,
-            case .text(_, let box, _, _, _) = pending[final].items[0],
-            engine.whitespaceMode(of: box).collapses
-        else { return }
+        guard final > 0, pending[final].width < minimum else { return }
+        let ending = pending[final].items
 
-        if wrapStyle == .pretty, let lines = rebalancedLines(requiring: box) {
+        // A single trailing word may contain several independently painted runs.
+        if wrapStyle == .pretty, !ending.contains(where: \.isSpace),
+            let run = ending.lazy.compactMap(\.text).first,
+            let lines = rebalancedLines(requiring: run)
+        {
             pending = lines
             return
         }
 
         // Keep the local orphan repair for avoid-short-last-line and for
         // endings that cannot be scored as a single homogeneous text run.
+        guard ending.count == 1, let box = ending[0].text?.box,
+            engine.whitespaceMode(of: box).collapses
+        else { return }
         for index in stride(from: final, through: max(1, final - 1), by: -1) {
             let source = pending[index - 1]
             let destination = pending[index]
@@ -883,38 +888,51 @@ private struct InlineLineAccumulator {
 
     // A word can cross inline boundaries. Measure on either side of
     // each collapsible space so a break drops both kerning adjustments.
-    private func measuredWords(in text: [InlineItem], requiring box: Box?) -> [Word]? {
+    private func measuredWords(in text: [InlineItem], requiring reference: InlineText?) -> [Word]? {
         var words: [Word] = []
         var first = 0
-        var wordStart = 0.0
+        var wordStart: Double?
         var advance = 0.0
         var previous: InlineText?
         for (index, item) in text.enumerated() {
-            if case .edge = item, box == nil {
+            if case .edge = item {
+                // Preserve paint-only edges in the word's item range without
+                // counting them as text or interrupting the kerning pair.
+                if reference != nil {
+                    guard item.joinsText else { return nil }
+                    continue
+                }
                 if first == index { wordStart = advance }
                 if !item.joinsText { previous = nil }
                 advance += measure(item)
                 continue
             }
-            guard let run = item.text, box == nil || item.box === box else { return nil }
+            guard let run = item.text else { return nil }
+            if let reference, run.box !== reference.box {
+                guard run.baselineRoot === reference.baselineRoot,
+                    run.box.font == reference.box.font, run.box.lineHeight == reference.box.lineHeight,
+                    run.box.spacing == reference.box.spacing
+                else { return nil }
+            }
             let mode = engine.whitespaceMode(of: item.box)
             guard mode.collapses && mode.wraps else { return nil }
             if item.isSpace {
-                guard first < index else { return nil }
-                words.append((first..<index, wordStart, advance))
+                guard let start = wordStart else { return nil }
+                words.append((first..<index, start, advance))
                 first = index + 1
+                wordStart = nil
             }
             advance += engine.kerning(from: previous, to: run)
-            if first == index { wordStart = advance }
+            if !item.isSpace && wordStart == nil { wordStart = advance }
             advance += measure(item)
             previous = run
         }
-        guard first < text.count else { return nil }
+        guard let wordStart else { return nil }
         words.append((first..<text.count, wordStart, advance))
         return words
     }
 
-    private func rebalancedLines(requiring box: Box? = nil) -> [InlineLine]? {
+    private func rebalancedLines(requiring reference: InlineText? = nil) -> [InlineLine]? {
         let lineCount = pending.count
         guard lineCount > 1 else { return nil }
 
@@ -926,7 +944,7 @@ private struct InlineLineAccumulator {
             }
             text.append(contentsOf: line.items)
         }
-        guard let words = measuredWords(in: text, requiring: box) else { return nil }
+        guard let words = measuredWords(in: text, requiring: reference) else { return nil }
         let wordCount = words.count
         guard wordCount > lineCount else { return nil }
 
