@@ -32,11 +32,15 @@ package struct HTTPOrigin: Equatable, Sendable {
     }
 }
 
-/// The supported Fetch methods and the optional UTF-8 body of a string POST.
-package enum FetchMethod: Sendable {
-    case get
-    case head
-    case post(Data?)
+/// A validated Fetch method with an optional buffered body.
+package struct FetchMethod: Sendable, Equatable {
+    package static let get = FetchMethod("GET")!
+    package static let head = FetchMethod("HEAD")!
+    package static func post(_ body: Data?) -> FetchMethod { FetchMethod("POST", body: body)! }
+
+    package let name: String
+    let body: Data?
+    package var allowsBody: Bool { name != "GET" && name != "HEAD" }
 
     package static func normalized(_ name: String) -> String? {
         let upper = name.uppercased()
@@ -45,20 +49,10 @@ package enum FetchMethod: Sendable {
     }
 
     package init?(_ name: String, body: Data? = nil) {
-        switch name {
-        case "GET": self = .get
-        case "HEAD": self = .head
-        case "POST": self = .post(body)
-        default: return nil
-        }
-    }
-
-    package var name: String {
-        switch self {
-        case .get: "GET"
-        case .head: "HEAD"
-        case .post: "POST"
-        }
+        guard let normalized = Self.normalized(name) else { return nil }
+        self.name = normalized
+        self.body = body
+        guard body == nil || allowsBody else { return nil }
     }
 }
 
@@ -101,7 +95,7 @@ struct ScriptRequest {
 
         guard let originHeader else { return nil }
         let names = headers.corsUnsafeNames
-        guard !names.isEmpty else { return nil }
+        guard !names.isEmpty || !Self.isSafelisted(method.name) else { return nil }
         return CORSPreflight(
             key: .init(client: origin.serialized, origin: originHeader, url: url),
             method: method.name,
@@ -110,21 +104,23 @@ struct ScriptRequest {
         )
     }
 
+    static func isSafelisted(_ method: String) -> Bool {
+        method == "GET" || method == "HEAD" || method == "POST"
+    }
+
     func apply(to request: inout URLRequest) {
         request.httpMethod = method.name
         headers.apply(to: &request)
-        switch method {
-        case .get, .head:
-            if let originHeader { request.setValue(originHeader, forHTTPHeaderField: "Origin") }
-        case .post(let body):
-            // A same-origin POST sends Origin without switching to a CORS response.
+        if method.allowsBody {
             request.setValue(originHeader ?? origin.serialized, forHTTPHeaderField: "Origin")
-            if let body {
+            if let body = method.body {
                 request.httpBody = body
                 if request.value(forHTTPHeaderField: "Content-Type") == nil {
                     request.setValue(FetchHeader.textContentType, forHTTPHeaderField: "Content-Type")
                 }
             }
+        } else if let originHeader {
+            request.setValue(originHeader, forHTTPHeaderField: "Origin")
         }
     }
 

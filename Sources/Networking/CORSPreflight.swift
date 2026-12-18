@@ -39,7 +39,11 @@ struct CORSPreflight {
     }
 
     func allowed(by contains: (Permission) -> Bool) -> Bool {
-        headers.allSatisfy { name in
+        guard
+            ScriptRequest.isSafelisted(method) || contains(.method(method))
+                || (!includeCredentials && contains(.method("*")))
+        else { return false }
+        return headers.allSatisfy { name in
             contains(.header(name))
                 || (!includeCredentials && name != "authorization" && contains(.header("*")))
         }

@@ -329,7 +329,7 @@ final class ScriptFetches {
                         inspector: request.inspector
                     )
                     try Task.checkCancellation()
-                    let content: Body? = if case .head = request.method { nil } else { body }
+                    let content: Body? = if request.method == .head { nil } else { body }
                     inbox.post(Reply(id: request.id, delivery: .head(stream.head, content)), at: now())
                     while let chunk = try await stream.next() {
                         if request.notifyChunks && deadlines.expired(request.id, at: now()) {

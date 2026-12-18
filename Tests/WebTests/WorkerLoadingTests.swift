@@ -441,7 +441,7 @@ struct WorkerLoadingTests {
             })}).headers;
             guarded.delete("content-type");
             const requests = [
-              new Request("detail", {method:"put"}),
+              new Request("detail", {method:"put", integrity:"unsupported"}),
               new Request("https://other.example.test/dir/public.txt", {method:"POST", body:"x", mode:"same-origin"}),
               new Request("leave", {method:"POST", body:"x", redirect:"manual"})
             ];
@@ -957,12 +957,34 @@ struct WorkerLoadingTests {
         #expect(records.first?.requestHeaders["range"] == ["bytes=0-4"])
     }
 
+    @Test func preflightChecksMethodCaseBeforeSendingFetchAndXHR() async throws {
+        let page = try await load(
+            """
+            const url = "https://other.example.test/dir/update";
+            const x = new XMLHttpRequest();
+            x.open("put", url);
+            x.onload = async () => {
+              const response = await fetch(url, {method: "custom"});
+              try { await fetch(url, {method: "CUSTOM"}); }
+              catch (error) { document.title = [x.status, response.status, error.name].join("/"); }
+            };
+            x.send("data");
+            """
+        )
+        try await drain(page, until: "200/200/TypeError")
+        let requests = WorkerTransport.requests.withLock { $0 }
+        #expect(requests.map(\.httpMethod) == ["OPTIONS", "PUT", "custom", "OPTIONS"])
+        #expect(requests.first?.value(forHTTPHeaderField: "Access-Control-Request-Method") == "PUT")
+        #expect(requests.first?.value(forHTTPHeaderField: "Access-Control-Request-Headers") == nil)
+        #expect(requests.last?.value(forHTTPHeaderField: "Access-Control-Request-Method") == "CUSTOM")
+    }
+
     @Test func requestStateAndUnsupportedModesRejectBeforeNetworking() async throws {
         let page = try await load(
             """
             const x = new XMLHttpRequest(), errors = [];
             for (const run of [() => x.send(), () => x.open("GET", "detail", false),
-                () => x.open("PUT", "detail"), () => x.open("POST", "detail", true, "user"),
+                () => x.open("POST", "detail", true, "user"),
                 () => x.open("TRACE", "detail"),
                 () => x.open("G ET", "detail"), () => x.open("GET", "https://[")]) {
               try { run(); } catch (e) { errors.push(e.name); }
@@ -979,7 +1001,7 @@ struct WorkerLoadingTests {
         defer { page.close() }
         #expect(
             page.title
-                == "InvalidStateError/InvalidAccessError/NotSupportedError/NotSupportedError/"
+                == "InvalidStateError/InvalidAccessError/NotSupportedError/"
                 + "SecurityError/SyntaxError/SyntaxError/InvalidStateError/0"
         )
         #expect(WorkerTransport.requests.withLock { $0.isEmpty })
@@ -1426,6 +1448,8 @@ private final class WorkerTransport: URLProtocol, @unchecked Sendable {
         case "/dir/leave", "/dir/preserve":
             status = url.path == "/dir/leave" ? 302 : 307
             headers["Location"] = "https://other.example.test/dir/public.txt"
+        case "/dir/update":
+            headers = ["Access-Control-Allow-Origin": "*", "Access-Control-Allow-Methods": "PUT, custom"]
         case "/dir/public.txt":
             headers = [
                 "Access-Control-Allow-Origin": "*", "Access-Control-Expose-Headers": "X-Visible",

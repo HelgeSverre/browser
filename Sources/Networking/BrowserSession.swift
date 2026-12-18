@@ -488,6 +488,13 @@ public actor BrowserSession {
                 let cookieContext: CookieContext =
                     crossedSite ? kind.crossSiteContext(for: method) : .sameSite
                 guard requestPolicy?.allows(current) ?? true else { throw BrowserSessionError.policyRejected }
+                var request = URLRequest(url: current, cachePolicy: cachePolicy)
+                if !opaqueImport, let script {
+                    script.apply(to: &request)
+                    // Foundation can uppercase additional methods. Never send a different
+                    // method from the one the caller requested and the server authorized.
+                    guard request.httpMethod == method else { throw BrowserSessionError.policyRejected }
+                }
                 let referer = referrer?.header(for: current)
                 if let script, let check {
                     preflight = check
@@ -507,10 +514,8 @@ public actor BrowserSession {
                 hop = inspector?.begin(current, method: method)
                 try Task.checkCancellation()
                 let sendsCredentials = script?.sendsCredentials ?? true
-                var request = URLRequest(url: current, cachePolicy: cachePolicy)
                 request.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
                 request.httpShouldHandleCookies = false
-                if !opaqueImport { script?.apply(to: &request) }
                 try form?.apply(to: &request, target: current, policy: referrer?.policy ?? .noReferrer)
                 if let header = referer {
                     request.setValue(header, forHTTPHeaderField: "Referer")
@@ -571,7 +576,9 @@ public actor BrowserSession {
                     return Transfer(response: response, task: task, collector: collector)
                 }
                 redirects += 1
-                if method == "POST", [301, 302, 303].contains(response.status) {
+                if (method == "POST" && [301, 302].contains(response.status))
+                    || (response.status == 303 && method != "GET" && method != "HEAD")
+                {
                     script?.convertToGET()
                     form?.post = nil
                 }
