@@ -9,11 +9,13 @@ package struct FormNavigation: Sendable, Equatable {
     package let source: URL
     let post: FormPost?
     let referrerPolicy: ReferrerPolicy
+    let opaqueInitiator: Bool
     private let actions: [CSPSourceList]
 
-    init(_ submission: FormSubmission, from source: URL, form: Node, policy: ScriptPolicy) {
+    init(_ submission: FormSubmission, from page: Page, form: Node, policy: ScriptPolicy) {
         self.url = submission.url
-        self.source = source
+        source = page.url
+        opaqueInitiator = page.sandboxedOrigin
         post = submission.post
         actions = policy.formActions
         let relations = form["rel"]?.asciiLowercased.split { " \t\n\r\u{c}".contains($0) }
@@ -36,10 +38,10 @@ struct PlannedSubmission {
 
 extension Page {
     func planSubmission(_ form: Node, policy: ScriptPolicy) {
-        guard permitsForms,
+        guard permitsForms, !url.isFileURL,
             let submission = FormSubmission(form: form, documentURL: url, baseURL: linkBaseURL)
         else { return }
-        let request = FormNavigation(submission, from: url, form: form, policy: policy)
+        let request = FormNavigation(submission, from: self, form: form, policy: policy)
         guard request.allows(request.url) else { return }
         let frame: Node?
         switch submission.target.asciiLowercased {
