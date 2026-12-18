@@ -691,6 +691,26 @@ struct GridTests {
         #expect(child.frame.size == CGSize(width: 34, height: 20))
     }
 
+    @Test("grid tracks resolve rem units against the document root font size")
+    func gridTracksUseRootFontSize() {
+        let engine = makeEngine()
+        let root = box("html", style: ["font-size": "20px"], engine: engine)
+        let grid = box(
+            "div",
+            style: ["display": "grid", "font-size": "12px", "grid-template-columns": "2rem 3em"],
+            engine: engine,
+            parent: root
+        )
+        let first = box("div", style: ["height": "10px"], engine: engine, parent: grid)
+        let second = box("div", style: ["height": "10px"], engine: engine, parent: grid)
+        grid.children = [first, second]
+
+        _ = engine.grid(grid, width: 200, height: nil)
+
+        #expect(first.frame.width == 40)
+        #expect(second.frame.width == 36)
+    }
+
     private func makeEngine() -> Engine {
         Engine(
             viewport: CGSize(width: 400, height: 300),

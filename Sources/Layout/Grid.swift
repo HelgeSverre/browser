@@ -279,19 +279,19 @@ extension Engine {
         basis: Double,
         available: Double?,
         gap: Double,
-        fontSize: Double
+        lengths: CSSLength
     ) -> (tracks: [GridTrack], autoFit: Range<Int>?) {
         guard !template.isEmpty, template != "none" else { return ([], nil) }
         var tracks: [GridTrack] = []
         var autoRepeat: (range: Range<Int>, fit: Bool)?
-        for token in gridTrackTokens(template) where !token.hasPrefix("[") {
+        for token in splitWhitespace(template) where !token.hasPrefix("[") {
             if token.hasPrefix("repeat(") && token.hasSuffix(")") {
-                let pieces = gridCommaParts(String(token.dropFirst(7).dropLast()))
+                let pieces = splitTopLevel(String(token.dropFirst(7).dropLast()), separator: ",")
                 guard pieces.count == 2 else { continue }
                 // Grid §7.2.3.1 does not allow repeat() inside another repeat().
-                let tokens = gridTrackTokens(pieces[1]).filter { !$0.hasPrefix("[") }
+                let tokens = splitWhitespace(pieces[1]).filter { !$0.hasPrefix("[") }
                 guard !tokens.contains(where: { $0.hasPrefix("repeat(") }) else { continue }
-                let group = tokens.map { gridTrack($0, basis: basis, fontSize: fontSize) }
+                let group = tokens.map { gridTrack($0, basis: basis, lengths: lengths) }
                 guard !group.isEmpty else { continue }
                 let start = tracks.count
                 let automatic = pieces[0] == "auto-fill" || pieces[0] == "auto-fit"
@@ -303,7 +303,7 @@ extension Engine {
                     autoRepeat = (start..<tracks.count, pieces[0] == "auto-fit")
                 }
             } else {
-                tracks.append(gridTrack(token, basis: basis, fontSize: fontSize))
+                tracks.append(gridTrack(token, basis: basis, lengths: lengths))
             }
         }
         guard let autoRepeat else { return (tracks, nil) }
@@ -363,31 +363,31 @@ extension Engine {
         }
     }
 
-    fileprivate func gridTrack(_ token: String, basis: Double, fontSize: Double) -> GridTrack {
+    fileprivate func gridTrack(_ token: String, basis: Double, lengths: CSSLength) -> GridTrack {
         let value = token.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if value == "auto" { return .auto }
         if value == "min-content" { return .minContent }
         if value == "max-content" { return .maxContent }
         if value.hasSuffix("fr"), let amount = Double(value.dropLast(2)) { return .flex(max(0, amount)) }
         if value.hasPrefix("minmax(") && value.hasSuffix(")") {
-            let parts = gridCommaParts(String(value.dropFirst(7).dropLast()))
+            let parts = splitTopLevel(String(value.dropFirst(7).dropLast()), separator: ",")
             if parts.count == 2 {
                 return .minmax(
-                    gridTrack(parts[0], basis: basis, fontSize: fontSize),
-                    gridTrack(parts[1], basis: basis, fontSize: fontSize)
+                    gridTrack(parts[0], basis: basis, lengths: lengths),
+                    gridTrack(parts[1], basis: basis, lengths: lengths)
                 )
             }
         }
         if value.hasPrefix("fit-content(") && value.hasSuffix(")") {
-            return .fit(gridLength(String(value.dropFirst(12).dropLast()), basis: basis, fontSize: fontSize))
+            return .fit(gridLength(String(value.dropFirst(12).dropLast()), basis: basis, lengths: lengths))
         }
         if value.hasSuffix("%"), let percent = Double(value.dropLast()) { return .percentage(percent / 100) }
-        return .fixed(gridLength(value, basis: basis, fontSize: fontSize))
+        return .fixed(gridLength(value, basis: basis, lengths: lengths))
     }
 
-    fileprivate func gridLength(_ value: String, basis: Double, fontSize: Double) -> Double {
+    fileprivate func gridLength(_ value: String, basis: Double, lengths: CSSLength) -> Double {
         let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
-        return CSSLength(fontSize: fontSize, viewport: viewport).resolve(trimmed, basis: basis) ?? 0
+        return lengths.resolve(trimmed, basis: basis) ?? 0
     }
 
     fileprivate func gridMinimum(_ track: GridTrack, basis: Double) -> Double {
@@ -498,13 +498,14 @@ extension Engine {
     ) -> GridTrackList {
         let name = axis == .column ? "column" : "row"
         let auto = container["grid-auto-\(name)s"]
-        let implicit = gridTrack(auto.isEmpty ? "auto" : auto, basis: basis, fontSize: container.fontSize)
+        let lengths = container.lengths
+        let implicit = gridTrack(auto.isEmpty ? "auto" : auto, basis: basis, lengths: lengths)
         let template = gridTracks(
             container["grid-template-\(name)s"],
             basis: basis,
             available: available,
             gap: gap,
-            fontSize: container.fontSize
+            lengths: lengths
         )
         var tracks = template.tracks
         while tracks.count < minimum { tracks.append(implicit) }
@@ -752,7 +753,7 @@ extension Engine {
     }
 
     fileprivate func gridAlignment(_ value: String, axis: GridAxis) -> String {
-        let parts = gridTrackTokens(value)
+        let parts = splitWhitespace(value)
         guard let first = parts.first else { return "" }
         // place-{items,self} is `align / justify`, so a single value applies to
         // both axes and two values map to row then column.
@@ -792,55 +793,6 @@ extension Engine {
                 rows: lowerRow..<(upperRow + 1)
             )
         }
-        return result
-    }
-
-    fileprivate func gridTrackTokens(_ value: String) -> [String] {
-        var tokens: [String] = []
-        var current = ""
-        var depth = 0
-        var bracketDepth = 0
-        for character in value {
-            if character == "(" { depth += 1 }
-            if character == ")" { depth = max(0, depth - 1) }
-            if character == "[" { bracketDepth += 1 }
-            if character == "]" { bracketDepth = max(0, bracketDepth - 1) }
-            if character.isWhitespace && depth == 0 && bracketDepth == 0 {
-                if !current.isEmpty {
-                    tokens.append(current)
-                    current = ""
-                }
-            } else {
-                current.append(character)
-                // CSS whitespace is optional between an ending functional track
-                // and the following function. Production minifiers emit values
-                // such as `minmax(0,1fr)minmax(15rem,20rem)`, which are two
-                // adjacent component values rather than one malformed minmax.
-                if character == ")" && depth == 0 && bracketDepth == 0 {
-                    tokens.append(current)
-                    current = ""
-                }
-            }
-        }
-        if !current.isEmpty { tokens.append(current) }
-        return tokens
-    }
-
-    fileprivate func gridCommaParts(_ value: String) -> [String] {
-        var result: [String] = []
-        var current = ""
-        var depth = 0
-        for character in value {
-            if character == "(" { depth += 1 }
-            if character == ")" { depth = max(0, depth - 1) }
-            if character == "," && depth == 0 {
-                result.append(current.trimmingCharacters(in: .whitespaces))
-                current = ""
-            } else {
-                current.append(character)
-            }
-        }
-        if !current.isEmpty { result.append(current.trimmingCharacters(in: .whitespaces)) }
         return result
     }
 }

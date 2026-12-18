@@ -1282,6 +1282,22 @@ private struct CSSParser {
                 declaration("\(prefix)-\($0.0)", $0.1)
             }
         }
+        func expandPendingOrWide(
+            _ shorthand: String = name,
+            longhands: [String]
+        ) -> [Declaration]? {
+            let lower = value.lowercased()
+            if lower.contains("var(") {
+                return longhands.map {
+                    Declaration(name: $0, value: value, important: important, pendingShorthand: shorthand)
+                }
+            }
+            if CSSPropertyValue.cssWideKeywords.contains(lower) {
+                return longhands.map { declaration($0, value) }
+            }
+            return nil
+        }
+
         switch name {
         case "-webkit-appearance":
             return [declaration("appearance", value)]
@@ -1293,10 +1309,8 @@ private struct CSSParser {
             else { return [] }
             return [declaration("user-select", value)]
         case "overflow":
-            if value.lowercased().contains("var(") {
-                return ["overflow-x", "overflow-y"].map {
-                    Declaration(name: $0, value: value, important: important, pendingShorthand: name)
-                }
+            if let expanded = expandPendingOrWide(longhands: ["overflow-x", "overflow-y"]) {
+                return expanded
             }
             guard let normalized = CSSPropertyValue.normalized(value, for: name) else { return [] }
             let axes = splitWhitespace(normalized)
@@ -1309,26 +1323,20 @@ private struct CSSParser {
             let lower = value.lowercased()
             guard
                 lower.contains("var(")
-                    || ["inherit", "initial", "unset", "revert", "revert-layer"].contains(lower)
+                    || CSSPropertyValue.cssWideKeywords.contains(lower)
                     || (name == "filter" ? CSSColorFilter.parse(value) != nil : CSSAspectRatio(value) != nil)
             else { return [] }
             return [declaration(name, value)]
         case "outline":
-            if value.lowercased().contains("var(") {
-                return ["outline-width", "outline-style", "outline-color"].map {
-                    Declaration(name: $0, value: value, important: important, pendingShorthand: name)
-                }
-            }
-            let cssWide = ["inherit", "initial", "unset", "revert", "revert-layer"]
-            if cssWide.contains(value.lowercased()) {
-                return ["outline-width", "outline-style", "outline-color"].map { declaration($0, value) }
+            if let expanded = expandPendingOrWide(
+                longhands: ["outline-width", "outline-style", "outline-color"]
+            ) {
+                return expanded
             }
             return outline(values: values, make: declaration)
         case "text-wrap", "white-space":
-            if value.lowercased().contains("var(") {
-                return wrappingLonghands[name, default: []].map {
-                    Declaration(name: $0, value: value, important: important, pendingShorthand: name)
-                }
+            if let expanded = expandPendingOrWide(longhands: wrappingLonghands[name, default: []]) {
+                return expanded
             }
             return wrapping(name, values: values, make: declaration)
         case "margin", "padding": return quad(name)
@@ -1375,15 +1383,7 @@ private struct CSSParser {
                     "border-top-left-radius", "border-top-right-radius",
                     "border-bottom-right-radius", "border-bottom-left-radius",
                 ] : [name]
-            let lower = value.lowercased()
-            if lower.contains("var(") {
-                return properties.map {
-                    Declaration(name: $0, value: value, important: important, pendingShorthand: name)
-                }
-            }
-            if ["inherit", "initial", "unset", "revert", "revert-layer"].contains(lower) {
-                return properties.map { declaration($0, value) }
-            }
+            if let expanded = expandPendingOrWide(longhands: properties) { return expanded }
             func valid(_ component: String) -> Bool {
                 isLengthOrPercentage(component, allowNegative: false)
             }
@@ -1441,33 +1441,17 @@ private struct CSSParser {
             "-webkit-mask-origin", "-webkit-mask-clip":
             return [declaration(String(name.dropFirst("-webkit-".count)), value)]
         case "mask", "-webkit-mask":
-            if value.lowercased().contains("var(") {
-                return maskLonghands.map {
-                    Declaration(name: $0, value: value, important: important, pendingShorthand: "mask")
-                }
-            }
+            if let expanded = expandPendingOrWide("mask", longhands: maskLonghands) { return expanded }
             return mask(value, make: declaration)
         case "background":
-            if value.lowercased().contains("var(") {
-                return backgroundLonghands.map {
-                    Declaration(name: $0, value: value, important: important, pendingShorthand: name)
-                }
-            }
+            if let expanded = expandPendingOrWide(longhands: backgroundLonghands) { return expanded }
             return background(value, make: declaration)
         case "font":
             let properties = [
                 "font-style", "font-variant", "font-weight", "font-width", "font-size", "line-height",
                 "font-family",
             ]
-            let lower = value.lowercased()
-            if lower.contains("var(") {
-                return properties.map {
-                    Declaration(name: $0, value: value, important: important, pendingShorthand: name)
-                }
-            }
-            if CSSPropertyValue.cssWideKeywords.contains(lower) {
-                return properties.map { declaration($0, value) }
-            }
+            if let expanded = expandPendingOrWide(longhands: properties) { return expanded }
             return font(value, make: declaration)
         default: return [declaration(name, value)]
         }
@@ -1507,7 +1491,7 @@ private func wrapping(
     let whitespace = name == "white-space"
     let tokens = values.map { $0.lowercased() }
     if tokens.count == 1, let value = tokens.first {
-        if ["inherit", "initial", "unset"].contains(value) {
+        if CSSPropertyValue.cssWideKeywords.contains(value) {
             return wrappingLonghands[name, default: []].map { make($0, value) }
         }
         if whitespace, let legacy = legacyWhiteSpace[value] {
@@ -1587,21 +1571,28 @@ private func rejectsNonzeroUnitlessLength(property: String, value: String) -> Bo
     return number != 0
 }
 
-private func border(prefix: String, values: [String], make: (String, String) -> Declaration)
-    -> [Declaration]
-{
-    let styles: Set<String> = [
-        "none", "hidden", "dotted", "dashed", "solid", "double", "groove", "ridge", "inset", "outset",
-    ]
+private let lineStyles: Set<String> = [
+    "none", "hidden", "dotted", "dashed", "solid", "double", "groove", "ridge", "inset", "outset",
+]
+private let lineWidthKeywords: Set<String> = ["thin", "medium", "thick"]
+
+private func lineShorthand(
+    prefix: String,
+    values: [String],
+    allowAutoStyle: Bool,
+    preserveEmpty: Bool,
+    make: (String, String) -> Declaration
+) -> [Declaration] {
     var output: [Declaration] = []
     var hasWidth = false
     var hasStyle = false
     var hasColor = false
     for value in values {
-        if styles.contains(value.lowercased()) {
+        let lower = value.lowercased()
+        if lineStyles.contains(lower) || (allowAutoStyle && lower == "auto") {
             output.append(make("\(prefix)-style", value))
             hasStyle = true
-        } else if ["thin", "medium", "thick"].contains(value)
+        } else if lineWidthKeywords.contains(lower)
             || lengthComponent(value).map({ $0.number >= 0 && $0.unit != "%" }) == true
         {
             output.append(make("\(prefix)-width", value))
@@ -1611,40 +1602,23 @@ private func border(prefix: String, values: [String], make: (String, String) -> 
             hasColor = true
         }
     }
-    guard !output.isEmpty else { return [make(prefix, values.joined(separator: " "))] }
+    guard !output.isEmpty else {
+        return preserveEmpty ? [make(prefix, values.joined(separator: " "))] : []
+    }
     if !hasWidth { output.append(make("\(prefix)-width", "medium")) }
     if !hasStyle { output.append(make("\(prefix)-style", "none")) }
     if !hasColor { output.append(make("\(prefix)-color", "currentcolor")) }
     return output
 }
 
+private func border(prefix: String, values: [String], make: (String, String) -> Declaration)
+    -> [Declaration]
+{
+    lineShorthand(prefix: prefix, values: values, allowAutoStyle: false, preserveEmpty: true, make: make)
+}
+
 private func outline(values: [String], make: (String, String) -> Declaration) -> [Declaration] {
-    let styles: Set<String> = [
-        "none", "hidden", "dotted", "dashed", "solid", "double", "groove", "ridge", "inset", "outset", "auto",
-    ]
-    var output: [Declaration] = []
-    var hasWidth = false
-    var hasStyle = false
-    var hasColor = false
-    for value in values {
-        if styles.contains(value.lowercased()) {
-            output.append(make("outline-style", value))
-            hasStyle = true
-        } else if ["thin", "medium", "thick"].contains(value.lowercased())
-            || lengthComponent(value).map({ $0.number >= 0 && $0.unit != "%" }) == true
-        {
-            output.append(make("outline-width", value))
-            hasWidth = true
-        } else {
-            output.append(make("outline-color", value))
-            hasColor = true
-        }
-    }
-    guard !output.isEmpty else { return [] }
-    if !hasWidth { output.append(make("outline-width", "medium")) }
-    if !hasStyle { output.append(make("outline-style", "none")) }
-    if !hasColor { output.append(make("outline-color", "currentcolor")) }
-    return output
+    lineShorthand(prefix: "outline", values: values, allowAutoStyle: true, preserveEmpty: false, make: make)
 }
 
 private func logicalBorder(sides: [String], values: [String], make: (String, String) -> Declaration)
@@ -1653,29 +1627,20 @@ private func logicalBorder(sides: [String], values: [String], make: (String, Str
     sides.flatMap { border(prefix: "border-\($0)", values: values, make: make) }
 }
 
-private let lengthUnits: Set<String> = [
-    "px", "em", "rem", "ex", "rex", "cap", "rcap", "ch", "rch", "ic", "ric", "lh", "rlh",
-    "cm", "mm", "q", "in", "pt", "pc", "%", "vw", "vh", "vi", "vb", "vmin", "vmax",
-    "svw", "svh", "svi", "svb", "svmin", "svmax", "lvw", "lvh", "lvi", "lvb", "lvmin", "lvmax",
-    "dvw", "dvh", "dvi", "dvb", "dvmin", "dvmax", "cqw", "cqh", "cqi", "cqb", "cqmin", "cqmax",
-]
-
 /// Validate a plain length or percentage before the cascade. Resolution of
 /// relative units and math expressions requires a layout context.
 func lengthComponent(_ token: String) -> (number: Double, unit: String)? {
-    let count = token.reversed().prefix { $0.isLetter || $0 == "%" }.count
-    let unit = token.suffix(count).lowercased()
-    let number = token.dropLast(count)
-    guard number.last?.isNumber == true, let value = Double(number), value.isFinite,
-        unit.isEmpty ? value == 0 : lengthUnits.contains(unit)
+    guard let parsed = CSSPropertyValue.primitive(token), parsed.number.isFinite,
+        parsed.unit.isEmpty
+            ? parsed.number == 0
+            : (parsed.unit == "%" || CSSPropertyValue.lengthUnits.contains(parsed.unit))
     else { return nil }
-    return (value, unit)
+    return parsed
 }
 
 func isLengthOrPercentage(_ token: String, allowNegative: Bool = true) -> Bool {
     if let length = lengthComponent(token) { return allowNegative || length.number >= 0 }
-    return token.last == ")"
-        && ["calc(", "min(", "max(", "clamp("].contains(where: token.lowercased().hasPrefix)
+    return CSSPropertyValue.mathFunction(token) != nil
 }
 
 /// Clockwise from the top edge for sides or the top-left for corners.
@@ -1738,49 +1703,7 @@ package func splitTopLevel(_ text: String, separator: Character) -> [String] {
     CSSComponentScanner.splitTopLevel(text, separator: separator)
 }
 package func splitWhitespace(_ value: String) -> [String] {
-    var output: [String] = []
-    var token = ""
-    var depth = 0
-    var quote: Character?
-    var endedComponent = false
-    var escaped = false
-    for character in value {
-        if escaped {
-            token.append(character)
-            escaped = false
-            continue
-        }
-        if character == "\\" {
-            token.append(character)
-            escaped = true
-            continue
-        }
-        if character == "\"" || character == "'" {
-            quote = quote == character ? nil : (quote ?? character)
-        }
-        if quote == nil {
-            if character == "(" || character == "[" { depth += 1 }
-            if character == ")" || character == "]" { depth -= 1 }
-            // A percentage or function can abut the next component without whitespace.
-            if depth == 0 && endedComponent && !character.isWhitespace {
-                output.append(token)
-                token = ""
-                endedComponent = false
-            }
-            if character.isWhitespace && depth == 0 {
-                if !token.isEmpty {
-                    output.append(token)
-                    token = ""
-                }
-                endedComponent = false
-                continue
-            }
-        }
-        token.append(character)
-        endedComponent = quote == nil && depth == 0 && (character == ")" || character == "%")
-    }
-    if !token.isEmpty { output.append(token) }
-    return output
+    CSSComponentScanner.splitWhitespace(value)
 }
 
 func cssDescriptors(in body: String) -> [(name: String, value: String)] {

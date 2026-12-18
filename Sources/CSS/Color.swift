@@ -218,6 +218,12 @@ private func parseColorFunction(_ body: String) -> SIMD4<Float>? {
     return SIMD4<Float>(Float(red), Float(green), Float(blue), Float(alpha))
 }
 
+func splitModernColorArguments(_ value: String) -> [String] {
+    value.replacingOccurrences(of: "/", with: " / ")
+        .components(separatedBy: .cssWhitespace)
+        .filter { !$0.isEmpty }
+}
+
 private func splitColorArguments(_ value: String) -> [String] {
     // CSS permits old comma syntax and modern whitespace syntax with `/ alpha`.
     if value.contains(",") {
@@ -225,8 +231,7 @@ private func splitColorArguments(_ value: String) -> [String] {
         return value.split(separator: ",", omittingEmptySubsequences: false)
             .map { $0.trimmingCharacters(in: .cssWhitespace) }
     }
-    let normalized = value.replacingOccurrences(of: "/", with: " / ")
-    var parts = normalized.components(separatedBy: .cssWhitespace).filter { !$0.isEmpty }
+    var parts = splitModernColorArguments(value)
     if let slash = parts.firstIndex(of: "/") {
         guard slash + 2 == parts.count else { return [] }
         let alpha = parts[slash + 1]

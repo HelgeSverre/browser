@@ -710,7 +710,11 @@ final class Box {
         if positioning != .static || style["z-index"] != nil { engine.hasPositionedBoxes = true }
         let parentSize = parent?.fontSize ?? 16
         let size =
-            CSSLength(fontSize: parentSize, viewport: engine.viewport)
+            CSSLength(
+                fontSize: parentSize,
+                viewport: engine.viewport,
+                rootFontSize: parent?.rootFontSize ?? 16
+            )
             .resolve(style["font-size"] ?? "", basis: parentSize) ?? parentSize
         fontSize = max(size, 0)
         rootFontSize = node.tag == "html" ? fontSize : parent?.rootFontSize ?? 16

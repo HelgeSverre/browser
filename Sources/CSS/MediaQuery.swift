@@ -181,7 +181,7 @@ private struct MediaQueryParser {
     private func parseFeature(_ source: String) -> MediaConditionExpression? {
         let text = source.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return nil }
-        if let colon = mediaTopLevelColon(text) {
+        if let colon = CSSComponentScanner.firstTopLevelColon(in: text) {
             let name = text[..<colon].trimmingCharacters(in: .whitespacesAndNewlines)
             let value = text[text.index(after: colon)...].trimmingCharacters(in: .whitespacesAndNewlines)
             guard isIdentifier(String(name)), !value.isEmpty else { return nil }
@@ -322,38 +322,24 @@ private func splitCondition(_ source: String) -> (terms: [String], connectors: [
     var connectors: [String] = []
     var start = source.startIndex
     var index = source.startIndex
-    var depth = 0
-    var quote: Character?
-    var escaped = false
+    var state = CSSComponentScanner.State()
     while index < source.endIndex {
-        let character = source[index]
-        if escaped {
-            escaped = false
-        } else if character == "\\" {
-            escaped = true
-        } else if character == "\"" || character == "'" {
-            quote = quote == character ? nil : (quote ?? character)
-        } else if quote == nil {
-            switch character {
-            case "(": depth += 1
-            case ")":
-                guard depth > 0 else { return nil }
-                depth -= 1
-            default:
-                if depth == 0, let end = mediaConnectorEnd(in: source, at: index) {
-                    let term = source[start..<index].trimmingCharacters(in: .whitespacesAndNewlines)
-                    guard !term.isEmpty else { return nil }
-                    terms.append(term)
-                    connectors.append(String(source[index..<end]))
-                    start = end
-                    index = end
-                    continue
-                }
-            }
+        let (top, _) = state.consume(source, at: index)
+        guard !state.unmatchedClosing else { return nil }
+        if top, state.blocks.isEmpty, state.quote == nil, state.commentEnd == nil,
+            let end = mediaConnectorEnd(in: source, at: index)
+        {
+            let term = source[start..<index].trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !term.isEmpty else { return nil }
+            terms.append(term)
+            connectors.append(String(source[index..<end]))
+            start = end
+            index = end
+            continue
         }
         index = source.index(after: index)
     }
-    guard depth == 0, quote == nil else { return nil }
+    guard state.blocks.isEmpty, state.quote == nil, !state.unmatchedClosing else { return nil }
     let final = source[start...].trimmingCharacters(in: .whitespacesAndNewlines)
     guard !final.isEmpty else { return nil }
     terms.append(final)
@@ -409,39 +395,8 @@ private func mediaComparisonTokens(_ source: String) -> [String] {
 }
 
 private func mediaLength(_ source: String) -> Double? {
-    guard let (value, unit) = lengthComponent(source.trimmingCharacters(in: .whitespacesAndNewlines)),
-        value >= 0
-    else { return nil }
-    return switch unit {
-    case "px": value
-    case "em", "rem": value * 16
-    case "" where value == 0: 0
-    default: nil
-    }
-}
-
-private func mediaTopLevelColon(_ source: String) -> String.Index? {
-    var depth = 0
-    var quote: Character?
-    var escaped = false
-    for index in source.indices {
-        let character = source[index]
-        if escaped {
-            escaped = false
-            continue
-        }
-        if character == "\\" {
-            escaped = true
-            continue
-        }
-        if character == "\"" || character == "'" {
-            quote = quote == character ? nil : (quote ?? character)
-            continue
-        }
-        guard quote == nil else { continue }
-        if character == "(" { depth += 1 }
-        if character == ")" { depth -= 1 }
-        if character == ":" && depth == 0 { return index }
-    }
-    return nil
+    let trimmed = source.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard let (value, unit) = lengthComponent(trimmed), value >= 0, unit != "%" else { return nil }
+    let context = CSSLength(fontSize: 16, viewport: CGSize(width: Double.nan, height: Double.nan))
+    return context.resolve(trimmed, basis: 0)
 }

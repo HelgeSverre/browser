@@ -189,4 +189,28 @@ struct DeclarationTests {
         #expect(style["--words"] == "left/* { ; } */right")
         #expect(style["content"] == #""/* literal */""#)
     }
+
+    @Test("shorthands accept CSS-wide revert keywords and case-insensitive border widths")
+    func shorthandsHandleRevertAndCaseInsensitiveWidths() {
+        let node = Node(tag: "div")
+        let sheet = StyleSheet(
+            """
+            div {
+                border: THICK solid blue;
+                background: red;
+                background: revert;
+                white-space: pre;
+                white-space: revert-layer;
+            }
+            """,
+            viewportWidth: 800
+        )
+
+        let style = sheet.style(for: node)
+        #expect(style["border-top-width"] == "THICK")
+        #expect(style["border-top-style"] == "solid")
+        #expect(style["border-top-color"] == "blue")
+        #expect(style["background-color"] != "red")
+        #expect(style["text-wrap-mode"] != "nowrap")
+    }
 }

@@ -283,7 +283,40 @@ enum CSSComponentScanner {
         return (completed, false)
     }
 
-    private struct State {
+    static func splitWhitespace(_ value: String) -> [String] {
+        var output: [String] = []
+        var token = ""
+        var state = State()
+        var endedComponent = false
+        for index in value.indices {
+            let character = value[index]
+            let wasTopLevel = state.quote == nil && state.blocks.isEmpty && !state.escaped
+            let (top, ascii) = state.consume(value, at: index)
+            let isTopAfter = state.quote == nil && state.blocks.isEmpty && !state.escaped
+            if top, state.commentEnd == nil {
+                // A percentage or function can abut the next component without whitespace.
+                if endedComponent, !character.isWhitespace {
+                    output.append(token)
+                    token = ""
+                    endedComponent = false
+                }
+                if character.isWhitespace {
+                    if !token.isEmpty {
+                        output.append(token)
+                        token = ""
+                    }
+                    endedComponent = false
+                    continue
+                }
+            }
+            token.append(character)
+            endedComponent = isTopAfter && (ascii == ")" || (wasTopLevel && ascii == "%"))
+        }
+        if !token.isEmpty { output.append(token) }
+        return output
+    }
+
+    struct State {
         var blocks: [Unicode.Scalar] = []
         var quote: Unicode.Scalar?
         var escaped = false
