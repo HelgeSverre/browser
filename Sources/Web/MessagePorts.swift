@@ -1,10 +1,11 @@
 import DOM
 import JavaScript
+import Networking
 import Synchronization
 
 /// Only the incoming queue crosses realms. A transfer carries pending tasks,
 /// never a JavaScript wrapper, a listener, or the previous port's enabled flag.
-private final class PortQueue: Sendable {
+final class PortQueue: Sendable {
     private struct Task: Sendable {
         let order: UInt64
         let clone: JSStructuredClone
@@ -39,14 +40,14 @@ private final class PortQueue: Sendable {
         other?.state.withLock { $0.peer = nil }
     }
 
-    func observe(_ owner: MessagePort, wake: @escaping @Sendable () -> Void) {
+    func observe(_ owner: any ScriptMessageTarget, wake: @escaping @Sendable () -> Void) {
         state.withLock {
             $0.owner = ObjectIdentifier(owner)
             $0.wake = wake
         }
     }
 
-    func stopObserving(_ owner: MessagePort) {
+    func stopObserving(_ owner: any ScriptMessageTarget) {
         state.withLock {
             guard $0.owner == ObjectIdentifier(owner) else { return }
             $0.owner = nil
@@ -111,11 +112,38 @@ private final class PortTransfer: Sendable {
     }
 }
 
-final class MessagePort: JSHostTransferable, JSReferenceHolder {
+protocol ScriptMessageTarget: ScriptEventTarget {
+    var queue: PortQueue? { get }
+    var origin: String { get }
+    var enabled: Bool { get }
+    func invalidate()
+}
+
+extension JSHostInterface {
+    func messageHandlers<T: ScriptMessageTarget>(_ require: @escaping (JSValue) throws -> T) {
+        for type in ["message", "messageerror"] {
+            accessor(
+                "on" + type,
+                get: { receiver in
+                    let target = try require(receiver)
+                    return target.listeners.handler(type, on: target.target)
+                },
+                set: { receiver, value in
+                    let target = try require(receiver)
+                    target.listeners.setHandler(type, on: target.target, to: value)
+                    if type == "message" { (target as? MessagePort)?.enabled = true }
+                }
+            )
+        }
+    }
+}
+
+final class MessagePort: JSHostTransferable, ScriptMessageTarget {
+    var origin: String { "" }
     let target = DOMEventTarget()
     let listeners: ScriptEventListeners
-    fileprivate private(set) var queue: PortQueue?
-    fileprivate var enabled = false
+    private(set) var queue: PortQueue?
+    var enabled = false
     private var closed = false
 
     fileprivate init(_ queue: PortQueue, events: EventInterfaces) {
@@ -143,7 +171,7 @@ final class MessagePort: JSHostTransferable, JSReferenceHolder {
         queue?.disconnect()
     }
 
-    fileprivate func invalidate() {
+    func invalidate() {
         close()
         commitTransfer()
         listeners.removeAll()
@@ -163,7 +191,38 @@ final class MessagePorts {
     private unowned let events: EventInterfaces
     private let context: JSContext
     private let prototype: JSObject
-    private var active: [JSObject] = []
+    private final class Registration {
+        weak var object: JSObject?
+        var retained: JSObject?
+
+        init(_ object: JSObject) {
+            self.object = object
+            retained = object
+        }
+    }
+
+    var storageKey = LocalStorage.Key()
+    var closing = false
+    private var active: [Registration] = []
+
+    func registerBroadcast(_ object: JSObject, channel: BroadcastChannel) {
+        let entry = Registration(object)
+        entry.retained = nil
+        active.append(entry)
+        // An open channel with a message or messageerror listener is rooted
+        // by its global. Otherwise the wrapper can be collected.
+        channel.listeners.didChange = { [weak entry, weak channel] in
+            guard let entry, let channel else { return }
+            let listeners = channel.listeners
+            entry.retained =
+                listeners.observes("message") || listeners.observes("messageerror")
+                ? entry.object : nil
+        }
+    }
+
+    var hasBroadcastListeners: Bool {
+        active.contains { ($0.retained?.hostState as? BroadcastChannel)?.queue != nil }
+    }
 
     init(context: JSContext, events: EventInterfaces) {
         self.context = context
@@ -184,20 +243,7 @@ final class MessagePorts {
                 try context.cloneMessage(arguments, excluding: source) { destination?.enqueue($0) }
                 return .undefined
             }
-            for type in ["message", "messageerror"] {
-                api.accessor(
-                    "on" + type,
-                    get: { receiver in
-                        let port = try MessagePort.require(receiver)
-                        return port.listeners.handler(type, on: port.target)
-                    },
-                    set: { receiver, value in
-                        let port = try MessagePort.require(receiver)
-                        port.listeners.setHandler(type, on: port.target, to: value)
-                        if type == "message" { port.enabled = true }
-                    }
-                )
-            }
+            api.messageHandlers(MessagePort.require)
         }
         let first = EventAttribute("port1")
         let second = EventAttribute("port2")
@@ -208,13 +254,14 @@ final class MessagePorts {
             a.entangle(with: b)
             let port1 = wrap(a)
             let port2 = wrap(b)
-            active.append(contentsOf: [port1, port2])
+            active.append(contentsOf: [Registration(port1), Registration(port2)])
             first.slot[object] = .object(port1)
             second.slot[object] = .object(port2)
         }
         first.install(on: channel)
         second.install(on: channel)
         context.installStructuredClone(ports: self)
+        BroadcastChannel.install(in: context, events: events, ports: self)
     }
 
     private func wrap(_ queue: PortQueue) -> JSObject {
@@ -231,16 +278,18 @@ final class MessagePorts {
             return try wrap(transfer.receive())
         }
         let data = try context.reconstructStructuredClone(clone, transfers: ports)
-        active.append(contentsOf: ports)
+        active.append(contentsOf: ports.map(Registration.init))
         return (data, ports.map(JSValue.object))
     }
 
     private func next() -> (JSObject, PortQueue)? {
         var earliest: (object: JSObject, queue: PortQueue, order: UInt64)?
-        active.removeAll { object in
-            guard let port = object.hostState as? MessagePort, let queue = port.queue else { return true }
+        active.removeAll { entry in
+            guard let object = entry.object, let port = object.hostState as? any ScriptMessageTarget,
+                let queue = port.queue
+            else { return true }
             let status = queue.status
-            guard let order = status.first else { return !status.entangled }
+            guard let order = status.first else { return port is MessagePort && !status.entangled }
             if port.enabled, earliest.map({ order < $0.order }) ?? true {
                 earliest = (object, queue, order)
             }
@@ -252,20 +301,24 @@ final class MessagePorts {
     var hasEvents: Bool { next() != nil }
 
     func observe(_ wake: @escaping @Sendable () -> Void) {
-        for object in active {
-            guard let port = object.hostState as? MessagePort, port.enabled else { continue }
+        for entry in active {
+            guard let port = entry.object?.hostState as? any ScriptMessageTarget, port.enabled else {
+                continue
+            }
             port.queue?.observe(port, wake: wake)
         }
     }
 
     func deliverNext() throws -> Bool {
         guard let (object, queue) = next() else { return false }
-        try events.deliverMessage(queue.take(), on: object)
+        let origin = (object.hostState as? any ScriptMessageTarget)?.origin ?? ""
+        try events.deliverMessage(queue.take(), on: object, origin: origin)
         return true
     }
 
     func close() {
-        for object in active { (object.hostState as? MessagePort)?.invalidate() }
+        closing = true
+        for entry in active { (entry.object?.hostState as? any ScriptMessageTarget)?.invalidate() }
         active.removeAll()
     }
 

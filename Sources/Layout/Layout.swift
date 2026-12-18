@@ -43,9 +43,7 @@ public struct LayoutResult {
     var scrollPorts: [ObjectIdentifier: ScrollPort] = [:]
     package var hitRegions: [HitRegion] = []
     package var listBoxes: [ListBoxSnapshot] = []
-    /// Ancestor clipping in viewport coordinates, before applying the observer root.
-    /// An absent entry has no clip. A null entry has no intersection.
-    package var ancestorClips: [ObjectIdentifier: CGRect] = [:]
+    package var ancestorClips = ObservationClips()
     package var programmaticFocusTargets: [FocusTarget] = []
 }
 
@@ -511,16 +509,54 @@ public final class LayoutEngine {
 
     public func scrollOffset(forFragment fragment: String) -> Double {
         let raw = fragment.hasPrefix("#") ? String(fragment.dropFirst()) : fragment
-        let name = raw.removingPercentEncoding ?? raw
-        guard !name.isEmpty else { return 0 }
-        let elements = root.node.descendants
-        guard
-            let target = elements.first(where: { $0["id"] == name })
-                ?? elements.first(where: { $0.tag == "a" && $0["name"] == name }),
-            let frame = paintFrame(scroll: 0, publishesGeometry: false).frames[ObjectIdentifier(target)]
-        else { return 0 }
-        return max(0, min(frame.minY, contentHeight - engine.viewport.height))
+        return fragmentScrollOffset(raw, from: 0)
     }
+
+    /// HTML selects the literal fragment before trying its UTF-8 percent-decoded form.
+    /// A missing indicated part leaves the viewport in place.
+    package func fragmentScrollOffset(_ raw: String, from current: Double) -> Double {
+        guard !raw.isEmpty else { return 0 }
+        let elements = root.node.descendants
+        func indicated(_ name: String) -> Node? {
+            elements.first { $0["id"] == name }
+                ?? elements.first { $0.namespace == .html && $0.tag == "a" && $0["name"] == name }
+        }
+        let decoded = raw.removingPercentEncoding ?? raw
+        guard let target = indicated(raw) ?? (decoded != raw ? indicated(decoded) : nil) else {
+            return decoded.lowercased() == "top" ? 0 : current
+        }
+
+        // Use unclipped client rectangles so wrapped inlines and overflow descendants
+        // can be reached without publishing a provisional paint to the document.
+        let clients = clientBoxes(scroll: 0)
+        guard let rects = clients[ObjectIdentifier(target)]?.rects,
+            var top = rects.map(\.minY).min()
+        else { return current }
+        var fixed = false
+        func align(_ box: Box) -> Bool {
+            if box.node === target {
+                top -= box.value("scroll-margin-top", 0) ?? 0
+            } else {
+                guard box.children.contains(where: align) else { return false }
+                if fixed { return true }
+                if box.node === root.node.firstElementChild {
+                    top -= max(0, box.value("scroll-padding-top", engine.viewport.height) ?? 0)
+                } else if box.isScrollContainer, let client = clients[ObjectIdentifier(box.node)],
+                    let bounds = client.rects.first
+                {
+                    let padding = max(0, box.value("scroll-padding-top", client.size.height) ?? 0)
+                    let delta = top - bounds.minY - box.border.top - padding
+                    let next = CGPoint(x: box.scrollOffset.x, y: box.scrollOffset.y + delta)
+                    top -= scroll(box, to: next).dy
+                }
+            }
+            if box.positioning == .fixed { fixed = true }
+            return true
+        }
+        guard align(root), !fixed else { return current }
+        return max(0, min(top, contentHeight - engine.viewport.height))
+    }
+
     public static func render(
         _ document: Node,
         css: String,

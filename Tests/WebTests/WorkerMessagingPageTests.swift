@@ -6,6 +6,91 @@ import Testing
 
 @Suite("Worker owner tasks")
 struct WorkerMessagingPageTests {
+    @Test func broadcastsAreRestrictedToTheSameSessionAndPartition() async throws {
+        let session = BrowserSession()
+        let url = URL(string: "https://a.example.test/")!
+        let other = URL(string: "https://b.example.test/")!
+        for (owner, address, ancestors, sandboxed, expected) in [
+            (session, url, [URL](), false, true),
+            (BrowserSession(), url, [], false, false),
+            (session, other, [], false, false),
+            (session, url, [other], false, false),
+            (session, url, [other, url], false, false),
+            (session, url, [], true, false),
+        ] {
+            let receiver = Page(
+                html: """
+                    <title>waiting</title><script>
+                      new BroadcastChannel('topic').onmessage = e => {
+                        document.title = [e.origin, e.data, e.isTrusted].join();
+                      };
+                    </script>
+                    """,
+                url: address,
+                scripting: true,
+                navigationContext: .sameSite,
+                inlineFrameContext: InlineFrameContext(ancestorURLs: ancestors, sandboxedOrigin: sandboxed)
+            )
+            defer { receiver.close() }
+            try await receiver.prepare(session: owner)
+            let sender = Page(
+                html: "<script>new BroadcastChannel('topic').postMessage(7)</script>",
+                url: url
+            )
+            try await sender.prepare(session: session)
+            sender.close()
+            #expect(receiver.title == "waiting")
+            _ = try await receiver.runDueTask(session: owner)
+            #expect(receiver.title == (expected ? "https://a.example.test,7,true" : "waiting"))
+            #expect(receiver.diagnostics.isEmpty && sender.diagnostics.isEmpty)
+        }
+    }
+
+    @Test func broadcastsCloneForEachListenerAndRespectWorkerShutdown() async throws {
+        let page = Page(
+            html: """
+                <script>
+                  const a = new BroadcastChannel('data'), b = new BroadcastChannel('data');
+                  const output = [];
+                  a.onmessage = e => {
+                    if (e.data === 'ready') {
+                      const value = {count: 4};
+                      a.postMessage(value);
+                      value.count++;
+                    } else {
+                      output.push(e.data.count);
+                      e.data.count = 0;
+                    }
+                  };
+                  b.addEventListener('message', e => {
+                    if (e.data === 'ready') return;
+                    if (e.data.count === 4) { b.close(); return; }
+                    output.push(e.data.count);
+                  });
+                  new BroadcastChannel('data').onmessage = e => {
+                    if (e.data !== 'ready' && e.data.count !== 4)
+                      document.title = output.concat(e.data.count, e.origin, e.isTrusted).join();
+                  };
+                  new Worker('relay.js');
+                </script>
+                """,
+            url: URL(string: "https://example.test/")!
+        )
+        defer { page.close() }
+        page.workerScriptLoader = { _ in
+            """
+            const channel = new BroadcastChannel('data');
+            channel.onmessage = e => {
+                channel.postMessage({count: e.data.count + 1});
+                close();
+                channel.postMessage({count: -1});
+            };
+            channel.postMessage('ready');
+            """
+        }
+        try await run(page, until: "5,5,https://example.test,true")
+    }
+
     @Test func workerAndDocumentShareBlobURLsAndRevocations() async throws {
         let page = Page(
             html: """

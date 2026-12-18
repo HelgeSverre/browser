@@ -203,6 +203,7 @@ final class ScriptRequest: JSReferenceHolder {
         events: EventInterfaces,
         streams: ScriptStreams.Readable,
         headers: JSObject,
+        blobPrototype: JSObject,
         settings: @escaping () -> Settings
     ) {
         let make = {
@@ -270,8 +271,11 @@ final class ScriptRequest: JSReferenceHolder {
         ScriptHeaders.installGetter(on: interface, prototype: headers, in: context) {
             try require($0).headers
         }
-        ScriptBodyInit.installReaders(on: interface, in: context) { receiver, complete in
-            try complete(.success(require(receiver).consume()))
+        ScriptBodyInit.installReaders(on: interface, in: context, blobPrototype: blobPrototype) {
+            receiver,
+            complete in
+            let request = try require(receiver)
+            try complete(.success(request.consume()), request.headers.get("content-type"))
         }
     }
 

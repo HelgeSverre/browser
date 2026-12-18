@@ -13,6 +13,7 @@ private final class IntersectionObserver {
 
     let callback: JSCallback
     let root: JSValue
+    let rootNode: Node?
     let margin: IntersectionMargin
     let scrollMargin: IntersectionMargin
     let thresholds: [Double]
@@ -39,23 +40,18 @@ private final class IntersectionObserver {
 
         root = try option("root", default: .null)
         switch root {
-        case .null: break
+        case .null: rootNode = nil
         default:
             let node = try bridge.wrappedNode(from: root)
             guard node.isElement || node.tag == "#document" else {
                 throw JSError.type("Expected an Element or Document root")
             }
-            guard node === bridge.document else {
-                throw JSHostException("NotSupportedError", "Only viewport roots are supported")
-            }
+            rootNode = node === bridge.document ? nil : node
         }
         margin = try IntersectionMargin(context.string(option("rootMargin", default: .string("0px"))))
         scrollMargin = try IntersectionMargin(
             context.string(option("scrollMargin", default: .string("0px")))
         )
-        guard scrollMargin.isZero else {
-            throw JSHostException("NotSupportedError", "Nonzero scroll margins are unsupported")
-        }
 
         let threshold = try option("threshold", default: .number(0))
         let values: [JSValue]
@@ -171,6 +167,7 @@ final class IntersectionObservers {
     func visitActiveNodes(_ visit: (Node) -> Void) {
         for object in active.values {
             guard let observer = object.hostState as? IntersectionObserver else { continue }
+            if let root = observer.rootNode { visit(root) }
             for target in observer.targets { visit(target.node) }
             for record in observer.records { visit(record.target) }
         }
@@ -190,7 +187,13 @@ final class IntersectionObservers {
         let time = bridge.animationFrames.timestamp(at: now)
         for object in active.values {
             guard let observer = object.hostState as? IntersectionObserver else { continue }
-            let root = observer.margin.bounds(in: viewport)
+            let root = IntersectionRoot(
+                node: observer.rootNode,
+                viewport: viewport,
+                layout: layout,
+                margin: observer.margin,
+                scrollMargin: observer.scrollMargin
+            )
             for index in observer.targets.indices {
                 let target = observer.targets[index]
                 let sample = IntersectionSample(target: target.node, time: time, root: root, layout: layout)

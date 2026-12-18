@@ -3,6 +3,7 @@ import Networking
 
 extension ScriptBridge {
     func installLocalStorage(_ area: LocalStorage.Area?) {
+        if let area { events.ports.storageKey = area.storageKey }
         let prototype = context.installHostInterface("Storage") { interface in
             interface.getter("length") { receiver in
                 .number(Double(try storageArea(receiver).count))

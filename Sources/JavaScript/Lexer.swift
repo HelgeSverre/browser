@@ -85,7 +85,7 @@ final class JSLexer {
     private var index = 0
     private var sawNewline = false
     private var tokens: [JSToken] = []
-    private(set) var tokenStarts: [Int] = []
+    private(set) var tokenRanges: [Range<Int>] = []
     private var failure: (any Error)?
 
     init(source: String, maximumTokens: Int, isModule: Bool = false) {
@@ -99,19 +99,20 @@ final class JSLexer {
     subscript(position: Int) -> JSToken {
         while position >= tokens.count {
             if let last = tokens.last, last.kind == .eof { return last }
+            var start: Int?
+            defer { tokenRanges.append((start ?? index)..<index) }
             do {
                 guard tokens.count < maximumTokens else {
                     throw JSError.budgetExceeded("token count is larger than maximumTokens")
                 }
                 try skipTrivia()
-                tokenStarts.append(index)
+                start = index
                 var token = try nextToken()
                 token.newlineBefore = sawNewline
                 sawNewline = false
                 tokens.append(token)
             } catch {
                 failure = error
-                if tokenStarts.count == tokens.count { tokenStarts.append(index) }
                 tokens.append(JSToken(kind: .eof))
             }
         }
@@ -122,11 +123,16 @@ final class JSLexer {
         if let failure, position >= tokens.count - 1 { throw failure }
     }
 
+    /// Exclude trivia outside the production, including comments before the next token.
+    func source(in range: Range<Int>) -> ArraySlice<Unicode.Scalar> {
+        scalars[tokenRanges[range.lowerBound].lowerBound..<tokenRanges[range.upperBound - 1].upperBound]
+    }
+
     /// A different lexical goal invalidates any lookahead beyond that token.
     private func rewind(to position: Int) {
-        index = tokenStarts[position]
+        index = tokenRanges[position].lowerBound
         tokens.removeSubrange((position + 1)...)
-        tokenStarts.removeSubrange((position + 1)...)
+        tokenRanges.removeSubrange((position + 1)...)
         failure = nil
         sawNewline = false
     }
@@ -277,6 +283,7 @@ final class JSLexer {
         if index < scalars.count, scalars[index] == "\\" {
             throw JSSyntaxFailure("invalid regular expression flags")
         }
+        tokenRanges[position] = tokenRanges[position].lowerBound..<index
         return (String(pattern), String(flags))
     }
 
@@ -416,7 +423,9 @@ final class JSLexer {
     /// InputElementTemplateTail begins at the closing brace of the substitution.
     func templateContinuation(at position: Int) throws -> JSTemplateSegment {
         rewind(to: position)
-        return try readTemplate()
+        let segment = try readTemplate()
+        tokenRanges[position] = tokenRanges[position].lowerBound..<index
+        return segment
     }
 
     /// Consumes a backtick or a substitution's closing brace and stops at the next

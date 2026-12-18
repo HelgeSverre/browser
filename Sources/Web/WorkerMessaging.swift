@@ -169,6 +169,7 @@ private final class WorkerEndpoint {
         console = request.policy.network?.console
         runtime = DedicatedWorkerRuntime(
             isSecureContext: request.policy.isSecureContext,
+            storageKey: interfaces.ports.storageKey,
             console: console,
             onClose: { mailbox.close() },
             emit: { try mailbox.send($0) }
@@ -252,7 +253,7 @@ final class WorkerHost {
             }
             let text = try self.context.string(argument)
             let options = try WorkerOptions(arguments.dropFirst().first, in: self.context)
-            guard let url = URL(string: text, relativeTo: base)?.absoluteURL else {
+            guard let url = URLRecord.parse(text, base: URLRecord.parse(base.absoluteString)) else {
                 throw JSHostException("SyntaxError", "Invalid worker URL")
             }
             endpoints.removeAll { $0.mailbox.finished }
@@ -261,7 +262,7 @@ final class WorkerHost {
                     context: self.context,
                     object: object,
                     interfaces: self.events,
-                    request: WorkerRequest(
+                    request: try WorkerRequest(
                         url: url,
                         owner: base,
                         options: options,
@@ -283,7 +284,7 @@ final class WorkerHost {
         events.ports.observe { wake.yield() }
     }
 
-    var hasPending: Bool { endpoints.contains { !$0.mailbox.finished } }
+    var hasPending: Bool { endpoints.contains { !$0.mailbox.finished } || events.ports.hasBroadcastListeners }
     var hasEvents: Bool { endpoints.contains { $0.mailbox.hasEvents } || events.ports.hasEvents }
     var hasBlockedWorker: Bool { endpoints.contains { $0.mailbox.isBackpressured } }
 
