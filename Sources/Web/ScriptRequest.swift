@@ -295,7 +295,6 @@ final class ScriptRequest: JSReferenceHolder {
             options.cache == "default"
         else { throw JSError.type("Unsupported fetch options") }
 
-        // The transport can send a UTF-8 text POST to the same origin.
         // Never silently turn other requests into a GET or change their content type.
         guard body == nil || bytes != nil else { throw JSError.type("Unsupported streaming upload") }
         guard let method = FetchMethod(options.method, body: bytes) else {

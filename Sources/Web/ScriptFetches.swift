@@ -253,9 +253,6 @@ final class ScriptFetches {
         sameOriginOnly: Bool = false,
         context: JSContext
     ) -> Int {
-        // Keep the same-origin restriction throughout a POST redirect chain,
-        // even after a redirect changes the method to GET.
-        let sameOriginOnly = sameOriginOnly || method.name == "POST"
         let inspector = policy.network?.source(
             .fetch,
             from: client,

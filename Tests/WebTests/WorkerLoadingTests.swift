@@ -442,8 +442,8 @@ struct WorkerLoadingTests {
             guarded.delete("content-type");
             const requests = [
               new Request("detail", {method:"put"}),
-              new Request("https://other.example.test/dir/public.txt", {method:"POST", body:"x"}),
-              new Request("https://other.example.test/dir/public.txt", {headers:{"X-Value":"x"}})
+              new Request("https://other.example.test/dir/public.txt", {method:"POST", body:"x", mode:"same-origin"}),
+              new Request("leave", {method:"POST", body:"x", redirect:"manual"})
             ];
             Promise.all([fetch("detail", options).catch(e => e === token),
               ...requests.map(r => fetch(r).catch(e => e instanceof TypeError))])
@@ -781,7 +781,9 @@ struct WorkerLoadingTests {
         )
         try await drain(page, until: "loadstart/1/error/4/loadend/4")
         let paths = WorkerTransport.requests.withLock { $0.compactMap { $0.url?.path } }
-        #expect(paths == (["leave", "preserve"].contains(destination) ? ["/dir/" + destination] : []))
+        let initial = ["leave", "preserve"].contains(destination) ? ["/dir/" + destination] : []
+        // The remote wildcard response cannot be read with credentials.
+        #expect(paths == initial + (destination == "empty" ? [] : ["/dir/public.txt"]))
     }
 
     @Test func textPostDistinguishesAnEmptyStringFromNoBodyAndResetsHeaders() async throws {
@@ -908,7 +910,7 @@ struct WorkerLoadingTests {
     }
 
     @Test(arguments: [false, true])
-    func requestHeadersRequiringPreflightStopBeforeTheCrossOriginHop(redirect: Bool) async throws {
+    func requestHeadersRequiringPreflightStopAfterDeniedOptions(redirect: Bool) async throws {
         let page = try await load(
             """
             const x = new XMLHttpRequest();
@@ -921,7 +923,10 @@ struct WorkerLoadingTests {
         )
         try await drain(page, until: "blocked/0")
         let requests = WorkerTransport.requests.withLock { $0 }
-        #expect(requests.compactMap { $0.url?.path } == (redirect ? ["/dir/leave"] : []))
+        #expect(requests.map(\.httpMethod) == (redirect ? ["GET", "OPTIONS"] : ["OPTIONS"]))
+        #expect(requests.last?.url?.path == "/dir/public.txt")
+        #expect(requests.last?.value(forHTTPHeaderField: "Access-Control-Request-Headers") == "x-sample")
+        #expect(requests.last?.value(forHTTPHeaderField: "X-Sample") == nil)
         if redirect { #expect(requests.first?.value(forHTTPHeaderField: "X-Sample") == "one") }
     }
 

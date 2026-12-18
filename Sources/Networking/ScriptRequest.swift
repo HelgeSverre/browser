@@ -2,6 +2,16 @@ import Foundation
 
 /// The host and port serialized by Location and the HTTP Origin field.
 package struct HTTPOrigin: Equatable, Sendable {
+    // Fetch §2.9. Block these ports before any script request or WebSocket upgrade.
+    private static let blockedPorts: Set<Int> = [
+        0, 1, 7, 9, 11, 13, 15, 17, 19, 20, 21, 22, 23, 25, 37, 42, 43, 53, 69, 77, 79, 87, 95,
+        101, 102, 103, 104, 109, 110, 111, 113, 115, 117, 119, 123, 135, 137, 139, 143, 161, 179, 389,
+        427, 465, 512, 513, 514, 515, 526, 530, 531, 532, 540, 548, 554, 556, 563, 587, 601, 636,
+        989, 990, 993, 995, 1719, 1720, 1723, 2049, 3659, 4045, 4190, 5060, 5061, 6000, 6566,
+        6665, 6666, 6667, 6668, 6669, 6679, 6697, 10080,
+    ]
+
+    var hasBlockedPort: Bool { Self.blockedPorts.contains(effectivePort) }
     let scheme: String
     package let hostname: String
     package let port: Int?
@@ -74,11 +84,11 @@ struct ScriptRequest {
         self.credentials = credentials
     }
 
-    mutating func prepare(for url: URL) throws {
-        guard url.user == nil, url.password == nil, let target = HTTPOrigin(url) else {
+    mutating func prepare(for url: URL) throws -> CORSPreflight? {
+        guard url.user == nil, url.password == nil, let target = HTTPOrigin(url), !target.hasBlockedPort
+        else {
             throw BrowserSessionError.policyRejected
         }
-        if case .post = method, target != origin { throw BrowserSessionError.policyRejected }
         if let previous, previous != target { headers.stripAuthorization() }
         if let previous, previous != origin, previous != target {
             // Once a cross-origin redirect taints the request, returning to
@@ -87,10 +97,17 @@ struct ScriptRequest {
         } else if target != origin, originHeader == nil {
             originHeader = origin.serialized
         }
-        // Check every hop before creating a URLSession task. No preflight
-        // transport is available yet, so unsafe CORS requests must fail.
-        guard originHeader == nil || headers.isCORSSafelisted else { throw BrowserSessionError.corsRejected }
         previous = target
+
+        guard let originHeader else { return nil }
+        let names = headers.corsUnsafeNames
+        guard !names.isEmpty else { return nil }
+        return CORSPreflight(
+            key: .init(client: origin.serialized, origin: originHeader, url: url),
+            method: method.name,
+            headers: names,
+            includeCredentials: credentials == .include
+        )
     }
 
     func apply(to request: inout URLRequest) {
@@ -101,7 +118,7 @@ struct ScriptRequest {
             if let originHeader { request.setValue(originHeader, forHTTPHeaderField: "Origin") }
         case .post(let body):
             // A same-origin POST sends Origin without switching to a CORS response.
-            request.setValue(origin.serialized, forHTTPHeaderField: "Origin")
+            request.setValue(originHeader ?? origin.serialized, forHTTPHeaderField: "Origin")
             if let body {
                 request.httpBody = body
                 if request.value(forHTTPHeaderField: "Content-Type") == nil {
@@ -120,18 +137,22 @@ struct ScriptRequest {
         credentials == .include || (credentials == .sameOrigin && originHeader == nil)
     }
 
-    /// Input names are normalized and cookie fields have already been removed.
-    func exposedHeaders(_ fields: [String: [String]]) throws -> [String: [String]] {
-        guard let originHeader else { return fields }
+    func checkCORS(_ fields: [String: [String]]) throws {
+        guard let originHeader else { return }
         func singleValue(_ name: String) -> String? {
             guard let values = fields[name], values.count == 1 else { return nil }
-            return values[0].trimmingCharacters(in: .whitespaces)
+            return values[0].trimmingCharacters(in: CharacterSet(charactersIn: " \t"))
         }
         let allowed = singleValue("access-control-allow-origin")
         guard allowed == originHeader || (credentials != .include && allowed == "*"),
             credentials != .include || singleValue("access-control-allow-credentials") == "true"
         else { throw BrowserSessionError.corsRejected }
+    }
 
+    /// Input names are normalized and cookie fields have already been removed.
+    func exposedHeaders(_ fields: [String: [String]]) throws -> [String: [String]] {
+        guard originHeader != nil else { return fields }
+        try checkCORS(fields)
         let exposed = fields["access-control-expose-headers", default: []].flatMap {
             $0.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces).lowercased() }
         }
