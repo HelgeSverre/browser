@@ -475,6 +475,54 @@ struct ScriptStreamsTests {
         #expect(try context.evaluate("same && result === 7").description == "true")
     }
 
+    @Test func teeSharesOrdinaryChunksAndCombinesCancellationInBranchOrder() throws {
+        try check(
+            """
+            (async () => {
+              let reasons;
+              const item = {};
+              const source = new ReadableStream({
+                start(c) { c.enqueue(item); }, cancel(r) { reasons = r; }
+              });
+              const [a, b] = source.tee().map(s => s.getReader());
+              const first = await a.read(), second = await b.read();
+              const pending = b.cancel("right");
+              await Promise.resolve();
+              const deferred = reasons === undefined;
+              await Promise.all([a.cancel("left"), pending]);
+              passed = deferred && source.locked && first.value === item && second.value === item &&
+                reasons.join() === "left,right";
+            })();
+            """
+        )
+    }
+
+    @Test func teeForwardsByteDemandAndSeparatesBranchBuffers() throws {
+        try check(
+            """
+            (async () => {
+              let n = 0;
+              const source = new ReadableStream({
+                type: "bytes",
+                pull(c) {
+                  const req = c.byobRequest;
+                  req.view[0] = ++n;
+                  req.respond(1);
+                  if (n === 2) c.close();
+                }
+              });
+              const [a, b] = source.tee().map(s => s.getReader({mode: "byob"}));
+              const left = a.read(new Uint8Array(3), {min: 2});
+              const right = await b.read(new Uint8Array(1));
+              right.value[0] = 9;
+              const result = await left, tail = await b.read(new Uint8Array(2));
+              passed = [...result.value].join() === "1,2" && tail.value[0] === 2 &&
+                (await a.read(new Uint8Array(1))).done && (await b.read(new Uint8Array(1))).done;
+            })();
+            """
+        )
+    }
+
     @Test func pipingLocksBothEndsUntilTheLastWriteSettles() throws {
         let context = JSContext()
         defer { context.invalidate() }
