@@ -1093,6 +1093,10 @@ final class Engine {
         box.select?.addInsets(to: &box.padding)
     }
 
+    enum WidthConstraint {
+        case available, minContent, maxContent
+    }
+
     func intrinsic(
         _ box: Box,
         width: Double,
@@ -1148,7 +1152,7 @@ final class Engine {
                 of: box,
                 width: avail,
                 percentagesAreAuto: percentagesAreAuto,
-                maxContent: maxContent
+                constraint: maxContent ? .maxContent : .available
             )
         }
         let maximum = box.dimension("max-width", width) ?? (maxContent ? .infinity : width)
@@ -1174,6 +1178,7 @@ final class Engine {
     }
 
     func minimumIntrinsicWidth(of box: Box, width: Double) -> Double {
+        guard NativeStackLimit().hasSpace else { return 0 }
         prepare(box, width: width)
         if let specified = box.dimension("width", width, percentagesAreAuto: true) { return specified }
         return minimumContentWidth(of: box, width: width)
@@ -1195,7 +1200,12 @@ final class Engine {
                 constraint: .minContent
             )
         } else if box["text-wrap-mode"] == "nowrap" {
-            content = preferredInlineWidth(of: box, width: available, percentagesAreAuto: true)
+            content = preferredInlineWidth(
+                of: box,
+                width: available,
+                percentagesAreAuto: true,
+                constraint: .minContent
+            )
         } else {
             for child in box.children where !child.outOfFlow {
                 let childWidth = minimumIntrinsicWidth(of: child, width: available)

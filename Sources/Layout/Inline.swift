@@ -7,13 +7,13 @@ import Graphics
 private typealias InlineText = (text: String, box: Box, baselineRoot: Box?)
 
 extension Engine {
-    /// Max-content measurement takes forced breaks only. Defer a collapsed
+    /// Measure lines without soft breaks, as for max-content or nowrap. Defer a collapsed
     /// space until the next run, including across inline element boundaries.
     func preferredInlineWidth(
         of box: Box,
         width: Double,
         percentagesAreAuto: Bool,
-        maxContent: Bool = false
+        constraint: WidthConstraint = .available
     ) -> Double {
         var maximum = 0.0
         var line = 0.0
@@ -60,14 +60,17 @@ extension Engine {
                 let end = InlineEdge.end.advance(in: item)
                 if end != 0 { append(end) }
             } else {
-                let advance =
-                    intrinsic(
+                // A nested box can restore wrapping even when this line cannot wrap.
+                let contribution =
+                    constraint == .minContent
+                    ? minimumIntrinsicWidth(of: item, width: width)
+                    : intrinsic(
                         item,
                         width: width,
                         percentagesAreAuto: percentagesAreAuto,
-                        maxContent: maxContent
+                        maxContent: constraint == .maxContent
                     )
-                    + item.margin.horizontal
+                let advance = contribution + item.margin.horizontal
                 if item.display.hasPrefix("inline") {
                     append(advance)
                 } else {
