@@ -25,12 +25,7 @@ struct ScrollGeometry {
             bottom = max(bottom, rect.maxY + offset)
         }
 
-        init?(
-            box: Box,
-            rect: CGRect,
-            origin: CGPoint,
-            children: [ObjectIdentifier: Band]
-        ) {
+        init?(box: Box, rect: CGRect, origin: CGPoint) {
             // These boxes publish additional per-frame state, have ink outside
             // their ordinary bounds, or can defer work to a later paint phase.
             guard box.node.tag != "iframe", box.select == nil, box.textGeometry == nil,
@@ -39,11 +34,6 @@ struct ScrollGeometry {
             else { return nil }
             top = rect.minY
             bottom = rect.maxY
-            for child in box.children {
-                guard let other = children[ObjectIdentifier(child)] else { return nil }
-                top = min(top, other.top)
-                bottom = max(bottom, other.bottom)
-            }
             for (fragment, _) in box.interactionFragments { include(fragment, offset: origin.y) }
             for source in box.textSources { include(source.bounds, offset: origin.y) }
             for command in box.lines {
@@ -57,6 +47,24 @@ struct ScrollGeometry {
                     include(rect, offset: origin.y)
                 default: return nil
                 }
+            }
+        }
+
+        /// A stacking context may paint a positioned descendant long after
+        /// its parent returns. Fold the bounds only once all phases are done.
+        static func includeDescendants(of parents: [Box], in bands: inout [ObjectIdentifier: Band]) {
+            nextParent: for parent in parents.reversed() {
+                let id = ObjectIdentifier(parent)
+                guard var band = bands[id] else { continue }
+                for child in parent.children {
+                    guard let other = bands[ObjectIdentifier(child)] else {
+                        bands[id] = nil
+                        continue nextParent
+                    }
+                    band.top = min(band.top, other.top)
+                    band.bottom = max(band.bottom, other.bottom)
+                }
+                bands[id] = band
             }
         }
 

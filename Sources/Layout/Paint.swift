@@ -137,6 +137,7 @@ extension Engine {
         // Snapping either edge can cross the viewport boundary by one device pixel.
         let visible = canvas.offsetBy(dx: 0, dy: -delta).insetBy(dx: 0, dy: -1 / scale)
         var bands: [ObjectIdentifier: ScrollGeometry.Band] = [:]
+        var parents: [Box] = []
         var result = LayoutResult(
             displayList: DisplayList(size: canvas.size),
             frames: retained?.frames.mapValues { $0.offsetBy(dx: 0, dy: delta) } ?? [:],
@@ -177,7 +178,6 @@ extension Engine {
             flow inheritedFlow: FlowPaint? = nil
         ) {
             guard stack.hasSpace else { return }
-            if retained?.bands[ObjectIdentifier(box)]?.misses(visible) == true { return }
             let space = parent.translated(by: box)
             let local = box.positionedFrame(
                 at: point,
@@ -512,6 +512,7 @@ extension Engine {
             func paintChild(_ child: Box, flow: FlowPaint? = nil) {
                 let fixed = child.positioning == .fixed
                 let id = ObjectIdentifier(child)
+                if retained?.bands[id]?.misses(visible) == true { return }
                 let delayed = order?.deferred.contains(id) == true
                 func paint() {
                     visit(
@@ -582,14 +583,10 @@ extension Engine {
             }
             if clip { result.displayList.commands.append(.restore) }
             if collecting, port == nil, layers == nil, effects == nil {
-                bands[ObjectIdentifier(box)] = ScrollGeometry.Band(
-                    box: box,
-                    rect: rect,
-                    origin: origin,
-                    children: bands
-                )
+                bands[ObjectIdentifier(box)] = ScrollGeometry.Band(box: box, rect: rect, origin: origin)
+                if !box.children.isEmpty { parents.append(box) }
             }
-            if let positioned {
+            if let positioned, !deferred.isEmpty {
                 // An auto-level ancestor can enqueue further entries in this order.
                 for id in positioned { deferred.removeValue(forKey: id)?() }
             }
@@ -631,6 +628,7 @@ extension Engine {
         }
         interactions.apply(to: &result, candidates: candidates)
         if collecting {
+            ScrollGeometry.Band.includeDescendants(of: parents, in: &bands)
             interactions.prepareForScroll(by: 0)
             scrollGeometry = ScrollGeometry(
                 scroll: scroll,
