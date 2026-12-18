@@ -44,12 +44,19 @@ import Testing
         #expect(page.title == "10px|10px|20px|30px|40px")
     }
 
-    @Test("Author sheets reuse unchanged parses across CSSOM edits, moves, and media changes")
-    func reusesIndependentAuthorSheets() async throws {
+    @Test(
+        "Author sheets reuse unchanged parses across CSSOM edits, moves, and media changes",
+        arguments: [false, true]
+    )
+    func reusesIndependentAuthorSheets(layered: Bool) async throws {
+        func rule(_ css: String, in layer: String) -> String {
+            layered ? "@layer \(layer) { \(css) }" : css
+        }
+
         let page = Page(
             html: """
-                <style id=first>p { color: red; height: 13px }</style>
-                <style id=second>p { color: blue; height: 17px }</style>
+                <style id=first>\(rule("p { color: red; height: 13px }", in: "first"))</style>
+                <style id=second>\(rule("p { color: blue; height: 17px }", in: "second"))</style>
                 <p id=target>sample</p>
                 <script>
                   const target = document.getElementById('target');
@@ -57,7 +64,7 @@ import Testing
                   const second = document.getElementById('second');
                   const computed = getComputedStyle(target);
                   const before = computed.color;
-                  second.sheet.insertRule('p { height: 19px }', second.sheet.cssRules.length);
+                  second.sheet.insertRule('\(rule("p { height: 19px }", in: "second"))', second.sheet.cssRules.length);
                   const edited = computed.height;
                   document.head.appendChild(first);
                   const reordered = computed.color;

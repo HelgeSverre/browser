@@ -67,7 +67,8 @@ public struct StyleSheet: Sendable {
         viewportWidth: Double
     ) {
         var author = ParsedStyleSheet()
-        for sheet in authorSheets { author += sheet.parsed }
+        var layers = LayerRegistry()
+        for sheet in authorSheets { author += sheet.resolved(in: &layers) }
         self.init(author: author, userAgent: userAgentCSS, viewportWidth: viewportWidth)
     }
 
@@ -114,7 +115,9 @@ public struct StyleSheet: Sendable {
                 unsupported(name, line, column)
             }
         }
-        return ParsedAuthorStyleSheet(parser.parse(origin: .author))
+        var layers = LayerRegistry()
+        let parsed = parser.parse(origin: .author, layers: &layers)
+        return ParsedAuthorStyleSheet(parsed: parsed, layers: layers.entries)
     }
 
     private static func parseAuthorSources(_ sources: [String], viewportWidth: Double) -> ParsedStyleSheet {
@@ -749,13 +752,22 @@ private struct Layer: Comparable, Sendable {
 }
 
 private struct LayerRegistry {
-    private struct Name: Hashable {
+    struct Entry: Hashable, Sendable {
         let parent: Int?
-        let value: String
+        let name: String
     }
 
-    private var named: [Name: Int] = [:]
-    private var nextID = 0
+    private var named: [Entry: Int] = [:]
+    private(set) var entries: [Entry] = []
+
+    mutating func register(_ name: String, parent: Int?) -> Int {
+        let entry = Entry(parent: parent, name: name)
+        if let id = named[entry] { return id }
+        let id = entries.count
+        entries.append(entry)
+        if !name.isEmpty { named[entry] = id }
+        return id
+    }
 
     static func validName(_ name: String) -> Bool {
         let parts = name.split(separator: ".", omittingEmptySubsequences: false)
@@ -765,19 +777,11 @@ private struct LayerRegistry {
     mutating func resolve(_ name: String, in parent: Layer) -> Layer? {
         var path = parent.path
         if name.isEmpty {
-            path.append(nextID)
-            nextID += 1
+            path.append(register(name, parent: path.last))
         } else {
             guard Self.validName(name) else { return nil }
             for part in name.split(separator: ".") {
-                let key = Name(parent: path.last, value: String(part))
-                if let id = named[key] {
-                    path.append(id)
-                } else {
-                    named[key] = nextID
-                    path.append(nextID)
-                    nextID += 1
-                }
+                path.append(register(String(part), parent: path.last))
             }
         }
         return Layer(path: path)
@@ -787,7 +791,7 @@ private struct LayerRegistry {
 private struct Rule: Sendable {
     let selectors: [Selector]
     let declarations: [Declaration]
-    let layer: Layer
+    var layer: Layer
     let media: MediaQuery?
     let origin: Origin
     func mediaMatches(_ width: Double) -> Bool { media?.matches(width) ?? true }
@@ -811,22 +815,36 @@ private struct ParsedStyleSheet: Sendable {
     var rules: [Rule] = []
     var registrations: [RegisteredPropertyRule] = []
     var fontFaces: [FontFaceRule] = []
-    var hasLayers = false
 
     static func += (lhs: inout ParsedStyleSheet, rhs: ParsedStyleSheet) {
         lhs.rules += rhs.rules
         lhs.registrations += rhs.registrations
         lhs.fontFaces += rhs.fontFaces
-        lhs.hasLayers = lhs.hasLayers || rhs.hasLayers
     }
 }
 
 package struct ParsedAuthorStyleSheet: Sendable {
     fileprivate let parsed: ParsedStyleSheet
-    package var hasLayers: Bool { parsed.hasLayers }
+    fileprivate let layers: [LayerRegistry.Entry]
 
-    fileprivate init(_ parsed: ParsedStyleSheet) {
-        self.parsed = parsed
+    /// Layer IDs are local to this parse. Replay declarations in source order, including
+    /// empty statements, so named layers reopen and anonymous layers get distinct IDs.
+    fileprivate func resolved(in registry: inout LayerRegistry) -> ParsedStyleSheet {
+        guard !layers.isEmpty else { return parsed }
+        var ids: [Int] = []
+        ids.reserveCapacity(layers.count)
+        for layer in layers {
+            let parent = layer.parent.map { ids[$0] }
+            ids.append(registry.register(layer.name, parent: parent))
+        }
+        guard !ids.elementsEqual(layers.indices) else { return parsed }
+
+        var result = parsed
+        for i in result.rules.indices where result.rules[i].layer != .unlayered {
+            let path = result.rules[i].layer.path.map { ids[$0] }
+            result.rules[i].layer = Layer(path: path)
+        }
+        return result
     }
 }
 
@@ -939,7 +957,6 @@ private struct CSSParser {
             let keyword = prelude.prefix(6).lowercased()
             let suffix = prelude.dropFirst(6)
             let isLayer = keyword == "@layer" && (suffix.isEmpty || suffix.first?.isWhitespace == true)
-            parsed.hasLayers = parsed.hasLayers || isLayer
             if source[boundary] == ";" {
                 // Statements and blocks establish order at their first appearance.
                 if isLayer {

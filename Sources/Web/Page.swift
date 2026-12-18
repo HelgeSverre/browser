@@ -48,7 +48,6 @@ public final class Page {
 
     private var parsedAuthorSheets: [ObjectIdentifier: (css: String, sheet: ParsedAuthorStyleSheet)] = [:]
     private var composedSheet: (inputs: [SheetCacheKey], sheet: StyleSheet)?
-    private var layeredSheet: (source: String, sheet: StyleSheet)?
     private var shadowSheets: [[String]: StyleSheet] = [:]
     package private(set) var authorSheetParseCount = 0
     private(set) var screenMetrics = ScreenMetrics(size: .zero)
@@ -126,19 +125,6 @@ public final class Page {
         }
         parsedAuthorSheets = parsedAuthorSheets.filter { active.contains($0.key) }
 
-        if parsed.contains(where: \.hasLayers) {
-            let source = snapshot.text
-            if let layeredSheet, layeredSheet.source == source {
-                return layeredSheet.sheet.resized(to: viewportWidth)
-            }
-            let sheet = LayoutEngine.styleSheet(
-                authorSources: snapshot.inputs.map(\.css),
-                scriptingEnabled: scriptingEnabled,
-                viewportWidth: viewportWidth
-            )
-            layeredSheet = (source, sheet)
-            return sheet
-        }
         if let composedSheet, composedSheet.inputs == inputs {
             return composedSheet.sheet.resized(to: viewportWidth)
         }
