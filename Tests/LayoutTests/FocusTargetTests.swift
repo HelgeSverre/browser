@@ -232,15 +232,23 @@ struct FocusTargetTests {
         #expect(reversed.frames[outer]?.minY == (overflow == "scroll" ? -10 : -2))
     }
 
-    @Test func nestedTranslationsMoveLocalPaintAndUnsnappedFocusTogether() {
+    @Test(arguments: [
+        ("translate:10%", "translate:0 .375px"),
+        ("transform:translateX(10%)", "transform:translate(0,6.25%)"),
+        (
+            "transform:translate3d(10%,0,0)",
+            "translate:0 1px; transform:scale(1) translateY(-.625px) rotate(0)"
+        ),
+    ])
+    func nestedTranslationsMoveLocalPaintAndUnsnappedFocusTogether(outer: String, inner: String) {
         let document = parse("<div><a href='/go'></a></div>")
         let engine = LayoutEngine(
             document,
             css: """
                 body { margin: 0 }
                 div { position: relative; left: 2.25px; top: 4.25px; overflow: hidden;
-                      width: 11px; height: 8px; translate: 10% }
-                a { display: block; height: 6px; translate: 0 .375px; background: red }
+                      width: 11px; height: 8px; \(outer) }
+                a { display: block; height: 6px; \(inner); background: red }
                 """,
             viewport: CGSize(width: 30, height: 20),
             images: [:],

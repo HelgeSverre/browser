@@ -16,17 +16,26 @@ struct PaintSpace {
     }
 
     func translated(by box: Box) -> Self {
-        let value = box["translate"]
-        guard !value.isEmpty, value != "none" else { return self }
-        let components = splitWhitespace(value)
-        let lengths = box.lengths
-        guard (1...3).contains(components.count),
-            let x = lengths.resolve(components[0], basis: box.frame.width),
-            let y = lengths.resolve(components.dropFirst().first ?? "0", basis: box.frame.height)
-        else { return self }
         var result = self
-        result.offset.x += x
-        result.offset.y += y
+        let value = box["translate"]
+        if !value.isEmpty, value != "none" {
+            let components = splitWhitespace(value)
+            let lengths = box.lengths
+            if (1...3).contains(components.count),
+                let x = lengths.resolve(components[0], basis: box.frame.width),
+                let y = lengths.resolve(components.dropFirst().first ?? "0", basis: box.frame.height)
+            {
+                result.offset.x += x
+                result.offset.y += y
+            }
+        }
+        let transform = box["transform"]
+        if !transform.isEmpty, transform != "none",
+            let translation = box.lengths.translation(for: transform, size: box.frame.size)
+        {
+            result.offset.x += translation.x
+            result.offset.y += translation.y
+        }
         return result
     }
 
