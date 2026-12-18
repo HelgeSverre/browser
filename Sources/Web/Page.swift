@@ -882,6 +882,7 @@ public final class Page {
     package struct TaskUpdate: Sendable {
         package var needsLayout: Bool
         var needsPaint = false
+        var refreshedLayout: ObjectIdentifier?
         package let dataAttributesChanged: Bool
         package let userActions: UserActionState
         package let focus: FocusChange?
@@ -898,7 +899,8 @@ public final class Page {
 
         /// Apply document changes to the retained layout and report whether the frame needs painting.
         package func applyLayout(to layout: inout LayoutEngine?) -> Bool {
-            if needsLayout {
+            if needsLayout || (refreshedLayout != nil && refreshedLayout != layout.map(ObjectIdentifier.init))
+            {
                 layout = nil
                 return true
             }
@@ -1161,6 +1163,7 @@ public final class Page {
         formControlsChanged = false
         var outcome = DocumentInteraction.Result()
         var focus: FocusChange?
+        var refreshedLayout: ObjectIdentifier?
         if let bridge = scripts {
             let cookies = await session.cookieView(for: url)
             try Task.checkCancellation()
@@ -1184,7 +1187,7 @@ public final class Page {
                         if node.tag == "link" {
                             try finishStyleSheet(node, result: result, using: bridge)
                         } else if node.tag == "img" {
-                            finishImage(node, result: result, using: bridge)
+                            refreshedLayout = finishImage(node, result: result, using: bridge)
                         } else {
                             try executeInsertedScript(node, result: result, using: bridge)
                         }
@@ -1214,7 +1217,8 @@ public final class Page {
         return TaskUpdate(
             needsLayout: arrival != nil || scripts?.needsLayout == true || formControlsChanged
                 || measuredScroll,
-            needsPaint: scrolled || scripts?.needsPaint == true,
+            needsPaint: scrolled || scripts?.needsPaint == true || refreshedLayout != nil,
+            refreshedLayout: refreshedLayout,
             dataAttributesChanged: dataAttributesChanged,
             userActions: outcome.changes,
             focus: focus,
@@ -1380,8 +1384,11 @@ public final class Page {
         if changed { refreshResponsiveImages(bridge.imageRequests) }
     }
 
-    private func finishImage(_ node: Node, result: Result<Response, Error>, using bridge: ScriptBridge) {
-        guard scripts === bridge else { return }
+    private func finishImage(_ node: Node, result: Result<Response, Error>, using bridge: ScriptBridge)
+        -> ObjectIdentifier?
+    {
+        guard scripts === bridge else { return nil }
+        var loaded = false
         // Decode once, and only if a current selection still owns this reply.
         lazy var image: DecodedImage? = {
             guard let file = try? result.get(), let image = self.decodedImage(file, crop: true) else {
@@ -1393,9 +1400,14 @@ public final class Page {
         bridge.imageRequests.finish(node) { selection in
             guard let image else { return false }
             images[selection.source] = image
-            bridge.needsLayout = true
+            loaded = true
             return applyImage(selection)
         }
+        guard loaded else { return nil }
+        preparedLayout = nil
+        let refreshed = clientGeometry?.refreshImages(images, provider: imageProvider)
+        if refreshed == nil { bridge.needsLayout = true }
+        return refreshed
     }
 
     private func finishStyleSheet(

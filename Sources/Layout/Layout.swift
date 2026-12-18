@@ -186,6 +186,23 @@ public final class LayoutEngine {
         engine.layoutDocument(root)
         userActionMatcher = engine.sheet.userActionMatcher(in: tree.root.node)
     }
+
+    /// Image arrivals don't change selector matches. Keep the cascade even
+    /// when a newly replaced inline or an intrinsic size requires reflow.
+    package func refreshImages(_ images: [String: DecodedImage], provider: @escaping (Node) -> DecodedImage?)
+        -> Bool
+    {
+        switch engine.updateImages(in: root, images: images, provider: provider) {
+        case .paint: return false
+        case .reflow: root = engine.reflow(root)
+        case .rebuild: root = engine.build(root.node)
+        }
+        textIndex = nil
+        engine.layoutDocument(root)
+        didLayoutEmbeddedViewports?(embeddedViewports())
+        return true
+    }
+
     public func resize(to size: CGSize, scale: Double? = nil, scrollbarStyle: ScrollbarStyle? = nil) {
         let newScale = scale.map(Engine.validScale) ?? engine.scale
         let newStyle = scrollbarStyle ?? engine.scrollbarStyle
@@ -512,6 +529,9 @@ final class Box {
     let spacing: TextSpacing
     var color: Color
     var image: DecodedImage?
+    // A flex automatic minimum can depend on image content even when
+    // both of the element's dimensions are definite.
+    var measuredIntrinsicWidth = false
     var select: SelectControl?
     private(set) var canvasSize: CGSize?
     var isReplaced: Bool { image != nil || canvasSize != nil || node.tag == "svg" || node.tag == "iframe" }
@@ -1116,6 +1136,7 @@ final class Engine {
         percentagesAreAuto: Bool,
         maxContent: Bool = false
     ) -> Double {
+        box.measuredIntrinsicWidth = true
         if box.node.tag == "#text" {
             return preferredInlineWidth(of: box, width: width, percentagesAreAuto: percentagesAreAuto)
         }
@@ -1180,6 +1201,7 @@ final class Engine {
 
     /// Measure a prepared box's content before any specified width caps its automatic minimum.
     func minimumContentWidth(of box: Box, width: Double) -> Double {
+        box.measuredIntrinsicWidth = true
         if box.node.tag == "#text" { return minimumTextWidth(box) }
         if box.isReplaced || box.isTable || box.usesNativeRange || box.usesTextControl {
             return intrinsicContentWidth(of: box, width: width, percentagesAreAuto: true, maxContent: true)

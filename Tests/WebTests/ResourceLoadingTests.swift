@@ -1379,7 +1379,9 @@ private final class ResourceWindowProtocol: URLProtocol, @unchecked Sendable {
 
 /// Drain asynchronous document resources and report whether their arrival requested a new layout.
 @discardableResult
-func drainImports(on page: Page, session: BrowserSession) async throws -> Bool {
+func drainImports(on page: Page, session: BrowserSession, onUpdate: (Page.TaskUpdate) -> Void = { _ in })
+    async throws -> Bool
+{
     var invalidated = false
     let (signals, wake) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
     let timeout = Task {
@@ -1395,7 +1397,10 @@ func drainImports(on page: Page, session: BrowserSession) async throws -> Bool {
         let (deadline, pending) = page.observeTasks(wake)
         if let deadline {
             try await Task.sleep(until: deadline, clock: .continuous)
-            if try await page.runDueTask(session: session)?.needsLayout == true { invalidated = true }
+            if let update = try await page.runDueTask(session: session) {
+                onUpdate(update)
+                if update.needsLayout { invalidated = true }
+            }
         } else if pending {
             let signal: Void? = await iterator.next()
             try #require(signal != nil, "Resource loader did not wake the document")
