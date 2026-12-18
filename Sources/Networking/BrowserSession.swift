@@ -176,6 +176,64 @@ public actor BrowserSession {
 
     deinit { session.invalidateAndCancel() }
 
+    /// WebSockets use the browsing session's HTTP credentials and site for cookies.
+    /// The transport URL keeps its WebSocket scheme, while policy sees the HTTP upgrade.
+    package func openWebSocket(
+        _ url: URL,
+        from owner: URL,
+        ancestors: [URL] = [],
+        opaqueOrigin: Bool = false,
+        protocols: [String] = [],
+        requestPolicy: ResourceRequestPolicy? = nil
+    ) async throws -> WebSocketConnection {
+        try Task.checkCancellation()
+        let destination = try WebSocketHandshake.httpURL(for: url)
+        let secure =
+            owner.scheme?.lowercased() == "https"
+            || ancestors.contains { $0.scheme?.lowercased() == "https" }
+        if secure, destination.scheme == "http", !destination.isLoopbackAddress {
+            throw BrowserSessionError.mixedContent
+        }
+        guard protocols.allSatisfy(FetchHeader.isToken), Set(protocols).count == protocols.count,
+            requestPolicy?.allows(destination) ?? true
+        else { throw BrowserSessionError.policyRejected }
+        let site = schemefulSite(destination)
+        let sameSite = site == schemefulSite(owner) && ancestors.allSatisfy { schemefulSite($0) == site }
+        let context: CookieContext = sameSite ? .sameSite : .crossSiteSubresource
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
+        request.httpShouldHandleCookies = false
+        request.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
+        let origin = opaqueOrigin ? nil : HTTPOrigin(owner)
+        request.setValue(origin?.serialized ?? "null", forHTTPHeaderField: "Origin")
+        if !protocols.isEmpty {
+            request.setValue(protocols.joined(separator: ", "), forHTTPHeaderField: "Sec-WebSocket-Protocol")
+        }
+        request.setValue(
+            cookieStore.requestHeader(for: destination, context: context),
+            forHTTPHeaderField: "Cookie"
+        )
+        let task = session.webSocketTask(with: request)
+        do {
+            let http = try await WebSocketHandshake(protocols: protocols).open(task)
+            try Task.checkCancellation()
+            let (fields, cookies) = responseHeaders(http)
+            let response = Response(
+                data: Data(),
+                url: destination,
+                status: http.statusCode,
+                mimeType: nil,
+                headers: fields,
+                navigationContext: context.navigationContext
+            )
+            guard requestPolicy?.allows(response) ?? true else { throw BrowserSessionError.policyRejected }
+            cookieStore.receive(cookies, for: destination, context: context)
+            return WebSocketConnection(session: self, task: task, response: http)
+        } catch {
+            task.cancel()
+            throw error
+        }
+    }
+
     /// Fetches HTTP(S), applying cookies to each redirect hop.
     ///
     /// An absent `topLevel` represents a top-level navigation. A supplied
@@ -459,9 +517,7 @@ public actor BrowserSession {
                     if awaitingDecision && !handedOff { collector.cancel(task) }
                 }
                 try Task.checkCancellation()
-                var fields = responseHeaders(http)
-                let cookies = fields.removeValue(forKey: "set-cookie") ?? []
-                fields.removeValue(forKey: "set-cookie2")
+                let (fields, cookies) = responseHeaders(http)
                 var response = Response(
                     data: result.data,
                     url: current,
@@ -902,12 +958,15 @@ private func parseHTTPDate(_ text: String) -> Date? {
     return nil
 }
 
-private func responseHeaders(_ response: HTTPURLResponse) -> [String: [String]] {
-    response.allHeaderFields.reduce(into: [:]) { headers, field in
+private func responseHeaders(_ response: HTTPURLResponse) -> (fields: [String: [String]], cookies: [String]) {
+    var fields = response.allHeaderFields.reduce(into: [String: [String]]()) { headers, field in
         let name = String(describing: field.key).lowercased()
         let values = field.value as? [String] ?? [String(describing: field.value)]
         headers[name, default: []].append(contentsOf: values)
     }
+    let cookies = fields.removeValue(forKey: "set-cookie") ?? []
+    fields.removeValue(forKey: "set-cookie2")
+    return (fields, cookies)
 }
 
 /// A proxy may combine headers. A comma separates cookies only when it starts
