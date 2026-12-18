@@ -1,5 +1,6 @@
 import DOM
 import Foundation
+import Graphics
 import Layout
 
 /// Keep the viewport, but don't prolong the lifetime of a paint tree. A document
@@ -51,6 +52,19 @@ final class ClientGeometry {
         measurement = nil
         boxes = nil
         resizeObservers?.invalidated = true
+    }
+
+    /// Publish fresh measurements to image load handlers even if the next
+    /// paint has not run yet. Never update a provisional script measurement.
+    func refreshImages(_ images: [String: DecodedImage], provider: @escaping (Node) -> DecodedImage?)
+        -> ObjectIdentifier?
+    {
+        guard let layout else { return nil }
+        if layout.refreshImages(images, provider: provider) {
+            boxes = nil
+            resizeObservers?.invalidated = true
+        }
+        return ObjectIdentifier(layout)
     }
 
     func resizeBoxes(for targets: Set<ObjectIdentifier>) -> [ObjectIdentifier: ResizeBox] {
