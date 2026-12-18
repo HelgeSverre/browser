@@ -206,10 +206,8 @@ final class JSAsyncExecution: JSReferenceHolder {
             completion(Result { try executeSynchronously(statement) })
             return
         }
-        if case .located(let position, let body) = statement {
-            interpreter.at(position) {
-                execute(body, labels: labels, completion: completion)
-            }
+        if case .located(_, let body) = statement {
+            execute(body, labels: labels, completion: completion)
             return
         }
         do {
@@ -338,15 +336,7 @@ final class JSAsyncExecution: JSReferenceHolder {
         in parent: JSScope,
         completion: @escaping (Result<JSCompletion, Error>) -> Void
     ) {
-        let blockScope: JSScope
-        do {
-            blockScope =
-                block.declarations.isEmpty
-                ? parent : try interpreter.blockScope(block, parent: parent)
-        } catch {
-            completion(.failure(error))
-            return
-        }
+        let blockScope = interpreter.lexicalScope(block.declarations, in: parent)
         let blockFrame = nestedExecution(block.statements, in: blockScope)
         if blockScope === parent {
             blockFrame.run(completion)
@@ -468,11 +458,12 @@ final class JSAsyncExecution: JSReferenceHolder {
         let depth = keep(Self.held(prior))
         let unwinding = interpreter.sourceStack?.unwinding
         executeBlock(finalizer, in: scope) { [unowned self] result in
-            self.interpreter.sourceStack?.unwinding = unwinding
             let prior = self.completion(at: depth)
             self.release(from: depth)
             switch result {
-            case .success(.normal): completion(prior)
+            case .success(.normal):
+                self.interpreter.sourceStack?.unwinding = unwinding
+                completion(prior)
             case .success, .failure: completion(result)
             }
         }

@@ -320,7 +320,7 @@ extension JSInterpreter {
         return inner
     }
 
-    func blockScope(_ block: JSBlockNode, parent scope: JSScope) throws -> JSScope {
+    private func blockScope(_ block: JSBlockNode, parent scope: JSScope) throws -> JSScope {
         let inner = lexicalScope(block.declarations, in: scope)
         for node in block.declarations.functions where node.hoistsToVarScope {
             // Annex B.3.3: the function also becomes the value of the enclosing `var`.
