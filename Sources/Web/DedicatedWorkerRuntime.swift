@@ -123,7 +123,7 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
         {
             guard !closeRequested, !stopped(), let context else { return .terminated }
             do {
-                try events?.deliver(clone, in: context)
+                try events?.deliver(clone)
                 return try finish("undefined", in: context, stopped: stopped)
             } catch let error as JSError {
                 return .failure(error)
@@ -199,11 +199,13 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
                     }
                 }
             }
-            if timers.isDue || fetches.nextDeadline != nil { wake() }
+            events?.ports.observe(wake)
+            if timers.isDue || fetches.nextDeadline != nil || events?.ports.hasEvents == true { wake() }
         }
 
         func runReadyTask(in context: JSContext) throws {
             if try !fetches.deliver(before: timers.nextDeadline, in: context) {
+                if !timers.isDue, try events?.ports.deliverNext() == true { return }
                 _ = try context.reportingExceptions(to: report) {
                     try timers.runNext(in: context)
                     return .undefined
@@ -218,6 +220,7 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
             fetches.cancelAll()
             session = nil
             modules = nil
+            events?.ports.close()
             events = nil
             textEncoding = nil
             webAssembly = nil
@@ -258,7 +261,7 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
                 self?.closeRequested = true
                 return .undefined
             }
-            context.installStructuredClone()
+            _ = interfaces.ports
             context.setHostFunction("postMessage") { [weak self] arguments in
                 guard let self, let context = self.context else {
                     throw JSError.host("worker context is closed")

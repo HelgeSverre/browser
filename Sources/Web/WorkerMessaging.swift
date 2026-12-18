@@ -122,15 +122,10 @@ final class WorkerEvents {
         }
     }
 
-    func deliver(_ clone: JSStructuredClone, in context: JSContext) throws {
-        let data: JSValue
-        do {
-            data = try context.reconstructStructuredClone(clone)
-        } catch is JSStructuredCloneError {
-            try events.dispatchMessage("messageerror", on: object, data: .null)
-            return
-        }
-        try events.dispatchMessage("message", on: object, data: data)
+    var ports: MessagePorts { events.ports }
+
+    func deliver(_ clone: JSStructuredClone) throws {
+        try events.deliverMessage(clone, on: object)
     }
 
     func startupFailed() throws {
@@ -226,7 +221,7 @@ private final class WorkerEndpoint {
         guard let event = mailbox.take() else { return }
         switch event {
         case .message(let clone):
-            try events.deliver(clone, in: context)
+            try events.deliver(clone)
         case .startupError:
             try events.startupFailed()
         case .scriptError(let error):
@@ -249,6 +244,7 @@ final class WorkerHost {
     ) {
         self.context = context
         self.events = events ?? EventInterfaces(context: context)
+        _ = self.events.ports
         _ = context.installHostInterface("Worker", length: 1, inheriting: self.events.targetPrototype) {
             [weak self] object, arguments in
             guard let self, let argument = arguments.first else {
@@ -284,14 +280,17 @@ final class WorkerHost {
 
     func observe(_ wake: AsyncStream<Void>.Continuation) {
         for endpoint in endpoints { endpoint.mailbox.observe(wake) }
+        events.ports.observe { wake.yield() }
     }
 
     var hasPending: Bool { endpoints.contains { !$0.mailbox.finished } }
-    var hasEvents: Bool { endpoints.contains { $0.mailbox.hasEvents } }
+    var hasEvents: Bool { endpoints.contains { $0.mailbox.hasEvents } || events.ports.hasEvents }
     var hasBlockedWorker: Bool { endpoints.contains { $0.mailbox.isBackpressured } }
 
     func deliverNext() throws -> Bool {
-        guard let index = endpoints.firstIndex(where: { $0.mailbox.hasEvents }) else { return false }
+        guard let index = endpoints.firstIndex(where: { $0.mailbox.hasEvents }) else {
+            return try events.ports.deliverNext()
+        }
         let endpoint = endpoints.remove(at: index)
         endpoints.append(endpoint)
         try endpoint.deliver(in: context)
@@ -301,6 +300,7 @@ final class WorkerHost {
     func close() {
         for endpoint in endpoints { endpoint.terminate() }
         endpoints.removeAll()
+        events.ports.close()
     }
 
     deinit { close() }

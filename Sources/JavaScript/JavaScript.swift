@@ -333,8 +333,17 @@ public final class JSContext {
     }
 
     package func reconstructStructuredClone(_ clone: JSStructuredClone) throws -> JSValue {
+        try reconstructStructuredClone(clone, transfers: [])
+    }
+
+    package func reconstructStructuredClone(_ clone: JSStructuredClone, transfers: [JSObject]) throws
+        -> JSValue
+    {
         try perform {
-            try JSStructuredCloneReconstructor(interpreter: interpreter).reconstruct(clone)
+            try JSStructuredCloneReconstructor(interpreter: interpreter).reconstruct(
+                clone,
+                transfers: transfers
+            )
         }
     }
 
