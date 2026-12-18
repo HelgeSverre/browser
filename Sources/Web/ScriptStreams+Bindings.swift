@@ -66,11 +66,15 @@ enum ScriptStreams {
         }
 
         func buffered(_ bytes: Data, in context: JSContext) throws -> (JSValue, ScriptStream) {
+            try buffered(chunk: context.makeUint8Array(copying: Array(bytes)), in: context)
+        }
+
+        func buffered(chunk: JSValue?, in context: JSContext) throws -> (JSValue, ScriptStream) {
             let object = context.makeHostObject(prototype: prototype)
             let owner = try context.makeObject()
             endpoint[object] = .object(owner)
             let stream = try ScriptStream(.readable, controller: owner, arguments: [], context: context)
-            try stream.enqueue(context.makeUint8Array(copying: Array(bytes)))
+            if let chunk { try stream.enqueue(chunk) }
             try stream.closeReadable()
             return (.object(object), stream)
         }

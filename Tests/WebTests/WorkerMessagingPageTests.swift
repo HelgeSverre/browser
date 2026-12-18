@@ -6,6 +6,35 @@ import Testing
 
 @Suite("Worker owner tasks")
 struct WorkerMessagingPageTests {
+    @Test func workerAndDocumentShareBlobURLsAndRevocations() async throws {
+        let page = Page(
+            html: """
+                <script>
+                  const worker = new Worker("worker.js");
+                  const u = URL.createObjectURL(new Blob(["hello"]));
+                  worker.onmessage = async e => {
+                    try { await fetch(u); } catch (error) {
+                      document.title = error.name + "/" + await (await fetch(e.data)).text();
+                    }
+                  };
+                  worker.postMessage(u);
+                </script>
+                """,
+            url: URL(string: "https://example.test/")!
+        )
+        defer { page.close() }
+        page.workerScriptLoader = { _ in
+            """
+            onmessage = async e => {
+              const text = await (await fetch(e.data)).text();
+              URL.revokeObjectURL(e.data);
+              postMessage(URL.createObjectURL(new Blob([text, "!"])));
+            };
+            """
+        }
+        try await run(page, until: "TypeError/hello!")
+    }
+
     private func run(_ page: Page, until title: String) async throws {
         let session = BrowserSession()
         try await page.prepare(session: session)

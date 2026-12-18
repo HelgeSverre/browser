@@ -20,6 +20,7 @@ final class ScriptRequest: JSReferenceHolder {
     }
 
     private let url: String
+    private let blob: BlobURLStore.Blob?
     private let options: Options
     private let headers: ScriptHeaders
     private let signal: JSValue
@@ -146,12 +147,14 @@ final class ScriptRequest: JSReferenceHolder {
         let environment = settings()
         if let source {
             url = source.url
+            blob = source.blob
         } else {
             let record = try Self.parse(address, base: environment.base())
             guard record.get(.username).isEmpty, record.get(.password).isEmpty else {
                 throw JSError.type("Request URL contains credentials")
             }
             url = record.href
+            blob = record.get(.protocol) == "blob:" ? environment.policy.blobURLs.resolve(record.href) : nil
         }
         if hasOptions {
             options.referrer = "about:client"
@@ -281,6 +284,18 @@ final class ScriptRequest: JSReferenceHolder {
     ) throws {
         let signal = try ScriptAbortSignal.require(signal, in: context)
         if signal.aborted { throw JSStoredError.thrown(signal.reason).error }
+        if url.hasPrefix("blob:") {
+            // Strip the fragment before Foundation can encode its delimiter
+            // into the opaque path. The Request itself retains the fragment.
+            guard options.method == "GET", options.integrity.isEmpty, let blob,
+                let target = URL(string: String(url.prefix { $0 != "#" })),
+                settings.policy.allowsResolvedBlobConnection(target),
+                let response = blob.response(url: target, range: headers.get("range"))
+            else { throw JSError.type("Failed to fetch") }
+            let id = fetches.enqueueLocal(response, for: promise)
+            try fetches.observeAbort(self.signal, for: id, in: context)
+            return
+        }
         guard let target = URL(string: url), target.isWebAddress, options.mode != "no-cors",
             options.redirect == "follow", options.integrity.isEmpty, !options.keepalive,
             options.cache == "default"

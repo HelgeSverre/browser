@@ -130,6 +130,8 @@ final class ScriptFetches {
     private var active: [Int: Task<Void, Never>] = [:]
     private var consumers: [Int: Consumer] = [:]
     private var response: ScriptResponse?
+    var blobURLs = BlobURLStore.Environment()
+    var now: @Sendable () -> ContinuousClock.Instant = { .now }
     private(set) weak var events: EventInterfaces?
     private(set) var streams: ScriptStreams.Readable?
     private var aborts: [Int: FetchAbort] = [:]
@@ -154,7 +156,9 @@ final class ScriptFetches {
 
     func installStreams(in context: JSContext, events: EventInterfaces) {
         self.events = events
-        streams = ScriptStreams.install(in: context)
+        let readable = ScriptStreams.install(in: context)
+        streams = readable
+        ScriptBlob.install(in: context, streams: readable)
     }
 
     func installResponse(in context: JSContext, headers: JSObject) {
@@ -206,6 +210,15 @@ final class ScriptFetches {
             cancel(id)
             throw error
         }
+    }
+
+    /// A buffered response is ready immediately but is still delivered as a
+    /// networking task, so a synchronous abort can cancel it.
+    func enqueueLocal(_ response: Response, for promise: JSHostPromise) -> Int {
+        nextID &+= 1
+        consumers[nextID] = .promise(promise)
+        inbox.post(Reply(id: nextID, delivery: .head(response, nil)), at: now())
+        return nextID
     }
 
     @discardableResult
@@ -344,7 +357,9 @@ final class ScriptFetches {
                 try update(.headers(head))
             } else if case .promise(let promise) = consumers.removeValue(forKey: reply.id), let response {
                 let value = response.value(for: head, body: body, fetches: self, in: context)
-                if let abort = aborts[reply.id] {
+                if active[reply.id] == nil {
+                    aborts.removeValue(forKey: reply.id)?.remove()
+                } else if let abort = aborts[reply.id] {
                     abort.state = try ScriptResponse.require(value)
                     abort.body = body
                 }
@@ -373,6 +388,7 @@ final class ScriptFetches {
     }
 
     func cancelAll() {
+        blobURLs.close()
         for abort in aborts.values { abort.remove() }
         aborts.removeAll()
         for task in active.values { task.cancel() }

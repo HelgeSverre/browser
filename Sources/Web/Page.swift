@@ -695,6 +695,12 @@ public final class Page {
             ancestorURLs: inlineFrameContext.ancestorURLs
         )
         policy.network = network
+        if !sandboxedOrigin {
+            policy.blobURLs = session.blobURLs.environment(
+                for: url,
+                ancestors: inlineFrameContext.ancestorURLs
+            )
+        }
         if let referrer = ReferrerPolicy.last(in: referrerHeaders) { policy.referrerPolicy = referrer }
         let fonts = DocumentFonts(resources: resources, now: frameClock)
         documentFonts = fonts

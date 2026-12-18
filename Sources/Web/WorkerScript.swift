@@ -69,6 +69,7 @@ struct WorkerRequest: Sendable {
             embedderPolicy: response.headerValues(for: "Cross-Origin-Embedder-Policy").first
         )
         policy.network = self.policy.network
+        policy.blobURLs = self.policy.blobURLs.worker()
         if let referrerPolicy = response.referrerPolicy { policy.referrerPolicy = referrerPolicy }
         return WorkerScript(
             identity: url.absoluteString,
