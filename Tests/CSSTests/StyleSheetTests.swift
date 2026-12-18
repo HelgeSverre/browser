@@ -119,7 +119,8 @@ struct StyleSheetTests {
     @Test("source order and CSS-wide keywords resolve against inheritance")
     func sourceOrderAndWideKeywords() {
         let parent = Node(tag: "main")
-        let child = Node(tag: "a", attributes: ["class": "first second"])
+        // The order of class tokens must not break a specificity tie.
+        let child = Node(tag: "a", attributes: ["class": "second first"])
         parent.append(child)
         let stylesheet = StyleSheet(
             """

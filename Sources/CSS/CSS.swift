@@ -341,10 +341,17 @@ public struct StyleSheet: Sendable {
 
     private func matchedRules(for node: Node, pseudoElement: String?, host: Node?) -> [SelectorRule] {
         if let pseudoElement, !node.isElement || !generatedElements.contains(pseudoElement) { return [] }
-        return matchingRules(for: node).filter {
-            $0.selector.pseudoElement == pseudoElement
-                && $0.selector.matchesOriginating(node, shadowHost: host)
+        var matches: [SelectorRule] = []
+        forEachCandidate(for: node) { rule in
+            if rule.selector.pseudoElement == pseudoElement,
+                rule.selector.matchesOriginating(node, shadowHost: host)
+            {
+                matches.append(rule)
+            }
         }
+        // Each index bucket is ordered, but matches can come from several buckets.
+        matches.sort { $0.sourceOrder < $1.sourceOrder }
+        return matches
     }
 
     /// Resolve highlight colors for a DOM element after its ordinary style.
@@ -594,8 +601,8 @@ public struct StyleSheet: Sendable {
         while let (root, sheet) = roots.popLast() {
             let host = root.documentFragmentHost
             func collect(_ element: Node) {
-                for rule in sheet.matchingRules(for: element)
-                where !rule.selector.userActions.isEmpty && rule.mediaMatches(viewportWidth) {
+                sheet.forEachCandidate(for: element) { rule in
+                    guard !rule.selector.userActions.isEmpty, rule.mediaMatches(viewportWidth) else { return }
                     candidates.append(.init(node: element, selector: rule.selector, host: host))
                 }
             }
@@ -656,8 +663,11 @@ public struct StyleSheet: Sendable {
         return keys
     }
 
-    private func matchingRules(for node: Node) -> [SelectorRule] {
-        ruleKeys(for: node).flatMap { rulesByKey[$0] ?? [] }.sorted { $0.sourceOrder < $1.sourceOrder }
+    private func forEachCandidate(for node: Node, _ visit: (SelectorRule) -> Void) {
+        for key in ruleKeys(for: node) {
+            guard let rules = rulesByKey[key] else { continue }
+            for rule in rules { visit(rule) }
+        }
     }
 }
 
