@@ -1238,6 +1238,17 @@ private final class WorkerTransport: URLProtocol, @unchecked Sendable {
         """
           const headers = new Headers([["Z", "last"], ["a", "1"], ["A", "2"],
             ["Set-Cookie", "b=2"], ["set-cookie", "a=1"]]);
+          const marker = {};
+          const custom = new Headers();
+          custom[Symbol.iterator] = function*() { yield ["short"]; throw marker; };
+          for (const make of [
+            () => new Headers(custom),
+            () => new Request("detail", {headers: [["short"]], get method() { throw marker; }}),
+            () => new Response(null, {headers: [["a", "b", "c"]], get status() { throw marker; }})
+          ]) {
+            try { make(); return "missing error"; }
+            catch (error) { if (error !== marker) return "conversion order"; }
+          }
           const copy = new Headers(headers);
           if ([...copy.keys()].join() !== "a,set-cookie,set-cookie,z" ||
               copy.getSetCookie().join() !== "b=2,a=1") return "order";

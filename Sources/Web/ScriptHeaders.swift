@@ -58,8 +58,8 @@ final class ScriptHeaders {
         return result
     }
 
-    static func entries(_ value: JSValue, in context: JSContext) throws -> [(name: String, value: String)] {
-        if case .undefined = value { return [] }
+    static func entries(_ value: JSValue, in context: JSContext) throws -> StringPairs {
+        if case .undefined = value { return .success([]) }
         guard case .object(let object) = value else { throw JSError.type("Invalid headers") }
         return try context.stringPairs(object, validating: validateByteString)
     }
@@ -116,7 +116,7 @@ final class ScriptHeaders {
         let interface = context.installHostInterface("Headers", length: 0) { [weak context] object, args in
             guard let context else { throw JSError.host("Context closed") }
             object.hostState = try ScriptHeaders(
-                entries(args.first ?? .undefined, in: context),
+                entries(args.first ?? .undefined, in: context).get(),
                 guardKind: .none
             )
         }

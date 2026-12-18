@@ -50,7 +50,7 @@ final class ScriptResponse {
             let input = args.first ?? .null
             let streaming = streams.contains(input)
             let body = try streaming ? nil : ScriptBodyInit(input, in: context)
-            var entries: [(name: String, value: String)] = []
+            var entries: StringPairs = .success([])
             var code = 200
             var message = ""
             let options = args.dropFirst().first ?? .undefined
@@ -79,7 +79,7 @@ final class ScriptResponse {
             type = "default"
             url = ""
             redirected = false
-            headers = try ScriptHeaders(entries)
+            headers = try ScriptHeaders(entries.get())
             if (streaming || body != nil) && Response.isNullBodyStatus(code) {
                 throw JSError.type("Response status does not allow a body")
             }

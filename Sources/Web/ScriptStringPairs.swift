@@ -1,12 +1,16 @@
 import JavaScript
 
+/// Pair length is checked by the consuming API after Web IDL converts all
+/// iterables and any later dictionary members. Conversion errors throw immediately.
+typealias StringPairs = Result<[(name: String, value: String)], JSError>
+
 extension JSContext {
     /// Web IDL's sequence of pairs or record conversion, shared by URLSearchParams and HeadersInit.
     func stringPairs(
         _ object: JSObject,
         validating validate: (String) throws -> Void = { _ in }
-    ) throws -> [(name: String, value: String)] {
-        var pairs: [(String, String)] = []
+    ) throws -> StringPairs {
+        var pairs: [(String, String)]? = []
         let sequence = try forEachIterable(.object(object)) { entry in
             var fields: [String] = []
             let iterable = try forEachIterable(entry) { value in
@@ -14,17 +18,22 @@ extension JSContext {
                 try validate(field)
                 fields.append(field)
             }
-            guard iterable, fields.count == 2 else { throw JSError.type("Expected a name/value pair") }
-            pairs.append((fields[0], fields[1]))
+            guard iterable else { throw JSError.type("Expected an iterable entry") }
+            guard fields.count == 2 else {
+                pairs = nil
+                return
+            }
+            pairs?.append((fields[0], fields[1]))
         }
         if !sequence {
             try forEachRecordEntry(object, validatingKey: validate) { name, value in
                 let text = try string(value)
                 try validate(text)
-                pairs.append((name, text))
+                pairs?.append((name, text))
             }
         }
-        return pairs
+        guard let pairs else { return .failure(.type("Expected a name/value pair")) }
+        return .success(pairs)
     }
 }
 
