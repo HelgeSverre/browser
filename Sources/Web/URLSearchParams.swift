@@ -12,7 +12,7 @@ extension URLQuery {
         switch input {
         case .undefined: return
         case .object(let object):
-            pairs = try context.stringPairs(object)
+            pairs = try context.stringPairs(object).get()
         default:
             let text = try context.string(input)
             replace(with: text.hasPrefix("?") ? String(text.dropFirst()) : text)

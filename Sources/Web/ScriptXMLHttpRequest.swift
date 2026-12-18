@@ -174,11 +174,8 @@ final class ScriptXMLHttpRequest {
         try ScriptHeaders.validateByteString(name)
         let address = try bridge.context.string(arguments[1])
         guard FetchHeader.isToken(name) else { throw JSHostException("SyntaxError", "Invalid method") }
-        guard let normalized = FetchMethod.normalized(name) else {
+        guard let method = FetchMethod(name) else {
             throw JSHostException("SecurityError", "Forbidden method")
-        }
-        guard let method = FetchMethod(normalized) else {
-            throw JSHostException("NotSupportedError", "Unsupported request method")
         }
         guard let parsed = try? ScriptRequest.parse(address, base: bridge.documentBaseURL),
             let url = URL(string: parsed.href)
@@ -204,7 +201,7 @@ final class ScriptXMLHttpRequest {
     }
 
     private func textBody(_ input: JSValue, in bridge: ScriptBridge) throws -> String? {
-        guard case .post = method else { return nil }
+        guard method.allowsBody else { return nil }
         let unsupported = JSHostException("NotSupportedError", "Only text request bodies are supported")
         if case .object(let object) = input, (object.hostState as? Node)?.tag == "#document" {
             throw unsupported
@@ -224,8 +221,8 @@ final class ScriptXMLHttpRequest {
         }
         var outgoing = method
         var fields = headers
-        if case .post = method, let body {
-            outgoing = .post(Data(body.utf8))
+        if method.allowsBody, let body {
+            outgoing = FetchMethod(method.name, body: Data(body.utf8))!
             fields.prepareTextBody()
         }
         let current = generation
@@ -320,7 +317,7 @@ final class ScriptXMLHttpRequest {
             }
             try change(to: .headersReceived)
         case .bytes(let bytes):
-            if case .head = method { return }
+            if method == .head { return }
             guard let head, !Response.isNullBodyStatus(head.status) else { return }
             loaded += bytes.count
             text += try TextEncodingInstaller.decode(Array(bytes), state: decoder, stream: true)

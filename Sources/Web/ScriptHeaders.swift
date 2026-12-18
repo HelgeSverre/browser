@@ -5,7 +5,11 @@ import Networking
 /// The native Fetch header list and its Web IDL mutation guard.
 final class ScriptHeaders {
     enum Guard { case none, immutable, response, request, noCORS }
-    private var fields: [String: [String]]
+    private typealias Pair = (name: String, value: String)
+    private var ordered: [Pair]?
+    private var fields: [String: [String]] {
+        didSet { ordered = nil }
+    }
     private let guardKind: Guard
     private(set) var author = AuthorRequestHeaders()
 
@@ -39,13 +43,24 @@ final class ScriptHeaders {
     }
 
     var entries: [(name: String, value: String)] {
-        fields.map { ($0.key, $0.value.joined(separator: ", ")) }
+        // Fetch sorts and combines the current list on each iterator step.
+        // Reuse it until a mutation changes the pairs at those indices.
+        if let ordered { return ordered }
+        var result: [Pair] = []
+        for (name, values) in fields.sorted(by: { $0.key < $1.key }) {
+            if name == "set-cookie" {
+                result.append(contentsOf: values.map { (name, $0) })
+            } else {
+                result.append((name, values.joined(separator: ", ")))
+            }
+        }
+        ordered = result
+        return result
     }
 
-    static func entries(_ value: JSValue, in context: JSContext) throws -> [(name: String, value: String)] {
-        if case .undefined = value { return [] }
+    static func entries(_ value: JSValue, in context: JSContext) throws -> StringPairs {
+        if case .undefined = value { return .success([]) }
         guard case .object(let object) = value else { throw JSError.type("Invalid headers") }
-        if let headers = object.hostState as? ScriptHeaders { return headers.entries }
         return try context.stringPairs(object, validating: validateByteString)
     }
 
@@ -90,11 +105,18 @@ final class ScriptHeaders {
         }
     }
 
+    private static func require(_ value: JSValue) throws -> ScriptHeaders {
+        guard case .object(let object) = value, let headers = object.hostState as? ScriptHeaders else {
+            throw JSError.type("Expected Headers")
+        }
+        return headers
+    }
+
     static func install(in context: JSContext) -> JSObject {
         let interface = context.installHostInterface("Headers", length: 0) { [weak context] object, args in
             guard let context else { throw JSError.host("Context closed") }
             object.hostState = try ScriptHeaders(
-                entries(args.first ?? .undefined, in: context),
+                entries(args.first ?? .undefined, in: context).get(),
                 guardKind: .none
             )
         }
@@ -102,10 +124,8 @@ final class ScriptHeaders {
         for method in ["get", "has", "append", "set", "delete"] {
             let length = method == "append" || method == "set" ? 2 : 1
             interface.method(method, length: length) { [weak context] receiver, args in
-                guard case .object(let object) = receiver,
-                    let headers = object.hostState as? ScriptHeaders,
-                    let context, args.count >= length
-                else { throw JSError.type("Expected Headers and a header name") }
+                let headers = try require(receiver)
+                guard let context, args.count >= length else { throw JSError.type("Missing header argument") }
                 let key = try context.string(args[0])
                 try validateByteString(key)
                 let value = length == 2 ? try context.string(args[1]) : ""
@@ -119,6 +139,17 @@ final class ScriptHeaders {
                     return .undefined
                 }
             }
+        }
+        interface.method("getSetCookie", length: 0) { [weak context] receiver, _ in
+            let cookies = try require(receiver).fields["set-cookie"] ?? []
+            guard let context else { throw JSError.host("Context closed") }
+            return try context.makeArray(cookies.map(JSValue.string))
+        }
+        context.installPairIteration("Headers", on: interface, require: require) { headers, index in
+            let entries = headers.entries
+            guard entries.indices.contains(index) else { return nil }
+            let (name, value) = entries[index]
+            return (name, .string(value))
         }
         return interface.prototype
     }
