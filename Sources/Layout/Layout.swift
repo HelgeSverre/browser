@@ -667,6 +667,7 @@ final class Box {
         }
     }
     var frame = CGRect.zero
+    var tableBackgrounds: [TableBackground] = []
     var flowOffsetY = 0.0
     let overflow: Overflow
     var overflowExtent = CGSize.zero
