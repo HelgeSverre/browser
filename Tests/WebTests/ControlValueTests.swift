@@ -66,13 +66,17 @@ import Web
         #expect(page.title == "true,true,true,true,true,true,true,true")
     }
 
-    @Test func lengthValidityUsesTheLastUserEditInUTF16Units() async throws {
+    @Test(arguments: ["<input>", "<textarea></textarea>"])
+    func lengthValidityUsesTheLastUserEditInUTF16Units(_ markup: String) async throws {
         let page = Page(
             html: """
-                <input minlength=3>
+                \(markup)
                 <script>
-                const field = document.querySelector("input"), state = field.validity;
+                const field = document.querySelector("input, textarea"), state = field.validity;
+                field.minLength = 3;
                 field.oninput = () => {
+                    field.defaultValue = field.value;
+                    if (field.localName === "textarea") field.replaceChildren("replacement");
                     const log = [state.tooShort, field.minLength, field.maxLength];
                     field.maxLength = 1;
                     log.push(state.tooLong);
@@ -88,7 +92,7 @@ import Web
         defer { page.close() }
         let session = BrowserSession()
         try await page.prepare(session: session)
-        let field = try #require(page.document.descendants.first { $0.tag == "input" })
+        let field = try #require(page.document.descendants.first { $0.isTextEntryControl })
         let id = ObjectIdentifier(field)
         for action in [
             DocumentInput.Action.focus(id), .edit(.insert("😀", replacing: nil, composing: false), target: id),
