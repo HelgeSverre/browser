@@ -69,6 +69,8 @@ import Testing
                 <span id=breakable>breakable sample text</span>
                 <span id=mixed>joined <b>inline</b> content</span>
                 <span id=padded></span>
+                <div id=nested><div>unbroken sample</div></div>
+                <div id=wrap><div>breakable sample text</div></div>
             </div>
             """
         )
@@ -82,6 +84,9 @@ import Testing
                 #breakable { position:absolute; right:0 }
                 #padded { position:absolute; right:0; padding-left:50% }
                 #mixed { position:absolute; right:0; white-space:pre }
+                #nested, #wrap { position:absolute; right:0; white-space:nowrap }
+                #nested > div { padding:0 6px }
+                #wrap > div { white-space:normal }
                 """,
             viewport: CGSize(width: 200, height: 80)
         )
@@ -95,6 +100,12 @@ import Testing
         let breakable = try frame("breakable")
         let mixed = try frame("mixed")
         let padded = try frame("padded")
+        let nested = try frame("nested")
+        let wrap = try frame("wrap")
+
+        #expect(nested.width == right.width + 12)
+        #expect(nested.maxX == container.maxX)
+        #expect(wrap.width == breakable.width)
 
         #expect(Double(padded.width) == width / 2)
         #expect(right.maxX == container.maxX)
