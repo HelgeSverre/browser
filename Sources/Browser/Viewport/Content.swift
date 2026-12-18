@@ -66,7 +66,6 @@ actor Content {
     private var layout: LayoutEngine?
     private var paintedLayout: LayoutEngine?
     private var textSelection = ViewportSelection()
-    private var pendingFragment: String?
     nonisolated let compositor = WindowCompositor()
     /// Whether a task of the document is running, and who waits for it to end.
     private var runsTask = false
@@ -111,7 +110,13 @@ actor Content {
         progress: @escaping Page.ProgressHandler = { _ in }
     ) async throws -> Navigation {
         try Task.checkCancellation()
-        let history = committed ?? page?.history ?? NavigationHistory()
+        // The page holds the latest presented scroll position between tab history updates.
+        let history =
+            if let page, committed == nil || committed?.current == page.history.current {
+                page.history
+            } else {
+                committed ?? NavigationHistory()
+            }
         let submission: FormNavigation? = if case .submit(let form) = action { form } else { nil }
         let reload = action == .userReload || action == .scriptReload
         let target = entry ?? (reload ? history.current : nil)
@@ -121,7 +126,6 @@ actor Content {
             page.traverse(to: target)
         {
             textSelection.endDrag()
-            pendingFragment = target.url.fragment
             return Navigation(page)
         }
         if submission == nil, !traversing, !reload, let page, history.current == page.history.current,
@@ -129,7 +133,6 @@ actor Content {
             page.url.hasSameDocumentURL(as: url)
         {
             textSelection.endDrag()
-            pendingFragment = url.fragment
             page.updateFragment(to: url, replace: target != nil)
             return Navigation(page)
         }
@@ -162,7 +165,6 @@ actor Content {
         layout = nil
         paintedLayout = nil
         textSelection = ViewportSelection()
-        pendingFragment = loaded.url.fragment
         return Navigation(loaded)
     }
 
@@ -172,7 +174,6 @@ actor Content {
         layout = nil
         paintedLayout = nil
         textSelection = ViewportSelection()
-        pendingFragment = nil
     }
 
     func observeTasks(_ wake: AsyncStream<Void>.Continuation)
@@ -214,10 +215,6 @@ actor Content {
 
     private func applyDocumentChanges(to update: inout Page.TaskUpdate) {
         update.needsLayout = update.applyLayout(to: &layout)
-        if let fragment = update.scrollToFragment {
-            pendingFragment = fragment
-            update.needsLayout = true
-        }
     }
 
     /// One level of the properties of a value the console showed. Nil for a value of a document
@@ -327,19 +324,11 @@ actor Content {
         guard let layout else { return nil }
         try Task.checkCancellation()
         let range = ScrollRange(viewportHeight: size.height, contentHeight: layout.contentHeight)
-        let desired: Double
-        if let scroll = page.takeRequestedScroll() {
-            desired = scroll
-        } else if let pendingFragment {
-            desired = layout.scrollOffset(forFragment: pendingFragment)
-        } else {
-            desired = scrolling?.latest ?? request.scroll
-        }
+        let desired = page.takeRequestedScroll(in: layout) ?? scrolling?.latest ?? request.scroll
         let matches = request.search.results(in: layout)
         var offset =
             request.revealSearch
             ? range.revealing(matches.current, from: desired) : range.clamped(desired)
-        pendingFragment = nil
         func paint() -> LayoutResult {
             layout.paint(scroll: offset, selection: textSelection.range, palette: request.selectionPalette)
         }
