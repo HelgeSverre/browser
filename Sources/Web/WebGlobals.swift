@@ -36,6 +36,7 @@ enum WebGlobals {
         URLBindings.install(in: context, fetches: fetches)
         fetches.now = timers.now
         fetches.installStreams(in: context, events: events)
+        ScriptAbortSignal.installTimeout(in: context, events: events, timers: timers)
         ScriptFileReader.install(in: context, events: events, timers: timers, isWindow: isWindow)
         timers.install(in: context)
         return SharedSubsystems(
