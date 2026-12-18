@@ -86,21 +86,23 @@ extension ScriptBridge {
         if node === document { return parent }
         // The declared origin depends only on the attributes, even if the
         // loader cannot support some of the other sandbox flags.
-        guard !policy.opaqueOrigin else { return nil }
-        if let sandbox = node["sandbox"], !classTokens(sandbox.asciiLowercased).contains("allow-same-origin")
-        {
-            return nil
-        }
+        let sandboxed =
+            policy.opaqueOrigin
+            || node["sandbox"].map {
+                !classTokens($0.asciiLowercased).contains("allow-same-origin")
+            } == true
         let declared: URL
         if case .external(let source) = InlineFrameSource(node),
             let record = URLRecord.parse(source, base: documentBaseURL)
         {
-            guard record.origin != "null", let origin = URL(string: record.origin) else { return nil }
+            let serialized = record.origin
+            guard let origin = URL(string: serialized == "null" ? record.href : serialized) else {
+                return nil
+            }
             declared = origin
         } else {
             declared = location.documentURL
         }
-        let inherited = parent.inherited(for: declared, allow: node["allow"], src: declared)
-        return ClientHintPolicy(url: declared, inherited: inherited)
+        return parent.container(allow: node["allow"], src: declared, sandboxed: sandboxed).declaredPolicy
     }
 }

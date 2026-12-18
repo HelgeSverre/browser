@@ -836,7 +836,7 @@ public final class Page {
     func prepare(
         response: Response,
         inheritedPolicy: ScriptPolicy? = nil,
-        inheritedHints: ClientHintPolicy.Inheritance? = nil,
+        hintContainer: ClientHintPolicy.Container? = nil,
         session: BrowserSession,
         viewport: LayoutViewport?,
         screen: ScreenMetrics?,
@@ -851,19 +851,16 @@ public final class Page {
         if network.timing == nil, response.navigationTiming != nil {
             network.timing = NavigationTiming(response: response, origin: timeOrigin)
         }
-        var hints = network.clientHints
-        if inlineFrameContext.ancestorURLs.isEmpty { hints.requested = response.acceptedClientHints }
-        hints.policy = ClientHintPolicy(
-            url: url,
-            permissionsPolicy: response.headerValues(for: "Permissions-Policy"),
-            inherited: inheritedHints
-        )
-        network.clientHints = hints
+        if inlineFrameContext.ancestorURLs.isEmpty {
+            network.clientHints.requested = response.acceptedClientHints
+        }
         try await withTaskExecutorPreference(DocumentExecutor.shared) { [network] in
             try await prepare(
                 session: session,
                 scripting: scriptingEnabled,
                 inheritedPolicy: inheritedPolicy,
+                hintContainer: hintContainer,
+                permissionsPolicy: response.headerValues(for: "Permissions-Policy"),
                 viewport: viewport,
                 screen: screen,
                 policyHeaders: response.headerValues(for: "Content-Security-Policy"),
@@ -883,6 +880,8 @@ public final class Page {
         session: BrowserSession,
         scripting: Bool,
         inheritedPolicy: ScriptPolicy? = nil,
+        hintContainer: ClientHintPolicy.Container? = nil,
+        permissionsPolicy: [String] = [],
         viewport: LayoutViewport?,
         screen: ScreenMetrics?,
         policyHeaders: [String],
@@ -974,9 +973,11 @@ public final class Page {
         policy.opaqueOrigin = sandboxedOrigin
         var hints = network.clientHints
         hints.isSecureContext = policy.isSecureContext
-        if hints.policy == nil || sandboxedOrigin {
-            hints.policy = ClientHintPolicy(url: url, opaque: sandboxedOrigin)
-        }
+        hints.policy = ClientHintPolicy(
+            origin: windowDocument.origin,
+            permissionsPolicy: permissionsPolicy,
+            container: hintContainer
+        )
         if let viewport { hints.setViewport(viewport.size, scale: viewport.scale) }
         network.clientHints = hints
         let metadata = ClientHintMetadata.capture(

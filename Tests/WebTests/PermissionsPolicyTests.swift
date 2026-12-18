@@ -54,14 +54,20 @@ struct PermissionsPolicyTests {
                   states.push(p.getAllowlistForFeature(hint));
                   frame.src = "https://elsewhere.invalid/";
                   states.push(p.allowedFeatures().includes(hint));
+                  function opaquePolicy() {
+                    return !p.allowsFeature(hint) && p.allowsFeature("ch-ua-high-entropy-values")
+                      && !p.allowsFeature("ch-ua");
+                  }
+                  frame.src = "data:,sample";
+                  const dataAllowed = opaquePolicy();
                   frame.srcdoc = "";
                   states.push(p.getAllowlistForFeature(hint));
                   frame.sandbox = "allow-popups ALLOW-SAME-ORIGIN";
                   states.push(p.allowsFeature(hint));
                   frame.sandbox = "allow-scripts";
-                  states.push(p.allowedFeatures().length);
                   const doc = document.permissionsPolicy;
-                  if (p === frame.permissionsPolicy && p === frame.featurePolicy && p !== doc &&
+                  if (dataAllowed && opaquePolicy() &&
+                      p === frame.permissionsPolicy && p === frame.featurePolicy && p !== doc &&
                       doc.getAllowlistForFeature(hint).join() === "https://page.test,https://*.test" &&
                       doc.allowsFeature("ch-width", "https://cdn.test") &&
                       !doc.getAllowlistForFeature("ch-width").length &&
@@ -86,13 +92,35 @@ struct PermissionsPolicyTests {
         )
         try await page.prepare(
             response: response,
-            inheritedHints: parent.inherited(for: url, allow: nil, src: url),
+            hintContainer: parent.container(allow: nil, src: url),
             session: BrowserSession(),
             viewport: nil,
             screen: nil,
             network: DocumentNetwork(navigation: nil),
             timeOrigin: .now
         )
-        #expect(page.title == "https://page.test|true|false|https://cdn.test|false|https://page.test|true|0")
+        #expect(page.title == "https://page.test|true|false|https://cdn.test|false|https://page.test|true")
+    }
+
+    @Test(arguments: [
+        ("*", "string"), ("'src'", "string"), ("'none'", "undefined"), ("https://page.test", "undefined"),
+    ])
+    func sandboxedFramesCheckTheOpaqueOriginForHighEntropyValues(allow: String, expected: String) async throws
+    {
+        let session = BrowserSession()
+        let page = Page(
+            html: """
+                <script>onmessage = event => document.title = event.origin + '/' + event.data</script>
+                <iframe sandbox="allow-scripts" allow="ch-ua-high-entropy-values \(allow)" srcdoc="<script>
+                  navigator.userAgentData.getHighEntropyValues(['architecture']).then(value =>
+                    parent.postMessage(typeof value.architecture, '*'));
+                </script>"></iframe>
+                """,
+            url: url
+        )
+        defer { page.close() }
+        try await page.prepare(session: session)
+        try await drainImports(on: page, session: session)
+        #expect(page.title == "null/\(expected)")
     }
 }

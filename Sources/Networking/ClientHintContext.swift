@@ -37,7 +37,7 @@ public struct ClientHintContext: Sendable {
             }
         }
         guard let policy else { return values }
-        return values.filter { policy.allowsFeature($0.key.featureName, for: target) }
+        return values.filter { policy.allows($0.key, for: target) }
     }
 
     /// Only an eligible, available field can cause a navigation restart.
@@ -45,7 +45,7 @@ public struct ClientHintContext: Sendable {
         guard isSecureContext, !isWorkerRequest, let target = HTTPOrigin(url), target.scheme == "https"
         else { return [] }
         return Set(
-            fields(for: url).keys.filter { policy?.allowsFeature($0.featureName, for: target) != false }
+            fields(for: url).keys.filter { policy?.allows($0, for: target) != false }
         )
     }
 
