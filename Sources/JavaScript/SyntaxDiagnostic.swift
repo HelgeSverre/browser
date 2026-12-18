@@ -48,7 +48,12 @@ final class JSParseLocations {
             if checkpoints[middle].offset <= target { lower = middle } else { upper = middle }
         }
         let (base, line, column) = checkpoints[lower]
-        return JSSourcePosition(address: position.address, line: line, column: column + target - base)
+        return JSSourcePosition(
+            address: position.address,
+            line: line,
+            column: column + target - base,
+            redactErrors: position.redactErrors
+        )
     }
 
     func diagnostic(_ failure: JSSyntaxFailure) -> JSSyntaxDiagnostic {

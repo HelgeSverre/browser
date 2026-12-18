@@ -441,7 +441,9 @@ extension JSParser {
             } else {
                 let top = BlockState(isFunctionTop: true)
                 inner.blocks = [top]
-                node.body = [.return(try assignment(allowIn: allowIn))]
+                let position = sourcePositions?[index]
+                let result = JSStatement.return(try assignment(allowIn: allowIn))
+                node.body = [position.map { .located($0, result) } ?? result]
                 try finishDeclarations(of: node, state: inner, top: top)
             }
             node.source = .script(tokens.source(in: start..<index))

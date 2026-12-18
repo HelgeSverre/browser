@@ -53,6 +53,9 @@ public final class Page {
     private var promptResources: Resources?
     private(set) var navigation: DocumentNavigation?
     public private(set) var diagnostics: [PageDiagnostic] = []
+    /// Diagnostic categories are deduplicated. An uncaught script exception
+    /// must not mask a separate failure in the host.
+    package private(set) var hasHostRuntimeFailure = false
     package private(set) var console = PageConsole()
     private var runtimeFailures: [PageDiagnostic.RuntimeFailure] = []
     let authorSheets: DocumentStyleSheets
@@ -1005,7 +1008,7 @@ public final class Page {
         bridge.installStorage(local: area(session.localStorage), session: area(sessionStorage))
         try console.install(in: bridge.context)
         bridge.reportHandlerDiagnostic = { [weak self] in self?.record($0) }
-        bridge.reportFailure = { [weak self] in self?.recordRuntimeFailure($0, details: $1) }
+        bridge.reportFailure = { [weak self] in self?.recordRuntimeFailure($0, details: $1, origin: $2) }
         scripts = bridge
         return bridge
     }
@@ -1643,7 +1646,8 @@ public final class Page {
                 performScriptOperation {
                     try bridge.evaluate(
                         String(decoding: response.data, as: UTF8.self),
-                        sourceName: bridge.scriptSource(response)
+                        sourceName: response.url.absoluteString,
+                        sourceStart: bridge.scriptStart(response)
                     )
                 }
             }
@@ -1743,12 +1747,14 @@ public final class Page {
         guard case .classic = script.kind else { return }
         let source: String
         let sourceName: String
+        let start: JSSourcePosition?
         switch script.source {
         case .external(let path):
             do {
                 let response = try await resources.script(path, script: script, policy: policy)
                 source = String(decoding: response.data, as: UTF8.self)
-                sourceName = bridge.scriptSource(response)
+                sourceName = response.url.absoluteString
+                start = bridge.scriptStart(response)
             } catch {
                 try Task.checkCancellation()
                 recordScriptLoadFailure(error)
@@ -1761,15 +1767,15 @@ public final class Page {
             }
             source = text
             sourceName = linkBaseURL.absoluteString
+            start = script.sourceStart.map {
+                JSSourcePosition(address: url.absoluteString, line: $0.line, column: $0.column)
+            }
         }
         try await runTask(using: bridge, session: resources.session, currentScript: node) {
             bridge.parserInsertion = insertion
             defer {
                 insertion?.write("", final: true)
                 bridge.parserInsertion = nil
-            }
-            let start = script.sourceStart.map {
-                JSSourcePosition(address: url.absoluteString, line: $0.line, column: $0.column)
             }
             try bridge.evaluate(source, sourceName: sourceName, sourceStart: start)
         }
@@ -1898,7 +1904,11 @@ public final class Page {
         return false
     }
 
-    private func recordRuntimeFailure(_ error: Error, details: JSExceptionDetails?) {
+    private func recordRuntimeFailure(
+        _ error: Error,
+        details: JSExceptionDetails?,
+        origin: ScriptBridge.FailureOrigin = .host
+    ) {
         if case JSError.budgetExceeded = error {
             record(.scriptResourceLimit, details: details)
             return
@@ -1909,6 +1919,7 @@ public final class Page {
             failure = rejection.failure
             console.record(rejection)
         } else {
+            if origin == .host { hasHostRuntimeFailure = true }
             failure = PageDiagnostic.RuntimeFailure(error)
             console.record(failure, details: details)
         }
