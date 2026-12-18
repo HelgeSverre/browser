@@ -72,7 +72,7 @@ enum RealmProbe {
             guard worker, url == origin.appendingPathComponent("probe.js") else { return "" }
             return "postMessage(\(source));"
         }
-        try await page.prepare(session: session)
+        try await page.prepare(session: session, policyHeaders: ["connect-src 'none'"])
         let body = page.document.descendants.first { $0.tag == "body" }
         if worker {
             let (signals, wake) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))

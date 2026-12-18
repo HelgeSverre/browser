@@ -18,8 +18,9 @@ struct RealmProbeTests {
     func capturesActualHostAndSecureContext(worker: Bool, secure: Bool) async throws {
         let snapshot = try await RealmProbe.capture(
             interfaces: [
-                "Crypto", "Document", "HTMLInputElement", "Location", "Node", "URL", "URLSearchParams",
-                "WebAssembly.Instance", "WebAssembly.Module",
+                "CloseEvent", "Crypto", "Document", "FormDataEvent", "HTMLInputElement", "Location", "Node",
+                "PerformanceMeasure", "ReadableStreamBYOBRequest", "StorageEvent", "URL", "URLSearchParams",
+                "WebAssembly.Instance", "WebAssembly.Module", "WebSocket", "Worker",
             ],
             worker: worker,
             secure: secure
@@ -39,7 +40,6 @@ struct RealmProbeTests {
             #expect(snapshot.prototypes["Document"]?["nodeType"]?.own == false)
             #expect(snapshot.prototypeParents["Document"] == ["Node"])
             #expect(snapshot.instances["DOMTokenList"]?["supports"]?.callable == true)
-            #expect(snapshot.instances["Worker"]?["terminate"]?.callable == true)
             #expect(snapshot.instances["MutationRecord"]?["addedNodes"] != nil)
             #expect(snapshot.instances["ResizeObserverEntry"]?["contentRect"] != nil)
             #expect(snapshot.instances["ResizeObserverSize"]?["inlineSize"] != nil)
@@ -60,6 +60,18 @@ struct RealmProbeTests {
         #expect(snapshot.prototypes["URLSearchParams"]?["Symbol.iterator"]?.callable == true)
         #expect(snapshot.statics["URL"]?["canParse"]?.callable == true)
         #expect(snapshot.instances["File"]?["name"] != nil)
+        #expect(snapshot.instances["PerformanceMeasure"]?["detail"]?.accessor == true)
+        if !worker || snapshot.prototypes["Worker"] != nil {
+            #expect(snapshot.instances["Worker"]?["terminate"]?.callable == true)
+            #expect(snapshot.sampleMismatches["Worker"] == nil)
+        }
+        for (name, member) in [
+            ("WebSocket", "close"), ("CloseEvent", "code"),
+            ("ReadableStreamBYOBRequest", "respond"), ("StorageEvent", "key"), ("FormDataEvent", "formData"),
+        ] where snapshot.prototypes[name] != nil {
+            #expect(snapshot.instances[name]?[member] != nil, "\(name).\(member)")
+            #expect(snapshot.sampleMismatches[name] == nil)
+        }
     }
 
     @Test func preservesSampleFailuresAndReflectsAccessorsWithoutCallingThem() async throws {
@@ -71,7 +83,7 @@ struct RealmProbeTests {
                 "Absent": "undefined",
                 "Invalid": "(() => { throw new TypeError(); })()",
                 "Plain": "({})",
-                "Stringifier": "({ toString() { return 'value'; } })",
+                "Stringifier": "Object.create({ toString() { return 'value'; } })",
                 "URL": "({ get value() { throw new Error(); } })",
             ]
         )
@@ -82,5 +94,7 @@ struct RealmProbeTests {
         #expect(snapshot.instances["URL"]?["value"]?.accessor == true)
         #expect(snapshot.instances["Plain"]?["toString"] == nil)
         #expect(snapshot.instances["Stringifier"]?["toString"]?.callable == true)
+        #expect(snapshot.instances["Stringifier"]?["toString"]?.own == false)
+        #expect(snapshot.instances["URL"]?["value"]?.own == true)
     }
 }

@@ -32,6 +32,7 @@ enum InstanceSamples {
             "SubtleCrypto": "globalThis.crypto?.subtle",
             "Performance": "globalThis.performance",
             "PerformanceMark": construct("PerformanceMark", "'sample'"),
+            "PerformanceMeasure": "globalThis.performance?.measure?.('sample')",
             "File": construct("File", "[], 'sample.txt'"),
             "AbortSignal": "(\(construct("AbortController")))?.signal",
             "URL": construct("URL", "'about:blank'"),
@@ -39,20 +40,21 @@ enum InstanceSamples {
             "XMLHttpRequestUpload": "(\(construct("XMLHttpRequest")))?.upload",
             "ReadableStreamDefaultReader": "(\(construct("ReadableStream")))?.getReader?.()",
             "WritableStreamDefaultWriter": "(\(construct("WritableStream")))?.getWriter?.()",
+            "BroadcastChannel": closed("BroadcastChannel", "'sample'"),
+            "Worker": closed("Worker", "'sample.js'", using: "terminate"),
+            // Close before pending connections start. Fetch also blocks port 1 before any I/O.
+            "WebSocket": closed("WebSocket", "'wss://127.0.0.1:1/'"),
         ]
         for name in [
             "AbortController", "Blob", "DOMException", "DOMRect", "DOMRectReadOnly", "EventTarget",
             "FileReader", "FormData", "Headers", "MessageChannel", "Response", "TextDecoder", "TextEncoder",
-            "URLSearchParams",
-            "XMLHttpRequest",
+            "URLSearchParams", "XMLHttpRequest",
         ] {
             samples[name] = construct(name)
         }
         samples["XMLHttpRequestEventTarget"] = samples["XMLHttpRequest"]
         samples["PerformanceEntry"] = samples["PerformanceMark"]
         samples["MessagePort"] = "(\(construct("MessageChannel")))?.port1"
-        samples["BroadcastChannel"] =
-            "(() => { const channel = \(construct("BroadcastChannel", "'sample'")); channel?.close(); return channel; })()"
         let bytes = construct("ReadableStream", "{type: 'bytes', start(c) { controller = c; }}")
         samples["ReadableByteStreamController"] = "(() => { let controller; \(bytes); return controller; })()"
         samples["ReadableStreamBYOBReader"] =
@@ -89,7 +91,7 @@ enum InstanceSamples {
         samples["WebAssembly.Table"] = construct("WebAssembly.Table", "{element: 'anyfunc', initial: 0}")
         samples["WebAssembly.Global"] = construct("WebAssembly.Global", "{value: 'i32'}")
 
-        var events = ["Event", "CustomEvent", "MessageEvent", "ErrorEvent", "ProgressEvent"]
+        var events = ["Event", "CustomEvent", "MessageEvent", "ErrorEvent", "ProgressEvent", "CloseEvent"]
         if worker {
             samples["FileReaderSync"] = construct("FileReaderSync")
             samples["WorkerGlobalScope"] = "globalThis"
@@ -100,7 +102,7 @@ enum InstanceSamples {
             addWindowSamples(to: &samples)
             events += [
                 "UIEvent", "ClipboardEvent", "CompositionEvent", "HashChangeEvent", "InputEvent",
-                "KeyboardEvent", "MouseEvent",
+                "KeyboardEvent", "MouseEvent", "StorageEvent",
             ]
         }
         for event in events {
@@ -114,14 +116,19 @@ enum InstanceSamples {
         return "typeof globalThis.\(path) === 'function' ? new \(name)(\(arguments)) : undefined"
     }
 
+    private static func closed(_ name: String, _ arguments: String, using method: String = "close") -> String
+    {
+        """
+        (() => {
+            const instance = \(construct(name, arguments));
+            instance?.\(method)?.();
+            return instance;
+        })()
+        """
+    }
+
     private static func addWindowSamples(to samples: inout [String: String]) {
-        samples["Worker"] = """
-            (() => {
-                const worker = \(construct("Worker", "'sample.js'"));
-                worker?.terminate();
-                return worker;
-            })()
-            """
+        samples["FormDataEvent"] = construct("FormDataEvent", "'formdata', {formData: new FormData()}")
         samples["ResizeObserverEntry"] = "captured.ResizeObserver?.()"
         samples["ResizeObserverSize"] = "captured.ResizeObserver?.()?.contentBoxSize?.[0]"
         samples["IntersectionObserverEntry"] = "captured.IntersectionObserver?.()"
