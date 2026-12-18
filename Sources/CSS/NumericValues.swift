@@ -145,6 +145,11 @@ enum CSSPropertyValue {
         else { return nil }
 
         switch name {
+        case "animation-duration", "animation-delay", "animation-iteration-count", "animation-name",
+            "animation-direction", "animation-fill-mode", "animation-play-state", "animation-timing-function",
+            "transition-property", "transition-duration", "transition-delay", "transition-timing-function",
+            "transition-behavior":
+            return MotionShorthand.validList(input, for: name) ? input : nil
         case "all":
             // Only CSS-wide keywords and pending substitutions (above) are valid.
             return nil
@@ -283,7 +288,7 @@ enum CSSPropertyValue {
         return visitTransforms(input) { _, _ in true } ? input : nil
     }
 
-    fileprivate static func visitTransforms(_ input: String, _ visit: (String, String) -> Bool) -> Bool {
+    static func visitTransforms(_ input: String, _ visit: (String, String) -> Bool) -> Bool {
         var index = input.startIndex
         var found = false
         while index < input.endIndex {

@@ -159,6 +159,7 @@ final class ScriptBridge {
         history = ScriptHistory(location: location, context: context, events: events, now: now)
         let shared = WebGlobals.installShared(
             in: context,
+            rectanglePrototype: rectangles.mutable,
             events: events,
             clock: clock,
             fetches: fetches,

@@ -1,5 +1,6 @@
 import DOM
 import Foundation
+import Graphics
 import JavaScript
 import Layout
 
@@ -15,7 +16,8 @@ final class DocumentImages {
         let responsive: ResponsiveImage?
         let candidate: ResponsiveImage.Candidate?
         var state = State.loading
-        var naturalSize: CGSize?
+        var image: DecodedImage?
+        var naturalSize: CGSize? { image?.naturalSize }
 
         init?(_ node: Node, viewport: LayoutViewport?, base: URLRecord?) {
             self.node = node

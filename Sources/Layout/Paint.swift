@@ -355,7 +355,7 @@ private final class PaintPass {
         }
         let imageStart = recording?.uncachedImages.count ?? 0
         let effects = engine.groupEffects(for: box, rect: local, space: space, recording: recording)
-        let textVisible = ancestorTextVisible && effects?.opacity != 0
+        let textVisible = ancestorTextVisible && effects?.isAlwaysTransparent != true
         // While selecting or scrolling horizontally, expose the original
         // line, including the part normally covered by the ellipsis.
         let ellipsized = box.ellipsized.flatMap { content in
@@ -1023,9 +1023,19 @@ extension Box {
         let opacity = value.isEmpty || value == "1" ? 1 : normalizedComponent(value) ?? 1
         let filter = self["filter"]
         let transforms = filter.isEmpty || filter == "none" ? [] : colorFilters(filter) ?? []
-        guard opacity < 1 || !transforms.isEmpty else { return nil }
-        return GroupEffects(opacity: opacity, filters: transforms)
+        guard opacity < 1 || !transforms.isEmpty || opacityEffect != nil else { return nil }
+        var effects = GroupEffects(
+            opacity: opacity,
+            filters: transforms,
+            opacityEffect: opacityEffect?.sample
+        )
+        effects.opacityRelease = opacityEffect?.release
+        return effects
     }
+}
+
+extension GroupEffects {
+    var isAlwaysTransparent: Bool { opacity == 0 && opacityEffect == nil }
 }
 
 extension Array where Element == DrawCommand {
@@ -1036,7 +1046,7 @@ extension Array where Element == DrawCommand {
         recording: ScrollSnapshot.Recording? = nil
     ) {
         guard start < count else { return }
-        guard effects.opacity > 0 else {
+        guard !effects.isAlwaysTransparent else {
             removeSubrange(start...)
             return
         }

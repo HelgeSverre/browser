@@ -58,9 +58,25 @@ package struct CSSLength {
             value,
             context: context,
             percentageBasis: 100,
-            percentagesOnly: true
+            units: .percentage
         )
         guard case .length(let result) = parser.parse(), result.isFinite else { return nil }
+        return result
+    }
+
+    /// Reject context-dependent units even inside a branch of min(), max() or clamp().
+    static func absoluteValue(_ text: String) -> Value? {
+        guard
+            CSSPropertyValue.primitive(text)?.unit.allSatisfy(\.isLetter) == true
+                || CSSPropertyValue.mathFunction(text) != nil
+        else { return nil }
+        var parser = LengthExpressionParser(
+            text,
+            context: CSSLength(fontSize: 0, viewport: .zero),
+            percentageBasis: 0,
+            units: .absolute
+        )
+        guard let result = parser.parse(), result.rawValue.isFinite else { return nil }
         return result
     }
 
@@ -108,13 +124,14 @@ private struct LengthExpressionParser {
     private let stack = NativeStackLimit()
     typealias Value = CSSLength.Value
     private var input: Substring.UnicodeScalarView
-    private let percentagesOnly: Bool
+    enum Units { case layout, percentage, absolute }
+    private let units: Units
     private let context: CSSLength
     private let percentageBasis: Double
 
-    init(_ input: String, context: CSSLength, percentageBasis: Double, percentagesOnly: Bool = false) {
+    init(_ input: String, context: CSSLength, percentageBasis: Double, units: Units = .layout) {
         self.input = input.unicodeScalars[...]
-        self.percentagesOnly = percentagesOnly
+        self.units = units
         self.context = context
         self.percentageBasis = percentageBasis
     }
@@ -217,7 +234,16 @@ private struct LengthExpressionParser {
         input = input[unit.endIndex...]
         skipWhitespace()
         let suffix = String(unit)
-        if percentagesOnly && !suffix.isEmpty && suffix != "%" { return nil }
+        if !suffix.isEmpty {
+            switch units {
+            case .layout: break
+            case .percentage: guard suffix == "%" else { return nil }
+            case .absolute:
+                guard ["px", "in", "cm", "mm", "q", "pt", "pc"].contains(suffix.lowercased()) else {
+                    return nil
+                }
+            }
+        }
         return context.dimension(number, unit: suffix, percentageBasis: percentageBasis)
     }
 

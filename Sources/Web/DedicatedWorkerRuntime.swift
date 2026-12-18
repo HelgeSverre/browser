@@ -269,8 +269,10 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
                 inheriting: interfaces.targetPrototype
             )
             context.installGlobalInterface("DedicatedWorkerGlobalScope", inheriting: scope)
+            let rectangles = RectangleInterfaces.install(in: context)
             let shared = WebGlobals.installShared(
                 in: context,
+                rectanglePrototype: rectangles.mutable,
                 events: interfaces,
                 clock: clock,
                 fetches: fetches,
@@ -278,6 +280,7 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
                 isWindow: false,
                 isSecureContext: isSecureContext
             )
+            _ = ImageData.install(in: context)
             textEncoding = shared.textEncoding
             webAssembly = shared.webAssembly
             performance = shared.performance
