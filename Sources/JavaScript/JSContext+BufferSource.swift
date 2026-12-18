@@ -73,3 +73,12 @@ extension JSContext {
         }
     }
 }
+
+extension JSValue {
+    /// Web IDL overload selection uses the intrinsic typed array brand even
+    /// when a later argument conversion detaches the backing buffer.
+    package var typedArrayKind: JSTypedElementKind? {
+        guard case .object(let object) = self else { return nil }
+        return object.typedArray?.elementKind
+    }
+}

@@ -49,6 +49,28 @@ package final class CanvasBitmap {
         return true
     }
 
+    /// Copy only overlapping rows. The caller provides transparent black for
+    /// out-of-bounds samples. Stored components already use straight alpha.
+    package func read(x: Int, y: Int, width: Int, height: Int, into bytes: inout [UInt8]) {
+        let left = max(0, x)
+        let right = min(self.width, x + width)
+        let top = max(0, y)
+        let bottom = min(self.height, y + height)
+        guard left < right, top < bottom, !pixels.isEmpty else { return }
+        let count = (right - left) * 4
+        for row in top..<bottom {
+            let source = (row * self.width + left) * 4
+            let start = ((row - y) * width + left - x) * 4
+            bytes.replaceSubrange(start..<(start + count), with: pixels[source..<(source + count)])
+            // A fully transparent canvas pixel has no recoverable color.
+            for offset in stride(from: start, to: start + count, by: 4) where bytes[offset + 3] == 0 {
+                bytes[offset] = 0
+                bytes[offset + 1] = 0
+                bytes[offset + 2] = 0
+            }
+        }
+    }
+
     package var image: CGImage? {
         if let snapshot { return snapshot }
         guard let space = CGColorSpace(name: CGColorSpace.sRGB),

@@ -64,6 +64,34 @@ import Web
         #expect(page.diagnostics.isEmpty)
     }
 
+    @Test func imageDataClipsDirtyWritesAndReadsIndependentStraightAlphaRows() async throws {
+        let page = Page(
+            html: """
+                <canvas width=2 height=2></canvas><script>
+                  const ctx = document.querySelector("canvas").getContext("2d");
+                  const bytes = new Uint8ClampedArray(28).subarray(4);
+                  const image = new ImageData(bytes, 3);
+                  bytes.set([20,30,40,255, 255,0,0,128, 210,80,10,255,
+                             50,60,70,255, 0,255,0,255, 42,43,44,0]);
+                  ctx.putImageData(image, -1, 0, 3, 2, -2, -2);
+                  bytes.fill(0);
+                  const copy = ctx.getImageData(2.5, 2, -3, -2);
+                  const row = Array.from(copy.data.slice(0, 12)).join();
+                  copy.data.fill(1);
+                  document.title = [image.data === bytes, image.height, copy.width, copy.colorSpace,
+                    copy.pixelFormat, row, Array.from(ctx.getImageData(0,0,2,2).data).join()].join("|");
+                </script>
+                """,
+            url: url
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(
+            page.title
+                == "true|2|3|srgb|rgba-unorm8|0,0,0,0,255,0,0,128,210,80,10,255|255,0,0,128,210,80,10,255,0,255,0,255,0,0,0,0"
+        )
+        #expect(page.diagnostics.isEmpty)
+    }
+
     @Test func canvasRejectsInvalidSizesAndForgedImageData() async throws {
         let page = Page(
             html: """
@@ -79,13 +107,21 @@ import Web
                   const data = image.data.buffer;
                   structuredClone(data, {transfer: [data]});
                   check(() => ctx.putImageData(image, 0, 0));
+                  check(() => ctx.getImageData(0, 0, 1, 0));
+                  check(() => ctx.getImageData(0, 0, Infinity, 1));
+                  check(() => new ImageData(image.data, 2));
+                  check(() => new ImageData(new Uint8ClampedArray(3), 1));
+                  check(() => new ImageData(new Uint8ClampedArray(4), 2));
                   document.title = errors.join(" ");
                 </script>
                 """,
             url: url
         )
         try await page.prepare(session: BrowserSession())
-        #expect(page.title == "IndexSizeError RangeError TypeError TypeError InvalidStateError")
+        #expect(
+            page.title
+                == "IndexSizeError RangeError TypeError TypeError InvalidStateError IndexSizeError TypeError InvalidStateError InvalidStateError IndexSizeError"
+        )
         #expect(page.diagnostics.isEmpty)
     }
 }
