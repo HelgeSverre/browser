@@ -248,7 +248,11 @@ struct DocumentTimelineTests {
                 <style>
                 @keyframes fade { to { opacity:0 } }
                 div { animation:fade 1s linear 2s; background:blue; height:30px }
-                </style><section style="height:200px"></section><div></div>
+                div { position:relative }
+                i,aside { position:absolute; width:10px; height:10px; top:220px; left:10px }
+                i { z-index:2; background:red; top:2px }
+                aside { z-index:1; background:blue }
+                </style><section style="height:200px"></section><div><i></i></div><aside></aside>
                 """,
             url: origin
         )
@@ -263,12 +267,54 @@ struct DocumentTimelineTests {
         #expect(opacities(frame, at: start + .milliseconds(2500)) == [0.5])
         let end = start + .seconds(3)
         #expect(page.nextTaskDeadline == end)
+        #expect(layout?.updateAttributeStyles() == .unchanged)
+        #expect(page.nextTaskDeadline == end)
         clock.withLock { $0 = end }
         let update = try await page.runDueTask(session: session)
         #expect(update?.applyLayout(to: &layout) == true)
         #expect(page.nextTaskDeadline == nil)
         let last = try #require(layout?.paint(scroll: 180).displayList)
         #expect(opacities(last, at: end).isEmpty)
+        let fills = last.commands.compactMap { command -> Color? in
+            guard case .fill(_, let color, _) = command else { return nil }
+            return color
+        }
+        #expect(fills.suffix(2) == [Color(0, 0, 1, 1), Color(1, 0, 0, 1)])
+        #expect(page.nextTaskDeadline == nil)
+    }
+
+    @Test func inlineGeneratedContentHasAnIndependentClockAndReleasesItsGroup() async throws {
+        let start = ContinuousClock.now
+        let clock = Mutex(start)
+        let session = BrowserSession()
+        let page = Page(
+            html: """
+                <style>
+                @keyframes enter { from { opacity: 0 } to { opacity: 1 } }
+                p::before { content:"a"; animation:enter 2s linear }
+                </style><p>b</p>
+                <script>
+                const p = document.querySelector("p"), before = getComputedStyle(p, "::before");
+                </script>
+                """,
+            url: origin
+        )
+        defer { page.close() }
+        try await page.prepare(session: session, now: { clock.withLock { $0 } })
+        let layout = page.makeLayout(viewport: size)
+        let frame = layout.paint(scroll: 0).displayList
+        let half = start + .seconds(1)
+        clock.withLock { $0 = half }
+        #expect(opacities(frame, at: half) == [0.5])
+        _ = try await page.evaluateConsole(
+            "document.title = getComputedStyle(p).opacity + '/' + before.opacity",
+            in: page.console,
+            session: session
+        )
+        #expect(page.title == "1/0.5")
+        let end = start + .seconds(2)
+        clock.withLock { $0 = end }
+        #expect(opacities(layout.paint(scroll: 0).displayList, at: end).isEmpty)
         #expect(page.nextTaskDeadline == nil)
     }
 

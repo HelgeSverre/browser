@@ -149,7 +149,8 @@ package final class DocumentTimeline {
         let time = now()
         var refresh = LayoutEngine.AttributeStyleUpdate.unchanged
         nextRelease = nil
-        nextPaintDeadline = nil
+        // A recascade that changes no drawing keeps the previous display
+        // list and its deadline. A new paint replaces both together.
         var current = [Target: State](minimumCapacity: states.count)
         root.visitStyleTree { box in
             let node = box.isGenerated ? box.node.parent : box.node
