@@ -53,7 +53,7 @@ final class ScriptWebSocket: ScriptEventTarget {
                 ancestors: policy.ancestorURLs,
                 opaqueOrigin: policy.opaqueOrigin,
                 protocols: protocols,
-                requestPolicy: policy.connectionPolicy(sameOriginOnly: false)
+                requestPolicy: policy.connectionPolicy(sameOriginOnly: false, webSocket: true)
             )
         }
     }

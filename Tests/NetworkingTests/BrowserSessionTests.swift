@@ -1133,7 +1133,12 @@ final class BrowserSessionTests: XCTestCase {
 
     func testPreflightPermissionsExpirePerHeaderAndCredentialsMode() throws {
         let url = URL(string: "https://api.example.test/path")!
-        let key = CORSPreflight.Key(client: "https://example.test", origin: "https://example.test", url: url)
+        let key = CORSPreflight.Key(
+            topLevelSite: "https://example.test",
+            client: "https://example.test",
+            origin: "https://example.test",
+            url: url
+        )
         func check(_ header: String, credentials: Bool = false) -> CORSPreflight {
             CORSPreflight(key: key, method: "GET", headers: [header], includeCredentials: credentials)
         }
@@ -1161,6 +1166,16 @@ final class BrowserSessionTests: XCTestCase {
         try cache.validate(permitted, for: check("x-first", credentials: true), now: now)
         XCTAssertTrue(cache.allows(check("x-other"), now: now + .seconds(29)))
         XCTAssertFalse(cache.allows(check("x-other"), now: now + .seconds(30)))
+        let refresh = Response(
+            data: Data(),
+            url: url,
+            status: 204,
+            mimeType: nil,
+            headers: ["access-control-allow-headers": ["X-Other, X-New"], "access-control-max-age": ["0"]]
+        )
+        try cache.validate(refresh, for: check("x-new"), now: now + .seconds(6))
+        XCTAssertFalse(cache.allows(check("x-other"), now: now + .seconds(6)))
+        XCTAssertTrue(cache.allows(check("x-first"), now: now + .seconds(6)))
     }
 
     func testRedirectPreflightsUseTheCurrentURLAndTaintedOrigin() async throws {
@@ -1261,18 +1276,20 @@ final class BrowserSessionTests: XCTestCase {
                 XCTAssertEqual(request.value(forHTTPHeaderField: "Access-Control-Request-Method"), "POST")
                 XCTAssertEqual(
                     request.value(forHTTPHeaderField: "Access-Control-Request-Headers"),
-                    "authorization,content-type,x-sample"
+                    "authorization,content-type,user-agent,x-sample"
                 )
                 for name in ["Cookie", "Authorization", "X-Sample", "Content-Type"] {
                     XCTAssertNil(request.value(forHTTPHeaderField: name))
                 }
                 XCTAssertNil(requestBody(request))
+                XCTAssertEqual(request.value(forHTTPHeaderField: "User-Agent"), BrowserSession.userAgent)
                 fields["Set-Cookie"] = "ignored=1; Path=/"
-                fields["Access-Control-Allow-Headers"] = "X-Sample, Content-Type, Authorization"
+                fields["Access-Control-Allow-Headers"] = "X-Sample, Content-Type, Authorization, User-Agent"
                 return response(remote, 204, fields)
             }
             XCTAssertEqual(request.value(forHTTPHeaderField: "Cookie"), "user=1")
             XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "test")
+            XCTAssertEqual(request.value(forHTTPHeaderField: "User-Agent"), "sample")
             XCTAssertEqual(request.value(forHTTPHeaderField: "X-Sample"), "one, two")
             XCTAssertNil(request.value(forHTTPHeaderField: "Access-Control-Request-Headers"))
             XCTAssertEqual(requestBody(request), Data("{}".utf8))
@@ -1281,7 +1298,7 @@ final class BrowserSessionTests: XCTestCase {
         var headers = AuthorRequestHeaders()
         for (name, value) in [
             ("X-Sample", "one"), ("Accept", "text/plain"), ("Content-Type", "application/json"),
-            ("x-sample", "two"), ("Authorization", "test"),
+            ("x-sample", "two"), ("Authorization", "test"), ("User-Agent", "sample"),
         ] {
             headers.combine(try XCTUnwrap(FetchHeader(name: name, value: value)))
         }

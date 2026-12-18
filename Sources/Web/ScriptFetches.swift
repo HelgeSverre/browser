@@ -11,6 +11,7 @@ final class ScriptFetches {
         let id: Int
         let url: URL
         let client: URL
+        let topLevel: URL
         let referrer: RequestReferrer?
         let method: FetchMethod
         let headers: AuthorRequestHeaders
@@ -268,6 +269,7 @@ final class ScriptFetches {
                 id: nextID,
                 url: url,
                 client: client,
+                topLevel: policy.ancestorURLs.last ?? client,
                 referrer: referrer,
                 method: method,
                 headers: headers,
@@ -321,6 +323,7 @@ final class ScriptFetches {
                     let stream = try await session.fetchScriptStream(
                         request.url,
                         from: request.client,
+                        topLevel: request.topLevel,
                         credentials: request.credentials,
                         referrer: request.referrer,
                         requestPolicy: request.policy,

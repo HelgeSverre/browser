@@ -370,6 +370,7 @@ public actor BrowserSession {
     package func fetchScriptStream(
         _ url: URL,
         from owner: URL,
+        topLevel: URL? = nil,
         credentials: ScriptCredentials = .sameOrigin,
         referrer: RequestReferrer? = nil,
         requestPolicy: ResourceRequestPolicy? = nil,
@@ -381,6 +382,7 @@ public actor BrowserSession {
         let transfer = try await scriptRequest(
             url,
             from: owner,
+            topLevel: topLevel,
             credentials: credentials,
             referrer: referrer,
             requestPolicy: requestPolicy,
@@ -408,6 +410,7 @@ public actor BrowserSession {
     private func scriptRequest(
         _ url: URL,
         from owner: URL,
+        topLevel: URL? = nil,
         credentials: ScriptCredentials,
         referrer: RequestReferrer?,
         requestPolicy: ResourceRequestPolicy?,
@@ -422,6 +425,7 @@ public actor BrowserSession {
         do {
             script = try ScriptRequest(
                 documentURL: owner,
+                topLevel: topLevel,
                 credentials: opaqueImport ? .sameOrigin : credentials,
                 method: opaqueImport ? .get : method,
                 headers: opaqueImport ? .init() : headers
@@ -489,6 +493,8 @@ public actor BrowserSession {
                     crossedSite ? kind.crossSiteContext(for: method) : .sameSite
                 guard requestPolicy?.allows(current) ?? true else { throw BrowserSessionError.policyRejected }
                 var request = URLRequest(url: current, cachePolicy: cachePolicy)
+                request.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
+                request.httpShouldHandleCookies = false
                 if !opaqueImport, let script {
                     script.apply(to: &request)
                     // Foundation can uppercase additional methods. Never send a different
@@ -514,8 +520,6 @@ public actor BrowserSession {
                 hop = inspector?.begin(current, method: method)
                 try Task.checkCancellation()
                 let sendsCredentials = script?.sendsCredentials ?? true
-                request.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
-                request.httpShouldHandleCookies = false
                 try form?.apply(to: &request, target: current, policy: referrer?.policy ?? .noReferrer)
                 if let header = referer {
                     request.setValue(header, forHTTPHeaderField: "Referer")
@@ -944,7 +948,7 @@ private func defaultPath(for url: URL) -> String {
     return String(path[..<slash])
 }
 
-private func schemefulSite(_ url: URL) -> String? {
+func schemefulSite(_ url: URL) -> String? {
     guard let scheme = url.scheme?.lowercased(), let domain = url.siteDomain else { return nil }
     return scheme + "://" + domain
 }

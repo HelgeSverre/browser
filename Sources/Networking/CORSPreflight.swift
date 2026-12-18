@@ -3,6 +3,8 @@ import Foundation
 /// Fetch §4.8. Only the names of unsafe author fields go on the OPTIONS request.
 struct CORSPreflight {
     struct Key: Hashable {
+        // No shared grants when the top-level site cannot be represented.
+        let topLevelSite: String?
         // Partition by the client as well as the serialized origin, which can
         // become "null" after a redirect between different origins.
         let client: String
@@ -62,7 +64,7 @@ struct CORSPreflightCache {
     private var entries: [CORSPreflight.Key: [Grant: Instant]] = [:]
 
     func allows(_ preflight: CORSPreflight, now: ContinuousClock.Instant = .now) -> Bool {
-        guard let grants = entries[preflight.key] else { return false }
+        guard preflight.key.topLevelSite != nil, let grants = entries[preflight.key] else { return false }
         return preflight.allowed { permission in
             func matches(_ credentials: Bool) -> Bool {
                 let grant = Grant(permission: permission, credentials: credentials)
@@ -99,6 +101,7 @@ struct CORSPreflightCache {
         for name in names { permissions.insert(.header(name.lowercased())) }
         guard preflight.allowed(by: permissions.contains) else { throw BrowserSessionError.corsRejected }
 
+        guard preflight.key.topLevelSite != nil else { return }
         let ages = response.headerValues(for: "access-control-max-age")
         let value = ages.first?.trimmingCharacters(in: whitespace) ?? ""
         // Fetch defaults missing or malformed delta-seconds to five seconds.
@@ -107,6 +110,15 @@ struct CORSPreflightCache {
             ? (Int64(value) ?? .max) : 5
         let expiry = now.advanced(by: .seconds(seconds))
         for permission in permissions {
+            // An include grant matches a request without credentials too.
+            // Honor a shorter lifetime without letting an anonymous reply
+            // extend permission to send credentials.
+            if !preflight.includeCredentials {
+                let included = Grant(permission: permission, credentials: true)
+                if let prior = entries[preflight.key]?[included], prior > expiry {
+                    entries[preflight.key]?[included] = expiry
+                }
+            }
             let grant = Grant(permission: permission, credentials: preflight.includeCredentials)
             entries[preflight.key, default: [:]][grant] = expiry
         }

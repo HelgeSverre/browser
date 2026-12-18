@@ -964,6 +964,49 @@ struct WorkerLoadingTests {
         #expect(records.first?.requestHeaders["range"] == ["bytes=0-4"])
     }
 
+    @Test func preflightPermissionsFollowTheOutermostSiteAcrossFrames() async throws {
+        let parent = URL(string: "https://frame.example.test/")!
+        for top in ["https://first.test/", "https://other.first.test/", "https://second.test/"] {
+            let page = Page(
+                html: """
+                    <script>
+                    fetch("https://other.example.test/dir/update", {method:"PUT"})
+                      .then(r => document.title = String(r.status));
+                    </script>
+                    """,
+                url: document,
+                scripting: true,
+                navigationContext: .sameSite,
+                inlineFrameContext: .init(ancestorURLs: [parent, URL(string: top)!], sandboxedOrigin: false)
+            )
+            try await page.prepare(session: session)
+            try await drain(page, until: "200")
+        }
+        let methods = WorkerTransport.requests.withLock { $0.map(\.httpMethod) }
+        #expect(methods == ["OPTIONS", "PUT", "PUT", "OPTIONS", "PUT"])
+    }
+
+    @Test func opaqueFetchAndXHRDoNotAssumeTheDocumentURLOrigin() async throws {
+        let page = try await load(
+            """
+            const xhr = new Promise(resolve => {
+              const x = new XMLHttpRequest();
+              x.open("GET", "detail");
+              x.setRequestHeader("X-Sample", "1");
+              x.onloadend = () => resolve(x.status);
+              x.send();
+            });
+            const result = r => r.status, failed = e => e.name;
+            Promise.all([xhr, fetch("detail").then(result, failed),
+              fetch("detail", {mode: "same-origin"}).then(result, failed)])
+              .then(values => document.title = values.join("/"));
+            """,
+            policy: ["sandbox allow-scripts"]
+        )
+        try await drain(page, until: "0/TypeError/TypeError")
+        #expect(WorkerTransport.requests.withLock { $0.isEmpty })
+    }
+
     @Test func preflightChecksMethodCaseBeforeSendingFetchAndXHR() async throws {
         let page = try await load(
             """

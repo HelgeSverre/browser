@@ -62,15 +62,18 @@ struct ScriptRequest {
     private var headers: AuthorRequestHeaders
     let origin: HTTPOrigin
     let credentials: ScriptCredentials
+    private let topLevel: URL
     private var previous: HTTPOrigin?
     private(set) var originHeader: String?
 
     init(
         documentURL: URL,
+        topLevel: URL? = nil,
         credentials: ScriptCredentials,
         method: FetchMethod = .get,
         headers: AuthorRequestHeaders = .init()
     ) throws {
+        self.topLevel = topLevel ?? documentURL
         self.method = method
         self.headers = headers
         guard let origin = HTTPOrigin(documentURL) else { throw BrowserSessionError.policyRejected }
@@ -97,7 +100,12 @@ struct ScriptRequest {
         let names = headers.corsUnsafeNames
         guard !names.isEmpty || !Self.isSafelisted(method.name) else { return nil }
         return CORSPreflight(
-            key: .init(client: origin.serialized, origin: originHeader, url: url),
+            key: .init(
+                topLevelSite: schemefulSite(topLevel),
+                client: origin.serialized,
+                origin: originHeader,
+                url: url
+            ),
             method: method.name,
             headers: names,
             includeCredentials: credentials == .include
