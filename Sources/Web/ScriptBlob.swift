@@ -181,9 +181,7 @@ final class ScriptBlob: Sendable {
         }
         interface.method("stream", length: 0) { [weak context] receiver, _ in
             guard let context else { throw JSError.host("Context closed") }
-            let bytes = try require(receiver).bytes
-            let chunk = bytes.isEmpty ? nil : try context.makeUint8Array(copying: Array(bytes))
-            return try streams.buffered(chunk: chunk, in: context).0
+            return try streams.buffered(require(receiver).bytes, in: context).0
         }
         interface.method("textStream", length: 0) { [weak context] receiver, _ in
             guard let context else { throw JSError.host("Context closed") }

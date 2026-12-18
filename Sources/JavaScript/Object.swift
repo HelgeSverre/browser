@@ -474,7 +474,7 @@ public final class JSObject: CustomStringConvertible {
             guard case .index(let index)? = JSObject.integerIndexedKey(key), let view = typedArray,
                 !view.isDetached, index < view.length, let value = try? view.element(at: index)
             else { break }
-            return JSProperty(slot: .data(.number(value)))
+            return JSProperty(slot: .data(value))
         default: break
         }
         if let stored = storage[key] { return stored }
