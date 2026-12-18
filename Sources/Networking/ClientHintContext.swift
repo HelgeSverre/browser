@@ -11,7 +11,7 @@ public struct ClientHintContext: Sendable {
     package var viewportHeight: Int?
     package var scale: Double?
     package var imageWidth: Int?
-    package var isWorkerEntry = false
+    package var isWorkerRequest = false
     package var isSecureContext = true
     var network: NetworkHints?
 
@@ -22,7 +22,7 @@ public struct ClientHintContext: Sendable {
 
     /// A hint is critical only if another request could actually supply it.
     func available(for url: URL) -> [ClientHint: String] {
-        guard isSecureContext, !isWorkerEntry, HTTPOrigin(url)?.scheme == "https" else { return [:] }
+        guard isSecureContext, !isWorkerRequest, HTTPOrigin(url)?.scheme == "https" else { return [:] }
         var values = UserAgentIdentity.current.headers
         if let network {
             values.merge(network.headers(for: url)) { _, value in value }

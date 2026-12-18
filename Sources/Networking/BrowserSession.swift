@@ -603,7 +603,7 @@ public actor BrowserSession {
                     throw BrowserSessionError.policyRejected
                 }
                 if sendsCredentials { cookieStore.receive(cookies, for: current, context: cookieContext) }
-                if kind == .navigation, let hints, hints.isSecureContext, !hints.isWorkerEntry,
+                if kind == .navigation, let hints, hints.isSecureContext, !hints.isWorkerRequest,
                     !http.isDownload,
                     response.status != 401, response.status != 407
                 {

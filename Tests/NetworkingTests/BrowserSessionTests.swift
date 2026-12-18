@@ -451,7 +451,7 @@ final class BrowserSessionTests: XCTestCase {
         let insecure = try await session.navigate(to: URL(string: "http://app.example.test/")!)
         XCTAssertTrue(insecure.acceptedClientHints.isEmpty)
         var worker = ClientHintContext(policy: ClientHintPolicy(url: url), requested: [.uaArch])
-        worker.isWorkerEntry = true
+        worker.isWorkerRequest = true
         _ = try await session.fetchForScript(url, from: url, clientHints: worker)
         _ = try await session.fetch(url, topLevel: url)
         let context = ClientHintContext(policy: ClientHintPolicy(url: url))
