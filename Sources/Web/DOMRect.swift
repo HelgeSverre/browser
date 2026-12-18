@@ -170,6 +170,56 @@ extension ScriptBridge {
         expose(["innerHeight"]) { $0.size.height.rounded() }
         expose(["scrollX", "pageXOffset"]) { $0.scrollOffset.x }
         expose(["scrollY", "pageYOffset"]) { $0.scrollOffset.y }
+        for name in ["scroll", "scrollTo"] {
+            window[name] = .object(
+                context.makeHostFunction(name, length: 0) { [weak self] arguments in
+                    guard let self else { return .undefined }
+                    let promise = try context.makePromise()
+                    do {
+                        if let top = try viewportScrollTop(arguments),
+                            clientGeometry?.scrollViewport(to: top) == true
+                        {
+                            scrollChanged = true
+                        }
+                        // The viewport currently completes scroll requests synchronously.
+                        let result = try context.makeObject()
+                        result["interrupted"] = .boolean(false)
+                        try context.resolve(promise, with: .object(result))
+                    } catch {
+                        try context.reject(promise, because: error)
+                    }
+                    return promise.value
+                }
+            )
+        }
+    }
+
+    private func viewportScrollTop(_ arguments: [JSValue]) throws -> Double? {
+        // The viewport scrolls vertically, but both coordinates must undergo Web IDL conversion.
+        if arguments.count >= 2 {
+            _ = try context.number(arguments[0])
+            return try context.number(arguments[1])
+        }
+        let options = arguments.first ?? .undefined
+        switch options {
+        case .undefined, .null: return nil
+        case .object: break
+        default: throw JSError.type("Expected a scroll options dictionary")
+        }
+        // Base dictionary members precede the derived dictionary's left and top.
+        func member(_ name: String) throws -> JSValue? {
+            let value = try context.property(name, of: options)
+            if case .undefined = value { return nil }
+            return value
+        }
+        if let behavior = try member("behavior") {
+            switch try context.string(behavior) {
+            case "auto", "instant", "smooth": break
+            default: throw JSError.type("Invalid scroll behavior")
+            }
+        }
+        if let left = try member("left") { _ = try context.number(left) }
+        return try member("top").map(context.number)
     }
 
     private enum DimensionKind: String {

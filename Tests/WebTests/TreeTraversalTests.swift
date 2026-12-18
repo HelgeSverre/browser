@@ -412,6 +412,30 @@ import Testing
         )
     }
 
+    @Test func anchorComponentsResolveAgainstTheLiveBaseAndWriteBackToHref() async throws {
+        try await check(
+            "<a href='a b?q#first'></a>",
+            """
+            const link = root.firstChild;
+            check(link.pathname === "/a%20b", "encoded path");
+            const base = document.createElement("base");
+            base.setAttribute("href", "https://other.test:8080/folder/");
+            document.head.append(base);
+            check(link.origin === "https://other.test:8080" && link.pathname === "/folder/a%20b", "new base");
+            link.pathname = "/next step";
+            check(link.getAttribute("href") === "https://other.test:8080/next%20step?q#first", "write back");
+            link.removeAttribute("href");
+            link.hash = "#ignored";
+            check(!link.hasAttribute("href") && link.protocol === ":" && link.pathname === "", "no address");
+            link.href = "https://[";
+            check(link.href === "https://[" && link.origin === "" && link.host === "", "invalid address");
+            link.href = "mailto:a@example.org";
+            link.pathname = "/ignored";
+            check(link.pathname === "a@example.org" && link.origin === "null", "opaque path");
+            """
+        )
+    }
+
     @Test func innerHTMLReplacesChildrenAfterConversionAndReportsOneMutation() async throws {
         try await check(
             "<i>old</i>",

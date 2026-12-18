@@ -88,11 +88,20 @@ final class ClientGeometry {
     }
 
     func scroll(_ node: Node, axis: WritableKeyPath<CGPoint, CGFloat>, to value: Double) -> Bool {
-        guard let box = box(for: node), let viewport, let layout = currentLayout() else { return false }
+        guard let box = box(for: node), let layout = currentLayout() else { return false }
         var point = box.scrollOffset
-        point[keyPath: axis] = value.isFinite ? value : 0
-        guard box.scrollsViewport else { return layout.scroll(box, to: point) }
-        let offset = min(max(0, point.y), max(0, layout.contentHeight - viewport.size.height))
+        point[keyPath: axis] = value
+        if box.scrollsViewport { return scrollViewport(to: point.y) }
+        if !value.isFinite { point[keyPath: axis] = 0 }
+        return layout.scroll(box, to: point)
+    }
+
+    func scrollViewport(to value: Double) -> Bool {
+        guard let viewport, let layout = currentLayout() else { return false }
+        let offset = min(
+            max(0, value.isFinite ? value : 0),
+            max(0, layout.contentHeight - viewport.size.height)
+        )
         guard offset != viewport.scroll else { return false }
         self.viewport = LayoutViewport(
             size: viewport.size,

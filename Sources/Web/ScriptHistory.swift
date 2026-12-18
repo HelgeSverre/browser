@@ -11,7 +11,6 @@ final class ScriptHistory {
 
     private let location: DocumentLocation
     private let popPrototype: JSObject
-    private let hashPrototype: JSObject
     private var cached: (revision: UInt64, value: JSValue)?
     private let now: @Sendable () -> ContinuousClock.Instant
     private var tasks: [(deadline: ContinuousClock.Instant, task: Task)] = []
@@ -26,7 +25,6 @@ final class ScriptHistory {
         self.location = location
         self.now = now
         popPrototype = context.installHostInterface("PopStateEvent", inheriting: events.eventPrototype)
-        hashPrototype = context.installHostInterface("HashChangeEvent", inheriting: events.eventPrototype)
         location.fragmentChanged = { [weak self] old, new in
             self?.enqueue(.notify(old, new, pop: false))
         }
@@ -148,11 +146,7 @@ final class ScriptHistory {
             }
         }
         if old.fragment != new.fragment {
-            let event = DOMEvent(type: "hashchange", bubbles: true)
-            try bridge.events.dispatch(event, on: bridge.window, prototype: hashPrototype) { object in
-                object.defineAccessor("oldURL") { .string(old.absoluteString) }
-                object.defineAccessor("newURL") { .string(new.absoluteString) }
-            }
+            try bridge.events.dispatchHashChange(on: bridge.window, from: old, to: new)
         }
     }
 }

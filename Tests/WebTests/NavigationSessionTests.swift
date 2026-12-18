@@ -134,6 +134,29 @@ struct NavigationSessionTests {
         #expect(page.diagnostics.isEmpty)
     }
 
+    @Test func constructedHashChangeEventsKeepTheirURLStringsDuringDispatch() async throws {
+        let page = Page(
+            html: """
+                <script>
+                  const empty = new HashChangeEvent("hashchange");
+                  const event = new HashChangeEvent("hashchange", {
+                    oldURL: 7, newURL: "#next", cancelable: true
+                  });
+                  event.newURL = "ignored";
+                  onhashchange = e => {
+                    if (e === event && e instanceof Event && !e.isTrusted) {
+                      document.title = [empty.oldURL, empty.newURL, e.oldURL, e.newURL, e.cancelable].join();
+                    }
+                  };
+                  dispatchEvent(event);
+                </script>
+                """,
+            url: URL(string: "https://example.test/")!
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.title == ",,7,#next,true")
+    }
+
     @Test(arguments: ["href", "assign", "replace", "window", "document"])
     func scriptsResolveRelativeAddresses(_ action: String) async throws {
         let session = BrowserSession(configuration: configuration())

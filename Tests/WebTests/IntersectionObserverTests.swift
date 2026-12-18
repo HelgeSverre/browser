@@ -161,6 +161,55 @@ import Web
         #expect(next.paint(scroll: 0).frames[child]?.minY == -15)
     }
 
+    @Test func windowScrollConvertsOptionsBeforeMovingTheViewport() async throws {
+        let page = Page(
+            html: """
+                <!doctype html><style>body{margin:0;height:180px}</style><body><script>
+                  const positions = [];
+                  window.onscroll = () => document.title += "/event";
+                  scrollTo(0, "25");
+                  scroll({left: 8});
+                  positions.push(scrollY, document.body.getBoundingClientRect().top);
+                  scrollTo({top: Infinity});
+                  positions.push(pageYOffset);
+                  const done = scroll({
+                    get behavior() { positions.push("behavior"); return "instant" },
+                    get left() { positions.push("left"); return 0 },
+                    get top() { positions.push("top"); return 120 }
+                  });
+                  positions.push(document.documentElement.scrollTop);
+                  done.then(result => document.title = positions.join() + "/" + result.interrupted);
+                </script>
+                """,
+            url: url
+        )
+        try await page.prepare(session: session, viewport: .init(size: viewport))
+        let expected = "25,-25,0,behavior,left,top,80/false"
+        #expect(page.title == expected)
+        let body = ObjectIdentifier(try #require(page.document.descendants.first { $0.tag == "body" }))
+        #expect(page.layout(viewport: viewport).frames[body]?.minY == -80)
+        _ = try await page.runDueTask(session: session)
+        #expect(page.title == expected + "/event")
+    }
+
+    @Test func invalidWindowScrollOptionsRejectWithoutMoving() async throws {
+        let page = Page(
+            html: """
+                <!doctype html><style>body{height:200px}</style><body><script>
+                  const marker = {};
+                  const a = scrollTo({behavior: "invalid", top: 40});
+                  const b = scroll({get left() { throw marker }, top: 50});
+                  Promise.all([a.catch(e => e.name), b.catch(e => e === marker)]).then(values => {
+                    document.title = values.concat(scrollY).join();
+                  });
+                </script>
+                """,
+            url: url
+        )
+        try await page.prepare(session: session, viewport: .init(size: viewport))
+        #expect(page.title == "TypeError,true,0")
+    }
+
     @Test(arguments: [false, true])
     func scrollWritesToTheViewportReachTheNextFrame(quirks: Bool) async throws {
         let page = Page(
