@@ -9,6 +9,7 @@ final class FindBar: NSView {
     let previous = IconButton(.back, label: "Previous match")
     let next = IconButton(.forward, label: "Next match")
     let close = IconButton(.close, label: "Close find bar")
+    private let surface = PanelSurface()
     private weak var viewport: Viewport?
 
     init(viewport: Viewport, onClose: @escaping () -> Void) {
@@ -23,7 +24,7 @@ final class FindBar: NSView {
         previous.setAccessibilityIdentifier("find-previous")
         next.setAccessibilityIdentifier("find-next")
         close.setAccessibilityIdentifier("find-close")
-        for view in [field, count, previous, next, close] { addSubview(view) }
+        for view in [surface, field, count, previous, next, close] { addSubview(view) }
         close.onPress = onClose
         previous.onPress = { [weak self] in self?.move(by: -1) }
         next.onPress = { [weak self] in self?.move(by: 1) }
@@ -42,7 +43,10 @@ final class FindBar: NSView {
         }
         field.editor.target = self
         field.editor.action = #selector(confirm(_:))
-        viewport.onSearchResults = { [weak self] results in self?.update(results) }
+        viewport.onSearchResults = { [weak self] results in
+            self?.update(results)
+            self?.place()
+        }
         update(nil)
     }
 
@@ -88,22 +92,69 @@ final class FindBar: NSView {
         viewport.search = viewport.search.moving(by: step)
     }
 
+    // Keep clicks on the surface out of the chrome's window-drag handler.
+    override func mouseDown(with event: NSEvent) {}
+
+    private static let rowHeight = TextFieldStyle.height + 2 * Space.x8
+    private static let countWidth = Height.band * 2
+    private static let controlsWidth = countWidth + 3 * IconButton.Size.toolbar.side + 2 * Space.x8
+
+    /// The viewport and the chrome both measure from the top. Leave the scroll bar reachable.
+    func place() {
+        guard let viewport, let host = superview else { return }
+        let page = host.convert(viewport.bounds, from: viewport)
+        // A side-docked developer panel can leave even less room than the three controls.
+        let minimum = Self.controlsWidth - Self.countWidth + Height.band
+        let width = min(Self.controlsWidth + TextFieldStyle.width, max(minimum, page.width - 2 * Space.x16))
+        let stacked = width < Self.controlsWidth + TextFieldStyle.width / 2
+        let height = Self.rowHeight + (stacked ? TextFieldStyle.height + Space.x4 : 0)
+        let right = CGRect(
+            x: max(page.minX, page.maxX - Space.x16 - width),
+            y: page.minY + Space.x8,
+            width: width,
+            height: height
+        )
+        var target = right
+        if coversMatch(right) {
+            target.origin.x = min(page.minX + Space.x16, right.minX)
+            if coversMatch(target) {
+                // On narrow pages the corners overlap. Move below the match instead.
+                target = right
+                target.origin.y = page.maxY - Space.x8 - height
+            }
+        }
+        if frame != target { frame = target }
+    }
+
+    private func coversMatch(_ rect: CGRect) -> Bool {
+        guard let viewport, let data = viewport.frameData, data.request.search == viewport.search,
+            let match = data.searchResults.current
+        else {
+            return false
+        }
+        let local = viewport.convert(rect, from: superview)
+        let offset = match.isFixed ? 0 : -data.request.scroll
+        return match.rects.contains {
+            local.intersects(data.request.zoom.viewRect(for: $0.offsetBy(dx: 0, dy: offset)))
+        }
+    }
+
     override func layout() {
         super.layout()
+        surface.frame = bounds
+        let stacked = bounds.height > Self.rowHeight
         let side = IconButton.Size.toolbar.side
-        var end = bounds.maxX - Space.x10
+        var end = bounds.maxX - Space.x8
         for button in [close, next, previous] {
-            button.frame = NSRect(x: end - side, y: bounds.midY - side / 2, width: side, height: side)
-            end -= side + Space.x4
+            end -= side
+            button.frame = NSRect(x: end, y: (Self.rowHeight - side) / 2, width: side, height: side)
         }
-        let countWidth = Height.band * 2
-        count.place(textX: end - countWidth, width: countWidth, parentHeight: bounds.height, centered: true)
-        end -= countWidth + Space.x8
-        let width = min(max(0, end - Space.x10), TextFieldStyle.width)
+        let countWidth = stacked ? end - Space.x8 : Self.countWidth
+        count.place(textX: end - countWidth, width: countWidth, parentHeight: Self.rowHeight, centered: true)
         field.frame = NSRect(
-            x: end - width,
-            y: bounds.midY - TextFieldStyle.height / 2,
-            width: width,
+            x: Space.x8,
+            y: bounds.maxY - Space.x8 - TextFieldStyle.height,
+            width: stacked ? bounds.width - 2 * Space.x8 : bounds.width - Self.controlsWidth,
             height: TextFieldStyle.height
         )
     }

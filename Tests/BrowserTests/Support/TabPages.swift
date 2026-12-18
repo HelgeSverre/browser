@@ -49,6 +49,8 @@ final class TabPages: URLProtocol, @unchecked Sendable {
         let cookie = request.value(forHTTPHeaderField: "Cookie") ?? "missing"
         let body: String =
             switch url.path {
+            case "/fixed-text":
+                "<b style='position:fixed;top:20px;right:32px'>word</b>"
             case "/ticking":
                 """
                 <title>Ticking</title>

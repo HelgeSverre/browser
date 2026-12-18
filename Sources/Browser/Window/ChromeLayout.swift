@@ -18,7 +18,6 @@ struct ChromeLayout: Equatable {
 
     var strip: CGRect
     var toolbar: CGRect
-    var findBar: CGRect?
     /// The bookmarks bar under the toolbar, for position `.top`.
     var topBar: CGRect?
     /// The bookmarks bar under the page, for position `.bottom`. Its top rule is inside it.
@@ -48,8 +47,7 @@ struct ChromeLayout: Equatable {
         leadingInset: CGFloat,
         position: Position,
         panelWidth: CGFloat = ChromeLayout.panelWidth,
-        fullScreen: Bool,
-        showsFindBar: Bool = false
+        fullScreen: Bool
     ) -> ChromeLayout {
         let leading = fullScreen ? edgeInset : leadingInset
         let strip = CGRect(
@@ -59,8 +57,7 @@ struct ChromeLayout: Equatable {
             height: stripHeight
         )
         let toolbar = CGRect(x: 0, y: strip.maxY, width: size.width, height: toolbarHeight)
-        let findBar = showsFindBar ? toolbar.offsetBy(dx: 0, dy: toolbarHeight) : nil
-        var top = findBar?.maxY ?? toolbar.maxY
+        var top = toolbar.maxY
         var topBar: CGRect?
         if position == .top {
             topBar = CGRect(x: 0, y: top, width: size.width, height: topBarHeight)
@@ -84,7 +81,6 @@ struct ChromeLayout: Equatable {
         return ChromeLayout(
             strip: strip,
             toolbar: toolbar,
-            findBar: findBar,
             topBar: topBar,
             bottomBar: bottomBar,
             sidePanel: sidePanel,
