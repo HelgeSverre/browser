@@ -132,6 +132,40 @@ struct WorkerMessagingPageTests {
         try await run(page, until: "5,5,https://example.test,true")
     }
 
+    @Test func imageDataUsesReceivingRealmAndSurvivesAWorkerRoundTrip() async throws {
+        let page = Page(
+            html: """
+                <script>
+                  const worker = new Worker("pixels.js");
+                  const pixels = new ImageData(1, 2);
+                  pixels.data[5] = 17;
+                  worker.onmessage = e => {
+                    const [result, view, error] = e.data;
+                    document.title = [result instanceof ImageData, result.data === view,
+                      result.width, result.height, view[5], pixels.data[5], error].join();
+                  };
+                  worker.postMessage(pixels);
+                </script>
+                """,
+            url: URL(string: "https://example.test/")!
+        )
+        defer { page.close() }
+        page.workerScriptLoader = { _ in
+            """
+            onmessage = ({data}) => {
+              if (!(data instanceof ImageData)) return;
+              let error;
+              try { new ImageData(0, 1); } catch (e) { error = e.name; }
+              const view = data.data;
+              view[5]++;
+              const result = new ImageData(view, data.width);
+              postMessage([result, view, error], [view.buffer]);
+            };
+            """
+        }
+        try await run(page, until: "true,true,1,2,18,17,IndexSizeError")
+    }
+
     @Test func workerAndDocumentShareBlobURLsAndRevocations() async throws {
         let page = Page(
             html: """

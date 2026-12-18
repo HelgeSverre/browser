@@ -28,11 +28,23 @@ extension JSImmutableClone {
     package var structuredCloneSnapshot: Self { self }
 }
 
+/// A host object with a mutable typed view serializes that view through the
+/// ordinary graph so its aliases and transferable buffer retain their identity.
+package protocol JSViewBackedClone: AnyObject {
+    var structuredCloneView: JSValue { get }
+    var structuredCloneMetadata: any JSViewCloneMetadata { get }
+}
+
+package protocol JSViewCloneMetadata: JSImmutableClone {
+    func restore(view: JSValue, in context: JSContext) throws -> AnyObject
+}
+
 package struct JSHostClone: Sendable, Equatable {
     let state: any JSImmutableClone
+    let view: Int?
 
     package static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.state === rhs.state
+        lhs.state === rhs.state && lhs.view == rhs.view
     }
 }
 
@@ -358,14 +370,23 @@ final class JSStructuredCloneSerializer {
         case .array:
             break
         case .ordinary:
-            if let state = object.hostState as? any JSImmutableClone {
-                try charge(bytes: state.structuredCloneByteCount)
-                return try register(Record(source: object, intrinsic: .hostObject(JSHostClone(state: state))))
+            let host: JSHostClone
+            if let source = object.hostState as? any JSViewBackedClone {
+                guard case .object(let view) = source.structuredCloneView, view.typedArray != nil else {
+                    throw JSStructuredCloneError.unsupportedValue
+                }
+                host = JSHostClone(state: source.structuredCloneMetadata, view: try reference(to: view))
+            } else if let state = object.hostState as? any JSImmutableClone {
+                host = JSHostClone(state: state, view: nil)
+            } else {
+                let prototype = interpreter.prototype(of: object)
+                guard prototype == nil || prototype === interpreter.objectPrototype else {
+                    throw JSStructuredCloneError.unsupportedValue
+                }
+                break
             }
-            let prototype = interpreter.prototype(of: object)
-            guard prototype == nil || prototype === interpreter.objectPrototype else {
-                throw JSStructuredCloneError.unsupportedValue
-            }
+            try charge(bytes: host.state.structuredCloneByteCount)
+            return try register(Record(source: object, intrinsic: .hostObject(host)))
         default:
             throw JSStructuredCloneError.unsupportedValue
         }
@@ -421,7 +442,11 @@ struct JSStructuredCloneReconstructor {
                     prototype.realm === interpreter.realm
                 else { throw JSStructuredCloneError.unsupportedValue }
                 let object = context.makeHostObject(prototype: prototype)
-                object.hostState = state
+                if let view = host.view, let metadata = state as? any JSViewCloneMetadata {
+                    object.hostState = try metadata.restore(view: .object(objects[view]), in: context)
+                } else {
+                    object.hostState = state
+                }
                 objects.append(object)
             case .array(let length, _):
                 let array = interpreter.makeArray()
@@ -494,7 +519,13 @@ struct JSStructuredCloneReconstructor {
                     throw JSStructuredCloneError.invalidGraph
                 }
                 continue
-            case .hostObject:
+            case .hostObject(let host):
+                if host.state is any JSViewCloneMetadata {
+                    guard let view = host.view, view >= 0, view < index, case .view = clone.nodes[view]
+                    else { throw JSStructuredCloneError.invalidGraph }
+                } else if host.view != nil {
+                    throw JSStructuredCloneError.invalidGraph
+                }
                 continue
             case .date(let time):
                 guard time.isNaN || time == JSTime.timeClip(time) else {
