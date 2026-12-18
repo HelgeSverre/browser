@@ -167,6 +167,7 @@ import Testing
             <main>
                 <p>Responsive <span>text</span></p>
                 <div class="grid"><b>hello there</b><i>example</i></div>
+                <table style="font:17px Menlo"><tr><td>side</td><td>text</td></tr></table>
                 <aside>Mobile sidebar</aside>
                 <a href="end">Link to end</a>
             </main>

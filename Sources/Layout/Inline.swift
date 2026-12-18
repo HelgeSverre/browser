@@ -98,9 +98,9 @@ extension Engine {
         // A break opportunity is a position within a run. Round both endpoints
         // to layout units, keeping fractional advances for the next segment.
         func measure(_ segment: String) {
-            let start = advance.layoutUnit(.up)
+            let start = advance.layoutUnit(.up, scale: scale)
             advance += textWidth(segment, box: box)
-            width = max(width, advance.layoutUnit(.up) - start)
+            width = max(width, advance.layoutUnit(.up, scale: scale) - start)
         }
 
         for piece in inlinePieces(box, mode: mode) {
