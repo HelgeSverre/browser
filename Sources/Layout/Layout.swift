@@ -1550,7 +1550,7 @@ final class Engine {
         let margin = child.margin
         var left = child.value("left", w)
         var right = child.value("right", w)
-        if fixed, left == nil, right == nil {
+        if fixed, !parent.isFlex, left == nil, right == nil {
             if parent["direction"] == "rtl" {
                 right = w - content.maxX
             } else {
@@ -1569,14 +1569,22 @@ final class Engine {
             top != nil && bottom != nil && autoHeight ? h - (top ?? 0) - (bottom ?? 0) - margin.vertical : nil
         let constrained = child.clampWidth(width, in: w, defaultMax: width)
         layout(child, width: w, height: h, forcedWidth: constrained, forcedHeight: height)
+        var staticOrigin = CGPoint.zero
+        if parent.isFlex, (left == nil && right == nil) || (top == nil && bottom == nil) {
+            staticOrigin = staticFlexOffset(of: child, in: parent, size: content.size)
+            if fixed {
+                staticOrigin.x += content.minX
+                staticOrigin.y += content.minY
+            }
+        }
         let x =
             left.map { area.minX + $0 + margin.left }
             ?? right.map { area.maxX - $0 - child.frame.width - margin.right }
-            ?? margin.left
+            ?? (staticOrigin.x + margin.left)
         let y =
             top.map { area.minY + $0 + margin.top }
             ?? bottom.map { area.maxY - $0 - child.frame.height - margin.bottom }
-            ?? margin.top
+            ?? (staticOrigin.y + margin.top)
         child.frame.origin = CGPoint(x: x, y: y)
     }
 }
