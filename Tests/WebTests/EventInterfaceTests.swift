@@ -802,6 +802,64 @@ import Testing
         #expect(result == .value("handler,listener,true"))
     }
 
+    @Test func dependentSignalsValidateTheSequenceBeforeChoosingAReason() async {
+        let result = await DedicatedWorkerRuntime().run(
+            """
+            const controller = new AbortController(), reason = {}, log = [];
+            function* sources() {
+              yield controller.signal;
+              controller.abort(reason);
+              yield AbortSignal.abort(null);
+            }
+            const signal = AbortSignal.any(sources());
+            log.push(signal !== controller.signal, signal.reason === reason);
+            function* invalid() {
+              try {
+                yield signal;
+                yield {};
+                log.push("continued");
+              } finally { log.push("closed"); }
+            }
+            try { AbortSignal.any(invalid()); } catch (e) { log.push(e.name); }
+            try { AbortSignal.any({length: 0}); } catch (e) { log.push(e.name); }
+            log.push(AbortSignal.any(new Set()).aborted);
+            log.join()
+            """
+        )
+        #expect(result == .value("true,true,closed,TypeError,TypeError,false"))
+    }
+
+    @Test func dependentSignalsKeepLiveObserversAcrossCollection() throws {
+        let context = JSContext()
+        let events = EventInterfaces(context: context)
+        defer { withExtendedLifetime(events) { context.invalidate() } }
+        weak var tracked: JSObject?
+        context.setHostFunction("track") { arguments in
+            if case .object(let object) = arguments.first { tracked = object }
+            return .undefined
+        }
+        try context.evaluate(
+            """
+            const left = new AbortController(), right = new AbortController(), idle = new AbortController(), log = [];
+            left.signal.onabort = () => { log.push("left"); right.abort("later"); };
+            right.signal.onabort = () => log.push("right");
+            (() => {
+              const first = AbortSignal.any([left.signal, right.signal]);
+              first.onabort = e => log.push("first:" + e.target.reason);
+              const last = AbortSignal.any([first, left.signal, first, idle.signal]);
+              last.addEventListener("abort", e => log.push("last:" + e.target.reason));
+              track(last);
+            })();
+            """
+        )
+        context.collectCycles()
+        #expect(tracked != nil)
+        let order = try autoreleasepool { try context.evaluate("left.abort('one'); log.join()").description }
+        #expect(order == "left,right,first:one,last:one")
+        context.collectCycles()
+        #expect(tracked == nil)
+    }
+
     @Test func abortUsesIntrinsicPrototypesAndChecksReceivers() async throws {
         let page = Page(
             html: """
@@ -867,6 +925,19 @@ import Testing
     }
 
     @Test(arguments: [
+        """
+        const controller = new AbortController();
+        (() => {
+          const signal = AbortSignal.any([controller.signal]);
+          const listener = () => signal;
+          signal.addEventListener("abort", listener);
+          signal.removeEventListener("abort", listener);
+          signal.onabort = () => signal;
+          signal.onabort = null;
+          signal.addEventListener("other", listener);
+          track(signal);
+        })()
+        """,
         """
         const target = new EventTarget();
         (() => {

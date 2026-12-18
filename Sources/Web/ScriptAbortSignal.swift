@@ -10,13 +10,27 @@ final class ScriptAbortSignal: ScriptEventTarget {
     let target = DOMEventTarget()
     let listeners: ScriptEventListeners
     private weak var realm: JSContext?
-    private struct Dependent {
-        weak var object: JSObject?
+    private struct Source {
+        weak var signal: ScriptAbortSignal?
     }
 
-    private weak var source: ScriptAbortSignal?
+    /// The sources share one weak entry. Only an abort listener or a native
+    /// abort algorithm keeps an otherwise unreachable dependent alive.
+    private final class Dependent: JSReferenceHolder {
+        weak var object: JSObject?
+        var observed: JSObject?
+
+        func visitReferences(_ graph: inout JSReferenceGraph) {
+            if let observed { graph.visit(.object(observed)) }
+        }
+    }
+
+    private var sources: [Source]?
+    private weak var entry: Dependent?
     private var dependents: [Dependent] = []
-    private var algorithms: [any AbortAlgorithm] = []
+    private var algorithms: [any AbortAlgorithm] = [] {
+        didSet { updateObservation() }
+    }
     private(set) var reason: JSValue = .undefined
     var aborted: Bool {
         if case .undefined = reason { return false }
@@ -38,8 +52,15 @@ final class ScriptAbortSignal: ScriptEventTarget {
     func visitReferences(_ graph: inout JSReferenceGraph) {
         graph.visit(reason)
         listeners.visitReferences(&graph)
+        dependents.claimStorage()
+        for dependent in dependents { graph.visit(record: dependent) }
         algorithms.claimStorage()
         for algorithm in algorithms { graph.visit(record: algorithm) }
+    }
+
+    private func updateObservation() {
+        guard let entry else { return }
+        entry.observed = listeners.observes("abort") || !algorithms.isEmpty ? entry.object : nil
     }
 
     /// Subscribe or synchronously observe the existing reason. An already
@@ -64,28 +85,44 @@ final class ScriptAbortSignal: ScriptEventTarget {
         }
     }
 
-    /// Follow the original controller directly so dropping or cloning an
-    /// intermediate request cannot interrupt propagation or grow the call stack.
+    /// Follow the original sources directly, in insertion order. Intermediate
+    /// signals can disappear without breaking propagation or growing the stack.
     static func dependent(
-        on parent: ScriptAbortSignal?,
+        on parents: [ScriptAbortSignal],
         in context: JSContext,
         events: EventInterfaces
-    ) throws -> JSValue {
+    ) -> JSValue {
         let object = context.makeHostObject(prototype: events.signalPrototype)
         let signal = ScriptAbortSignal(in: context, events: events)
         object.hostState = signal
-        if let parent {
-            if parent.aborted {
-                signal.reason = parent.reason
-            } else {
-                let source = parent.source ?? parent
-                if source.dependents.count == source.dependents.capacity {
-                    source.dependents.removeAll { $0.object == nil }
+        if let aborted = parents.first(where: \.aborted) {
+            signal.reason = aborted.reason
+            return .object(object)
+        }
+        let entry = Dependent()
+        entry.object = object
+        var sources: [Source] = []
+        var seen = Set<ObjectIdentifier>()
+        func follow(_ source: ScriptAbortSignal) {
+            guard seen.insert(ObjectIdentifier(source)).inserted else { return }
+            sources.append(Source(signal: source))
+            if source.dependents.count == source.dependents.capacity {
+                source.dependents.removeAll { $0.object == nil }
+            }
+            source.dependents.append(entry)
+        }
+        for parent in parents {
+            if let roots = parent.sources {
+                for root in roots {
+                    if let source = root.signal { follow(source) }
                 }
-                source.dependents.append(Dependent(object: object))
-                signal.source = source
+            } else {
+                follow(parent)
             }
         }
+        signal.sources = sources
+        signal.entry = entry
+        signal.listeners.didChange = { [weak signal] in signal?.updateObservation() }
         return .object(object)
     }
 
@@ -101,14 +138,20 @@ final class ScriptAbortSignal: ScriptEventTarget {
     {
         guard !aborted else { return }
         try setReason(value, in: context)
-        // Set all reasons before any abort handler can inspect a dependent.
-        let targets = dependents.compactMap(\.object)
-        dependents.removeAll()
-        for target in targets { try Self.require(.object(target), in: context).reason = reason }
-        try notify(object, events: events)
-        for target in targets {
-            try Self.require(.object(target), in: context).notify(target, events: events)
+        // Mark and unlink all dependents before any handler can abort another source.
+        var targets: [(JSObject, ScriptAbortSignal)] = []
+        for entry in dependents {
+            guard let target = entry.object else { continue }
+            let signal = try Self.require(.object(target), in: context)
+            signal.reason = reason
+            signal.sources = nil
+            entry.object = nil
+            entry.observed = nil
+            targets.append((target, signal))
         }
+        dependents.removeAll()
+        try notify(object, events: events)
+        for (target, signal) in targets { try signal.notify(target, events: events) }
     }
 
     static func install(in context: JSContext, events: EventInterfaces) -> JSObject {
@@ -148,6 +191,17 @@ final class ScriptAbortSignal: ScriptEventTarget {
             return object
         }
         if case .object(let constructor) = prototype["constructor"] {
+            constructor["any"] = .object(
+                context.makeHostFunction("any", length: 1) { [weak context, weak events] arguments in
+                    guard let context, let events else { throw JSError.host("Signal realm closed") }
+                    var parents: [ScriptAbortSignal] = []
+                    let iterable = try context.forEachIterable(arguments.first ?? .undefined) {
+                        parents.append(try require($0, in: context))
+                    }
+                    guard iterable else { throw JSError.type("Expected a sequence of AbortSignals") }
+                    return dependent(on: parents, in: context, events: events)
+                }
+            )
             constructor["abort"] = .object(
                 context.makeHostFunction("abort", length: 0) { arguments in
                     .object(try makeSignal(arguments.first ?? .undefined))

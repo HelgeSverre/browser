@@ -172,7 +172,7 @@ final class ScriptRequest: JSReferenceHolder {
         else {
             throw JSError.type("GET and HEAD requests cannot have a body")
         }
-        signal = try ScriptAbortSignal.dependent(on: sourceSignal, in: context, events: events)
+        signal = ScriptAbortSignal.dependent(on: sourceSignal.map { [$0] } ?? [], in: context, events: events)
         if streaming {
             guard duplex != nil, !options.keepalive, options.mode != "no-cors" else {
                 throw JSError.type("Invalid streaming request options")
