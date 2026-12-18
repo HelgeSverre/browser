@@ -178,6 +178,17 @@ struct TextSelectionTests {
         #expect(engine.selectionRects(for: selection, scroll: 20).isEmpty)
     }
 
+    @Test func aVisibleHyphenWrapPreservesContiguousTextOffsets() throws {
+        let text = "cafe\u{301}-noir"
+        let layout = makeLayout(text, width: 65)
+        let prefix = try #require(layout.matches(for: "cafe\u{301}-").first)
+        let suffix = try #require(layout.matches(for: "noir").first)
+        #expect(try #require(suffix.rects.first).minY > #require(prefix.rects.first).minY)
+        #expect(suffix.range.location == NSMaxRange(prefix.range))
+        let all = try #require(layout.selectAllText())
+        #expect(layout.selectedText(in: all) == text)
+    }
+
     @Test(arguments: ["👩🏽‍🔬", "e\u{301}"])
     func reverseSelectionUsesComposedCharactersAcrossAVisualWrap(grapheme: String) throws {
         let layout = makeLayout("<p><span>a\(grapheme)</span><span>b</span> tail</p><p>last</p>", width: 70)
