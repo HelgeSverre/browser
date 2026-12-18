@@ -67,12 +67,17 @@ final class JSLexer {
         "var", "void", "while", "with",
     ]
 
-    private static let punctuators: [[Unicode.Scalar]] = [
-        ">>>=", "...", "===", "!==", "**=", "<<=", ">>=", ">>>", "&&=", "||=", "??=", "=>", "==", "!=", "<=",
-        ">=", "&&", "||", "??", "?.", "++", "--", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<", ">>",
-        "**", "{", "}", "(", ")", "[", "]", ";", ",", ".", ":", "?", "+", "-", "*", "/", "%", "!", "=", "<",
-        ">", "&", "|", "^", "~",
-    ].map { Array($0.unicodeScalars) }
+    /// Each group keeps longest matches first and shares token spellings across scans.
+    private static let punctuators = Dictionary(
+        grouping: [
+            ">>>=", "...", "===", "!==", "**=", "<<=", ">>=", ">>>", "&&=", "||=", "??=",
+            "=>", "==", "!=", "<=", ">=", "&&", "||", "??", "?.", "++", "--",
+            "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<", ">>", "**",
+            "{", "}", "(", ")", "[", "]", ";", ",", ".", ":", "?", "+", "-",
+            "*", "/", "%", "!", "=", "<", ">", "&", "|", "^", "~",
+        ].map { (text: $0, scalars: Array($0.unicodeScalars)) },
+        by: { $0.scalars[0] }
+    )
 
     let scalars: [Unicode.Scalar]
     let maximumTokens: Int
@@ -226,16 +231,10 @@ final class JSLexer {
             default: throw JSSyntaxFailure("invalid private name")
             }
         }
-        for candidate in JSLexer.punctuators where matches(candidate) {
-            if candidate.count == 2, candidate[0] == "?", candidate[1] == ".",
-                peek(2).map(JSLexer.isDecimalDigit) == true
-            {
-                continue
-            }
-            index += candidate.count
-            var text = String.UnicodeScalarView()
-            text.append(contentsOf: candidate)
-            return JSToken(kind: .punctuator(String(text)))
+        for candidate in JSLexer.punctuators[scalar] ?? [] where matches(candidate.scalars) {
+            if candidate.text == "?.", peek(2).map(JSLexer.isDecimalDigit) == true { continue }
+            index += candidate.scalars.count
+            return JSToken(kind: .punctuator(candidate.text))
         }
         throw JSSyntaxFailure("unexpected character '\(scalar)'", at: index)
     }
