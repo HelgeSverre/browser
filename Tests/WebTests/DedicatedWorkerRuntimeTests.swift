@@ -64,8 +64,18 @@ struct DedicatedWorkerRuntimeTests {
     }
 
     @Test func closeAndTerminateDiscardFutureWork() async {
-        let worker = DedicatedWorkerRuntime()
-        #expect(await worker.run("close(); self.state = 'finished'") == .value("finished"))
+        let worker = DedicatedWorkerRuntime(emit: { _ in Issue.record("Task ran after close") })
+        let result = await worker.run(
+            """
+            const {port1, port2} = new MessageChannel();
+            port2.onmessage = e => postMessage(e.data);
+            port1.postMessage("queued");
+            close();
+            port1.postMessage("late");
+            self.state = 'finished';
+            """
+        )
+        #expect(result == .value("finished"))
         #expect(await worker.run("state") == .terminated)
 
         worker.terminate()

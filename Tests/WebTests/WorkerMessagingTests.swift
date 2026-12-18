@@ -7,6 +7,110 @@ import Testing
 
 @Suite("Dedicated worker messages")
 struct WorkerMessagingTests {
+    @Test func transferredPortsMoveQueuedMessagesBetweenRealms() async throws {
+        let context = JSContext()
+        let host = WorkerHost(
+            context: context,
+            base: URL(string: "https://example.invalid/document")!,
+            loader: { _ in
+                """
+                onmessage = event => {
+                    const port = event.ports[0];
+                    if (port !== event.data || !(port instanceof MessagePort) || port.marker) return;
+                    port.onmessage = e => {
+                        port.postMessage(e.data + 1);
+                        if (e.data === 4) postMessage(port, [port]);
+                    };
+                };
+                """
+            }
+        )
+        defer { host.close() }
+        try context.evaluate(
+            """
+            const worker = new Worker('relay.js');
+            const results = [];
+            const {port1, port2} = new MessageChannel();
+            port2.marker = true;
+            port1.onmessage = e => results.push(e.data);
+            port1.postMessage(2);
+            worker.onmessage = e => {
+                if (e.data !== port2 && e.data === e.ports[0] && !e.data.marker)
+                    e.data.postMessage(7);
+                worker.terminate();
+            };
+            worker.postMessage(port2, {transfer: [port2]});
+            port2.postMessage('stale');
+            port1.postMessage(4);
+            """
+        )
+        host.startPending(session: BrowserSession())
+        let deadline = ContinuousClock.now + .seconds(5)
+        while host.hasPending || host.hasEvents, ContinuousClock.now < deadline {
+            if try !host.deliverNext() { try await Task.sleep(for: .milliseconds(1)) }
+        }
+        #expect(try context.evaluate("results.join(',')").description == "3,5,7")
+    }
+
+    @Test func portQueuesRespectStartOrderCloseAndRealmTeardown() throws {
+        let context = JSContext()
+        let host = WorkerHost(context: context, base: URL(string: "https://example.invalid")!)
+        try context.evaluate(
+            """
+            const a = new MessageChannel(), b = new MessageChannel(), results = [];
+            a.port2.addEventListener('message', e => results.push(e.data));
+            a.port1.postMessage(1);
+            """
+        )
+        #expect(!host.hasEvents)
+        try context.evaluate(
+            """
+            b.port2.onmessage = e => results.push(e.data);
+            b.port1.postMessage(2);
+            a.port2.start();
+            a.port1.postMessage(3);
+            a.port1.close();
+            a.port1.postMessage(4);
+            """
+        )
+        #expect(try context.evaluate("results.length").description == "0")
+        while try host.deliverNext() {}
+        #expect(try context.evaluate("results.join(',')").description == "1,2,3")
+        try context.evaluate("b.port1.postMessage(5)")
+        #expect(host.hasEvents)
+        host.close()
+        #expect(try !host.deliverNext())
+    }
+
+    @Test func portTransferIsAtomicAndPreservesAliases() throws {
+        let context = JSContext()
+        DOMException.install(in: context)
+        let host = WorkerHost(context: context, base: URL(string: "https://example.invalid")!)
+        defer { host.close() }
+        let result = try context.evaluate(
+            """
+            const {port1, port2} = new MessageChannel();
+            const bytes = new ArrayBuffer(3);
+            function rejected(value, transfer) {
+                try { port1.postMessage(value, transfer); }
+                catch (error) { return error.name === "DataCloneError"; }
+                return false;
+            }
+            const safe = rejected(null, [port1]) && rejected(null, [bytes, port2, port2]) &&
+                rejected(port2, []) && rejected(() => 1, [port2, bytes]) && !bytes.detached;
+            const copy = structuredClone([port2, port2], {transfer: [bytes, port2]});
+            const event = new MessageEvent("message", {source: copy[0], ports: copy});
+            const extra = new ArrayBuffer(1);
+            const nested = {get x() { structuredClone(null, {transfer: [copy[0]]}); }};
+            safe && bytes.detached && rejected(null, [port2]) &&
+                rejected(nested, [extra, copy[0]]) && !extra.detached &&
+                copy[0] !== port2 && copy[0] === copy[1] && copy[0] instanceof MessagePort &&
+                event.source === event.ports[1] && Object.isFrozen(event.ports)
+            """
+        )
+        #expect(result.description == "true")
+    }
+
     @Test(arguments: [180, 321])
     func aSlowOwnerReceivesTheWholeBurstBeforeClose(_ count: Int) async throws {
         let context = JSContext()

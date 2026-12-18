@@ -38,12 +38,18 @@ struct WebPlatformTests {
     }
 
     @Test(
-        "Pinned fixed-length ArrayBuffer transfers",
+        "Pinned ArrayBuffer and MessagePort transfers",
         arguments: ["structuredClone", "postMessage", "postMessage options"]
     )
     func transfers(_ operation: String) async throws {
         let session = OfflineTransport.session()
-        let names = ["ArrayBuffer", "A detached ArrayBuffer cannot be transferred"]
+        let names = [
+            "ArrayBuffer",
+            "MessagePort",
+            "A detached ArrayBuffer cannot be transferred",
+            "A detached platform object cannot be transferred",
+            "An object whose interface is deleted from the global object must still be received",
+        ]
         let selection = String(decoding: try JSONEncoder().encode(names), as: UTF8.self)
         let path = "/html/webappapis/structured-clone/structured-clone-battery-of-tests"
         let page = Page(
