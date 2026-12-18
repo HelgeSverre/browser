@@ -49,6 +49,7 @@ final class ScriptStream: JSReferenceHolder {
     let readable: StreamStrategy
     let bytes: StreamBytes?
     var tee: StreamTee?
+    var cancelSource: (() -> Void)?
     var reader: StreamReader?
     var reads: [JSHostPromise] = []
     var chunks: [StreamChunk] = []
@@ -211,6 +212,7 @@ final class ScriptStream: JSReferenceHolder {
     }
 
     func invoke(_ name: String, _ arguments: [JSValue]) throws -> JSValue {
+        if name == "cancel" { cancelSource?() }
         if let tee {
             if name == "pull" {
                 try tee.pull(from: self)
@@ -236,6 +238,7 @@ final class ScriptStream: JSReferenceHolder {
             methods.removeValue(forKey: name)?[owner] = nil
         } else {
             tee = nil
+            cancelSource = nil
             for slot in methods.values { slot[owner] = nil }
             methods.removeAll()
         }

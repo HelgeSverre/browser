@@ -13,13 +13,15 @@ final class StreamTee: JSReferenceHolder {
     private let left: JSObject
     private let right: JSObject
     private let cancellation: JSHostPromise
+    private let cloneSecond: Bool
     private var leftReason: JSValue?
     private var rightReason: JSValue?
     private var reading = false
     private var requested: Set<Side> = []
 
-    private init(_ source: ScriptStream, left: ScriptStream, right: ScriptStream) throws {
+    private init(_ source: ScriptStream, left: ScriptStream, right: ScriptStream, cloneSecond: Bool) throws {
         self.source = source
+        self.cloneSecond = cloneSecond
         sourceOwner = try source.controller
         self.left = try left.controller
         self.right = try right.controller
@@ -41,14 +43,18 @@ final class StreamTee: JSReferenceHolder {
         return branch?.tee === self ? branch : nil
     }
 
-    static func split(_ source: ScriptStream, using readable: ScriptStreams.Readable) throws -> (
+    static func split(
+        _ source: ScriptStream,
+        using readable: ScriptStreams.Readable,
+        cloneSecond: Bool = false
+    ) throws -> (
         JSValue, JSValue
     ) {
         guard source.reader == nil else { throw JSError.type("Readable stream is locked") }
         let context = try source.context
         let (first, left) = try readable.create(byteStream: source.bytes != nil, in: context)
         let (second, right) = try readable.create(byteStream: source.bytes != nil, in: context)
-        let tee = try StreamTee(source, left: left, right: right)
+        let tee = try StreamTee(source, left: left, right: right, cloneSecond: cloneSecond)
         left.tee = tee
         right.tee = tee
         do {
@@ -158,6 +164,13 @@ final class StreamTee: JSReferenceHolder {
         var copy = chunk
         if source.bytes != nil, self[other] != nil, into != nil || self[primary] != nil {
             copy = try context.makeUint8Array(copying: context.bufferSourceBytes(chunk, operation: "tee"))
+        } else if source.bytes == nil, cloneSecond, self[.right] != nil {
+            do {
+                copy = try context.cloneMessage([chunk], accept: context.reconstructStructuredClone)
+            } catch {
+                _ = try source.cancel(context.rejectionValue(for: error))
+                throw error
+            }
         }
         if let branch = self[primary] {
             if into != nil, let bytes = branch.bytes {

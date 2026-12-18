@@ -332,6 +332,45 @@ struct WorkerLoadingTests {
     }
 
     @Test(arguments: [false, true])
+    func clonesTeeTheCurrentStreamAndKeepIndependentHeaders(inWorker: Bool) async throws {
+        try await runChecks(WorkerTransport.cloneChecks, worker: inWorker ? "clones.js" : nil)
+    }
+
+    @Test(arguments: [false, true])
+    func clonedResponseStreamsShareOneTransfer(cancelBoth: Bool) async throws {
+        let page = try await load(
+            """
+            fetch("held.txt").then(async response => {
+              const clone = response.clone();
+              if (clone.status !== 200 || clone.url !== response.url || clone.type !== response.type ||
+                  clone.headers.get("x-value") !== "ok") return "metadata";
+              try { clone.headers.set("x", "v"); return "mutable"; } catch (e) {}
+              const reader = response.body.getReader({mode: "byob"});
+              const first = await reader.read(new Uint8Array(3));
+              const cancelled = reader.cancel();
+              document.title = new TextDecoder().decode(first.value);
+              const result = \(cancelBoth ? "await clone.body.cancel()" : "await clone.text()");
+              await cancelled;
+              return result ?? "cancelled";
+            }).then(value => document.title = value, e => document.title = String(e));
+            """
+        )
+        defer { page.close() }
+        defer { WorkerTransport.held.withLock { $0 = nil } }
+        if cancelBoth {
+            try await waitForTitle(page, "cancelled")
+            try await waitForCancellation()
+        } else {
+            try await waitForTitle(page, "mis")
+            let stream = try #require(WorkerTransport.held.withLock { $0?.transport })
+            stream.client?.urlProtocol(stream, didLoad: Data("sing".utf8))
+            stream.client?.urlProtocolDidFinishLoading(stream)
+            try await waitForTitle(page, "missing")
+        }
+        #expect(WorkerTransport.requests.withLock { $0.count } == 1)
+    }
+
+    @Test(arguments: [false, true])
     func constructedResponsesSnapshotTheirBodyAndOwnTheirHeaders(inWorker: Bool) async throws {
         try await runChecks(WorkerTransport.constructorChecks, worker: inWorker ? "response.js" : nil)
     }
@@ -937,14 +976,15 @@ struct WorkerLoadingTests {
         #expect(WorkerTransport.requests.withLock { $0.contains { $0.url?.path == "/dir/empty" } })
     }
 
-    @Test(arguments: [false, true], ["text", "blob"])
+    @Test(arguments: [false, true], ["text", "blob", "clone"])
     func ordinaryBodyReadRejectsAfterHeaders(aborted: Bool, method: String) async throws {
         let page = try await load(
             """
             const controller = new AbortController(), reason = {};
             fetch(new Request("held.wasm", {signal: controller.signal})).then(r => {
-              const read = r.\(method)();
-              document.title = r.bodyUsed ? "reading" : "unused";
+              const body = \(method == "clone" ? "r.clone()" : "r");
+              const read = body.\(method == "clone" ? "text" : method)();
+              document.title = body.bodyUsed ? "reading" : "unused";
               return read;
             }).then(() => document.title = "unexpected", e => document.title = e === reason ? "aborted" : e.name);
             """
@@ -1208,6 +1248,37 @@ private final class WorkerTransport: URLProtocol, @unchecked Sendable {
         """
     )
 
+    static let cloneChecks = reporting(
+        """
+          const fails = f => { try { f(); } catch(e) { return e instanceof TypeError; } };
+          const bytes = new Uint8Array([0, 128, 255]);
+          const stream = new ReadableStream({start(c) { c.enqueue(bytes); c.close(); }});
+          const response = new Response(stream, {status: 202, statusText: "Pending"});
+          if (response.body !== stream) return "identity";
+          for (const value of [response, new Request("upload", {method: "POST", body: bytes})]) {
+            const prior = value.body, lock = prior.getReader();
+            if (!fails(() => value.clone()) || value.bodyUsed) return "locked";
+            lock.releaseLock();
+            const clone = value.clone();
+            if (!prior.locked || value.body === prior || clone.body === value.body ||
+                value.bodyUsed || clone.bodyUsed) return "tee";
+            clone.headers.set("Content-Type", "Text/Custom");
+            if (value.headers.has("content-type")) return "headers";
+            const reader = value.body.getReader(), chunk = (await reader.read()).value;
+            chunk[0] = 42;
+            reader.releaseLock();
+            if (!value.bodyUsed || !fails(() => value.clone())) return "disturbed";
+            const blob = await clone.blob();
+            if (blob.type !== "text/custom" || [...await blob.bytes()].join() !== "0,128,255") return "bytes";
+            if (clone instanceof Response && (clone.status !== 202 || clone.statusText !== "Pending")) return "status";
+          }
+          const empty = new Response("").clone(), none = new Response().clone();
+          if (none.body !== null || await none.text() || none.bodyUsed ||
+              !(empty.body instanceof ReadableStream) || await empty.text() || !empty.bodyUsed) return "empty";
+          return "passed";
+        """
+    )
+
     static let blobChecks = reporting(
         #"""
           const original = Blob, bytes = new Uint8Array([0, 255, 195]);
@@ -1322,6 +1393,7 @@ private final class WorkerTransport: URLProtocol, @unchecked Sendable {
         case "/dir/semicolon": headers["Content-Type"] = "application/wasm;"
         case "/dir/bodies.js": body = Self.bodyChecks
         case "/dir/blobs.js": body = Self.blobChecks
+        case "/dir/clones.js": body = Self.cloneChecks
         case "/dir/binary":
             headers["Content-Type"] = "Application/Octet-Stream"
             binary = Data([128, 0])
