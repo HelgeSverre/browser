@@ -10,15 +10,15 @@ enum NavigatorUAData {
     ) -> Result<JSValue, Error> {
         let identity = UserAgentIdentity.current
         let frozenBrands = JSHostSlot("brands")
-        func requireData(_ receiver: JSValue) throws -> (owner: JSObject, brands: JSValue) {
+        func requireData(_ receiver: JSValue) throws -> JSValue {
             guard case .object(let object) = receiver, let brands = frozenBrands[object] else {
                 throw JSError.type("Expected a NavigatorUAData receiver")
             }
-            return (object, brands)
+            return brands
         }
 
         let prototype = context.installHostInterface("NavigatorUAData") { interface in
-            interface.getter("brands") { try requireData($0).brands }
+            interface.getter("brands") { try requireData($0) }
             interface.getter("mobile") { receiver in
                 _ = try requireData(receiver)
                 return .boolean(identity.mobile)
@@ -37,13 +37,13 @@ enum NavigatorUAData {
                 guard let context, let timers else { return .undefined }
                 let promise = try context.makePromise()
                 do {
-                    let owner = try requireData(receiver).owner
+                    _ = try requireData(receiver)
                     var hints = Set<String>()
                     guard let input = arguments.first,
                         try context.forEachIterable(input, { hints.insert(try context.string($0)) })
                     else { throw JSError.type("Expected a sequence of hints") }
                     if allowsHighEntropyValues {
-                        timers.queueTask(for: owner) { context in
+                        timers.queueTask(for: context.globalObject) { context in
                             try context.resolve(promise, with: values(hints, in: context))
                         }
                     } else {

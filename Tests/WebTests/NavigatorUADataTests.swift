@@ -33,6 +33,26 @@ import Web
         #expect(await worker.run(check) == .value("true"))
     }
 
+    @Test(arguments: ["https://example.test/", "file:///example.html"])
+    func permissionTaskOutlivesItsReceiver(address: String) async throws {
+        let session = BrowserSession()
+        let page = Page(
+            html: """
+                <script>
+                  navigator.userAgentData.getHighEntropyValues(["architecture"]).then(value => {
+                    document.title = typeof value.architecture;
+                  });
+                  delete Navigator.prototype.userAgentData;
+                </script>
+                """,
+            url: URL(string: address)!
+        )
+        defer { page.close() }
+        try await page.prepare(session: session)
+        try await drainImports(on: page, session: session)
+        #expect(page.title == "string")
+    }
+
     @Test func highEntropyValuesConvertHintsBeforeQueuingPermissionTask() async throws {
         let session = BrowserSession()
         let page = Page(
