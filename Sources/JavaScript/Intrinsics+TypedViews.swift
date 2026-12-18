@@ -681,17 +681,16 @@ extension JSInterpreter {
             arguments,
             newTarget in
             guard let newTarget else { throw JSError.type("DataView requires 'new'") }
-            guard case .object(let bufferObject) = arguments.at(0), bufferObject.arrayBuffer != nil else {
+            guard case .object(let bufferObject) = arguments.at(0), let buffer = bufferObject.arrayBuffer
+            else {
                 throw JSError.type("DataView requires an ArrayBuffer")
             }
-            let buffer = try interpreter.attachedArrayBuffer(
-                of: .object(bufferObject),
-                operation: "DataView"
-            )
             let byteOffset = try interpreter.viewIndex(
                 arguments.at(1),
                 operation: "DataView byteOffset"
             )
+            // ToIndex can detach the buffer. Check it before reading the bounds or converting the length.
+            guard !buffer.isDetached else { throw JSError.type("ArrayBuffer is detached") }
             guard byteOffset <= buffer.byteLength else {
                 throw JSError.range("DataView byteOffset is out of range")
             }

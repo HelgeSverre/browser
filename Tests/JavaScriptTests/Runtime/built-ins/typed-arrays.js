@@ -36,6 +36,16 @@ describe("ArrayBuffer transfer", () => {
     }
 });
 
+test("DataView checks attachment between offset and length conversion", () => {
+    for (const offset of [0, 1]) {
+        const buffer = new ArrayBuffer(2);
+        const start = { valueOf() { buffer.transfer(); return offset; } };
+        const length = { valueOf() { throw new Error("unexpected length conversion"); } };
+        expect(() => new DataView(buffer, start, length)).toThrow(TypeError);
+        expect(() => new DataView(buffer, -1)).toThrow(RangeError);
+    }
+});
+
 describe("typed arrays", () => {
     test("only canonical numeric keys use typed element semantics", () => {
         const bytes = new Uint8Array(11);
