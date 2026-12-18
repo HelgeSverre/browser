@@ -43,7 +43,9 @@ final class InlineFrameDocument {
         let sandbox = FrameSandbox.parse(element["sandbox"])
         let context = parent.inlineFrameContext.descendant(
             embeddedBy: parent.url,
-            sandboxedOrigin: parent.sandboxedOrigin || sandbox?.preservesOrigin != true
+            sandboxedOrigin: parent.sandboxedOrigin || sandbox?.preservesOrigin != true,
+            allowsForms: parent.permitsForms && sandbox?.allowsForms == true,
+            name: element["name"] ?? ""
         )
         let markup = if case .srcdoc(let value, _) = source { value } else { "" }
         self.element = element
@@ -59,13 +61,25 @@ final class InlineFrameDocument {
         page.prepareInlineFrameDocument()
     }
 
-    func start(parent: Page, session: BrowserSession, initialViewport: @autoclosure () -> LayoutViewport?) {
-        guard !started, !closed else { return }
+    func start(
+        parent: Page,
+        session: BrowserSession,
+        submission: FormNavigation? = nil,
+        initialViewport: @autoclosure () -> LayoutViewport?
+    ) {
+        guard !closed, !started || submission != nil else { return }
         started = true
-        guard case .external(let reference, let sandbox) = source,
-            let url = URL(string: reference, relativeTo: parent.url)?.absoluteURL, url.isWebAddress,
-            !page.inlineFrameContext.ancestorURLs.contains(where: { $0.hasSameDocumentURL(as: url) })
-        else {
+        let url: URL
+        if let submission {
+            inlineLoad = nil
+            url = submission.url
+        } else if case .external(let reference, _) = source,
+            let destination = URL(string: reference, relativeTo: parent.url)?.absoluteURL,
+            destination.isWebAddress,
+            !page.inlineFrameContext.ancestorURLs.contains(where: { $0.hasSameDocumentURL(as: destination) })
+        {
+            url = destination
+        } else {
             inlineLoad = parent.frameClock()
             return
         }
@@ -76,8 +90,9 @@ final class InlineFrameDocument {
             embedderURL: parent.url,
             ancestorURLs: parent.inlineFrameContext.ancestorURLs,
             policy: parent.framePolicy,
-            sandbox: sandbox,
-            referrerPolicy: referrer
+            sandbox: element["sandbox"],
+            referrerPolicy: referrer,
+            submission: submission
         )
         navigation = FrameNavigation(
             url: url,
@@ -183,6 +198,7 @@ extension Page {
     }
 
     func closeInlineFrames() {
+        plannedSubmissions.removeAll()
         for child in inlineFrames.values { child.close() }
         inlineFrames.removeAll()
     }
@@ -211,11 +227,17 @@ extension Page {
 
     func startFrameNavigations(using session: BrowserSession) {
         synchronizeDocument()
+        let submissions = takeFrameSubmissions()
         // Only new external navigations need a measurement. Share one reflow
         // across every frame starting in this turn.
         lazy var viewports = clientGeometry?.frameViewports()
         for (id, child) in inlineFrames {
-            child.start(parent: self, session: session, initialViewport: viewports?[id])
+            child.start(
+                parent: self,
+                session: session,
+                submission: submissions[id],
+                initialViewport: viewports?[id]
+            )
         }
     }
 
