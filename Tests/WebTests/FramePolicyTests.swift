@@ -731,13 +731,19 @@ struct FramePolicyTests {
         let session = BrowserSession(configuration: FramePolicyProtocol.configuration())
         let page = Page(
             html: """
-                <body><iframe src=/echo></iframe><script>
+                <body><iframe src="/echo?key=value"></iframe><script>
                 const f = document.querySelector('iframe'), w = f.contentWindow;
-                let first = true;
+                let saved;
+                function denied(read) {
+                  try { read(); } catch (e) { return e.name === "SecurityError"; }
+                  return false;
+                }
                 onmessage = () => document.title += 'stale';
                 f.onload = () => {
-                  if (first) {
-                    first = false;
+                  if (!saved) {
+                    saved = w.location;
+                    if (saved !== w.location || saved.search !== "?key=value" ||
+                        new URL(saved).href !== origin + "/echo?key=value") return;
                     const ch = new MessageChannel();
                     try { w.postMessage(0, '*', [ch.port1, ch.port1]); }
                     catch (e) {
@@ -748,8 +754,10 @@ struct FramePolicyTests {
                   } else {
                     if (w === f.contentWindow && w.parent === window) document.title += ':same';
                     try { w.DOMException; } catch (e) { document.title += ':' + e.name; }
+                    if (!denied(() => w.location) || !denied(() => String(saved))) return;
                     f.remove();
-                    if (f.contentWindow === null && w.closed) document.title += ':closed';
+                    if (f.contentWindow === null && w.closed && denied(() => saved.search))
+                      document.title += ':closed';
                     w.postMessage('ignore', '*');
                   }
                 };

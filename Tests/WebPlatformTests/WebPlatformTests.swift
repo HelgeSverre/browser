@@ -12,11 +12,10 @@ struct WebPlatformTests {
 
     @Test("Pinned upstream cases", arguments: try Manifest.loaded.get().tests)
     func run(_ test: Manifest.Test) async throws {
-        let session = OfflineTransport.session()
-        let page = try await load(test.path, session: session)
-        var completed: Report?
-        defer { finish(page, report: completed) }
         if let reference = test.reference {
+            let session = OfflineTransport.session()
+            let page = try await load(test.path, session: session)
+            defer { finish(page) }
             let expected = try await load(reference, session: session)
             defer { finish(expected) }
             let actual = try render(page)
@@ -25,8 +24,7 @@ struct WebPlatformTests {
             #expect(difference.count == 0, "\(test.path) vs \(reference)")
             print("\(test.path) — \(difference.count) differing pixels")
         } else {
-            let report = try await completion(of: page, session: session)
-            completed = report
+            let report = try await harness(test.path)
             #expect(report.status == 0, Comment(rawValue: report.message ?? "Harness error"))
             try #require(!report.tests.isEmpty, "No subtests were reported")
             let failures = report.tests.filter { $0.status != 0 }
@@ -44,7 +42,6 @@ struct WebPlatformTests {
         arguments: ["structuredClone", "postMessage", "postMessage options"]
     )
     func transfers(_ operation: String) async throws {
-        let session = OfflineTransport.session()
         let names = [
             "ArrayBuffer",
             "MessagePort",
@@ -82,8 +79,7 @@ struct WebPlatformTests {
             url: OfflineTransport.origin
         )
         defer { finish(page) }
-        try await page.prepare(session: session, viewport: .init(size: viewport))
-        let report = try await completion(of: page, session: session)
+        let report = try await completion(of: page)
         #expect(report.status == 0, Comment(rawValue: report.message ?? "Harness error"))
         #expect(report.tests.map(\.name) == names)
         for test in report.tests {
@@ -93,7 +89,6 @@ struct WebPlatformTests {
 
     @Test("The reporter preserves failed assertions and waits for asynchronous tests")
     func reporting() async throws {
-        let session = OfflineTransport.session()
         let page = Page(
             html: """
                 <script src="/resources/testharness.js"></script>
@@ -107,8 +102,7 @@ struct WebPlatformTests {
             url: OfflineTransport.origin
         )
         defer { finish(page) }
-        try await page.prepare(session: session, viewport: .init(size: viewport))
-        let report = try await completion(of: page, session: session)
+        let report = try await completion(of: page)
         #expect(report.status == 0)
         #expect(report.tests.map(\.status) == [1, 0])
         #expect(report.allowsUncaught)
@@ -117,7 +111,6 @@ struct WebPlatformTests {
 
     @Test("Only an opted-in passing harness can expect a callback exception", arguments: [true, false])
     func callbackErrors(allow: Bool) async throws {
-        let session = OfflineTransport.session()
         let page = Page(
             html: """
                 <script src="/resources/testharness.js"></script>
@@ -138,8 +131,7 @@ struct WebPlatformTests {
             url: OfflineTransport.origin
         )
         defer { page.close() }
-        try await page.prepare(session: session, viewport: .init(size: viewport))
-        let report = try await completion(of: page, session: session)
+        let report = try await completion(of: page)
         #expect(report.allowsUncaught == allow)
         #expect((report.status == 0) == allow)
         #expect(page.diagnostics == [.scriptRuntimeFailure])
@@ -158,7 +150,6 @@ struct WebPlatformTests {
 
     @Test("A missing fixture cannot satisfy a rejection assertion")
     func missingFixture() async throws {
-        let session = OfflineTransport.session()
         let page = Page(
             html: """
                 <script src="/resources/testharness.js"></script>
@@ -170,26 +161,69 @@ struct WebPlatformTests {
             url: OfflineTransport.origin
         )
         defer { finish(page) }
-        try await page.prepare(session: session, viewport: .init(size: viewport))
-        await #expect(throws: OfflineTransport.MissingResources(paths: ["/absent.bin"])) {
-            try await completion(of: page, session: session)
+        let url = OfflineTransport.origin.appending(path: "absent.bin")
+        await #expect(throws: OfflineTransport.MissingResources(urls: [url.absoluteString])) {
+            try await completion(of: page)
         }
     }
 
-    private func load(_ path: String, session: BrowserSession) async throws -> sending Page {
+    @Test("Auxiliary windows run their own tasks and share the offline fixture checks")
+    func auxiliaryWindows() async throws {
+        let report = try await harness("/opener", transport: PopupFixtures.self)
+        #expect(report.status == 0)
+        #expect(
+            report.tests.map(\.status) == [0],
+            Comment(rawValue: report.tests.first?.message ?? "Missing result")
+        )
+    }
+
+    @Test("A child cannot hide an unexpected request by handling the rejection")
+    func auxiliaryMissingFixture() async throws {
+        let url = OfflineTransport.origin.appending(path: "absent.headers")
+        await #expect(throws: OfflineTransport.MissingResources(urls: [url.absoluteString])) {
+            try await harness("/missing", transport: PopupFixtures.self)
+        }
+    }
+
+    private func harness(_ path: String, transport: OfflineTransport.Type = OfflineTransport.self)
+        async throws -> Report
+    {
+        try await OfflineWindows(transport: transport, viewport: viewport).run(
+            load: { session, context in try await load(path, session: session, context: context) },
+            report: Report.decode,
+            finish: retire
+        )
+    }
+
+    private func load(_ path: String, session: BrowserSession, context: AuxiliaryContext? = nil) async throws
+        -> sending Page
+    {
         let url = OfflineTransport.origin.appending(path: path)
-        let page = try await Page.load(url, session: session, viewport: .init(size: viewport))
-        try #require(page.url == url)
+        let page = try await Page.load(
+            url,
+            session: session,
+            viewport: .init(size: viewport),
+            history: NavigationHistory(),
+            context: context
+        )
+        if page.url != url {
+            retire(page, report: nil)
+            try #require(page.url == url)
+        }
         return page
     }
 
     /// Check diagnostics and outstanding resource failures even when no report arrived.
-    private func finish(_ page: Page, report: Report? = nil) {
+    private func finish(_ page: Page) {
+        retire(page, report: nil)
+        #expect(throws: Never.self) { try OfflineTransport.checkResources() }
+    }
+
+    private func retire(_ page: Page, report: Report?) {
         let unexpected =
             report?.unexpected(page.diagnostics, hostFailure: page.hasHostRuntimeFailure) ?? page.diagnostics
         #expect(unexpected.isEmpty, "\(page.url) \(unexpected)")
         page.close()
-        #expect(throws: Never.self) { try OfflineTransport.checkResources() }
     }
 
     private func render(_ page: Page) throws -> CGImage {
@@ -201,41 +235,22 @@ struct WebPlatformTests {
         return image
     }
 
-    private func completion(of page: Page, session: BrowserSession) async throws -> Report {
-        let deadline = ContinuousClock.now + .seconds(4)
-        let (stream, wake) = AsyncStream.makeStream(of: Void.self, bufferingPolicy: .bufferingNewest(1))
-        defer { wake.finish() }
-        var signals = stream.makeAsyncIterator()
-        repeat {
-            if let report = try? JSONDecoder().decode(Report.self, from: Data(page.title.utf8)) {
-                try OfflineTransport.checkResources()
-                return report
-            }
-            let (next, fetching) = page.observeTasks(wake)
-            if fetching {
-                let until = min(next ?? deadline, deadline)
-                if until > .now {
-                    let alarm = Task {
-                        try await Task.sleep(until: until, clock: .continuous)
-                        wake.yield()
-                    }
-                    defer { alarm.cancel() }
-                    guard await signals.next() != nil else { break }
-                }
-            } else {
-                guard let next, next <= deadline else { break }
-                try await Task.sleep(until: next, clock: .continuous)
-            }
-            _ = try await page.runDueTask(session: session)
-        } while ContinuousClock.now < deadline
-        throw NoCompletion(url: page.url)
-    }
-
-    private struct NoCompletion: Error {
-        let url: URL
+    private func completion(of page: Page) async throws -> Report {
+        try await OfflineWindows(viewport: viewport).run(
+            load: { session, _ in
+                try await page.prepare(session: session, viewport: .init(size: viewport))
+                return page
+            },
+            report: Report.decode,
+            finish: { _, _ in }
+        )
     }
 
     private struct Report: Decodable {
+        static func decode(_ page: Page) -> Report? {
+            try? JSONDecoder().decode(Report.self, from: Data(page.title.utf8))
+        }
+
         let status: Int
         let message: String?
         let allowsUncaught: Bool
@@ -253,5 +268,44 @@ struct WebPlatformTests {
             let status: Int
             let message: String?
         }
+    }
+}
+
+private final class PopupFixtures: OfflineTransport, @unchecked Sendable {
+    override class func responseBody(path: String) throws -> Data? {
+        let body: String
+        switch path {
+        case "/opener", "/missing":
+            body = """
+                <script src="/resources/testharness.js"></script>
+                <script src="/resources/testharnessreport.js"></script>
+                <script>
+                  async_test(t => {
+                    const child = window.open("/superseded");
+                    assert_not_equals(child, null);
+                    child.location = "\(path == "/opener" ? "/intermediate" : "/reject")";
+                    window.onmessage = t.step_func_done(e => {
+                      assert_equals(e.data, "\(path == "/opener" ? "hello" : "rejected")");
+                      assert_equals(e.source, child);
+                      child.close();
+                      assert_true(child.closed);
+                    });
+                  }, "message from child");
+                </script>
+                """
+        case "/intermediate":
+            body = "<script>setTimeout(() => location.replace('/child'), 0)</script>"
+        case "/child", "/reject":
+            body = """
+                <script>
+                  setTimeout(() => fetch("\(path == "/child" ? "/message.txt" : "/absent.headers")")
+                    .then(r => r.text(), () => "rejected")
+                    .then(text => opener.postMessage(text, "/")), 0);
+                </script>
+                """
+        case "/message.txt": body = "hello"
+        default: return try super.responseBody(path: path)
+        }
+        return Data(body.utf8)
     }
 }

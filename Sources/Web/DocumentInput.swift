@@ -132,6 +132,7 @@ package struct DocumentViewport: Sendable {
 final class DocumentInteraction {
     private let document: Node
     let focus: DocumentFocus
+    var notifyActivation: ((DocumentInput.Action) -> Void)?
     let rangeInteraction = RangeInteraction()
     private var elements: [ObjectIdentifier: Node]?
     private var hovered: [Node] = []
@@ -230,6 +231,7 @@ final class DocumentInteraction {
             var details = details
             if focused?.markedTextRange != nil { details.isComposing = true }
             event.keyboard = details
+            notifyActivation?(action)
             result.canceled = try !target.dispatchEvent(event)
             let pressed = keyboardPress.first
             if !down, details.code == "Space" { releaseKeyboardPress() }
@@ -288,7 +290,11 @@ final class DocumentInteraction {
                     set(.active, from: [], to: path)
                     result.changes.insert(.active)
                 }
-                let allowed = try target.map { try send("mousedown", to: $0, mouse: mouse) } ?? true
+                let allowed =
+                    try target.map { target in
+                        notifyActivation?(action)
+                        return try send("mousedown", to: target, mouse: mouse)
+                    } ?? true
                 result.canceled = !allowed
                 if allowed, mouse.button == 0 {
                     let field = element(focusID)
@@ -544,5 +550,17 @@ final class DocumentInteraction {
         event.mouse = mouse
         event.relatedTarget = related
         return try target.dispatchEvent(event)
+    }
+}
+
+extension DocumentInput.Action {
+    var triggersActivation: Bool {
+        switch self {
+        // The native host handles reserved shortcuts before handing keys to the document.
+        case .key(let key, down: true): key.key != "Escape"
+        // DocumentInput currently delivers mouse pointers only.
+        case .pointer(.down, _, _, _): true
+        default: false
+        }
     }
 }

@@ -10,6 +10,7 @@ import Workspace
 protocol TabHost: AnyObject {
     var selectedTab: BrowserTab? { get }
 
+    func makeAuxiliaryContext() -> AuxiliaryContext?
     func tab(_ tab: BrowserTab, changed change: BrowserTab.Change)
     func tab(_ tab: BrowserTab, opensTabFor url: URL, from source: URL, selected: Bool, withOpener: Bool)
     /// The tab refused an address. Only a selected tab may tell the user.

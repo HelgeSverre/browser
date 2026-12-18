@@ -18,6 +18,7 @@ enum WebGlobals {
         fetches: ScriptFetches,
         timers: ScriptTimers,
         isWindow: Bool,
+        activation: WindowActivation? = nil,
         isSecureContext: Bool,
         allowsHighEntropyValues: Bool = true
     ) -> SharedSubsystems {
@@ -40,6 +41,7 @@ enum WebGlobals {
         (isWindow ? Navigator.window : Navigator.worker).install(
             in: context,
             timers: timers,
+            activation: activation,
             isSecureContext: isSecureContext,
             allowsHighEntropyValues: allowsHighEntropyValues
         )

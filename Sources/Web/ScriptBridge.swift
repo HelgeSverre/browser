@@ -172,6 +172,7 @@ final class ScriptBridge {
             fetches: fetches,
             timers: timers,
             isWindow: true,
+            activation: self.windowDocument.activation,
             isSecureContext: policy.isSecureContext,
             allowsHighEntropyValues: policy.network?.clientHints.policy?.allowsHighEntropyValues ?? true
         )
@@ -209,7 +210,6 @@ final class ScriptBridge {
         for name in ["window", "self", "frames"] {
             window.defineAccessor(name) { [weak window] in window.map(JSValue.object) ?? .undefined }
         }
-        window["opener"] = .null
         installWindowNames()
         location.install(document: host, window: window)
         history.install(in: self)

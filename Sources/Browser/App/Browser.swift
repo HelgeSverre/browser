@@ -1,12 +1,14 @@
 import AppKit
 import Networking
 import Profile
+import Web
 import Workspace
 
 @main
 @MainActor
 final class Browser: NSObject, NSApplicationDelegate {
     private let session: BrowserSession
+    private let auxiliaryCommands = AsyncStream.makeStream(of: AuxiliaryCommand.self)
     let icons = PageIcons()
     /// The user's settings, bookmarks and favorites. It is in memory unless `main()` chose a directory.
     let profile: UserProfile
@@ -40,9 +42,39 @@ final class Browser: NSObject, NSApplicationDelegate {
         self.profile = profile
         windowSession = WindowSession(profile: profile)
         super.init()
+        Task { [weak self, stream = auxiliaryCommands.stream] in
+            for await command in stream { await self?.perform(command) }
+        }
         profile.onWriteFailure = { [weak self] in self?.reportProfileProblem(.write) }
         themeObservation = ThemeBridge.follow(profile.settings, override: appearance) { [weak self] in
             self?.windows.compactMap(\.window) ?? []
+        }
+    }
+
+    deinit { auxiliaryCommands.continuation.finish() }
+
+    func makeAuxiliaryContext() -> AuxiliaryContext {
+        AuxiliaryContext { [commands = auxiliaryCommands.continuation] in commands.yield($0) }
+    }
+
+    /// Keep the initial document ahead of its navigations. Loads run independently so a
+    /// later command can replace or cancel them, even after a tab moves between windows.
+    private func perform(_ command: AuxiliaryCommand) async {
+        switch command {
+        case .open(let context):
+            guard !context.isClosed, let id = context.openerID,
+                let source = tabs.first(where: { $0.context?.id == id }),
+                let window = source.host as? BrowserWindow
+            else {
+                context.close()
+                return
+            }
+            let child = window.openTab(beside: source, showing: nil)
+            await child.open(context)
+        case .navigate(let context, let request):
+            tabs.first { $0.context === context }?.open(request)
+        case .close(let context):
+            tabs.first { $0.context === context }?.close()
         }
     }
 

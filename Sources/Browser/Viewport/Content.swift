@@ -53,6 +53,7 @@ enum NavigationAction: Sendable, Equatable {
     case direct
     case initiatedBy(URL)
     case submit(FormNavigation)
+    case auxiliary(AuxiliaryNavigation)
     case userReload
     case scriptReload
 }
@@ -103,6 +104,14 @@ actor Content {
         page.toggleAudioMute()
     }
 
+    func installInitialPage(in context: AuxiliaryContext) -> Navigation? {
+        guard !Task.isCancelled, !context.isClosed, let initial = context.takeInitialPage() else {
+            return nil
+        }
+        initial.updateVisibility(hidden: visibility.hidden)
+        return install(initial)
+    }
+
     func navigate(
         to url: URL,
         action: NavigationAction = .direct,
@@ -110,22 +119,31 @@ actor Content {
         screen: ScreenMetrics? = nil,
         preferences: ClientHintPreferences? = nil,
         history committed: NavigationHistory? = nil,
+        context: AuxiliaryContext? = nil,
         replacing entry: NavigationHistory.Entry? = nil,
         downloadFolder: URL? = nil,
         preview: Page.LoadingPreview? = nil,
         progress: @escaping Page.ProgressHandler = { _ in }
     ) async throws -> Navigation {
         try Task.checkCancellation()
-        // The page holds the latest presented scroll position between tab history updates.
+        let auxiliary: AuxiliaryNavigation? =
+            if case .auxiliary(let request) = action { request } else { nil }
+        // An opener can navigate again after a document commits here but before
+        // the window receives its history. Use the installed page for that request.
         let history =
-            if let page, committed == nil || committed?.current == page.history.current {
+            if let page, auxiliary != nil || committed == nil || committed?.current == page.history.current {
                 page.history
             } else {
                 committed ?? NavigationHistory()
             }
         let submission: FormNavigation? = if case .submit(let form) = action { form } else { nil }
         let reload = action == .userReload || action == .scriptReload
-        let target = entry ?? (reload ? history.current : nil)
+        let target: NavigationHistory.Entry?
+        if let auxiliary {
+            target = auxiliary.replace ? history.current : nil
+        } else {
+            target = entry ?? (reload || context?.isInitialBlank == true ? history.current : nil)
+        }
         let traversing = target != nil && target != history.current
         if let target, !history.contains(target) { throw CancellationError() }
         if traversing, let target, let page, history.current == page.history.current,
@@ -148,6 +166,7 @@ actor Content {
             case .scriptReload: .scriptReload
             case .initiatedBy(let document): .initiatedBy(document)
             case .submit(let form): .initiatedBy(form.source)
+            case .auxiliary(let request): .initiatedBy(request.source)
             case .userReload: .userReload(page?.navigationContext ?? .sameSite)
             }
         let loaded = try await Page.load(
@@ -161,6 +180,8 @@ actor Content {
             downloadFolder: downloadFolder,
             networkLog: networkLog,
             history: history,
+            context: context,
+            auxiliary: auxiliary,
             submission: submission,
             replacing: target,
             restoring: traversing || reload,
@@ -169,6 +190,10 @@ actor Content {
             isolation: self,
             progress: progress
         )
+        return install(loaded)
+    }
+
+    private func install(_ loaded: Page) -> Navigation {
         page?.close()
         page = loaded
         layout = nil

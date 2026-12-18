@@ -409,12 +409,13 @@ extension JSInterpreter {
 }
 
 extension JSContext {
-    /// A read-only host view whose visible properties and permissions may
-    /// change between calls. Reflection must consult the same check as Get.
-    package func makeReadOnlyHostProxy(
+    /// A host view whose visible properties and permissions may change between
+    /// calls. Only named assignments explicitly handled by the host can succeed.
+    package func makeHostProxy(
         keys: @escaping () -> [String],
         read: @escaping (String) throws -> JSValue?,
-        checkWrite: @escaping () throws -> Void
+        checkWrite: @escaping () throws -> Void,
+        write: @escaping (String, JSValue) throws -> Bool
     ) throws -> JSObject {
         let handler = interpreter.makeObject(prototype: nil)
         let target = interpreter.makeObject(prototype: nil)
@@ -438,7 +439,12 @@ extension JSContext {
         interpreter.method(handler, "ownKeys", 1) { vm, _, _, _ in
             .object(vm.makeArray(keys().map(JSValue.string)))
         }
-        for (name, length) in [("set", 4), ("defineProperty", 3), ("deleteProperty", 2)] {
+        interpreter.method(handler, "set", 4) { _, _, args, _ in
+            try checkWrite()
+            guard case .string(let name) = args[1] else { return .boolean(false) }
+            return .boolean(try write(name.text, args[2]))
+        }
+        for (name, length) in [("defineProperty", 3), ("deleteProperty", 2)] {
             interpreter.method(handler, name, length) { _, _, _, _ in
                 try checkWrite()
                 return .boolean(false)
