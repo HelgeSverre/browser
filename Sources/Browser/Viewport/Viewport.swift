@@ -82,8 +82,9 @@ final class Viewport: NSView, NSMenuItemValidation {
     private var scrolling: Task<Void, Never>?
     private(set) var hasLoadingPreview = false
     private var loadingPreviewID: UUID?
-    private var animation: (list: DisplayList, request: FrameRequest)?
+    private var animation: (state: WindowAnimation, request: FrameRequest)?
     private var animationLink: CADisplayLink?
+    private var animationWake: Task<Void, Never>?
     private var animating: Task<Void, Never>?
     private var selectionPalette: SelectionPalette?
     private var scroll = 0.0
@@ -417,6 +418,16 @@ final class Viewport: NSView, NSMenuItemValidation {
         center.addObserver(self, selector: #selector(displayChanged), name: changed, object: window)
         center.addObserver(self, selector: #selector(displayChanged), name: configured, object: nil)
         displayChanged()
+    }
+
+    override func viewDidHide() {
+        super.viewDidHide()
+        updateAnimationLink()
+    }
+
+    override func viewDidUnhide() {
+        super.viewDidUnhide()
+        updateAnimationLink()
     }
 
     @objc private func displayChanged() {
@@ -906,12 +917,9 @@ final class Viewport: NSView, NSMenuItemValidation {
     }
 
     private func requestFrame(revealing target: ObjectIdentifier? = nil) {
-        if hasLoadingPreview, let current = animation, current.request != frameRequest {
-            // The loading document cannot reflow yet. Keep its last pixels at
-            // natural size until the first commit supplies the new geometry.
-            animation = nil
-            updateAnimationLink()
-        }
+        // During a window transfer the screen and scale may be briefly
+        // unavailable. Suspend the preview until its geometry matches again.
+        if hasLoadingPreview, animation != nil { updateAnimationLink() }
         guard hasPage, var request = frameRequest else { return }
         let palette = selectionPalette ?? ViewportSelection.palette(in: effectiveAppearance)
         selectionPalette = palette
@@ -1046,42 +1054,61 @@ final class Viewport: NSView, NSMenuItemValidation {
         gpu?.isHidden = true
     }
 
-    /// The view's display link follows its screen and suspends callbacks while
-    /// hidden. Detaching the view must also release the link's retained target.
+    /// Arm either a single deadline or a display link. Detaching and hiding
+    /// cancel both. On return the next sample uses the actual elapsed time.
     private func updateAnimationLink() {
         animating?.cancel()
         animating = nil
-        guard window != nil, animation != nil else {
-            animationLink?.invalidate()
-            animationLink = nil
-            return
+        animationWake?.cancel()
+        animationWake = nil
+        if window != nil, !isHiddenOrHasHiddenAncestor, let animation,
+            !hasLoadingPreview || animation.request == frameRequest
+        {
+            if let wake = animation.state.wake, wake > .now {
+                animationWake = Task { [weak self] in
+                    do {
+                        try await Task.sleep(until: wake, clock: .continuous)
+                    } catch { return }
+                    guard !Task.isCancelled else { return }
+                    self?.animationWake = nil
+                    self?.updateAnimationLink()
+                }
+            } else {
+                guard animationLink == nil else { return }
+                let link = displayLink(target: self, selector: #selector(refreshAnimation))
+                link.add(to: .main, forMode: .common)
+                animationLink = link
+                return
+            }
         }
-        guard animationLink == nil else { return }
-        let link = displayLink(target: self, selector: #selector(refreshAnimation))
-        link.add(to: .main, forMode: .common)
-        animationLink = link
+        animationLink?.invalidate()
+        animationLink = nil
     }
 
     /// Coalesce ticks while drawing. A newly presented document or scroll
     /// preview cancels an older sample before it can replace the new pixels.
     @objc private func refreshAnimation(_ link: CADisplayLink) {
         guard link === animationLink, animating == nil, scrolling == nil, scrollUpdate?.isRendering != true,
-            let (list, request) = animation
+            let (state, request) = animation
         else { return }
         animating = Task { [weak self] in
             guard let self, !Task.isCancelled else { return }
-            let drawable = drawable(for: request)
+            let next = await content.compositor.advance(state)
+            guard !Task.isCancelled else { return }
             do {
-                let next = try await content.compositor.render(
-                    list,
-                    scale: request.rasterScale,
-                    target: drawable.map(WindowTarget.init)
-                )
-                guard !Task.isCancelled else { return }
+                if let list = next.list {
+                    let drawable = drawable(for: request)
+                    let image = try await content.compositor.renderSampled(
+                        list,
+                        scale: request.rasterScale,
+                        target: drawable.map(WindowTarget.init)
+                    )
+                    guard !Task.isCancelled else { return }
+                    presentSurface(image, for: request, on: drawable)
+                }
                 animating = nil
-                presentSurface(next.image, for: request, on: drawable)
-                if next.animation == nil {
-                    animation = nil
+                animation = next.animation.map { ($0, request) }
+                if next.animation == nil || next.animation?.wake != nil {
                     updateAnimationLink()
                 }
             } catch {

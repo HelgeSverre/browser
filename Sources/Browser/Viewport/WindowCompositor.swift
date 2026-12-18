@@ -78,6 +78,21 @@ struct ScrollContent: Sendable {
     }
 }
 
+/// Between document paints only opacity can change in this immutable list.
+/// A delayed effect can sleep until its deadline unless another effect is active.
+struct WindowAnimation: Sendable {
+    fileprivate let source: DisplayList
+    fileprivate let opacities: [Double]
+    let wake: ContinuousClock.Instant?
+
+    fileprivate init?(_ source: DisplayList, sample: DisplayList.Sample) {
+        guard sample.needsFrame || sample.wake != nil else { return nil }
+        self.source = source
+        opacities = sample.opacities
+        wake = sample.needsFrame ? nil : sample.wake
+    }
+}
+
 /// Serializes all draws to one window surface independently of script and
 /// layout. Scroll and animation between commits use only the last immutable frame.
 actor WindowCompositor {
@@ -107,19 +122,32 @@ actor WindowCompositor {
         scale: Double,
         target: WindowTarget?,
         at time: ContinuousClock.Instant? = nil
-    ) throws -> (image: CGImage?, animation: DisplayList?) {
+    ) throws -> (image: CGImage?, animation: WindowAnimation?) {
         try Task.checkCancellation()
         let sample = list.sampled(at: time ?? .now)
-        let image: CGImage?
+        let image = try renderSampled(sample.list, scale: scale, target: target)
+        return (image, WindowAnimation(list, sample: sample))
+    }
+
+    /// A step may last for many refreshes. Advance the schedule even when
+    /// the visible samples match and no new drawable is needed.
+    func advance(_ previous: WindowAnimation, at time: ContinuousClock.Instant? = nil)
+        -> (list: DisplayList?, animation: WindowAnimation?)
+    {
+        let sample = previous.source.sampled(at: time ?? .now)
+        let list = sample.opacities == previous.opacities ? nil : sample.list
+        return (list, WindowAnimation(previous.source, sample: sample))
+    }
+
+    func renderSampled(_ list: DisplayList, scale: Double, target: WindowTarget?) throws -> CGImage? {
+        try Task.checkCancellation()
         if let target {
             let gpu = try renderer ?? MetalRenderer(displaying: target)
             renderer = gpu
-            try gpu.renderSampled(sample.list, scale: scale, into: target)
-            image = nil
-        } else {
-            image = try SoftwareRenderer.renderSampled(sample.list, scale: scale)
+            try gpu.renderSampled(list, scale: scale, into: target)
+            return nil
         }
-        return (image, sample.needsFrame ? list : nil)
+        return try SoftwareRenderer.renderSampled(list, scale: scale)
     }
 
     func scroll(_ frame: Frame, to offset: Double, target: WindowTarget, during update: ScrollUpdate) throws

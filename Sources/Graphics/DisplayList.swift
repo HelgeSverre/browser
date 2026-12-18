@@ -31,10 +31,20 @@ public struct DisplayList: Sendable {
         self.commands = commands
     }
 
+    package struct Sample: Sendable {
+        package let list: DisplayList
+        package let needsFrame: Bool
+        package let wake: ContinuousClock.Instant?
+        /// In paint order. Only comparable across samples of the same retained list.
+        package let opacities: [Double]
+    }
+
     /// Freeze all groups at one instant, including groups in embedded lists.
     /// Copy only arrays along paths to an effect. The retained list stays live.
-    package func sampled(at time: ContinuousClock.Instant) -> (list: DisplayList, needsFrame: Bool) {
+    package func sampled(at time: ContinuousClock.Instant) -> Sample {
         var needsFrame = false
+        var wake: ContinuousClock.Instant?
+        var opacities: [Double] = []
         func sample(_ commands: inout [DrawCommand], in viewport: CGRect) -> Bool {
             var changed = false
             var clips: [CGRect] = []
@@ -54,7 +64,13 @@ public struct DisplayList: Sendable {
                         let value = effect(time)
                         effects.opacity = min(1, max(0, value.opacity))
                         effects.opacityEffect = nil
-                        if value.needsFrame && !area.isEmpty { needsFrame = true }
+                        if !area.isEmpty {
+                            opacities.append(effects.opacity)
+                            needsFrame = needsFrame || value.needsFrame
+                            if let deadline = value.wake {
+                                wake = min(wake ?? deadline, deadline)
+                            }
+                        }
                     }
                     let local = effects.opacity > 0 ? area.applying(effects.transform.inverted()) : .null
                     if sample(&children, in: local) || effect != nil {
@@ -69,7 +85,7 @@ public struct DisplayList: Sendable {
         }
         var list = self
         _ = sample(&list.commands, in: CGRect(origin: .zero, size: size))
-        return (list, needsFrame)
+        return Sample(list: list, needsFrame: needsFrame, wake: wake, opacities: opacities)
     }
 
     /// Paint a child coordinate space without letting it escape its viewport
@@ -85,7 +101,19 @@ public struct DisplayList: Sendable {
     }
 }
 
-package typealias OpacityEffect = @Sendable (ContinuousClock.Instant) -> (opacity: Double, needsFrame: Bool)
+package struct OpacityFrame: Sendable {
+    package let opacity: Double
+    package let needsFrame: Bool
+    package let wake: ContinuousClock.Instant?
+
+    package init(opacity: Double, needsFrame: Bool, wake: ContinuousClock.Instant? = nil) {
+        self.opacity = opacity
+        self.needsFrame = needsFrame
+        self.wake = wake
+    }
+}
+
+package typealias OpacityEffect = @Sendable (ContinuousClock.Instant) -> OpacityFrame
 
 /// Apply each premultiplied sRGB transform in order, then composite at the group opacity.
 public struct GroupEffects: Sendable {
