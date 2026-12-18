@@ -69,9 +69,7 @@ enum ScriptStreams {
             try buffered(chunk: nil, bytes: bytes, in: context)
         }
 
-        func buffered(chunk: JSValue?, bytes: Data? = nil, in context: JSContext) throws -> (
-            JSValue, ScriptStream
-        ) {
+        func create(byteStream: Bool, in context: JSContext) throws -> (JSValue, ScriptStream) {
             let object = context.makeHostObject(prototype: prototype)
             let owner = try context.makeObject()
             endpoint[object] = .object(owner)
@@ -80,14 +78,21 @@ enum ScriptStreams {
                 controller: owner,
                 arguments: [],
                 context: context,
-                bufferedBytes: bytes != nil
+                byteStream: byteStream
             )
+            return (.object(object), stream)
+        }
+
+        func buffered(chunk: JSValue?, bytes: Data? = nil, in context: JSContext) throws -> (
+            JSValue, ScriptStream
+        ) {
+            let (object, stream) = try create(byteStream: bytes != nil, in: context)
             if let bytes, !bytes.isEmpty {
                 stream.bytes?.append(Array(bytes), in: stream)
             }
             if let chunk { try stream.enqueue(chunk) }
             try stream.closeReadable()
-            return (.object(object), stream)
+            return (object, stream)
         }
     }
 
@@ -216,6 +221,13 @@ enum ScriptStreams {
             let stream = try ScriptStream(.readable, controller: owner, arguments: args, context: context)
             if stream.bytes != nil { try context.setPrototype(of: owner, to: byteController) }
             try stream.start()
+        }
+        source.method("tee", length: 0) { [weak prototype = source.prototype] receiver, _ in
+            guard let prototype else { throw JSError.host("Context closed") }
+            let stream = try endpoint.stream(receiver)
+            let readable = Readable(prototype: prototype, endpoint: endpoint)
+            let branches = try StreamTee.split(stream, using: readable)
+            return try stream.context.makeArray([branches.0, branches.1])
         }
         source.method("pipeTo", length: 1) { [weak context] receiver, args in
             guard let context else { throw JSError.host("Context closed") }

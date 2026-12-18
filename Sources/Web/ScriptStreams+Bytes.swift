@@ -92,21 +92,28 @@ final class StreamBytes {
         return object.hostState as? StreamByteRequest
     }
 
-    func getRequest(_ stream: ScriptStream, prototype: JSObject) throws -> JSValue {
-        if let request { return request }
-        guard let head = pending.first else { return .null }
-        let context = try stream.context
+    /// The underlying source (script or a tee) takes the remaining byte range
+    /// and returns its backing store when it responds.
+    func takeView(in context: JSContext) throws -> JSValue? {
+        guard let head = pending.first else { return nil }
         let view = try context.makeBufferView(
             .typedArray(.uint8),
             bytes: head.bytes,
             byteOffset: head.position,
             byteLength: head.remaining
         )
-        let object = context.makeHostObject(prototype: prototype)
-        object.hostState = try StreamByteRequest(owner: stream.controller, view: view)
         // Give the source sole ownership while it fills the view. Otherwise a
         // one-byte write would copy the entire backing store on every pull.
         pending[0].bytes = []
+        return view
+    }
+
+    func getRequest(_ stream: ScriptStream, prototype: JSObject) throws -> JSValue {
+        if let request { return request }
+        let context = try stream.context
+        guard let view = try takeView(in: context) else { return .null }
+        let object = context.makeHostObject(prototype: prototype)
+        object.hostState = try StreamByteRequest(owner: stream.controller, view: view)
         request = .object(object)
         return .object(object)
     }
@@ -143,7 +150,7 @@ final class StreamBytes {
                 width: view.elementSize,
                 minimum: minimum * view.elementSize
             )
-            if stream.readClosed && pending.isEmpty {
+            if stream.readClosed && stream.reads.isEmpty {
                 try stream.deliver(promise, descriptor.result(in: context))
                 return promise.value
             }
@@ -213,11 +220,12 @@ final class StreamBytes {
         pending[0].bytes = try view.transfer()
         invalidate()
         if stream.readClosed {
-            if head.released { pending.removeFirst() }
+            // closeReadable already settled default reads. Retire all their
+            // auto-allocations when the source returns the outstanding view.
+            let descriptors = pending.dropFirst(head.released ? 1 : 0)
+            pending.removeAll()
             if stream.reader?.byob == true {
-                let descriptors = pending
                 let reads = stream.reads
-                pending.removeAll()
                 stream.reads.removeAll()
                 for (promise, descriptor) in zip(reads, descriptors) {
                     try stream.deliver(promise, descriptor.result(in: stream.context))

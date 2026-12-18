@@ -1,5 +1,18 @@
 import JavaScript
 
+extension JSContext {
+    /// Streams either schedule a job with undefined or observe a promise
+    /// already created by the stream algorithms.
+    func observeStreamPromise(
+        _ value: JSValue,
+        retaining owner: any JSReferenceHolder,
+        _ reaction: @escaping (Result<JSValue, any Error>) throws -> Void
+    ) throws {
+        if case .undefined = value { return try observePromise(value, retaining: owner, reaction) }
+        try observeNativePromise(value, retaining: owner, reaction)
+    }
+}
+
 /// The controller owns the native state. Endpoints and locks keep it alive via
 /// private slots so references from callbacks back to wrappers are traceable.
 final class ScriptStream: JSReferenceHolder {
@@ -35,6 +48,7 @@ final class ScriptStream: JSReferenceHolder {
 
     let readable: StreamStrategy
     let bytes: StreamBytes?
+    var tee: StreamTee?
     var reader: StreamReader?
     var reads: [JSHostPromise] = []
     var chunks: [StreamChunk] = []
@@ -75,6 +89,7 @@ final class ScriptStream: JSReferenceHolder {
         reads.claimStorage()
         writes.claimStorage()
         graph.visit(record: reader)
+        graph.visit(record: tee)
         graph.visit(bytes?.request)
         graph.visit(record: writer)
         for request in reads { graph.visit(request) }
@@ -96,7 +111,7 @@ final class ScriptStream: JSReferenceHolder {
         controller: JSObject,
         arguments: [JSValue],
         context: JSContext,
-        bufferedBytes: Bool = false
+        byteStream: Bool = false
     ) throws {
         self.kind = kind
         realm = context
@@ -116,7 +131,7 @@ final class ScriptStream: JSReferenceHolder {
             context: context
         )
         let source = arguments.first ?? .undefined
-        var byteMode = bufferedBytes
+        var byteMode = byteStream
         var allocation: Int?
         switch source {
         case .null, .undefined: break
@@ -196,6 +211,13 @@ final class ScriptStream: JSReferenceHolder {
     }
 
     func invoke(_ name: String, _ arguments: [JSValue]) throws -> JSValue {
+        if let tee {
+            if name == "pull" {
+                try tee.pull(from: self)
+                return .undefined
+            }
+            if name == "cancel" { return try tee.cancel(self, reason: arguments.first ?? .undefined) }
+        }
         let object = try controller
         guard let method = methods[name]?[object] else {
             if name == "transform", let value = arguments.first { try enqueue(value) }
@@ -213,6 +235,7 @@ final class ScriptStream: JSReferenceHolder {
         if let name {
             methods.removeValue(forKey: name)?[owner] = nil
         } else {
+            tee = nil
             for slot in methods.values { slot[owner] = nil }
             methods.removeAll()
         }
@@ -223,7 +246,7 @@ final class ScriptStream: JSReferenceHolder {
 
     func observe(_ value: JSValue, then reaction: @escaping Reaction) throws {
         let object = try controller
-        try context.observePromise(value, retaining: object) { [weak object] result in
+        try context.observeStreamPromise(value, retaining: object) { [weak object] result in
             if let stream = object?.hostState as? ScriptStream { try reaction(stream, result) }
         }
     }
@@ -250,7 +273,7 @@ final class ScriptStream: JSReferenceHolder {
         then reaction: ((ScriptStream) throws -> Void)? = nil
     ) throws {
         let state = try Settlement(controller, request)
-        try context.observePromise(value, retaining: state) { [weak state] result in
+        try context.observeNativePromise(value, retaining: state) { [weak state] result in
             guard let state, let stream = state.owner.hostState as? ScriptStream else { return }
             switch result {
             case .success: try stream.context.resolve(state.request, with: .undefined)

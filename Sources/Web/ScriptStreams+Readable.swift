@@ -3,7 +3,7 @@ import JavaScript
 final class StreamReader: JSReferenceHolder {
     var closed: JSHostPromise
     let byob: Bool
-    var piping = false
+    var internalRead = false
 
     func visitReferences(_ graph: inout JSReferenceGraph) {
         graph.visit(closed)
@@ -63,8 +63,8 @@ extension ScriptStream {
     }
 
     func deliver(_ request: JSHostPromise, _ value: JSValue = .undefined, done: Bool = true) throws {
-        // The pipe's internal result must not consult a script-defined Object.prototype.then.
-        if reader?.piping == true {
+        // Internal pipe and tee results must not consult Object.prototype.then.
+        if reader?.internalRead == true {
             let result = try context.frozenRecord([
                 ("done", .boolean(done)), ("value", value),
             ])
