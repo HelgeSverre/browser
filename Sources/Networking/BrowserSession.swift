@@ -182,7 +182,8 @@ public actor BrowserSession {
     /// top-level URL describes a subresource's site for cookies and prevents
     /// an HTTPS document from loading an HTTP subresource at any hop.
     /// For a form submission, `referrer` is the submitting document URL,
-    /// before applying its referrer policy.
+    /// before applying its referrer policy. An opaque initiator still has a
+    /// document URL for cookie checks but sends no referrer.
     public func fetch(
         _ url: URL,
         topLevel: URL? = nil,
@@ -192,24 +193,29 @@ public actor BrowserSession {
         secureContext: URL? = nil,
         maxBytes: Int = .max,
         inspector: NetworkLog.Source? = nil,
-        formPost: FormPost? = nil
+        formPost: FormPost? = nil,
+        opaqueInitiator: Bool = false
     ) async throws -> Response {
         // An off-site child cannot submit with the top-level document's
         // SameSite privileges, even when the action points back to that site.
+        let useInitiatorSite = formPost != nil || opaqueInitiator
         let site: URL?
-        if formPost != nil, let topLevel, referrer.flatMap(schemefulSite) != schemefulSite(topLevel) {
+        if useInitiatorSite, let topLevel,
+            referrer.flatMap(schemefulSite) != schemefulSite(topLevel)
+        {
             site = nil
         } else {
-            site = topLevel ?? (formPost == nil ? url : referrer)
+            site = topLevel ?? (useInitiatorSite ? referrer : url)
         }
+        let initiator = opaqueInitiator ? nil : referrer
         return try await request(
             url,
             site: site,
             secureContext: secureContext ?? topLevel,
             kind: topLevel == nil ? .navigation : .subresource,
             requestPolicy: requestPolicy,
-            form: formPost.map { FormRequest($0, from: referrer) },
-            referrer: referrer.map { RequestReferrer($0, policy: referrerPolicy) },
+            form: formPost.map { FormRequest($0, from: initiator) },
+            referrer: initiator.map { RequestReferrer($0, policy: referrerPolicy) },
             maxBytes: maxBytes,
             inspector: inspector
         ).response
@@ -218,30 +224,38 @@ public actor BrowserSession {
     /// Loads a top-level document with the request context established by its source.
     /// A download folder opts in to handing off attachments after the headers pass policy.
     /// Use `.initiatedBy` for a form submission to identify the submitting document.
+    /// GET navigations opt in to sending a referrer by providing its policy.
     public func navigate(
         to url: URL,
         source: NavigationSource = .direct,
         requestPolicy: ResourceRequestPolicy? = nil,
         downloadFolder: URL? = nil,
         inspector: NetworkLog.Source? = nil,
-        referrerPolicy: ReferrerPolicy = .strictOriginWhenCrossOrigin,
-        formPost: FormPost? = nil
+        referrerPolicy: ReferrerPolicy? = nil,
+        formPost: FormPost? = nil,
+        opaqueInitiator: Bool = false
     ) async throws -> Response {
-        let site: URL? =
+        // RFC 6265bis §5.2.1 uses the sandboxed document's URL for its
+        // cookie site. An opaque origin sends Origin: null and no Referer.
+        let provenance: (site: URL?, initiator: URL?) =
             switch source {
-            case .direct, .scriptReload, .userReload(.sameSite): formPost == nil ? url : nil
-            case .initiatedBy(let initiator): initiator
-            case .userReload(.crossSite): nil
+            case .direct, .scriptReload, .userReload(.sameSite): (formPost == nil ? url : nil, nil)
+            case .initiatedBy(let initiator): (initiator, opaqueInitiator ? nil : initiator)
+            case .userReload(.crossSite): (nil, nil)
             }
+        let referrer = provenance.initiator.flatMap { document -> RequestReferrer? in
+            guard formPost != nil || referrerPolicy != nil else { return nil }
+            return RequestReferrer(document, policy: referrerPolicy ?? .strictOriginWhenCrossOrigin)
+        }
         return try await request(
             url,
-            site: site,
+            site: provenance.site,
             secureContext: nil,
             kind: .navigation,
             cachePolicy: source.cachePolicy,
             requestPolicy: requestPolicy,
-            form: formPost.map { FormRequest($0, from: site) },
-            referrer: formPost == nil ? nil : site.map { RequestReferrer($0, policy: referrerPolicy) },
+            form: formPost.map { FormRequest($0, from: provenance.initiator) },
+            referrer: referrer,
             downloadFolder: downloadFolder,
             inspector: inspector
         ).response

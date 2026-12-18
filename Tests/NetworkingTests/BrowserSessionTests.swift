@@ -533,6 +533,57 @@ final class BrowserSessionTests: XCTestCase {
         }
     }
 
+    func testOpaqueFormInitiatorHidesItsAddressButKeepsItsCookieSite() async throws {
+        let session = BrowserSession(configuration: configuration())
+        let source = URL(string: "https://example.test/page?private#part")!
+        let action = URL(string: "https://example.test/send")!
+        let post = FormPost(data: Data("a=b".utf8), contentType: "application/x-www-form-urlencoded")
+        await session.setDocumentCookie("strict=1; SameSite=Strict", for: source)
+        StubURLProtocol.handler = { request in
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Origin"), "null")
+            XCTAssertNil(request.value(forHTTPHeaderField: "Referer"))
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Cookie"), "strict=1")
+            return response(request.url!, 200, [:])
+        }
+        _ = try await session.navigate(
+            to: action,
+            source: .initiatedBy(source),
+            referrerPolicy: .unsafeURL,
+            formPost: post,
+            opaqueInitiator: true
+        )
+        _ = try await session.fetch(
+            action,
+            topLevel: source,
+            referrer: source,
+            referrerPolicy: .unsafeURL,
+            formPost: post,
+            opaqueInitiator: true
+        )
+    }
+
+    func testGetNavigationRequiresAnExplicitReferrerPolicyAndNonopaqueSource() async throws {
+        let session = BrowserSession(configuration: configuration())
+        let source = URL(string: "https://example.test/page?private#part")!
+        let action = URL(string: "https://example.test/search?q=a")!
+        StubURLProtocol.handler = { request in
+            XCTAssertNil(request.value(forHTTPHeaderField: "Origin"))
+            let referrer = request.value(forHTTPHeaderField: "Referer") ?? ""
+            return response(request.url!, 200, [:], Data(referrer.utf8))
+        }
+        let ordinary = try await session.navigate(to: action, source: .initiatedBy(source))
+        XCTAssertTrue(ordinary.data.isEmpty)
+        for opaque in [false, true] {
+            let form = try await session.navigate(
+                to: action,
+                source: .initiatedBy(source),
+                referrerPolicy: .origin,
+                opaqueInitiator: opaque
+            )
+            XCTAssertEqual(String(decoding: form.data, as: UTF8.self), opaque ? "" : "https://example.test/")
+        }
+    }
+
     func testNestedFormUsesSubmitterOriginAndChecksEveryRedirect() async throws {
         let top = URL(string: "https://parent.test/home")!
         let child = URL(string: "https://child.test/page")!
