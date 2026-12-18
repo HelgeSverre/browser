@@ -136,9 +136,14 @@ final class JSParser {
         "=", "+=", "-=", "*=", "/=", "%=", "**=", "<<=", ">>=", ">>>=", "&=", "|=", "^=", "&&=", "||=", "??=",
     ]
 
-    var tokens: JSLexer
+    var tokens: JSLexer {
+        didSet { cachedCurrent = nil }
+    }
     var sourcePositions: JSParseLocations?
-    var index = 0
+    var index = 0 {
+        didSet { if index != oldValue { cachedCurrent = nil } }
+    }
+    private var cachedCurrent: JSToken?
     var state: FunctionState
     private let stackLimit: NativeStackLimit
     var lastParenthesized = (start: -1, end: -1)
@@ -317,7 +322,14 @@ final class JSParser {
 
     // MARK: Cursor
 
-    var current: JSToken { tokens[index] }
+    /// Read on demand so an error after an advance cannot mask an earlier syntax error.
+    /// Rescanning a slash or template brace only discards lookahead beyond this token.
+    var current: JSToken {
+        if let cachedCurrent { return cachedCurrent }
+        let token = tokens[index]
+        cachedCurrent = token
+        return token
+    }
 
     func peek(_ offset: Int = 1) -> JSToken.Kind {
         tokens[index + offset].kind
@@ -330,13 +342,13 @@ final class JSParser {
 
     func consume(_ value: String) -> Bool {
         guard isPunctuator(value) else { return false }
-        advance()
+        index += 1
         return true
     }
 
     func consumeKeyword(_ value: String) -> Bool {
         guard isKeyword(value) else { return false }
-        advance()
+        index += 1
         return true
     }
 

@@ -529,6 +529,15 @@ struct JavaScriptTests {
         #expect(throws: JSError.budgetExceeded("token count is larger than maximumTokens")) {
             try smallTokenBudget.evaluate("1; 'unterminated")
         }
+
+        // A duplicate binding fails before the parser needs the next token.
+        let declarationBudget = JSContext(limits: .init(maximumTokens: 4))
+        #expect(throws: JSError.syntax("'a' has already been declared")) {
+            try declarationBudget.checkSyntax("let a, a")
+        }
+        #expect(throws: JSError.budgetExceeded("token count is larger than maximumTokens")) {
+            try declarationBudget.checkSyntax("let a, b")
+        }
     }
 
     @Test("template interpolation honors configured maximumTokens")
