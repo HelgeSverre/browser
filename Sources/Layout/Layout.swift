@@ -51,7 +51,9 @@ public final class LayoutEngine {
     private let interactionCandidates: [Node]
     private var userActionMatcher: UserActionMatcher?
     private let embeddedContentProvider: EmbeddedContentProvider?
-    private let didPaint: ((CGSize, LayoutResult) -> Void)?
+    package typealias PaintObserver = (CGSize, LayoutResult) -> Void
+    /// Look up the observer at paint time so registration never invalidates layout.
+    package var paintObserver: (() -> PaintObserver?)?
     package var didPresent: ((LayoutEngine, LayoutViewport) -> Void)?
 
     package func clientBoxes(scroll: Double) -> [ObjectIdentifier: ClientBox] {
@@ -153,8 +155,7 @@ public final class LayoutEngine {
         scrollOffsets: ElementScrollOffsets = ElementScrollOffsets(),
         imageProvider: ((Node) -> DecodedImage?)? = nil,
         canvasProvider: CanvasProvider? = nil,
-        embeddedContentProvider: EmbeddedContentProvider? = nil,
-        didPaint: ((CGSize, LayoutResult) -> Void)? = nil
+        embeddedContentProvider: EmbeddedContentProvider? = nil
     ) {
         let tree = PreparedLayout(
             document,
@@ -168,20 +169,18 @@ public final class LayoutEngine {
             imageProvider: imageProvider,
             canvasProvider: canvasProvider
         )
-        self.init(tree, embeddedContentProvider: embeddedContentProvider, didPaint: didPaint)
+        self.init(tree, embeddedContentProvider: embeddedContentProvider)
     }
 
     package init(
         _ tree: PreparedLayout,
         requestFonts: ((Set<String>) -> Void)? = nil,
-        embeddedContentProvider: EmbeddedContentProvider? = nil,
-        didPaint: ((CGSize, LayoutResult) -> Void)? = nil
+        embeddedContentProvider: EmbeddedContentProvider? = nil
     ) {
         engine = tree.engine
         root = tree.root
         engine.requestFonts = requestFonts
         self.embeddedContentProvider = embeddedContentProvider
-        self.didPaint = didPaint
         // Tree order survives reflow, scrolling and changes to paint order.
         interactionCandidates = tree.root.node.flatTreeDescendants.filter(\.canReceiveInteraction)
         engine.layoutDocument(root)
@@ -230,7 +229,7 @@ public final class LayoutEngine {
         palette: SelectionPalette = .fallback,
         publishesGeometry: Bool = true
     ) -> LayoutResult {
-        let observer = publishesGeometry ? didPaint : nil
+        let observer = publishesGeometry ? paintObserver?() : nil
         let result = engine.paint(
             root,
             scroll: scroll,

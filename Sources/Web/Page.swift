@@ -277,20 +277,14 @@ public final class Page {
     ) -> LayoutEngine {
         _ = viewportDidResize(to: viewport, scale: scale, scrollbarStyle: scrollbarStyle)
         synchronizeDocument()
-        let didPaint: ((CGSize, LayoutResult) -> Void)?
-        if let observers = scripts?.intersectionObservers, observers.hasTargets {
-            didPaint = { [weak observers] viewport, result in
-                observers?.update(viewport: viewport, layout: result)
+        let layout = buildLayout(viewport: viewport, scale: scale, scrollbarStyle: scrollbarStyle)
+        // The first observer (or script realm) can appear after the first paint.
+        layout.paintObserver = { [weak self] in
+            guard let observers = self?.scripts?.intersectionObservers, observers.hasTargets else {
+                return nil
             }
-        } else {
-            didPaint = nil
+            return observers.update
         }
-        let layout = buildLayout(
-            viewport: viewport,
-            scale: scale,
-            scrollbarStyle: scrollbarStyle,
-            didPaint: didPaint
-        )
         if let clientGeometry {
             layout.didPresent = clientGeometry.didPresent
             if !inlineFrames.isEmpty {
@@ -341,8 +335,7 @@ public final class Page {
     private func buildLayout(
         viewport: CGSize,
         scale: Double,
-        scrollbarStyle: ScrollbarStyle,
-        didPaint: ((CGSize, LayoutResult) -> Void)? = nil
+        scrollbarStyle: ScrollbarStyle
     ) -> LayoutEngine {
         let target = LayoutViewport(size: viewport, scale: scale, scrollbarStyle: scrollbarStyle)
         return LayoutEngine(
@@ -354,8 +347,7 @@ public final class Page {
                     scale: scale,
                     scrollbarStyle: scrollbarStyle
                 )
-            },
-            didPaint: didPaint
+            }
         )
     }
 
@@ -889,7 +881,7 @@ public final class Page {
 
     package struct TaskUpdate: Sendable {
         package var needsLayout: Bool
-        var scrollChanged = false
+        var needsPaint = false
         package let dataAttributesChanged: Bool
         package let userActions: UserActionState
         package let focus: FocusChange?
@@ -910,8 +902,7 @@ public final class Page {
                 layout = nil
                 return true
             }
-            // A scroll or link rebase needs paint without discarding the layout.
-            let repaint = scrollChanged || history.map { $0.current?.url != sourceEntry?.url } == true
+            let repaint = needsPaint || history.map { $0.current?.url != sourceEntry?.url } == true
             guard let current = layout else { return dataAttributesChanged || repaint }
             if dataAttributesChanged {
                 switch current.updateAttributeStyles() {
@@ -1175,6 +1166,7 @@ public final class Page {
             try Task.checkCancellation()
             guard scripts === bridge else { return nil }
             bridge.needsLayout = false
+            bridge.needsPaint = false
             bridge.scrollChanged = false
             bridge.dataAttributesChanged = false
             bridge.titleChanged = false
@@ -1222,7 +1214,7 @@ public final class Page {
         return TaskUpdate(
             needsLayout: arrival != nil || scripts?.needsLayout == true || formControlsChanged
                 || measuredScroll,
-            scrollChanged: scrolled,
+            needsPaint: scrolled || scripts?.needsPaint == true,
             dataAttributesChanged: dataAttributesChanged,
             userActions: outcome.changes,
             focus: focus,

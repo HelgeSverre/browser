@@ -154,7 +154,7 @@ final class IntersectionObservers {
                         observer.targets.append(.init(node: target))
                         targetCount += 1
                         active[ObjectIdentifier(object)] = object
-                        bridge.needsLayout = true
+                        bridge.needsPaint = true
                     } else if method == "unobserve", let index {
                         observer.targets.remove(at: index)
                         targetCount -= 1
