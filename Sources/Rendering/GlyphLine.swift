@@ -150,6 +150,21 @@ enum BitmapClip: Equatable {
     }
 }
 
+extension GroupEffects {
+    var isPlainLayer: Bool { opacity == 1 && filters.isEmpty && !needsRasterization }
+}
+
+extension DrawCommand {
+    /// A single run can combine the mask and the layer composite in one
+    /// operation if the existing clip already bounds the whole layer.
+    func isolatedText(underIntegralClip clip: @autoclosure () -> CGRect?) -> DrawCommand? {
+        guard case .group(let bounds, let effects, let contents) = self, effects.isPlainLayer,
+            contents.count == 1, case .text = contents[0], let visible = clip(), bounds.contains(visible)
+        else { return nil }
+        return contents[0]
+    }
+}
+
 /// Reuse one 8-bit coverage bitmap within a software pass. Only clear and read
 /// the visible part of the current line, even if an earlier line was larger.
 struct GlyphMask {
@@ -179,7 +194,8 @@ struct GlyphMask {
         into context: CGContext,
         origin: CGPoint,
         clips: [BitmapClip],
-        opaque: Bool
+        checkOpacity: Bool,
+        isolated: Bool
     ) -> Bool {
         let bounds = line.bounds
         guard clips.allSatisfy({ $0.allowsGlyphMask(in: bounds) }) else { return false }
@@ -199,7 +215,7 @@ struct GlyphMask {
         let bytes = UnsafeMutableRawBufferPointer(start: storage, count: context.bytesPerRow * context.height)
         return bytes.withMemoryRebound(to: Raster.Pixel.self) { pixels in
             // Keep Core Graphics source-over on translucent surfaces. Check before writing.
-            if !opaque {
+            if checkOpacity {
                 for y in 0..<height {
                     let row = start + y * pitch
                     var alpha = UInt8.max
@@ -225,10 +241,12 @@ struct GlyphMask {
                 let row = start + y * pitch
                 let alpha = y * maskPitch
                 for x in 0..<width where coverage[alpha + x] > 0 {
-                    // Match the Metal glyph mask. Each contribution truncates separately.
+                    // Within a layer each contribution truncates separately.
+                    // Compositing the finished layer uses rounded source-over.
                     let a = UInt16(coverage[alpha + x])
                     let foreground = (ink &* (a + 1)) &>> 8
-                    let background = (SIMD4<UInt16>(truncatingIfNeeded: pixels[row + x]) &* (256 - a)) &>> 8
+                    let bg = SIMD4<UInt16>(truncatingIfNeeded: pixels[row + x])
+                    let background = isolated ? (bg &* (255 - a) &+ 127) / 255 : (bg &* (256 - a)) &>> 8
                     pixels[row + x] = SIMD4<UInt8>(truncatingIfNeeded: foreground &+ background)
                 }
             }
