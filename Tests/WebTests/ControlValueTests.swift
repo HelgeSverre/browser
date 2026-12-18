@@ -1,9 +1,176 @@
+import DOM
 import Foundation
 import Networking
 import Testing
 import Web
 
 @Suite struct ControlValueTests {
+    @Test func temporalConstraintsUseCalendarStepsAndPermitRangesAcrossMidnight() async throws {
+        let page = Page(
+            html: """
+                <form>
+                <input type=date min=2024-02-28 step=2 value=2024-03-01>
+                <input type=week value=2020-W53>
+                <input type=month min=2023-12 step=2 value=2024-01>
+                <input type=time min=23:00 max=01:00 value=00:15>
+                <input type=datetime-local value="2024-02-29 14:30:00.000">
+                </form>
+                <script>
+                const [date, week, month, time, local] = document.forms[0].elements;
+                const log = [date.validity.valid, week.value, month.validity.stepMismatch,
+                    time.validity.valid, local.value];
+                date.value = "2023-02-29";
+                week.value = "2021-W53";
+                time.value = "12:00";
+                log.push(date.value === "", week.value === "",
+                    time.validity.rangeUnderflow && time.validity.rangeOverflow);
+                document.title = log.join();
+                </script>
+                """,
+            url: URL(string: "https://example.org/")!
+        )
+        defer { page.close() }
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "true,2020-W53,true,true,2024-02-29T14:30,true,true,true")
+    }
+
+    @Test func patternsMatchWholeValuesAndEachEmailAddress() async throws {
+        let page = Page(
+            html: #"""
+                <form><input value=green><input type=email multiple value="a@b, c@d"></form>
+                <script>
+                const form = document.forms[0], [text, list] = form.elements;
+                const flags = text.validity;
+                text.pattern = "g|green";
+                const log = [flags.valid];
+                text.pattern = "een";
+                log.push(flags.patternMismatch, form.matches(":invalid"));
+                text.pattern = "(";
+                log.push(flags.valid);
+                text.pattern = "[\\p{Letter}--[g]]+";
+                log.push(flags.patternMismatch);
+                text.value = "";
+                list.pattern = ".@b";
+                log.push(flags.valid, list.validity.patternMismatch);
+                list.pattern = ".@[bd]";
+                log.push(form.checkValidity());
+                document.title = log.join();
+                </script>
+                """#,
+            url: URL(string: "https://example.org/")!
+        )
+        defer { page.close() }
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "true,true,true,true,true,true,true,true")
+    }
+
+    @Test(arguments: ["<input>", "<textarea></textarea>"])
+    func lengthValidityUsesTheLastUserEditInUTF16Units(_ markup: String) async throws {
+        let page = Page(
+            html: """
+                \(markup)
+                <script>
+                const field = document.querySelector("input, textarea"), state = field.validity;
+                field.minLength = 3;
+                field.oninput = () => {
+                    field.defaultValue = field.value;
+                    if (field.localName === "textarea") field.replaceChildren("replacement");
+                    const log = [state.tooShort, field.minLength, field.maxLength];
+                    field.maxLength = 1;
+                    log.push(state.tooLong);
+                    field.value = "long";
+                    log.push(state.tooLong);
+                    try { field.minLength = -2; } catch (e) { log.push(e.name); }
+                    document.title = log.join();
+                };
+                </script>
+                """,
+            url: URL(string: "https://example.org/")!
+        )
+        defer { page.close() }
+        let session = BrowserSession()
+        try await page.prepare(session: session)
+        let field = try #require(page.document.descendants.first { $0.isTextEntryControl })
+        let id = ObjectIdentifier(field)
+        for action in [
+            DocumentInput.Action.focus(id), .edit(.insert("😀", replacing: nil, composing: false), target: id),
+        ] {
+            let input = DocumentInput(documentID: ObjectIdentifier(page.document), action: action)
+            _ = try await page.runDueTask(session: session, input: input)
+        }
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "true,3,-1,true,false,IndexSizeError")
+    }
+
+    @Test func liveValiditySeparatesStoredErrorsFromEligibilityAndReset() async throws {
+        let page = Page(
+            html: #"""
+                <form><fieldset disabled><legend><input required></legend>
+                    <textarea required></textarea>
+                </fieldset></form>
+                <script>
+                const form = document.forms[0], [group, field, area] = form.elements;
+                const flags = area.validity, checks = [];
+                checks.push(flags instanceof ValidityState && flags === area.validity,
+                    !group.willValidate && field.willValidate && !area.willValidate,
+                    flags.valid && !flags.valueMissing && area.validationMessage === "");
+                group.disabled = false;
+                checks.push(flags.valueMissing && !flags.valid && area.validationMessage.length > 0);
+                area.value = "x";
+                area.setCustomValidity("bad\r\n\uD801");
+                checks.push(flags.customError && !flags.valueMissing && area.validationMessage === "bad\n\uD801");
+                area.readOnly = true;
+                checks.push(flags.customError && !flags.valid && area.checkValidity() && !area.validationMessage);
+                form.reset();
+                area.readOnly = false;
+                checks.push(flags.customError && flags.valueMissing && !area.checkValidity());
+                area.setCustomValidity("");
+                area.required = false;
+                checks.push(flags.valid && !area.validationMessage && area.matches(":valid"));
+                flags.valid = false;
+                checks.push(flags.valid && !Object.hasOwn(flags, "valid"));
+                try { new ValidityState(); } catch(e) { checks.push(e.name === "TypeError"); }
+                const getter = Object.getOwnPropertyDescriptor(ValidityState.prototype, "valid").get;
+                try { getter.call(field); } catch(e) { checks.push(e.name === "TypeError"); }
+                document.title = checks.join();
+                </script>
+                """#,
+            url: URL(string: "https://example.org/")!
+        )
+        defer { page.close() }
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "true,true,true,true,true,true,true,true,true,true,true")
+    }
+
+    @Test func validityTracksConcurrentFailuresAndTypeChanges() async throws {
+        let page = Page(
+            html: """
+                <input type=number min=1 max=5 step=2>
+                <script>
+                const field = document.querySelector("input"), flags = field.validity;
+                const checks = [flags.valid];
+                field.value = "6";
+                checks.push(flags.rangeOverflow && flags.stepMismatch && !flags.valid);
+                field.value = "-1";
+                checks.push(flags.rangeUnderflow && !flags.rangeOverflow && !flags.stepMismatch);
+                field.type = "email";
+                checks.push(!flags.rangeUnderflow && flags.typeMismatch);
+                field.value = "test@example.org";
+                checks.push(flags.valid && !flags.badInput && !flags.patternMismatch);
+                document.title = checks.join();
+                </script>
+                """,
+            url: URL(string: "https://example.org/")!
+        )
+        defer { page.close() }
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "true,true,true,true,true")
+    }
+
     @Test func nonemptyValuesRespectTheInputTypeAndNumberRange() async throws {
         let page = Page(
             html: """

@@ -278,6 +278,7 @@ public final class Page {
         self.navigationContext = navigationContext
         self.inlineFrameContext = inlineFrameContext
         self.inheritedBaseURL = inheritedBaseURL
+        document.installControlPatterns()
         document.selectorStateDidChange = { [weak self] requiresLayout in
             self?.clientGeometry?.invalidate()
             if requiresLayout { self?.formControlsChanged = true }

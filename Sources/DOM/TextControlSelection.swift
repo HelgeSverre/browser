@@ -107,7 +107,7 @@ extension Node {
         let replaced = range.clamped(to: units.indices)
         let insertion = replacement.utf16
         units.replaceSubrange(replaced, with: insertion)
-        let changed = writeControlText(DOMString(utf16: units), moveCursor: false)
+        let changed = writeControlText(DOMString(utf16: units), moveCursor: false, userEdited: mode == nil)
 
         let start = replaced.lowerBound
         let newEnd = start + insertion.count
