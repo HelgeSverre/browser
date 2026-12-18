@@ -1312,7 +1312,89 @@ final class RendererTests: XCTestCase {
                         XCTAssertTrue(try rgbaBytes(renderer.render(list, scale: scale)) == expected)
                     }
                 }
+
+                // Accumulate overlapping glyphs on clear pixels. The layer is
+                // then composited over the page with a single rounded blend.
+                for runs in [[glyphs], [glyphs, glyphs]] {
+                    let group = DrawCommand.group(
+                        bounds: CGRect(origin: .zero, size: size),
+                        effects: GroupEffects(opacity: 1),
+                        commands: runs
+                    )
+                    let isolated = coverage.indices.map { i -> UInt8 in
+                        let channel = i % 4
+                        let a = Int(coverage[i - channel + 3])
+                        func layer(_ value: UInt8) -> Int {
+                            let source = Int(value) * (a + 1) / 256
+                            return runs.count == 1 ? source : source + source * (256 - a) / 256
+                        }
+                        return UInt8(
+                            layer(ink[channel]) + (Int(background[channel]) * (255 - layer(255)) + 127) / 255
+                        )
+                    }
+                    // The glyphs extend past the rounded clip, but the inner
+                    // rectangle cuts off their ink before either corner.
+                    let rounded = DrawCommand.clip(CGRect(x: 0, y: 0, width: 24, height: 24), radius: 2)
+                    for commands: [DrawCommand] in [
+                        [fill, clip, group, .restore],
+                        [fill, rounded, clip, group, .restore, .restore],
+                    ] {
+                        let list = DisplayList(size: size, commands: commands)
+                        XCTAssertTrue(try rgbaBytes(SoftwareRenderer.render(list, scale: scale)) == isolated)
+                        if let renderer {
+                            XCTAssertTrue(try rgbaBytes(renderer.render(list, scale: scale)) == isolated)
+                        }
+                    }
+                }
             }
+        }
+    }
+
+    func testOnlyScrollableTextWithoutAnOpaqueBackingBlendsSeparately() throws {
+        let renderer = MTLCreateSystemDefaultDevice() == nil ? nil : try MetalRenderer()
+        func render(_ overflow: String, width: Int = 64, style: String = "", offset: Double = 0) throws
+            -> [UInt8]
+        {
+            let document = HTMLParser.parse("<div><span>Fig</span></div>")
+            let layout = LayoutEngine(
+                document,
+                css: """
+                    body { margin:0; background:#152637; color:#afd349; font:17px/24px Verdana }
+                    div { width:40px; overflow:\(overflow) }
+                    span { display:block; width:\(width)px }
+                    \(style)
+                    """,
+                viewport: CGSize(width: 44, height: 24),
+                images: [:],
+                fonts: [:],
+                scale: 1
+            )
+            if offset != 0 {
+                _ = layout.paint(scroll: 0)
+                let box = try XCTUnwrap(document.descendants.first { $0.tag == "div" })
+                XCTAssertEqual(
+                    layout.scroll(at: ObjectIdentifier(box), by: CGVector(dx: offset, dy: 0)),
+                    .zero
+                )
+            }
+            let list = layout.paint(scroll: 0).displayList
+            let bytes = rgbaBytes(try SoftwareRenderer.render(list))
+            if let renderer { XCTAssertTrue(try rgbaBytes(renderer.render(list)) == bytes) }
+            return bytes
+        }
+        let direct = try render("hidden")
+        XCTAssertTrue(try render("auto", width: 40) == direct)
+        XCTAssertTrue(try render("auto", style: "div { background:#152637 }") == direct)
+        XCTAssertTrue(try render("auto", style: "span { background:#152637 }") == direct)
+        let isolated = try render("auto")
+        XCTAssertFalse(isolated == direct)
+        XCTAssertTrue(try render("scroll") == isolated)
+        let shifted = try render("auto", offset: 7)
+        for row in 0..<24 {
+            let start = row * 44 * 4
+            XCTAssertTrue(
+                shifted[start..<(start + 33 * 4)].elementsEqual(isolated[(start + 7 * 4)..<(start + 40 * 4)])
+            )
         }
     }
 

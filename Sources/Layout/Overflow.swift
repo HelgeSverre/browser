@@ -79,6 +79,11 @@ extension Box {
         overflow.scrollable && !isReplaced && !isGenerated && !isInlineContainer
     }
 
+    var hasScrollableOverflow: Bool {
+        overflow.allowsWheelX && overflowExtent.width > 0
+            || overflow.allowsWheelY && overflowExtent.height > 0
+    }
+
     func resolveOverflow(offsets: ElementScrollOffsets) {
         // Line advances and child frames start at the content edge. Comparing
         // with the content size preserves the trailing padding at the far edge.
@@ -161,10 +166,7 @@ final class ScrollPort {
         self.box = box
         self.bounds = bounds
         self.parent = parent
-        acceptsWheel =
-            box.overflow.allowsWheelX && box.overflowExtent.width > 0
-            || box.overflow.allowsWheelY && box.overflowExtent.height > 0
-            || parent?.acceptsWheel == true
+        acceptsWheel = box.hasScrollableOverflow || parent?.acceptsWheel == true
         clip = parent?.clip.intersection(bounds) ?? bounds
     }
 
