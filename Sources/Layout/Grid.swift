@@ -9,9 +9,12 @@ import Foundation
 // such as `repeat()`, `minmax()`, `fit-content()`, percentages and `fr` units.
 
 extension Engine {
-    func grid(_ box: Box, width: Double, height: Double?) -> Double {
-        let columnGap = box.gap(vertical: false, basis: width)
-        let rowGap = box.gap(vertical: true, basis: height ?? width)
+    private func placeGrid(_ box: Box, width: Double?, height: Double?) -> (
+        items: [Box], placements: [GridPlacement], columns: GridTrackList, rows: GridTrackList,
+        columnGap: Double, rowGap: Double
+    ) {
+        let columnGap = box.gap(vertical: false, basis: width ?? 0)
+        let rowGap = box.gap(vertical: true, basis: height ?? width ?? 0)
         // Whitespace-only text nodes do not generate anonymous grid items,
         // including when their inherited white-space mode preserves them.
         let items = box.flow.lazy
@@ -22,7 +25,7 @@ extension Engine {
             .column,
             in: box,
             items: items,
-            basis: width,
+            basis: width ?? 0,
             available: width,
             gap: columnGap,
             minimum: areas.values.map { $0.columns.upperBound }.max() ?? 0
@@ -31,7 +34,7 @@ extension Engine {
             .row,
             in: box,
             items: items,
-            basis: height ?? width,
+            basis: height ?? width ?? 0,
             available: height,
             gap: rowGap,
             minimum: areas.values.map { $0.rows.upperBound }.max() ?? 0
@@ -45,6 +48,104 @@ extension Engine {
         )
         columnAxis.collapseEmptyTracks(placements, span: \.columns)
         rowAxis.collapseEmptyTracks(placements, span: \.rows)
+        return (items, placements, columnAxis, rowAxis, columnGap, rowGap)
+    }
+
+    /// CSS Grid §12.6–7. With indefinite space, flexible columns share the
+    /// largest fraction required by any item, including items spanning tracks.
+    func preferredGridWidth(of box: Box, width: Double, constraint: WidthConstraint) -> Double {
+        let grid = placeGrid(box, width: nil, height: nil)
+        let tracks = grid.columns.tracks
+        let gap = grid.columnGap
+        let minimum = constraint == .minContent
+        let gutters = gap * Double(max(0, grid.columns.visibleTrackCount - 1))
+        var sizes = tracks.map { track -> Double in
+            switch track {
+            case .fit: return 0
+            case .minmax(let lower, .fixed(let upper)) where constraint == .maxContent:
+                return max(gridMinimum(lower, basis: 0), upper)
+            default: return gridMinimum(track, basis: 0)
+            }
+        }
+        var fraction = 0.0
+        for index in tracks.indices {
+            if let factor = tracks[index].flexFactor, factor > 0 {
+                fraction = max(fraction, sizes[index] / max(1, factor))
+            }
+        }
+
+        var spanning: [(columns: Range<Int>, width: Double)] = []
+        var flexibleSpans: [(columns: Range<Int>, width: Double)] = []
+        for (item, placement) in zip(grid.items, grid.placements) {
+            let columns = placement.columns
+            let index = columns.lowerBound
+            let track = tracks[index]
+            if columns.count == 1, minimum ? track.hasFixedMinimum : track.isFixed { continue }
+            let useMinimum =
+                (minimum && track != .maxContent) || (columns.count == 1 && track.usesMinimumContribution)
+            let measure =
+                useMinimum
+                ? minimumIntrinsicWidth(of: item, width: width)
+                : intrinsic(item, width: width, percentagesAreAuto: true, maxContent: true)
+            let outer = max(0, measure + item.margin.horizontal).layoutUnit(.up, scale: scale)
+            if columns.count > 1 {
+                if columns.contains(where: { tracks[$0].flexFactor != nil }) {
+                    if !minimum { flexibleSpans.append((columns, outer)) }
+                } else {
+                    spanning.append((columns, outer))
+                }
+            } else if !minimum, let factor = track.flexFactor {
+                fraction = max(fraction, outer / max(1, factor))
+                if case .flex = track, factor < 1 {
+                    sizes[index] = max(
+                        sizes[index],
+                        minimumIntrinsicWidth(of: item, width: width) + item.margin.horizontal
+                    )
+                }
+            } else {
+                var limit = outer
+                switch track {
+                case .fit(let cap) where !minimum:
+                    let lower = minimumIntrinsicWidth(of: item, width: width) + item.margin.horizontal
+                    limit = max(lower, min(cap, outer))
+                case .minmax(.auto, .fixed(let cap)):
+                    // CSS Grid §6.6 limits an automatic content-based minimum
+                    // by the fixed maximum, preserving explicit size floors.
+                    if item.dimension("width", width, percentagesAreAuto: true) == nil {
+                        let lower = item.dimension("min-width", width, percentagesAreAuto: true) ?? 0
+                        limit = max(lower + item.margin.horizontal, min(cap, outer))
+                    }
+                default: break
+                }
+                sizes[index] = max(sizes[index], limit)
+            }
+        }
+        // Size intrinsic spans before using their bases in mixed flexible spans.
+        for (columns, contribution) in spanning.sorted(by: { $0.columns.count < $1.columns.count }) {
+            let recipients = columns.filter { !tracks[$0].isFixed }
+            guard !recipients.isEmpty else { continue }
+            let extra = max(0, contribution - trackSpan(sizes, range: columns, gap: gap))
+            for index in recipients { sizes[index] += extra / Double(recipients.count) }
+        }
+        guard constraint != .minContent else { return sizes.reduce(gutters, +) }
+        for (columns, contribution) in flexibleSpans {
+            let space = contribution - Double(columns.count - 1) * gap
+            fraction = max(fraction, gridFraction(sizes, tracks: tracks, in: columns, space: space))
+        }
+        for index in tracks.indices {
+            if let factor = tracks[index].flexFactor {
+                sizes[index] = max(sizes[index], fraction * factor)
+            }
+        }
+        return sizes.reduce(gutters, +)
+    }
+
+    func grid(_ box: Box, width: Double, height: Double?) -> Double {
+        let (items, placements, columnAxis, rowAxis, columnGap, rowGap) = placeGrid(
+            box,
+            width: width,
+            height: height
+        )
         let columns = columnAxis.tracks
         let rows = rowAxis.tracks
         let columnCount = columnAxis.visibleTrackCount
@@ -272,6 +373,26 @@ extension Engine {
             default: return false
             }
         }
+
+        var isFixed: Bool {
+            switch self {
+            case .fixed, .minmax(.fixed, .fixed), .collapsed: return true
+            default: return false
+            }
+        }
+
+        var hasFixedMinimum: Bool {
+            if case .minmax(.fixed, _) = self { return true }
+            return isFixed
+        }
+
+        var usesMinimumContribution: Bool {
+            switch self {
+            case .minContent, .minmax(_, .minContent), .minmax(.auto, .fixed), .minmax(.minContent, .fixed):
+                return true
+            default: return false
+            }
+        }
     }
 
     fileprivate func gridTracks(
@@ -408,14 +529,27 @@ extension Engine {
     ) {
         let used = sizes.reduce(gutters, +)
         guard used < available else { return }
-        let flexible = tracks.enumerated().compactMap { index, track -> (index: Int, factor: Double)? in
-            guard let factor = track.flexFactor, factor > 0, factor.isFinite else { return nil }
+        let unit = gridFraction(sizes, tracks: tracks, in: tracks.indices, space: available - gutters)
+        for index in tracks.indices {
+            guard let factor = tracks[index].flexFactor, factor > 0, factor.isFinite else { continue }
+            sizes[index] = max(sizes[index], unit * factor)
+        }
+    }
+
+    private func gridFraction(_ sizes: [Double], tracks: [GridTrack], in range: Range<Int>, space: Double)
+        -> Double
+    {
+        var space = space
+        let flexible = range.compactMap { index -> (index: Int, factor: Double)? in
+            guard let factor = tracks[index].flexFactor, factor > 0, factor.isFinite else {
+                space -= sizes[index]
+                return nil
+            }
             return (index, factor)
         }
-        guard !flexible.isEmpty else { return }
+        guard !flexible.isEmpty else { return 0 }
 
         // A flexible track's base is a floor for its share, not an additional cost.
-        var space = available - used + flexible.reduce(0) { $0 + sizes[$1.index] }
         var factors = flexible.reduce(0) { $0 + $1.factor }
         // Freeze the tracks with the largest minimum per fraction first. Each
         // freeze can only reduce the unit for the remaining tracks.
@@ -425,8 +559,7 @@ extension Engine {
             space -= sizes[track.index]
             factors -= track.factor
         }
-        let unit = space / max(1, factors)
-        for (index, factor) in flexible { sizes[index] = max(sizes[index], unit * factor) }
+        return max(0, space / max(1, factors))
     }
 
     fileprivate func gridUsesStretchContent(_ value: String) -> Bool {
