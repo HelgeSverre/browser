@@ -23,3 +23,9 @@ commit `678e4c5aadf1964c9e0810483e198b236394e4c6`, where repository licensing
 metadata resides. Preserve it when redistributing these extracted files.
 
 [w3c/webref]: https://github.com/w3c/webref/tree/a47e64b51954f72c781776e8bd34216540e50835
+
+The Web API inventory pins the [2026-12-18 curated Webref snapshot](https://github.com/w3c/webref/tree/8d48b3927592f2bb829c15092eececff61941e56/ed)
+separately from the generator inputs. [api.sha256](api.sha256) records the SHA-256
+digests of the original `index.json` and all 353 parsed IDL files it references.
+Paths are relative to `ed/`. The inventory verifies the local cache before each run
+and downloads missing files only on explicit request.

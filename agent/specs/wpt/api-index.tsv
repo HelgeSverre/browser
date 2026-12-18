@@ -1,0 +1,800 @@
+revision	67800dc28b488f37022d30fcc34dec51121f2398
+directory	FileAPI
+directory	IndexedDB
+directory	WebCryptoAPI
+directory	WebCryptoAPI/modern-algos
+directory	WebCryptoAPI/secure-curves
+directory	accelerometer
+directory	accname
+directory	ambient-light
+directory	animation-worklet
+directory	audio-output
+directory	autoplay-policy-detection
+directory	background-fetch
+directory	background-sync
+directory	badging
+directory	battery-status
+directory	beacon
+directory	captured-mouse-events
+directory	clipboard-apis
+directory	close-watcher
+directory	compat
+directory	compute-pressure
+directory	console
+directory	content-index
+directory	content-security-policy
+directory	content-security-policy/embedded-enforcement
+directory	cookiestore
+directory	core-aam
+directory	cors
+directory	credential-management
+directory	css/css-anchor-position
+directory	css/css-animations
+directory	css/css-cascade
+directory	css/css-color
+directory	css/css-conditional
+directory	css/css-contain
+directory	css/css-counter-styles
+directory	css/css-font-loading
+directory	css/css-fonts
+directory	css/css-highlight-api
+directory	css/css-images
+directory	css/css-layout-api
+directory	css/css-masking
+directory	css/css-mixins
+directory	css/css-nesting
+directory	css/css-overscroll-behavior
+directory	css/css-paint-api
+directory	css/css-parser-api
+directory	css/css-properties-values-api
+directory	css/css-pseudo
+directory	css/css-scroll-snap
+directory	css/css-shadow
+directory	css/css-sizing
+directory	css/css-transitions
+directory	css/css-typed-om
+directory	css/css-view-transitions
+directory	css/css-viewport
+directory	css/cssom
+directory	css/cssom-view
+directory	css/filter-effects
+directory	css/geometry
+directory	css/mediaqueries
+directory	custom-elements
+directory	deprecation-reporting
+directory	device-posture
+directory	document-picture-in-picture
+directory	dom
+directory	dpub-aam
+directory	dpub-aria
+directory	encoding
+directory	encrypted-media
+directory	entries-api
+directory	eventsource
+directory	fenced-frame
+directory	fetch
+directory	fetch/local-network-access
+directory	file-system-access
+directory	font-access
+directory	fs
+directory	fullscreen
+directory	gamepad
+directory	generic-sensor
+directory	graphics-aam
+directory	graphics-aria
+directory	gyroscope
+directory	hr-time
+directory	html
+directory	html-aam
+directory	html-media-capture
+directory	idle-detection
+directory	imagebitmap-renderingcontext
+directory	import-maps
+directory	input-device-capabilities
+directory	input-events
+directory	installedapp
+directory	intersection-observer
+directory	intervention-reporting
+directory	is-input-pending
+directory	js-self-profiling
+directory	keyboard-lock
+directory	keyboard-map
+directory	largest-contentful-paint
+directory	layout-instability
+directory	long-animation-frame
+directory	magnetometer
+directory	managed
+directory	mathml
+directory	measure-memory
+directory	media-capabilities
+directory	media-playback-quality
+directory	media-source
+directory	mediacapture-extensions
+directory	mediacapture-fromelement
+directory	mediacapture-image
+directory	mediacapture-insertable-streams
+directory	mediacapture-record
+directory	mediacapture-streams
+directory	mediasession
+directory	mst-content-hint
+directory	navigation-api
+directory	navigation-timing
+directory	netinfo
+directory	notifications
+directory	orientation-event
+directory	orientation-sensor
+directory	page-lifecycle
+directory	paint-timing
+directory	payment-request
+directory	performance-timeline
+directory	periodic-background-sync
+directory	permissions
+directory	permissions-policy
+directory	permissions-request
+directory	permissions-revoke
+directory	picture-in-picture
+directory	pointerevents
+directory	pointerlock
+directory	presentation-api
+directory	proximity
+directory	push-api
+directory	referrer-policy
+directory	remote-playback
+directory	reporting
+directory	requestidlecallback
+directory	resize-observer
+directory	resource-timing
+directory	savedata
+directory	scheduler
+directory	screen-capture
+directory	screen-orientation
+directory	screen-wake-lock
+directory	scroll-animations
+directory	scroll-to-text-fragment
+directory	secure-payment-confirmation
+directory	selection
+directory	server-timing
+directory	service-workers
+directory	shadow-dom
+directory	shape-detection
+directory	speculation-rules
+directory	speculation-rules/prerender
+directory	storage
+directory	storage-access-api
+directory	storage/buckets
+directory	streams
+directory	subresource-integrity
+directory	svg
+directory	svg-aam
+directory	touch-events
+directory	trust-tokens
+directory	trusted-types
+directory	ua-client-hints
+directory	uievents
+directory	url
+directory	urlpattern
+directory	user-timing
+directory	vibration
+directory	video-rvfc
+directory	wai-aria
+directory	wasm/jsapi
+directory	wasm/webapi
+directory	web-animations
+directory	web-based-payment-handler
+directory	web-extensions
+directory	web-locks
+directory	web-nfc
+directory	web-otp
+directory	web-share
+directory	webaudio
+directory	webauthn
+directory	webcodecs
+directory	webdriver
+directory	webdriver/tests/classic/external/webauthn
+directory	webidl
+directory	webmessaging
+directory	webmidi
+directory	webrtc
+directory	webrtc-encoded-transform
+directory	webrtc-extensions
+directory	webrtc-ice
+directory	webrtc-identity
+directory	webrtc-priority
+directory	webrtc-stats
+directory	webrtc-svc
+directory	websockets
+directory	webstorage
+directory	webtransport
+directory	webvtt
+directory	webxr
+directory	webxr/anchors
+directory	webxr/ar-module
+directory	webxr/dom-overlay
+directory	webxr/gamepads-module
+directory	webxr/hand-input
+directory	webxr/hit-test
+directory	webxr/layers
+directory	webxr/plane-detection
+directory	window-management
+directory	workers
+directory	worklets
+directory	x-frame-options
+directory	xhr
+harness	FileAPI/idlharness-manual.html	FileAPI
+harness	FileAPI/idlharness.any.js	FileAPI
+harness	FileAPI/idlharness.html	FileAPI
+harness	FileAPI/idlharness.worker.js	FileAPI
+harness	IndexedDB/idlharness.any.js	IndexedDB
+harness	WebCryptoAPI/idlharness.https.any.js	webcrypto
+harness	WebCryptoAPI/modern-algos/idlharness.https.any.js	webcrypto-modern-algos
+harness	WebCryptoAPI/secure-curves/idlharness.https.any.js	webcrypto-secure-curves
+harness	accelerometer/idlharness.https.window.js	accelerometer
+harness	ambient-light/idlharness.https.window.js	ambient-light
+harness	animation-worklet/idlharness.any.js	css-animation-worklet
+harness	audio-output/idlharness.https.window.js	audio-output
+harness	audio-session/idlharness.window.js	audio-session
+harness	autoplay-policy-detection/idlharness.window.js	autoplay-detection
+harness	background-fetch/idlharness.https.any.js	background-fetch
+harness	background-sync/idlharness.https.any.js	background-sync
+harness	badging/idlharness.https.any.js	badging
+harness	battery-status/idlharness.https.window.js	battery-status
+harness	beacon/idlharness.any.js	beacon
+harness	bluetooth/bidi/idl/idlharness.tentative.https.window.js	bluetooth
+harness	captured-mouse-events/idlharness.https.window.js	captured-mouse-events.tentative
+harness	clipboard-apis/idlharness.https.window.js	clipboard-apis
+harness	compat/idlharness.window.js	compat
+harness	compression/idlharness.https.any.js	compression
+harness	compute-pressure/idlharness.https.any.js	compute-pressure
+harness	console/idlharness.any.js	console
+harness	content-index/idlharness.https.any.js	content-index
+harness	content-security-policy/embedded-enforcement/idlharness.window.js	csp-embedded-enforcement
+harness	content-security-policy/securitypolicyviolation/idlharness.window.js	CSP
+harness	cookiestore/idlharness.https.any.js	cookiestore
+harness	credential-management/idlharness.https.window.js	credential-management
+harness	css/css-anchor-position/idlharness.html	css-anchor-position
+harness	css/css-animations/idlharness.html	css-animations
+harness	css/css-cascade/idlharness.html	css-cascade	css-cascade-6
+harness	css/css-conditional/container-queries/idlharness.html	css-conditional-5
+harness	css/css-conditional/idlharness.html	css-conditional
+harness	css/css-counter-styles/idlharness.html	css-counter-styles
+harness	css/css-font-loading/idlharness.https.html	css-font-loading
+harness	css/css-fonts/idlharness.html	css-fonts-5	css-fonts
+harness	css/css-highlight-api/idlharness.window.js	css-highlight-api
+harness	css/css-images/idlharness.html	css-images-4
+harness	css/css-masking/idlharness.html	css-masking
+harness	css/css-paint-api/idlharness.html	css-paint-api
+harness	css/css-parser-api/idlharness.html	css-parser-api
+harness	css/css-properties-values-api/idlharness.html	css-properties-values-api
+harness	css/css-pseudo/idlharness.html	css-pseudo
+harness	css/css-shadow/idlharness.html	css-shadow
+harness	css/css-transitions/idlharness-2.html	css-transitions-2
+harness	css/css-transitions/idlharness.html	css-transitions
+harness	css/css-typed-om/idlharness.html	css-typed-om
+harness	css/css-view-transitions/idlharness.html	css-view-transitions
+harness	css/cssom-view/idlharness.html	cssom-view
+harness	css/cssom/idlharness.html	cssom
+harness	css/filter-effects/idlharness.any.js	filter-effects
+harness	css/geometry/idlharness.any.js	geometry
+harness	deprecation-reporting/idlharness.any.js	deprecation-reporting
+harness	device-memory/idlharness.https.any.js	device-memory
+harness	device-posture/idlharness.https.window.js	device-posture
+harness	dom/idlharness.any.js	dom
+harness	dom/idlharness.window.js	dom	fullscreen
+harness	dom/observable/tentative/idlharness.html	observable.tentative
+harness	element-timing/idlharness.window.js	element-timing
+harness	encoding/idlharness.any.js	encoding
+harness	encrypted-media/idlharness.https.html	encrypted-media
+harness	entries-api/idlharness-manual.window.js	entries-api
+harness	entries-api/idlharness.window.js	entries-api
+harness	event-timing/idlharness.any.js	event-timing
+harness	event-timing/idlharness.window.js	event-timing
+harness	eyedropper/idlharness.https.window.js	eyedropper-api
+harness	fetch/api/idlharness.https.any.js	fetch
+harness	file-system-access/idlharness.https.any.js	file-system-access
+harness	fs/idlharness.https.any.js	fs
+harness	fullscreen/idlharness.window.js	fullscreen
+harness	gamepad/idlharness-manual.html	gamepad
+harness	gamepad/idlharness.window.js	gamepad
+harness	generic-sensor/idlharness.https.window.js	generic-sensor
+harness	geolocation/idlharness.https.window.js	geolocation
+harness	gpc/idlharness.any.js	gpc
+harness	gyroscope/idlharness.https.window.js	gyroscope
+harness	hr-time/idlharness.any.js	hr-time
+harness	html-media-capture/idlharness.window.js	html-media-capture
+harness	html/dom/idlharness.any.js	html
+harness	html/dom/idlharness.https.html	html
+harness	html/semantics/embedded-content/the-persistentwidget-element/tentative/idlharness.window.js	persistent-widgets.tentative
+harness	html/semantics/interestfor/idlharness.tentative.html	interest-invokers.tentative
+harness	html/semantics/menu/tentative/idlharness.https.html	html-menu-elements.tentative
+harness	html/semantics/permission-element/camera/idlharness.window.js	camera-element.tentative
+harness	html/semantics/permission-element/geolocation-element/idlharness.tentative.window.js	geolocation-element.tentative
+harness	html/semantics/permission-element/microphone/idlharness.window.js	microphone-element.tentative
+harness	html/semantics/permission-element/usermedia/idlharness.window.js	usermedia-element.tentative	geolocation-element.tentative
+unresolved	idle-detection/idlharness-worker.https.window.js
+harness	idle-detection/idlharness.https.window.js	idle-detection
+harness	idle-detection/resources/idlharness-worker.js	idle-detection
+harness	input-device-capabilities/idlharness.window.js	input-device-capabilities
+harness	input-events/idlharness.window.js	input-events
+harness	installedapp/idlharness.https.window.js	get-installed-related-apps
+interface	interfaces/ANGLE_instanced_arrays.idl
+interface	interfaces/CSP.idl
+interface	interfaces/EXT_blend_minmax.idl
+interface	interfaces/EXT_clip_control.idl
+interface	interfaces/EXT_color_buffer_float.idl
+interface	interfaces/EXT_color_buffer_half_float.idl
+interface	interfaces/EXT_conservative_depth.idl
+interface	interfaces/EXT_depth_clamp.idl
+interface	interfaces/EXT_disjoint_timer_query.idl
+interface	interfaces/EXT_disjoint_timer_query_webgl2.idl
+interface	interfaces/EXT_float_blend.idl
+interface	interfaces/EXT_frag_depth.idl
+interface	interfaces/EXT_polygon_offset_clamp.idl
+interface	interfaces/EXT_render_snorm.idl
+interface	interfaces/EXT_sRGB.idl
+interface	interfaces/EXT_shader_texture_lod.idl
+interface	interfaces/EXT_texture_compression_bptc.idl
+interface	interfaces/EXT_texture_compression_rgtc.idl
+interface	interfaces/EXT_texture_filter_anisotropic.idl
+interface	interfaces/EXT_texture_mirror_clamp_to_edge.idl
+interface	interfaces/EXT_texture_norm16.idl
+interface	interfaces/FileAPI.idl
+interface	interfaces/IndexedDB.idl
+interface	interfaces/KHR_parallel_shader_compile.idl
+interface	interfaces/NV_shader_noperspective_interpolation.idl
+interface	interfaces/OES_draw_buffers_indexed.idl
+interface	interfaces/OES_element_index_uint.idl
+interface	interfaces/OES_fbo_render_mipmap.idl
+interface	interfaces/OES_sample_variables.idl
+interface	interfaces/OES_shader_multisample_interpolation.idl
+interface	interfaces/OES_standard_derivatives.idl
+interface	interfaces/OES_texture_float.idl
+interface	interfaces/OES_texture_float_linear.idl
+interface	interfaces/OES_texture_half_float.idl
+interface	interfaces/OES_texture_half_float_linear.idl
+interface	interfaces/OES_vertex_array_object.idl
+interface	interfaces/OVR_multiview2.idl
+interface	interfaces/SVG.idl
+interface	interfaces/WEBGL_blend_equation_advanced_coherent.idl
+interface	interfaces/WEBGL_blend_func_extended.idl
+interface	interfaces/WEBGL_clip_cull_distance.idl
+interface	interfaces/WEBGL_color_buffer_float.idl
+interface	interfaces/WEBGL_compressed_texture_astc.idl
+interface	interfaces/WEBGL_compressed_texture_etc.idl
+interface	interfaces/WEBGL_compressed_texture_etc1.idl
+interface	interfaces/WEBGL_compressed_texture_pvrtc.idl
+interface	interfaces/WEBGL_compressed_texture_s3tc.idl
+interface	interfaces/WEBGL_compressed_texture_s3tc_srgb.idl
+interface	interfaces/WEBGL_debug_renderer_info.idl
+interface	interfaces/WEBGL_debug_shaders.idl
+interface	interfaces/WEBGL_depth_texture.idl
+interface	interfaces/WEBGL_draw_buffers.idl
+interface	interfaces/WEBGL_draw_instanced_base_vertex_base_instance.idl
+interface	interfaces/WEBGL_lose_context.idl
+interface	interfaces/WEBGL_multi_draw.idl
+interface	interfaces/WEBGL_multi_draw_instanced_base_vertex_base_instance.idl
+interface	interfaces/WEBGL_polygon_mode.idl
+interface	interfaces/WEBGL_provoking_vertex.idl
+interface	interfaces/WEBGL_render_shared_exponent.idl
+interface	interfaces/WEBGL_shader_pixel_local_storage.idl
+interface	interfaces/WEBGL_stencil_texturing.idl
+interface	interfaces/accelerometer.idl
+interface	interfaces/ambient-light.idl
+interface	interfaces/anchors.idl
+interface	interfaces/animation-triggers.idl
+interface	interfaces/anonymous-iframe.idl
+interface	interfaces/attribution.idl
+interface	interfaces/audio-output.idl
+interface	interfaces/audio-session.idl
+interface	interfaces/autofill-event.idl
+interface	interfaces/autoplay-detection.idl
+interface	interfaces/background-fetch.idl
+interface	interfaces/background-sync.idl
+interface	interfaces/badging.idl
+interface	interfaces/battery-status.idl
+interface	interfaces/beacon.idl
+interface	interfaces/bluetooth-scanning.idl
+interface	interfaces/bluetooth.idl
+interface	interfaces/body-tracking.idl
+interface	interfaces/camera-element.tentative.idl
+interface	interfaces/capture-handle-identity.idl
+interface	interfaces/captured-mouse-events.idl
+interface	interfaces/captured-mouse-events.tentative.idl
+interface	interfaces/clipboard-apis.idl
+interface	interfaces/compat.idl
+interface	interfaces/compression.idl
+interface	interfaces/compute-pressure.idl
+interface	interfaces/connection-allowlists.idl
+interface	interfaces/console.idl
+interface	interfaces/contact-picker.idl
+interface	interfaces/container-timing.idl
+interface	interfaces/content-index.idl
+interface	interfaces/cookiestore.idl
+interface	interfaces/cpu-performance.idl
+interface	interfaces/crash-reporting.idl
+interface	interfaces/credential-management.idl
+interface	interfaces/cross-origin-storage.idl
+interface	interfaces/csp-embedded-enforcement.idl
+interface	interfaces/csp-next.idl
+interface	interfaces/css-anchor-position.idl
+interface	interfaces/css-animation-worklet.idl
+interface	interfaces/css-animations-2.idl
+interface	interfaces/css-animations.idl
+interface	interfaces/css-cascade-6.idl
+interface	interfaces/css-cascade.idl
+interface	interfaces/css-color-5.idl
+interface	interfaces/css-conditional-5.idl
+interface	interfaces/css-conditional.idl
+interface	interfaces/css-contain.idl
+interface	interfaces/css-counter-styles.idl
+interface	interfaces/css-font-loading.idl
+interface	interfaces/css-fonts-5.idl
+interface	interfaces/css-fonts.idl
+interface	interfaces/css-highlight-api.idl
+interface	interfaces/css-images-4.idl
+interface	interfaces/css-layout-api.idl
+interface	interfaces/css-masking.idl
+interface	interfaces/css-mixins.idl
+interface	interfaces/css-nav.idl
+interface	interfaces/css-nesting.idl
+interface	interfaces/css-overscroll.idl
+interface	interfaces/css-paint-api.idl
+interface	interfaces/css-parser-api.idl
+interface	interfaces/css-properties-values-api.idl
+interface	interfaces/css-pseudo.idl
+interface	interfaces/css-regions.idl
+interface	interfaces/css-scroll-snap-2.idl
+interface	interfaces/css-shadow.idl
+interface	interfaces/css-sizing-4.idl
+interface	interfaces/css-transitions-2.idl
+interface	interfaces/css-transitions.idl
+interface	interfaces/css-typed-om.idl
+interface	interfaces/css-view-transitions.idl
+interface	interfaces/css-viewport.idl
+interface	interfaces/cssom-view.idl
+interface	interfaces/cssom.idl
+interface	interfaces/datacue.idl
+interface	interfaces/deprecation-reporting.idl
+interface	interfaces/device-attributes.idl
+interface	interfaces/device-memory.idl
+interface	interfaces/device-posture.idl
+interface	interfaces/digital-credentials.idl
+interface	interfaces/digital-goods.idl
+interface	interfaces/document-load-promises.tentative.idl
+interface	interfaces/document-picture-in-picture.idl
+interface	interfaces/dom.idl
+interface	interfaces/edit-context.idl
+interface	interfaces/element-capture.idl
+interface	interfaces/element-timing.idl
+interface	interfaces/encoding.idl
+interface	interfaces/encrypted-media.idl
+interface	interfaces/entries-api.idl
+interface	interfaces/event-timing.idl
+interface	interfaces/eyedropper-api.idl
+interface	interfaces/fedcm.idl
+interface	interfaces/fenced-frame.idl
+interface	interfaces/fetch.idl
+interface	interfaces/fido-client-to-authenticator-protocol.idl
+interface	interfaces/file-system-access.idl
+interface	interfaces/filter-effects.idl
+interface	interfaces/font-metrics-api.idl
+interface	interfaces/fs.idl
+interface	interfaces/fullscreen.idl
+interface	interfaces/gamepad.idl
+interface	interfaces/generic-sensor.idl
+interface	interfaces/geolocation-element.idl
+interface	interfaces/geolocation-element.tentative.idl
+interface	interfaces/geolocation.idl
+interface	interfaces/geometry.idl
+interface	interfaces/get-installed-related-apps.idl
+interface	interfaces/gpc.idl
+interface	interfaces/gyroscope.idl
+interface	interfaces/handwriting-recognition.idl
+interface	interfaces/hid.idl
+interface	interfaces/hr-time.idl
+interface	interfaces/html-media-capture.idl
+interface	interfaces/html-menu-elements.tentative.idl
+interface	interfaces/html.idl
+interface	interfaces/idle-detection.idl
+interface	interfaces/image-capture.idl
+interface	interfaces/image-resource.idl
+interface	interfaces/ink-enhancement.idl
+interface	interfaces/input-device-capabilities.idl
+interface	interfaces/input-events.idl
+interface	interfaces/install-element.idl
+interface	interfaces/interest-invokers.tentative.idl
+interface	interfaces/intersection-observer.idl
+interface	interfaces/intervention-reporting.idl
+interface	interfaces/is-input-pending.idl
+interface	interfaces/js-self-profiling.idl
+interface	interfaces/keyboard-lock.idl
+interface	interfaces/keyboard-map.idl
+interface	interfaces/largest-contentful-paint.idl
+interface	interfaces/layout-instability.idl
+interface	interfaces/local-font-access.idl
+interface	interfaces/local-network-access.idl
+interface	interfaces/login-status.idl
+interface	interfaces/long-animation-frames.idl
+interface	interfaces/longtasks.idl
+interface	interfaces/magnetometer.idl
+interface	interfaces/managed-configuration.idl
+interface	interfaces/manifest-incubations.idl
+interface	interfaces/mathml-core.idl
+interface	interfaces/media-capabilities.idl
+interface	interfaces/media-playback-quality.idl
+interface	interfaces/media-source.idl
+interface	interfaces/mediacapture-automation.idl
+interface	interfaces/mediacapture-extensions.idl
+interface	interfaces/mediacapture-fromelement.idl
+interface	interfaces/mediacapture-handle-actions.idl
+interface	interfaces/mediacapture-region.idl
+interface	interfaces/mediacapture-streams.idl
+interface	interfaces/mediacapture-surface-control.idl
+interface	interfaces/mediacapture-transform.idl
+interface	interfaces/mediacapture-viewport.idl
+interface	interfaces/mediaqueries-5.idl
+interface	interfaces/mediasession.idl
+interface	interfaces/mediastream-recording.idl
+interface	interfaces/microphone-element.tentative.idl
+interface	interfaces/model-element.idl
+interface	interfaces/mst-content-hint.idl
+interface	interfaces/navigation-timing.idl
+interface	interfaces/netinfo.idl
+interface	interfaces/notifications.idl
+interface	interfaces/observable.idl
+interface	interfaces/observable.tentative.idl
+interface	interfaces/orientation-event.idl
+interface	interfaces/orientation-sensor.idl
+interface	interfaces/page-lifecycle.idl
+interface	interfaces/paint-timing.idl
+interface	interfaces/parakeet.tentative.idl
+interface	interfaces/payment-request.idl
+interface	interfaces/performance-measure-memory.idl
+interface	interfaces/performance-timeline.idl
+interface	interfaces/periodic-background-sync.idl
+interface	interfaces/permissions-policy.idl
+interface	interfaces/permissions-request.idl
+interface	interfaces/permissions-revoke.idl
+interface	interfaces/permissions.idl
+interface	interfaces/persistent-widgets.tentative.idl
+interface	interfaces/picture-in-picture.idl
+interface	interfaces/pointer-animations.idl
+interface	interfaces/pointerevents.idl
+interface	interfaces/pointerlock.idl
+interface	interfaces/portals.idl
+interface	interfaces/prefer-current-tab.idl
+interface	interfaces/prerendering-revamped.idl
+interface	interfaces/presentation-api.idl
+interface	interfaces/private-click-measurement.idl
+interface	interfaces/prompt-api.idl
+interface	interfaces/proofreader-api.idl
+interface	interfaces/proximity.idl
+interface	interfaces/push-api.idl
+interface	interfaces/raw-camera-access.idl
+interface	interfaces/real-world-meshing.idl
+interface	interfaces/referrer-policy.idl
+interface	interfaces/remote-playback.idl
+interface	interfaces/reporting.idl
+interface	interfaces/requestidlecallback.idl
+interface	interfaces/resize-observer.idl
+interface	interfaces/resource-timing.idl
+interface	interfaces/saa-non-cookie-storage.idl
+interface	interfaces/savedata.idl
+interface	interfaces/scheduling-apis.idl
+interface	interfaces/screen-capture.idl
+interface	interfaces/screen-orientation.idl
+interface	interfaces/screen-wake-lock.idl
+interface	interfaces/scroll-animations.idl
+interface	interfaces/scroll-to-text-fragment.idl
+interface	interfaces/secure-payment-confirmation.idl
+interface	interfaces/selection-api.idl
+interface	interfaces/serial.idl
+interface	interfaces/server-timing.idl
+interface	interfaces/service-workers.idl
+interface	interfaces/shape-detection-api.idl
+interface	interfaces/soft-navigations.idl
+interface	interfaces/speech-api.idl
+interface	interfaces/sri.idl
+interface	interfaces/storage-access.idl
+interface	interfaces/storage-buckets.idl
+interface	interfaces/storage.idl
+interface	interfaces/streams.idl
+interface	interfaces/sub-apps.tentative.idl
+interface	interfaces/svg-animations.idl
+interface	interfaces/svg-paths.idl
+interface	interfaces/testutils.idl
+interface	interfaces/text-detection-api.idl
+interface	interfaces/touch-events.idl
+interface	interfaces/translation-api.idl
+interface	interfaces/trust-token-api.idl
+interface	interfaces/trusted-types.idl
+interface	interfaces/ua-client-hints.idl
+interface	interfaces/uievents.idl
+interface	interfaces/url.idl
+interface	interfaces/urlpattern.idl
+interface	interfaces/usb.idl
+interface	interfaces/user-timing.idl
+interface	interfaces/usermedia-element.tentative.idl
+interface	interfaces/vibration.idl
+interface	interfaces/video-rvfc.idl
+interface	interfaces/virtual-keyboard.idl
+interface	interfaces/virtual-keyboard.tentative.idl
+interface	interfaces/wai-aria.idl
+interface	interfaces/wasm-js-api.idl
+interface	interfaces/wasm-web-api.idl
+interface	interfaces/web-animations-2.idl
+interface	interfaces/web-animations.idl
+interface	interfaces/web-app-launch.idl
+interface	interfaces/web-based-payment-handler.idl
+interface	interfaces/web-locks.idl
+interface	interfaces/web-nfc.idl
+interface	interfaces/web-otp.idl
+interface	interfaces/web-share.idl
+interface	interfaces/webaudio.idl
+interface	interfaces/webauthn.idl
+interface	interfaces/webcodecs-aac-codec-registration.idl
+interface	interfaces/webcodecs-av1-codec-registration.idl
+interface	interfaces/webcodecs-avc-codec-registration.idl
+interface	interfaces/webcodecs-flac-codec-registration.idl
+interface	interfaces/webcodecs-hevc-codec-registration.idl
+interface	interfaces/webcodecs-opus-codec-registration.idl
+interface	interfaces/webcodecs-vp9-codec-registration.idl
+interface	interfaces/webcodecs.idl
+interface	interfaces/webcrypto-modern-algos.idl
+interface	interfaces/webcrypto-secure-curves.idl
+interface	interfaces/webcrypto.idl
+interface	interfaces/webdriver.idl
+interface	interfaces/webextensions-browser-global.idl
+interface	interfaces/webextensions.idl
+interface	interfaces/webgl1.idl
+interface	interfaces/webgl2.idl
+interface	interfaces/webgpu.idl
+interface	interfaces/webidl.idl
+interface	interfaces/webmcp.idl
+interface	interfaces/webmidi.idl
+interface	interfaces/webnn.idl
+interface	interfaces/webrtc-encoded-transform.idl
+interface	interfaces/webrtc-extensions.idl
+interface	interfaces/webrtc-ice.idl
+interface	interfaces/webrtc-identity.idl
+interface	interfaces/webrtc-priority.idl
+interface	interfaces/webrtc-stats.idl
+interface	interfaces/webrtc-svc.idl
+interface	interfaces/webrtc.idl
+interface	interfaces/websockets.idl
+interface	interfaces/webtransport.idl
+interface	interfaces/webvtt.idl
+interface	interfaces/webxr-ar-module.idl
+interface	interfaces/webxr-depth-sensing.idl
+interface	interfaces/webxr-dom-overlays.idl
+interface	interfaces/webxr-gamepads-module.idl
+interface	interfaces/webxr-hand-input.idl
+interface	interfaces/webxr-hit-test.idl
+interface	interfaces/webxr-lighting-estimation.idl
+interface	interfaces/webxr-plane-detection.idl
+interface	interfaces/webxr-webgpu-binding.idl
+interface	interfaces/webxr.idl
+interface	interfaces/webxrlayers.idl
+interface	interfaces/window-controls-overlay.idl
+interface	interfaces/window-management.idl
+interface	interfaces/writing-assistance-apis.idl
+interface	interfaces/xhr.idl
+harness	intersection-observer/idlharness.window.js	intersection-observer
+harness	intervention-reporting/idlharness.any.js	intervention-reporting
+harness	is-input-pending/idlharness.window.js	is-input-pending
+harness	js-self-profiling/idlharness.https.html	js-self-profiling
+harness	keyboard-lock/idlharness.https.window.js	keyboard-lock
+harness	keyboard-map/idlharness.https.window.js	keyboard-map
+harness	largest-contentful-paint/idlharness.html	largest-contentful-paint
+harness	layout-instability/idlharness.html	layout-instability
+harness	longtask-timing/idlharness.window.js	longtasks
+harness	magnetometer/idlharness.https.window.js	magnetometer
+harness	mathml/idlharness.window.js	mathml-core
+harness	measure-memory/idlharness.window.js	performance-measure-memory
+harness	media-capabilities/idlharness.any.js	media-capabilities
+harness	media-playback-quality/idlharness.window.js	media-playback-quality
+harness	media-source/idlharness.any.js	media-source
+harness	mediacapture-fromelement/idlharness.window.js	mediacapture-fromelement
+harness	mediacapture-image/idlharness.https.window.js	image-capture
+harness	mediacapture-insertable-streams/idlharness.any.js	mediacapture-transform
+harness	mediacapture-record/idlharness.window.js	mediastream-recording
+harness	mediacapture-streams/idlharness.https.window.js	mediacapture-streams
+harness	mediasession/idlharness.window.js	mediasession
+harness	mst-content-hint/idlharness.window.js	mst-content-hint
+harness	navigation-timing/idlharness.window.js	navigation-timing	hr-time
+harness	netinfo/idlharness.any.js	netinfo
+harness	notifications/idlharness.https.any.js	notifications
+harness	orientation-event/idlharness.https.window.js	orientation-event
+harness	orientation-sensor/idlharness.https.window.js	orientation-sensor
+harness	page-lifecycle/idlharness.html	page-lifecycle
+harness	paint-timing/idlharness.window.js	paint-timing
+harness	payment-request/idlharness.https.window.js	payment-request
+harness	performance-timeline/idlharness.any.js	performance-timeline
+harness	periodic-background-sync/idlharness.https.any.js	periodic-background-sync
+harness	permissions-policy/idlharness.window.js	permissions-policy
+harness	permissions-request/idlharness.any.js	permissions-request
+harness	permissions-revoke/idlharness.any.js	permissions-revoke
+harness	permissions/idlharness.any.js	permissions
+harness	picture-in-picture/idlharness.window.js	picture-in-picture
+harness	pointerevents/idlharness.https.window.js	pointerevents
+harness	pointerlock/idlharness.window.js	pointerlock
+unresolved	presentation-api/controlling-ua/idlharness.https.html
+unresolved	presentation-api/receiving-ua/idlharness-manual.https.html
+unresolved	presentation-api/receiving-ua/support/idlharness_receiving-ua.html
+harness	private-click-measurement/idlharness.window.js	private-click-measurement
+harness	proximity/idlharness.https.window.js	proximity
+harness	push-api/idlharness.https.any.js	push-api
+harness	remote-playback/idlharness.window.js	remote-playback
+harness	reporting/idlharness.any.js	reporting
+harness	requestidlecallback/idlharness.window.js	requestidlecallback
+harness	resize-observer/idlharness.window.js	resize-observer
+harness	resource-timing/idlharness.any.js	resource-timing
+harness	savedata/idlharness.any.js	savedata
+harness	screen-capture/idlharness.https.window.js	screen-capture
+harness	screen-orientation/idlharness.window.js	screen-orientation
+harness	screen-wake-lock/idlharness.https.window.js	screen-wake-lock
+harness	scroll-animations/scroll-timelines/idlharness.window.js	scroll-animations
+harness	scroll-to-text-fragment/idlharness.window.js	scroll-to-text-fragment
+harness	selection/idlharness.window.js	selection-api
+harness	serial/idlharness.https.any.js	serial
+harness	server-timing/idlharness.https.any.js	resource-timing	server-timing
+harness	service-workers/idlharness.https.any.js	service-workers
+harness	shape-detection/idlharness.https.any.js	shape-detection-api	text-detection-api
+harness	speech-api/idlharness.https.window.js	speech-api
+harness	storage-access-api/idlharness.window.js	storage-access
+harness	storage/buckets/idlharness-worker.https.any.js	storage-buckets
+harness	storage/idlharness.https.any.js	storage
+harness	streams/idlharness.any.js	streams
+harness	subapps/idlharness.tentative.https.window.js	sub-apps.tentative
+harness	svg/idlharness.window.js	SVG	svg-animations
+harness	touch-events/idlharness.window.js	touch-events
+harness	trusted-types/idlharness.window.js	trusted-types
+harness	ua-client-hints/idlharness.https.any.js	ua-client-hints
+harness	uievents/idlharness.window.js	uievents
+harness	url/idlharness.any.js	url
+harness	user-timing/idlharness.any.js	user-timing
+harness	vibration/idlharness.window.js	vibration
+harness	video-rvfc/idlharness.window.js	video-rvfc
+harness	virtual-keyboard/idlharness.https.window.js	virtual-keyboard.tentative
+harness	wai-aria/idlharness.window.js	wai-aria
+harness	wasm/jsapi/idlharness.any.js	wasm-js-api
+harness	wasm/webapi/idlharness.any.js	wasm-web-api
+harness	web-animations/idlharness.window.js	web-animations	web-animations-2
+harness	web-based-payment-handler/idlharness.https.any.js	web-based-payment-handler
+harness	web-locks/idlharness.https.any.js	web-locks
+harness	web-nfc/idlharness.https.window.js	web-nfc
+harness	web-otp/idlharness.https.window.js	web-otp
+harness	web-share/idlharness.https.window.js	web-share
+harness	webaudio/idlharness.https.window.js	webaudio
+harness	webauthn/idlharness-manual.https.window.js	webauthn
+harness	webauthn/idlharness.https.window.js	webauthn
+harness	webcodecs/idlharness.https.any.js	webcodecs
+harness	webdriver/tests/classic/idlharness.window.js	webdriver
+harness	webgl/idlharness.any.js	webgl1	webgl2
+harness	webhid/idlharness.https.any.js	hid
+harness	webidl/idlharness.any.js	webidl
+harness	webmcp/idlharness.https.window.js	webmcp
+harness	webmidi/idlharness.https.window.js	webmidi
+harness	webnn/idlharness.https.any.js	webnn
+harness	webrtc-encoded-transform/idlharness.https.window.js	webrtc-encoded-transform
+harness	webrtc-identity/idlharness.https.window.js	webrtc-identity
+harness	webrtc-stats/idlharness.window.js	webrtc-stats
+harness	webrtc/idlharness.https.window.js	webrtc
+harness	websockets/idlharness.any.js	websockets
+harness	webtransport/idlharness-writer.https.sub.any.js	webtransport
+harness	webtransport/idlharness.https.sub.any.js	webtransport
+unresolved	webtransport/resources/webtransport-idlharness.js
+harness	webusb/idlharness.https.any.js	usb
+harness	webvtt/api/idlharness.window.js	webvtt
+harness	webxr/anchors/idlharness.https.window.js	anchors
+harness	webxr/ar-module/idlharness.https.window.js	webxr-ar-module
+harness	webxr/depth-sensing/idlharness.https.window.js	webxr-depth-sensing
+harness	webxr/dom-overlay/idlharness.https.window.js	webxr-dom-overlays
+harness	webxr/gamepads-module/idlharness.https.window.js	webxr-gamepads-module
+harness	webxr/hand-input/idlharness.https.window.js	webxr-hand-input
+harness	webxr/hit-test/idlharness.https.html	webxr-hit-test
+harness	webxr/idlharness.https.window.js	webxr
+harness	webxr/layers/idlharness.https.window.js	webxrlayers
+harness	webxr/light-estimation/idlharness.https.window.js	webxr-lighting-estimation
+harness	webxr/plane-detection/idlharness.https.window.js	webxr-plane-detection
+harness	worklets/idlharness.https.any.js	worklets
+harness	xhr/idlharness.any.js	xhr
