@@ -2301,6 +2301,27 @@ import Web
         #expect(result.frames[ObjectIdentifier(image)]?.size == CGSize(width: 6, height: 4))
     }
 
+    @Test(arguments: [false, true])
+    func onlyAutoSizesUsesTheMeasuredContentBox(auto: Bool) async throws {
+        let small = try pngURL(imageContext(width: 40, height: 20))
+        let large = try pngURL(imageContext(width: 60, height: 30))
+        let page = Page(
+            html: """
+                <style>body { margin: 0 } img { padding: 5px; box-sizing: border-box }</style>
+                <img loading="lazy" width="50" \(auto ? "sizes=auto" : "") srcset="\(small) 40w, \(large) 60w">
+                """,
+            url: origin
+        )
+        defer { page.close() }
+        try await page.prepare(
+            session: BrowserSession(),
+            scripting: false,
+            viewport: .init(size: CGSize(width: 50, height: 40))
+        )
+        // The default source size is 100vw even when the content box is narrower.
+        #expect(Array(page.images.keys) == [auto ? small : large])
+    }
+
     @Test(arguments: ["default", "blocked", "Width", "Sec-CH-Width"])
     func imageWidthHintsVarySharedRequestsOnlyAfterOptIn(mode: String) async throws {
         let configuration = URLSessionConfiguration.ephemeral
