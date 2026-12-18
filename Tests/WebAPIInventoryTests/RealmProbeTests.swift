@@ -19,12 +19,13 @@ struct RealmProbeTests {
     func capturesActualHostAndSecureContext(worker: Bool, secure: Bool) async throws {
         let snapshot = try await RealmProbe.capture(
             interfaces: [
-                "CSSConditionRule", "CSSMediaRule", "CloseEvent", "Crypto", "Document", "FormDataEvent",
+                "CDATASection", "CSSConditionRule", "CSSMediaRule", "CloseEvent", "Crypto", "Document",
+                "FormDataEvent",
                 "HTMLInputElement", "Location", "MediaList", "NavigatorUAData", "Node", "PerformanceMeasure",
                 "PerformanceNavigationTiming", "PerformanceResourceTiming", "PermissionsPolicy",
-                "ReadableStreamBYOBRequest", "StorageEvent",
-                "SubmitEvent", "URL", "URLSearchParams", "ValidityState",
-                "WebAssembly.Instance", "WebAssembly.Module", "WebSocket", "Worker",
+                "ProcessingInstruction", "ReadableStreamBYOBRequest", "StorageEvent",
+                "SubmitEvent", "URL", "URLSearchParams", "UserActivation", "ValidityState",
+                "WebAssembly.Instance", "WebAssembly.Module", "WebSocket", "Worker", "XMLDocument",
             ],
             worker: worker,
             secure: secure
@@ -38,12 +39,17 @@ struct RealmProbeTests {
             #expect(snapshot.global["PerformanceNavigationTiming"] == nil)
             #expect(snapshot.instances["PerformanceNavigationTiming"] == nil)
             #expect(snapshot.instances["PerformanceResourceTiming"] == nil)
+            #expect(snapshot.instances["UserActivation"] == nil)
         } else {
             #expect(snapshot.global["importScripts"] == nil)
             #expect(snapshot.global["document"] != nil)
             #expect(snapshot.global["Image"]?.callable == true)
             #expect(snapshot.instances["HTMLInputElement"]?["value"] != nil)
             #expect(snapshot.instances["Location"]?["href"]?.own == true)
+            #expect(snapshot.instances["UserActivation"]?["isActive"]?.accessor == true)
+            #expect(snapshot.instances["XMLDocument"]?["createCDATASection"]?.callable == true)
+            #expect(snapshot.instances["CDATASection"]?["data"]?.accessor == true)
+            #expect(snapshot.instances["ProcessingInstruction"]?["target"]?.accessor == true)
             #expect(snapshot.prototypes["Document"]?["nodeType"]?.own == false)
             #expect(snapshot.prototypeParents["Document"] == ["Node"])
             #expect(snapshot.instances["DOMTokenList"]?["supports"]?.callable == true)

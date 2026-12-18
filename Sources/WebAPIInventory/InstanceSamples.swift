@@ -150,6 +150,7 @@ enum InstanceSamples {
             """
         samples["Window"] = "globalThis"
         samples["Navigator"] = "globalThis.navigator"
+        samples["UserActivation"] = "globalThis.navigator?.userActivation"
         // A navigation entry inherits Resource Timing without requiring a subresource fetch.
         let navigation = "globalThis.performance?.getEntriesByType?.('navigation')?.[0]"
         samples["PerformanceNavigationTiming"] = navigation
@@ -172,6 +173,10 @@ enum InstanceSamples {
         samples["Document"] = document
         samples["PermissionsPolicy"] = "\(document)?.permissionsPolicy"
         samples["DOMImplementation"] = "\(document)?.implementation"
+        let xml = "\(document)?.implementation?.createDocument?.(null, 'root')"
+        samples["XMLDocument"] = xml
+        samples["CDATASection"] = "\(xml)?.createCDATASection?.('text')"
+        samples["ProcessingInstruction"] = "\(xml)?.createProcessingInstruction?.('target', '')"
         samples["DocumentType"] = "\(document)?.doctype"
         samples["DocumentFragment"] = "\(document)?.createDocumentFragment?.()"
         samples["ShadowRoot"] = "\(element)?.attachShadow?.({mode: 'open'})"
