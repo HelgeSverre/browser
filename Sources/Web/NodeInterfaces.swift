@@ -143,6 +143,7 @@ struct NodeInterfaces {
             }
             return prototype
         }
+        let validityPrototype = bridge.installValidityState()
         for (kind, parent) in Self.htmlHierarchy {
             let inherited = installedPrototype(parent)
             if kind == .webHTMLCanvasElement {
@@ -151,9 +152,11 @@ struct NodeInterfaces {
             }
             elements[kind] = context.installHostInterface(kind.rawValue, inheriting: inherited) { interface in
                 switch kind {
-                case .webHTMLButtonElement, .webHTMLFormElement, .webHTMLInputElement, .webHTMLSelectElement,
+                case .webHTMLButtonElement, .webHTMLFieldSetElement, .webHTMLFormElement,
+                    .webHTMLInputElement,
+                    .webHTMLObjectElement, .webHTMLOutputElement, .webHTMLSelectElement,
                     .webHTMLTextAreaElement:
-                    bridge.installValidation(interface, kind: kind)
+                    bridge.installValidation(interface, kind: kind, validityPrototype: validityPrototype)
                 default: break
                 }
                 switch kind {

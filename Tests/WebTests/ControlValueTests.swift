@@ -1,9 +1,111 @@
+import DOM
 import Foundation
 import Networking
 import Testing
 import Web
 
 @Suite struct ControlValueTests {
+    @Test func lengthValidityUsesTheLastUserEditInUTF16Units() async throws {
+        let page = Page(
+            html: """
+                <input minlength=3>
+                <script>
+                const field = document.querySelector("input"), state = field.validity;
+                field.oninput = () => {
+                    const log = [state.tooShort, field.minLength, field.maxLength];
+                    field.maxLength = 1;
+                    log.push(state.tooLong);
+                    field.value = "long";
+                    log.push(state.tooLong);
+                    try { field.minLength = -2; } catch (e) { log.push(e.name); }
+                    document.title = log.join();
+                };
+                </script>
+                """,
+            url: URL(string: "https://example.org/")!
+        )
+        defer { page.close() }
+        let session = BrowserSession()
+        try await page.prepare(session: session)
+        let field = try #require(page.document.descendants.first { $0.tag == "input" })
+        let id = ObjectIdentifier(field)
+        for action in [
+            DocumentInput.Action.focus(id), .edit(.insert("😀", replacing: nil, composing: false), target: id),
+        ] {
+            let input = DocumentInput(documentID: ObjectIdentifier(page.document), action: action)
+            _ = try await page.runDueTask(session: session, input: input)
+        }
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "true,3,-1,true,false,IndexSizeError")
+    }
+
+    @Test func liveValiditySeparatesStoredErrorsFromEligibilityAndReset() async throws {
+        let page = Page(
+            html: #"""
+                <form><fieldset disabled><legend><input required></legend>
+                    <textarea required></textarea>
+                </fieldset></form>
+                <script>
+                const form = document.forms[0], [group, field, area] = form.elements;
+                const flags = area.validity, checks = [];
+                checks.push(flags instanceof ValidityState && flags === area.validity,
+                    !group.willValidate && field.willValidate && !area.willValidate,
+                    flags.valid && !flags.valueMissing && area.validationMessage === "");
+                group.disabled = false;
+                checks.push(flags.valueMissing && !flags.valid && area.validationMessage.length > 0);
+                area.value = "x";
+                area.setCustomValidity("bad\r\n\uD801");
+                checks.push(flags.customError && !flags.valueMissing && area.validationMessage === "bad\n\uD801");
+                area.readOnly = true;
+                checks.push(flags.customError && !flags.valid && area.checkValidity() && !area.validationMessage);
+                form.reset();
+                area.readOnly = false;
+                checks.push(flags.customError && flags.valueMissing && !area.checkValidity());
+                area.setCustomValidity("");
+                area.required = false;
+                checks.push(flags.valid && !area.validationMessage && area.matches(":valid"));
+                flags.valid = false;
+                checks.push(flags.valid && !Object.hasOwn(flags, "valid"));
+                try { new ValidityState(); } catch(e) { checks.push(e.name === "TypeError"); }
+                const getter = Object.getOwnPropertyDescriptor(ValidityState.prototype, "valid").get;
+                try { getter.call(field); } catch(e) { checks.push(e.name === "TypeError"); }
+                document.title = checks.join();
+                </script>
+                """#,
+            url: URL(string: "https://example.org/")!
+        )
+        defer { page.close() }
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "true,true,true,true,true,true,true,true,true,true,true")
+    }
+
+    @Test func validityTracksConcurrentFailuresAndTypeChanges() async throws {
+        let page = Page(
+            html: """
+                <input type=number min=1 max=5 step=2>
+                <script>
+                const field = document.querySelector("input"), flags = field.validity;
+                const checks = [flags.valid];
+                field.value = "6";
+                checks.push(flags.rangeOverflow && flags.stepMismatch && !flags.valid);
+                field.value = "-1";
+                checks.push(flags.rangeUnderflow && !flags.rangeOverflow && !flags.stepMismatch);
+                field.type = "email";
+                checks.push(!flags.rangeUnderflow && flags.typeMismatch);
+                field.value = "test@example.org";
+                checks.push(flags.valid && !flags.badInput && !flags.patternMismatch);
+                document.title = checks.join();
+                </script>
+                """,
+            url: URL(string: "https://example.org/")!
+        )
+        defer { page.close() }
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "true,true,true,true,true")
+    }
+
     @Test func nonemptyValuesRespectTheInputTypeAndNumberRange() async throws {
         let page = Page(
             html: """

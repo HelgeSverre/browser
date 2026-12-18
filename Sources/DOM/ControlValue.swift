@@ -3,10 +3,12 @@
 final class ControlValue {
     let raw: DOMString
     let dirty: Bool
+    let userEdited: Bool
 
-    init(raw: DOMString, dirty: Bool) {
+    init(raw: DOMString, dirty: Bool, userEdited: Bool = false) {
         self.raw = raw
         self.dirty = dirty
+        self.userEdited = userEdited
     }
 }
 
@@ -108,11 +110,15 @@ extension Node {
     /// A range replacement computes its own final selection, avoiding any
     /// observable move to the end between the old and new ranges.
     @discardableResult
-    func writeControlText(_ value: DOMString, moveCursor: Bool) -> Bool {
+    func writeControlText(_ value: DOMString, moveCursor: Bool, userEdited: Bool = false) -> Bool {
         let old = domControlValue
         let raw = tag == "textarea" ? value : sanitized(value, for: inputType)
-        valueState = ControlValue(raw: raw, dirty: true)
-        guard domControlValue != old else { return false }
+        let wasUserEdited = valueState?.userEdited == true
+        valueState = ControlValue(raw: raw, dirty: true, userEdited: userEdited)
+        guard domControlValue != old else {
+            if wasUserEdited != userEdited { formControlStateChanged() }
+            return false
+        }
         if moveCursor { moveTextCursorToEnd() }
         formControlStateChanged()
         return true
@@ -202,7 +208,7 @@ extension Node {
 }
 
 extension DOMString {
-    fileprivate func normalizingLineBreaks(multiline: Bool) -> DOMString {
+    func normalizingLineBreaks(multiline: Bool) -> DOMString {
         switch self {
         case .unicode(let text):
             guard text.utf8.contains(13) || (!multiline && text.utf8.contains(10)) else { return self }

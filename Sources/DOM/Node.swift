@@ -72,9 +72,9 @@ public final class Node: DOMEventTarget {
     var hasExplicitRadioOwners = false
     var selectionDirty = false
     var valueState: ControlValue?
-    package var customValidity = "" {
+    package var customValidity: DOMString = "" {
         didSet {
-            if oldValue.isEmpty != customValidity.isEmpty { formControlStateChanged() }
+            if (oldValue == "") != (customValidity == "") { formControlStateChanged() }
         }
     }
     var selectionState: TextControlSelection?
