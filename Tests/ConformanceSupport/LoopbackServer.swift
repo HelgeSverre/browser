@@ -8,8 +8,7 @@ package typealias LoopbackResponder<Body> =
         headers: String, body: Body?
     )
 
-func loopbackListener(on port: NWEndpoint.Port) throws -> NWListener {
-    let parameters = NWParameters.tcp
+func loopbackListener(on port: NWEndpoint.Port, parameters: NWParameters = .tcp) throws -> NWListener {
     parameters.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: port)
     return try NWListener(using: parameters)
 }
@@ -20,6 +19,59 @@ package func withLoopbackServer(
     run: (URL) async throws -> Void
 ) async throws {
     let listener = try loopbackListener(on: .any)
+    listener.newConnectionLimit = 16
+    try await withListener(listener, scheme: "http", run: run) { connection, queue in
+        serve(connection, on: queue) { line, headers, body in
+            let response = reply(line, headers, body)
+            return (response.headers, response.body.map { Data($0.utf8) })
+        }
+    }
+}
+
+package func withWebSocketEchoServer(
+    selectedProtocol: String? = nil,
+    headers: [(name: String, value: String)] = [],
+    run: (URL) async throws -> Void
+) async throws {
+    let options = NWProtocolWebSocket.Options()
+    options.setClientRequestHandler(.global()) { _, _ in
+        .init(status: .accept, subprotocol: selectedProtocol, additionalHeaders: headers)
+    }
+    let parameters = NWParameters.tcp
+    parameters.defaultProtocolStack.applicationProtocols.insert(options, at: 0)
+    let listener = try loopbackListener(on: .any, parameters: parameters)
+    try await withListener(listener, scheme: "ws", run: run) { connection, queue in
+        connection.start(queue: queue)
+        echo(on: connection)
+    }
+}
+
+private func echo(on connection: NWConnection) {
+    connection.receiveMessage { data, context, _, error in
+        guard error == nil,
+            let frame = context?.protocolMetadata(definition: NWProtocolWebSocket.definition)
+                as? NWProtocolWebSocket.Metadata
+        else { return connection.cancel() }
+        let reply = NWProtocolWebSocket.Metadata(opcode: frame.opcode)
+        if frame.opcode == .close { reply.closeCode = frame.closeCode }
+        let context = NWConnection.ContentContext(identifier: "echo", metadata: [reply])
+        connection.send(
+            content: data,
+            contentContext: context,
+            completion: .contentProcessed { error in
+                if error != nil || frame.opcode == .close { return connection.cancel() }
+                echo(on: connection)
+            }
+        )
+    }
+}
+
+private func withListener(
+    _ listener: NWListener,
+    scheme: String,
+    run: (URL) async throws -> Void,
+    accept: @escaping @Sendable (NWConnection, DispatchQueue) -> Void
+) async throws {
     let queue = DispatchQueue(label: "loopback")
     let connections = Mutex<[NWConnection]?>([])
     defer {
@@ -31,19 +83,17 @@ package func withLoopbackServer(
     }
     listener.newConnectionHandler = { connection in
         connections.withLock {
-            guard let count = $0?.count, count < 16 else { return connection.cancel() }
+            guard $0 != nil else { return connection.cancel() }
             $0?.append(connection)
-            serve(connection, on: queue) { line, headers, body in
-                let response = reply(line, headers, body)
-                return (response.headers, response.body.map { Data($0.utf8) })
-            }
+            accept(connection, queue)
         }
     }
     let ready = AsyncThrowingStream<URL, Error> { continuation in
         listener.stateUpdateHandler = { [weak listener] state in
             switch state {
             case .ready:
-                if let port = listener?.port, let url = URL(string: "http://127.0.0.1:\(port.rawValue)/") {
+                if let port = listener?.port, let url = URL(string: "\(scheme)://127.0.0.1:\(port.rawValue)/")
+                {
                     continuation.yield(url)
                 }
                 continuation.finish()

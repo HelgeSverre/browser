@@ -96,6 +96,7 @@ final class ScriptFetches {
         case finished(success: Bool)
         case read(Data?)
         case chunk(Data)
+        case socket(ScriptWebSocket.Update)
     }
 
     private struct Reply: Sendable {
@@ -145,8 +146,10 @@ final class ScriptFetches {
     private var aborts: [Int: FetchAbort] = [:]
     private var nextID = 0
     private(set) var readers: [Int: Reader] = [:]
+    private var sockets: [Int: ScriptWebSocket.Registration] = [:]
+    private var pendingSockets: [Int] = []
 
-    var hasPending: Bool { !consumers.isEmpty || !active.isEmpty || !readers.isEmpty }
+    var hasPending: Bool { !consumers.isEmpty || !active.isEmpty || !readers.isEmpty || !sockets.isEmpty }
     var nextDeadline: ContinuousClock.Instant? {
         guard hasPending else { return nil }
         let ready = inbox.nextDeadline
@@ -294,8 +297,24 @@ final class ScriptFetches {
         inbox.removeAll { $0.id == id }
     }
 
+    func register(_ socket: ScriptWebSocket, on object: JSObject) {
+        nextID &+= 1
+        let id = nextID
+        sockets[id] = ScriptWebSocket.Registration(object)
+        pendingSockets.append(id)
+        socket.unregister = { [weak self] in
+            self?.sockets[id] = nil
+            self?.inbox.removeAll { $0.id == id }
+        }
+        socket.post = { [inbox, now] update in
+            inbox.post(Reply(id: id, delivery: .socket(update)), at: now())
+        }
+    }
+
     /// Start at a task boundary, after any document.cookie writes have committed.
     func startPending(session: BrowserSession, now: @escaping @Sendable () -> ContinuousClock.Instant) {
+        for id in pendingSockets { sockets[id]?.socket?.start(session: session) }
+        pendingSockets.removeAll()
         while !pending.isEmpty && active.count < session.requestConcurrency {
             let request = pending.removeFirst()
             if request.notifyChunks && deadlines.expired(request.id, at: now()) { continue }
@@ -413,6 +432,16 @@ final class ScriptFetches {
             return true
         }
         switch reply.delivery {
+        case .socket(let update):
+            if let entry = sockets[reply.id], let object = entry.object, let events, let blobPrototype {
+                try entry.socket?.deliver(
+                    update,
+                    on: object,
+                    in: context,
+                    events: events,
+                    blobPrototype: blobPrototype.blob
+                )
+            }
         case .head(let head, let body):
             if case .stream(let update) = consumers[reply.id] {
                 try update(.headers(head))
@@ -451,6 +480,9 @@ final class ScriptFetches {
     }
 
     func cancelAll() {
+        for entry in sockets.values { entry.socket?.discard() }
+        sockets.removeAll()
+        pendingSockets.removeAll()
         blobURLs.close()
         for abort in aborts.values { abort.remove() }
         aborts.removeAll()

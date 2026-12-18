@@ -183,6 +183,7 @@ public final class JSContext {
     let interpreter: JSInterpreter
     private var invalidated = false
     package weak var hostObjectCache: (any JSHostObjectCache)?
+    var hostClonePrototypes: [ObjectIdentifier: (any JSImmutableClone) -> JSObject?] = [:]
 
     public init(limits: JSExecutionLimits = .init()) {
         self.limits = limits
@@ -340,7 +341,7 @@ public final class JSContext {
         -> JSValue
     {
         try perform {
-            try JSStructuredCloneReconstructor(interpreter: interpreter).reconstruct(
+            try JSStructuredCloneReconstructor(context: self).reconstruct(
                 clone,
                 transfers: transfers
             )
@@ -621,6 +622,7 @@ public final class JSContext {
     public func invalidate() {
         guard !invalidated else { return }
         invalidated = true
+        hostClonePrototypes.removeAll()
         interpreter.discardJobs()
         settle()
     }

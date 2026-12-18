@@ -220,7 +220,8 @@ public final class JSObject: CustomStringConvertible {
     var privateElements: [JSPrivateName: JSProperty] = [:]
     /// The time value of a `Date`.
     var dateValue: Double?
-    /// The internal slots of an `Intl.DateTimeFormat`.
+    /// The internal slots of Intl formatters.
+    var numberFormat: JSNumberFormatState?
     var dateTimeFormat: JSDateTimeFormatState?
     var regExp: JSRegExpState?
     var regExpIteration: JSRegExpIteration?
@@ -668,6 +669,7 @@ public final class JSObject: CustomStringConvertible {
         collection = nil
         weakCollection?.removeAll()
         weakCollection = nil
+        numberFormat = nil
         dateTimeFormat?.releaseReferences()
         dateTimeFormat = nil
         promise?.releaseReferences()

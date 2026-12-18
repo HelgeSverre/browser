@@ -25,6 +25,7 @@ public final class Page {
     }
 
     package var history: NavigationHistory { location.history }
+    var sessionStorage: LocalStorage { inlineFrameContext.sessionStorage ?? history.sessionStorage }
     public let navigationContext: NavigationContext
     private let scriptingEnabled: Bool
     private let interaction: DocumentInteraction
@@ -727,6 +728,7 @@ public final class Page {
             ancestorURLs: inlineFrameContext.ancestorURLs
         )
         policy.network = network
+        policy.opaqueOrigin = sandboxedOrigin
         if !sandboxedOrigin {
             policy.blobURLs = session.blobURLs.environment(
                 for: url,
@@ -794,7 +796,21 @@ public final class Page {
                     policy.applyParserPolicy(node)
                 }
             case "script":
-                guard let bridge, let script = node.prepareScript(in: document, parser: true) else { break }
+                guard let bridge, var script = node.prepareScript(in: document, parser: true) else { break }
+                if case .importMap = script.kind {
+                    bridge.processImportMap(script)
+                    break
+                }
+                if case .module(let credentials) = script.kind {
+                    script.moduleEntry = Result {
+                        try bridge.scriptLoader.prepareEntry(
+                            script,
+                            at: linkBaseURL,
+                            credentials: credentials,
+                            policy: bridge.policy
+                        )
+                    }
+                }
                 if script.deferred {
                     deferred.append((node, script, bridge.policy))
                 } else {
@@ -933,10 +949,10 @@ public final class Page {
             guard let bridge else { return }
             try self?.planSubmission(form, bridge: bridge)
         }
-        bridge.installLocalStorage(
-            sandboxedOrigin
-                ? nil : session.localStorage.area(for: url, ancestors: inlineFrameContext.ancestorURLs)
-        )
+        func area(_ store: LocalStorage) -> LocalStorage.Area? {
+            sandboxedOrigin ? nil : store.area(for: url, ancestors: inlineFrameContext.ancestorURLs)
+        }
+        bridge.installStorage(local: area(session.localStorage), session: area(sessionStorage))
         try console.install(in: bridge.context)
         bridge.reportHandlerDiagnostic = { [weak self] in self?.record($0) }
         bridge.reportException = { [weak self] in self?.recordRuntimeFailure($0) }
@@ -1138,6 +1154,7 @@ public final class Page {
         var fetching = documentFonts?.isLoading == true
         if let scripts {
             scripts.fetches.observe(wake)
+            scripts.storageEvents.observe { wake.yield() }
             scripts.workers?.observe(wake)
             scripts.scriptLoader.observe(wake)
             let hasAudio = audio.observeTasks(wake)
@@ -1150,7 +1167,7 @@ public final class Page {
                 scripts.resizeObservers.wake = wake
                 fetching =
                     fetching || scripts.intersectionObservers.hasTargets || scripts.resizeObservers.hasTargets
-                    || scripts.eventListeners.observes("scroll")
+                    || scripts.eventListeners.observes("scroll") || scripts.eventListeners.observes("storage")
             }
         }
         for child in inlineFrames.values {
@@ -1339,7 +1356,14 @@ public final class Page {
             clipboardText: outcome.clipboardText,
             title: scripts?.titleChanged == true ? title : nil,
             navigation: location.takeRequest(),
-            link: outcome.link.map { DocumentLink(href: $0.href, target: $0.target, base: linkBaseURL) },
+            link: outcome.link.map {
+                DocumentLink(
+                    href: $0.href,
+                    target: $0.target,
+                    base: linkBaseURL,
+                    opensWithOpener: $0.opener && !sandboxedOrigin
+                )
+            },
             sourceEntry: sourceEntry,
             history: revision == history.revision ? nil : history
         )
@@ -1608,16 +1632,23 @@ public final class Page {
         case "meta":
             bridge.policy.applyParserPolicy(node)
         case "script":
-            guard node["src"] == nil, case .classic = node.scriptKind else { return false }
+            guard node["src"] == nil else { return false }
+            if case .module = node.scriptKind { return false }
             guard let script = node.prepareScript(in: document, parser: true),
                 case .inline(let source) = script.source
             else { return true }
+            if case .importMap = script.kind {
+                bridge.processImportMap(script)
+                return true
+            }
             guard bridge.policy.allowsInlineScript else {
                 record(.scriptPolicyRejected)
                 return true
             }
             bridge.runWithCheckpoint(at: node) {
-                performScriptOperation { try bridge.evaluate(source) }
+                performScriptOperation {
+                    try bridge.evaluate(source, sourceName: bridge.documentBaseURL?.href)
+                }
             }
         default:
             return false
@@ -1634,9 +1665,10 @@ public final class Page {
         insertion: ParserInsertion? = nil
     ) async throws {
         resources.base = url
-        if case .module(let credentials) = script.kind {
+        if case .module(let credentials) = script.kind, let entry = script.moduleEntry {
             try await executeModule(
-                script,
+                entry,
+                integrity: script.integrity,
                 credentials: credentials,
                 using: bridge,
                 policy: policy,
@@ -1644,6 +1676,7 @@ public final class Page {
             )
             return
         }
+        guard case .classic = script.kind else { return }
         let source: String
         let sourceName: String
         switch script.source {
@@ -1663,7 +1696,7 @@ public final class Page {
                 return
             }
             source = text
-            sourceName = url.absoluteString
+            sourceName = linkBaseURL.absoluteString
         }
         try await runTask(using: bridge, session: resources.session, currentScript: node) {
             bridge.parserInsertion = insertion
@@ -1672,14 +1705,15 @@ public final class Page {
                 bridge.parserInsertion = nil
             }
             let start = script.sourceStart.map {
-                JSSourcePosition(address: sourceName, line: $0.line, column: $0.column)
+                JSSourcePosition(address: url.absoluteString, line: $0.line, column: $0.column)
             }
             try bridge.evaluate(source, sourceName: sourceName, sourceStart: start)
         }
     }
 
     private func executeModule(
-        _ script: DocumentScript,
+        _ prepared: Result<String, Error>,
+        integrity: String,
         credentials: ScriptCredentials,
         using bridge: ScriptBridge,
         policy: ScriptPolicy,
@@ -1687,32 +1721,14 @@ public final class Page {
     ) async throws {
         let moduleLoader = bridge.scriptLoader
         do {
-            let entry: String
-            switch script.source {
-            case .external(let source):
-                entry = try await moduleLoader.prepareExternal(
-                    source,
-                    relativeTo: url,
-                    integrity: script.integrity,
-                    credentials: credentials,
-                    policy: policy,
-                    resources: &resources
-                )
-            case .inline(let source):
-                entry = try moduleLoader.prepareInline(
-                    source,
-                    at: url,
-                    sourceStart: script.sourceStart,
-                    credentials: credentials,
-                    policy: policy
-                )
-                try await moduleLoader.prepareDependencies(
-                    of: entry,
-                    credentials: credentials,
-                    policy: policy,
-                    resources: &resources
-                )
-            }
+            let entry = try prepared.get()
+            try await moduleLoader.prepareDependencies(
+                of: entry,
+                integrity: integrity,
+                credentials: credentials,
+                policy: policy,
+                resources: &resources
+            )
             try await runTask(using: bridge, session: resources.session) {
                 try moduleLoader.evaluate(entry)
             }

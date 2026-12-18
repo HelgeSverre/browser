@@ -57,6 +57,7 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
         private var closeRequested = false
         private var reportingError = false
         private var events: WorkerEvents?
+        private var workers: WorkerHost?
         private var textEncoding: TextEncodingInstaller?
         private var webAssembly: WebAssemblyHost?
         private let clock = PerformanceClock()
@@ -179,8 +180,14 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
             )
         }
 
-        func installFetch(for script: WorkerScript, in context: JSContext) {
+        func installHosts(for script: WorkerScript, in context: JSContext) {
             session = script.session
+            workers?.install(
+                base: script.base,
+                client: script.client,
+                policy: { [policy = script.policy] in policy },
+                loader: script.loader
+            )
             fetches.install(in: context, referrerPolicy: script.policy.referrerPolicy) {
                 [base = script.base, client = script.client, policy = script.policy] in
                 (client, { URLRecord.parse(base.absoluteString) }, policy)
@@ -205,13 +212,14 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
                     }
                 }
             }
-            events?.ports.observe(wake)
-            if timers.isDue || fetches.nextDeadline != nil || events?.ports.hasEvents == true { wake() }
+            workers?.observe(wake)
+            if let session { workers?.startPending(session: session) }
+            if timers.isDue || fetches.nextDeadline != nil || workers?.hasEvents == true { wake() }
         }
 
         func runReadyTask(in context: JSContext) throws {
             if try !fetches.deliver(before: timers.nextDeadline, in: context) {
-                if !timers.isDue, try events?.ports.deliverNext() == true { return }
+                if !timers.isDue, try workers?.deliverNext() == true { return }
                 _ = try context.reportingExceptions(to: report) {
                     try timers.runNext(in: context)
                     return .undefined
@@ -226,7 +234,8 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
             fetches.cancelAll()
             session = nil
             modules = nil
-            events?.ports.close()
+            workers?.close()
+            workers = nil
             events = nil
             textEncoding = nil
             webAssembly = nil
@@ -272,6 +281,9 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
             webAssembly = shared.webAssembly
             performance = shared.performance
             events = WorkerEvents(object: context.globalObject, events: interfaces)
+            workers = WorkerHost(context: context, events: interfaces) { [weak self] info in
+                try? self?.emit(.scriptError(info))
+            }
             context.setGlobal("self", value: .object(context.globalObject))
             context.setHostFunction("close") { [weak self] _ in
                 self?.closeRequested = true
@@ -326,7 +338,7 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
 
     func run(_ script: WorkerScript) async -> DedicatedWorkerTaskResult {
         await evaluate { [weak self, realm] context in
-            realm.installFetch(for: script, in: context)
+            realm.installHosts(for: script, in: context)
             let modules = WorkerModuleLoader(
                 context: context,
                 script: script

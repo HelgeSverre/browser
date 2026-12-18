@@ -41,8 +41,8 @@ extension JSInterpreter {
         method(bigIntPrototype, "valueOf", 0) { _, this, _, _ in
             .bigInt(try Self.thisBigInt(this))
         }
-        method(bigIntPrototype, "toLocaleString", 0) { interpreter, this, _, _ in
-            .string(try interpreter.bigIntString(Self.thisBigInt(this)))
+        method(bigIntPrototype, "toLocaleString", 0) { interpreter, this, arguments, _ in
+            try interpreter.localizedNumber(.bigInt(Self.thisBigInt(this)), arguments)
         }
         method(bigIntPrototype, "toString", 1) { interpreter, this, arguments, _ in
             let value = try Self.thisBigInt(this)

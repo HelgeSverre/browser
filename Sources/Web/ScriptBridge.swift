@@ -23,6 +23,8 @@ final class ScriptBridge {
     let animationFrames: ScriptAnimationFrames
     private let performance: PerformanceTimeline
     let messages: ScriptMessageQueue
+    let storageEvents = DocumentInbox<StorageEventTask>()
+    var storageObjects: [StorageEndpoint: JSObject] = [:]
     private var selectionEvents: [(target: Node, type: String)] = []
     private var pendingSelectionChanges = Set<ObjectIdentifier>()
     let fetches = ScriptFetches()
@@ -266,6 +268,7 @@ final class ScriptBridge {
         if let reply = fetches.nextDeadline { deadline = min(deadline ?? reply, reply) }
         if let event = audio.nextDeadline { deadline = min(deadline ?? event, event) }
         if let ready = history.nextDeadline { deadline = min(deadline ?? ready, ready) }
+        if let ready = storageEvents.nextDeadline { deadline = min(deadline ?? ready, ready) }
         if !selectionEvents.isEmpty || imageRequests.hasEvents || messages.hasPending
             || workers?.hasEvents == true
         {
@@ -322,6 +325,12 @@ final class ScriptBridge {
         }
         if let ready = history.nextDeadline, ready == next {
             try history.deliver(in: self)
+            return
+        }
+        if let ready = storageEvents.nextDeadline, ready == next,
+            let event = storageEvents.take(before: ready)?.message
+        {
+            try deliverStorageEvent(event)
             return
         }
         if !selectionEvents.isEmpty {
@@ -385,6 +394,7 @@ final class ScriptBridge {
         timers.cancelAll()
         animationFrames.cancelAll()
         messages.cancelAll()
+        closeStorage()
         fetches.cancelAll()
         workers?.close()
         workers = nil

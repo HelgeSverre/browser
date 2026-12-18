@@ -1,5 +1,26 @@
 import Foundation
 
+extension JSContext {
+    /// Parse host-supplied JSON without consulting a replaceable global or reviver.
+    package func parseJSON(_ source: String) throws -> JSValue {
+        try perform {
+            try interpreter.withActivation { try interpreter.parseJSON(JSString(source)) }
+        }
+    }
+}
+
+extension JSValue {
+    /// Own data entries of a parsed JSON object in property order. Arrays and
+    /// primitives are distinct JSON types, and inherited keys are never read.
+    package var jsonObjectEntries: [(JSString, JSValue)]? {
+        guard case .object(let object) = self, object.kind == .ordinary else { return nil }
+        return object.ownStringKeys().compactMap { name in
+            guard case .data(let value) = object.ownProperty(.string(name))?.slot else { return nil }
+            return (name, value)
+        }
+    }
+}
+
 /// A parser for the JSON grammar of ECMA-404, which is stricter than ECMAScript literals.
 private struct JSONParser {
     let input: [UInt16]

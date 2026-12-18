@@ -46,7 +46,7 @@ extension Box {
             if targets.contains(id), box.display != "contents" {
                 result[id] = ResizeBox(box, frame: frame, scale: scale)
             }
-            let content = box.contentBox(in: frame)
+            let content = box.flowContent(in: frame)
             for child in box.children {
                 visit(
                     child,

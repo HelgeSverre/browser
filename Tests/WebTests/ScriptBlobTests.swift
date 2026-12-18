@@ -1,4 +1,5 @@
 import Foundation
+import JavaScript
 import Networking
 import Testing
 
@@ -6,6 +7,90 @@ import Testing
 
 @Suite("Blob")
 struct ScriptBlobTests {
+    @Test func clonePreservesInternalDataAndAliasesWithoutTransferring() async {
+        let worker = DedicatedWorkerRuntime()
+        defer { worker.terminate() }
+        let result = await worker.run(
+            """
+            class Part extends File {}
+            const file = new Part(["ok"], "plain", {type: "A/B", lastModified: 12});
+            const blob = file.slice(0, 1);
+            const original = [file, blob, file, blob];
+            const buffer = new ArrayBuffer(3);
+            function rejects(value) {
+              try { structuredClone(null, {transfer: [buffer, value]}); }
+              catch (e) { return e.name === "DataCloneError"; }
+            }
+            Object.defineProperty(file, "name", {enumerable: true, get() { throw 1; }});
+            const F = File, B = Blob;
+            self.File = self.Blob = null;
+            const [a, b, c, d] = structuredClone(original);
+            [a !== file, b !== blob, a === c, b === d, Object.getPrototypeOf(a) === F.prototype,
+             Object.getPrototypeOf(b) === B.prototype, a.name, a.lastModified, a.type,
+             rejects(blob), rejects(file), buffer.byteLength].join("|")
+            """
+        )
+        #expect(result == .value("true|true|true|true|true|true|plain|12|a/b|true|true|3"))
+    }
+
+    @Test func binaryObjectsRoundTripWithWorkerRealmPrototypes() async throws {
+        let context = JSContext()
+        let mailbox = WorkerMailbox()
+        let worker = DedicatedWorkerRuntime(emit: { try mailbox.send($0) })
+        defer {
+            mailbox.close()
+            worker.terminate()
+            context.invalidate()
+        }
+        ScriptBlob.install(in: context, streams: ScriptStreams.install(in: context))
+        let value = try context.evaluate(
+            """
+            const file = new File([new Uint8Array([0, 255])], "x", {type: "C/D", lastModified: -5});
+            const blob = new Blob(["a", file]);
+            [blob, file, file]
+            """
+        )
+        #expect(throws: JSStructuredCloneError.maximumByteCountExceeded) {
+            try context.serializeStructuredClone(value, limits: .init(maximumBytes: 4))
+        }
+        let clone = try context.serializeStructuredClone(value)
+        let bare = JSContext()
+        defer { bare.invalidate() }
+        #expect(throws: JSStructuredCloneError.unsupportedValue) {
+            try bare.reconstructStructuredClone(clone)
+        }
+        _ = await worker.run(
+            """
+            onmessage = e => {
+              const [b, f, alias] = e.data;
+              if (b instanceof Blob && !(b instanceof File) && f instanceof File && f === alias)
+                postMessage([b, f, alias, f.slice(1)]);
+            };
+            """
+        )
+        worker.post(clone)
+        _ = await worker.run("void 0")
+        guard case .message(let reply) = mailbox.take() else {
+            Issue.record("Missing worker response")
+            return
+        }
+        context.setGlobal("reply", value: try context.reconstructStructuredClone(reply))
+        try context.evaluate(
+            """
+            const [b, f, alias, slice] = reply;
+            let result;
+            Promise.all([b.bytes(), f.bytes(), slice.bytes()]).then(([x, y, z]) => {
+              result = [b instanceof Blob, f instanceof File, f === alias, f !== file, f.name, f.type,
+                f.lastModified, ...x, ...y, ...z].join("|");
+            });
+            """
+        )
+        try context.performMicrotaskCheckpoint()
+        #expect(
+            try context.evaluate("result").description == "true|true|true|true|x|c/d|-5|97|0|255|0|255|255"
+        )
+    }
+
     @Test func snapshotsPartsAfterOptionsAndReturnsIndependentReads() async throws {
         let page = Page(
             html: #"""

@@ -12,6 +12,7 @@ extension ScriptFetches {
             preconditionFailure("Install the realm's streams and Blob before fetch")
         }
         blobURLs = settings().policy.blobURLs
+        ScriptWebSocket.install(in: context, events: events, fetches: self, settings: settings)
         let headers = ScriptHeaders.install(in: context)
         installResponse(in: context, headers: headers, blobPrototype: blobPrototype)
         ScriptRequest.install(

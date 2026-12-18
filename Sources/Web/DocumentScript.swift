@@ -7,12 +7,15 @@ enum ScriptKind: Sendable {
     /// supports() matches keywords exactly. Markup also accepts classic MIME types.
     enum Language: String {
         case classic, module
+        case importMap = "importmap"
 
         init?(typeAttribute: String?) {
             let type = typeAttribute?.asciiLowercased ?? ""
             let space = CharacterSet(charactersIn: " \t\n\u{c}\r")
             if type == "module" {
                 self = .module
+            } else if type == "importmap" {
+                self = .importMap
             } else if type.isEmpty
                 || ScriptPolicy.javaScriptTypes.contains(type.trimmingCharacters(in: space))
             {
@@ -31,12 +34,13 @@ enum ScriptKind: Sendable {
 
     case classic(ClassicMode)
     case module(ScriptCredentials)
+    case importMap
 
     func corsCredentials(for url: URL) -> ScriptCredentials? {
         guard url.isWebAddress else { return nil }
         return switch self {
         case .classic(.cors(let credentials)), .module(let credentials): credentials
-        case .classic(.noCORS), .classic(.sameOriginOnly): nil
+        case .classic(.noCORS), .classic(.sameOriginOnly), .importMap: nil
         }
     }
 }
@@ -74,6 +78,7 @@ extension Node {
 
     var scriptKind: ScriptKind? {
         guard let type = scriptLanguage else { return nil }
+        if type == .importMap { return .importMap }
         // An empty or invalid setting is anonymous. Only a missing attribute
         // selects no-CORS for a classic script.
         let credentials: ScriptCredentials? = self["crossorigin"].map {
@@ -107,6 +112,7 @@ struct DocumentScript {
     let deferred: Bool
     let integrity: String
     let referrerPolicy: ReferrerPolicy?
+    var moduleEntry: Result<String, Error>?
 
     init?(_ node: Node) {
         guard let kind = node.scriptKind else { return nil }
@@ -120,28 +126,21 @@ struct DocumentScript {
             deferred = node["src"] != nil && node["defer"] != nil && node["async"] == nil
         case .module:
             deferred = node["async"] == nil
+        case .importMap:
+            deferred = false
         }
     }
 }
 
 extension JSContext {
-    func moduleMetadata(base: URL) -> JSObject {
+    func moduleMetadata(base: URL, resolver: ModuleResolver) -> JSObject {
         let metadata = JSObject(prototype: nil)
         metadata["url"] = .string(base.absoluteString)
         metadata.defineHostFunction("resolve") { [weak context = self] arguments in
             guard let context else { throw JSError.host("Module context is closed") }
             let value = try context.string(arguments.first ?? .undefined)
-            return .string(try resolveModuleSpecifier(value, relativeTo: base).absoluteString)
+            return .string(try resolver.resolve(value, relativeTo: base).absoluteString)
         }
         return metadata
     }
-}
-
-/// Without an import map a bare specifier is not a URL relative to the referrer.
-func resolveModuleSpecifier(_ specifier: String, relativeTo base: URL) throws -> URL {
-    if let url = URL(string: specifier), url.scheme != nil { return url }
-    guard specifier.hasPrefix("/") || specifier.hasPrefix("./") || specifier.hasPrefix("../"),
-        let url = URL(string: specifier, relativeTo: base)?.absoluteURL
-    else { throw JSError.type("Unresolved module specifier") }
-    return url
 }

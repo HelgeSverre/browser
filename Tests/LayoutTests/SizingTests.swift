@@ -5,6 +5,29 @@ import Layout
 import Testing
 
 @Suite struct SizingTests {
+    @Test(arguments: [
+        ("display:block; min-height:30px", 10),
+        ("display:inline-block; height:40px", 15),
+        ("display:block; height:8px", 5),
+        ("display:flex; height:30px", 5),
+    ])
+    func buttonCentersFlowContentInPositiveFreeSpace(style: String, top: Int) throws {
+        let document = HTMLParser.parse("<button><span></span></button>")
+        let result = LayoutEngine.render(
+            document,
+            css: """
+                body { margin:0 }
+                button { \(style); border:1px solid; padding:4px 0 2px; width:80px }
+                span { display:block; height:12px }
+                """,
+            viewport: CGSize(width: 100, height: 80)
+        )
+        let button = try #require(document.descendants.first { $0.tag == "button" })
+        let span = try #require(document.descendants.first { $0.tag == "span" })
+        let frame = try #require(result.frames[ObjectIdentifier(button)])
+        #expect(result.frames[ObjectIdentifier(span)]?.minY == frame.minY + CGFloat(top))
+    }
+
     @Test(
         "Preferred aspect ratios transfer the definite size and reserve space in normal flow",
         arguments: [
