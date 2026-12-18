@@ -34,7 +34,7 @@ import Testing
             url: URL(string: "https://example.test:8080/path")!
         )
         defer { page.close() }
-        try await page.prepare(session: session)
+        try await page.prepare(session: session, policyHeaders: ["connect-src 'self'"])
         try await drainImports(on: page, session: session)
         #expect(page.diagnostics.isEmpty)
         #expect(page.title == "200|OK|text/plain|5|café|café|206|bytes 1-2/5|af")
@@ -62,7 +62,7 @@ import Testing
                 html: """
                     <script>
                       const pending = fetch('\(url)');
-                      if (!\(allowed)) URL.revokeObjectURL('\(url)');
+                      if (\(!allowed && policy.isEmpty)) URL.revokeObjectURL('\(url)');
                       pending.then(r => r.text(), e => e.name).then(s => document.title = s);
                     </script>
                     """,
@@ -81,6 +81,7 @@ import Testing
         try await check(BrowserSession(), origin)
         try await check(session, origin, ancestors: [other])
         try await check(session, origin, policy: ["sandbox allow-scripts"])
+        try await check(session, origin, policy: ["connect-src 'none'"])
         try await check(session, origin, allowed: true)
         owner.close()
         try await check(session, origin)

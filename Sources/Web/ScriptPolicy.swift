@@ -157,6 +157,12 @@ struct ScriptPolicy: Sendable {
         }
     }
 
+    /// A resolved blob inherits its creator's origin, including opaque origins.
+    /// Only the store can establish this relationship from a URL.
+    func allowsResolvedBlobConnection(_ url: URL) -> Bool {
+        connectionLists.allSatisfy { $0.allowsExternal(url, documentURL: documentURL, resolvedBlob: true) }
+    }
+
     var allowsInlineScript: Bool {
         sourceLists.allSatisfy(\.allowsInline)
     }
@@ -245,9 +251,12 @@ struct CSPSourceList: Sendable {
         return tokens.contains { $0.caseInsensitiveCompare("'unsafe-inline'") == .orderedSame }
     }
 
-    func allowsExternal(_ url: URL, documentURL: URL) -> Bool {
+    func allowsExternal(_ url: URL, documentURL: URL, resolvedBlob: Bool = false) -> Bool {
         guard !requiresUnsupportedAuthorization else { return false }
-        return tokens.contains { cspSourceMatches($0, url: url, documentURL: documentURL) }
+        return tokens.contains {
+            (resolvedBlob && $0.lowercased() == "'self'")
+                || cspSourceMatches($0, url: url, documentURL: documentURL)
+        }
     }
 
     private var requiresUnsupportedAuthorization: Bool {

@@ -287,9 +287,9 @@ final class ScriptRequest: JSReferenceHolder {
         guard let target = URL(string: url) else { throw JSError.type("Invalid request URL") }
         if target.scheme == "blob" {
             // The URL store already enforced same-partition access at parse time.
-            guard options.method == "GET", options.integrity.isEmpty,
-                settings.policy.connectionPolicy(sameOriginOnly: false).allows(target),
-                let response = blob?.response(url: target, range: headers.get("range"))
+            guard options.method == "GET", options.integrity.isEmpty, let blob,
+                settings.policy.allowsResolvedBlobConnection(target),
+                let response = blob.response(url: target, range: headers.get("range"))
             else { throw JSError.type("Failed to fetch") }
             let id = fetches.enqueueLocal(response, for: promise)
             try fetches.observeAbort(self.signal, for: id, in: context)
