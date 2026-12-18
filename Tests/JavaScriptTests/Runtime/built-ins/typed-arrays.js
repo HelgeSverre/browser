@@ -1,4 +1,4 @@
-describe("integer typed arrays", () => {
+describe("typed arrays", () => {
     test("only canonical numeric keys use typed element semantics", () => {
         const bytes = new Uint8Array(11);
         bytes["10"] = 258;
@@ -40,6 +40,7 @@ describe("integer typed arrays", () => {
     test("signed and unsigned words share native byte order and scaled offsets", () => {
         const littleEndian = new Uint8Array(new Uint32Array([1]).buffer)[0] === 1;
         for (const [Signed, Unsigned, width, pattern] of [
+            [Int8Array, Uint8Array, 1, 0x12],
             [Int16Array, Uint16Array, 2, 0x0102],
             [Int32Array, Uint32Array, 4, 0x01020304]
         ]) {
@@ -59,11 +60,48 @@ describe("integer typed arrays", () => {
             expect(Signed.BYTES_PER_ELEMENT).toBe(width);
             expect(words.BYTES_PER_ELEMENT).toBe(width);
             expect(new Signed(2).byteLength).toBe(2 * width);
-            expect(() => new Unsigned(buffer, 1, 1)).toThrow(RangeError);
-            expect(() => new Signed(new ArrayBuffer(5))).toThrow(RangeError);
+            if (width > 1) {
+                expect(() => new Unsigned(buffer, 1, 1)).toThrow(RangeError);
+                expect(() => new Signed(new ArrayBuffer(5))).toThrow(RangeError);
+            }
             expect(() => new Unsigned(buffer, width, 4)).toThrow(RangeError);
             expect(() => new Signed(2 ** 53)).toThrow(RangeError);
         }
+    });
+
+    test("floating views share native bytes, preserve signed zero and copy NaNs", () => {
+        const littleEndian = new Uint8Array(new Uint16Array([1]).buffer)[0] === 1;
+        for (const [View, width] of [[Float16Array, 2], [Float32Array, 4], [Float64Array, 8]]) {
+            const buffer = new ArrayBuffer(4 * width);
+            const values = new View(buffer, width);
+            const data = new DataView(buffer);
+            values.fill(-0);
+            values[1] = -1.5;
+            expect(data["getFloat" + width * 8](2 * width, littleEndian)).toBe(-1.5);
+            data["setFloat" + width * 8](3 * width, NaN, littleEndian);
+            const copy = values.slice();
+            expect(copy instanceof View).toBe(true);
+            expect(copy.byteLength).toBe(3 * width);
+            expect(Array.from(new Uint8Array(copy.buffer))).toEqual(Array.from(new Uint8Array(buffer, width)));
+            values.subarray(1).set([Infinity, -Infinity]);
+            expect(Array.from(values)).toEqual([-0, Infinity, -Infinity]);
+            expect(1 / copy[0]).toBe(-Infinity);
+            expect(copy[1]).toBe(-1.5);
+            expect(Number.isNaN(copy[2])).toBe(true);
+            expect(() => new View(buffer, 1)).toThrow(RangeError);
+            expect(() => new View(new ArrayBuffer(width + 1))).toThrow(RangeError);
+        }
+    });
+
+    test("floating stores round once to the destination precision", () => {
+        const midpoint = 1 + 2 ** -11;
+        const source = new Float64Array([midpoint, midpoint + 2 ** -40, 2 ** -25, -(2 ** -24), 65504, 65520]);
+        expect(Array.from(new Float16Array(source))).toEqual([1, 1 + 2 ** -10, 0, -(2 ** -24), 65504, Infinity]);
+        expect(new Float32Array([midpoint + 2 ** -40])[0]).toBe(midpoint);
+        const data = new DataView(new ArrayBuffer(3));
+        data.setFloat16(1, -1.5);
+        expect(data.getUint16(1)).toBe(0xbe00);
+        expect(data.getFloat16(1, true)).toBe(190 * 2 ** -24);
     });
 
     test("set snapshots overlapping views but reads array-like properties in order", () => {
@@ -109,5 +147,15 @@ describe("integer typed arrays", () => {
         const bytes = words.slice();
         expect(bytes instanceof Uint8ClampedArray).toBe(true);
         expect(Array.from(bytes)).toEqual([0, 255, 3]);
+    });
+
+    test("slice copies raw NaN bits forward when a species aliases the source", () => {
+        const bits = new Uint16Array([0x7c01, 0, 0]);
+        const values = new Float16Array(bits.buffer);
+        values.constructor = {
+            [Symbol.species]: function(length) { return new Float16Array(bits.buffer, 2, length); }
+        };
+        values.slice(0, 2);
+        expect(Array.from(bits)).toEqual([0x7c01, 0x7c01, 0x7c01]);
     });
 });
