@@ -108,8 +108,8 @@ extension Node {
 
     private var selectionMissing: Bool {
         guard let choice = options.first(where: \.optionSelected) else { return true }
-        // Only a drop-down's first direct option can be a placeholder.
-        return isDropDownSelect && choice === options.first && choice.parent === self
+        // The first option can be a placeholder through wrappers unless an optgroup owns it.
+        return isDropDownSelect && choice === options.first && choice.optionGroup == nil
             && choice.optionValue.isEmpty
     }
 
