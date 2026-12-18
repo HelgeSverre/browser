@@ -959,7 +959,7 @@ public final class Page {
             guard let current = layout else { return styleAttributesChanged || repaint }
             if styleAttributesChanged {
                 switch current.updateAttributeStyles() {
-                case .unchanged: return repaint
+                case .unchanged: break
                 case .paint: return true
                 case .rebuild:
                     layout = nil

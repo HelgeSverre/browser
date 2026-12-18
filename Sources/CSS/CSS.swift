@@ -19,10 +19,15 @@ public struct StyleSheet: Sendable {
     package var attributeSelectorNames: Set<String> {
         var names: Set<String> = []
         for rules in rulesByKey.values {
-            for rule in rules { rule.selector.collectAttributeNames(into: &names) }
+            for rule in rules { names.formUnion(rule.selector.attributeNames) }
         }
         for shadow in shadowSheets.values { names.formUnion(shadow.attributeSelectorNames) }
         return names
+    }
+
+    /// Highlight styles are resolved during paint, outside the box cascade.
+    package var hasSelectionRules: Bool {
+        generatedElements.contains("selection") || shadowSheets.values.contains(where: \.hasSelectionRules)
     }
 
     package func withShadowSheets(_ sheets: [ObjectIdentifier: StyleSheet]) -> StyleSheet {
