@@ -110,7 +110,7 @@ public final class LayoutEngine {
             sheet: sheet,
             viewport: viewport,
             images: images.mapValues(DecodedImage.init),
-            fontSources: LoadedFont.sources(fonts, rules: sheet.fontFaces),
+            fontSources: FontSource.sources(fonts, rules: sheet.fontFaces),
             scale: scale,
             scrollbarStyle: scrollbarStyle
         )
@@ -142,12 +142,12 @@ public final class LayoutEngine {
         return StyleSheet(authorSources: authorSources, userAgent: defaults, viewportWidth: viewportWidth)
     }
 
-    package init(
+    package convenience init(
         _ document: Node,
         sheet: StyleSheet,
         viewport: CGSize,
         images: [String: DecodedImage],
-        fontSources: [LoadedFont],
+        fontSources: [FontSource],
         scale: Double,
         scrollbarStyle: ScrollbarStyle,
         scrollOffsets: ElementScrollOffsets = ElementScrollOffsets(),
@@ -156,24 +156,36 @@ public final class LayoutEngine {
         embeddedContentProvider: EmbeddedContentProvider? = nil,
         didPaint: ((CGSize, LayoutResult) -> Void)? = nil
     ) {
-        engine = Engine(
+        let tree = PreparedLayout(
+            document,
+            sheet: sheet,
             viewport: viewport,
-            sheet: sheet.resized(to: viewport.width),
             images: images,
-            fonts: FontBook(sources: fontSources, viewportWidth: viewport.width),
+            fontSources: fontSources,
             scale: scale,
-            scrollOffsets: scrollOffsets
+            scrollbarStyle: scrollbarStyle,
+            scrollOffsets: scrollOffsets,
+            imageProvider: imageProvider,
+            canvasProvider: canvasProvider
         )
-        engine.scrollbarStyle = scrollbarStyle
-        engine.imageProvider = imageProvider
-        engine.canvasProvider = canvasProvider
+        self.init(tree, embeddedContentProvider: embeddedContentProvider, didPaint: didPaint)
+    }
+
+    package init(
+        _ tree: PreparedLayout,
+        requestFonts: ((Set<String>) -> Void)? = nil,
+        embeddedContentProvider: EmbeddedContentProvider? = nil,
+        didPaint: ((CGSize, LayoutResult) -> Void)? = nil
+    ) {
+        engine = tree.engine
+        root = tree.root
+        engine.requestFonts = requestFonts
         self.embeddedContentProvider = embeddedContentProvider
         self.didPaint = didPaint
         // Tree order survives reflow, scrolling and changes to paint order.
-        interactionCandidates = document.flatTreeDescendants.filter(\.canReceiveInteraction)
-        root = engine.build(document)
+        interactionCandidates = tree.root.node.flatTreeDescendants.filter(\.canReceiveInteraction)
         engine.layoutDocument(root)
-        userActionMatcher = engine.sheet.userActionMatcher(in: document)
+        userActionMatcher = engine.sheet.userActionMatcher(in: tree.root.node)
     }
     public func resize(to size: CGSize, scale: Double? = nil, scrollbarStyle: ScrollbarStyle? = nil) {
         let newScale = scale.map(Engine.validScale) ?? engine.scale
@@ -486,16 +498,18 @@ final class Box {
     // Keep the inheritance path through display:contents for paint-only
     // recascades. Formatting and painting use the flattened children.
     fileprivate var childrenBeforeFlattening: [Box]?
-    fileprivate var styleChildren: [Box] { childrenBeforeFlattening ?? children }
+    var styleChildren: [Box] { childrenBeforeFlattening ?? children }
     fileprivate var hiddenChildren: [Node] = []
     var display: String
     var font: CTFont { fontCascade.primary }
-    let fontCascade: FontCascade
-    let fontMetrics: FontMetrics
+    private(set) var fontCascade: FontCascade
+    private let scale: Double
+    var fontMetrics: FontMetrics { fontCascade.metrics(scale: scale) }
     let rootFontSize: Double
-    let zeroAdvance: Double
+    var zeroAdvance: Double { fontCascade.zeroAdvance }
     let fontSize: Double
-    let lineHeight: Double
+    private let specifiedLineHeight: Double?
+    var lineHeight: Double { specifiedLineHeight ?? fontMetrics.normalHeight }
     let spacing: TextSpacing
     var color: Color
     var image: DecodedImage?
@@ -659,20 +673,9 @@ final class Box {
         fontSize = max(size, 0)
         rootFontSize = node.tag == "html" ? fontSize : parent?.rootFontSize ?? 16
         let lengths = CSSLength(fontSize: fontSize, viewport: engine.viewport, rootFontSize: rootFontSize)
-        fontCascade = engine.fonts.cascade(
-            family: style["font-family"] ?? "Times",
-            size: max(0.01, fontSize),
-            weight: style["font-weight"].flatMap(Double.init) ?? CSSFontWeight.normal,
-            width: style["font-width"].flatMap { Double($0.dropLast()) } ?? CSSFontWidth.normal,
-            italic: style["font-style"] == "italic"
-        )
-        let font = fontCascade.primary
-        var zero: UniChar = 48
-        var glyph: CGGlyph = 0
-        CTFontGetGlyphsForCharacters(font, &zero, &glyph, 1)
-        zeroAdvance = CTFontGetAdvancesForGlyphs(font, .horizontal, &glyph, nil, 1)
+        scale = engine.scale
+        fontCascade = Self.cascade(style: style, size: fontSize, fonts: engine.fonts)
         let line = style["line-height"] ?? ""
-        fontMetrics = FontMetrics(font, scale: engine.scale)
         var computed = style
         switch lengths.evaluate(line, basis: fontSize) {
         case .number(let factor) where factor >= 0 && (factor * fontSize).isFinite:
@@ -680,12 +683,13 @@ final class Box {
             // The line box consumes the font size as a layout distance, independent of
             // CoreText's fractional point size used for shaping.
             let layoutFontSize = fontSize.layoutUnit(.toNearestOrAwayFromZero)
-            lineHeight = (factor * layoutFontSize).layoutUnit(scale: engine.scale)
+            specifiedLineHeight = (factor * layoutFontSize).layoutUnit(scale: engine.scale)
         case .length(let pixels) where pixels >= 0:
-            lineHeight = pixels.layoutUnit(.toNearestOrAwayFromZero, scale: engine.scale)
-            computed["line-height"] = "\(lineHeight)px"
+            let height = pixels.layoutUnit(.toNearestOrAwayFromZero, scale: engine.scale)
+            specifiedLineHeight = height
+            computed["line-height"] = "\(height)px"
         default:
-            lineHeight = fontMetrics.normalHeight
+            specifiedLineHeight = nil
         }
         // A descendant with a different font inherits the computed length.
         func resolvedSpacing(_ property: String) -> Double {
@@ -707,6 +711,22 @@ final class Box {
             canvasSize = canvas.size
             image = canvas.bitmap.map(DecodedImage.init)
         }
+    }
+
+    private static func cascade(style: [String: String], size fontSize: Double, fonts: FontBook)
+        -> FontCascade
+    {
+        fonts.cascade(
+            family: style["font-family"] ?? "Times",
+            size: max(0.01, fontSize),
+            weight: style["font-weight"].flatMap(Double.init) ?? CSSFontWeight.normal,
+            width: style["font-width"].flatMap { Double($0.dropLast()) } ?? CSSFontWidth.normal,
+            italic: style["font-style"] == "italic"
+        )
+    }
+
+    func refreshFonts(using fonts: FontBook) {
+        fontCascade = Self.cascade(style: style, size: fontSize, fonts: fonts)
     }
 }
 
@@ -736,13 +756,14 @@ final class Engine {
     var scale: Double
     var scrollbarStyle: ScrollbarStyle = .overlay
     var sheet: StyleSheet
-    let images: [String: DecodedImage]
+    var images: [String: DecodedImage]
     var imageProvider: ((Node) -> DecodedImage?)?
     var canvasProvider: LayoutEngine.CanvasProvider?
     let scrollOffsets: ElementScrollOffsets
     private(set) var hasScrollContainers = false
     fileprivate var hasFixedBoxes = false
-    let fonts: FontBook
+    var fonts: FontBook
+    var requestFonts: ((Set<String>) -> Void)?
     private var matched: [ObjectIdentifier: StyleSheet.MatchedRules] = [:]
     var textMeasurements: [TextMeasurementKey: Double] = [:]
     var columnMinimums: [ObjectIdentifier: (width: Double, height: Double)] = [:]
@@ -1184,6 +1205,10 @@ final class Engine {
         // Flex and grid can measure an item several times. Clamp positions only
         // against the final geometry, never against a speculative measurement.
         if hasScrollContainers { root.resolveOverflow(offsets: scrollOffsets) }
+        if !fonts.demand.sources.isEmpty {
+            requestFonts?(fonts.demand.sources)
+            fonts.demand.sources.removeAll(keepingCapacity: true)
+        }
     }
 
     func layout(

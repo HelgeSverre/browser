@@ -16,6 +16,22 @@ package struct TextControlCaret: Sendable {
 extension Box {
     var usesTextControl: Bool { node.isTextEntryControl }
 
+    /// Font selection must see the same string as shaping, including password masking.
+    var textControlContent: (text: String, placeholder: Bool, offsets: [Int]) {
+        let value = node.controlValue
+        if value.isEmpty, let hint = node["placeholder"], !hint.isEmpty {
+            let display =
+                node.tag == "textarea"
+                ? hint
+                : hint.replacingOccurrences(of: "\r", with: "").replacingOccurrences(of: "\n", with: "")
+            return (display, true, node.isPasswordField ? [0] : [])
+        }
+        guard node.isPasswordField else { return (value, false, []) }
+        var offsets = [0]
+        for cluster in value { offsets.append(offsets[offsets.count - 1] + cluster.utf16.count) }
+        return (String(repeating: "•", count: offsets.count - 1), false, offsets)
+    }
+
     var textControlLineHeight: Double {
         node.tag == "textarea" ? lineHeight : max(lineHeight, fontMetrics.normalHeight)
     }
@@ -147,28 +163,10 @@ final class TextControlGeometry {
         height = box.textControlLineHeight
         baseline = box.fontMetrics.baseline(lineHeight: height)
         let multiline = node.tag == "textarea"
-        let value = node.controlValue
-
-        // Preserve DOM UTF-16 offsets without ever sending plaintext passwords
-        // to the shaper or the display list.
-        var offsets: [Int] = []
-        var display = value
-        if node.isPasswordField {
-            offsets = [0]
-            for cluster in value { offsets.append(offsets[offsets.count - 1] + cluster.utf16.count) }
-            display = String(repeating: "•", count: offsets.count - 1)
-        }
-        self.offsets = offsets
-
-        let hint = node["placeholder"] ?? ""
-        showsPlaceholder = value.isEmpty && !hint.isEmpty
-        if showsPlaceholder {
-            display =
-                multiline
-                ? hint
-                : hint.replacingOccurrences(of: "\r", with: "")
-                    .replacingOccurrences(of: "\n", with: "")
-        }
+        let content = box.textControlContent
+        let display = content.text
+        offsets = content.offsets
+        showsPlaceholder = content.placeholder
         let wraps = multiline && node["wrap"]?.asciiLowercased != "off" && box["text-wrap-mode"] != "nowrap"
         let firstTop = multiline ? 0 : (size.height - height) / 2
         lines = Self.makeLines(display, box: box, width: size.width, firstTop: firstTop, wraps: wraps)

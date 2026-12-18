@@ -129,28 +129,16 @@ public struct StyleSheet: Sendable {
         return parsed
     }
 
-    /// Gather possible consumers once, including media and user actions which
-    /// can become active without another document load. Only match selectors
-    /// for rules that actually reference an image resource.
-    package func referencedResources(in nodes: [Node]) -> (images: Set<String>, fonts: [FontFaceRule]) {
+    /// Include images in media and interaction rules which can become active
+    /// without another document load. Font requests depend on shaped text.
+    package func referencedImages(in nodes: [Node]) -> Set<String> {
         var imageValues: [String: Set<String>] = [:]
-        var fontValues = Set<String>()
-        var widths: Set<Double> = [CSSFontWidth.normal]
-        var variableWidth = false
         var pending: [String: [(selector: Selector, declaration: Declaration)]] = [:]
 
         func collect(_ declarations: [Declaration], for selector: Selector? = nil) {
             for declaration in declarations {
                 let name = declaration.name
-                if name == "font-family", !fontFaces.isEmpty {
-                    fontValues.insert(declaration.value)
-                } else if name == "font-width", !fontFaces.isEmpty {
-                    if let width = CSSFontWidth.number(declaration.value) {
-                        widths.insert(width)
-                    } else if declaration.value.lowercased().contains("var(") {
-                        variableWidth = true
-                    }
-                } else if name == "background-image" || name == "mask-image" || name.hasPrefix("--") {
+                if name == "background-image" || name == "mask-image" || name.hasPrefix("--") {
                     let value = declaration.value
                     guard value.contains("(") else { continue }
                     let folded = value.lowercased()
@@ -198,28 +186,7 @@ public struct StyleSheet: Sendable {
             }
         }
 
-        var families = Set<String>()
-        for value in fontValues {
-            if value.lowercased().contains("var(") {
-                families = Set(fontFaces.map { $0.family.lowercased() })
-                break
-            }
-            families.formUnion(cssFontFamilies(value).map { $0.lowercased() })
-        }
-        let faces = fontFaces.filter { families.contains($0.family.lowercased()) }
-        guard !variableWidth else { return (images, faces) }
-        // A media rule can become active on resize. Only unconditional
-        // alternatives can rule out a face for every future viewport.
-        let groups = Dictionary(grouping: faces.filter { $0.media == nil }) { $0.family.lowercased() }
-        let possible = groups.mapValues { group in
-            let ranges = group.map(\.matchingWidth)
-            return Set(widths.map { CSSFontWidth.match($0, in: ranges) })
-        }
-        let selected = faces.filter { face in
-            guard face.media == nil, let candidates = possible[face.family.lowercased()] else { return true }
-            return candidates.contains(where: face.matchingWidth.contains)
-        }
-        return (images, selected)
+        return images
     }
 
     /// The specified declarations in ordinary style rules. This is separate
