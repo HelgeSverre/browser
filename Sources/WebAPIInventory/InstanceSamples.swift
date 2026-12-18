@@ -30,6 +30,7 @@ enum InstanceSamples {
         var samples = [
             "Crypto": "globalThis.crypto",
             "SubtleCrypto": "globalThis.crypto?.subtle",
+            "NavigatorUAData": "globalThis.navigator?.userAgentData",
             "Performance": "globalThis.performance",
             "PerformanceMark": construct("PerformanceMark", "'sample'"),
             "PerformanceMeasure": "globalThis.performance?.measure?.('sample')",
@@ -102,7 +103,7 @@ enum InstanceSamples {
             addWindowSamples(to: &samples)
             events += [
                 "UIEvent", "ClipboardEvent", "CompositionEvent", "HashChangeEvent", "InputEvent",
-                "KeyboardEvent", "MouseEvent", "StorageEvent",
+                "KeyboardEvent", "MouseEvent", "StorageEvent", "SubmitEvent",
             ]
         }
         for event in events {
@@ -147,6 +148,10 @@ enum InstanceSamples {
             """
         samples["Window"] = "globalThis"
         samples["Navigator"] = "globalThis.navigator"
+        // A navigation entry inherits Resource Timing without requiring a subresource fetch.
+        let navigation = "globalThis.performance?.getEntriesByType?.('navigation')?.[0]"
+        samples["PerformanceNavigationTiming"] = navigation
+        samples["PerformanceResourceTiming"] = navigation
         samples["History"] = "globalThis.history"
         samples["Location"] = "globalThis.location"
         samples["Storage"] = "globalThis.localStorage"
@@ -163,6 +168,7 @@ enum InstanceSamples {
         let document = "globalThis.document"
         let element = "\(document)?.createElement?.('div')"
         samples["Document"] = document
+        samples["PermissionsPolicy"] = "\(document)?.permissionsPolicy"
         samples["DOMImplementation"] = "\(document)?.implementation"
         samples["DocumentType"] = "\(document)?.doctype"
         samples["DocumentFragment"] = "\(document)?.createDocumentFragment?.()"
@@ -196,6 +202,7 @@ enum InstanceSamples {
         samples["HTMLMediaElement"] = samples["HTMLAudioElement"]
         samples["HTMLFormControlsCollection"] = "\(document)?.createElement?.('form')?.elements"
         samples["HTMLOptionsCollection"] = "\(document)?.createElement?.('select')?.options"
+        samples["ValidityState"] = "\(document)?.createElement?.('input')?.validity"
         samples["RadioNodeList"] = """
             (() => {
                 const form = globalThis.document?.createElement?.('form');
@@ -215,16 +222,23 @@ enum InstanceSamples {
         samples["StyleSheet"] = sheet
         samples["CSSStyleSheet"] = sheet
         samples["CSSRuleList"] = "(\(sheet))?.cssRules"
-        let rule = """
+        func firstRule(_ css: String) -> String {
+            """
             (() => {
                 const sheet = \(sheet);
-                sheet?.replaceSync?.('p { & span {} color: red }');
+                sheet?.replaceSync?.('\(css)');
                 return sheet?.cssRules?.[0];
             })()
             """
+        }
+        let rule = firstRule("p { & span {} color: red }")
         samples["CSSRule"] = rule
         samples["CSSGroupingRule"] = rule
         samples["CSSStyleRule"] = rule
         samples["CSSNestedDeclarations"] = "\(rule)?.cssRules?.[1]"
+        let media = firstRule("@media all { p { color: blue } }")
+        samples["CSSConditionRule"] = media
+        samples["CSSMediaRule"] = media
+        samples["MediaList"] = "\(media)?.media"
     }
 }

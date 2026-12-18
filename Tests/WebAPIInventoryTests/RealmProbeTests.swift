@@ -18,8 +18,11 @@ struct RealmProbeTests {
     func capturesActualHostAndSecureContext(worker: Bool, secure: Bool) async throws {
         let snapshot = try await RealmProbe.capture(
             interfaces: [
-                "CloseEvent", "Crypto", "Document", "FormDataEvent", "HTMLInputElement", "Location", "Node",
-                "PerformanceMeasure", "ReadableStreamBYOBRequest", "StorageEvent", "URL", "URLSearchParams",
+                "CSSConditionRule", "CSSMediaRule", "CloseEvent", "Crypto", "Document", "FormDataEvent",
+                "HTMLInputElement", "Location", "MediaList", "NavigatorUAData", "Node", "PerformanceMeasure",
+                "PerformanceNavigationTiming", "PerformanceResourceTiming", "PermissionsPolicy",
+                "ReadableStreamBYOBRequest", "StorageEvent",
+                "SubmitEvent", "URL", "URLSearchParams", "ValidityState",
                 "WebAssembly.Instance", "WebAssembly.Module", "WebSocket", "Worker",
             ],
             worker: worker,
@@ -45,13 +48,20 @@ struct RealmProbeTests {
             #expect(snapshot.instances["ResizeObserverSize"]?["inlineSize"] != nil)
             #expect(snapshot.instances["IntersectionObserverEntry"]?["target"] != nil)
             #expect(snapshot.instances["PopStateEvent"]?["state"] != nil)
+            // Preparing inline HTML does not create a navigation entry. The marks and
+            // measures made by other samples must not stand in for a document load.
+            #expect(snapshot.sampleErrors["PerformanceNavigationTiming"] == "undefined")
+            #expect(snapshot.sampleErrors["PerformanceResourceTiming"] == "undefined")
         }
         if secure {
             #expect(snapshot.instances["Crypto"]?["randomUUID"]?.callable == true)
             #expect(snapshot.prototypes["Crypto"]?["randomUUID"]?.own == true)
+            #expect(snapshot.instances["NavigatorUAData"]?["brands"]?.accessor == true)
+            #expect(snapshot.sampleMismatches["NavigatorUAData"] == nil)
         } else {
             #expect(snapshot.instances["Crypto"]?["randomUUID"] == nil)
             #expect(snapshot.prototypes["Crypto"]?["randomUUID"] == nil)
+            #expect(snapshot.instances["NavigatorUAData"] == nil)
         }
         #expect(snapshot.global["WebAssembly"]?.kind == "object")
         #expect(snapshot.global["WebAssembly.Module"]?.callable == true)
@@ -66,6 +76,9 @@ struct RealmProbeTests {
             #expect(snapshot.sampleMismatches["Worker"] == nil)
         }
         for (name, member) in [
+            ("CSSConditionRule", "conditionText"), ("CSSMediaRule", "media"), ("MediaList", "mediaText"),
+            ("PermissionsPolicy", "allowsFeature"),
+            ("SubmitEvent", "submitter"), ("ValidityState", "valid"),
             ("WebSocket", "close"), ("CloseEvent", "code"),
             ("ReadableStreamBYOBRequest", "respond"), ("StorageEvent", "key"), ("FormDataEvent", "formData"),
         ] where snapshot.prototypes[name] != nil {
