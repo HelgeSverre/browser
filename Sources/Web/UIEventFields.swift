@@ -71,7 +71,7 @@ struct UIEventFields {
             case .object(let ranges) where try context.iterate(.object(ranges)).isEmpty: break
             default: throw JSError.type("Expected a sequence of StaticRange objects")
             }
-        } else if name == "MouseEvent" {
+        } else if name == "MouseEvent" || name == "PointerEvent" {
             var mouse = MouseEventDetails()
             mouse.detail = detail
             mouse.modifiers = try DOMEventModifiers(member: member)
@@ -87,6 +87,7 @@ struct UIEventFields {
             default: throw JSError.type("Expected an EventTarget")
             }
             event.mouse = mouse
+            if name == "PointerEvent" { event.pointer = try PointerEventDetails(member: member, in: context) }
         }
     }
 
@@ -170,6 +171,33 @@ struct UIEventFields {
         installModifiers(on: interface, in: context) { try mouse($0).modifiers }
     }
 
+    func installPointer(on interface: JSHostInterface, in context: JSContext) {
+        func pointer(_ receiver: JSValue) throws -> PointerEventDetails {
+            guard case .object(let object) = receiver, let pointer = (object.hostState as? DOMEvent)?.pointer
+            else { throw JSError.type("Expected a PointerEvent") }
+            return pointer
+        }
+        interface.getter("pointerId") { .number(Double(try pointer($0).pointerId)) }
+        interface.getter("width") { .number(try pointer($0).width) }
+        interface.getter("height") { .number(try pointer($0).height) }
+        interface.getter("pressure") { .number(try pointer($0).pressure) }
+        interface.getter("tangentialPressure") { .number(try pointer($0).tangentialPressure) }
+        interface.getter("tiltX") { .number(Double(try pointer($0).tiltX)) }
+        interface.getter("tiltY") { .number(Double(try pointer($0).tiltY)) }
+        interface.getter("twist") { .number(Double(try pointer($0).twist)) }
+        interface.getter("altitudeAngle") { .number(try pointer($0).altitudeAngle) }
+        interface.getter("azimuthAngle") { .number(try pointer($0).azimuthAngle) }
+        interface.getter("pointerType") { .string(try pointer($0).pointerType) }
+        interface.getter("isPrimary") { .boolean(try pointer($0).isPrimary) }
+        // The host reports no coalesced or predicted samples.
+        for name in ["getCoalescedEvents", "getPredictedEvents"] {
+            interface.method(name, length: 0) { [weak context] receiver, _ in
+                _ = try pointer(receiver)
+                return try context?.makeArray([]) ?? .undefined
+            }
+        }
+    }
+
     private func installModifiers(
         on interface: JSHostInterface,
         in context: JSContext,
@@ -192,6 +220,30 @@ struct UIEventFields {
             case let name: return .boolean(flags.additional.contains(name))
             }
         }
+    }
+}
+
+extension PointerEventDetails {
+    fileprivate init(member: (String) throws -> JSValue, in context: JSContext) throws {
+        self.init()
+        func number(_ key: String, _ fallback: Double) throws -> Double {
+            let value = try member(key)
+            if case .undefined = value { return fallback }
+            return try context.eventNumber(value)
+        }
+        func integer(_ key: String) throws -> Int { try Int(context.int32(member(key))) }
+        pointerId = try integer("pointerId")
+        width = try number("width", width)
+        height = try number("height", height)
+        pressure = try number("pressure", pressure)
+        tangentialPressure = try number("tangentialPressure", tangentialPressure)
+        tiltX = try integer("tiltX")
+        tiltY = try integer("tiltY")
+        twist = try integer("twist")
+        altitudeAngle = try number("altitudeAngle", altitudeAngle)
+        azimuthAngle = try number("azimuthAngle", azimuthAngle)
+        pointerType = try context.eventString(member("pointerType"))
+        isPrimary = try member("isPrimary").isTruthy
     }
 }
 

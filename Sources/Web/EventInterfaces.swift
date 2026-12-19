@@ -59,6 +59,7 @@ final class EventInterfaces {
     private lazy var submitPrototype = installEvent("SubmitEvent")
     private lazy var transferPrototype = ScriptDataTransfer.install(in: context)
     private lazy var mousePrototype = installEvent("MouseEvent")
+    private lazy var pointerPrototype = installEvent("PointerEvent")
     private lazy var messagePrototype = installEvent("MessageEvent")
     private lazy var closePrototype = installEvent("CloseEvent")
     private lazy var errorPrototype = installEvent("ErrorEvent")
@@ -122,6 +123,7 @@ final class EventInterfaces {
             _ = keyboardPrototype
             _ = inputPrototype
             _ = mousePrototype
+            _ = pointerPrototype
         }
     }
 
@@ -144,6 +146,7 @@ final class EventInterfaces {
         if event.compositionData != nil { return compositionPrototype }
         if event.keyboard != nil { return keyboardPrototype }
         if event.input != nil { return inputPrototype }
+        if event.pointer != nil { return pointerPrototype }
         if event.mouse != nil { return mousePrototype }
         return nil
     }
@@ -373,11 +376,14 @@ final class EventInterfaces {
         let message = name == "MessageEvent"
         let storage = name == "StorageEvent"
         let inheritsUI = ["InputEvent", "MouseEvent", "CompositionEvent", "KeyboardEvent"].contains(name)
-        let ui = inheritsUI || name == "UIEvent"
+        let ui = inheritsUI || name == "UIEvent" || name == "PointerEvent"
+        let parent =
+            name == "Event"
+            ? nil : name == "PointerEvent" ? mousePrototype : inheritsUI ? uiPrototype : eventPrototype
         let interface = context.installHostInterface(
             name,
             length: name == "FormDataEvent" ? 2 : 1,
-            inheriting: name == "Event" ? nil : (inheritsUI ? uiPrototype : eventPrototype)
+            inheriting: parent
         ) {
             [weak self] object, arguments in
             guard let self, let first = arguments.first else { throw JSError.type("Missing event type") }
@@ -484,6 +490,7 @@ final class EventInterfaces {
                     self?.wrapNode($0) ?? .null
                 }
             case "KeyboardEvent": uiFields.installKeyboard(on: interface, in: context)
+            case "PointerEvent": uiFields.installPointer(on: interface, in: context)
             case "CompositionEvent": uiFields.installComposition(on: interface)
             default: uiFields.install(on: interface)
             }
