@@ -28,6 +28,12 @@ import Web
                   try { PluginArray.prototype.item.call({}); } catch (e) { pluginRejected = e instanceof TypeError; }
                   let missingArgRejected = false;
                   try { n.plugins.item(); } catch (e) { missingArgRejected = e instanceof TypeError; }
+                  let symbolArgRejected = false;
+                  try { n.plugins.item(Symbol()); } catch (e) {
+                    try { n.plugins.namedItem(Symbol()); } catch (e2) {
+                      symbolArgRejected = e instanceof TypeError && e2 instanceof TypeError;
+                    }
+                  }
                   let constructPluginRejected = false;
                   try { new PluginArray(); } catch (e) { constructPluginRejected = e instanceof TypeError; }
                   const plugins = n.plugins, mimeTypes = n.mimeTypes;
@@ -36,10 +42,15 @@ import Web
                     plugins.length === 0 && plugins.item(0) === null &&
                     plugins.namedItem("PDF Viewer") === null && plugins.refresh() === undefined &&
                     Array.from(plugins).length === 0 &&
+                    PluginArray.prototype[Symbol.iterator] === Array.prototype.values &&
                     mimeTypes instanceof MimeTypeArray && mimeTypes === n.mimeTypes &&
                     mimeTypes.length === 0 && mimeTypes.item(0) === null &&
                     mimeTypes.namedItem("application/pdf") === null &&
+                    !("refresh" in MimeTypeArray.prototype) &&
                     Array.from(mimeTypes).length === 0 &&
+                    MimeTypeArray.prototype[Symbol.iterator] === Array.prototype.values &&
+                    Plugin.prototype[Symbol.iterator] === Array.prototype.values &&
+                    !(Symbol.iterator in MimeType.prototype) &&
                     typeof Plugin === "function" && typeof MimeType === "function";
                   const idChecks =
                     n.appCodeName === "Mozilla" && n.appName === "Netscape" &&
@@ -52,12 +63,19 @@ import Web
                     n.javaEnabled() === false &&
                     Number.isInteger(n.hardwareConcurrency) && n.hardwareConcurrency >= 1;
                   const replaceableClientInfo = (() => {
-                    const initial = window.clientInformation === n;
+                    const before = Object.getOwnPropertyDescriptor(window, "clientInformation");
+                    const initial = window.clientInformation === n &&
+                      typeof before?.get === "function" && typeof before?.set === "function" &&
+                      before.enumerable && before.configurable && !("value" in before);
                     window.clientInformation = 1;
-                    return initial && window.clientInformation === 1;
+                    const after = Object.getOwnPropertyDescriptor(window, "clientInformation");
+                    return initial && window.clientInformation === 1 &&
+                      after?.value === 1 && after.writable && after.enumerable && after.configurable &&
+                      !("get" in after) && window.navigator === n;
                   })();
                   if (rejected && methodRejected && pluginRejected && missingArgRejected &&
-                      constructPluginRejected && pluginChecks && idChecks && replaceableClientInfo &&
+                      symbolArgRejected && constructPluginRejected && pluginChecks && idChecks &&
+                      replaceableClientInfo &&
                       n === window.navigator && Object.getPrototypeOf(n) === proto &&
                       typeof WorkerNavigator === "undefined" && n.platform === "macOS" &&
                       n.onLine && n.language === languages[0] && Object.isFrozen(languages) &&

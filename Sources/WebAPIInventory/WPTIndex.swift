@@ -26,6 +26,9 @@ struct WPTIndex {
         for suffix in [".any.worker.html", ".any.html"] where source.hasSuffix(suffix) {
             source = String(source.dropLast(suffix.count)) + ".any.js"
         }
+        if source.hasSuffix(".window.html") {
+            source = String(source.dropLast(".window.html".count)) + ".window.js"
+        }
         let kind =
             ["js", "html", "htm", "idl", "xht"].contains((source as NSString).pathExtension) ? "blob" : "tree"
         return "\(repository)/\(kind)/\(revision)/\(source)"
@@ -123,6 +126,15 @@ struct WPTIndex {
             guard let entry = node as? [Any], entry.first is String,
                 let variants = Array(entry.dropFirst()) as? [[Any]], !variants.isEmpty
             else { throw InvalidInput.manifest(path) }
+            if path.hasSuffix(".window.js") {
+                let expected = String(path.dropLast(3)) + ".html"
+                guard variants.count == 1, let name = variants[0].first as? String, "/" + name == expected
+                else {
+                    throw InvalidInput.manifest(path)
+                }
+                urls.append(expected)
+                return
+            }
             guard path.hasSuffix(".any.js") else {
                 guard variants.count == 1, variants[0].first is NSNull else {
                     throw InvalidInput.manifest(path)

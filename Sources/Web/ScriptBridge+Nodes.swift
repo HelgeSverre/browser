@@ -4,7 +4,7 @@ import JavaScript
 import Networking
 
 extension Node.InsertionError {
-    fileprivate var exception: JSHostException {
+    var exception: JSHostException {
         switch self {
         case .hierarchyRequest: JSHostException("HierarchyRequestError", "Cannot insert this node here")
         case .notFound: JSHostException("NotFoundError", "Reference node is not a child")
@@ -165,6 +165,7 @@ extension ScriptBridge {
     func installParentNodeMethods(on prototype: JSHostInterface, for kind: ParentNodeKind) {
         installParentTraversal(on: prototype, for: kind)
         installParentSelectors(on: prototype, for: kind)
+        installMoveBefore(on: prototype, for: kind)
         for (name, position) in [
             ("prepend", Node.ChildInsertion.prepend), ("append", .before(nil)),
             ("replaceChildren", .replaceAll),
