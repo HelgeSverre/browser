@@ -1,3 +1,4 @@
+import CSS
 import CoreGraphics
 import Foundation
 import Graphics
@@ -8,17 +9,131 @@ extension Box {
             || self["max-height"].contains("%") || node["height"]?.contains("%") == true
     }
 
-    // A block laid out as a flex or grid item has no inherited float
-    // context. With unchanged dimensions, making its height definite only
-    // affects the height basis passed to in-flow children. Inline containers
-    // can hide block descendants that participate in this same context.
-    func canReuseBlockLayout(atHeight height: Double) -> Bool {
-        guard display == "block", !isReplaced, preferredRatio == nil, frame.height == height else {
-            return false
+    var isFlowButton: Bool {
+        (node.tag == "button" && node.namespace == .html || node.isButtonInput)
+            && !isFlex && !isGrid && !isTable
+    }
+
+    private var usesPercentageRowGap: Bool {
+        let rowGap = self["row-gap"]
+        let raw = rowGap.isEmpty ? self["gap"] : rowGap
+        guard !raw.isEmpty, raw != "normal" else { return false }
+        let parts = splitWhitespace(raw)
+        return (parts.first ?? raw).contains("%")
+    }
+
+    private var hasDefaultMinHeight: Bool {
+        let value = self["min-height"]
+        return value.isEmpty || value == "auto" || value == "0" || value == "0px"
+    }
+
+    private var hasAutoHeight: Bool {
+        let value = self["height"]
+        return (value.isEmpty || value == "auto") && node["height"] == nil
+    }
+
+    private var hasNoMaxHeight: Bool {
+        let value = self["max-height"]
+        return value.isEmpty || value == "none"
+    }
+
+    private func hasNoPercentageHeightInFlowDescendants() -> Bool {
+        for child in children where !child.outOfFlow {
+            if child.usesPercentageHeight { return false }
+            if child.isInlineContainer && !child.hasNoPercentageHeightInFlowDescendants() {
+                return false
+            }
         }
-        return children.allSatisfy {
-            $0.outOfFlow || (!$0.isInlineContainer && !$0.usesPercentageHeight)
+        return true
+    }
+
+    private var gridRowsDependOnDefiniteHeight: Bool {
+        if usesPercentageRowGap { return true }
+        for property in [self["grid-template-rows"], self["grid-auto-rows"]] where !property.isEmpty {
+            let lower = property.lowercased()
+            if lower.contains("%") || lower.contains("fr") || lower.contains("auto-fill")
+                || lower.contains("auto-fit") || lower.contains("minmax(")
+                || lower.contains("fit-content(")
+            {
+                return true
+            }
         }
+        return false
+    }
+
+    private var flexDependsOnDefiniteHeight: Bool {
+        if usesPercentageRowGap { return true }
+        let direction = self["flex-direction"].lowercased()
+        let isColumn = direction == "column" || direction == "column-reverse"
+        guard isColumn else { return false }
+        let wrap = self["flex-wrap"].lowercased()
+        if wrap == "wrap" || wrap == "wrap-reverse" { return true }
+        guard hasDefaultMinHeight, overflowExtent.height == 0 else { return true }
+        // Making a column flex container's height definite activates flexible sizing
+        // and passes a definite height basis to each in-flow item.
+        for child in children where !child.outOfFlow {
+            let basis = child["flex-basis"]
+            if !basis.isEmpty, basis != "auto", basis != "content" { return true }
+            let grow = child["flex-grow"]
+            if !grow.isEmpty, grow != "0" { return true }
+            let shorthand = child["flex"]
+            if !shorthand.isEmpty, shorthand != "none", shorthand != "initial" { return true }
+            let shrink = child["flex-shrink"]
+            if !shrink.isEmpty, shrink != "0", !child.hasNoMaxHeight { return true }
+            if !child.canReuseAtCurrentHeight { return true }
+        }
+        return false
+    }
+
+    private var canReuseAtCurrentHeight: Bool {
+        guard !isReplaced, preferredRatio == nil,
+            select == nil, !usesTextControl, nativeControlSize == nil
+        else { return false }
+        if display == "block" {
+            return !isFlowButton && hasNoPercentageHeightInFlowDescendants()
+        }
+        if isGrid {
+            guard hasDefaultMinHeight, overflowExtent.height == 0, !gridRowsDependOnDefiniteHeight else {
+                return false
+            }
+            let alignContent = self["align-content"]
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .lowercased()
+            if !alignContent.isEmpty, alignContent != "normal", alignContent != "stretch",
+                alignContent != "start", alignContent != "flex-start"
+            {
+                return false
+            }
+            return children.allSatisfy { $0.outOfFlow || !$0.usesPercentageHeight }
+        }
+        if isFlex {
+            guard !flexDependsOnDefiniteHeight else { return false }
+            return children.allSatisfy { $0.outOfFlow || !$0.usesPercentageHeight }
+        }
+        return false
+    }
+
+    // A flex or grid item has no inherited float context. When stretching to
+    // `targetHeight` cannot affect descendant sizes or positions, reuse the
+    // existing layout (updating block frame height directly when growing).
+    func reuseLayoutIfPossible(atHeight targetHeight: Double) -> Bool {
+        guard !isReplaced, preferredRatio == nil,
+            select == nil, !usesTextControl, nativeControlSize == nil
+        else { return false }
+
+        if display == "block" {
+            guard !isFlowButton, hasNoPercentageHeightInFlowDescendants() else { return false }
+            if frame.height == targetHeight { return true }
+            guard targetHeight > frame.height, overflowExtent.height == 0,
+                hasAutoHeight, hasNoMaxHeight
+            else { return false }
+            frame.size.height = targetHeight
+            overflowExtent.height = 0
+            return true
+        }
+
+        guard frame.height == targetHeight else { return false }
+        return canReuseAtCurrentHeight
     }
 }
 

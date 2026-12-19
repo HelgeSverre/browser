@@ -171,4 +171,38 @@ struct FontsTests {
         let expanded = try #require(advances["d"])
         #expect(condensed < normal && normal < expanded)
     }
+
+    @Test("system font cache preserves identity across FontBooks without leaking page faces")
+    func systemFontCacheKeepsPageFacesPrivate() throws {
+        let firstBook = FontBook(fonts: ["Helvetica": [try face("Menlo")]])
+        let secondBook = FontBook(fonts: [:])
+        let thirdBook = FontBook(fonts: [:])
+
+        let pageOverridden = firstBook.font(family: "Helvetica", size: 16, weight: 400, italic: false)
+        let systemFromSecond = secondBook.font(family: "Helvetica", size: 16, weight: 400, italic: false)
+        let systemFromThird = thirdBook.font(family: "Helvetica", size: 16, weight: 400, italic: false)
+
+        #expect((CTFontCopyFamilyName(pageOverridden) as String) == "Menlo")
+        #expect((CTFontCopyFamilyName(systemFromSecond) as String) == "Helvetica")
+        #expect(systemFromSecond === systemFromThird)
+
+        let uiFromSecond = secondBook.font(family: "system-ui", size: 15, weight: 600, italic: false)
+        let uiFromThird = thirdBook.font(family: "-apple-system", size: 15, weight: 600, italic: false)
+        #expect(uiFromSecond === uiFromThird)
+
+        let missingFallbackA = secondBook.font(
+            family: "Nonexistent Platform Face, Menlo",
+            size: 14,
+            weight: 400,
+            italic: false
+        )
+        let missingFallbackB = thirdBook.font(
+            family: "Nonexistent Platform Face, Menlo",
+            size: 14,
+            weight: 400,
+            italic: false
+        )
+        #expect((CTFontCopyFamilyName(missingFallbackA) as String) == "Menlo")
+        #expect(missingFallbackA === missingFallbackB)
+    }
 }

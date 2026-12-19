@@ -3,6 +3,7 @@ import DOM
 import Graphics
 import HTML
 import Layout
+import Synchronization
 import Testing
 
 @Suite("Dynamic selector invalidation")
@@ -219,6 +220,87 @@ struct UserActionInvalidationTests {
                 in: engine.paint(scroll: 0).displayList.commands
             )
         )
+    }
+
+    @Test func prunedActionUpdatePropagatesInheritedPaintStylesRevealsHiddenChildrenAndStartsTransitions()
+        throws
+    {
+        let start = ContinuousClock.now
+        let clock = Mutex(start)
+        let document = HTMLParser.parse(
+            """
+            <main>
+                <div class="card"><div class="child"></div></div>
+                <div class="reveal"><span class="hidden">shown</span></div>
+                <div class="fade"></div>
+                <section class="other"><p>untouched</p></section>
+            </main>
+            """
+        )
+        let card = try #require(document.descendants.first { $0["class"] == "card" })
+        let child = try #require(document.descendants.first { $0["class"] == "child" })
+        let reveal = try #require(document.descendants.first { $0["class"] == "reveal" })
+        let fade = try #require(document.descendants.first { $0["class"] == "fade" })
+        let css = """
+            body { margin: 0 }
+            .card { background-color: #102030; height: 20px }
+            .card:hover { background-color: #070809 }
+            .child { background-color: inherit; height: 10px }
+            .hidden { display: none }
+            .reveal:hover .hidden { display: inline }
+            .fade { height: 10px; background: #010203; opacity: 1; transition: opacity 1s linear }
+            .fade:hover { opacity: 0 }
+            """
+        let viewport = CGSize(width: 160, height: 120)
+        let sheet = LayoutEngine.styleSheet(css: css, scriptingEnabled: false, viewportWidth: viewport.width)
+        let prepared = PreparedLayout(
+            document,
+            sheet: sheet,
+            viewport: viewport,
+            images: [:],
+            fontSources: [],
+            scale: 1,
+            scrollbarStyle: .overlay,
+            scrollOffsets: ElementScrollOffsets()
+        )
+        let timeline = DocumentTimeline(now: { clock.withLock { $0 } })
+        let engine = LayoutEngine(prepared, timeline: timeline)
+        _ = engine.paint(scroll: 0)
+
+        // 1. Explicit `background-color: inherit` propagates under pruned hover update.
+        card.userActionState.insert(.hover)
+        #expect(engine.updateUserActions(.hover))
+        let hovered = engine.paint(scroll: 0)
+        let hoveredColor = Color(7 / 255, 8 / 255, 9 / 255, 1)
+        let childFrame = try #require(hovered.frames[ObjectIdentifier(child)])
+        #expect(!childFrame.isEmpty)
+        #expect(fillColor(hoveredColor, in: hovered.displayList.commands))
+
+        // 2. Hover transition starts and reverses in-flight via incremental timeline update.
+        fade.userActionState.insert(.hover)
+        #expect(engine.updateUserActions(.hover))
+        let mid = start + .milliseconds(500)
+        clock.withLock { $0 = mid }
+        let midSample = engine.paint(scroll: 0).displayList.sampled(at: mid)
+        #expect(midSample.needsFrame)
+        #expect(midSample.opacities.contains { abs($0 - 0.5) < 0.01 })
+
+        fade.userActionState.remove(.hover)
+        #expect(engine.updateUserActions(.hover))
+        let quarter = start + .milliseconds(750)
+        clock.withLock { $0 = quarter }
+        let reversedSample = engine.paint(scroll: 0).displayList.sampled(at: quarter)
+        #expect(reversedSample.needsFrame)
+        #expect(reversedSample.opacities.contains { abs($0 - 0.75) < 0.01 })
+
+        // 3. A `display: none` hidden child revealed by hover still triggers rebuild.
+        reveal.userActionState.insert(.hover)
+        #expect(engine.updateUserActions(.hover))
+        let texts = engine.paint(scroll: 0).displayList.commands.compactMap { command -> String? in
+            if case .text(let value, _, _, _, _) = command { return value }
+            return nil
+        }
+        #expect(texts.contains("shown"))
     }
 
     private func fillColor(_ expected: Color, in commands: [DrawCommand]) -> Bool {

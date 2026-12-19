@@ -888,6 +888,58 @@ struct GridTests {
         #expect(try frame("spanned").height == 130)
     }
 
+    @Test("stretched grid and flex items reuse layout without altering constrained or dependent descendants")
+    func stretchedLayoutReusePreservesConstrainedAndDependentDescendants() throws {
+        let document = HTMLParser.parse(
+            """
+            <div id="outer">
+                <div id="nested-grid">
+                    <div id="deep-a"><p>one</p></div>
+                    <div id="deep-b"><p>two</p><p>three</p></div>
+                </div>
+                <div id="stretched-block"><span>short</span></div>
+                <div id="capped-block">short</div>
+                <div id="pct-host"><div id="pct-child"></div></div>
+                <div id="col-flex"><div id="flex-a"></div><div id="flex-b"></div></div>
+                <div id="tall-col"></div>
+            </div>
+            """
+        )
+        let result = LayoutEngine.render(
+            document,
+            css: """
+                body, p { margin: 0; font: 14px/20px Menlo }
+                #outer { display: grid; grid-template-columns: repeat(6, 60px); width: 360px }
+                #nested-grid { display: grid; grid-template-columns: 30px 30px }
+                #capped-block { max-height: 24px }
+                #pct-child { height: 50% }
+                #col-flex { display: flex; flex-direction: column }
+                #flex-a { flex: 1; min-height: 0; height: 60px }
+                #flex-b { flex: 1; min-height: 0; height: 20px }
+                #tall-col { height: 80px }
+                """,
+            viewport: CGSize(width: 400, height: 300)
+        )
+        func frame(_ id: String) throws -> CGRect {
+            let node = try #require(document.descendants.first { $0["id"] == id })
+            return try #require(result.frames[ObjectIdentifier(node)])
+        }
+
+        // Stretched block grows to row height (80px), while max-height stays capped (24px).
+        #expect(try frame("stretched-block").height == 80)
+        #expect(try frame("capped-block").height == 24)
+        // Percentage-height descendant resolves against stretched parent height (50% of 80 = 40).
+        #expect(try frame("pct-child").height == 40)
+        // Nested grid stretches to 80px and its stretched auto-row cells stretch to match.
+        #expect(try frame("nested-grid").height == 80)
+        #expect(try frame("deep-a").height == 80)
+        #expect(try frame("deep-b").height == 80)
+        // Column flex with `flex: 1` (0% basis) splits definite 80px evenly (40px each).
+        #expect(try frame("col-flex").height == 80)
+        #expect(try frame("flex-a").height == 40)
+        #expect(try frame("flex-b").height == 40)
+    }
+
     private func makeEngine() -> Engine {
         Engine(
             viewport: CGSize(width: 400, height: 300),
