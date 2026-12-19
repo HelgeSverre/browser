@@ -822,7 +822,7 @@ private final class PaintPass {
         textVisible: Bool,
         ellipsized: EllipsizedContent?
     ) {
-        let clipLabel = box.select != nil && !box.lines.isEmpty
+        let clipLabel = (box.select != nil || box.node.isButtonInput) && !box.lines.isEmpty
         if clipLabel { result.displayList.commands.append(.clip(space.snapped(content), radius: 0)) }
         if textVisible, !clipLabel {
             for source in box.textSources where source.isVisible {
