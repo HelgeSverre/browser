@@ -73,7 +73,7 @@ struct FramePolicyTests {
         #expect(bareSandbox.sandbox?.allowsScripts == false)
         #expect(bareSandbox.sandbox?.preservesOrigin == false)
         let popupsSandbox = FramePolicy(embedderURL: embedder, sandbox: "allow-popups")
-        #expect(popupsSandbox.sandbox?.allowsPopups == true)
+        #expect(popupsSandbox.sandbox == bareSandbox.sandbox)
         #expect(popupsSandbox.sandbox?.allowsScripts == false)
         let loadedWithPopups = try await popupsSandbox.load(
             URL(string: "https://child.example.test/allowed")!,
@@ -143,15 +143,18 @@ struct FramePolicyTests {
         let markup =
             inShadowTree
             ? """
-                <div id="host"></div><script>
-                  const root = document.getElementById('host').attachShadow({ mode: 'open' });
-                  const frame = document.createElement('iframe');
-                  frame.src = 'https://child.example.test/document';
-                  frame.setAttribute('style', 'display:block;width:40px;height:20px;border:0');
-                  root.append(frame);
-                  document.title = typeof frame.contentWindow;
-                </script>
-                """
+            <div id="host"></div><script>
+              const root = document.getElementById('host').attachShadow({ mode: 'open' });
+              const frame = document.createElement('iframe');
+              frame.src = 'https://child.example.test/document';
+              frame.setAttribute('style', 'display:block;width:40px;height:20px;border:0');
+              root.append(frame);
+              const previous = frame.contentWindow;
+              frame.remove();
+              root.append(frame);
+              document.title = String(previous !== null && previous !== frame.contentWindow && previous.closed);
+            </script>
+            """
             : "<iframe src='https://child.example.test/document'></iframe>"
         let page = Page(
             html:
@@ -171,7 +174,7 @@ struct FramePolicyTests {
         )
         #expect(FramePolicyProtocol.requests.withLock { $0 } == ["child.example.test/document"])
         if inShadowTree {
-            #expect(page.title == "object")
+            #expect(page.title == "true")
             let host = try #require(page.document.descendants.first { $0["id"] == "host" })
             #expect(page.inlineFrameCount == 1)
             #expect(host.parent?.remove(host) == true)

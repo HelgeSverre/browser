@@ -93,6 +93,8 @@ package struct JSHostException: Error {
 /// between interpreters or consulting a script-replaceable constructor.
 package struct JSHostExceptionType {
     package let constructor: JSObject
+    fileprivate let prototype: JSObject
+    fileprivate let initialize: (JSObject, JSHostException) -> Void
     package let error: (JSHostException) -> any Error
 }
 
@@ -676,13 +678,15 @@ public final class JSContext {
     @discardableResult
     package func installHostException(
         _ name: String,
+        inheriting parent: JSHostExceptionType? = nil,
         publish: Bool = true,
-        constants: [(String, JSValue)],
+        constants: [(String, JSValue)] = [],
         attributes: [(String, (JSHostException) -> JSValue)],
-        initialize: @escaping ([JSValue], (JSValue) throws -> String) throws -> JSHostException
+        initialize:
+            @escaping ([JSValue], (JSValue) throws -> String) throws -> (JSHostException, [String: JSValue])
     ) -> JSHostExceptionType? {
         guard !invalidated else { return nil }
-        let prototype = interpreter.makeObject(prototype: interpreter.errorPrototype)
+        let prototype = interpreter.makeObject(prototype: parent?.prototype ?? interpreter.errorPrototype)
         interpreter.defineTag(prototype, name)
         let slots = attributes.map { (JSPrivateName($0.0), $0.1) }
         for (key, _) in slots {
@@ -692,11 +696,16 @@ public final class JSContext {
             prototype.defineOwn(key.name, JSProperty(slot: .accessor(getter: get, setter: nil)))
         }
 
-        func make(_ vm: JSInterpreter, _ exception: JSHostException, _ prototype: JSObject) -> JSObject {
-            let object = vm.makeObject(prototype: prototype, kind: .error)
+        func setDefaults(_ object: JSObject, _ exception: JSHostException) {
+            parent?.initialize(object, exception)
             for (key, read) in slots {
                 object.privateElements[key] = .constant(read(exception))
             }
+        }
+
+        func make(_ vm: JSInterpreter, _ exception: JSHostException, _ prototype: JSObject) -> JSObject {
+            let object = vm.makeObject(prototype: prototype, kind: .error)
+            setDefaults(object, exception)
             return object
         }
 
@@ -707,19 +716,29 @@ public final class JSContext {
             target in
             guard let target else { throw JSError.type("\(name) requires 'new'") }
             let instancePrototype = try vm.prototype(forNew: target, default: prototype)
-            let exception = try initialize(arguments, vm.toString)
-            return .object(make(vm, exception, instancePrototype))
+            let (exception, values) = try initialize(arguments, vm.toString)
+            let instance = make(vm, exception, instancePrototype)
+            for (key, _) in slots {
+                if let value = values[key.name] { instance.privateElements[key] = .constant(value) }
+            }
+            return .object(instance)
         }
+        if let parent { constructor.prototype = parent.constructor }
         for (key, value) in constants {
             let property = JSProperty(slot: .data(value), writable: false, configurable: false)
             prototype.defineOwn(key, property)
             constructor.defineOwn(key, property)
         }
         if publish {
-            interpreter.makeHostException = { vm, exception in make(vm, exception, prototype) }
+            let fallback = parent == nil ? nil : interpreter.makeHostException
+            interpreter.makeHostException = { vm, exception in
+                if let fallback, exception.name != name { return fallback(vm, exception) }
+                return make(vm, exception, prototype)
+            }
             interpreter.globalObject.defineOwn(name, .hidden(.object(constructor)))
         }
-        return JSHostExceptionType(constructor: constructor) { [weak interpreter] exception in
+        return JSHostExceptionType(constructor: constructor, prototype: prototype, initialize: setDefaults) {
+            [weak interpreter] exception in
             guard let interpreter else { return exception }
             return JSThrow(value: .object(make(interpreter, exception, prototype)))
         }

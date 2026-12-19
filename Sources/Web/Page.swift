@@ -95,7 +95,7 @@ public final class Page {
     let inlineFrameContext: InlineFrameContext
     private(set) var windowDocument: WindowDocument
     var inlineFrames: [ObjectIdentifier: InlineFrameDocument] = [:]
-    var frameRemovalRegistration: DOMMutationRegistration?
+    var frameRemovalRegistrations: [ObjectIdentifier: DOMMutationRegistration] = [:]
 
     private var styleSheet: StyleSheet {
         let snapshot = authorSheets.current
@@ -1183,6 +1183,7 @@ public final class Page {
             try bridge?.windowTarget.dispatchEvent(DOMEvent(type: "load"), targetOverride: document)
             network.timing?.mark(.loadEventEnd, at: frameClock())
             windowDocument.didLoad(at: frameClock())
+            bridge?.performance.queueNavigationEntry()
         }
         if let bridge, loader.delaysLoad || loader.images.hasEvents {
             bridge.pendingLoad = (
@@ -2330,7 +2331,7 @@ public final class Page {
         let elements = document.descendants
         baseHref = elements.firstBaseHref
         updateIcons(in: elements)
-        synchronizeInlineFrames(in: document.shadowIncludingDescendants)
+        synchronizeInlineFrames(in: elements)
     }
 
     private func updateIcons(in elements: [Node]) {

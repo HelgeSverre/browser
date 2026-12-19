@@ -20,7 +20,7 @@ final class ScriptBridge {
     let timers: ScriptTimers
     let audio: DocumentAudio
     let animationFrames: ScriptAnimationFrames
-    private let performance: PerformanceTimeline
+    let performance: PerformanceTimeline
     private var preferDueTimer = false
     let windowDocument: WindowDocument
     let windowProxies = NSMapTable<WindowIdentity, JSObject>(

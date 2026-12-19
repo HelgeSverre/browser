@@ -277,6 +277,34 @@ import Web
         )
     }
 
+    @Test func quotaErrorsRetainTheirOwnPrototypeAndValidateAmounts() async throws {
+        let page = Page(
+            html: """
+                <script>
+                  const Quota = QuotaExceededError;
+                  const custom = new Quota("limit", {quota: "16", requested: 20});
+                  const plain = new DOMException("limit", "QuotaExceededError");
+                  const errors = [];
+                  for (const options of [{quota: -1}, {requested: -1}, {quota: 2, requested: 1}, {quota: NaN}]) {
+                    try { new Quota("", options); } catch (e) { errors.push(e.name); }
+                  }
+                  window.QuotaExceededError = null;
+                  try { crypto.getRandomValues(new Uint8Array(65537)); } catch (e) {
+                    if (e.constructor === Quota && e instanceof DOMException && e.code === 22 &&
+                        e.quota === null && e.requested === null && !(plain instanceof Quota) &&
+                        custom.message === "limit" && custom.quota === 16 && custom.requested === 20)
+                      document.title = errors.join();
+                  }
+                </script>
+                """,
+            url: origin
+        )
+        defer { page.close() }
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "RangeError,RangeError,RangeError,TypeError")
+    }
+
     @Test func windowNamesAndElementCollectionsTrackTheDocument() async throws {
         let page = Page(
             html: """

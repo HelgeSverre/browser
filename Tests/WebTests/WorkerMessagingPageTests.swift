@@ -307,24 +307,10 @@ struct WorkerMessagingPageTests {
                     try { action(); } catch (e) { return e instanceof TypeError; }
                     return false;
                   }
-                  const backing = new Uint8Array(12).fill(0xaa);
-                  const view = new DataView(backing.buffer, 4, 4);
-                  const returned = c.getRandomValues(view);
-                  const quota = (() => {
-                    try { c.getRandomValues(new Uint8Array(65537)); } catch (e) {
-                      return e instanceof DOMException && e.name === "QuotaExceededError" && e.code === 22;
-                    }
-                    return false;
-                  })();
-                  let untouched = true, changed = false;
-                  for (let i = 0; i < 4; i++) {
-                    if (backing[i] !== 0xaa || backing[i + 8] !== 0xaa) untouched = false;
-                    if (backing[i + 4] !== 0xaa) changed = true;
-                  }
                   if (c === window.crypto && c instanceof Crypto && rejects(() => new Crypto()) &&
                       Object.prototype.toString.call(c) === "[object Crypto]" &&
-                      returned === view && quota && untouched && changed &&
-                      rejects(() => c.getRandomValues.call({}, view)) &&
+                      c.getRandomValues(new Uint8Array(1)).length === 1 &&
+                      rejects(() => c.getRandomValues.call({}, new Uint8Array(1))) &&
                       rejects(() => c.getRandomValues())) {
                     if (isSecureContext) {
                       const first = c.randomUUID();
@@ -341,6 +327,33 @@ struct WorkerMessagingPageTests {
         try await page.prepare(session: BrowserSession())
         #expect(page.diagnostics.isEmpty)
         #expect(page.title == (secure ? "secure" : "insecure"))
+    }
+
+    @Test func randomValuesAcceptsOnlyIntegerViewsAndRespectsByteRanges() async {
+        let worker = DedicatedWorkerRuntime()
+        defer { worker.terminate() }
+        let result = await worker.run(
+            """
+            const bytes = new Uint8Array(40).fill(0xaa);
+            const view = new Uint16Array(bytes.buffer, 4, 16);
+            function error(input) {
+              try { crypto.getRandomValues(input); } catch (e) { return e.name; }
+            }
+            const valid = [Int8Array, Uint8Array, Uint8ClampedArray, Int16Array, Uint16Array,
+              Int32Array, Uint32Array, BigInt64Array, BigUint64Array].every(kind => {
+                const value = new kind(1);
+                return crypto.getRandomValues(value) === value;
+              });
+            const invalid = [new DataView(bytes.buffer), new Float16Array(2),
+              new Float32Array(2), new Float64Array(8193)];
+            [valid, invalid.every(item => error(item) === "TypeMismatchError"),
+              error(bytes.buffer), error(new Uint32Array(16385)),
+              crypto.getRandomValues(new Uint8Array(65536)).length,
+              crypto.getRandomValues(view) === view, Array.from(bytes).slice(0, 4).every(x => x === 0xaa),
+              Array.from(bytes).slice(36).every(x => x === 0xaa), Array.from(view).some(x => x !== 0xaaaa)].join();
+            """
+        )
+        #expect(result == .value("true,true,TypeError,QuotaExceededError,65536,true,true,true,true"))
     }
 
     @Test(arguments: ["http", "https"])

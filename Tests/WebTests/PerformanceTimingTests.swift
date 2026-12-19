@@ -20,8 +20,9 @@ import Testing
                 session: session
             )
             defer { page.close() }
+            try await drainImports(on: page, session: session)
             #expect(page.diagnostics.isEmpty)
-            #expect(page.title == "start/dom/load")
+            #expect(page.title == "start/dom/load/navigation")
             _ = try await page.evaluateConsole(
                 """
                 const snapshot = nav.toJSON();
@@ -117,41 +118,68 @@ import Testing
         let page = Page(
             html: """
                 <script>
-                  const log = [];
-                  const p = performance;
-                  p.mark("before", {startTime: 1});
-                  const observer = new PerformanceObserver((list, self) => {
-                    log.push(list.getEntriesByType("mark").map(e => e.name).join("+"),
-                      self === observer, list.getEntriesByName("live").length);
+                  const log = [], p = performance;
+                  const before = p.mark("before", {startTime: 3});
+                  const observer = new PerformanceObserver(function(list, self, options) {
+                    log.push(this === observer && self === observer, options?.droppedEntriesCount,
+                      list.getEntries().map(e => e.name).join("+"),
+                      list.getEntriesByType("mark")[0] === live,
+                      list.getEntriesByName("before", "mark")[0] === before);
                     observer.disconnect();
-                    p.mark("after", {startTime: 4});
-                    Promise.resolve().then(() => {
-                      document.title = [supported, invalid, log.join(","), p.getEntries().length].join("|");
-                    });
+                    p.mark("after");
+                    document.title = log.join();
                   });
-                  const supported = Object.isFrozen(PerformanceObserver.supportedEntryTypes) &&
-                    PerformanceObserver.supportedEntryTypes.includes("mark") &&
-                    PerformanceObserver.supportedEntryTypes.includes("navigation");
-                  let invalid = 0;
-                  for (const options of [undefined, {}, {entryTypes: []}, {entryTypes: ["missing"]},
-                                         {entryTypes: ["mark"], type: "mark"}]) {
-                    try { observer.observe(options); } catch (e) { if (e instanceof TypeError) invalid++; }
-                  }
-                  const second = new PerformanceObserver(() => log.push("second"));
-                  second.observe({entryTypes: ["measure"]});
-                  const span = p.measure("span", {start: 0, duration: 1});
-                  const taken = second.takeRecords();
-                  second.disconnect();
-                  log.push("taken:" + taken.length + ":" + taken[0].name);
                   observer.observe({type: "mark", buffered: true});
-                  const live = p.mark("live", {startTime: 3});
+                  const live = p.mark("live", {startTime: 1});
+                  Promise.resolve().then(() => log.push("promise"));
                 </script>
                 """,
             url: origin
         )
+        defer { page.close() }
+        try await page.prepare(session: session)
+        try await drainImports(on: page, session: session)
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "promise,true,0,live+before,true,true")
+    }
+
+    @Test func performanceObserverOptionsReplaceListsAndPreserveSingleTypeMode() async throws {
+        let page = Page(
+            html: """
+                <script>
+                  const log = [], p = performance, supported = PerformanceObserver.supportedEntryTypes;
+                  const observer = new PerformanceObserver(() => log.push("unexpected"));
+                  function observe(options) {
+                    try { observer.observe(options); } catch (e) { log.push(e.name); }
+                  }
+                  observe({});
+                  observe({entryTypes: ["mark"], type: "mark"});
+                  observe({entryTypes: []});
+                  observe({entryTypes: ["unknown", "mark"]});
+                  observe({entryTypes: ["measure"]});
+                  observe({entryTypes: ["unknown"]});
+                  p.mark("ignored");
+                  const span = p.measure("span");
+                  log.push(observer.takeRecords()[0] === span, observer.takeRecords().length);
+                  observer.disconnect();
+                  observe({type: "mark"});
+                  const other = new PerformanceObserver(() => log.push("unexpected"));
+                  try { other.observe({type: "unknown"}); } catch (e) { log.push(e.name); }
+                  other.observe({type: "measure", buffered: true});
+                  other.observe({type: "mark"});
+                  p.mark("next");
+                  log.push(other.takeRecords().map(e => e.name).join("+"));
+                  other.disconnect();
+                  if (Object.isFrozen(supported) && supported.includes("navigation") && supported.includes("mark"))
+                    document.title = log.join();
+                </script>
+                """,
+            url: origin
+        )
+        defer { page.close() }
         try await page.prepare(session: session)
         #expect(page.diagnostics.isEmpty)
-        #expect(page.title == "true|5|taken:1:span,before+live,true,1|4")
+        #expect(page.title == "TypeError,TypeError,true,0,InvalidModificationError,span+next")
     }
 
     @Test func measureOptionsAndTimingErrors() async throws {
@@ -222,7 +250,8 @@ import Testing
             const p = self.performance;
             const mark = p.mark("navigationStart");
             p.timeOrigin > 0 && mark.startTime >= 0 && mark.startTime <= p.now() &&
-              typeof PerformanceNavigationTiming === "undefined" && !p.getEntriesByType("navigation").length
+              typeof PerformanceNavigationTiming === "undefined" && !p.getEntriesByType("navigation").length &&
+              !PerformanceObserver.supportedEntryTypes.includes("navigation")
             """
         )
         #expect(result == .value("true"))
@@ -260,6 +289,11 @@ private final class TimingProtocol: URLProtocol, @unchecked Sendable {
         let body = """
             <script>
               const nav = performance.getEntriesByType("navigation")[0];
+              new PerformanceObserver(list => {
+                const [entry] = list.getEntriesByType("navigation");
+                if (entry === nav && entry.loadEventEnd >= entry.loadEventStart)
+                  document.title += "/navigation";
+              }).observe({type: "navigation"});
               nav.criticalCHRestart = -1;
               if (nav instanceof PerformanceNavigationTiming && nav instanceof PerformanceResourceTiming &&
                   nav instanceof PerformanceEntry && nav.name === location.href && nav.startTime === 0 &&
