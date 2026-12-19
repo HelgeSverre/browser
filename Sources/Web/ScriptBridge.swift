@@ -2,6 +2,7 @@ import DOM
 import Foundation
 import HTML
 import JavaScript
+import Layout
 import Networking
 import WebAssemblyBindings
 
@@ -68,6 +69,7 @@ final class ScriptBridge {
     let clientGeometry: ClientGeometry?
     var scrollChanged = false
     var needsPaint = false
+    var animatedStylesChanged = false
     var scrollWake: AsyncStream<Void>.Continuation?
     private var pendingScrolls: [Node] = []
     private var scrollDeadline: ContinuousClock.Instant?
@@ -89,6 +91,18 @@ final class ScriptBridge {
     let events: EventInterfaces
     let animations: ScriptAnimations
     var eventListeners: ScriptEventListeners { events.listeners }
+
+    var observesAnimationLifecycleEvents: Bool {
+        for type in Self.animationLifecycleEventTypes {
+            if eventListeners.observes(type) { return true }
+        }
+        return false
+    }
+
+    private static let animationLifecycleEventTypes = [
+        "animationstart", "animationiteration", "animationend", "animationcancel",
+        "transitionrun", "transitionstart", "transitionend", "transitioncancel",
+    ]
     var mediaEvents: [ObjectIdentifier: (media: String, matches: Bool)] = [:]
     private var mediaQueryLists: [ScriptMediaQueryList] = []
     private var mediaUpdateQueued = false
@@ -145,6 +159,7 @@ final class ScriptBridge {
         audio: DocumentAudio = DocumentAudio(),
         clientGeometry: ClientGeometry? = nil,
         screen: ScreenMetrics = ScreenMetrics(size: .zero),
+        timeline: DocumentTimeline? = nil,
         computedStyle: @escaping (Node, String?) -> [String: String],
         workerScriptLoader: WorkerScriptLoader? = nil
     ) {
@@ -177,7 +192,7 @@ final class ScriptBridge {
         if windowDocument == nil { self.windowDocument.window.activate(self.windowDocument) }
 
         events = EventInterfaces(context: context, clock: clock)
-        animations = ScriptAnimations(context: context, events: events, clock: clock)
+        animations = ScriptAnimations(context: context, events: events, clock: clock, timeline: timeline)
         history = ScriptHistory(location: location, context: context, events: events, now: now)
         let shared = WebGlobals.installShared(
             in: context,
@@ -221,6 +236,7 @@ final class ScriptBridge {
             self?.queueSelectionEvents(on: control, explicit: explicit)
         }
         context.hostObjectCache = self
+        animations.bridge = self
         objects[ObjectIdentifier(windowTarget)] = window
         window["document"] = bind(document, to: host, origin: self.windowDocument.origin.httpOrigin)
         _ = customElements

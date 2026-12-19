@@ -318,6 +318,98 @@ struct DocumentTimelineTests {
         #expect(page.nextTaskDeadline == nil)
     }
 
+    @Test func mainThreadPaintAndLayoutTicksAdvanceInPlaceAndIdleWhenHiddenOrFinished() async throws {
+        let start = ContinuousClock.now
+        let clock = Mutex(start)
+        let session = BrowserSession()
+        let page = Page(
+            html: """
+                <style>
+                  @keyframes tint { from { background-color: rgb(255, 0, 0) } to { background-color: rgb(0, 0, 255) } }
+                  @keyframes grow { from { width: 40px } to { width: 140px } }
+                  #paint { animation: tint 1s linear forwards; width: 50px; height: 20px; background-color: rgb(255, 0, 0) }
+                  #box { animation: grow 1s linear forwards; width: 40px; height: 20px; background-color: rgb(0, 128, 0) }
+                  .stop { animation-play-state: paused }
+                </style>
+                <div id="paint"></div>
+                <div id="box"></div>
+                """,
+            url: origin
+        )
+        defer { page.close() }
+        try await page.prepare(session: session, now: { clock.withLock { $0 } })
+        var layout: LayoutEngine? = page.makeLayout(viewport: size)
+        let retained = try #require(layout)
+        _ = retained.paint(scroll: 0)
+        #expect(page.nextTaskDeadline != nil)
+
+        // Advance to 500ms: layout-affecting tick refreshes in-place without replacing LayoutEngine.
+        let half = start + .milliseconds(500)
+        clock.withLock { $0 = half }
+        let midUpdate = try #require(try await page.runDueTask(session: session))
+        #expect(midUpdate.animationTickImpact == .layout)
+        #expect(midUpdate.applyLayout(to: &layout) == true)
+        #expect(layout === retained)
+
+        let midFills = try #require(
+            layout?.paint(scroll: 0).displayList.commands.compactMap { command -> (CGRect, Color)? in
+                guard case .fill(let rect, let color, _) = command else { return nil }
+                return (rect, color)
+            }
+        )
+        let tinted = midFills.first { $0.0.width == 50 && $0.0.height == 20 }
+        let grown = midFills.first { $0.0.height == 20 && abs($0.0.width - 90) < 1 }
+        #expect(tinted != nil)
+        #expect(grown != nil)
+        if let color = tinted?.1 {
+            #expect(abs(color.x - 0.5) < 0.02)
+            #expect(abs(color.z - 0.5) < 0.02)
+        }
+
+        // Hiding the document idles main-thread animation ticks immediately.
+        page.updateVisibility(hidden: true)
+        _ = try await page.runDueTask(session: session)
+        #expect(page.nextTaskDeadline == nil)
+
+        // Restoring visibility resumes ticks, and completing at 1s idles again.
+        page.updateVisibility(hidden: false)
+        _ = try await page.runDueTask(session: session)
+        #expect(page.nextTaskDeadline != nil)
+        clock.withLock { $0 = start + .seconds(1) }
+        let endUpdate = try #require(try await page.runDueTask(session: session))
+        #expect(endUpdate.applyLayout(to: &layout) == true)
+        #expect(page.nextTaskDeadline == nil)
+    }
+
+    @Test func paintOnlyMainThreadAnimationTicksReportPaintWithoutLayout() async throws {
+        let start = ContinuousClock.now
+        let clock = Mutex(start)
+        let session = BrowserSession()
+        let page = Page(
+            html: """
+                <style>
+                  @keyframes tint { from { background-color: rgb(255, 0, 0) } to { background-color: rgb(0, 0, 255) } }
+                  div { animation: tint 1s linear forwards; width: 40px; height: 20px }
+                </style>
+                <div></div>
+                """,
+            url: origin
+        )
+        defer { page.close() }
+        try await page.prepare(session: session, scripting: false, now: { clock.withLock { $0 } })
+        var layout: LayoutEngine? = page.makeLayout(viewport: size)
+        let retained = try #require(layout)
+        _ = retained.paint(scroll: 0)
+        #expect(page.nextTaskDeadline != nil)
+
+        clock.withLock { $0 = start + .milliseconds(500) }
+        let update = try #require(try await page.runDueTask(session: session))
+        #expect(update.animationTickImpact == .paint)
+        #expect(!update.needsLayout)
+        #expect(update.applyLayout(to: &layout) == true)
+        #expect(layout === retained)
+    }
+
     private func opacities(_ list: DisplayList, at time: ContinuousClock.Instant) -> [Double] {
         list.sampled(at: time).list.commands.compactMap { command in
             guard case .group(_, let effects, _) = command else { return nil }

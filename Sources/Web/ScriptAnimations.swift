@@ -1,6 +1,8 @@
+import CSS
 import DOM
 import Foundation
 import JavaScript
+import Layout
 
 /// Parsed keyframe entry from `Element.animate(keyframes, options)`.
 struct ScriptKeyframe: Sendable {
@@ -38,14 +40,16 @@ struct ScriptEffectTiming: Sendable {
     }
 }
 
-/// Optional backing delegate so CSS-owned animations/transitions in DocumentTimeline
-/// can share the exact same JS Animation / CSSAnimation / CSSTransition host object.
+/// Optional backing delegate so CSS-owned animations/transitions and Element.animate
+/// effects in DocumentTimeline share the exact same JS Animation host object.
 protocol ScriptAnimationDelegate: AnyObject {
     var playState: String { get }
     var currentTimeMs: Double? { get }
     var startTimeMs: Double? { get }
     var playbackRate: Double { get }
     var isRelevant: Bool { get }
+    var endTimeMs: Double { get }
+    func setID(_ id: String)
     func setCurrentTime(_ ms: Double?) throws
     func setStartTime(_ ms: Double?) throws
     func setPlaybackRate(_ rate: Double) throws
@@ -53,6 +57,152 @@ protocol ScriptAnimationDelegate: AnyObject {
     func pause() throws
     func cancel() throws
     func finish() throws
+}
+
+/// Bridges a JS `Animation` / `CSSAnimation` / `CSSTransition` wrapper directly to
+/// its live entry inside `DocumentTimeline`.
+final class TimelineAnimationDelegate: ScriptAnimationDelegate {
+    private weak var timeline: DocumentTimeline?
+    private weak var bridge: ScriptBridge?
+    let handle: DocumentTimeline.AnimationHandle
+    private var lastPlaybackRate: Double
+    private var lastEndTimeMs: Double
+
+    init(
+        timeline: DocumentTimeline,
+        handle: DocumentTimeline.AnimationHandle,
+        snapshot: DocumentTimeline.AnimationSnapshot,
+        bridge: ScriptBridge?
+    ) {
+        self.timeline = timeline
+        self.handle = handle
+        self.bridge = bridge
+        self.lastPlaybackRate = snapshot.playbackRate
+        self.lastEndTimeMs = Self.endTime(for: snapshot)
+    }
+
+    private static func endTime(for snapshot: DocumentTimeline.AnimationSnapshot) -> Double {
+        let active: Double
+        if snapshot.duration == 0 || snapshot.iterations == 0 {
+            active = 0
+        } else if snapshot.iterations.isInfinite || snapshot.duration.isInfinite {
+            active = .infinity
+        } else {
+            active = snapshot.duration * snapshot.iterations
+        }
+        let total = snapshot.delay + active
+        return total.isNaN ? 0 : max(0, total)
+    }
+
+    private func currentSnapshot() -> DocumentTimeline.AnimationSnapshot? {
+        guard let snapshot = timeline?.animation(for: handle) else { return nil }
+        lastPlaybackRate = snapshot.playbackRate
+        lastEndTimeMs = Self.endTime(for: snapshot)
+        return snapshot
+    }
+
+    private func markDirty() {
+        bridge?.animatedStylesChanged = true
+        bridge?.needsPaint = true
+    }
+
+    var playState: String {
+        currentSnapshot()?.playState.rawValue ?? "idle"
+    }
+
+    var currentTimeMs: Double? {
+        currentSnapshot()?.currentTime
+    }
+
+    var startTimeMs: Double? {
+        currentSnapshot()?.startTime
+    }
+
+    var playbackRate: Double {
+        currentSnapshot()?.playbackRate ?? lastPlaybackRate
+    }
+
+    var isRelevant: Bool {
+        guard let snapshot = currentSnapshot() else { return false }
+        switch snapshot.playState {
+        case .running, .paused:
+            return true
+        case .finished:
+            return timeline?.activeAnimations(for: snapshot.target, subtree: false)
+                .contains(where: { $0.handle == handle }) ?? false
+        case .idle:
+            return false
+        }
+    }
+
+    var endTimeMs: Double {
+        _ = currentSnapshot()
+        return lastEndTimeMs
+    }
+
+    func setID(_ id: String) {
+        timeline?.setAnimationID(id, for: handle)
+    }
+
+    func setCurrentTime(_ ms: Double?) throws {
+        guard let ms else {
+            if currentTimeMs != nil {
+                throw JSError.type("Cannot set currentTime to null when already resolved")
+            }
+            return
+        }
+        _ = timeline?.setCurrentTime(ms, for: handle)
+        markDirty()
+    }
+
+    func setStartTime(_ ms: Double?) throws {
+        _ = timeline?.setStartTime(ms, for: handle)
+        markDirty()
+    }
+
+    func setPlaybackRate(_ rate: Double) throws {
+        lastPlaybackRate = rate
+        _ = timeline?.setPlaybackRate(rate, for: handle)
+        markDirty()
+    }
+
+    func play() throws {
+        if let snapshot = currentSnapshot(), snapshot.playbackRate < 0, Self.endTime(for: snapshot).isInfinite
+        {
+            throw JSHostException("InvalidStateError", "Cannot play an infinite animation in reverse")
+        }
+        _ = timeline?.play(handle)
+        markDirty()
+    }
+
+    func pause() throws {
+        if let snapshot = currentSnapshot(), snapshot.playbackRate < 0, snapshot.currentTime == nil,
+            Self.endTime(for: snapshot).isInfinite
+        {
+            throw JSHostException("InvalidStateError", "Cannot pause an infinite animation in reverse")
+        }
+        _ = timeline?.pause(handle)
+        markDirty()
+    }
+
+    func cancel() throws {
+        _ = timeline?.cancel(handle)
+        markDirty()
+    }
+
+    func finish() throws {
+        let rate = playbackRate
+        guard rate != 0 else {
+            throw JSHostException("InvalidStateError", "Cannot finish an animation with zero playbackRate")
+        }
+        if rate > 0, endTimeMs.isInfinite {
+            throw JSHostException("InvalidStateError", "Cannot finish an infinite animation")
+        }
+        guard timeline?.finish(handle) == true else {
+            throw JSHostException("InvalidStateError", "Cannot finish animation")
+        }
+        markDirty()
+    }
 }
 
 /// Host state for Web Animations 1 `Animation`, `CSSAnimation`, and `CSSTransition`.
@@ -71,7 +221,9 @@ final class ScriptAnimation: ScriptEventTarget {
     weak var owner: ScriptAnimations?
     weak var element: Node?
     var pseudoElement: String?
-    var id: String = ""
+    var id: String = "" {
+        didSet { delegate?.setID(id) }
+    }
     var keyframes: [ScriptKeyframe] = []
     var timing: ScriptEffectTiming = ScriptEffectTiming()
     var delegate: (any ScriptAnimationDelegate)?
@@ -160,9 +312,34 @@ final class ScriptAnimation: ScriptEventTarget {
         }
     }
 
-    /// Next instant at which a running finite script animation reaches its end boundary.
+    var hasPendingFinishNotification: Bool {
+        !finishedEventFired && (kind == .script || finishedPromise != nil || listeners.observes("finish"))
+    }
+
+    /// Next instant at which a running finite animation reaches its end boundary.
     func completionDeadline(using clock: PerformanceClock) -> ContinuousClock.Instant? {
-        guard delegate == nil, let startTimeMs, holdTimeMs == nil, !finishedEventFired else { return nil }
+        guard hasPendingFinishNotification else { return nil }
+        if let delegate {
+            let state = delegate.playState
+            if state == "finished" { return clock.now() }
+            guard state == "running", let ct = delegate.currentTimeMs else { return nil }
+            let rate = delegate.playbackRate
+            let targetTime: Double
+            if rate > 0 {
+                guard delegate.endTimeMs.isFinite else { return nil }
+                targetTime = delegate.endTimeMs
+            } else if rate < 0 {
+                targetTime = 0
+            } else {
+                return nil
+            }
+            let remainingMs = (targetTime - ct) / rate
+            if remainingMs <= 0 { return clock.now() }
+            let seconds = remainingMs / 1000.0
+            guard Int64(exactly: seconds.rounded(.towardZero)) != nil else { return nil }
+            return clock.now() + .seconds(seconds)
+        }
+        guard let startTimeMs, holdTimeMs == nil else { return nil }
         let targetTime: Double
         if playbackRateValue > 0 {
             guard timing.endTime.isFinite else { return nil }
@@ -181,7 +358,12 @@ final class ScriptAnimation: ScriptEventTarget {
     }
 
     func updateFinishedState(didSeek: Bool, dispatchEvents: Bool = true) throws {
-        guard delegate == nil else { return }
+        if let delegate {
+            if delegate.playState == "finished" {
+                try settleFinished(dispatchEvent: dispatchEvents)
+            }
+            return
+        }
         guard let startTimeMs, holdTimeMs == nil else { return }
         let unconstrained = (timelineNowMs() - startTimeMs) * playbackRateValue
         let reachedEnd =
@@ -248,6 +430,10 @@ final class ScriptAnimation: ScriptEventTarget {
     func setCurrentTime(_ ms: Double?) throws {
         if let delegate {
             try delegate.setCurrentTime(ms)
+            if finishedSettled, delegate.playState != "finished" {
+                resetFinishedPromise()
+            }
+            try updateFinishedState(didSeek: true)
             return
         }
         guard let ms else {
@@ -274,6 +460,10 @@ final class ScriptAnimation: ScriptEventTarget {
     func setStartTime(_ ms: Double?) throws {
         if let delegate {
             try delegate.setStartTime(ms)
+            if finishedSettled, delegate.playState != "finished" {
+                resetFinishedPromise()
+            }
+            try updateFinishedState(didSeek: false)
             return
         }
         guard let ms else {
@@ -297,6 +487,10 @@ final class ScriptAnimation: ScriptEventTarget {
     func setPlaybackRate(_ rate: Double) throws {
         if let delegate {
             try delegate.setPlaybackRate(rate)
+            if finishedSettled, delegate.playState != "finished" {
+                resetFinishedPromise()
+            }
+            try updateFinishedState(didSeek: false)
             return
         }
         let previous = currentTimeMs
@@ -320,6 +514,8 @@ final class ScriptAnimation: ScriptEventTarget {
     func play() throws {
         if let delegate {
             try delegate.play()
+            if finishedSettled { resetFinishedPromise() }
+            try updateFinishedState(didSeek: false)
             return
         }
         let current = currentTimeMs
@@ -371,11 +567,13 @@ final class ScriptAnimation: ScriptEventTarget {
     }
 
     func cancel() throws {
+        let wasActive = playState != "idle"
         if let delegate {
             try delegate.cancel()
-            return
+        } else {
+            holdTimeMs = nil
+            startTimeMs = nil
         }
-        let wasActive = playState != "idle"
         if wasActive, let owner {
             if let promise = finishedPromise, !finishedSettled {
                 try owner.context.reject(
@@ -384,16 +582,14 @@ final class ScriptAnimation: ScriptEventTarget {
                 )
             }
             resetFinishedPromise()
-        }
-        holdTimeMs = nil
-        startTimeMs = nil
-        if wasActive, let owner, let object {
-            try owner.events.dispatchAnimationPlayback(
-                "cancel",
-                on: object,
-                currentTime: nil,
-                timelineTime: timelineNowMs()
-            )
+            if let object {
+                try owner.events.dispatchAnimationPlayback(
+                    "cancel",
+                    on: object,
+                    currentTime: nil,
+                    timelineTime: timelineNowMs()
+                )
+            }
             owner.pruneIrrelevant()
         }
     }
@@ -401,6 +597,7 @@ final class ScriptAnimation: ScriptEventTarget {
     func finish() throws {
         if let delegate {
             try delegate.finish()
+            try settleFinished(dispatchEvent: true)
             return
         }
         guard playbackRateValue != 0 else {
@@ -433,6 +630,8 @@ final class ScriptAnimations {
     unowned let context: JSContext
     unowned let events: EventInterfaces
     private let clock: PerformanceClock
+    private weak var timeline: DocumentTimeline?
+    weak var bridge: ScriptBridge?
     private var nextOrder: UInt64 = 0
 
     let animationPrototype: JSObject
@@ -445,9 +644,10 @@ final class ScriptAnimations {
     }
 
     private var tracked: [Tracked] = []
+    private var timelineWrappers: [DocumentTimeline.AnimationHandle: Tracked] = [:]
 
-    /// Phase 2 hook: returns live CSSAnimation / CSSTransition objects for a scope.
-    var externalAnimations: ((_ scope: AnimationScope) -> [JSObject])?
+    /// Flushes pending CSS style updates on `Page` before `getAnimations()`.
+    var syncAnimations: ((AnimationScope) -> Void)?
 
     enum AnimationScope {
         case element(Node, subtree: Bool)
@@ -458,10 +658,16 @@ final class ScriptAnimations {
         weak var animations: ScriptAnimations?
     }
 
-    init(context: JSContext, events: EventInterfaces, clock: PerformanceClock) {
+    init(
+        context: JSContext,
+        events: EventInterfaces,
+        clock: PerformanceClock,
+        timeline: DocumentTimeline? = nil
+    ) {
         self.context = context
         self.events = events
         self.clock = clock
+        self.timeline = timeline
 
         let box = OwnerBox()
         let animationInterface = context.installHostInterface(
@@ -675,7 +881,7 @@ final class ScriptAnimations {
     }
 
     func timelineNowMs() -> Double {
-        clock.timestamp(at: clock.now())
+        timeline?.currentTime ?? clock.timestamp(at: clock.now())
     }
 
     func track(_ animation: ScriptAnimation, object: JSObject) {
@@ -685,45 +891,52 @@ final class ScriptAnimations {
 
     func pruneIrrelevant() {
         tracked.removeAll { !$0.animation.isRelevant }
+        if let timeline {
+            timelineWrappers = timelineWrappers.filter { handle, entry in
+                timeline.animation(for: handle) != nil
+                    && (entry.animation.isRelevant || entry.animation.hasPendingFinishNotification)
+            }
+        }
     }
 
-    func makeCSSAnimation(
-        name: String,
-        element: Node,
-        pseudoElement: String? = nil,
-        delegate: any ScriptAnimationDelegate
-    ) -> JSObject {
-        let object = context.makeHostObject(prototype: cssAnimationPrototype)
+    private func wrapSnapshot(_ snapshot: DocumentTimeline.AnimationSnapshot, in timeline: DocumentTimeline)
+        -> JSObject
+    {
+        if let existing = timelineWrappers[snapshot.handle] {
+            return existing.object
+        }
+        let delegate = TimelineAnimationDelegate(
+            timeline: timeline,
+            handle: snapshot.handle,
+            snapshot: snapshot,
+            bridge: bridge
+        )
+        let prototype: JSObject
+        let kind: ScriptAnimation.Kind
+        switch snapshot.kind {
+        case .cssAnimation(let name):
+            prototype = cssAnimationPrototype
+            kind = .cssAnimation(name: name)
+        case .cssTransition(let property):
+            prototype = cssTransitionPrototype
+            kind = .cssTransition(property: property)
+        case .webAnimation:
+            prototype = animationPrototype
+            kind = .script
+        }
+        let object = context.makeHostObject(prototype: prototype)
         let state = ScriptAnimation(
-            kind: .cssAnimation(name: name),
+            kind: kind,
             creationOrder: allocateOrder(),
             owner: self,
-            element: element,
-            pseudoElement: pseudoElement,
+            element: snapshot.target,
+            pseudoElement: snapshot.pseudoElement.isEmpty ? nil : snapshot.pseudoElement,
+            id: snapshot.id,
             delegate: delegate
         )
         state.object = object
         object.hostState = state
-        return object
-    }
-
-    func makeCSSTransition(
-        property: String,
-        element: Node,
-        pseudoElement: String? = nil,
-        delegate: any ScriptAnimationDelegate
-    ) -> JSObject {
-        let object = context.makeHostObject(prototype: cssTransitionPrototype)
-        let state = ScriptAnimation(
-            kind: .cssTransition(property: property),
-            creationOrder: allocateOrder(),
-            owner: self,
-            element: element,
-            pseudoElement: pseudoElement,
-            delegate: delegate
-        )
-        state.object = object
-        object.hostState = state
+        timelineWrappers[snapshot.handle] = Tracked(animation: state, object: object)
         return object
     }
 
@@ -734,6 +947,20 @@ final class ScriptAnimations {
         }
         let keyframes = try parseKeyframes(keyframesArg)
         let (timing, id) = try parseOptions(arguments.dropFirst().first ?? .undefined)
+
+        if let timeline {
+            let effect = makeCSSEffect(keyframes: keyframes, timing: timing)
+            let snapshot = timeline.addWebAnimation(on: element, effect: effect, id: id)
+            let object = wrapSnapshot(snapshot, in: timeline)
+            if let entry = timelineWrappers[snapshot.handle] {
+                entry.animation.keyframes = keyframes
+                entry.animation.timing = timing
+                try entry.animation.updateFinishedState(didSeek: false, dispatchEvents: false)
+            }
+            bridge?.animatedStylesChanged = true
+            bridge?.needsPaint = true
+            return .object(object)
+        }
 
         let object = context.makeHostObject(prototype: animationPrototype)
         let animation = ScriptAnimation(
@@ -751,16 +978,94 @@ final class ScriptAnimations {
         return .object(object)
     }
 
+    private func makeCSSEffect(
+        keyframes: [ScriptKeyframe],
+        timing: ScriptEffectTiming
+    ) -> CSSAnimationEffect {
+        // Compute missing keyframe offsets per Web Animations 1 §5.3.3.
+        var offsets: [Double?] = keyframes.map(\.offset)
+        if offsets.count == 1 {
+            if offsets[0] == nil { offsets[0] = 1.0 }
+        } else if offsets.count > 1 {
+            if offsets[0] == nil { offsets[0] = 0.0 }
+            if offsets[offsets.count - 1] == nil { offsets[offsets.count - 1] = 1.0 }
+            var lastAnchored = 0
+            for index in 1..<offsets.count {
+                if let endOffset = offsets[index] {
+                    if index - lastAnchored > 1, let startOffset = offsets[lastAnchored] {
+                        let span = Double(index - lastAnchored)
+                        for mid in (lastAnchored + 1)..<index {
+                            offsets[mid] =
+                                startOffset + (endOffset - startOffset) * Double(mid - lastAnchored) / span
+                        }
+                    }
+                    lastAnchored = index
+                }
+            }
+        }
+
+        var properties: [String: [CSSKeyframeStop]] = [:]
+        for (index, frame) in keyframes.enumerated() {
+            let offset = offsets[index] ?? 1.0
+            let stopTiming = TimingFunction.parse(frame.easing)
+            for (name, value) in frame.properties {
+                var list = properties[name] ?? []
+                if let existing = list.lastIndex(where: { $0.offset == offset }) {
+                    list[existing] = CSSKeyframeStop(offset: offset, value: value, timing: stopTiming)
+                } else {
+                    list.append(CSSKeyframeStop(offset: offset, value: value, timing: stopTiming))
+                }
+                properties[name] = list
+            }
+        }
+        for key in properties.keys {
+            properties[key]?.sort { $0.offset < $1.offset }
+        }
+
+        let fillName = timing.fill == "auto" ? "none" : timing.fill
+        return CSSAnimationEffect(
+            name: "",
+            properties: properties,
+            duration: timing.duration / 1000.0,
+            delay: timing.delay / 1000.0,
+            timing: TimingFunction.parse(timing.easing) ?? .linear,
+            iterations: timing.iterations,
+            direction: AnimationDirection(rawValue: timing.direction) ?? .normal,
+            fill: AnimationFill(rawValue: fillName) ?? .none,
+            paused: false
+        )
+    }
+
     func animations(for scope: AnimationScope) throws -> [JSValue] {
-        // Refresh finished state of tracked script animations first.
+        syncAnimations?(scope)
+
+        // Refresh finished state of standalone script animations.
         for entry in tracked {
             try entry.animation.updateFinishedState(didSeek: false, dispatchEvents: false)
         }
-        pruneIrrelevant()
+        for entry in timelineWrappers.values {
+            try entry.animation.updateFinishedState(didSeek: false, dispatchEvents: false)
+        }
 
-        var result: [JSObject] = externalAnimations?(scope) ?? []
-        let scriptObjects = tracked.compactMap { entry -> JSObject? in
-            guard entry.animation.isRelevant, let target = entry.animation.element else { return nil }
+        var result: [JSObject] = []
+        if let timeline {
+            // DocumentTimeline returns snapshots in composite order:
+            // CSS transitions -> CSS animations -> Web animations.
+            let snapshots = timeline.activeAnimations(for: nil, subtree: true).filter { snapshot in
+                switch scope {
+                case .element(let element, let subtree):
+                    return snapshot.target === element || (subtree && element.contains(snapshot.target))
+                case .treeRoot(let root):
+                    return snapshot.target.root(composed: false) === root
+                }
+            }
+            for snapshot in snapshots {
+                result.append(wrapSnapshot(snapshot, in: timeline))
+            }
+        }
+
+        for entry in tracked {
+            guard entry.animation.isRelevant, let target = entry.animation.element else { continue }
             let matches: Bool
             switch scope {
             case .element(let element, let subtree):
@@ -768,9 +1073,10 @@ final class ScriptAnimations {
             case .treeRoot(let root):
                 matches = target.root(composed: false) === root
             }
-            return matches ? entry.object : nil
+            if matches { result.append(entry.object) }
         }
-        result.append(contentsOf: scriptObjects)
+
+        pruneIrrelevant()
         return result.map(JSValue.object)
     }
 
@@ -781,12 +1087,21 @@ final class ScriptAnimations {
                 earliest = min(earliest ?? deadline, deadline)
             }
         }
+        for entry in timelineWrappers.values {
+            if let deadline = entry.animation.completionDeadline(using: clock) {
+                earliest = min(earliest ?? deadline, deadline)
+            }
+        }
         return earliest
     }
 
     func deliverDue() throws {
-        let snapshot = tracked
-        for entry in snapshot {
+        let standalone = tracked
+        for entry in standalone {
+            try entry.animation.updateFinishedState(didSeek: false, dispatchEvents: true)
+        }
+        let delegated = Array(timelineWrappers.values)
+        for entry in delegated {
             try entry.animation.updateFinishedState(didSeek: false, dispatchEvents: true)
         }
         pruneIrrelevant()
@@ -796,11 +1111,16 @@ final class ScriptAnimations {
         for entry in tracked where entry.animation.isRelevant {
             if let element = entry.animation.element { visit(element) }
         }
+        for entry in timelineWrappers.values where entry.animation.isRelevant {
+            if let element = entry.animation.element { visit(element) }
+        }
     }
 
     func close() {
         tracked.removeAll()
-        externalAnimations = nil
+        timelineWrappers.removeAll()
+        syncAnimations = nil
+        timeline = nil
     }
 
     // MARK: - Keyframe & Options Parsing
@@ -948,7 +1268,6 @@ final class ScriptAnimations {
                 var list: [String] = []
                 let isList: Bool
                 if case .string = value {
-                    // Strings are iterable in JS, but in property-indexed keyframes a string is a single value.
                     isList = false
                 } else {
                     isList = try context.forEachIterable(value) { list.append(try context.string($0)) }

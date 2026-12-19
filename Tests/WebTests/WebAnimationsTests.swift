@@ -1,5 +1,6 @@
 import Foundation
 import JavaScript
+import Layout
 import Networking
 import Synchronization
 import Testing
@@ -317,6 +318,205 @@ import Testing
         )
         defer { page.close() }
         try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "ok")
+    }
+
+    @Test func cssAnimationAndTransitionLifecycleEventsDispatchWithExactElapsedTime() async throws {
+        let start = ContinuousClock.now
+        let clock = Mutex(start)
+        let session = BrowserSession()
+        let page = Page(
+            html: """
+                <style>
+                  @keyframes pulse { from { opacity: 0 } to { opacity: 1 } }
+                  #iter { animation: pulse 200ms linear 2 }
+                  #neg { animation: pulse 200ms linear -50ms }
+                  #cancel { animation: pulse 400ms linear }
+                  #pseudo::before { content: "x"; animation: pulse 100ms linear }
+                  #trans { opacity: 1; transition: opacity 200ms linear 50ms }
+                  #trans-cancel { opacity: 1; transition: opacity 200ms linear 100ms }
+                </style>
+                <div id="iter"></div>
+                <div id="neg"></div>
+                <div id="cancel"></div>
+                <div id="pseudo"></div>
+                <div id="trans"></div>
+                <div id="trans-cancel"></div>
+                <script>
+                  const log = [];
+                  function fmt(n) { return Math.round(n * 1000) / 1000; }
+                  for (const type of ["animationstart", "animationiteration", "animationend", "animationcancel"]) {
+                    document.addEventListener(type, e => {
+                      if (e instanceof AnimationEvent && e.bubbles && !e.cancelable && e.isTrusted) {
+                        log.push(e.target.id + ":" + e.type + ":" + e.animationName + ":" + fmt(e.elapsedTime) + ":" + e.pseudoElement);
+                      }
+                    });
+                  }
+                  for (const type of ["transitionrun", "transitionstart", "transitionend", "transitioncancel"]) {
+                    document.addEventListener(type, e => {
+                      if (e instanceof TransitionEvent && e.bubbles && !e.cancelable && e.isTrusted) {
+                        log.push(e.target.id + ":" + e.type + ":" + e.propertyName + ":" + fmt(e.elapsedTime));
+                      }
+                    });
+                  }
+                </script>
+                """,
+            url: url
+        )
+        defer { page.close() }
+        try await page.prepare(session: session, now: { clock.withLock { $0 } })
+        var layout: LayoutEngine? = page.makeLayout(viewport: CGSize(width: 200, height: 100))
+        _ = layout?.paint(scroll: 0)
+
+        func drainDue() async throws {
+            while let deadline = page.nextTaskDeadline, deadline <= clock.withLock({ $0 }) {
+                if let update = try await page.runDueTask(session: session) {
+                    _ = update.applyLayout(to: &layout)
+                } else {
+                    break
+                }
+            }
+        }
+
+        // t=0: animationstart fires for iter (0), neg (0.05), cancel (0), pseudo (0, ::before).
+        try await drainDue()
+
+        // Trigger both transitions at t=0.
+        _ = try await page.evaluateConsole(
+            """
+            document.getElementById("trans").style.opacity = "0";
+            document.getElementById("trans-cancel").style.opacity = "0";
+            getComputedStyle(document.getElementById("trans")).opacity;
+            getComputedStyle(document.getElementById("trans-cancel")).opacity;
+            """,
+            in: page.console,
+            session: session
+        )
+        try await drainDue()
+
+        // t=50ms: trans enters active (transitionstart:0), trans-cancel is still in delay -> cancel it via display:none (no transitionstart!).
+        clock.withLock { $0 = start + .milliseconds(50) }
+        try await drainDue()
+        _ = try await page.evaluateConsole(
+            """
+            document.getElementById("trans-cancel").style.display = "none";
+            getComputedStyle(document.getElementById("trans-cancel")).display;
+            """,
+            in: page.console,
+            session: session
+        )
+        try await drainDue()
+
+        // t=100ms: pseudo ends (0.1); cancel #cancel via display:none mid-flight (0.1).
+        clock.withLock { $0 = start + .milliseconds(100) }
+        try await drainDue()
+        _ = try await page.evaluateConsole(
+            """
+            document.getElementById("cancel").style.display = "none";
+            getComputedStyle(document.getElementById("cancel")).display;
+            """,
+            in: page.console,
+            session: session
+        )
+        try await drainDue()
+
+        // t=150ms: neg ends (0.2).
+        clock.withLock { $0 = start + .milliseconds(150) }
+        try await drainDue()
+
+        // t=200ms: iter fires animationiteration (0.2).
+        clock.withLock { $0 = start + .milliseconds(200) }
+        try await drainDue()
+
+        // t=250ms: trans ends (0.2).
+        clock.withLock { $0 = start + .milliseconds(250) }
+        try await drainDue()
+
+        // t=400ms: iter ends (0.4).
+        clock.withLock { $0 = start + .milliseconds(400) }
+        try await drainDue()
+
+        _ = try await page.evaluateConsole(
+            "document.title = log.join('|')",
+            in: page.console,
+            session: session
+        )
+        let entries = Set(page.title.split(separator: "|").map(String.init))
+        #expect(page.diagnostics.isEmpty)
+        #expect(entries.contains("iter:animationstart:pulse:0:"))
+        #expect(entries.contains("iter:animationiteration:pulse:0.2:"))
+        #expect(entries.contains("iter:animationend:pulse:0.4:"))
+        #expect(entries.contains("neg:animationstart:pulse:0.05:"))
+        #expect(entries.contains("neg:animationend:pulse:0.2:"))
+        #expect(entries.contains("cancel:animationstart:pulse:0:"))
+        #expect(entries.contains("cancel:animationcancel:pulse:0.1:"))
+        #expect(entries.contains("pseudo:animationstart:pulse:0:::before"))
+        #expect(entries.contains("pseudo:animationend:pulse:0.1:::before"))
+        #expect(entries.contains("trans:transitionrun:opacity:0"))
+        #expect(entries.contains("trans:transitionstart:opacity:0"))
+        #expect(entries.contains("trans:transitionend:opacity:0.2"))
+        #expect(entries.contains("trans-cancel:transitionrun:opacity:0"))
+        #expect(entries.contains("trans-cancel:transitioncancel:opacity:0"))
+        #expect(!entries.contains("trans-cancel:transitionstart:opacity:0"))
+    }
+
+    @Test func liveGetAnimationsCompositeOrderPlaybackControlAndKeyframesMutation() async throws {
+        let start = ContinuousClock.now
+        let clock = Mutex(start)
+        let session = BrowserSession()
+        let page = Page(
+            html: """
+                <style>
+                  @keyframes fade { from { opacity: 0 } to { opacity: 1 } }
+                  #box {
+                    background-color: rgb(255, 0, 0);
+                    transition: background-color 1s linear;
+                    animation: fade 2s linear forwards;
+                  }
+                </style>
+                <div id="box"></div>
+                <script>
+                  const box = document.getElementById("box");
+                  getComputedStyle(box).backgroundColor;
+                  box.style.backgroundColor = "rgb(0, 0, 255)";
+                  getComputedStyle(box).backgroundColor;
+                  const webAnim = box.animate([{ transform: "translateX(0px)" }, { transform: "translateX(100px)" }], { duration: 1000 });
+                  const list1 = box.getAnimations();
+                  const list2 = box.getAnimations();
+                  const types = list1.map(a =>
+                    a instanceof CSSTransition ? "T:" + a.transitionProperty :
+                    a instanceof CSSAnimation ? "A:" + a.animationName :
+                    "W"
+                  );
+                  const stable = list1.length === 3 && list1.every((a, i) => a === list2[i]) && list1[2] === webAnim;
+                  const cssAnim = list1[1];
+                  cssAnim.pause();
+                  cssAnim.currentTime = 1000;
+                  const pausedAtHalf = cssAnim.playState === "paused" && cssAnim.currentTime === 1000;
+                  // Mutate @keyframes via CSSOM and verify the live animation picks up the updated stop.
+                  const kfRule = document.styleSheets[0].cssRules[0];
+                  kfRule.findRule("to").style.opacity = "0.5";
+                  const computedOpacity = getComputedStyle(box).opacity;
+                  list1[0].cancel();
+                  const afterCancelCount = box.getAnimations().length;
+                  cssAnim.play();
+                  const resumed = cssAnim.playState === "running";
+                  cssAnim.finish();
+                  const finished = cssAnim.playState === "finished" && cssAnim.currentTime === 2000;
+                  if (stable && pausedAtHalf && resumed && finished &&
+                      types.join(",") === "T:background-color,A:fade,W" &&
+                      afterCancelCount === 2 && computedOpacity === "0.25") {
+                    document.title = "ok";
+                  } else {
+                    document.title = [stable, pausedAtHalf, resumed, finished, types.join(","), afterCancelCount, computedOpacity].join("|");
+                  }
+                </script>
+                """,
+            url: url
+        )
+        defer { page.close() }
+        try await page.prepare(session: session, now: { clock.withLock { $0 } })
         #expect(page.diagnostics.isEmpty)
         #expect(page.title == "ok")
     }
