@@ -34,6 +34,23 @@ extension Node {
         tag == "input" && namespace == .html && inputType == "password"
     }
 
+    package var isButtonInput: Bool {
+        namespace == .html && tag == "input" && ["submit", "reset", "button"].contains(inputType)
+    }
+
+    /// HTML rendering rules for submit, reset, and button input labels: an
+    /// explicit `value` attribute wins (including empty), otherwise submit and
+    /// reset fall back to their default labels.
+    package var buttonInputLabel: String {
+        guard isButtonInput else { return "" }
+        if let explicit = attributeList[dom: QualifiedName("value")]?.text { return explicit }
+        switch inputType {
+        case "submit": return "Submit"
+        case "reset": return "Reset"
+        default: return ""
+        }
+    }
+
     /// A textarea exposes LF in its API value. Single-line editors remove
     /// both CR and LF before computing the inserted length and caret offset.
     package func normalizedLineBreaks(in text: String) -> String {

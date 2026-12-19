@@ -1092,6 +1092,11 @@ final class Engine {
             if !control.label.isEmpty {
                 box.children = [build(Node(tag: "#text", data: control.label), parent: box)]
             }
+        } else if node.isButtonInput {
+            let label = node.buttonInputLabel
+            if !label.isEmpty {
+                box.children = [build(Node(tag: "#text", data: label), parent: box)]
+            }
         } else if box.display != "none", !box.isReplaced, !box.usesTextControl {
             if let generated = buildGenerated("before", for: node, parent: box) {
                 box.children.append(generated)
@@ -1608,7 +1613,7 @@ final class Engine {
         let fixed = specifiedHeight ?? ratio?.height(forWidth: outer)
         let h = forcedHeightIsDefinite ? fixed.map { max(minimum, min($0 - extra.height, maximum)) } : nil
         let flowButton =
-            box.node.tag == "button" && box.node.namespace == .html
+            (box.node.tag == "button" && box.node.namespace == .html || box.node.isButtonInput)
             && !box.isFlex && !box.isGrid && !box.isTable
         var natural = 0.0
         if box.node.tag == "#text" {
@@ -1629,7 +1634,7 @@ final class Engine {
             natural = table(box, width: w)
         } else {
             natural = blockWithFloats(box, width: w, height: h, parent: flowButton ? nil : parent)
-            if box.select != nil, box.children.isEmpty {
+            if box.select != nil || box.node.isButtonInput, box.children.isEmpty {
                 natural = box.lineHeight
             }
         }
