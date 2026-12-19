@@ -15,6 +15,17 @@ struct UIEventFields {
         self.which.slot[object] = .number(Double(which))
     }
 
+    /// Legacy `createEvent("UIEvent")` and `initUIEvent()` state: a nullable Window view and detail.
+    func initializeLegacy(_ object: JSObject, in context: JSContext, view: JSValue, detail: JSValue) throws {
+        let window: JSValue
+        switch view {
+        case .undefined, .null: window = .null
+        case .object(let candidate) where candidate === context.globalObject: window = view
+        default: throw JSError.type("Expected a Window")
+        }
+        initialize(object, view: window, detail: Int(try context.int32(detail)))
+    }
+
     func initializeNative(_ object: JSObject, event: DOMEvent, view: JSValue) {
         let legacyWhich: UInt32
         if let keyboard = event.keyboard {

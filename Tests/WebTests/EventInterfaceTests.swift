@@ -679,6 +679,35 @@ import Testing
         #expect(page.title == "inside,host")
     }
 
+    @Test func legacyUIEventsAreCreatedAndInitializedThenDispatched() async throws {
+        let page = Page(
+            html: """
+                <p id=target>x</p><script>
+                  const seen = [];
+                  const target = document.getElementById("target");
+                  target.addEventListener("probe", e => seen.push(e.detail + ":" + e.bubbles + ":" + (e.view === window)));
+                  const event = document.createEvent("UIEvents");
+                  const fresh = event instanceof UIEvent && event.detail === 0 && event.view === null;
+                  let early = "";
+                  try { target.dispatchEvent(event); } catch (e) { early = e.name; }
+                  event.initUIEvent("probe", true, false, window, 6);
+                  document.body.addEventListener("probe", e => seen.push("body"));
+                  target.dispatchEvent(event);
+                  const again = document.createEvent("uievent");
+                  again.initUIEvent("probe", false, false, null, -3);
+                  target.dispatchEvent(again);
+                  let bad = "";
+                  try { again.initUIEvent("probe", false, false, {}, 0); } catch (e) { bad = e.name; }
+                  document.title = [fresh, early, seen.join(), again.detail, bad].join("|");
+                </script>
+                """,
+            url: url
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "true|InvalidStateError|6:true:true,body,-3:false:false|-3|TypeError")
+    }
+
     @Test func dispatchRejectsImpostorsAndUninitializedEvents() async throws {
         let page = Page(
             html: """
