@@ -34,6 +34,43 @@ struct UIEventFields {
         if event.input != nil { dataTransfer.slot[object] = .null }
     }
 
+    private func setRelatedTarget(_ value: JSValue, on object: JSObject, event: DOMEvent) throws {
+        switch value {
+        case .undefined, .null: relatedTarget.slot[object] = .null
+        case .object(let target) where target.eventTarget != nil:
+            relatedTarget.slot[object] = .object(target)
+            event.relatedTarget = target.eventTarget
+        default: throw JSError.type("Expected an EventTarget")
+        }
+    }
+
+    private func installRelatedTarget(
+        on interface: JSHostInterface,
+        expected: String,
+        matches: @escaping (DOMEvent) -> Bool,
+        wrap: @escaping (DOMEventTarget) -> JSValue
+    ) {
+        interface.getter("relatedTarget") { [relatedTarget] receiver in
+            guard case .object(let object) = receiver, let event = object.hostState as? DOMEvent,
+                matches(event)
+            else { throw JSError.type("Expected a \(expected)") }
+            guard let related = event.relatedTarget else { return .null }
+            if case .object(let original)? = relatedTarget.slot[object], original.eventTarget === related {
+                return .object(original)
+            }
+            return wrap(related)
+        }
+    }
+
+    func installFocus(on interface: JSHostInterface, wrap: @escaping (DOMEventTarget) -> JSValue) {
+        installRelatedTarget(
+            on: interface,
+            expected: "FocusEvent",
+            matches: { $0.isFocusEvent },
+            wrap: wrap
+        )
+    }
+
     func initialize(
         _ object: JSObject,
         event: DOMEvent,
@@ -54,7 +91,10 @@ struct UIEventFields {
             detail: detail,
             which: UInt32(bitPattern: context.int32(member("which")))
         )
-        if name == "CompositionEvent" {
+        if name == "FocusEvent" {
+            event.isFocusEvent = true
+            try setRelatedTarget(member("relatedTarget"), on: object, event: event)
+        } else if name == "CompositionEvent" {
             event.compositionData = try context.eventString(member("data"))
         } else if name == "KeyboardEvent" {
             let modifiers = try DOMEventModifiers(member: member)
@@ -98,13 +138,7 @@ struct UIEventFields {
             mouse.screenY = try context.eventNumber(member("screenY"))
             mouse.movementX = try context.eventNumber(member("movementX"))
             mouse.movementY = try context.eventNumber(member("movementY"))
-            switch try member("relatedTarget") {
-            case .undefined, .null: relatedTarget.slot[object] = .null
-            case .object(let target) where target.eventTarget != nil:
-                relatedTarget.slot[object] = .object(target)
-                event.relatedTarget = target.eventTarget
-            default: throw JSError.type("Expected an EventTarget")
-            }
+            try setRelatedTarget(member("relatedTarget"), on: object, event: event)
             event.mouse = mouse
             if name == "PointerEvent" { event.pointer = try PointerEventDetails(member: member, in: context) }
             if name == "WheelEvent" {
@@ -187,16 +221,12 @@ struct UIEventFields {
         func mouse(_ receiver: JSValue) throws -> MouseEventDetails {
             try mouseEvent(receiver).1
         }
-        interface.getter("relatedTarget") { [relatedTarget] receiver in
-            guard case .object(let object) = receiver, let event = object.hostState as? DOMEvent,
-                event.mouse != nil
-            else { throw JSError.type("Expected a MouseEvent") }
-            guard let related = event.relatedTarget else { return .null }
-            if case .object(let original)? = relatedTarget.slot[object], original.eventTarget === related {
-                return .object(original)
-            }
-            return wrap(related)
-        }
+        installRelatedTarget(
+            on: interface,
+            expected: "MouseEvent",
+            matches: { $0.mouse != nil },
+            wrap: wrap
+        )
         interface.getter("button") { .number(Double(try mouse($0).button)) }
         interface.getter("buttons") { .number(Double(try mouse($0).buttons)) }
         interface.getter("clientX") { .number(try mouse($0).clientX) }

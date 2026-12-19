@@ -230,6 +230,7 @@ final class DocumentFocus {
     ) {
         let event = DOMEvent(type: type, bubbles: bubbles)
         event.composed = true
+        event.isFocusEvent = true
         event.relatedTarget = relatedTarget
         _ = try? target.dispatchEvent(event)
     }

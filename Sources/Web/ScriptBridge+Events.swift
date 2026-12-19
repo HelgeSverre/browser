@@ -162,10 +162,6 @@ extension ScriptBridge {
     }
 
     func installEventProperties(on object: JSObject, for event: DOMEvent) {
-        if let media = mediaEvents[ObjectIdentifier(event)] {
-            object.defineAccessor("media", getter: { .string(media.media) })
-            object.defineAccessor("matches", getter: { .boolean(media.matches) })
-        }
         object.defineAccessor(
             "relatedTarget",
             getter: { [weak self] in self?.wrap(event.relatedTarget) ?? .null }

@@ -217,6 +217,17 @@ package struct AnimationPlaybackEventDetails: Sendable {
     }
 }
 
+/// CSSOM View §4.2 fields carried by MediaQueryListEvent.
+package struct MediaQueryListEventDetails: Sendable {
+    package var media: String
+    package var matches: Bool
+
+    package init(media: String = "", matches: Bool = false) {
+        self.media = media
+        self.matches = matches
+    }
+}
+
 /// A mutable event object. It is deliberately independent of JavaScript and
 /// rendering so host bindings can adapt it without retaining a script realm.
 public final class DOMEvent {
@@ -239,6 +250,8 @@ public final class DOMEvent {
     package var animation: AnimationEventDetails?
     package var transition: TransitionEventDetails?
     package var animationPlayback: AnimationPlaybackEventDetails?
+    package var mediaQueryList: MediaQueryListEventDetails?
+    package var isFocusEvent = false
     package var relatedTarget: DOMEventTarget?
     package weak var submitter: Node?
 

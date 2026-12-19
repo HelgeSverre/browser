@@ -5,12 +5,18 @@ import Networking
 /// A provisional page copies the entries but shares the top-level storage map.
 /// No JavaScript values cross the boundary between a tab and a document realm.
 package struct NavigationHistory: Sendable {
+    package enum ScrollRestoration: String, Sendable {
+        case auto
+        case manual
+    }
+
     package struct Entry: Equatable, Sendable {
         package let url: URL
         let document: UUID
         let state: JSStructuredClone?
         private let id = UUID()
         fileprivate var scroll: Double?
+        fileprivate var scrollRestoration: ScrollRestoration = .auto
 
         package static func == (lhs: Self, rhs: Self) -> Bool { lhs.id == rhs.id }
     }
@@ -33,6 +39,14 @@ package struct NavigationHistory: Sendable {
         set {
             guard entries.indices.contains(index), entries[index].scroll != newValue else { return }
             entries[index].scroll = newValue
+        }
+    }
+
+    var scrollRestoration: ScrollRestoration {
+        get { current?.scrollRestoration ?? .auto }
+        set {
+            guard entries.indices.contains(index) else { return }
+            entries[index].scrollRestoration = newValue
         }
     }
 
@@ -67,7 +81,13 @@ package struct NavigationHistory: Sendable {
 
     mutating func update(_ url: URL, state: JSStructuredClone?, replace: Bool) {
         guard let current else { return }
-        let entry = Entry(url: url, document: current.document, state: state, scroll: current.scroll)
+        let entry = Entry(
+            url: url,
+            document: current.document,
+            state: state,
+            scroll: current.scroll,
+            scrollRestoration: current.scrollRestoration
+        )
         if replace {
             entries[index] = entry
         } else {

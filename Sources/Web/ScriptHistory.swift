@@ -46,6 +46,25 @@ final class ScriptHistory {
                 let bridge = try checked(receiver)
                 return try bridge.history.state(in: bridge.context)
             }
+            interface.accessor(
+                "scrollRestoration",
+                get: { receiver in
+                    let bridge = try checked(receiver)
+                    guard !bridge.isClosed else {
+                        throw JSHostException("SecurityError", "The document is not fully active")
+                    }
+                    return .string(bridge.location.history.scrollRestoration.rawValue)
+                },
+                set: { receiver, value in
+                    let bridge = try checked(receiver)
+                    guard !bridge.isClosed else {
+                        throw JSHostException("SecurityError", "The document is not fully active")
+                    }
+                    let raw = try bridge.context.string(value)
+                    guard let mode = NavigationHistory.ScrollRestoration(rawValue: raw) else { return }
+                    bridge.location.history.scrollRestoration = mode
+                }
+            )
             for name in ["pushState", "replaceState"] {
                 interface.method(name, length: 2) { receiver, args in
                     let bridge = try checked(receiver)

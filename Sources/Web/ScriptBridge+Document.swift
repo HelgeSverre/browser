@@ -93,9 +93,7 @@ extension ScriptBridge {
             return try context.property("location", of: .object(window))
         }
         for (name, value) in [
-            ("URL", address), ("documentURI", address), ("contentType", node.contentType.rawValue),
-            ("readyState", "complete"),
-            ("characterSet", "UTF-8"), ("charset", "UTF-8"), ("inputEncoding", "UTF-8"),
+            ("URL", address), ("documentURI", address), ("readyState", "complete"),
         ] {
             object.defineAccessor(name) { .string(value) }
         }
@@ -193,12 +191,44 @@ extension ScriptBridge {
                 if owner === document { titleChanged = true }
             }
         )
+        for name in ["characterSet", "charset", "inputEncoding"] {
+            prototype.getter(name) { [weak self] receiver in
+                guard let self else { return .undefined }
+                _ = try wrappedParent(receiver, as: .document)
+                return .string("UTF-8")
+            }
+        }
+        prototype.getter("contentType") { [weak self] receiver in
+            guard let self else { return .undefined }
+            return .string(try wrappedParent(receiver, as: .document).contentType.rawValue)
+        }
         installNodeFactories(on: prototype)
         prototype.method("importNode", length: 1) { [weak self] receiver, arguments in
             guard let self else { return .undefined }
             let owner = try wrappedParent(receiver, as: .document)
             guard let source = arguments.first else { throw JSError.type("Expected a Node") }
             return try cloneNode(source, into: owner, options: arguments.dropFirst().first ?? .undefined)
+        }
+        prototype.method("adoptNode", length: 1) { [weak self] receiver, arguments in
+            guard let self else { return .undefined }
+            let owner = try wrappedParent(receiver, as: .document)
+            guard let source = arguments.first else { throw JSError.type("Expected a Node") }
+            guard let node = try treeNode(from: source) else {
+                try AttributeInterfaces.adopt(source, into: owner, in: self)
+                return source
+            }
+            if node.tag == "#document" {
+                throw JSHostException("NotSupportedError", "Cannot adopt a document")
+            }
+            if node.shadowOptions != nil {
+                throw JSHostException("HierarchyRequestError", "Cannot adopt a shadow root")
+            }
+            if node.isDocumentFragment && node.documentFragmentHost != nil {
+                return source
+            }
+            try removeNode(node)
+            node.ownerDocument = owner
+            return source
         }
         prototype.method("createDocumentFragment", length: 0) { [weak self] receiver, _ in
             guard let self else { return .undefined }

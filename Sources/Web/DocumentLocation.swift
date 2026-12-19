@@ -93,6 +93,7 @@ final class DocumentLocation {
     }
 
     func restoreScroll() {
+        guard history.scrollRestoration == .auto else { return }
         pendingScroll =
             history.scroll.map(Scroll.position)
             ?? url.fragment(percentEncoded: true).map(Scroll.fragment)

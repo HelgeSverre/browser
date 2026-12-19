@@ -122,6 +122,16 @@ extension ScriptBridge {
         reflectBoolean("defaultChecked", attribute: "checked", on: prototype, kind: kind)
         reflectBoolean("multiple", on: prototype, kind: kind)
         for name in ["min", "max", "step"] { reflectString(name, on: prototype, kind: kind) }
+        let filesSlot = JSHostSlot("files")
+        prototype.getter("files") { [weak self] receiver in
+            guard let self else { return .undefined }
+            let node = try input(self, receiver)
+            guard node.inputType == "file", case .object(let object) = receiver else { return .null }
+            if let cached = filesSlot[object] { return cached }
+            let list = JSValue.object(ScriptFileList.make([], in: context))
+            filesSlot[object] = list
+            return list
+        }
         property(
             "type",
             get: { .string($0.inputType) },
