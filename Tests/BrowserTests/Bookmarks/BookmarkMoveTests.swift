@@ -33,6 +33,7 @@ extension ViewportTests {
             try add(Bookmark(folder: "Archive"), to: tree.other)
             try add(try link("Delta"), to: try #require(ids["Archive"]))
         }
+        browser.profile.settings.update { $0.bookmarksPosition = .top }
         let (window, _) = try openWindow(browser)
         return (window, BookmarkIDs(ids: ids))
     }
