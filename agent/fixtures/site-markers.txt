@@ -29,3 +29,5 @@ agent/fixtures
 agent/output
 dev-null.sh
 chatflow.no
+norgeibilder.no
+linkedin.com

@@ -2172,16 +2172,12 @@ public final class Page {
                 canvasProvider: canvasProvider
             )
         }
-        if let tree {
-            var paths = tree.requestedFonts()
-            while !paths.isEmpty {
-                let loaded = try await fonts.load(paths)
-                guard documentFonts === fonts else { throw CancellationError() }
-                if !loaded { record(.resourceLoadFailure) }
-                tree.updateFonts(fonts.sources(for: sheet.fontFaces))
-                clientGeometry?.invalidate()
-                paths = tree.requestedFonts()
-            }
+        // Defer initial font prefetch when unresolved `<object data>` elements exist so
+        // fonts referenced only by `<object>` fallback content are not fetched before image
+        // resolution determines whether the fallback is replaced.
+        let deferFontsForObjects = nodes.contains { $0.tag == "object" && $0["data"] != nil }
+        if let tree, !deferFontsForObjects {
+            try await loadRequestedFonts(in: tree, fonts: fonts, sheet: sheet)
         }
         let files = try await imageFiles
         guard documentFonts === fonts else { throw CancellationError() }
@@ -2201,17 +2197,27 @@ public final class Page {
         if let tree {
             if !images.isEmpty || !responsiveImages.isEmpty {
                 tree.updateImages(images, provider: imageProvider)
-                var paths = tree.requestedFonts()
-                while !paths.isEmpty {
-                    let loaded = try await fonts.load(paths)
-                    guard documentFonts === fonts else { throw CancellationError() }
-                    if !loaded { record(.resourceLoadFailure) }
-                    tree.updateFonts(fonts.sources(for: sheet.fontFaces))
-                    clientGeometry?.invalidate()
-                    paths = tree.requestedFonts()
-                }
+            }
+            if deferFontsForObjects || !images.isEmpty || !responsiveImages.isEmpty {
+                try await loadRequestedFonts(in: tree, fonts: fonts, sheet: sheet)
             }
             preparedLayout = (tree, target, selectors, sheets)
+        }
+    }
+
+    private func loadRequestedFonts(
+        in tree: PreparedLayout,
+        fonts: DocumentFonts,
+        sheet: StyleSheet
+    ) async throws {
+        var paths = tree.requestedFonts()
+        while !paths.isEmpty {
+            let loaded = try await fonts.load(paths)
+            guard documentFonts === fonts else { throw CancellationError() }
+            if !loaded { record(.resourceLoadFailure) }
+            tree.updateFonts(fonts.sources(for: sheet.fontFaces))
+            clientGeometry?.invalidate()
+            paths = tree.requestedFonts()
         }
     }
 
