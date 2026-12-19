@@ -16,6 +16,7 @@ final class ScriptBridge {
     var dialogHandler: ((PageDialogRequest) -> PageDialogResponse)?
     var selectedFiles: ((Node) -> [SelectedFile])?
     var clearSelectedFiles: ((Node) -> Void)?
+    var cachedFileSnapshots: [ObjectIdentifier: [SelectedFile]] = [:]
     var emulatedMediaType: (() -> String?)?
     let loader: DocumentLoader
     let modules: DocumentModules
@@ -733,6 +734,7 @@ final class ScriptBridge {
         attributeInterfaces.close()
         canvases.close()
         automation.releaseAll()
+        cachedFileSnapshots.removeAll()
         context.invalidate()
         objects.removeAll()
         nodes.removeAll()

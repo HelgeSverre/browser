@@ -500,11 +500,9 @@ extension ScriptBridge {
         return rewritten.joined(separator: ", ")
     }
 
-    func makeFileList(for node: Node) -> JSValue {
-        let files = selectedFiles?(node) ?? []
-        guard let list = try? context.makeObject() else { return .null }
+    func makeFileList(for files: [SelectedFile]) -> JSObject {
         let filePrototype = fetches.bodyPrototypes?.file
-        var wrappers: [JSValue] = []
+        var wrappers: [JSObject] = []
         wrappers.reserveCapacity(files.count)
         for file in files {
             let obj: JSObject
@@ -521,25 +519,9 @@ extension ScriptBridge {
                 name: file.name,
                 lastModified: file.lastModified
             )
-            wrappers.append(.object(obj))
+            wrappers.append(obj)
         }
-        list.defineAccessor("length", getter: { .number(Double(wrappers.count)) })
-        list.defineHostFunction("item") { [weak context] arguments in
-            guard let context, let first = arguments.first else { return .null }
-            let idx = Int(try context.int32(first))
-            guard wrappers.indices.contains(idx) else { return .null }
-            return wrappers[idx]
-        }
-        list.defineLiveProperties(
-            indexed: true,
-            keys: { wrappers.indices.map(String.init) },
-            value: { key in
-                guard let idx = JSObject.arrayIndex(key), wrappers.indices.contains(idx) else { return nil }
-                return wrappers[idx]
-            }
-        )
-        context.installArrayLikeIterator(on: list)
-        return .object(list)
+        return ScriptFileList.make(wrappers, in: context)
     }
 
     // MARK: - Remote Object Serialization

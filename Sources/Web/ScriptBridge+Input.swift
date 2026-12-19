@@ -83,12 +83,6 @@ extension ScriptBridge {
             return
         }
         installSubmissionAttributes(prototype, kind: kind)
-        prototype.getter("files") { [weak self] receiver in
-            guard let self else { return .null }
-            let node = try input(self, receiver)
-            guard node.inputType == "file" else { return .null }
-            return makeFileList(for: node)
-        }
         for (name, key) in [("checked", \Node.inputChecked), ("indeterminate", \Node.inputIndeterminate)] {
             property(
                 name,
@@ -143,9 +137,12 @@ extension ScriptBridge {
             guard let self else { return .undefined }
             let node = try input(self, receiver)
             guard node.inputType == "file", case .object(let object) = receiver else { return .null }
-            if let cached = filesSlot[object] { return cached }
-            let list = JSValue.object(ScriptFileList.make([], in: context))
+            let files = selectedFiles?(node) ?? []
+            let id = ObjectIdentifier(node)
+            if let cached = filesSlot[object], cachedFileSnapshots[id] == files { return cached }
+            let list = JSValue.object(makeFileList(for: files))
             filesSlot[object] = list
+            cachedFileSnapshots[id] = files
             return list
         }
         property(
