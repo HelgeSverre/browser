@@ -96,13 +96,16 @@ package struct AuthorRequestHeaders: Sendable {
         }
     }
 
-    /// XMLHttpRequest sends UTF-8 strings even when the author supplied a different charset.
-    package mutating func prepareTextBody() {
+    /// XMLHttpRequest derives a type only for untyped requests. Only string
+    /// uploads require correcting an author-supplied charset to UTF-8.
+    package mutating func prepareBody(contentType: String?, isText: Bool) {
         guard let value = fields["content-type"] else {
-            fields["content-type"] = FetchHeader.textContentType
+            if let contentType, let header = FetchHeader(name: "content-type", value: contentType) {
+                combine(header)
+            }
             return
         }
-        guard let charset = Response.mediaType([value]).charset,
+        guard isText, let charset = Response.mediaType([value]).charset,
             charset != "utf-8"
         else { return }
         let parts = FetchHeader.split(value[...], on: ";")

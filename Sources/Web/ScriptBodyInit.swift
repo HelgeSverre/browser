@@ -27,22 +27,26 @@ enum ScriptBodyInit {
     }
 
     func extract(in context: JSContext, headers: ScriptHeaders) throws -> Data {
+        let (data, type) = try extract(in: context)
+        if let type { try headers.defaultContentType(type) }
+        return data
+    }
+
+    func extract(in context: JSContext) throws -> (data: Data, contentType: String?) {
         switch self {
         case .form(let form):
             let body = FormDataCodec.multipart(form.entries)
-            try headers.defaultContentType(body.contentType)
-            return body.data
+            return (body.data, body.contentType)
         case .query(let query):
-            try headers.defaultContentType("application/x-www-form-urlencoded;charset=UTF-8")
-            return Data(query.serialized.utf8)
+            return (Data(query.serialized.utf8), "application/x-www-form-urlencoded;charset=UTF-8")
         case .part(let part):
-            switch part {
-            case .blob(let blob):
-                if !blob.type.isEmpty { try headers.defaultContentType(blob.type) }
-            case .text: try headers.defaultContentType(FetchHeader.textContentType)
-            case .buffer: break
-            }
-            return try part.snapshot(in: context)
+            let type: String? =
+                switch part {
+                case .blob(let blob): blob.type.isEmpty ? nil : blob.type
+                case .text: FetchHeader.textContentType
+                case .buffer: nil
+                }
+            return (try part.snapshot(in: context), type)
         }
     }
 

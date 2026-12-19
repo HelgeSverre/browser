@@ -283,30 +283,28 @@ final class ScriptXMLHttpRequest: ScriptEventTarget {
         if state != .opened { try change(to: .opened) }
     }
 
-    private func textBody(_ input: JSValue, in context: JSContext) throws -> String? {
-        guard method.allowsBody else { return nil }
-        let unsupported = JSHostException("NotSupportedError", "Only text request bodies are supported")
+    private func requestBody(_ input: JSValue, in context: JSContext) throws -> ScriptBodyInit? {
         if case .object(let object) = input, (object.hostState as? Node)?.tag == "#document" {
-            throw unsupported
+            guard method.allowsBody else { return nil }
+            throw JSHostException("NotSupportedError", "Document request bodies are unavailable")
         }
-        guard fetches?.streams?.contains(input) != true else { throw unsupported }
-        guard let body = try ScriptBodyInit(input, in: context) else { return nil }
-        guard case .part(.text(let text)) = body else { throw unsupported }
-        return text
+        return try ScriptBodyInit(input, in: context)
     }
 
     private func send(_ input: JSValue) throws {
         guard let context, let fetches else { throw JSError.host("Context closed") }
         // Conversion can run script, including another open() or send().
-        let body = try textBody(input, in: context)
+        let body = try requestBody(input, in: context)
         guard state == .opened, !sending, let url, let object else {
             throw JSHostException("InvalidStateError", "Request is not open or has already been sent")
         }
         var outgoing = method
         var fields = headers
         if method.allowsBody, let body {
-            outgoing = FetchMethod(method.name, body: Data(body.utf8))!
-            fields.prepareTextBody()
+            let (data, type) = try body.extract(in: context)
+            let isText = if case .part(.text) = body { true } else { false }
+            fields.prepareBody(contentType: type, isText: isText)
+            outgoing = FetchMethod(method.name, body: data)!
         }
         let current = generation
         sending = true
