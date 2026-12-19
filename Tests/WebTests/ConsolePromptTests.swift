@@ -109,4 +109,41 @@ import Web
         let typed = try #require(console.snapshot.last?.preview)
         #expect(typed.text == "Int32Array" && typed.properties.first?.value.text == "-3")
     }
+
+    @Test func standardTimingCountingGroupingAndInspectionMethodsWork() async throws {
+        let page = Page(
+            html: """
+                <script>
+                  console.time("step");
+                  console.timeLog("step", "mid");
+                  console.timeEnd("step");
+                  console.timeEnd("step");
+                  console.count("hits");
+                  console.count("hits");
+                  console.countReset("hits");
+                  console.count("hits");
+                  console.group("section");
+                  console.groupCollapsed("nested");
+                  console.groupEnd();
+                  console.dir({ a: 1 });
+                  console.dirxml(document.body);
+                  console.table([1, 2]);
+                  console.timeStamp("frame", 0, 1, "track", "group");
+                  console.profile("p");
+                  console.profileEnd("p");
+                  document.title = "ok";
+                </script>
+                """,
+            url: origin
+        )
+        try await page.prepare(session: session)
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "ok")
+        let texts = page.console.snapshot.map(\.text)
+        #expect(texts.contains { $0.hasPrefix("step:") && $0.contains("mid") })
+        #expect(texts.contains("Timer 'step' does not exist"))
+        #expect(texts.contains("hits: 1"))
+        #expect(texts.contains("hits: 2"))
+        #expect(texts.contains("section"))
+    }
 }

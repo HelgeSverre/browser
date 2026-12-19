@@ -67,6 +67,8 @@ package final class PageConsole: Sendable {
         var entries: [Entry] = []
         var nextID: UInt64 = 0
         var listeners: [UUID: AsyncStream<Void>.Continuation] = [:]
+        var timers: [String: ContinuousClock.Instant] = [:]
+        var counts: [String: Int] = [:]
         var closed = false
     }
 
@@ -275,7 +277,92 @@ package final class PageConsole: Sendable {
             }
             return .undefined
         }
+        namespace.defineHostFunction("time") { [self, weak context] arguments in
+            let label = Self.label(from: arguments.first)
+            let alreadyRunning = state.withLock { state -> Bool in
+                if state.timers[label] != nil { return true }
+                state.timers[label] = .now
+                return false
+            }
+            if alreadyRunning {
+                log(.warn, "Timer '\(label)' already exists", in: context)
+            }
+            return .undefined
+        }
+        namespace.defineHostFunction("timeLog") { [self, weak context] arguments in
+            let label = Self.label(from: arguments.first)
+            let started = state.withLock { $0.timers[label] }
+            guard let started else {
+                log(.warn, "Timer '\(label)' does not exist", in: context)
+                return .undefined
+            }
+            let elapsed = Self.milliseconds(since: started)
+            let extra = arguments.count > 1 ? " " + Self.message(arguments.dropFirst()) : ""
+            log(.log, "\(label): \(elapsed)ms\(extra)", in: context)
+            return .undefined
+        }
+        namespace.defineHostFunction("timeEnd") { [self, weak context] arguments in
+            let label = Self.label(from: arguments.first)
+            let started = state.withLock { $0.timers.removeValue(forKey: label) }
+            guard let started else {
+                log(.warn, "Timer '\(label)' does not exist", in: context)
+                return .undefined
+            }
+            log(.log, "\(label): \(Self.milliseconds(since: started))ms", in: context)
+            return .undefined
+        }
+        namespace.defineHostFunction("count") { [self, weak context] arguments in
+            let label = Self.label(from: arguments.first)
+            let value = state.withLock { state -> Int in
+                let next = (state.counts[label] ?? 0) + 1
+                state.counts[label] = next
+                return next
+            }
+            log(.log, "\(label): \(value)", in: context)
+            return .undefined
+        }
+        namespace.defineHostFunction("countReset") { [self, weak context] arguments in
+            let label = Self.label(from: arguments.first)
+            let existed = state.withLock { $0.counts.removeValue(forKey: label) != nil }
+            if !existed {
+                log(.warn, "Count for '\(label)' does not exist", in: context)
+            }
+            return .undefined
+        }
+        for name in ["group", "groupCollapsed"] {
+            namespace.defineHostFunction(name) { [self, weak context] arguments in
+                if !arguments.isEmpty { log(.log, Self.message(arguments[...]), in: context) }
+                return .undefined
+            }
+        }
+        for name in ["dir", "dirxml", "table"] {
+            namespace.defineHostFunction(name) { [self, weak context] arguments in
+                if !arguments.isEmpty { log(.log, Self.message(arguments[...]), in: context) }
+                return .undefined
+            }
+        }
+        for name in ["groupEnd", "timeStamp", "profile", "profileEnd"] {
+            namespace.defineHostFunction(name) { _ in .undefined }
+        }
         context.setGlobal("console", value: .object(namespace))
+    }
+
+    private static func label(from value: JSValue?) -> String {
+        guard let value else { return "default" }
+        switch value {
+        case .undefined: return "default"
+        case .object: return "[Object]"
+        case .symbol: return "Symbol"
+        default: return value.description
+        }
+    }
+
+    private static func milliseconds(since start: ContinuousClock.Instant) -> String {
+        let duration = start.duration(to: .now)
+        let ms =
+            Double(duration.components.seconds) * 1000.0
+            + Double(duration.components.attoseconds) / 1e15
+        return String(format: "%.2f", ms)
     }
 
     /// Do not inspect properties or run user conversions while logging.
