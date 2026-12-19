@@ -1,0 +1,230 @@
+import Foundation
+import JavaScript
+import Testing
+
+@testable import Web
+
+@Suite("TextEncoding")
+struct TextEncodingTests {
+    private func evaluateString(_ script: String, label: String? = nil) throws -> String {
+        let context = JSContext()
+        let installer = TextEncodingInstaller(context: context)
+        defer { withExtendedLifetime(installer) { context.invalidate() } }
+        if let label {
+            context.setHostFunction("label") { _ in .string(label) }
+        }
+        let value = try context.evaluate(script)
+        guard case .string(let text) = value else {
+            Issue.record("Expected string JSValue, got \(value)")
+            return ""
+        }
+        return text.description
+    }
+
+    @Test(
+        arguments: [
+            ("ascii", "windows-1252"),
+            ("us-ascii", "windows-1252"),
+            ("  \t\n\u{C}\rASCII\r\n ", "windows-1252"),
+            ("ansi_x3.4-1968", "windows-1252"),
+            ("cp1252", "windows-1252"),
+            ("x-cp1252", "windows-1252"),
+            ("cp819", "windows-1252"),
+            ("ibm819", "windows-1252"),
+            ("iso-8859-1", "windows-1252"),
+            ("iso8859-1", "windows-1252"),
+            ("iso88591", "windows-1252"),
+            ("iso_8859-1", "windows-1252"),
+            ("iso_8859-1:1987", "windows-1252"),
+            ("iso-ir-100", "windows-1252"),
+            ("l1", "windows-1252"),
+            ("latin1", "windows-1252"),
+            ("csisolatin1", "windows-1252"),
+            ("WINDOWS-1252", "windows-1252"),
+            ("866", "ibm866"),
+            ("latin2", "iso-8859-2"),
+            ("latin3", "iso-8859-3"),
+            ("latin4", "iso-8859-4"),
+            ("cyrillic", "iso-8859-5"),
+            ("arabic", "iso-8859-6"),
+            ("greek", "iso-8859-7"),
+            ("visual", "iso-8859-8"),
+            ("logical", "iso-8859-8-i"),
+            ("latin6", "iso-8859-10"),
+            ("iso885913", "iso-8859-13"),
+            ("iso885914", "iso-8859-14"),
+            ("l9", "iso-8859-15"),
+            ("ISO-8859-16", "iso-8859-16"),
+            ("koi", "koi8-r"),
+            ("koi8-ru", "koi8-u"),
+            ("mac", "macintosh"),
+            ("dos-874", "windows-874"),
+            ("tis-620", "windows-874"),
+            ("cp1250", "windows-1250"),
+            ("cp1251", "windows-1251"),
+            ("cp1253", "windows-1253"),
+            ("latin5", "windows-1254"),
+            ("iso-8859-9", "windows-1254"),
+            ("cp1255", "windows-1255"),
+            ("cp1256", "windows-1256"),
+            ("cp1257", "windows-1257"),
+            ("cp1258", "windows-1258"),
+            ("x-mac-ukrainian", "x-mac-cyrillic"),
+            ("X-User-Defined", "x-user-defined"),
+        ] as [(String, String)]
+    )
+    func singleByteLabelsNormalizeToCanonicalNames(label: String, expected: String) throws {
+        let encoding = try evaluateString("new TextDecoder(label()).encoding", label: label)
+        #expect(encoding == expected)
+    }
+
+    @Test(
+        arguments: [
+            "",
+            "   ",
+            "unknown-encoding",
+            "replacement",
+            "utf-16",
+            "utf-16le",
+            "utf-16be",
+            "\u{000B}latin1",
+            "latin1\u{00A0}",
+            "\u{212A}oi8-r",
+        ]
+    )
+    func unsupportedAndNonASCIILabelsThrowRangeError(label: String) throws {
+        let result = try evaluateString(
+            """
+            (() => {
+              try {
+                return new TextDecoder(label()).encoding;
+              } catch (error) {
+                return error instanceof RangeError ? error.name : "wrong:" + error.name;
+              }
+            })()
+            """,
+            label: label
+        )
+        #expect(result == "RangeError")
+    }
+
+    @Test func windows1252DecodesUpperControlsPerWHATWGIndex() throws {
+        let result = try evaluateString(
+            """
+            (() => {
+              const bytes = new Uint8Array([
+                0x41, 0x80, 0x81, 0x8D, 0x8F, 0x90, 0x93, 0x94, 0x99, 0x9D, 0x9F, 0xE9
+              ]);
+              const fromAscii = new TextDecoder("ascii").decode(bytes);
+              const fromLatin1 = new TextDecoder("latin1").decode(bytes);
+              return [
+                fromAscii === fromLatin1,
+                Array.from(fromAscii, ch => ch.codePointAt(0).toString(16)).join(",")
+              ].join("|");
+            })()
+            """
+        )
+        #expect(result == "true|41,20ac,81,8d,8f,90,201c,201d,2122,9d,178,e9")
+    }
+
+    @Test func unmappedBytesRespectFatalModeAndRecover() throws {
+        let result = try evaluateString(
+            """
+            (() => {
+              const replacement1253 = new TextDecoder("windows-1253").decode(
+                new Uint8Array([0x80, 0xAA, 0xC1, 0xD2, 0xFF])
+              );
+              const replacement1257 = new TextDecoder("windows-1257").decode(
+                new Uint8Array([0xA1, 0xA5, 0x80])
+              );
+              const replacement874 = new TextDecoder("dos-874").decode(
+                new Uint8Array([0x80, 0xA1, 0xDB])
+              );
+              const fatal = new TextDecoder("windows-1253", { fatal: true });
+              let errName = "";
+              try {
+                fatal.decode(new Uint8Array([0x41, 0xAA]), { stream: true });
+              } catch (error) {
+                errName = error instanceof TypeError ? error.name : "wrong:" + error.name;
+              }
+              const recovered = fatal.decode(new Uint8Array([0xC1]));
+              return [
+                replacement1253,
+                replacement1257,
+                replacement874,
+                errName,
+                recovered
+              ].join("|");
+            })()
+            """
+        )
+        #expect(result == "€\u{FFFD}Α\u{FFFD}\u{FFFD}|\u{FFFD}\u{FFFD}€|€ก\u{FFFD}|TypeError|Α")
+    }
+
+    @Test func singleByteDecodersCoverDistinctTablesAndXUserDefined() throws {
+        let result = try evaluateString(
+            """
+            (() => {
+              const iso8 = new TextDecoder("visual");
+              const iso8i = new TextDecoder("logical");
+              const hebrew = new Uint8Array([0xE0, 0xA1]);
+              const userDefined = new TextDecoder("x-user-defined").decode(
+                new Uint8Array([0x41, 0x80, 0xFF])
+              );
+              return [
+                new TextDecoder("iso-8859-2").decode(new Uint8Array([0xB1])),
+                iso8.encoding,
+                iso8i.encoding,
+                iso8.decode(hebrew) === iso8i.decode(hebrew),
+                iso8.decode(hebrew),
+                new TextDecoder("iso-8859-16").decode(new Uint8Array([0xA4])),
+                new TextDecoder("koi8-r").decode(new Uint8Array([0xC1])),
+                new TextDecoder("koi8-u").decode(new Uint8Array([0xAE, 0xBE])),
+                new TextDecoder("macintosh").decode(new Uint8Array([0xDB])),
+                new TextDecoder("x-mac-cyrillic").decode(new Uint8Array([0x80])),
+                Array.from(userDefined, ch => ch.codePointAt(0).toString(16)).join(",")
+              ].join("|");
+            })()
+            """
+        )
+        #expect(result == "ą|iso-8859-8|iso-8859-8-i|true|א\u{FFFD}|€|а|ўЎ|€|А|41,f780,f7ff")
+    }
+
+    @Test func singleByteDecodersPreserveBOMBytesAndStreamChunks() throws {
+        let result = try evaluateString(
+            """
+            (() => {
+              const utf8BOM = new Uint8Array([0xEF, 0xBB, 0xBF, 0x41]);
+              const utf16BOM = new Uint8Array([0xFF, 0xFE]);
+              const decDefault = new TextDecoder("windows-1252");
+              const decIgnore = new TextDecoder("windows-1252", { ignoreBOM: true });
+              const c1 = decDefault.decode(utf8BOM.subarray(0, 2), { stream: true });
+              const c2 = decDefault.decode(utf8BOM.subarray(2), { stream: true });
+              const c3 = decDefault.decode(utf16BOM, { stream: false });
+              const c4 = decDefault.decode();
+              return [
+                decDefault.ignoreBOM,
+                decIgnore.ignoreBOM,
+                c1 + c2,
+                decIgnore.decode(utf8BOM),
+                c3,
+                c4.length
+              ].join("|");
+            })()
+            """
+        )
+        #expect(result == "false|true|ï»¿A|ï»¿A|ÿþ|0")
+    }
+
+    @Test func workerRealmSupportsSingleByteTextDecoder() async {
+        let worker = DedicatedWorkerRuntime()
+        defer { worker.terminate() }
+        let result = await worker.run(
+            """
+            const dec = new TextDecoder("latin1");
+            [dec.encoding, dec.decode(new Uint8Array([0x80, 0x99]))].join("|")
+            """
+        )
+        #expect(result == .value("windows-1252|€™"))
+    }
+}

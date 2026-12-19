@@ -1,26 +1,58 @@
 import Foundation
 import JavaScript
 
-/// Decoding for captured response text. The JavaScript TextDecoder shares the
-/// encoding labels, but its streaming implementation supports only UTF-8.
-package enum WebTextEncoding {
-    case utf8, utf16LE, utf16BE, windows1252
+/// Decoding for captured response text and the JavaScript `TextDecoder` API.
+package enum WebTextEncoding: Sendable, Hashable {
+    case utf8
+    case utf16LE
+    case utf16BE
+    case singleByte(SingleByteEncoding)
+
+    /// Canonical ASCII-lowercased encoding name per WHATWG Encoding §4.2.
+    package var name: String {
+        switch self {
+        case .utf8: "utf-8"
+        case .utf16LE: "utf-16le"
+        case .utf16BE: "utf-16be"
+        case .singleByte(let encoding): encoding.name
+        }
+    }
+
+    var supportsTextDecoder: Bool {
+        switch self {
+        case .utf8, .singleByte: true
+        case .utf16LE, .utf16BE: false
+        }
+    }
 
     init?(label: String) {
-        let whitespace = CharacterSet(charactersIn: "\t\n\u{C}\r ")
-        switch label.trimmingCharacters(in: whitespace).lowercased() {
+        let normalized = Self.normalizeLabel(label)
+        switch normalized {
         case "utf-8", "utf8", "unicode-1-1-utf-8", "unicode11utf8", "unicode20utf8", "x-unicode20utf8":
             self = .utf8
         case "utf-16be", "unicodefffe":
             self = .utf16BE
         case "utf-16le", "utf-16", "csunicode", "iso-10646-ucs-2", "ucs-2", "unicode", "unicodefeff":
             self = .utf16LE
-        case "windows-1252", "ansi_x3.4-1968", "ascii", "cp1252", "cp819", "csisolatin1", "ibm819",
-            "iso-8859-1", "iso-ir-100", "iso8859-1", "iso88591", "iso_8859-1", "iso_8859-1:1987",
-            "l1", "latin1", "us-ascii", "x-cp1252":
-            self = .windows1252
-        default: return nil
+        default:
+            guard let singleByte = SingleByteEncoding(normalizedLabel: normalized) else { return nil }
+            self = .singleByte(singleByte)
         }
+    }
+
+    /// Trims leading and trailing ASCII whitespace and ASCII-lowercases `label`
+    /// per WHATWG Encoding §4.2.
+    private static func normalizeLabel(_ label: String) -> String {
+        func isASCIIWhitespace(_ byte: UInt8) -> Bool {
+            byte == 0x09 || byte == 0x0A || byte == 0x0C || byte == 0x0D || byte == 0x20
+        }
+        var bytes = label.utf8[...]
+        while let first = bytes.first, isASCIIWhitespace(first) { bytes.removeFirst() }
+        while let last = bytes.last, isASCIIWhitespace(last) { bytes.removeLast() }
+        return String(
+            decoding: bytes.map { (0x41...0x5A).contains($0) ? $0 + 0x20 : $0 },
+            as: UTF8.self
+        )
     }
 
     /// A leading byte order mark overrides the supplied label. Incomplete
@@ -52,36 +84,26 @@ package enum WebTextEncoding {
                 units.append(self == .utf16LE ? unit : unit.byteSwapped)
             }
             return String(decoding: units, as: UTF16.self)
-        case .windows1252:
-            // Only 0x80...0x9F differ from Latin-1. Preserve the control
-            // bytes for which Foundation's Windows-1252 decoder fails.
-            let replacements: [Unicode.Scalar] = [
-                "€", "\u{81}", "‚", "ƒ", "„", "…", "†", "‡", "ˆ", "‰", "Š", "‹", "Œ", "\u{8D}", "Ž", "\u{8F}",
-                "\u{90}", "‘", "’", "“", "”", "•", "–", "—", "˜", "™", "š", "›", "œ", "\u{9D}", "ž", "Ÿ",
-            ]
-            var text = String.UnicodeScalarView()
-            for byte in bytes {
-                text.append(
-                    (0x80...0x9F).contains(byte) ? replacements[Int(byte) - 0x80] : Unicode.Scalar(byte)
-                )
-            }
-            return String(text)
+        case .singleByte(let encoding):
+            return encoding.decode(bytes) { "\u{FFFD}" }
         }
     }
 }
 
-/// Installs the Encoding Standard's UTF-8 codecs in one JavaScript realm.
+/// Installs the Encoding Standard's `TextEncoder` and `TextDecoder` in one JavaScript realm.
 /// A document or worker owns one installer for the lifetime of its realm.
 final class TextEncodingInstaller {
     private final class EncoderState {}
 
     final class DecoderState {
+        let encoding: WebTextEncoding
         let fatal: Bool
         let ignoreBOM: Bool
         var pending: [UInt8] = []
         var sawBOM = false
 
-        init(fatal: Bool, ignoreBOM: Bool) {
+        init(encoding: WebTextEncoding = .utf8, fatal: Bool, ignoreBOM: Bool) {
+            self.encoding = encoding
             self.fatal = fatal
             self.ignoreBOM = ignoreBOM
         }
@@ -158,19 +180,22 @@ final class TextEncodingInstaller {
                 in: context,
                 defaultingTo: "utf-8"
             )
-            guard WebTextEncoding(label: label) == .utf8 else {
+            guard let encoding = WebTextEncoding(label: label), encoding.supportsTextDecoder else {
                 throw JSError.range("The encoding label is not supported")
             }
             let options = Self.argument(at: 1, in: arguments)
             let fatal = try Self.option("fatal", in: options, context: context)
             let ignoreBOM = try Self.option("ignoreBOM", in: options, context: context)
-            decoders.setObject(DecoderState(fatal: fatal, ignoreBOM: ignoreBOM), forKey: instance)
+            decoders.setObject(
+                DecoderState(encoding: encoding, fatal: fatal, ignoreBOM: ignoreBOM),
+                forKey: instance
+            )
         }
         decoder.getter("encoding") { receiver in
-            guard case .object(let object) = receiver, decoders.object(forKey: object) != nil else {
+            guard case .object(let object) = receiver, let state = decoders.object(forKey: object) else {
                 throw JSError.type("TextDecoder.prototype.encoding requires a TextDecoder receiver")
             }
-            return .string("utf-8")
+            return .string(state.encoding.name)
         }
         decoder.getter("fatal") { receiver in
             guard case .object(let object) = receiver, let state = decoders.object(forKey: object) else {
@@ -249,6 +274,22 @@ final class TextEncodingInstaller {
     }
 
     static func decode(_ input: [UInt8], state: DecoderState, stream: Bool) throws -> String {
+        switch state.encoding {
+        case .singleByte(let encoding):
+            if state.fatal {
+                return try encoding.decode(input) { () throws(JSError) -> Unicode.Scalar in
+                    throw JSError.type("The encoded data was not valid \(encoding.name)")
+                }
+            }
+            return encoding.decode(input) { "\u{FFFD}" }
+        case .utf8:
+            return try decodeUTF8(input, state: state, stream: stream)
+        case .utf16LE, .utf16BE:
+            preconditionFailure("TextDecoder does not construct UTF-16 decoder states")
+        }
+    }
+
+    private static func decodeUTF8(_ input: [UInt8], state: DecoderState, stream: Bool) throws -> String {
         var bytes = state.pending
         bytes += input
         state.pending = []
