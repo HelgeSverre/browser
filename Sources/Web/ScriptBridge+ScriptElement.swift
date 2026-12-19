@@ -149,7 +149,7 @@ extension ScriptBridge {
             let address = source.isEmpty ? "" : URLRecord.parse(source, base: documentBaseURL)?.href ?? ""
             loader.enqueue(script, element: node, address: address, base: location.url, policy: policy)
         case .inline(let text):
-            guard policy.allowsInlineScript(nonce: script.nonce) else {
+            guard policy.allowsInlineScript(nonce: script.nonce, source: text) else {
                 reportHandlerDiagnostic(.scriptPolicyRejected)
                 return
             }
@@ -169,7 +169,7 @@ extension ScriptBridge {
 
     func processImportMap(_ script: DocumentScript) {
         guard case .inline(let source) = script.source, let base = documentBaseURL else { return }
-        guard policy.allowsInlineScript(nonce: script.nonce) else {
+        guard policy.allowsInlineScript(nonce: script.nonce, source: source) else {
             reportHandlerDiagnostic(.scriptPolicyRejected)
             return
         }

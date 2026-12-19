@@ -1,10 +1,11 @@
+import CryptoKit
 import Foundation
 import Networking
 
 /// CSP checks for scripts, inline handlers, fonts, images, media and script-initiated connections.
 ///
 /// All policies must allow each request. Each policy can independently
-/// authorize a script by its nonce or by an applicable URL source.
+/// authorize a script by its nonce, hash or an applicable URL source.
 struct ScriptPolicy: Sendable {
     var network: DocumentNetwork?
     var blobURLs = BlobURLStore.Environment()
@@ -198,8 +199,8 @@ struct ScriptPolicy: Sendable {
         styleLists.allSatisfy { $0.allowsExternal(url, documentURL: documentURL, resolvedBlob: true) }
     }
 
-    func allowsInlineScript(nonce: String?) -> Bool {
-        sourceLists.allSatisfy { $0.matchesNonce(nonce) || $0.allowsInline }
+    func allowsInlineScript(nonce: String?, source: String) -> Bool {
+        sourceLists.allSatisfy { $0.matchesNonce(nonce) || $0.matchesHash(source) || $0.allowsInline }
     }
 
     var allowsInlineEventHandler: Bool {
@@ -317,6 +318,47 @@ struct CSPSourceList: Sendable, Equatable {
                 return false
             }
             return expression.value.utf8.elementsEqual(nonce.utf8)
+        }
+    }
+
+    func matchesHash(_ source: String) -> Bool {
+        var digests: [String: String] = [:]
+        var data: Data?
+        return tokens.contains { token in
+            guard let expression = Self.authorization(token), expression.kind != "nonce" else {
+                return false
+            }
+            let actual: String
+            if let cached = digests[expression.kind] {
+                actual = cached
+            } else {
+                let bytes = data ?? Data(source.utf8)
+                data = bytes
+                let digest: String? =
+                    switch expression.kind {
+                    case "sha256": Data(SHA256.hash(data: bytes)).base64EncodedString()
+                    case "sha384": Data(SHA384.hash(data: bytes)).base64EncodedString()
+                    case "sha512": Data(SHA512.hash(data: bytes)).base64EncodedString()
+                    default: nil
+                    }
+                guard let digest else { return false }
+                digests[expression.kind] = digest
+                actual = digest
+            }
+            return Self.matchesBase64(expression.value, actual)
+        }
+    }
+
+    private static func matchesBase64(_ expected: Substring, _ actual: String) -> Bool {
+        let expectedBytes = expected.utf8
+        let actualBytes = actual.utf8
+        guard expectedBytes.count == actualBytes.count else { return false }
+        return zip(expectedBytes, actualBytes).allSatisfy { lhs, rhs in
+            switch lhs {
+            case 45: rhs == 43  // '-' -> '+'
+            case 95: rhs == 47  // '_' -> '/'
+            default: lhs == rhs
+            }
         }
     }
 

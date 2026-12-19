@@ -333,6 +333,66 @@ struct NavigationSessionTests {
         #expect(page.diagnostics == [.scriptPolicyRejected])
     }
 
+    @Test(arguments: [
+        ("'\(scriptSHA256)'", true),
+        ("'\(scriptSHA384)'", true),
+        ("'\(scriptSHA512)'", true),
+        ("'SHA256-\(scriptSHA256.dropFirst(7))'", true),
+        (
+            "'\(scriptSHA512.replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_"))'",
+            true
+        ),
+        ("'\(scriptSHA256.dropLast())' 'unsafe-inline'", false),
+        ("'sha256-\(String(scriptSHA256.dropFirst(7)).lowercased())'", false),
+        ("'sha384-\(scriptSHA256.dropFirst(7))'", false),
+        ("'sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=' 'unsafe-inline'", false),
+        ("'sha256-invalid' 'unsafe-inline'", false),
+    ])
+    func inlineScriptHashesFollowAlgorithmAndBase64Rules(
+        _ sources: String,
+        _ allowed: Bool
+    ) async throws {
+        let page = Page(
+            html: "<title>initial</title><script>document.title='authorized'</script>",
+            url: URL(string: "https://origin.example.test/")!
+        )
+        defer { page.close() }
+        try await page.prepare(
+            session: BrowserSession(configuration: configuration()),
+            policyHeaders: ["script-src \(sources)"]
+        )
+        #expect(page.title == (allowed ? "authorized" : "initial"))
+        #expect(page.diagnostics == (allowed ? [] : [.scriptPolicyRejected]))
+    }
+
+    @Test func inlineScriptHashesAuthorizeImportMapAndModuleAcrossEveryPolicy() async throws {
+        let importMapHash = "sha256-3ZmLmjY1b7AXCGCSVme2ZZuT3IORP1f1TWZcT+ICBPs="
+        let moduleHash = "sha256-FPqlCrUynKQzNoSeh48m2TG8Hm6S+MdiKR0Us8B74bM="
+        let onlyFirstPolicyHash = "sha256-1zmEdsOAdHmHJM03DpaHZNqdD6rDNzQTHe6r8KQgFqM="
+        let shared = "'self' '\(scriptSHA256)' '\(importMapHash)' '\(moduleHash)' 'unsafe-inline'"
+        let page = Page(
+            html: """
+                <title>initial</title>
+                <script>document.title='authorized'</script>
+                <script>document.title+='/dyn'</script>
+                <script type=importmap>{"imports":{"entry":"/graph.js"}}</script>
+                <script type=module>import "entry";</script>
+                <body onload="document.title='handler'"></body>
+                """,
+            url: URL(string: "https://origin.example.test/")!
+        )
+        defer { page.close() }
+        try await page.prepare(
+            session: BrowserSession(configuration: configuration()),
+            policyHeaders: [
+                "default-src \(shared) '\(onlyFirstPolicyHash)'",
+                "script-src \(shared)",
+            ]
+        )
+        #expect(page.title == "external!")
+        #expect(page.diagnostics == [.scriptPolicyRejected])
+    }
+
     @Test(arguments: [true, false])
     func nonceAttributeHidingAndSynchronousClassicExecution(_ header: Bool) async throws {
         let policy = "script-src 'nonce-good'"
