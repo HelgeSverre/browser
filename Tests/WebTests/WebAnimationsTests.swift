@@ -248,4 +248,76 @@ import Testing
         context.collectCycles()
         #expect(tracked == nil)
     }
+
+    @Test func cssKeyframesRuleAndKeyframeRuleCSSOMBindings() async throws {
+        let page = Page(
+            html: """
+                <style>
+                  @keyframes fade {
+                    from { opacity: 0; }
+                    50% { opacity: 0.5; }
+                    to { opacity: 1; }
+                  }
+                </style>
+                <script>
+                  const sheet = document.styleSheets[0];
+                  const kf = sheet.cssRules[0];
+                  const initialKeys = Array.from({ length: kf.cssRules.length }, (_, i) => kf.cssRules[i].keyText);
+                  const foundFrom = kf.findRule("from");
+                  const found0 = kf.findRule("0%");
+                  const found50 = kf.findRule("50%");
+
+                  // appendRule appends without re-sorting; invalid syntax is ignored.
+                  kf.appendRule("75% { opacity: 0.75; }");
+                  kf.appendRule("not a rule");
+                  const afterAppend = Array.from({ length: kf.cssRules.length }, (_, i) => kf.cssRules[i].keyText);
+
+                  // Duplicate selector: findRule and deleteRule target the last matching rule.
+                  kf.appendRule("50% { opacity: 0.9; }");
+                  const last50Opacity = kf.findRule("50%").style.opacity;
+                  kf.deleteRule("50%");
+                  const remaining50Opacity = kf.findRule("50%").style.opacity;
+                  kf.deleteRule("50%");
+                  const afterDelete = Array.from({ length: kf.cssRules.length }, (_, i) => kf.cssRules[i].keyText);
+
+                  // Mutating keyText, style (ignoring !important), and name updates cssText.
+                  foundFrom.style.setProperty("opacity", "0.2");
+                  foundFrom.style.setProperty("opacity", "0.9", "important");
+                  foundFrom.keyText = "10%";
+                  let badKeyError = "";
+                  try { foundFrom.keyText = "bogus"; } catch (e) { badKeyError = e.name; }
+                  kf.name = "fade-renamed";
+
+                  // insertRule with @keyframes creates a CSSKeyframesRule.
+                  const insertedIndex = sheet.insertRule("@keyframes spin { to { transform: rotate(360deg); } }", 1);
+                  const inserted = sheet.cssRules[insertedIndex];
+
+                  if (kf instanceof CSSKeyframesRule && kf instanceof CSSRule &&
+                      kf.type === CSSRule.KEYFRAMES_RULE && CSSRule.KEYFRAMES_RULE === 7 &&
+                      CSSRule.KEYFRAME_RULE === 8 &&
+                      foundFrom instanceof CSSKeyframeRule && foundFrom instanceof CSSRule &&
+                      foundFrom.type === 8 && foundFrom === found0 && foundFrom === kf[0] &&
+                      foundFrom.parentRule === kf && foundFrom.parentStyleSheet === sheet &&
+                      found50.keyText === "50%" &&
+                      initialKeys.join(",") === "0%,50%,100%" &&
+                      afterAppend.join(",") === "0%,50%,100%,75%" &&
+                      last50Opacity === "0.9" && remaining50Opacity === "0.5" &&
+                      afterDelete.join(",") === "0%,100%,75%" &&
+                      kf.length === 3 &&
+                      foundFrom.keyText === "10%" && foundFrom.style.opacity === "0.2" &&
+                      badKeyError === "SyntaxError" &&
+                      kf.name === "fade-renamed" && kf.cssText.includes("@keyframes fade-renamed") &&
+                      inserted instanceof CSSKeyframesRule && inserted.name === "spin" &&
+                      inserted.findRule("to").keyText === "100%") {
+                    document.title = "ok";
+                  }
+                </script>
+                """,
+            url: url
+        )
+        defer { page.close() }
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "ok")
+    }
 }

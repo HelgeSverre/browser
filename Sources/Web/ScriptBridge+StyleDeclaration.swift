@@ -17,7 +17,7 @@ struct StyleDeclarationBinding {
             return
         }
         let important = priority.lowercased() == "important"
-        guard priority.isEmpty || (kind != .fontFace && important),
+        guard priority.isEmpty || (kind != .fontFace && kind != .keyframe && important),
             let value = StyleSheet.propertyValue(value, for: property, in: kind)
         else { return }
         write(read().setting(property: property, value: value, important: important))
