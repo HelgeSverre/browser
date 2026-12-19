@@ -31,6 +31,9 @@ final class EventInterfaces {
     private let closeCode = EventAttribute("code")
     private let closeReason = EventAttribute("reason")
     private let wasClean = EventAttribute("wasClean")
+    private let rejectionPromise = EventAttribute("promise")
+    private let rejectionReason = EventAttribute("reason")
+    private let promiseResolve: Result<(constructor: JSValue, resolve: JSCallback), Error>
     private let wrappers = NSMapTable<DOMEvent, JSObject>(
         keyOptions: [.weakMemory, .objectPointerPersonality],
         valueOptions: .weakMemory
@@ -66,6 +69,7 @@ final class EventInterfaces {
     private lazy var messagePrototype = installEvent("MessageEvent")
     private lazy var closePrototype = installEvent("CloseEvent")
     private lazy var errorPrototype = installEvent("ErrorEvent")
+    private lazy var promiseRejectionPrototype = installEvent("PromiseRejectionEvent")
     private lazy var hashChangePrototype = installEvent("HashChangeEvent")
     private lazy var storagePrototype = installEvent("StorageEvent")
     private lazy var customPrototype = installEvent("CustomEvent")
@@ -110,6 +114,11 @@ final class EventInterfaces {
         self.context = context
         self.clock = clock
         messageFields = MessageEventFields(context: context, isWindow: isWindow)
+        promiseResolve = Result {
+            let constructor = context.globalObject["Promise"] ?? .undefined
+            let resolve = try context.callback(from: context.property("resolve", of: constructor))
+            return (constructor, resolve)
+        }
         installTrusted = context.unforgeableGetter("isTrusted") { .boolean(try Self.event($0).isTrusted) }
         _ = signalPrototype
         _ = eventPrototype
@@ -118,6 +127,7 @@ final class EventInterfaces {
         _ = messagePrototype
         _ = closePrototype
         _ = errorPrototype
+        _ = promiseRejectionPrototype
         if isWindow {
             _ = formDataPrototype
             _ = submitPrototype
@@ -281,6 +291,21 @@ final class EventInterfaces {
         let event = DOMEvent(type: "error", cancelable: true)
         try dispatch(event, on: receiver, prototype: errorPrototype) { object in
             errorFields.initialize(object, info: info, error: error)
+        }
+        return !event.defaultPrevented
+    }
+
+    func dispatchPromiseRejection(
+        _ type: String,
+        on receiver: JSObject,
+        promise: JSObject,
+        reason: JSValue,
+        cancelable: Bool
+    ) throws -> Bool {
+        let event = DOMEvent(type: type, cancelable: cancelable)
+        try dispatch(event, on: receiver, prototype: promiseRejectionPrototype) { object in
+            rejectionPromise.slot[object] = .object(promise)
+            rejectionReason.slot[object] = reason
         }
         return !event.defaultPrevented
     }
@@ -477,7 +502,7 @@ final class EventInterfaces {
             ? nil : inheritsMouse ? mousePrototype : inheritsUI ? uiPrototype : eventPrototype
         let interface = context.installHostInterface(
             name,
-            length: name == "FormDataEvent" ? 2 : 1,
+            length: name == "FormDataEvent" || name == "PromiseRejectionEvent" ? 2 : 1,
             inheriting: parent
         ) {
             [weak self] object, arguments in
@@ -509,6 +534,20 @@ final class EventInterfaces {
                 let data = try member("formData")
                 _ = try ScriptFormData.require(data)
                 formData.slot[object] = data
+            }
+            if name == "PromiseRejectionEvent" {
+                guard case .object = options else {
+                    throw JSError.type("PromiseRejectionEvent requires an init dictionary with a promise")
+                }
+                let rawPromise = try member("promise")
+                if case .undefined = rawPromise {
+                    throw JSError.type("PromiseRejectionEventInit.promise is required")
+                }
+                let resolved: JSValue
+                let (constructor, resolve) = try promiseResolve.get()
+                resolved = try context.invoke(resolve, this: constructor, arguments: [rawPromise])
+                rejectionPromise.slot[object] = resolved
+                rejectionReason.slot[object] = try member("reason")
             }
             if storage {
                 try storageFields.initialize(
@@ -685,6 +724,11 @@ final class EventInterfaces {
         }
         if name == "ErrorEvent" {
             errorFields.install(on: interface)
+            return interface.prototype
+        }
+        if name == "PromiseRejectionEvent" {
+            rejectionPromise.install(on: interface)
+            rejectionReason.install(on: interface)
             return interface.prototype
         }
         interface.method("init" + name, length: 1) {

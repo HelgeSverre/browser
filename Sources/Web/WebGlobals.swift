@@ -53,6 +53,7 @@ enum WebGlobals {
         fetches.installStreams(in: context, events: events)
         ScriptAbortSignal.installTimeout(in: context, events: events, timers: timers)
         ScriptFileReader.install(in: context, events: events, timers: timers, isWindow: isWindow)
+        ImageBitmap.install(in: context)
         timers.install(in: context)
         return SharedSubsystems(
             textEncoding: textEncoding,

@@ -5,6 +5,14 @@ package protocol JSHostTransferable: AnyObject {
     func commitTransfer()
 }
 
+/// A native wrapper that supports both cloning and transfer (such as ImageBitmap).
+/// Its serialized state travels as a `.hostObject` snapshot so transferring detaches
+/// the source after `accept` without occupying a `hostTransfers` endpoint slot.
+package protocol JSHostCloneableTransferable: AnyObject {
+    func prepareStructuredClone(transferring: Bool) throws -> any JSImmutableClone
+    func commitTransfer()
+}
+
 package struct JSHostTransfer: Sendable, Equatable {
     package let payload: any AnyObject & Sendable
 
@@ -256,6 +264,7 @@ final class JSStructuredCloneSerializer {
 
         var buffers: [(JSObject, JSArrayBuffer)] = []
         var hosts: [any JSHostTransferable] = []
+        var cloneableTransfers: [(JSObject, any JSHostCloneableTransferable)] = []
         for object in objects {
             guard object.realm === interpreter.realm, transfers.insert(ObjectIdentifier(object)).inserted
             else { throw JSStructuredCloneError.unsupportedValue }
@@ -266,6 +275,8 @@ final class JSStructuredCloneSerializer {
                 // occur only in the transfer list, with no reference from the root.
                 _ = try register(Record(source: object, intrinsic: .hostTransfer(hosts.count)))
                 hosts.append(host)
+            } else if let host = object.hostState as? any JSHostCloneableTransferable {
+                cloneableTransfers.append((object, host))
             } else {
                 throw JSStructuredCloneError.unsupportedValue
             }
@@ -291,12 +302,20 @@ final class JSStructuredCloneSerializer {
                 records[index].intrinsic = .arrayBuffer(try buffer.copiedBytes())
             }
         }
+        for (object, host) in cloneableTransfers {
+            let snapshot = try host.prepareStructuredClone(transferring: true)
+            if let index = identities[ObjectIdentifier(object)] {
+                try charge(bytes: snapshot.structuredCloneByteCount)
+                records[index].intrinsic = .hostObject(JSHostClone(state: snapshot, references: []))
+            }
+        }
         let prepared = try hosts.map { try $0.prepareTransfer() }
         let result = try accept(
             JSStructuredClone(root: root, nodes: records.map(\.node), hostTransfers: prepared)
         )
         for (_, buffer) in buffers { buffer.detach() }
         for host in hosts { host.commitTransfer() }
+        for (_, host) in cloneableTransfers { host.commitTransfer() }
         return result
     }
 
@@ -379,7 +398,13 @@ final class JSStructuredCloneSerializer {
             break
         case .ordinary:
             let host: JSHostClone
-            if let source = object.hostState as? any JSHostCloneSource {
+            if let transferable = object.hostState as? any JSHostCloneableTransferable {
+                if transfers.contains(ObjectIdentifier(object)) {
+                    return try register(Record(source: object, intrinsic: .object(properties: [])))
+                }
+                let snapshot = try transferable.prepareStructuredClone(transferring: false)
+                host = JSHostClone(state: snapshot, references: [])
+            } else if let source = object.hostState as? any JSHostCloneSource {
                 let references = try source.structuredCloneReferences.map { value in
                     guard case .object(let child) = value,
                         child.typedArray != nil || child.hostState is any JSImmutableClone

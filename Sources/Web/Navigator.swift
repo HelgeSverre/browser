@@ -94,6 +94,8 @@ enum Navigator: String {
             let (plugins, mimeTypes) = Self.installPluginInterfaces(in: context)
             attribute("plugins") { .object(plugins) }
             attribute("mimeTypes") { .object(mimeTypes) }
+            let geolocation = Self.installGeolocationInterfaces(in: context, timers: timers)
+            attribute("geolocation") { .object(geolocation) }
             // [Replaceable] shadows only the global property; window.navigator keeps the interface object.
             context.globalObject.defineThrowingAccessor(
                 "clientInformation",
@@ -193,5 +195,139 @@ enum Navigator: String {
             installEmptyCollection("PluginArray", hasRefresh: true),
             installEmptyCollection("MimeTypeArray", hasRefresh: false)
         )
+    }
+
+    private final class GeolocationPositionErrorState {
+        let code: UInt16
+        let message: String
+
+        init(code: UInt16, message: String) {
+            self.code = code
+            self.message = message
+        }
+
+        static func from(_ receiver: JSValue) throws -> GeolocationPositionErrorState {
+            guard case .object(let object) = receiver,
+                let state = object.hostState as? GeolocationPositionErrorState
+            else {
+                throw JSError.type("Expected a GeolocationPositionError receiver")
+            }
+            return state
+        }
+    }
+
+    private final class GeolocationState {
+        var nextWatchID: Int32 = 1
+        var activeWatches: Set<Int32> = []
+    }
+
+    private static func installGeolocationInterfaces(
+        in context: JSContext,
+        timers: ScriptTimers
+    ) -> JSObject {
+        let errorPrototype = context.installHostInterface("GeolocationPositionError") { interface in
+            interface.defineConstants([
+                ("PERMISSION_DENIED", .number(1)),
+                ("POSITION_UNAVAILABLE", .number(2)),
+                ("TIMEOUT", .number(3)),
+            ])
+            interface.getter("code") {
+                .number(Double(try GeolocationPositionErrorState.from($0).code))
+            }
+            interface.getter("message") {
+                .string(try GeolocationPositionErrorState.from($0).message)
+            }
+        }
+
+        var geolocationInstance: JSObject!
+        _ = context.installHostInterface("Geolocation") { interface in
+            let state = GeolocationState()
+            let geolocation = context.makeHostObject(prototype: interface.prototype)
+            geolocationInstance = geolocation
+
+            func parseArguments(_ arguments: [JSValue], in context: JSContext) throws -> JSCallback? {
+                _ = try context.callback(from: arguments.first ?? .undefined)
+                let errorCallback: JSCallback?
+                if let second = arguments.dropFirst().first,
+                    case .undefined = second
+                {
+                    errorCallback = nil
+                } else if let second = arguments.dropFirst().first,
+                    case .null = second
+                {
+                    errorCallback = nil
+                } else if let second = arguments.dropFirst().first {
+                    errorCallback = try context.callback(from: second)
+                } else {
+                    errorCallback = nil
+                }
+                if let options = arguments.dropFirst(2).first {
+                    switch options {
+                    case .undefined, .null, .object: break
+                    default: throw JSError.type("Expected PositionOptions dictionary")
+                    }
+                }
+                return errorCallback
+            }
+
+            func makeUnavailableError(in context: JSContext) -> JSObject {
+                let error = context.makeHostObject(prototype: errorPrototype)
+                error.hostState = GeolocationPositionErrorState(
+                    code: 2,
+                    message: "Geolocation is unavailable"
+                )
+                return error
+            }
+
+            interface.method("getCurrentPosition", length: 1) {
+                [weak geolocation, weak context, weak timers] receiver, arguments in
+                guard case .object(let target) = receiver, target === geolocation else {
+                    throw JSError.type("Geolocation.getCurrentPosition requires a Geolocation receiver")
+                }
+                guard let context else { return .undefined }
+                let errorCallback = try parseArguments(arguments, in: context)
+                if let errorCallback, let timers, let owner = geolocation {
+                    timers.queueTask(for: owner) { context in
+                        let error = makeUnavailableError(in: context)
+                        _ = try context.invoke(errorCallback, arguments: [.object(error)])
+                    }
+                }
+                return .undefined
+            }
+
+            interface.method("watchPosition", length: 1) {
+                [weak geolocation, weak context, weak timers] receiver, arguments in
+                guard case .object(let target) = receiver, target === geolocation else {
+                    throw JSError.type("Geolocation.watchPosition requires a Geolocation receiver")
+                }
+                guard let context else { return .number(0) }
+                let errorCallback = try parseArguments(arguments, in: context)
+                let id = state.nextWatchID
+                state.nextWatchID = id == .max ? 1 : id + 1
+                state.activeWatches.insert(id)
+                if let errorCallback, let timers, let owner = geolocation {
+                    timers.queueTask(for: owner) { context in
+                        guard state.activeWatches.contains(id) else { return }
+                        let error = makeUnavailableError(in: context)
+                        _ = try context.invoke(errorCallback, arguments: [.object(error)])
+                    }
+                }
+                return .number(Double(id))
+            }
+
+            interface.method("clearWatch", length: 1) {
+                [weak geolocation, weak context] receiver, arguments in
+                guard case .object(let target) = receiver, target === geolocation else {
+                    throw JSError.type("Geolocation.clearWatch requires a Geolocation receiver")
+                }
+                guard let context, let first = arguments.first else {
+                    throw JSError.type("Geolocation.clearWatch requires a watchId")
+                }
+                let id = try context.int32(first)
+                state.activeWatches.remove(id)
+                return .undefined
+            }
+        }
+        return geolocationInstance
     }
 }
