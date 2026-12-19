@@ -87,6 +87,7 @@ private struct InlineRects {
 extension Box {
     var establishesFixedContainingBlock: Bool {
         if !isInlineContainer {
+            if transformEffect != nil { return true }
             for name in ["translate", "transform", "rotate", "scale", "perspective"] {
                 if let value = style[name], value != "none" { return true }
             }

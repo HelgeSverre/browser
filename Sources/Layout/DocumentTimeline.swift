@@ -131,7 +131,7 @@ package final class DocumentTimeline {
     package private(set) var nextPaintDeadline: ContinuousClock.Instant?
 
     func didPaint(_ list: DisplayList) {
-        nextPaintDeadline = nextRelease == nil ? nil : list.nextOpacityRelease
+        nextPaintDeadline = nextRelease == nil ? nil : list.nextAnimationRelease
     }
 
     /// Consume the deadline once. The retained layout refreshes stacking order

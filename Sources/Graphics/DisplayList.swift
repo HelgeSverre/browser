@@ -37,6 +37,9 @@ public struct DisplayList: Sendable {
         package let wake: ContinuousClock.Instant?
         /// In paint order. Only comparable across samples of the same retained list.
         package let opacities: [Double]
+        /// In paint order, `nil` when currently invisible or clipped out.
+        /// Only comparable across samples of the same retained list.
+        package let transforms: [Transform3D?]
     }
 
     private struct Clips {
@@ -57,7 +60,7 @@ public struct DisplayList: Sendable {
 
     /// Only visible stacking contexts need a scheduled repaint on expiry.
     /// Clipped groups are checked on the next scroll or style change.
-    package var nextOpacityRelease: ContinuousClock.Instant? {
+    package var nextAnimationRelease: ContinuousClock.Instant? {
         var deadline: ContinuousClock.Instant?
         func visit(_ commands: [DrawCommand], in viewport: CGRect) {
             var clips = Clips(viewport: viewport)
@@ -67,14 +70,25 @@ public struct DisplayList: Sendable {
                     continue
                 }
                 let visible = clips.visible.intersection(bounds)
-                guard !visible.isEmpty else { continue }
+                let active =
+                    !visible.isEmpty
+                    || (effects.transformEffect != nil && !clips.visible.isEmpty
+                        && clips.visible.intersects(effects.localBounds ?? bounds))
+                guard active else { continue }
                 if let end = effects.opacityRelease { deadline = min(deadline ?? end, end) }
-                visit(children, in: effects.transform.preimage(of: visible))
+                if let end = effects.transformRelease { deadline = min(deadline ?? end, end) }
+                let childViewport =
+                    !visible.isEmpty
+                    ? effects.transform.preimage(of: visible)
+                    : effects.transform.preimage(of: clips.visible)
+                visit(children, in: childViewport)
             }
         }
         visit(commands, in: CGRect(origin: .zero, size: size))
         return deadline
     }
+
+    package var nextOpacityRelease: ContinuousClock.Instant? { nextAnimationRelease }
 
     /// Freeze all groups at one instant, including groups in embedded lists.
     /// Copy only arrays along paths to an effect. The retained list stays live.
@@ -82,41 +96,123 @@ public struct DisplayList: Sendable {
         var needsFrame = false
         var wake: ContinuousClock.Instant?
         var opacities: [Double] = []
-        func sample(_ commands: inout [DrawCommand], in viewport: CGRect) -> Bool {
+        var transforms: [Transform3D?] = []
+        struct Result {
             var changed = false
+            var boundsChanged = false
+        }
+        func sample(_ commands: inout [DrawCommand], in viewport: CGRect, in3DContext: Bool) -> Result {
+            var result = Result()
             var clips = Clips(viewport: viewport)
             for index in commands.indices {
                 switch commands[index] {
-                case .group(let bounds, var effects, var children):
-                    let area = clips.visible.intersection(bounds)
-                    let effect = effects.opacityEffect
-                    if let effect {
-                        let value = effect(time)
-                        effects.opacity = min(1, max(0, value.opacity))
+                case .group(var bounds, var effects, var children):
+                    let hadOpacityEffect = effects.opacityEffect != nil
+                    let opacityFrame = effects.opacityEffect?(time)
+                    if let opacityFrame {
+                        effects.opacity = min(1, max(0, opacityFrame.opacity))
                         effects.opacityEffect = nil
                         effects.opacityRelease = nil
-                        if !area.isEmpty {
-                            opacities.append(effects.opacity)
-                            needsFrame = needsFrame || value.needsFrame
-                            if let deadline = value.wake {
+                    }
+
+                    let hadTransformEffect = effects.transformEffect != nil
+                    let transformFrame = effects.transformEffect?(time)
+                    if let transformFrame {
+                        effects.transform = transformFrame.transform
+                        effects.transformEffect = nil
+                        effects.transformRelease = nil
+                    }
+
+                    let childViewport: CGRect
+                    if effects.opacity > 0 {
+                        var mapped = effects.transform.preimage(of: clips.visible)
+                        if let mask = effects.mask {
+                            mapped = mapped.intersection(mask.bounds).intersection(mask.clip)
+                        }
+                        childViewport = mapped
+                    } else {
+                        childViewport = .null
+                    }
+
+                    let childResult = sample(
+                        &children,
+                        in: childViewport,
+                        in3DContext: effects.preserves3D
+                    )
+
+                    let boundsNeedUpdate = hadTransformEffect || childResult.boundsChanged
+                    let local: CGRect
+                    if boundsNeedUpdate {
+                        if childResult.boundsChanged {
+                            var computed = DrawCommand.paintBounds(of: children) ?? .null
+                            if let mask = effects.mask {
+                                computed = computed.intersection(mask.bounds).intersection(mask.clip)
+                            }
+                            local = computed
+                        } else {
+                            local = effects.localBounds ?? bounds
+                        }
+                        if !in3DContext {
+                            if effects.preserves3D {
+                                let planes = Plane3D.collect(from: children, effects: effects)
+                                let projected = Plane3D.projectedBounds(of: planes) ?? clips.visible
+                                bounds = projected.intersection(clips.visible)
+                            } else if local.isNull || local.isEmpty {
+                                bounds = .null
+                            } else {
+                                let projected = effects.transform.projectedBounds(of: local) ?? clips.visible
+                                bounds = projected.intersection(clips.visible)
+                            }
+                        } else {
+                            bounds = local
+                        }
+                        effects.localBounds = nil
+                    } else {
+                        local = effects.localBounds ?? bounds
+                    }
+
+                    let area = clips.visible.intersection(bounds)
+
+                    if let opacityFrame, !area.isEmpty {
+                        opacities.append(effects.opacity)
+                        needsFrame = needsFrame || opacityFrame.needsFrame
+                        if let deadline = opacityFrame.wake {
+                            wake = min(wake ?? deadline, deadline)
+                        }
+                    }
+
+                    if let transformFrame {
+                        let activeInClip =
+                            !area.isEmpty || (!clips.visible.isEmpty && clips.visible.intersects(local))
+                        if activeInClip {
+                            needsFrame = needsFrame || transformFrame.needsFrame
+                            if let deadline = transformFrame.wake {
                                 wake = min(wake ?? deadline, deadline)
                             }
                         }
+                        transforms.append(effects.opacity > 0 && !area.isEmpty ? effects.transform : nil)
                     }
-                    let local = effects.opacity > 0 ? effects.transform.preimage(of: area) : .null
-                    if sample(&children, in: local) || effect != nil {
+
+                    if childResult.changed || hadOpacityEffect || hadTransformEffect {
                         commands[index] = .group(bounds: bounds, effects: effects, commands: children)
-                        changed = true
+                        result.changed = true
+                        if boundsNeedUpdate { result.boundsChanged = true }
                     }
                 default:
                     clips.apply(commands[index])
                 }
             }
-            return changed
+            return result
         }
         var list = self
-        _ = sample(&list.commands, in: CGRect(origin: .zero, size: size))
-        return Sample(list: list, needsFrame: needsFrame, wake: wake, opacities: opacities)
+        _ = sample(&list.commands, in: CGRect(origin: .zero, size: size), in3DContext: false)
+        return Sample(
+            list: list,
+            needsFrame: needsFrame,
+            wake: wake,
+            opacities: opacities,
+            transforms: transforms
+        )
     }
 
     /// Paint a child coordinate space without letting it escape its viewport
@@ -146,6 +242,20 @@ package struct OpacityFrame: Sendable {
 
 package typealias OpacityEffect = @Sendable (ContinuousClock.Instant) -> OpacityFrame
 
+package struct TransformFrame: Sendable {
+    package let transform: Transform3D
+    package let needsFrame: Bool
+    package let wake: ContinuousClock.Instant?
+
+    package init(transform: Transform3D, needsFrame: Bool, wake: ContinuousClock.Instant? = nil) {
+        self.transform = transform
+        self.needsFrame = needsFrame
+        self.wake = wake
+    }
+}
+
+package typealias TransformEffect = @Sendable (ContinuousClock.Instant) -> TransformFrame
+
 /// Apply each premultiplied sRGB transform in order, then composite at the group opacity.
 public struct GroupEffects: Sendable {
     public fileprivate(set) var opacity: Double
@@ -155,6 +265,11 @@ public struct GroupEffects: Sendable {
     package var mask: ImageMask?
     /// Maps the group's page coordinates into its parent's.
     package var transform = Transform3D.identity
+    package var transformEffect: TransformEffect?
+    package var transformRelease: ContinuousClock.Instant?
+    /// Untransformed ink bounds in the group's local CSS coordinates, used to
+    /// recompute projected bounds when `transformEffect` is sampled.
+    package var localBounds: CGRect?
     /// CSS Transforms 2 §5: the children join this group's 3D rendering
     /// context as separate planes instead of flattening into it.
     package var preserves3D = false
@@ -162,18 +277,34 @@ public struct GroupEffects: Sendable {
     package var hidesBackface = false
 
     package var needsRasterization: Bool {
-        mask != nil || !transform.isIdentity || preserves3D || hidesBackface
+        mask != nil || !transform.isIdentity || transformEffect != nil || preserves3D || hidesBackface
     }
 
     package func offset(_ point: CGPoint) -> Self {
-        guard needsRasterization else { return self }
+        guard needsRasterization || localBounds != nil else { return self }
         var moved = self
         if let mask {
             moved.mask?.bounds = mask.bounds.offsetBy(dx: point.x, dy: point.y)
             moved.mask?.clip = mask.clip.offsetBy(dx: point.x, dy: point.y)
         }
-        moved.transform = Transform3D.translation(point.x, point.y)
-            .concatenating(transform).concatenating(.translation(-point.x, -point.y))
+        if let localBounds {
+            moved.localBounds = localBounds.offsetBy(dx: point.x, dy: point.y)
+        }
+        let forward = Transform3D.translation(point.x, point.y)
+        let backward = Transform3D.translation(-point.x, -point.y)
+        if !transform.isIdentity {
+            moved.transform = forward.concatenating(transform).concatenating(backward)
+        }
+        if let transformEffect {
+            moved.transformEffect = { time in
+                let frame = transformEffect(time)
+                let shifted =
+                    frame.transform.isIdentity
+                    ? Transform3D.identity
+                    : forward.concatenating(frame.transform).concatenating(backward)
+                return TransformFrame(transform: shifted, needsFrame: frame.needsFrame, wake: frame.wake)
+            }
+        }
         return moved
     }
 
@@ -256,9 +387,25 @@ extension DrawCommand {
             let outset = CTFontGetSize(font) * 2
             return point.y >= area.minY - outset && point.y <= area.maxY + outset
         }
+        if case .group(_, let effects, let children) = self,
+            effects.transformEffect != nil || DrawCommand.containsTransformEffect(in: children)
+        {
+            return true
+        }
         // Keep every clip and restore, even when all its children are culled.
         guard let bounds = paintBounds else { return true }
         return bounds.minY <= area.maxY && bounds.maxY >= area.minY
+    }
+
+    package static func containsTransformEffect(in commands: [DrawCommand]) -> Bool {
+        for command in commands {
+            if case .group(_, let effects, let children) = command {
+                if effects.transformEffect != nil || containsTransformEffect(in: children) {
+                    return true
+                }
+            }
+        }
+        return false
     }
 
     /// Conservative ink bounds used to limit transient compositing surfaces.

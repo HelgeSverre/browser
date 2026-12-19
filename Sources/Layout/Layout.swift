@@ -72,7 +72,7 @@ public final class LayoutEngine {
         DisplayList?
 
     private var engine: Engine
-    private var root: Box
+    private(set) var root: Box
     private var textIndex: RenderedText?
     private var scrollPorts: [ObjectIdentifier: ScrollPort] = [:]
     private let interactionCandidates: [Node]
@@ -642,6 +642,11 @@ final class Box {
 
     let pseudoElement: String?
     var opacityEffect: (sample: OpacityEffect, release: ContinuousClock.Instant?)?
+    var transformEffect:
+        (
+            sample: @Sendable (ContinuousClock.Instant, CGSize) -> TransformFrame,
+            release: ContinuousClock.Instant?
+        )?
     var cascadedStyle: [String: String]
     var style: [String: String]
     let usedUserSelect: UsedUserSelect

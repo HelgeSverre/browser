@@ -78,18 +78,25 @@ struct ScrollContent: Sendable {
     }
 }
 
-/// Between document paints only opacity can change in this immutable list.
-/// A delayed effect can sleep until its deadline unless another effect is active.
+/// Between document paints only composited effects (opacity and transform) can
+/// change in this immutable list. A delayed effect can sleep until its deadline
+/// unless another effect is active.
 struct WindowAnimation: Sendable {
     fileprivate let source: DisplayList
     fileprivate let opacities: [Double]
+    fileprivate let transforms: [Transform3D?]
     let wake: ContinuousClock.Instant?
 
     fileprivate init?(_ source: DisplayList, sample: DisplayList.Sample) {
         guard sample.needsFrame || sample.wake != nil else { return nil }
         self.source = source
         opacities = sample.opacities
+        transforms = sample.transforms
         wake = sample.needsFrame ? nil : sample.wake
+    }
+
+    fileprivate func matches(_ sample: DisplayList.Sample) -> Bool {
+        sample.opacities == opacities && sample.transforms == transforms
     }
 }
 
@@ -135,7 +142,7 @@ actor WindowCompositor {
         -> (list: DisplayList?, animation: WindowAnimation?)
     {
         let sample = previous.source.sampled(at: time ?? .now)
-        let list = sample.opacities == previous.opacities ? nil : sample.list
+        let list = previous.matches(sample) ? nil : sample.list
         return (list, WindowAnimation(previous.source, sample: sample))
     }
 

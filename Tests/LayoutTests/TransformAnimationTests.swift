@@ -1,0 +1,330 @@
+import CoreGraphics
+import DOM
+import Graphics
+import HTML
+import Testing
+import simd
+
+@testable import Layout
+
+@Suite("Transform animation pipeline")
+struct TransformAnimationTests {
+    private static func rotateZ(degrees: Double) -> Transform3D {
+        let radians = degrees * .pi / 180
+        let c = cos(radians)
+        let s = sin(radians)
+        var matrix = matrix_identity_double4x4
+        matrix[0] = SIMD4(c, s, 0, 0)
+        matrix[1] = SIMD4(-s, c, 0, 0)
+        return Transform3D(matrix)
+    }
+
+    private static func rotateY(degrees: Double) -> Transform3D {
+        let radians = degrees * .pi / 180
+        let c = cos(radians)
+        let s = sin(radians)
+        var matrix = matrix_identity_double4x4
+        matrix[0] = SIMD4(c, 0, -s, 0)
+        matrix[2] = SIMD4(s, 0, c, 0)
+        return Transform3D(matrix)
+    }
+
+    private static func scale(_ sx: Double, _ sy: Double) -> Transform3D {
+        var matrix = matrix_identity_double4x4
+        matrix[0][0] = sx
+        matrix[1][1] = sy
+        return Transform3D(matrix)
+    }
+
+    @Test func transformEffectRotatesAcrossTimestampsAndProjectsDynamicBounds() throws {
+        let start = ContinuousClock.now
+        let end = start + .seconds(1)
+        let box = CGRect(x: 40, y: 40, width: 60, height: 20)
+        let center = CGPoint(x: box.midX, y: box.midY)
+
+        var effects = GroupEffects(opacity: 1)
+        effects.localBounds = box
+        effects.transformEffect = { time in
+            let elapsed = max(0, min(1, (time - start) / .seconds(1)))
+            let transform = Transform3D.about(center, Self.rotateZ(degrees: elapsed * 90).matrix)
+            return TransformFrame(transform: transform, needsFrame: time < end)
+        }
+
+        let list = DisplayList(
+            size: CGSize(width: 200, height: 200),
+            commands: [
+                .group(bounds: box, effects: effects, commands: [.fill(box, [1, 0, 0, 1], radius: 0)])
+            ]
+        )
+
+        let atStart = list.sampled(at: start)
+        #expect(atStart.needsFrame)
+        #expect(atStart.transforms.count == 1)
+        guard case .group(let startBounds, let startEffects, _) = atStart.list.commands.first else {
+            Issue.record("Expected group command")
+            return
+        }
+        #expect(startBounds == box)
+        #expect(startEffects.transformEffect == nil)
+        // Frozen sample must not advance when sampled again later.
+        #expect(!atStart.list.sampled(at: end).needsFrame)
+
+        let atEnd = list.sampled(at: end)
+        #expect(!atEnd.needsFrame)
+        #expect(atEnd.transforms != atStart.transforms)
+        guard case .group(let rotatedBounds, _, _) = atEnd.list.commands.first else {
+            Issue.record("Expected group command")
+            return
+        }
+        // Rotating 60x20 around (70, 50) by 90° produces 20x60 at (60, 20) — never clipped to (40, 40, 60, 20).
+        #expect(abs(rotatedBounds.minX - 60) < 1e-6)
+        #expect(abs(rotatedBounds.minY - 20) < 1e-6)
+        #expect(abs(rotatedBounds.width - 20) < 1e-6)
+        #expect(abs(rotatedBounds.height - 60) < 1e-6)
+    }
+
+    @Test func nestedTransformEffectExpandsParentGroupBoundsAndOffsetsInEmbeddedLists() throws {
+        let start = ContinuousClock.now
+        let end = start + .seconds(1)
+        let box = CGRect(x: 20, y: 20, width: 40, height: 10)
+        let center = CGPoint(x: box.midX, y: box.midY)
+
+        var innerEffects = GroupEffects(opacity: 1)
+        innerEffects.localBounds = box
+        innerEffects.transformEffect = { time in
+            let degrees = time < end ? 0.0 : 90.0
+            let transform = Transform3D.about(center, Self.rotateZ(degrees: degrees).matrix)
+            return TransformFrame(transform: transform, needsFrame: time < end)
+        }
+        let inner = DrawCommand.group(
+            bounds: box,
+            effects: innerEffects,
+            commands: [.fill(box, [0, 1, 0, 1], radius: 0)]
+        )
+        let outer = DrawCommand.group(
+            bounds: box,
+            effects: GroupEffects(opacity: 0.5),
+            commands: [inner]
+        )
+        let embedded = DisplayList(size: CGSize(width: 100, height: 100), commands: [outer])
+
+        var host = DisplayList(size: CGSize(width: 200, height: 200))
+        host.append(
+            embedded,
+            at: CGPoint(x: 30, y: 15),
+            clippedTo: CGRect(origin: .zero, size: host.size)
+        )
+
+        let sampled = host.sampled(at: end)
+        #expect(!sampled.needsFrame)
+        guard case .group(let parentBounds, _, let parentChildren) = sampled.list.commands[1],
+            case .group(let childBounds, _, _) = parentChildren.first
+        else {
+            Issue.record("Expected nested group commands inside embedded list")
+            return
+        }
+        // Shifted box is (50, 35, 40, 10) with center (70, 40); rotated 90° is (65, 20, 10, 40).
+        for bounds in [parentBounds, childBounds] {
+            #expect(abs(bounds.minX - 65) < 1e-6)
+            #expect(abs(bounds.minY - 20) < 1e-6)
+            #expect(abs(bounds.width - 10) < 1e-6)
+            #expect(abs(bounds.height - 40) < 1e-6)
+        }
+    }
+
+    @Test func transformEffectHandlesDelaysClippingSlideInScaleZeroAndReleaseDeadlines() throws {
+        let start = ContinuousClock.now
+        let wakeTime = start + .seconds(2)
+        let releaseVisible = start + .seconds(4)
+        let releaseClipped = start + .seconds(1)
+
+        // 1. Delayed visible transform + clipped-out earlier release.
+        let visibleBox = CGRect(x: 10, y: 10, width: 20, height: 20)
+        var delayedEffects = GroupEffects(opacity: 1)
+        delayedEffects.localBounds = visibleBox
+        delayedEffects.transformRelease = releaseVisible
+        delayedEffects.transformEffect = { time in
+            if time < wakeTime {
+                return TransformFrame(transform: .identity, needsFrame: false, wake: wakeTime)
+            }
+            return TransformFrame(transform: .translation(10, 0), needsFrame: false)
+        }
+
+        let clippedBox = CGRect(x: 80, y: 10, width: 20, height: 20)
+        var clippedEffects = GroupEffects(opacity: 1)
+        clippedEffects.localBounds = clippedBox
+        clippedEffects.transformRelease = releaseClipped
+        clippedEffects.transformEffect = { _ in
+            TransformFrame(transform: .translation(5, 0), needsFrame: true, wake: start + .seconds(1))
+        }
+
+        let list = DisplayList(
+            size: CGSize(width: 100, height: 50),
+            commands: [
+                .group(
+                    bounds: visibleBox,
+                    effects: delayedEffects,
+                    commands: [.fill(visibleBox, [1, 0, 0, 1], radius: 0)]
+                ),
+                .clip(CGRect(x: 0, y: 0, width: 50, height: 50), radius: 0),
+                .group(
+                    bounds: clippedBox,
+                    effects: clippedEffects,
+                    commands: [.fill(clippedBox, [0, 0, 1, 1], radius: 0)]
+                ),
+                .restore,
+            ]
+        )
+
+        #expect(list.nextAnimationRelease == releaseVisible)
+        let waiting = list.sampled(at: start)
+        #expect(!waiting.needsFrame)
+        #expect(waiting.wake == wakeTime)
+        #expect(waiting.transforms == [.identity, nil])
+
+        let afterWake = list.sampled(at: wakeTime)
+        #expect(!afterWake.needsFrame)
+        #expect(afterWake.wake == nil)
+        #expect(afterWake.transforms == [.translation(10, 0), nil])
+
+        // 2. Slide-in from offscreen and scale(0) -> scale(1) keep scheduling frames while in viewport.
+        let slideBox = CGRect(x: 10, y: 10, width: 40, height: 20)
+        let center = CGPoint(x: slideBox.midX, y: slideBox.midY)
+        var slideEffects = GroupEffects(opacity: 1)
+        slideEffects.localBounds = slideBox
+        slideEffects.transformEffect = { time in
+            let tx = time < wakeTime ? -120.0 : 0.0
+            return TransformFrame(transform: .translation(tx, 0), needsFrame: time < wakeTime)
+        }
+        var scaleEffects = GroupEffects(opacity: 1)
+        scaleEffects.localBounds = slideBox
+        scaleEffects.transformEffect = { time in
+            let factor = time < wakeTime ? 0.0 : 1.0
+            return TransformFrame(
+                transform: .about(center, Self.scale(factor, factor).matrix),
+                needsFrame: time < wakeTime
+            )
+        }
+        let entranceList = DisplayList(
+            size: CGSize(width: 100, height: 50),
+            commands: [
+                .group(
+                    bounds: .null,
+                    effects: slideEffects,
+                    commands: [.fill(slideBox, [1, 0, 0, 1], radius: 0)]
+                ),
+                .group(
+                    bounds: .null,
+                    effects: scaleEffects,
+                    commands: [.fill(slideBox, [0, 1, 0, 1], radius: 0)]
+                ),
+            ]
+        )
+        let entering = entranceList.sampled(at: start)
+        #expect(entering.needsFrame)
+        #expect(entering.transforms == [nil, nil])
+
+        let entered = entranceList.sampled(at: wakeTime)
+        #expect(!entered.needsFrame)
+        #expect(entered.transforms[0] == .translation(0, 0))
+        #expect(entered.transforms[1] != nil)
+
+        // 3. Layout-offscreen box that animates INTO the viewport becomes visible via its animated bounds.
+        let offscreenBox = CGRect(x: -60, y: 10, width: 40, height: 20)
+        var movingInEffects = GroupEffects(opacity: 1)
+        movingInEffects.localBounds = offscreenBox
+        movingInEffects.transformEffect = { _ in
+            TransformFrame(transform: .translation(80, 0), needsFrame: true)
+        }
+        let movingInList = DisplayList(
+            size: CGSize(width: 100, height: 50),
+            commands: [
+                .group(
+                    bounds: .null,
+                    effects: movingInEffects,
+                    commands: [.fill(offscreenBox, [1, 0, 0, 1], radius: 0)]
+                )
+            ]
+        )
+        let movedIn = movingInList.sampled(at: start)
+        #expect(movedIn.needsFrame)
+        #expect(movedIn.transforms == [.translation(80, 0)])
+        guard case .group(let movedBounds, _, _) = movedIn.list.commands.first else {
+            Issue.record("Expected group command")
+            return
+        }
+        #expect(movedBounds == CGRect(x: 20, y: 10, width: 40, height: 20))
+    }
+
+    @Test func paintAttachesLiveTransformEffectWithOriginPerspectiveAndNoDoubleTranslation() throws {
+        let start = ContinuousClock.now
+        let mid = start + .milliseconds(500)
+        let end = start + .seconds(1)
+        let document = HTMLParser.parse("<section><div></div></section>")
+        let engine = LayoutEngine(
+            document,
+            css: """
+                body { margin: 0 }
+                section { perspective: 400px; perspective-origin: 50% 50%; width: 200px; height: 200px }
+                div { width: 60px; height: 20px; margin: 40px 0 0 40px; background: red;
+                      transform: translateX(30px); transform-origin: 0 0 }
+                """,
+            viewport: CGSize(width: 200, height: 200),
+            images: [:],
+            fonts: [:]
+        )
+        let div = try #require(document.descendants.first { $0.tag == "div" })
+        var targetBox: Box?
+        engine.root.visitStyleTree { box in
+            if box.node === div, !box.isGenerated { targetBox = box }
+        }
+        let box = try #require(targetBox)
+        box.transformEffect = (
+            sample: { time, size in
+                #expect(size == CGSize(width: 60, height: 20))
+                if time < mid {
+                    return TransformFrame(transform: .translation(50, 0), needsFrame: true)
+                }
+                return TransformFrame(transform: Self.rotateY(degrees: 45), needsFrame: time < end)
+            },
+            release: end
+        )
+
+        #expect(box.hasTransformEffect)
+        #expect(box.establishesFixedContainingBlock)
+
+        let list = engine.paint(scroll: 0).displayList
+        #expect(list.nextAnimationRelease == end)
+
+        // At start: translation(50, 0) ONLY — static transform: translateX(30px) must NOT be double-applied!
+        let first = list.sampled(at: start)
+        #expect(first.needsFrame)
+        guard case .group(let firstBounds, let firstEffects, let children) = first.list.commands.last else {
+            Issue.record("Expected transformed group command")
+            return
+        }
+        guard case .fill(let localFill, _, _) = children.first else {
+            Issue.record("Expected untranslated fill inside group")
+            return
+        }
+        // Untranslated layout frame is (40, 40, 60, 20), NOT shifted by static translateX(30px).
+        #expect(localFill == CGRect(x: 40, y: 40, width: 60, height: 20))
+        // Sampled bounds are shifted by animated translateX(50px) -> (90, 40, 60, 20).
+        #expect(firstBounds == CGRect(x: 90, y: 40, width: 60, height: 20))
+        #expect(firstEffects.transform.project(CGPoint(x: 40, y: 40)) == CGPoint(x: 90, y: 40))
+
+        // At mid: rotateY(45deg) about transform-origin (0, 0) -> page (40, 40) with parent perspective 400px!
+        let second = list.sampled(at: mid)
+        #expect(second.needsFrame)
+        guard case .group(_, let secondEffects, _) = second.list.commands.last else {
+            Issue.record("Expected transformed group command")
+            return
+        }
+        // Parent perspective makes the 3D rotateY projective (non-affine).
+        #expect(secondEffects.transform.affine == nil)
+        // Transform origin (40, 40) lies on the rotation axis at z=0, so it stays fixed at (40, 40).
+        let projectedOrigin = try #require(secondEffects.transform.project(CGPoint(x: 40, y: 40)))
+        #expect(abs(projectedOrigin.x - 40) < 1e-6)
+        #expect(abs(projectedOrigin.y - 40) < 1e-6)
+    }
+}
