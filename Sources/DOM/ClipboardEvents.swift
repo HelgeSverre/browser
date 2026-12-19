@@ -4,11 +4,42 @@ package enum ClipboardAction: Sendable {
     case copy
     case cut
     case paste(String)
+    case pasteRich([DataTransfer.Entry])
+
+    package var pasteText: String? {
+        switch self {
+        case .paste(let text): text
+        case .pasteRich(let entries):
+            entries.first(where: {
+                if case .string(let type, _) = $0 { return type == "text/plain" }
+                return false
+            }).flatMap {
+                if case .string(_, let value) = $0 { return value }
+                return nil
+            }
+        case .copy, .cut: nil
+        }
+    }
 }
 
-/// The string portion of an HTML drag data store. An event can share it with
-/// script without granting access to anything outside the current operation.
+/// An HTML drag/clipboard data store supporting string and file items.
 package final class DataTransfer {
+    package struct FileItem: Sendable, Equatable {
+        package let name: String
+        package let type: String
+        package let data: Data
+
+        package init(name: String, type: String, data: Data) {
+            self.name = name
+            self.type = type
+            self.data = data
+        }
+    }
+
+    package enum Entry: Sendable, Equatable {
+        case string(type: String, value: String)
+        case file(FileItem)
+    }
     private typealias Item = (type: String, value: String)
     private var items: [Item] = []
     private var writable = true
@@ -18,6 +49,14 @@ package final class DataTransfer {
 
     fileprivate init(paste text: String) {
         items = [("text/plain", text)]
+        writable = false
+    }
+
+    fileprivate init(pasteRich entries: [Entry]) {
+        items = entries.compactMap { entry in
+            if case .string(let type, let value) = entry { return (type, value) }
+            return nil
+        }
         writable = false
     }
 
@@ -98,6 +137,9 @@ extension Node {
         case .paste(let text):
             type = "paste"
             store = DataTransfer(paste: text)
+        case .pasteRich(let entries):
+            type = "paste"
+            store = DataTransfer(pasteRich: entries)
         }
         defer { store.disconnect() }
         let event = DOMEvent(type: type, bubbles: true, cancelable: true)

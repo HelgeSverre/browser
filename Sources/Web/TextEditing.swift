@@ -222,7 +222,8 @@ final class TextEditing {
             return (false, [])
         }
         switch action {
-        case .paste(let text):
+        case .paste, .pasteRich:
+            guard let text = action.pasteText else { return (false, []) }
             let insertion = field.normalizedLineBreaks(in: text)
             guard !insertion.isEmpty else { return (false, []) }
             try apply(.paste(insertion), to: field, focused: focused)
@@ -487,7 +488,7 @@ extension Node {
         switch action {
         case .copy: return !isPasswordField
         case .cut: return self["readonly"] == nil && !isPasswordField
-        case .paste: return self["readonly"] == nil
+        case .paste, .pasteRich: return self["readonly"] == nil
         }
     }
 }
