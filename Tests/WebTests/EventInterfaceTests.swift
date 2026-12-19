@@ -698,14 +698,16 @@ import Testing
                   target.dispatchEvent(again);
                   let bad = "";
                   try { again.initUIEvent("probe", false, false, {}, 0); } catch (e) { bad = e.name; }
-                  document.title = [fresh, early, seen.join(), again.detail, bad].join("|");
+                  let wrongBrand = "";
+                  try { UIEvent.prototype.initUIEvent.call(new Event("x"), "a"); } catch (e) { wrongBrand = e.name; }
+                  document.title = [fresh, early, seen.join(), again.detail, bad, wrongBrand].join("|");
                 </script>
                 """,
             url: url
         )
         try await page.prepare(session: BrowserSession())
         #expect(page.diagnostics.isEmpty)
-        #expect(page.title == "true|InvalidStateError|6:true:true,body,-3:false:false|-3|TypeError")
+        #expect(page.title == "true|InvalidStateError|6:true:true,body,-3:false:false|-3|TypeError|TypeError")
     }
 
     @Test func dispatchRejectsImpostorsAndUninitializedEvents() async throws {

@@ -15,6 +15,10 @@ struct UIEventFields {
         self.which.slot[object] = .number(Double(which))
     }
 
+    func isUIEvent(_ object: JSObject) -> Bool {
+        view.slot[object] != nil
+    }
+
     /// Legacy `createEvent("UIEvent")` and `initUIEvent()` state: a nullable Window view and detail.
     func initializeLegacy(_ object: JSObject, in context: JSContext, view: JSValue, detail: JSValue) throws {
         let window: JSValue

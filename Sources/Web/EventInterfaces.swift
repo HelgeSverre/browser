@@ -868,7 +868,9 @@ final class EventInterfaces {
     private func installLegacyUIInit(on interface: JSHostInterface) {
         interface.method("initUIEvent", length: 1) { [weak self] receiver, arguments in
             let event = try Self.event(receiver)
-            guard let self, case .object(let object) = receiver, let first = arguments.first else {
+            guard let self, case .object(let object) = receiver, uiFields.isUIEvent(object),
+                let first = arguments.first
+            else {
                 throw JSError.type("Invalid event initialization")
             }
             let type = try context.string(first)
