@@ -22,9 +22,14 @@ package struct JSBufferView {
         try source.buffer.transferBytes()
     }
 
-    /// Replace bytes inside the view without touching bytes outside its range.
-    package func replaceBytes(_ bytes: [UInt8]) throws {
-        try source.replaceBytes(bytes)
+    /// Copy bytes inside the view without touching bytes outside its range.
+    package func copiedBytes() throws -> [UInt8] {
+        try source.copiedBytes()
+    }
+
+    /// Replace bytes inside the view starting at `offset` bytes from the view's start.
+    package func replaceBytes(_ bytes: [UInt8], at offset: Int = 0) throws {
+        try source.replaceBytes(bytes, at: offset)
     }
 }
 
