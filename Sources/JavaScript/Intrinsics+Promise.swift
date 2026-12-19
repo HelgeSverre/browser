@@ -624,6 +624,14 @@ extension JSInterpreter {
         method(promise, "any", 1) { interpreter, this, arguments, _ in
             .object(try interpreter.performPromiseCombinator(.any, constructor: this, input: arguments.at(0)))
         }
+        method(promise, "withResolvers", 0) { interpreter, this, _, _ in
+            let capability = try interpreter.newPromiseCapability(this)
+            let result = interpreter.makeObject()
+            try interpreter.createDataProperty(result, "promise", .object(capability.promise))
+            try interpreter.createDataProperty(result, "resolve", .object(capability.resolve))
+            try interpreter.createDataProperty(result, "reject", .object(capability.reject))
+            return .object(result)
+        }
 
         defineTag(promisePrototype, "Promise")
         method(promisePrototype, "then", 2) { interpreter, this, arguments, _ in
