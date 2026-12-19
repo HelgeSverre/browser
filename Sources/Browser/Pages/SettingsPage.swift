@@ -178,7 +178,7 @@ final class SettingsPage: NSView {
                 )
             ]
         case .search:
-            [("Search engine", [searchAddress()])]
+            [("Search engine", searchRows())]
         case .history:
             [("Saved visits", [historyRow(history)])]
         }
@@ -348,36 +348,81 @@ final class SettingsPage: NSView {
         ) { control.selected = ThemeBridge.hue($0.accent) }
     }
 
-    /// The search address. What the user types is judged when it is committed with Return or by
-    /// leaving the field: a valid address is saved, empty text turns search off, and anything else
-    /// marks the field and leaves the setting alone. Escape puts the saved address back.
-    private func searchAddress() -> SettingsRow {
-        let title = "Search address"
+    /// Preset search engine dropdown paired with the editable search address template below it.
+    private func searchRows() -> [SettingsRow] {
+        let presets = SearchPreset.defaults
+        let customIndex = presets.count
+        let offIndex = presets.count + 1
+        func engineIndex(for template: String?) -> Int {
+            if let match = SearchPreset.matchIndex(for: template) { return match }
+            return template == nil ? offIndex : customIndex
+        }
+
+        let addressTitle = "Search address"
         let field = TextField(
             store.value.searchTemplate ?? "",
             placeholder: "search.example/?q=%s",
-            label: title
+            label: addressTitle
         )
-        field.onCommand = { [weak self, weak field] command in
+
+        let items =
+            presets.map { Dropdown.Option($0.name, trailing: $0.host) }
+            + [Dropdown.Option("Custom", separatedBefore: true), Dropdown.Option("Off")]
+        let engine = Dropdown(
+            items: items,
+            label: "Search engine",
+            selectedIndex: engineIndex(for: store.value.searchTemplate)
+        )
+        engine.keyboardFocus = .always
+        engine.onChange = { [weak self, weak field] index in
+            guard let self else { return }
+            if presets.indices.contains(index) {
+                let template = presets[index].template
+                if let field { display(template, in: field) }
+                store.update { $0.searchTemplate = template }
+            } else if index == offIndex {
+                if let field { display(nil, in: field) }
+                store.update { $0.searchTemplate = nil }
+            } else if index == customIndex {
+                _ = field?.focus()
+            }
+        }
+
+        field.onCommand = { [weak self, weak field, weak engine] command in
             guard let self, let field else { return false }
             switch command {
-            case .commit: commitSearchAddress(in: field)
-            case .cancel: display(store.value.searchTemplate, in: field)
+            case .commit:
+                commitSearchAddress(in: field)
+                engine?.selectedIndex = engineIndex(for: store.value.searchTemplate)
+            case .cancel:
+                display(store.value.searchTemplate, in: field)
+                engine?.selectedIndex = engineIndex(for: store.value.searchTemplate)
             case .moveUp, .moveDown: return false
             }
             return true
         }
-        field.onFocusChange = { [weak self, weak field] isFocused in
+        field.onFocusChange = { [weak self, weak field, weak engine] isFocused in
             guard let self, let field, !isFocused else { return }
             commitSearchAddress(in: field)
+            engine?.selectedIndex = engineIndex(for: store.value.searchTemplate)
         }
         // Typing takes the complaint away; the next commit judges the new text.
         field.onChange = { [weak self, weak field] _ in
             guard let self, let field else { return }
             mark(field, nil)
         }
-        return row(
-            title,
+
+        let engineRow = row(
+            "Search engine",
+            help: "Choose a preset or enter a custom search address below.",
+            identifier: "setting-search-engine",
+            control: engine
+        ) { settings in
+            engine.selectedIndex = engineIndex(for: settings.searchTemplate)
+        }
+
+        let addressRow = row(
+            addressTitle,
             help: "%s is replaced by what you type in the address field. Leave it empty to turn search "
                 + "suggestions off.",
             identifier: "setting-search-address",
@@ -388,6 +433,8 @@ final class SettingsPage: NSView {
             guard let self, let field, !field.isFocused else { return }
             display(settings.searchTemplate, in: field)
         }
+
+        return [engineRow, addressRow]
     }
 
     private func commitSearchAddress(in field: TextField) {

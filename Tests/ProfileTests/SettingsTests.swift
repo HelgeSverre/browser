@@ -81,4 +81,20 @@ import Testing
         let data = try ProfileFiles.encoder().encode(favorites)
         #expect(try ProfileFiles.decoder().decode(Favorites.self, from: data) == favorites)
     }
+
+    @Test func defaultSearchPresetsContainValidTemplatesAndMatchSavedAddresses() {
+        let presets = SearchPreset.defaults
+        #expect(!presets.isEmpty)
+        #expect(presets.first?.template == Settings.defaultSearchTemplate)
+        #expect(Set(presets.map(\.name)).count == presets.count)
+        #expect(Set(presets.map(\.template)).count == presets.count)
+        for preset in presets {
+            #expect(preset.template.hasPrefix("https://"))
+            #expect(preset.template.contains("%s"))
+        }
+        #expect(SearchPreset.matchIndex(for: Settings.defaultSearchTemplate) == 0)
+        #expect(SearchPreset.matchIndex(for: presets.last?.template) == presets.count - 1)
+        #expect(SearchPreset.matchIndex(for: "https://search.example/?q=%s") == nil)
+        #expect(SearchPreset.matchIndex(for: nil) == nil)
+    }
 }

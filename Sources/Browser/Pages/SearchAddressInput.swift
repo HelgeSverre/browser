@@ -3,7 +3,7 @@ import Interface
 import Profile
 
 /// Reads the search address typed in settings: a template whose `%s` the address field replaces with
-/// the text it searches for. No address is shipped, so search stays off until the user gives one.
+/// the text it searches for. Empty text turns search suggestions off.
 enum SearchAddressInput {
     enum Reading: Equatable {
         /// The template to save; nil turns search off.

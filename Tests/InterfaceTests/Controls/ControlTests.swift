@@ -738,6 +738,31 @@ struct ControlTests {
         // Without a window there is nowhere to open the list.
         #expect(!dropdown.accessibilityPerformShowMenu())
 
+        let rich = Dropdown(
+            items: [
+                Dropdown.Option("Alpha", trailing: "alpha.example"),
+                Dropdown.Option("Beta", trailing: "beta.example"),
+                Dropdown.Option("Custom", separatedBefore: true),
+            ],
+            label: "Preset",
+            selectedIndex: 1
+        )
+        #expect(rich.options == ["Alpha", "Beta", "Custom"])
+        #expect(rich.selectedOption == "Beta")
+        let items = rich.listItems()
+        #expect(items.count == 4)
+        if case .row(let first) = items[0] {
+            #expect(first.title == "Alpha" && first.trailing == "alpha.example" && first.check == .off)
+        } else {
+            Issue.record("Expected first dropdown row")
+        }
+        if case .row(let second) = items[1] {
+            #expect(second.title == "Beta" && second.check == .on)
+        } else {
+            Issue.record("Expected second dropdown row")
+        }
+        if case .separator = items[2] {} else { Issue.record("Expected separator before Custom") }
+
         let tip = TooltipView("Reload", shortcut: "⌘R")
         #expect(tip.accessibilityLabel() == "Reload  ⌘R")
         let plain = TooltipView("Reload")
