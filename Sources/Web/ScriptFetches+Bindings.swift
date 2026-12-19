@@ -22,7 +22,7 @@ extension ScriptFetches {
             settings: settings
         )
         let headers = ScriptHeaders.install(in: context)
-        installResponse(in: context, headers: headers, bodyPrototypes: bodyPrototypes)
+        installResponse(in: context, headers: headers, bodyPrototypes: bodyPrototypes, settings: settings)
         ScriptRequest.install(
             in: context,
             events: events,

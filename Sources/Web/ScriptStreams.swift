@@ -49,6 +49,7 @@ final class ScriptStream: JSReferenceHolder {
     let readable: StreamStrategy
     let bytes: StreamBytes?
     var tee: StreamTee?
+    var fromIterable: StreamFromIterable?
     var cancelSource: (() -> Void)?
     var reader: StreamReader?
     var reads: [JSHostPromise] = []
@@ -91,6 +92,7 @@ final class ScriptStream: JSReferenceHolder {
         writes.claimStorage()
         graph.visit(record: reader)
         graph.visit(record: tee)
+        graph.visit(record: fromIterable)
         graph.visit(bytes?.request)
         graph.visit(record: writer)
         for request in reads { graph.visit(request) }
@@ -112,7 +114,8 @@ final class ScriptStream: JSReferenceHolder {
         controller: JSObject,
         arguments: [JSValue],
         context: JSContext,
-        byteStream: Bool = false
+        byteStream: Bool = false,
+        defaultReadMark: Double? = nil
     ) throws {
         self.kind = kind
         realm = context
@@ -127,7 +130,7 @@ final class ScriptStream: JSReferenceHolder {
         let readStrategy = kind == .transform ? arguments.dropFirst(2).first ?? .undefined : .undefined
         var readable = try StreamStrategy(
             kind == .readable ? strategy : readStrategy,
-            defaultMark: kind == .transform ? 0 : 1,
+            defaultMark: defaultReadMark ?? (kind == .transform ? 0 : 1),
             controller: controller,
             context: context
         )
@@ -220,6 +223,12 @@ final class ScriptStream: JSReferenceHolder {
             }
             if name == "cancel" { return try tee.cancel(self, reason: arguments.first ?? .undefined) }
         }
+        if let fromIterable {
+            if name == "pull" { return try fromIterable.pull(self) }
+            if name == "cancel" {
+                return try fromIterable.cancel(self, reason: arguments.first ?? .undefined)
+            }
+        }
         let object = try controller
         guard let method = methods[name]?[object] else {
             if name == "transform", finishPromise == nil, let value = arguments.first { try enqueue(value) }
@@ -238,6 +247,7 @@ final class ScriptStream: JSReferenceHolder {
             methods.removeValue(forKey: name)?[owner] = nil
         } else {
             tee = nil
+            fromIterable = nil
             cancelSource = nil
             for slot in methods.values { slot[owner] = nil }
             methods.removeAll()

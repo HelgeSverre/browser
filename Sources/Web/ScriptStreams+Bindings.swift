@@ -373,6 +373,67 @@ enum ScriptStreams {
             guard stream.reader == nil else { throw JSError.type("Readable stream is locked") }
             return try stream.cancel(reason)
         }
+        let asyncIterator = context.makeHostAsyncIteratorPrototype("ReadableStreamAsyncIterator")
+        asyncIterator.promiseMethod("next", in: context) { [weak context] receiver, _ in
+            guard let context else { throw JSError.host("Context closed") }
+            guard case .object(let object) = receiver,
+                let iterator = object.hostState as? StreamAsyncIterator
+            else {
+                throw JSError.type("Expected a ReadableStreamAsyncIterator")
+            }
+            return try iterator.next(owner: object, in: context)
+        }
+        asyncIterator.promiseMethod("return", in: context) { [weak context] receiver, value in
+            guard let context else { throw JSError.host("Context closed") }
+            guard case .object(let object) = receiver,
+                let iterator = object.hostState as? StreamAsyncIterator
+            else {
+                throw JSError.type("Expected a ReadableStreamAsyncIterator")
+            }
+            return try iterator.return(value, owner: object, in: context)
+        }
+        let asyncIteratorPrototype = asyncIterator.prototype
+        source.method("values", length: 0) { [weak context] receiver, args in
+            guard let context else { throw JSError.host("Context closed") }
+            let stream = try endpoint.stream(receiver)
+            var preventCancel = false
+            if let options = args.first {
+                switch options {
+                case .undefined, .null: break
+                case .object:
+                    preventCancel = try context.property("preventCancel", of: options).isTruthy
+                default: throw JSError.type("Expected iterator options")
+                }
+            }
+            let object = context.makeHostObject(prototype: asyncIteratorPrototype)
+            object.hostState = try StreamAsyncIterator(stream: stream, preventCancel: preventCancel)
+            return .object(object)
+        }
+        context.installAsyncIterator(on: source.prototype, method: "values")
+        if case .object(let constructor) = source.prototype["constructor"] {
+            constructor["from"] = .object(
+                context.makeHostFunction("from", length: 1) {
+                    [weak context, weak readablePrototype = source.prototype] args in
+                    guard let context, let readablePrototype else {
+                        throw JSError.host("Context closed")
+                    }
+                    let iterator = try context.asyncIterator(for: args.first ?? .undefined)
+                    let object = context.makeHostObject(prototype: readablePrototype)
+                    let owner = context.makeHostObject(prototype: controller)
+                    endpoint[object] = .object(owner)
+                    let stream = try ScriptStream(
+                        .readable,
+                        controller: owner,
+                        arguments: [],
+                        context: context,
+                        defaultReadMark: 0
+                    )
+                    stream.fromIterable = StreamFromIterable(iterator: iterator)
+                    try stream.start()
+                    return .object(object)
+                }
+            )
+        }
         return source.prototype
     }
 

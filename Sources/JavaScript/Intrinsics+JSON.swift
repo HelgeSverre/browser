@@ -7,6 +7,19 @@ extension JSContext {
             try interpreter.withActivation { try interpreter.parseJSON(JSString(source)) }
         }
     }
+
+    /// Serialize a value using intrinsic JSON.stringify semantics without a replacer or space.
+    /// Returns `nil` when JSON.stringify would return `undefined`.
+    package func stringifyJSON(_ value: JSValue) throws -> String? {
+        try perform {
+            try interpreter.withActivation {
+                var state = JSONSerialization()
+                let wrapper = interpreter.makeObject()
+                wrapper.defineOwn("", JSProperty(slot: .data(value)))
+                return try interpreter.serialize("", in: wrapper, &state)?.description
+            }
+        }
+    }
 }
 
 extension JSValue {

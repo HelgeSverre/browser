@@ -194,3 +194,306 @@ extension ScriptStream {
         try closeReadable()
     }
 }
+
+/// Async iterator state backing `ReadableStream.prototype.values()`.
+/// Calls to `next()` and `return()` are serialized through `ongoing`.
+final class StreamAsyncIterator: JSReferenceHolder {
+    private var controller: JSObject?
+    private let reader: StreamReader
+    private let preventCancel: Bool
+    private var isFinished = false
+    private var ongoing: Step?
+
+    private final class Step: JSReferenceHolder {
+        let owner: JSObject
+        let promise: JSHostPromise
+        let value: JSValue?
+
+        init(owner: JSObject, promise: JSHostPromise, value: JSValue? = nil) {
+            self.owner = owner
+            self.promise = promise
+            self.value = value
+        }
+
+        func visitReferences(_ graph: inout JSReferenceGraph) {
+            graph.visit(.object(owner))
+            graph.visit(promise)
+            graph.visit(value)
+        }
+    }
+
+    init(stream: ScriptStream, preventCancel: Bool) throws {
+        reader = try StreamReader(stream: stream, byob: false)
+        reader.internalRead = true
+        controller = try stream.controller
+        self.preventCancel = preventCancel
+    }
+
+    func visitReferences(_ graph: inout JSReferenceGraph) {
+        if let controller { graph.visit(.object(controller)) }
+        graph.visit(record: reader)
+        graph.visit(record: ongoing)
+    }
+
+    private func finish(_ step: Step) {
+        if ongoing === step { ongoing = nil }
+    }
+
+    private func release(from stream: ScriptStream) throws {
+        if stream.reader === reader { try reader.release(from: stream) }
+        controller = nil
+    }
+
+    private func resolveResult(
+        _ promise: JSHostPromise,
+        value: JSValue,
+        done: Bool,
+        in context: JSContext
+    ) throws {
+        let result = try context.makeObject()
+        result["value"] = value
+        result["done"] = .boolean(done)
+        try context.resolve(promise, with: .object(result))
+    }
+
+    func next(owner: JSObject, in context: JSContext) throws -> JSValue {
+        let promise = try context.makePromise()
+        if isFinished, ongoing == nil {
+            try resolveResult(promise, value: .undefined, done: true, in: context)
+            return promise.value
+        }
+        let step = Step(owner: owner, promise: promise)
+        let previous = ongoing
+        ongoing = step
+        if let previous {
+            try context.observeNativePromise(previous.promise.value, retaining: step) {
+                [weak step, weak context] _ in
+                guard let step, let context, let iterator = step.owner.hostState as? StreamAsyncIterator
+                else {
+                    return
+                }
+                iterator.performNext(step, in: context)
+            }
+        } else {
+            performNext(step, in: context)
+        }
+        return promise.value
+    }
+
+    func `return`(_ value: JSValue, owner: JSObject, in context: JSContext) throws -> JSValue {
+        let promise = try context.makePromise()
+        if isFinished, ongoing == nil {
+            try resolveResult(promise, value: value, done: true, in: context)
+            return promise.value
+        }
+        let step = Step(owner: owner, promise: promise, value: value)
+        let previous = ongoing
+        ongoing = step
+        if let previous {
+            try context.observeNativePromise(previous.promise.value, retaining: step) {
+                [weak step, weak context] _ in
+                guard let step, let context, let iterator = step.owner.hostState as? StreamAsyncIterator
+                else {
+                    return
+                }
+                iterator.performReturn(step, in: context)
+            }
+        } else {
+            performReturn(step, in: context)
+        }
+        return promise.value
+    }
+
+    private func performNext(_ step: Step, in context: JSContext) {
+        do {
+            if isFinished {
+                finish(step)
+                try resolveResult(step.promise, value: .undefined, done: true, in: context)
+                return
+            }
+            guard let stream = controller?.hostState as? ScriptStream else {
+                isFinished = true
+                finish(step)
+                try resolveResult(step.promise, value: .undefined, done: true, in: context)
+                return
+            }
+            let result = try stream.read()
+            try context.observeNativePromise(result, retaining: step) { [weak step, weak context] outcome in
+                guard let step, let context, let iterator = step.owner.hostState as? StreamAsyncIterator
+                else {
+                    return
+                }
+                defer { iterator.finish(step) }
+                do {
+                    guard case .object(let record) = try outcome.get() else {
+                        throw JSError.type("Invalid read result")
+                    }
+                    if record["done"]?.isTruthy == true {
+                        iterator.isFinished = true
+                        if let stream = iterator.controller?.hostState as? ScriptStream {
+                            try iterator.release(from: stream)
+                        }
+                        try iterator.resolveResult(step.promise, value: .undefined, done: true, in: context)
+                    } else {
+                        try iterator.resolveResult(
+                            step.promise,
+                            value: record["value"] ?? .undefined,
+                            done: false,
+                            in: context
+                        )
+                    }
+                } catch {
+                    iterator.isFinished = true
+                    if let stream = iterator.controller?.hostState as? ScriptStream {
+                        try? iterator.release(from: stream)
+                    }
+                    try? context.reject(step.promise, because: error)
+                }
+            }
+        } catch {
+            isFinished = true
+            if let stream = controller?.hostState as? ScriptStream {
+                try? release(from: stream)
+            }
+            finish(step)
+            try? context.reject(step.promise, because: error)
+        }
+    }
+
+    private func performReturn(_ step: Step, in context: JSContext) {
+        let returnValue = step.value ?? .undefined
+        do {
+            if isFinished {
+                finish(step)
+                try resolveResult(step.promise, value: returnValue, done: true, in: context)
+                return
+            }
+            isFinished = true
+            guard let stream = controller?.hostState as? ScriptStream else {
+                finish(step)
+                try resolveResult(step.promise, value: returnValue, done: true, in: context)
+                return
+            }
+            if preventCancel {
+                try release(from: stream)
+                finish(step)
+                try resolveResult(step.promise, value: returnValue, done: true, in: context)
+                return
+            }
+            let cancelPromise: JSValue
+            do {
+                cancelPromise = try stream.cancel(returnValue)
+            } catch {
+                try? release(from: stream)
+                finish(step)
+                try context.reject(step.promise, because: error)
+                return
+            }
+            try release(from: stream)
+            try context.observeNativePromise(cancelPromise, retaining: step) {
+                [weak step, weak context] outcome in
+                guard let step, let context, let iterator = step.owner.hostState as? StreamAsyncIterator
+                else {
+                    return
+                }
+                defer { iterator.finish(step) }
+                do {
+                    _ = try outcome.get()
+                    try iterator.resolveResult(
+                        step.promise,
+                        value: step.value ?? .undefined,
+                        done: true,
+                        in: context
+                    )
+                } catch {
+                    try? context.reject(step.promise, because: error)
+                }
+            }
+        } catch {
+            finish(step)
+            try? context.reject(step.promise, because: error)
+        }
+    }
+}
+
+/// Underlying source backing `ReadableStream.from(asyncIterable)`.
+final class StreamFromIterable: JSReferenceHolder {
+    private let iterator: JSHostAsyncIterator
+
+    private final class Settlement: JSReferenceHolder {
+        let iterator: JSHostAsyncIterator
+        let controller: JSObject
+        let promise: JSHostPromise
+
+        init(iterator: JSHostAsyncIterator, controller: JSObject, promise: JSHostPromise) {
+            self.iterator = iterator
+            self.controller = controller
+            self.promise = promise
+        }
+
+        func visitReferences(_ graph: inout JSReferenceGraph) {
+            iterator.visitReferences(&graph)
+            graph.visit(.object(controller))
+            graph.visit(promise)
+        }
+    }
+
+    init(iterator: JSHostAsyncIterator) {
+        self.iterator = iterator
+    }
+
+    func visitReferences(_ graph: inout JSReferenceGraph) {
+        iterator.visitReferences(&graph)
+    }
+
+    func pull(_ stream: ScriptStream) throws -> JSValue {
+        let context = try stream.context
+        let nextResult = try iterator.next()
+        let done = try context.makePromise(handled: true)
+        let state = try Settlement(iterator: iterator, controller: stream.controller, promise: done)
+        try context.observePromise(nextResult, retaining: state) { [weak state] outcome in
+            guard let state, let stream = state.controller.hostState as? ScriptStream else { return }
+            do {
+                let context = try stream.context
+                let result = try outcome.get()
+                guard case .object = result else {
+                    throw JSError.type("Iterator result is not an object")
+                }
+                if try context.property("done", of: result).isTruthy {
+                    try stream.closeReadable()
+                } else {
+                    let value = try context.property("value", of: result)
+                    if !stream.readClosing, !stream.readClosed, stream.readError == nil {
+                        try stream.enqueue(value)
+                    }
+                }
+                try context.resolve(state.promise, with: .undefined)
+            } catch {
+                try? stream.context.reject(state.promise, because: error)
+            }
+        }
+        return done.value
+    }
+
+    func cancel(_ stream: ScriptStream, reason: JSValue) throws -> JSValue {
+        let context = try stream.context
+        let (hasMethod, returnResult) = try iterator.return(reason)
+        guard hasMethod else { return .undefined }
+        let done = try context.makePromise(handled: true)
+        let state = try Settlement(iterator: iterator, controller: stream.controller, promise: done)
+        try context.observePromise(returnResult, retaining: state) { [weak state] outcome in
+            guard let state, let stream = state.controller.hostState as? ScriptStream else { return }
+            do {
+                let context = try stream.context
+                let result = try outcome.get()
+                guard case .object = result else {
+                    throw JSError.type("Iterator result is not an object")
+                }
+                try context.resolve(state.promise, with: .undefined)
+            } catch {
+                try? stream.context.reject(state.promise, because: error)
+            }
+        }
+        return done.value
+    }
+}

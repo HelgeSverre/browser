@@ -46,14 +46,12 @@ final class ScriptResponse {
             self.fetches = fetches
         }
 
-        fileprivate init(_ args: [JSValue], streams: ScriptStreams.Readable, in context: JSContext) throws {
-            let input = args.first ?? .null
-            let streaming = streams.contains(input)
-            let body = try streaming ? nil : ScriptBodyInit(input, in: context)
+        private static func parseInit(_ options: JSValue, in context: JSContext) throws -> (
+            status: Int, statusText: String, headers: ScriptHeaders
+        ) {
             var entries: StringPairs = .success([])
             var code = 200
             var message = ""
-            let options = args.dropFirst().first ?? .undefined
             switch options {
             case .null, .undefined: break
             case .object:
@@ -74,13 +72,57 @@ final class ScriptResponse {
             guard message.utf16.allSatisfy({ $0 == 9 || ($0 >= 32 && $0 != 127) }) else {
                 throw JSError.type("Invalid status text")
             }
+            return (code, message, try ScriptHeaders(entries.get()))
+        }
+
+        fileprivate init(error: Void) {
+            status = 0
+            statusText = ""
+            type = "error"
+            url = ""
+            redirected = false
+            headers = ScriptHeaders(network: [:])
+        }
+
+        fileprivate init(redirect location: String, status code: Int) {
             status = code
-            statusText = message
+            statusText = ""
             type = "default"
             url = ""
             redirected = false
-            headers = try ScriptHeaders(entries.get())
-            if (streaming || body != nil) && Response.isNullBodyStatus(code) {
+            headers = ScriptHeaders(network: ["location": [location]])
+        }
+
+        fileprivate init(json data: JSValue, options: JSValue, in context: JSContext) throws {
+            guard let text = try context.stringifyJSON(data) else {
+                throw JSError.type("Value is not JSON serializable")
+            }
+            let parsed = try Self.parseInit(options, in: context)
+            guard !Response.isNullBodyStatus(parsed.status) else {
+                throw JSError.type("Response status does not allow a body")
+            }
+            try parsed.headers.defaultContentType("application/json")
+            status = parsed.status
+            statusText = parsed.statusText
+            type = "default"
+            url = ""
+            redirected = false
+            headers = parsed.headers
+            content = .bytes(Data(text.utf8))
+        }
+
+        fileprivate init(_ args: [JSValue], streams: ScriptStreams.Readable, in context: JSContext) throws {
+            let input = args.first ?? .null
+            let streaming = streams.contains(input)
+            let body = try streaming ? nil : ScriptBodyInit(input, in: context)
+            let parsed = try Self.parseInit(args.dropFirst().first ?? .undefined, in: context)
+            status = parsed.status
+            statusText = parsed.statusText
+            type = "default"
+            url = ""
+            redirected = false
+            headers = parsed.headers
+            if (streaming || body != nil) && Response.isNullBodyStatus(parsed.status) {
                 throw JSError.type("Response status does not allow a body")
             }
             if streaming {
@@ -192,7 +234,8 @@ final class ScriptResponse {
         in context: JSContext,
         streams: ScriptStreams.Readable,
         headers headerPrototype: JSObject,
-        bodyPrototypes: ScriptBlob.Prototypes
+        bodyPrototypes: ScriptBlob.Prototypes,
+        settings: @escaping () -> ScriptRequest.Settings
     ) {
         let interface = context.installHostInterface("Response", length: 0) {
             [weak context] object, arguments in
@@ -226,6 +269,51 @@ final class ScriptResponse {
             let response = try Self.require(receiver)
             try response.consume { try complete($0, response.contentType) }
         }
+        guard case .object(let constructor) = prototype["constructor"] else { return }
+        constructor["error"] = .object(
+            context.makeHostFunction("error", length: 0) { [weak context, weak prototype] _ in
+                guard let context, let prototype else { throw JSError.host("Context closed") }
+                let object = context.makeHostObject(prototype: prototype)
+                object.hostState = State(error: ())
+                return .object(object)
+            }
+        )
+        constructor["redirect"] = .object(
+            context.makeHostFunction("redirect", length: 1) { [weak context, weak prototype] args in
+                guard let context, let prototype else { throw JSError.host("Context closed") }
+                guard let input = args.first else { throw JSError.type("Missing redirect URL") }
+                let urlText = try context.string(input)
+                guard let parsed = URLRecord.parse(urlText, base: settings().base()) else {
+                    throw JSError.type("Invalid redirect URL")
+                }
+                let code: Int
+                if let statusArg = args.dropFirst().first, case .undefined = statusArg {
+                    code = 302
+                } else if let statusArg = args.dropFirst().first {
+                    code = Int(UInt16(truncatingIfNeeded: try context.int32(statusArg)))
+                } else {
+                    code = 302
+                }
+                guard [301, 302, 303, 307, 308].contains(code) else {
+                    throw JSError.range("Invalid redirect status")
+                }
+                let object = context.makeHostObject(prototype: prototype)
+                object.hostState = State(redirect: parsed.href, status: code)
+                return .object(object)
+            }
+        )
+        constructor["json"] = .object(
+            context.makeHostFunction("json", length: 1) { [weak context, weak prototype] args in
+                guard let context, let prototype else { throw JSError.host("Context closed") }
+                let object = context.makeHostObject(prototype: prototype)
+                object.hostState = try State(
+                    json: args.first ?? .undefined,
+                    options: args.dropFirst().first ?? .undefined,
+                    in: context
+                )
+                return .object(object)
+            }
+        )
     }
 
     func value(

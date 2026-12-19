@@ -176,13 +176,19 @@ final class ScriptFetches {
         bodyPrototypes = ScriptBlob.install(in: context, streams: readable)
     }
 
-    func installResponse(in context: JSContext, headers: JSObject, bodyPrototypes: ScriptBlob.Prototypes) {
+    func installResponse(
+        in context: JSContext,
+        headers: JSObject,
+        bodyPrototypes: ScriptBlob.Prototypes,
+        settings: @escaping () -> ScriptRequest.Settings
+    ) {
         guard let streams else { preconditionFailure("Install streams before Response") }
         response = ScriptResponse(
             in: context,
             streams: streams,
             headers: headers,
-            bodyPrototypes: bodyPrototypes
+            bodyPrototypes: bodyPrototypes,
+            settings: settings
         )
     }
 

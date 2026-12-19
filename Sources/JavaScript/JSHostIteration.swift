@@ -43,9 +43,66 @@ extension JSContext {
         return JSHostInterface(prototype: prototype, interpreter: interpreter)
     }
 
+    package func makeHostAsyncIteratorPrototype(_ name: String) -> JSHostInterface {
+        let prototype = interpreter.makeObject(prototype: interpreter.asyncIteratorPrototype)
+        interpreter.defineTag(prototype, name)
+        return JSHostInterface(prototype: prototype, interpreter: interpreter)
+    }
+
     package func installIterator(on prototype: JSObject, method: String) {
         if let value = prototype[method] {
             prototype.defineOwn(.symbol(interpreter.symbols.iterator), .hidden(value))
+        }
+    }
+
+    package func installAsyncIterator(on prototype: JSObject, method: String) {
+        if let value = prototype[method] {
+            prototype.defineOwn(.symbol(interpreter.symbols.asyncIterator), .hidden(value))
+        }
+    }
+
+    package func asyncIterator(for value: JSValue) throws -> JSHostAsyncIterator {
+        try requireLive()
+        let record = try interpreter.withActivation {
+            try interpreter.getAsyncIterator(value)
+        }
+        return JSHostAsyncIterator(record: record, interpreter: interpreter)
+    }
+}
+
+/// Host handle for an ECMAScript async iterator record (or async-from-sync adapter).
+package final class JSHostAsyncIterator: JSReferenceHolder {
+    private let record: JSIteratorRecord
+    private weak var interpreter: JSInterpreter?
+
+    init(record: JSIteratorRecord, interpreter: JSInterpreter) {
+        self.record = record
+        self.interpreter = interpreter
+    }
+
+    package func visitReferences(_ graph: inout JSReferenceGraph) {
+        graph.visit(.object(record.iterator))
+        graph.visit(record.next)
+    }
+
+    package func next() throws -> JSValue {
+        guard let interpreter else { throw JSError.host("Context closed") }
+        return try interpreter.withActivation {
+            guard let result = try interpreter.invokeIterator(record, operation: .next, arguments: []) else {
+                throw JSError.type("Iterator next method is missing")
+            }
+            return result
+        }
+    }
+
+    package func `return`(_ value: JSValue) throws -> (hasMethod: Bool, result: JSValue) {
+        guard let interpreter else { throw JSError.host("Context closed") }
+        return try interpreter.withActivation {
+            guard let result = try interpreter.invokeIterator(record, operation: .return, arguments: [value])
+            else {
+                return (false, .undefined)
+            }
+            return (true, result)
         }
     }
 }
