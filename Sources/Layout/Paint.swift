@@ -343,7 +343,7 @@ private final class PaintPass {
             )
         }
         let clipPath = box.insetClip(in: local)
-        let pathBounds = clipPath.map(space.map)
+        let pathBounds = clipPath.map { space.map($0.rect) }
         let observe = observesGeometry && retained == nil && !box.isGenerated
         if observe { result.ancestorClips.record(box, parent: observationParent, path: pathBounds) }
         if Box.isVisibilityHidden(visibility) { return }
@@ -352,9 +352,11 @@ private final class PaintPass {
         if box.select != nil, box.node.isListBox {
             result.listBoxes.append(ListBoxSnapshot(box, rect: rect))
         }
-        let hitClip = pathBounds.map { inheritedClip.intersecting($0, radii: .zero) } ?? inheritedClip
+        let hitClip =
+            clipPath.map { inheritedClip.intersecting(space.map($0.rect), radii: $0.radii) } ?? inheritedClip
         let fixedClip =
-            pathBounds.map { inheritedFixedClip.intersecting($0, radii: .zero) } ?? inheritedFixedClip
+            clipPath.map { inheritedFixedClip.intersecting(space.map($0.rect), radii: $0.radii) }
+            ?? inheritedFixedClip
         let radii = box.cornerRadii(in: rect.size)
         if !box.isGenerated {
             interactions.recordHit(
@@ -368,9 +370,14 @@ private final class PaintPass {
         }
         let start = result.displayList.commands.count
         if let clipPath {
-            result.displayList.commands.append(
-                .clip(clipPath.isEmpty ? .zero : space.snapped(clipPath), radii: .zero)
-            )
+            if clipPath.rect.isEmpty {
+                result.displayList.commands.append(.clip(.zero, radii: .zero))
+            } else {
+                let snapped = space.snapped(clipPath.rect)
+                result.displayList.commands.append(
+                    .clip(snapped, radii: clipPath.radii.fitted(to: snapped.size))
+                )
+            }
         }
         let imageStart = recording?.uncachedImages.count ?? 0
         let effects = engine.groupEffects(
@@ -382,7 +389,7 @@ private final class PaintPass {
         )
         let childInTransform =
             inTransform || effects?.transform.isIdentity == false || effects?.transformEffect != nil
-            || effects?.preserves3D == true
+            || effects?.preserves3D == true || effects?.hasSpatialFilters == true
         let childIn3DContext = effects.map(\.preserves3D) ?? in3DContext
         let paintViewport = childInTransform ? .infinite : canvas
         let childPerspective = box.childPerspective(in: rect)
@@ -1132,11 +1139,18 @@ extension Box {
         let value = self["opacity"]
         let opacity = value.isEmpty || value == "1" ? 1 : normalizedComponent(value) ?? 1
         let filter = self["filter"]
-        let transforms = filter.isEmpty || filter == "none" ? [] : colorFilters(filter) ?? []
-        guard opacity < 1 || !transforms.isEmpty || opacityEffect != nil else { return nil }
+        let rawOperations =
+            filter.isEmpty || filter == "none"
+            ? []
+            : filterOperations(filter, lengths: lengths, currentColor: color) ?? []
+        let operations = rawOperations.filter { operation in
+            if case .blur(let radius) = operation, radius <= 0 { return false }
+            return true
+        }
+        guard opacity < 1 || !operations.isEmpty || opacityEffect != nil else { return nil }
         var effects = GroupEffects(
             opacity: opacity,
-            filters: transforms,
+            filters: operations,
             opacityEffect: opacityEffect?.sample
         )
         effects.opacityRelease = opacityEffect?.release
@@ -1190,6 +1204,7 @@ extension Array where Element == DrawCommand {
             }
             return
         }
+        bounds = effects.filterOutputBounds(for: bounds)
         if let mask = effects.mask { bounds = bounds.intersection(mask.bounds).intersection(mask.clip) }
         guard !bounds.isNull, !bounds.isEmpty else {
             if hasDescendantTransform, let mask = effects.mask, !mask.bounds.isEmpty, !mask.clip.isEmpty {

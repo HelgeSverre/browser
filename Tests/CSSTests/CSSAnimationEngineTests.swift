@@ -581,6 +581,25 @@ struct CSSAnimationEngineTests {
                 progress: 0.5
             ) == "inset(5px 10px 15px 20px round 5px)"
         )
+
+        // Elliptical round clip-path and drop-shadow filter round-trip cleanly with parser
+        let elliptical = CSSInterpolation.interpolate(
+            property: "clip-path",
+            from: "inset(0px round 10px / 20px)",
+            to: "inset(10px round 20px / 40px)",
+            progress: 0.5
+        )
+        #expect(elliptical == "inset(5px round 15px / 30px)")
+        #expect(StyleSheet.supports("clip-path: \(elliptical)"))
+
+        let filterMid = CSSInterpolation.interpolate(
+            property: "filter",
+            from: "blur(0px) drop-shadow(0px 0px 0px rgba(0, 0, 255, 0))",
+            to: "blur(8px) drop-shadow(10px 20px 6px rgba(0, 0, 255, 1))",
+            progress: 0.5
+        )
+        #expect(filterMid == "blur(4px) drop-shadow(rgba(0, 0, 255, 0.5) 5px 10px 3px)")
+        #expect(StyleSheet.supports("filter: \(filterMid)"))
     }
 
     // MARK: - CSSOM CSSKeyframesRule & CSSKeyframeRule

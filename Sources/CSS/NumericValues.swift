@@ -225,6 +225,9 @@ enum CSSPropertyValue {
         case "clip-path":
             if input.lowercased() == "none" { return "none" }
             return CSSInsetClipPath(input) == nil ? nil : input
+        case "filter":
+            if input.lowercased() == "none" { return "none" }
+            return CSSColorFilter.parse(input) == nil ? nil : input
         case "object-position":
             return CSSPosition(splitWhitespace(input))?.text
         case "object-fit":

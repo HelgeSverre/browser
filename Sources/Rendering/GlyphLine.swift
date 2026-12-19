@@ -151,7 +151,9 @@ enum BitmapClip: Equatable {
 }
 
 extension GroupEffects {
-    var isPlainLayer: Bool { opacity == 1 && filters.isEmpty && !needsRasterization }
+    var isPlainLayer: Bool {
+        opacity == 1 && !hasSpatialFilters && (colorMatrices?.isEmpty ?? false) && !needsRasterization
+    }
 }
 
 extension DrawCommand {

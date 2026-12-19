@@ -1,0 +1,347 @@
+import CoreGraphics
+import Foundation
+import Graphics
+import simd
+
+/// Exact 1D Gaussian kernel half-weights for `k = 0...ceil(3 * sigma)`,
+/// normalized so `weights[0] + 2 * sum(weights[1...]) == 1`.
+/// Shared by both the software renderer and Metal compute shader.
+func gaussianWeights(sigma: Double) -> [Float] {
+    let radius = max(1, Int(ceil(3 * sigma)))
+    var weights = [Double](repeating: 0, count: radius + 1)
+    let invTwoSigmaSq = 1.0 / (2.0 * sigma * sigma)
+    weights[0] = 1.0
+    var sum = 1.0
+    for k in 1...radius {
+        let weight = exp(-Double(k * k) * invTwoSigmaSq)
+        weights[k] = weight
+        sum += 2.0 * weight
+    }
+    let scale = 1.0 / sum
+    return weights.map { Float($0 * scale) }
+}
+
+/// Threshold above which Gaussian blur switches from direct separable convolution
+/// to O(W*H) box-blur / MPS approximation so arbitrarily large radii stay fast.
+let directGaussianMaxSigma = 32.0
+
+extension Raster {
+    mutating func applyFilters(_ filters: [FilterOperation], scale: Double) {
+        let count = width * height
+        guard count > 0, !filters.isEmpty else { return }
+
+        var buffer = [SIMD4<Float>](repeating: .zero, count: count)
+        pixels.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) in
+            let samples = bytes.bindMemory(to: Pixel.self)
+            let inv255: Float = 1.0 / 255.0
+            for i in 0..<count {
+                buffer[i] = SIMD4<Float>(samples[i]) * inv255
+            }
+        }
+
+        var scratch = [SIMD4<Float>](repeating: .zero, count: count)
+
+        for operation in filters {
+            switch operation {
+            case .colorMatrix(let matrix):
+                for i in 0..<count where buffer[i].w > 0 {
+                    let result = matrix * buffer[i]
+                    let alpha = min(Float(1), max(Float(0), result.w))
+                    buffer[i] = simd_clamp(result, .zero, SIMD4(repeating: alpha))
+                }
+
+            case .blur(let radius) where radius > 0:
+                let sigma = radius * scale
+                if sigma > 0 {
+                    blurRGBA(source: &buffer, scratch: &scratch, width: width, height: height, sigma: sigma)
+                }
+
+            case .blur:
+                break
+
+            case .dropShadow(let offset, let blur, let color):
+                let clampedColor = simd_clamp(color, .zero, SIMD4(repeating: 1))
+                guard clampedColor.w > 0 else { continue }
+                var alpha = [Float](repeating: 0, count: count)
+                for i in 0..<count { alpha[i] = buffer[i].w }
+                let sigma = blur * scale
+                if sigma > 0 {
+                    var alphaScratch = [Float](repeating: 0, count: count)
+                    blurAlpha(
+                        source: &alpha,
+                        scratch: &alphaScratch,
+                        width: width,
+                        height: height,
+                        sigma: sigma
+                    )
+                }
+                let premulShadow = SIMD4<Float>(
+                    clampedColor.x * clampedColor.w,
+                    clampedColor.y * clampedColor.w,
+                    clampedColor.z * clampedColor.w,
+                    clampedColor.w
+                )
+                let dx = offset.width * scale
+                let dy = offset.height * scale
+                for y in 0..<height {
+                    let srcY = Double(y) - dy
+                    let y0 = Int(floor(srcY))
+                    let fy = Float(srcY - Double(y0))
+                    let wy0 = 1 - fy
+                    let wy1 = fy
+                    let rowOffset = y * width
+                    for x in 0..<width {
+                        let srcX = Double(x) - dx
+                        let x0 = Int(floor(srcX))
+                        let fx = Float(srcX - Double(x0))
+                        let wx0 = 1 - fx
+                        let wx1 = fx
+                        var shadowAlpha: Float = 0
+                        if y0 >= 0 && y0 < height {
+                            let r0 = y0 * width
+                            if x0 >= 0 && x0 < width { shadowAlpha += alpha[r0 + x0] * (wx0 * wy0) }
+                            if x0 + 1 >= 0 && x0 + 1 < width {
+                                shadowAlpha += alpha[r0 + x0 + 1] * (wx1 * wy0)
+                            }
+                        }
+                        if y0 + 1 >= 0 && y0 + 1 < height {
+                            let r1 = (y0 + 1) * width
+                            if x0 >= 0 && x0 < width { shadowAlpha += alpha[r1 + x0] * (wx0 * wy1) }
+                            if x0 + 1 >= 0 && x0 + 1 < width {
+                                shadowAlpha += alpha[r1 + x0 + 1] * (wx1 * wy1)
+                            }
+                        }
+                        let src = buffer[rowOffset + x]
+                        let shadow = premulShadow * shadowAlpha
+                        scratch[rowOffset + x] = src + shadow * (1 - src.w)
+                    }
+                }
+                swap(&buffer, &scratch)
+            }
+        }
+
+        pixels.withUnsafeMutableBytes { (bytes: UnsafeMutableRawBufferPointer) in
+            let samples = bytes.bindMemory(to: Pixel.self)
+            for i in 0..<count {
+                let scaled = simd_clamp(buffer[i] * 255, .zero, SIMD4(repeating: 255))
+                samples[i] = Pixel(scaled.rounded(.toNearestOrAwayFromZero))
+            }
+        }
+    }
+
+    func cropped(from source: CGRect, to target: CGRect) -> Raster {
+        let targetWidth = Int(target.width)
+        let targetHeight = Int(target.height)
+        guard targetWidth > 0, targetHeight > 0 else {
+            return Raster(width: 0, height: 0, pixels: Data())
+        }
+        let offsetX = Int(target.minX - source.minX)
+        let offsetY = Int(target.minY - source.minY)
+        var output = Data(count: targetWidth * targetHeight * RenderLimits.bytesPerPixel)
+        output.withUnsafeMutableBytes { dstBytes in
+            pixels.withUnsafeBytes { srcBytes in
+                let dst = dstBytes.bindMemory(to: Pixel.self)
+                let src = srcBytes.bindMemory(to: Pixel.self)
+                for y in 0..<targetHeight {
+                    let sy = y + offsetY
+                    guard sy >= 0 && sy < height else { continue }
+                    let xStart = max(0, -offsetX)
+                    let xEnd = min(targetWidth, width - offsetX)
+                    guard xStart < xEnd else { continue }
+                    let dstRow = y * targetWidth + xStart
+                    let srcRow = sy * width + (xStart + offsetX)
+                    for i in 0..<(xEnd - xStart) {
+                        dst[dstRow + i] = src[srcRow + i]
+                    }
+                }
+            }
+        }
+        return Raster(width: targetWidth, height: targetHeight, pixels: output)
+    }
+}
+
+private func blurRGBA(
+    source: inout [SIMD4<Float>],
+    scratch: inout [SIMD4<Float>],
+    width: Int,
+    height: Int,
+    sigma: Double
+) {
+    if sigma > directGaussianMaxSigma {
+        boxBlur3PassRGBA(source: &source, scratch: &scratch, width: width, height: height, sigma: sigma)
+        return
+    }
+    let weights = gaussianWeights(sigma: sigma)
+    let radius = weights.count - 1
+    let w0 = weights[0]
+
+    // Horizontal pass: source -> scratch (zero-extended outside bounds).
+    for y in 0..<height {
+        let row = y * width
+        for x in 0..<width {
+            var sum = source[row + x] * w0
+            for k in 1...radius {
+                let w = weights[k]
+                if x - k >= 0 { sum += source[row + x - k] * w }
+                if x + k < width { sum += source[row + x + k] * w }
+            }
+            scratch[row + x] = sum
+        }
+    }
+
+    // Vertical pass: scratch -> source (zero-extended outside bounds).
+    for y in 0..<height {
+        let row = y * width
+        for x in 0..<width {
+            var sum = scratch[row + x] * w0
+            for k in 1...radius {
+                let w = weights[k]
+                if y - k >= 0 { sum += scratch[(y - k) * width + x] * w }
+                if y + k < height { sum += scratch[(y + k) * width + x] * w }
+            }
+            source[row + x] = sum
+        }
+    }
+}
+
+private func blurAlpha(
+    source: inout [Float],
+    scratch: inout [Float],
+    width: Int,
+    height: Int,
+    sigma: Double
+) {
+    if sigma > directGaussianMaxSigma {
+        boxBlur3PassAlpha(source: &source, scratch: &scratch, width: width, height: height, sigma: sigma)
+        return
+    }
+    let weights = gaussianWeights(sigma: sigma)
+    let radius = weights.count - 1
+    let w0 = weights[0]
+
+    for y in 0..<height {
+        let row = y * width
+        for x in 0..<width {
+            var sum = source[row + x] * w0
+            for k in 1...radius {
+                let w = weights[k]
+                if x - k >= 0 { sum += source[row + x - k] * w }
+                if x + k < width { sum += source[row + x + k] * w }
+            }
+            scratch[row + x] = sum
+        }
+    }
+
+    for y in 0..<height {
+        let row = y * width
+        for x in 0..<width {
+            var sum = scratch[row + x] * w0
+            for k in 1...radius {
+                let w = weights[k]
+                if y - k >= 0 { sum += scratch[(y - k) * width + x] * w }
+                if y + k < height { sum += scratch[(y + k) * width + x] * w }
+            }
+            source[row + x] = sum
+        }
+    }
+}
+
+/// Filter Effects 1 §15.17 3-pass box blur windows approximating Gaussian `sigma`.
+private func boxBlurWindows(sigma: Double) -> [(left: Int, right: Int)] {
+    let d = max(1, Int(floor(sigma * 3.0 * sqrt(2.0 * .pi) / 4.0 + 0.5)))
+    let half = d / 2
+    if d % 2 == 1 {
+        return [(half, half), (half, half), (half, half)]
+    }
+    return [(half, half - 1), (half - 1, half), (half, half)]
+}
+
+private func boxBlur3PassRGBA(
+    source: inout [SIMD4<Float>],
+    scratch: inout [SIMD4<Float>],
+    width: Int,
+    height: Int,
+    sigma: Double
+) {
+    let passes = boxBlurWindows(sigma: sigma)
+    var line = [SIMD4<Float>](repeating: .zero, count: max(width, height))
+    var out = line
+
+    func runLine(count: Int, left: Int, right: Int) {
+        let invWidth = 1.0 / Double(left + right + 1)
+        var sum = SIMD4<Double>.zero
+        for j in 0...min(right, count - 1) {
+            sum += SIMD4<Double>(line[j])
+        }
+        for i in 0..<count {
+            out[i] = SIMD4<Float>(sum * invWidth)
+            let leaving = i - left
+            if leaving >= 0 && leaving < count { sum -= SIMD4<Double>(line[leaving]) }
+            let entering = i + right + 1
+            if entering >= 0 && entering < count { sum += SIMD4<Double>(line[entering]) }
+        }
+    }
+
+    for y in 0..<height {
+        let row = y * width
+        for x in 0..<width { line[x] = source[row + x] }
+        for (left, right) in passes {
+            runLine(count: width, left: left, right: right)
+            swap(&line, &out)
+        }
+        for x in 0..<width { scratch[row + x] = line[x] }
+    }
+
+    for x in 0..<width {
+        for y in 0..<height { line[y] = scratch[y * width + x] }
+        for (left, right) in passes {
+            runLine(count: height, left: left, right: right)
+            swap(&line, &out)
+        }
+        for y in 0..<height { source[y * width + x] = line[y] }
+    }
+}
+
+private func boxBlur3PassAlpha(
+    source: inout [Float],
+    scratch: inout [Float],
+    width: Int,
+    height: Int,
+    sigma: Double
+) {
+    let passes = boxBlurWindows(sigma: sigma)
+    var line = [Float](repeating: 0, count: max(width, height))
+    var out = line
+
+    func runLine(count: Int, left: Int, right: Int) {
+        let invWidth = 1.0 / Double(left + right + 1)
+        var sum = 0.0
+        for j in 0...min(right, count - 1) { sum += Double(line[j]) }
+        for i in 0..<count {
+            out[i] = Float(sum * invWidth)
+            let leaving = i - left
+            if leaving >= 0 && leaving < count { sum -= Double(line[leaving]) }
+            let entering = i + right + 1
+            if entering >= 0 && entering < count { sum += Double(line[entering]) }
+        }
+    }
+
+    for y in 0..<height {
+        let row = y * width
+        for x in 0..<width { line[x] = source[row + x] }
+        for (left, right) in passes {
+            runLine(count: width, left: left, right: right)
+            swap(&line, &out)
+        }
+        for x in 0..<width { scratch[row + x] = line[x] }
+    }
+
+    for x in 0..<width {
+        for y in 0..<height { line[y] = scratch[y * width + x] }
+        for (left, right) in passes {
+            runLine(count: height, left: left, right: right)
+            swap(&line, &out)
+        }
+        for y in 0..<height { source[y * width + x] = line[y] }
+    }
+}

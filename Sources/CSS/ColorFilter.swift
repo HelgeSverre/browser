@@ -1,7 +1,9 @@
 import Foundation
 
-/// The color-only functions of the CSS filter property, in declaration order.
-package enum CSSColorFilter: Sendable {
+/// Functions of the CSS `filter` property, in declaration order.
+/// Lengths and drop-shadow colors stay as validated CSS strings until the
+/// element's length context and `currentcolor` are available during layout.
+package enum CSSColorFilter: Equatable, Sendable {
     case brightness(Float)
     case contrast(Float)
     case grayscale(Float)
@@ -10,38 +12,69 @@ package enum CSSColorFilter: Sendable {
     case opacity(Float)
     case saturate(Float)
     case sepia(Float)
+    case blur(String)
+    case dropShadow(offsetX: String, offsetY: String, blur: String?, color: String?)
 
     package static func parse(_ source: String) -> [Self]? {
-        let input = source.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if input == "none" { return [] }
-        var rest = input[...]
+        let input = source.trimmingCharacters(in: .cssWhitespace)
+        if input.lowercased() == "none" { return [] }
+        var index = input.startIndex
         var result: [Self] = []
-        while !rest.isEmpty {
-            guard let open = rest.firstIndex(of: "("),
-                let close = rest[open...].firstIndex(of: ")")
+        while index < input.endIndex {
+            while index < input.endIndex, isCSSWhitespace(input[index]) {
+                index = input.index(after: index)
+            }
+            if index >= input.endIndex { break }
+            let nameStart = index
+            while index < input.endIndex,
+                input[index].isLetter || input[index].isNumber || input[index] == "-"
+            {
+                index = input.index(after: index)
+            }
+            guard index > nameStart, index < input.endIndex, input[index] == "(",
+                let close = matchingParen(in: input, from: index)
             else { return nil }
-            let argument = rest[rest.index(after: open)..<close].trimmingCharacters(
-                in: .whitespacesAndNewlines
-            )
-            guard let filter = Self(name: rest[..<open], argument: argument) else { return nil }
+            let name = input[nameStart..<index].lowercased()
+            let argument = input[input.index(after: index)..<close].trimmingCharacters(in: .cssWhitespace)
+            guard let filter = Self(name: name, argument: argument) else { return nil }
             result.append(filter)
-            rest = rest[rest.index(after: close)...].drop(while: \.isWhitespace)
+            index = input.index(after: close)
         }
         return result.isEmpty ? nil : result
     }
 
-    private init?(name: Substring, argument: String) {
-        if name == "hue-rotate" {
-            guard let angle = argument.isEmpty ? 0 : cssAngle(argument) else { return nil }
+    private init?(name: String, argument: String) {
+        switch name {
+        case "blur":
+            if argument.isEmpty {
+                self = .blur("0px")
+                return
+            }
+            let tokens = splitWhitespace(argument)
+            guard tokens.count == 1, Self.isFilterLength(tokens[0], allowNegative: false) else {
+                return nil
+            }
+            self = .blur(tokens[0])
+            return
+        case "drop-shadow":
+            guard let parsed = Self.parseDropShadow(argument) else { return nil }
+            self = parsed
+            return
+        case "hue-rotate":
+            guard let angle = argument.isEmpty ? 0 : cssAngle(argument.lowercased()) else { return nil }
             self = .hueRotate(angle)
             return
+        default:
+            break
         }
+
         let amount: Float
         if argument.isEmpty {
             amount = 1
         } else {
-            let percentage = argument.hasSuffix("%")
-            guard let number = cssNumber(percentage ? String(argument.dropLast()) : argument),
+            let lower = argument.lowercased()
+            let percentage = lower.hasSuffix("%")
+            guard let number = cssNumber(percentage ? String(lower.dropLast()) : lower),
                 number >= 0
             else { return nil }
             amount = Float(percentage ? number / 100 : number)
@@ -57,5 +90,57 @@ package enum CSSColorFilter: Sendable {
         case "sepia": self = .sepia(min(1, amount))
         default: return nil
         }
+    }
+
+    /// Filter Effects 1 `<length>` (percentages are never allowed).
+    private static func isFilterLength(_ token: String, allowNegative: Bool) -> Bool {
+        if let parsed = lengthComponent(token) {
+            guard parsed.unit != "%" else { return false }
+            return allowNegative || parsed.number >= 0
+        }
+        guard !token.contains("%") else { return false }
+        return CSSLength.acceptsCalculation(token)
+    }
+
+    private static func isFilterColor(_ token: String) -> Bool {
+        token.lowercased() == "currentcolor" || parseColor(token) != nil
+    }
+
+    /// Filter Effects 1 §9.5: `drop-shadow( [ <color>? && <length>{2,3} ] )`.
+    /// No spread radius and no `inset` keyword; color may appear before or after
+    /// the contiguous length run, never between lengths.
+    private static func parseDropShadow(_ argument: String) -> Self? {
+        let tokens = splitWhitespace(argument)
+        guard (2...4).contains(tokens.count) else { return nil }
+
+        let color: String?
+        let lengths: ArraySlice<String>
+        if tokens.count <= 3, isFilterLength(tokens[0], allowNegative: true),
+            isFilterLength(tokens[1], allowNegative: true),
+            tokens.count == 2 || isFilterLength(tokens[2], allowNegative: false)
+        {
+            color = nil
+            lengths = tokens[...]
+        } else if isFilterColor(tokens[0]) {
+            color = tokens[0]
+            lengths = tokens.dropFirst()
+        } else if isFilterColor(tokens[tokens.count - 1]) {
+            color = tokens[tokens.count - 1]
+            lengths = tokens.dropLast()
+        } else {
+            return nil
+        }
+
+        guard (2...3).contains(lengths.count) else { return nil }
+        let start = lengths.startIndex
+        let offsetX = lengths[start]
+        let offsetY = lengths[lengths.index(after: start)]
+        let blur = lengths.count == 3 ? lengths[lengths.index(start, offsetBy: 2)] : nil
+        guard isFilterLength(offsetX, allowNegative: true),
+            isFilterLength(offsetY, allowNegative: true),
+            blur.map({ isFilterLength($0, allowNegative: false) }) ?? true
+        else { return nil }
+
+        return .dropShadow(offsetX: offsetX, offsetY: offsetY, blur: blur, color: color)
     }
 }

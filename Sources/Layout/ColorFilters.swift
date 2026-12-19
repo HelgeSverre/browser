@@ -1,20 +1,69 @@
 import CSS
+import CoreGraphics
+import Graphics
 import simd
 
-/// Convert CSS filter functions to ordered transforms on premultiplied sRGB pixels.
-func colorFilters(_ source: String) -> [simd_float4x4]? {
-    CSSColorFilter.parse(source)?.map { filter in
+/// Convert CSS filter functions to ordered display-list operations.
+func filterOperations(
+    _ source: String,
+    lengths: CSSLength = CSSLength(fontSize: 16, viewport: .zero),
+    currentColor: Color = Color(0, 0, 0, 1)
+) -> [FilterOperation]? {
+    guard let parsed = CSSColorFilter.parse(source) else { return nil }
+    var operations: [FilterOperation] = []
+    operations.reserveCapacity(parsed.count)
+    for filter in parsed {
         switch filter {
-        case .brightness(let amount): brightness(amount)
-        case .contrast(let amount): contrast(amount)
-        case .grayscale(let amount): grayscale(amount)
-        case .hueRotate(let degrees): hueRotate(degrees)
-        case .invert(let amount): invert(amount)
-        case .opacity(let amount): opacity(amount)
-        case .saturate(let amount): saturate(amount)
-        case .sepia(let amount): sepia(amount)
+        case .brightness(let amount): operations.append(.colorMatrix(brightness(amount)))
+        case .contrast(let amount): operations.append(.colorMatrix(contrast(amount)))
+        case .grayscale(let amount): operations.append(.colorMatrix(grayscale(amount)))
+        case .hueRotate(let degrees): operations.append(.colorMatrix(hueRotate(degrees)))
+        case .invert(let amount): operations.append(.colorMatrix(invert(amount)))
+        case .opacity(let amount): operations.append(.colorMatrix(opacity(amount)))
+        case .saturate(let amount): operations.append(.colorMatrix(saturate(amount)))
+        case .sepia(let amount): operations.append(.colorMatrix(sepia(amount)))
+        case .blur(let lengthToken):
+            guard let radius = lengths.resolve(lengthToken, basis: 0) else { return nil }
+            operations.append(.blur(max(0, radius)))
+        case .dropShadow(let offsetXToken, let offsetYToken, let blurToken, let colorToken):
+            guard let dx = lengths.resolve(offsetXToken, basis: 0),
+                let dy = lengths.resolve(offsetYToken, basis: 0)
+            else { return nil }
+            let blur: Double
+            if let blurToken {
+                guard let resolved = lengths.resolve(blurToken, basis: 0) else { return nil }
+                blur = max(0, resolved)
+            } else {
+                blur = 0
+            }
+            let color: Color
+            if let colorToken {
+                if colorToken.lowercased() == "currentcolor" {
+                    color = currentColor
+                } else if let resolved = parseColor(colorToken) {
+                    color = resolved
+                } else {
+                    return nil
+                }
+            } else {
+                color = currentColor
+            }
+            operations.append(.dropShadow(offset: CGSize(width: dx, height: dy), blur: blur, color: color))
         }
     }
+    return operations
+}
+
+/// Convert color-only CSS filter functions to ordered transforms on premultiplied sRGB pixels.
+func colorFilters(_ source: String) -> [simd_float4x4]? {
+    guard let operations = filterOperations(source) else { return nil }
+    var matrices: [simd_float4x4] = []
+    matrices.reserveCapacity(operations.count)
+    for operation in operations {
+        guard case .colorMatrix(let matrix) = operation else { return nil }
+        matrices.append(matrix)
+    }
+    return matrices
 }
 
 private func brightness(_ amount: Float) -> simd_float4x4 {
