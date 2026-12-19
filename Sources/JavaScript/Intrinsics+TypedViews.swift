@@ -279,7 +279,7 @@ extension JSInterpreter {
         return object
     }
 
-    private func allocateTypedArray(_ kind: JSTypedElementKind, length: Int, prototype: JSObject) throws
+    func allocateTypedArray(_ kind: JSTypedElementKind, length: Int, prototype: JSObject) throws
         -> JSObject
     {
         let size = try kind.byteLength(for: length)
@@ -317,7 +317,7 @@ extension JSInterpreter {
         return try bufferSource(of: value, operation: operation)
     }
 
-    private func typedArray(of value: JSValue, operation: String) throws -> JSTypedArray {
+    func typedArray(of value: JSValue, operation: String) throws -> JSTypedArray {
         let object = try requireObject(value, operation)
         guard let view = object.typedArray else { throw JSError.type("\(operation) requires a typed array") }
         return view
@@ -604,6 +604,9 @@ extension JSInterpreter {
         method(typedArray, "from", 1) { interpreter, this, arguments, _ in
             try interpreter.typedArrayFrom(this, arguments)
         }
+        method(typedArray, "of", 0) { interpreter, this, arguments, _ in
+            try interpreter.typedArrayOf(this, arguments)
+        }
         defineSpeciesGetter(on: typedArray)
         let tag = makeBuiltin("get [Symbol.toStringTag]", 0) { _, this, _, _ in
             guard case .object(let object) = this, let view = object.typedArray else { return .undefined }
@@ -674,6 +677,7 @@ extension JSInterpreter {
         method(typedArrayPrototype, "subarray", 2) { interpreter, this, arguments, _ in
             try interpreter.typedArrayRange(this, arguments, copy: false)
         }
+        installTypedArrayMethods(typedArrayPrototype)
 
         constructor("DataView", 3, prototype: dataViewPrototype) {
             interpreter,
