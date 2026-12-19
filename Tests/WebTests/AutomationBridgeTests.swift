@@ -461,6 +461,101 @@ struct AutomationBridgeTests {
         await session.clearCookies()
         #expect(await session.allCookies().isEmpty)
     }
+
+    @Test func checkVisibilityAndIntersectionObserverAwaitPromise() async throws {
+        try await withTaskExecutorPreference(DocumentExecutor.shared) {
+            let session = BrowserSession()
+            let html = """
+                <!doctype html>
+                <html><head><style>
+                  #shown { width: 100px; height: 40px; }
+                  #none { display: none; }
+                  #contents { display: contents; }
+                  #hidden { visibility: hidden; width: 40px; height: 20px; }
+                  #zero { opacity: 0; width: 40px; height: 20px; }
+                </style></head><body>
+                  <div id="shown">Visible</div>
+                  <div id="none">None</div>
+                  <div id="contents"><span>Child</span></div>
+                  <div id="hidden">Hidden</div>
+                  <div id="zero">Zero</div>
+                </body></html>
+                """
+            let url = try #require(
+                URL(
+                    string:
+                        "data:text/html;charset=utf-8,\(html.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? "")"
+                )
+            )
+            let page = try await Page.loadAutomationPage(
+                url,
+                session: session,
+                viewport: LayoutViewport(size: CGSize(width: 640, height: 480), scale: 1),
+                waitingFor: .windowLoad()
+            )
+            defer { page.close() }
+
+            let vis = try await page.automationEvaluate(
+                expression: """
+                    (() => {
+                      const detached = document.createElement('div');
+                      return {
+                        shown: document.getElementById('shown').checkVisibility(),
+                        none: document.getElementById('none').checkVisibility(),
+                        contents: document.getElementById('contents').checkVisibility(),
+                        hiddenDefault: document.getElementById('hidden').checkVisibility(),
+                        hiddenCSS: document.getElementById('hidden').checkVisibility({ checkVisibilityCSS: true }),
+                        zeroDefault: document.getElementById('zero').checkVisibility(),
+                        zeroOpacity: document.getElementById('zero').checkVisibility({ checkOpacity: true }),
+                        detached: detached.checkVisibility()
+                      };
+                    })()
+                    """,
+                returnByValue: true,
+                session: session
+            )
+            #expect(vis.exceptionDetails == nil)
+            if case .object(let fields) = vis.result.value {
+                #expect(fields["shown"] == .bool(true))
+                #expect(fields["none"] == .bool(false))
+                #expect(fields["contents"] == .bool(false))
+                #expect(fields["hiddenDefault"] == .bool(true))
+                #expect(fields["hiddenCSS"] == .bool(false))
+                #expect(fields["zeroDefault"] == .bool(true))
+                #expect(fields["zeroOpacity"] == .bool(false))
+                #expect(fields["detached"] == .bool(false))
+            } else {
+                Issue.record("Expected object result from checkVisibility()")
+            }
+
+            let io = try await page.automationEvaluate(
+                expression: """
+                    new Promise(resolve => {
+                      const target = document.getElementById('shown');
+                      const observer = new IntersectionObserver(entries => {
+                        resolve(entries[0].intersectionRatio);
+                        observer.disconnect();
+                      });
+                      observer.observe(target);
+                    })
+                    """,
+                awaitPromise: true,
+                returnByValue: true,
+                session: session,
+                timeout: .seconds(5)
+            )
+            #expect(io.exceptionDetails == nil)
+            if case .double(let ratio) = io.result.value {
+                #expect(ratio > 0)
+            } else if case .int(let ratio) = io.result.value {
+                #expect(ratio > 0)
+            } else {
+                Issue.record(
+                    "Expected positive intersectionRatio, got \(String(describing: io.result.value))"
+                )
+            }
+        }
+    }
 }
 
 private final class AutomationStubProtocol: URLProtocol, @unchecked Sendable {

@@ -152,10 +152,14 @@ public struct HTTPDiscovery: Sendable {
     }
 
     public func handle(_ request: AutomationHTTPRequest) async -> AutomationHTTPResponse {
-        switch (request.method, request.path) {
+        let path =
+            request.path.count > 1 && request.path.hasSuffix("/")
+            ? String(request.path.dropLast())
+            : request.path
+        switch (request.method, path) {
         case ("GET", "/json/version"):
             return handleVersion()
-        case ("GET", "/json"), ("GET", "/json/"), ("GET", "/json/list"):
+        case ("GET", "/json"), ("GET", "/json/list"):
             return await handleList()
         case ("PUT", "/json/new"), ("GET", "/json/new"):
             return await handleNew(query: request.query)
@@ -164,12 +168,12 @@ public struct HTTPDiscovery: Sendable {
         case ("GET", "/status"):
             return handleStatus()
         default:
-            if request.method == "GET", request.path.hasPrefix("/json/activate/") {
-                let rawID = String(request.path.dropFirst("/json/activate/".count))
+            if request.method == "GET", path.hasPrefix("/json/activate/") {
+                let rawID = String(path.dropFirst("/json/activate/".count))
                 return await handleActivate(id: rawID.removingPercentEncoding ?? rawID)
             }
-            if request.method == "GET", request.path.hasPrefix("/json/close/") {
-                let rawID = String(request.path.dropFirst("/json/close/".count))
+            if request.method == "GET", path.hasPrefix("/json/close/") {
+                let rawID = String(path.dropFirst("/json/close/".count))
                 return await handleClose(id: rawID.removingPercentEncoding ?? rawID)
             }
             return .notFound()
