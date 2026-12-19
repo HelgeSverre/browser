@@ -1,7 +1,9 @@
 import CSS
+import CoreGraphics
 import DOM
 import Foundation
 import Graphics
+import simd
 
 /// One timeline per document. Replacing a layout tree does not restart its animations.
 /// A display list retains only the immutable effects and their start times.
@@ -18,117 +20,1356 @@ package final class DocumentTimeline {
         }
     }
 
-    private struct State {
-        weak var node: Node?
-        let opacity: Double
-        let effects: Effects?
+    package enum StyleTickImpact: Sendable, Equatable {
+        case none
+        case paint
+        case layout
     }
 
-    private struct Animation: Sendable {
-        let rule: OpacityAnimation
-        let start: Instant
-        let hold: Duration?
+    package enum AnimationEventKind: String, Sendable, Equatable {
+        case start = "animationstart"
+        case iteration = "animationiteration"
+        case end = "animationend"
+        case cancel = "animationcancel"
+    }
 
-        init(_ rule: OpacityAnimation, at now: Instant, matching previous: Animation?) {
-            self.rule = rule
-            let elapsed = previous.map { $0.hold ?? (now - $0.start) } ?? .zero
-            start = now - elapsed
-            hold = rule.paused ? elapsed : nil
+    package struct AnimationLifecycleEvent {
+        package let kind: AnimationEventKind
+        package let target: Node
+        package let animationName: String
+        package let elapsedTime: Double
+        package let pseudoElement: String
+
+        package init(
+            kind: AnimationEventKind,
+            target: Node,
+            animationName: String,
+            elapsedTime: Double,
+            pseudoElement: String
+        ) {
+            self.kind = kind
+            self.target = target
+            self.animationName = animationName
+            self.elapsedTime = elapsedTime
+            self.pseudoElement = pseudoElement
         }
+    }
+
+    package enum TransitionEventKind: String, Sendable, Equatable {
+        case run = "transitionrun"
+        case start = "transitionstart"
+        case end = "transitionend"
+        case cancel = "transitioncancel"
+    }
+
+    package struct TransitionLifecycleEvent {
+        package let kind: TransitionEventKind
+        package let target: Node
+        package let propertyName: String
+        package let elapsedTime: Double
+        package let pseudoElement: String
+
+        package init(
+            kind: TransitionEventKind,
+            target: Node,
+            propertyName: String,
+            elapsedTime: Double,
+            pseudoElement: String
+        ) {
+            self.kind = kind
+            self.target = target
+            self.propertyName = propertyName
+            self.elapsedTime = elapsedTime
+            self.pseudoElement = pseudoElement
+        }
+    }
+
+    package enum LifecycleEvent {
+        case animation(AnimationLifecycleEvent)
+        case transition(TransitionLifecycleEvent)
+    }
+
+    package struct AnimationHandle: Hashable, Sendable {
+        fileprivate let rawValue: UInt64
+    }
+
+    package enum AnimationPlayState: String, Sendable, Equatable {
+        case idle
+        case running
+        case paused
+        case finished
+    }
+
+    package enum ManagedAnimationKind: Sendable, Equatable {
+        case cssAnimation(name: String)
+        case cssTransition(property: String)
+        case webAnimation
+    }
+
+    package struct AnimationSnapshot {
+        package let handle: AnimationHandle
+        package let kind: ManagedAnimationKind
+        package let target: Node
+        package let pseudoElement: String
+        package let id: String
+        package let playState: AnimationPlayState
+        package let currentTime: Double?
+        package let startTime: Double?
+        package let playbackRate: Double
+        package let duration: Double
+        package let delay: Double
+        package let iterations: Double
+    }
+
+    // MARK: - Internal Constants
+
+    static let compositedTransformProperties: Set<String> = [
+        "transform", "translate", "rotate", "scale",
+    ]
+    static let compositedProperties: Set<String> = [
+        "opacity", "transform", "translate", "rotate", "scale",
+    ]
+    static let mainThreadPaintOnlyProperties: Set<String> = [
+        "accent-color", "background-attachment", "background-blend-mode", "background-clip",
+        "background-color", "background-image", "background-origin", "background-position",
+        "background-position-x", "background-position-y", "background-repeat", "background-size",
+        "border-bottom-color", "border-left-color", "border-right-color", "border-top-color",
+        "border-top-left-radius", "border-top-right-radius",
+        "border-bottom-right-radius", "border-bottom-left-radius",
+        "box-shadow", "caret-color", "clip-path", "cursor", "filter", "mix-blend-mode",
+        "opacity", "outline-color", "outline-offset", "outline-style", "outline-width",
+        "perspective", "perspective-origin", "pointer-events", "transform-origin",
+        "visibility", "z-index",
+    ]
+    private static let styleTickCadence: Duration = .milliseconds(16)
+
+    // MARK: - Timing Helpers
+
+    private static func safeAdd(_ seconds: Double, to base: Instant) -> Instant? {
+        guard seconds.isFinite, Int64(exactly: seconds.rounded(.towardZero)) != nil else { return nil }
+        return base + .seconds(seconds)
+    }
+
+    private static func formatPseudo(_ pseudo: String?) -> String {
+        guard let pseudo, !pseudo.isEmpty else { return "" }
+        return pseudo.hasPrefix("::") ? pseudo : "::\(pseudo)"
+    }
+
+    private static func formatOpacity(_ value: Double) -> String {
+        String(format: "%.6g", min(1, max(0, value)))
+    }
+
+    private static func snapBoundary(_ value: Double) -> Double {
+        let nearest = value.rounded()
+        if abs(value - nearest) < 1e-9 { return nearest }
+        return value
+    }
+
+    private static func hasEnded(elapsed: Double, end: Double) -> Bool {
+        elapsed >= end || (elapsed > 0 && end.isFinite && elapsed.nextUp == end)
+    }
+
+    private static func hasActiveTransitionDeclaration(_ style: [String: String]) -> Bool {
+        if let prop = style["transition-property"]?.trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased(),
+            prop == "none"
+        {
+            return false
+        }
+        func hasNonZeroTime(_ value: String?) -> Bool {
+            guard let value, !value.isEmpty else { return false }
+            for token in splitTopLevel(value, separator: ",") {
+                let trimmed = token.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                if trimmed.isEmpty || trimmed == "0s" || trimmed == "0ms" || trimmed == "0" { continue }
+                return true
+            }
+            return false
+        }
+        return hasNonZeroTime(style["transition-duration"]) || hasNonZeroTime(style["transition-delay"])
+    }
+
+    // MARK: - Sendable Effect Snapshots (retained by DisplayList)
+
+    private struct TimedAnimation: Sendable {
+        let rule: CSSAnimationEffect
+        let isWebAnimation: Bool
+        let startTime: Instant?
+        let holdTime: Double?
+        let playbackRate: Double
+        let isPaused: Bool
+        let isCanceled: Bool
+
+        var rawEnd: Double { rule.delay + rule.activeDuration }
 
         func elapsed(at time: Instant) -> Double {
-            (hold ?? (time - start)) / .seconds(1)
+            if let holdTime { return holdTime }
+            guard let startTime else { return 0 }
+            return ((time - startTime) / .seconds(1)) * playbackRate
+        }
+
+        func instant(forElapsed target: Double) -> Instant? {
+            guard !isPaused, !isCanceled, playbackRate != 0, let startTime, target.isFinite else {
+                return nil
+            }
+            return DocumentTimeline.safeAdd(target / playbackRate, to: startTime)
+        }
+
+        func needsFrameAndWake(at time: Instant) -> (needsFrame: Bool, wake: Instant?) {
+            guard !isPaused, !isCanceled, playbackRate != 0 else { return (false, nil) }
+            let t = elapsed(at: time)
+            let delay = rule.delay
+            let end = rawEnd
+            if playbackRate > 0 {
+                if DocumentTimeline.hasEnded(elapsed: t, end: end) { return (false, nil) }
+                if t < delay {
+                    return (false, instant(forElapsed: delay))
+                }
+                return (true, nil)
+            } else {
+                if t <= 0 { return (false, nil) }
+                if end.isFinite && t > end {
+                    return (false, instant(forElapsed: end))
+                }
+                return (true, nil)
+            }
+        }
+
+        var releaseInstant: Instant? {
+            guard !isCanceled else { return nil }
+            guard !isPaused, playbackRate != 0 else { return nil }
+            if playbackRate > 0 {
+                guard rule.fill != .forwards, rule.fill != .both else { return nil }
+                return instant(forElapsed: rawEnd)
+            } else {
+                guard rule.fill != .backwards, rule.fill != .both else { return nil }
+                return instant(forElapsed: 0)
+            }
         }
     }
 
-    private struct Transition: Sendable {
-        let rule: RunningOpacityTransition
-        let start: Instant
+    private struct TimedTransition: Sendable {
+        let rule: RunningCSSTransition
+        let startTime: Instant?
+        let holdTime: Double?
+        let playbackRate: Double
+        let isPaused: Bool
+        let isCanceled: Bool
 
-        func elapsed(at time: Instant) -> Double { (time - start) / .seconds(1) }
+        func elapsed(at time: Instant) -> Double {
+            if let holdTime { return holdTime }
+            guard let startTime else { return 0 }
+            return ((time - startTime) / .seconds(1)) * playbackRate
+        }
+
+        func instant(forElapsed target: Double) -> Instant? {
+            guard !isPaused, !isCanceled, playbackRate != 0, let startTime, target.isFinite else {
+                return nil
+            }
+            return DocumentTimeline.safeAdd(target / playbackRate, to: startTime)
+        }
+
+        func isActive(at time: Instant) -> Bool {
+            guard !isCanceled else { return false }
+            let t = elapsed(at: time)
+            if playbackRate < 0, t <= 0 { return false }
+            return rule.phase(elapsed: t) != .after
+        }
+
+        func needsFrameAndWake(at time: Instant) -> (needsFrame: Bool, wake: Instant?) {
+            guard !isPaused, !isCanceled, playbackRate != 0 else { return (false, nil) }
+            let t = elapsed(at: time)
+            if playbackRate > 0 {
+                if rule.phase(elapsed: t) == .after { return (false, nil) }
+                if t < rule.delay {
+                    return (false, instant(forElapsed: rule.delay))
+                }
+                return (true, nil)
+            } else {
+                if t <= 0 { return (false, nil) }
+                return (true, nil)
+            }
+        }
+
+        var releaseInstant: Instant? {
+            guard !isCanceled, !isPaused, playbackRate != 0 else { return nil }
+            return playbackRate > 0 ? instant(forElapsed: rule.releaseTime) : instant(forElapsed: 0)
+        }
     }
 
-    private final class Effects: Sendable {
+    private final class OpacityEffectSampler: Sendable {
         let underlying: Double
-        let animations: [Animation]
+        let cssAnimations: [TimedAnimation]
+        let webAnimations: [TimedAnimation]
         let suppressed: Bool
-        let transition: Transition?
+        let transition: TimedTransition?
 
-        init(underlying: Double, animations: [Animation], suppressed: Bool, transition: Transition?) {
+        init(
+            underlying: Double,
+            cssAnimations: [TimedAnimation],
+            webAnimations: [TimedAnimation],
+            suppressed: Bool,
+            transition: TimedTransition?
+        ) {
             self.underlying = underlying
-            self.animations = animations
+            self.cssAnimations = cssAnimations
+            self.webAnimations = webAnimations
             self.suppressed = suppressed
             self.transition = transition
         }
 
-        // Infinite effects and times outside the clock's range have no wakeup.
-        private func deadline(_ seconds: Double, from start: Instant) -> Instant? {
-            guard Int64(exactly: seconds.rounded(.towardZero)) != nil else { return nil }
-            return start + .seconds(seconds)
-        }
-
-        /// The group can be dropped when the last non-filling effect expires.
-        /// A declaration can mask all animations without removing their clocks.
         var release: Instant? {
-            var end = transition.flatMap { deadline($0.rule.releaseTime, from: $0.start) }
-            guard !suppressed else { return end }
-            for animation in animations {
-                guard let seconds = animation.rule.releaseTime,
-                    let time = deadline(seconds, from: animation.start)
-                else { return nil }
-                end = max(end ?? time, time)
+            var end: Instant?
+            if let transition {
+                guard let t = transition.releaseInstant else { return nil }
+                end = max(end ?? t, t)
+            }
+            if !suppressed {
+                for anim in cssAnimations {
+                    guard let t = anim.releaseInstant else { return nil }
+                    end = max(end ?? t, t)
+                }
+            }
+            for anim in webAnimations {
+                guard let t = anim.releaseInstant else { return nil }
+                end = max(end ?? t, t)
             }
             return end
         }
 
-        func animated(at time: Instant, base: Double, suppressed: Bool) -> OpacityFrame {
-            guard !suppressed else { return OpacityFrame(opacity: base, needsFrame: false) }
-            var opacity = base
+        func sample(at time: Instant) -> OpacityFrame {
+            var opacity = underlying
             var needsFrame = false
             var wake: Instant?
-            for animation in animations {
-                let elapsed = animation.elapsed(at: time)
-                let sample = animation.rule.sample(elapsed: elapsed, underlying: opacity)
+
+            // CSS Animations (suppressed if `!important` wins in cascade).
+            if !suppressed {
+                for anim in cssAnimations where !anim.isCanceled {
+                    let t = anim.elapsed(at: time)
+                    let sample = anim.rule.sampleOpacity(elapsed: t, underlying: opacity)
+                    if let value = sample.opacity {
+                        opacity = value
+                        if !sample.usesUnderlying {
+                            needsFrame = false
+                            wake = nil
+                        }
+                    }
+                    let schedule = anim.needsFrameAndWake(at: time)
+                    if schedule.needsFrame { needsFrame = true }
+                    if let w = schedule.wake { wake = min(wake ?? w, w) }
+                }
+            }
+
+            // CSS Transitions override CSS Animations (CSS Cascade 4).
+            if let transition, !transition.isCanceled {
+                let t = transition.elapsed(at: time)
+                if let eased = transition.rule.progress(elapsed: t),
+                    let from = normalizedComponent(transition.rule.from),
+                    let to = normalizedComponent(transition.rule.to)
+                {
+                    opacity = eased == 1 ? to : min(1, max(0, from + (to - from) * eased))
+                    let schedule = transition.needsFrameAndWake(at: time)
+                    needsFrame = schedule.needsFrame
+                    wake = schedule.wake
+                }
+            }
+
+            // Web Animations (Element.animate) layer on top.
+            for anim in webAnimations where !anim.isCanceled {
+                let t = anim.elapsed(at: time)
+                let sample = anim.rule.sampleOpacity(elapsed: t, underlying: opacity)
                 if let value = sample.opacity {
                     opacity = value
                     if !sample.usesUnderlying {
-                        // A replacement masks earlier animations until this one changes.
                         needsFrame = false
                         wake = nil
                     }
                 }
-                guard sample.needsFrame else { continue }
-                if elapsed < animation.rule.delay {
-                    if let start = deadline(animation.rule.delay, from: animation.start) {
-                        wake = min(wake ?? start, start)
-                    }
-                } else {
-                    needsFrame = true
-                }
+                let schedule = anim.needsFrameAndWake(at: time)
+                if schedule.needsFrame { needsFrame = true }
+                if let w = schedule.wake { wake = min(wake ?? w, w) }
             }
-            return OpacityFrame(opacity: opacity, needsFrame: needsFrame, wake: wake)
-        }
 
-        func sample(at time: Instant) -> OpacityFrame {
-            if let transition {
-                let elapsed = transition.elapsed(at: time)
-                if let opacity = transition.rule.sample(elapsed: elapsed).opacity {
-                    let delay = transition.rule.delay
-                    return OpacityFrame(
-                        opacity: opacity,
-                        needsFrame: elapsed >= delay,
-                        wake: elapsed < delay ? deadline(delay, from: transition.start) : nil
-                    )
-                }
-            }
-            return animated(at: time, base: underlying, suppressed: suppressed)
+            return OpacityFrame(opacity: opacity, needsFrame: needsFrame, wake: wake)
         }
     }
 
+    private final class TransformEffectSampler: Sendable {
+        let underlyingTranslate: String
+        let underlyingRotate: String
+        let underlyingScale: String
+        let underlyingTransform: String
+        let cssAnimations: [TimedAnimation]
+        let webAnimations: [TimedAnimation]
+        let suppressedProperties: Set<String>
+        let transitions: [String: TimedTransition]
+        let baseContext: CSSInterpolationContext
+        let hasIndividualTransformActivity: Bool
+
+        init(
+            underlyingTranslate: String,
+            underlyingRotate: String,
+            underlyingScale: String,
+            underlyingTransform: String,
+            cssAnimations: [TimedAnimation],
+            webAnimations: [TimedAnimation],
+            suppressedProperties: Set<String>,
+            transitions: [String: TimedTransition],
+            baseContext: CSSInterpolationContext
+        ) {
+            self.underlyingTranslate = underlyingTranslate
+            self.underlyingRotate = underlyingRotate
+            self.underlyingScale = underlyingScale
+            self.underlyingTransform = underlyingTransform
+            self.cssAnimations = cssAnimations
+            self.webAnimations = webAnimations
+            self.suppressedProperties = suppressedProperties
+            self.transitions = transitions
+            self.baseContext = baseContext
+
+            let individual: Set<String> = ["translate", "rotate", "scale"]
+            let staticIndividual =
+                underlyingTranslate != "none" || underlyingRotate != "none" || underlyingScale != "none"
+            let animatedIndividual =
+                !transitions.keys.filter { individual.contains($0) }.isEmpty
+                || cssAnimations.contains { !$0.rule.animatedProperties.isDisjoint(with: individual) }
+                || webAnimations.contains { !$0.rule.animatedProperties.isDisjoint(with: individual) }
+            hasIndividualTransformActivity = staticIndividual || animatedIndividual
+        }
+
+        var release: Instant? {
+            var end: Instant?
+            for transition in transitions.values {
+                guard let t = transition.releaseInstant else { return nil }
+                end = max(end ?? t, t)
+            }
+            for anim in cssAnimations {
+                let activeProps = anim.rule.animatedProperties
+                    .intersection(DocumentTimeline.compositedTransformProperties)
+                    .subtracting(suppressedProperties)
+                guard !activeProps.isEmpty else { continue }
+                guard let t = anim.releaseInstant else { return nil }
+                end = max(end ?? t, t)
+            }
+            for anim in webAnimations {
+                guard
+                    !anim.rule.animatedProperties
+                        .isDisjoint(with: DocumentTimeline.compositedTransformProperties)
+                else { continue }
+                guard let t = anim.releaseInstant else { return nil }
+                end = max(end ?? t, t)
+            }
+            return end
+        }
+
+        private func sampleStringProperty(
+            _ property: String,
+            underlying: String,
+            at time: Instant,
+            context: CSSInterpolationContext
+        ) -> (value: String, needsFrame: Bool, wake: Instant?) {
+            var value = underlying
+            var needsFrame = false
+            var wake: Instant?
+
+            if !suppressedProperties.contains(property) {
+                for anim in cssAnimations
+                where !anim.isCanceled && anim.rule.properties[property] != nil {
+                    let t = anim.elapsed(at: time)
+                    let sample = anim.rule.sampleProperty(
+                        property,
+                        elapsed: t,
+                        underlying: value,
+                        context: context
+                    )
+                    if let v = sample.value {
+                        value = v
+                        if !sample.usesUnderlying {
+                            needsFrame = false
+                            wake = nil
+                        }
+                    }
+                    let schedule = anim.needsFrameAndWake(at: time)
+                    if schedule.needsFrame { needsFrame = true }
+                    if let w = schedule.wake { wake = min(wake ?? w, w) }
+                }
+            }
+
+            if let transition = transitions[property], !transition.isCanceled {
+                let t = transition.elapsed(at: time)
+                let sample = transition.rule.sample(elapsed: t, context: context)
+                if let v = sample.value {
+                    value = v
+                    let schedule = transition.needsFrameAndWake(at: time)
+                    needsFrame = schedule.needsFrame
+                    wake = schedule.wake
+                }
+            }
+
+            for anim in webAnimations
+            where !anim.isCanceled && anim.rule.properties[property] != nil {
+                let t = anim.elapsed(at: time)
+                let sample = anim.rule.sampleProperty(
+                    property,
+                    elapsed: t,
+                    underlying: value,
+                    context: context
+                )
+                if let v = sample.value {
+                    value = v
+                    if !sample.usesUnderlying {
+                        needsFrame = false
+                        wake = nil
+                    }
+                }
+                let schedule = anim.needsFrameAndWake(at: time)
+                if schedule.needsFrame { needsFrame = true }
+                if let w = schedule.wake { wake = min(wake ?? w, w) }
+            }
+
+            return (value, needsFrame, wake)
+        }
+
+        /// Fast typed matrix path for `transform` avoiding CSS string round-trips.
+        private func sampleTransformMatrix(
+            at time: Instant,
+            context: CSSInterpolationContext
+        ) -> (matrix: simd_double4x4, needsFrame: Bool, wake: Instant?) {
+            var currentResult: TransformInterpolation.Result?
+            var currentText = underlyingTransform
+            var needsFrame = false
+            var wake: Instant?
+
+            func applyAnimation(_ anim: TimedAnimation) {
+                let t = anim.elapsed(at: time)
+                let timing = anim.rule.timingSample(elapsed: t)
+                let underlyingForAnim = currentResult?.cssText ?? currentText
+                let sample = anim.rule.sampleTransform(
+                    elapsed: t,
+                    underlying: underlyingForAnim,
+                    context: context
+                )
+                if timing.isFilling {
+                    if let result = sample.result {
+                        currentResult = result
+                    } else {
+                        currentResult = nil
+                        currentText = "none"
+                    }
+                    if !sample.usesUnderlying {
+                        needsFrame = false
+                        wake = nil
+                    }
+                }
+                let schedule = anim.needsFrameAndWake(at: time)
+                if schedule.needsFrame { needsFrame = true }
+                if let w = schedule.wake { wake = min(wake ?? w, w) }
+            }
+
+            if !suppressedProperties.contains("transform") {
+                for anim in cssAnimations
+                where !anim.isCanceled && anim.rule.properties["transform"] != nil {
+                    applyAnimation(anim)
+                }
+            }
+
+            if let transition = transitions["transform"], !transition.isCanceled {
+                let t = transition.elapsed(at: time)
+                if let eased = transition.rule.progress(elapsed: t) {
+                    if let result = TransformInterpolation.interpolate(
+                        from: transition.rule.from,
+                        to: transition.rule.to,
+                        progress: eased,
+                        context: context
+                    ) {
+                        currentResult = result
+                    } else {
+                        currentResult = nil
+                        currentText = "none"
+                    }
+                    let schedule = transition.needsFrameAndWake(at: time)
+                    needsFrame = schedule.needsFrame
+                    wake = schedule.wake
+                }
+            }
+
+            for anim in webAnimations
+            where !anim.isCanceled && anim.rule.properties["transform"] != nil {
+                applyAnimation(anim)
+            }
+
+            let matrix: simd_double4x4
+            if let currentResult {
+                matrix = currentResult.matrix
+            } else if currentText != "none", !currentText.isEmpty {
+                matrix =
+                    TransformInterpolation.composeMatrix(
+                        translate: nil,
+                        rotate: nil,
+                        scale: nil,
+                        transform: currentText,
+                        context: context
+                    ).matrix
+            } else {
+                matrix = matrix_identity_double4x4
+            }
+            return (matrix, needsFrame, wake)
+        }
+
+        func sample(at time: Instant, boxSize: CGSize) -> TransformFrame {
+            var context = baseContext
+            context.referenceBox = boxSize
+
+            let tSample = sampleTransformMatrix(at: time, context: context)
+            if !hasIndividualTransformActivity {
+                return TransformFrame(
+                    transform: Transform3D(tSample.matrix),
+                    needsFrame: tSample.needsFrame,
+                    wake: tSample.wake
+                )
+            }
+
+            let trSample = sampleStringProperty(
+                "translate",
+                underlying: underlyingTranslate,
+                at: time,
+                context: context
+            )
+            let roSample = sampleStringProperty(
+                "rotate",
+                underlying: underlyingRotate,
+                at: time,
+                context: context
+            )
+            let scSample = sampleStringProperty(
+                "scale",
+                underlying: underlyingScale,
+                at: time,
+                context: context
+            )
+
+            let individual = TransformInterpolation.composeMatrix(
+                translate: trSample.value,
+                rotate: roSample.value,
+                scale: scSample.value,
+                transform: nil,
+                context: context
+            ).matrix
+            let combined = individual * tSample.matrix
+
+            let needsFrame =
+                trSample.needsFrame || roSample.needsFrame || scSample.needsFrame || tSample.needsFrame
+            var wake = tSample.wake
+            for candidate in [trSample.wake, roSample.wake, scSample.wake].compactMap({ $0 }) {
+                wake = min(wake ?? candidate, candidate)
+            }
+            return TransformFrame(transform: Transform3D(combined), needsFrame: needsFrame, wake: wake)
+        }
+    }
+
+    // MARK: - Live Timeline State (document executor only)
+
+    private final class AnimationInstance {
+        let handle: AnimationHandle
+        let isWebAnimation: Bool
+        let creationOrder: UInt64
+        var rule: CSSAnimationEffect
+        var id: String
+        var startTime: Instant?
+        var holdTime: Double?
+        var playbackRate: Double = 1.0
+        var isPaused: Bool
+        var isCanceled: Bool = false
+        var hasExplicitPlayState: Bool = false
+        var lastCSSPaused: Bool
+
+        // CSS AnimationEvent tracking
+        var hasDispatchedStart: Bool = false
+        var lastIteration: Int = 0
+        var hasDispatchedEnd: Bool = false
+
+        init(
+            handle: AnimationHandle,
+            creationOrder: UInt64,
+            rule: CSSAnimationEffect,
+            isWebAnimation: Bool,
+            id: String = "",
+            at time: Instant
+        ) {
+            self.handle = handle
+            self.creationOrder = creationOrder
+            self.rule = rule
+            self.isWebAnimation = isWebAnimation
+            self.id = id
+            self.isPaused = rule.paused
+            self.lastCSSPaused = rule.paused
+            if rule.paused {
+                self.startTime = nil
+                self.holdTime = 0
+            } else {
+                self.startTime = time
+                self.holdTime = nil
+            }
+        }
+
+        var rawEnd: Double { rule.delay + rule.activeDuration }
+        var effectEnd: Double { max(0, rawEnd) }
+
+        func elapsed(at time: Instant) -> Double {
+            if let holdTime { return holdTime }
+            guard let startTime else { return 0 }
+            return ((time - startTime) / .seconds(1)) * playbackRate
+        }
+
+        func playState(at time: Instant) -> AnimationPlayState {
+            if isCanceled { return .idle }
+            if isPaused { return .paused }
+            let t = elapsed(at: time)
+            if playbackRate > 0, effectEnd.isFinite, DocumentTimeline.hasEnded(elapsed: t, end: effectEnd) {
+                return .finished
+            }
+            if playbackRate < 0, t <= 0 {
+                return .finished
+            }
+            return .running
+        }
+
+        func clampedCurrentTimeSeconds(at time: Instant) -> Double? {
+            guard !isCanceled else { return nil }
+            let t = elapsed(at: time)
+            if !isPaused {
+                if playbackRate > 0, effectEnd.isFinite, t >= effectEnd { return effectEnd }
+                if playbackRate < 0, t <= 0 { return 0 }
+            }
+            return t
+        }
+
+        func instant(forElapsed target: Double) -> Instant? {
+            guard !isPaused, !isCanceled, playbackRate != 0, let startTime, target.isFinite else {
+                return nil
+            }
+            return DocumentTimeline.safeAdd(target / playbackRate, to: startTime)
+        }
+
+        func timedSnapshot() -> TimedAnimation {
+            TimedAnimation(
+                rule: rule,
+                isWebAnimation: isWebAnimation,
+                startTime: startTime,
+                holdTime: holdTime,
+                playbackRate: playbackRate,
+                isPaused: isPaused,
+                isCanceled: isCanceled
+            )
+        }
+
+        func needsFrameAndWake(at time: Instant) -> (needsFrame: Bool, wake: Instant?) {
+            timedSnapshot().needsFrameAndWake(at: time)
+        }
+
+        func pause(at time: Instant) {
+            let current = clampedCurrentTimeSeconds(at: time) ?? 0
+            holdTime = current
+            startTime = nil
+            isPaused = true
+            isCanceled = false
+            hasExplicitPlayState = true
+        }
+
+        func play(at time: Instant) {
+            var current = isCanceled ? 0 : (clampedCurrentTimeSeconds(at: time) ?? 0)
+            if playbackRate > 0 {
+                if current < 0 || (effectEnd.isFinite && current >= effectEnd) {
+                    current = 0
+                    hasDispatchedStart = false
+                    hasDispatchedEnd = false
+                    lastIteration = 0
+                }
+            } else if playbackRate < 0 {
+                if current <= 0 || (effectEnd.isFinite && current > effectEnd) {
+                    current = effectEnd.isFinite ? effectEnd : 0
+                }
+            }
+            isPaused = false
+            isCanceled = false
+            hasExplicitPlayState = true
+            if playbackRate == 0 {
+                holdTime = current
+                startTime = nil
+            } else {
+                holdTime = nil
+                startTime = DocumentTimeline.safeAdd(-current / playbackRate, to: time) ?? time
+            }
+        }
+
+        func finish(at time: Instant) -> Bool {
+            guard playbackRate != 0 else { return false }
+            if playbackRate > 0, !effectEnd.isFinite { return false }
+            let target = playbackRate > 0 ? effectEnd : 0
+            holdTime = target
+            startTime = DocumentTimeline.safeAdd(-target / playbackRate, to: time)
+            isPaused = false
+            isCanceled = false
+            hasExplicitPlayState = true
+            return true
+        }
+
+        func setCurrentTime(_ ms: Double?, at time: Instant) {
+            guard let ms else {
+                holdTime = nil
+                startTime = nil
+                isCanceled = true
+                return
+            }
+            let sec = ms / 1000.0
+            isCanceled = false
+            hasExplicitPlayState = true
+            if isPaused || playbackRate == 0 {
+                holdTime = sec
+                startTime = nil
+            } else {
+                holdTime = nil
+                startTime = DocumentTimeline.safeAdd(-sec / playbackRate, to: time) ?? time
+            }
+        }
+
+        func setStartTime(_ ms: Double?, origin: Instant, at time: Instant) {
+            guard let ms else {
+                let current = clampedCurrentTimeSeconds(at: time) ?? 0
+                holdTime = current
+                startTime = nil
+                isPaused = true
+                hasExplicitPlayState = true
+                return
+            }
+            startTime = DocumentTimeline.safeAdd(ms / 1000.0, to: origin) ?? origin
+            holdTime = nil
+            isPaused = false
+            isCanceled = false
+            hasExplicitPlayState = true
+        }
+
+        func setPlaybackRate(_ rate: Double, at time: Instant) {
+            let current = clampedCurrentTimeSeconds(at: time) ?? 0
+            playbackRate = rate
+            if !isPaused && !isCanceled {
+                if rate == 0 {
+                    holdTime = current
+                    startTime = nil
+                } else {
+                    holdTime = nil
+                    startTime = DocumentTimeline.safeAdd(-current / rate, to: time) ?? time
+                }
+            }
+        }
+
+        func snapshot(target: Node, pseudo: String, origin: Instant, at time: Instant) -> AnimationSnapshot {
+            let state = playState(at: time)
+            let curMs = clampedCurrentTimeSeconds(at: time).map { $0 * 1000.0 }
+            let startMs: Double? =
+                (isPaused || isCanceled)
+                ? nil
+                : startTime.map { (($0 - origin) / .seconds(1)) * 1000.0 }
+            return AnimationSnapshot(
+                handle: handle,
+                kind: isWebAnimation ? .webAnimation : .cssAnimation(name: rule.name),
+                target: target,
+                pseudoElement: pseudo,
+                id: id,
+                playState: state,
+                currentTime: curMs,
+                startTime: startMs,
+                playbackRate: playbackRate,
+                duration: rule.duration * 1000.0,
+                delay: rule.delay * 1000.0,
+                iterations: rule.iterations
+            )
+        }
+    }
+
+    private final class TransitionInstance {
+        let handle: AnimationHandle
+        let creationOrder: UInt64
+        var rule: RunningCSSTransition
+        var id: String = ""
+        var startTime: Instant?
+        var holdTime: Double?
+        var playbackRate: Double = 1.0
+        var isPaused: Bool = false
+        var isCanceled: Bool = false
+
+        // CSS TransitionEvent tracking
+        var hasDispatchedRun: Bool = false
+        var hasDispatchedStart: Bool = false
+        var hasDispatchedEnd: Bool = false
+
+        init(handle: AnimationHandle, creationOrder: UInt64, rule: RunningCSSTransition, at time: Instant) {
+            self.handle = handle
+            self.creationOrder = creationOrder
+            self.rule = rule
+            self.startTime = time
+        }
+
+        var effectEnd: Double { max(0, rule.releaseTime) }
+
+        func elapsed(at time: Instant) -> Double {
+            if let holdTime { return holdTime }
+            guard let startTime else { return 0 }
+            return ((time - startTime) / .seconds(1)) * playbackRate
+        }
+
+        func playState(at time: Instant) -> AnimationPlayState {
+            if isCanceled { return .idle }
+            if isPaused { return .paused }
+            let t = elapsed(at: time)
+            if playbackRate > 0, DocumentTimeline.hasEnded(elapsed: t, end: effectEnd) {
+                return .finished
+            }
+            if playbackRate < 0, t <= 0 { return .finished }
+            return .running
+        }
+
+        func clampedCurrentTimeSeconds(at time: Instant) -> Double? {
+            guard !isCanceled else { return nil }
+            let t = elapsed(at: time)
+            if !isPaused {
+                if playbackRate > 0, t >= effectEnd { return effectEnd }
+                if playbackRate < 0, t <= 0 { return 0 }
+            }
+            return t
+        }
+
+        func instant(forElapsed target: Double) -> Instant? {
+            guard !isPaused, !isCanceled, playbackRate != 0, let startTime, target.isFinite else {
+                return nil
+            }
+            return DocumentTimeline.safeAdd(target / playbackRate, to: startTime)
+        }
+
+        func timedSnapshot() -> TimedTransition {
+            TimedTransition(
+                rule: rule,
+                startTime: startTime,
+                holdTime: holdTime,
+                playbackRate: playbackRate,
+                isPaused: isPaused,
+                isCanceled: isCanceled
+            )
+        }
+
+        func pause(at time: Instant) {
+            holdTime = clampedCurrentTimeSeconds(at: time) ?? 0
+            startTime = nil
+            isPaused = true
+            isCanceled = false
+        }
+
+        func play(at time: Instant) {
+            var current = isCanceled ? 0 : (clampedCurrentTimeSeconds(at: time) ?? 0)
+            if playbackRate > 0 && (current < 0 || current >= effectEnd) {
+                current = 0
+                hasDispatchedStart = false
+                hasDispatchedEnd = false
+            } else if playbackRate < 0 && (current <= 0 || current > effectEnd) {
+                current = effectEnd
+            }
+            isPaused = false
+            isCanceled = false
+            if playbackRate == 0 {
+                holdTime = current
+                startTime = nil
+            } else {
+                holdTime = nil
+                startTime = DocumentTimeline.safeAdd(-current / playbackRate, to: time) ?? time
+            }
+        }
+
+        func finish(at time: Instant) -> Bool {
+            guard playbackRate != 0 else { return false }
+            let target = playbackRate > 0 ? effectEnd : 0
+            holdTime = target
+            startTime = DocumentTimeline.safeAdd(-target / playbackRate, to: time)
+            isPaused = false
+            isCanceled = false
+            return true
+        }
+
+        func setCurrentTime(_ ms: Double?, at time: Instant) {
+            guard let ms else {
+                holdTime = nil
+                startTime = nil
+                isCanceled = true
+                return
+            }
+            let sec = ms / 1000.0
+            isCanceled = false
+            if isPaused || playbackRate == 0 {
+                holdTime = sec
+                startTime = nil
+            } else {
+                holdTime = nil
+                startTime = DocumentTimeline.safeAdd(-sec / playbackRate, to: time) ?? time
+            }
+        }
+
+        func setStartTime(_ ms: Double?, origin: Instant, at time: Instant) {
+            guard let ms else {
+                holdTime = clampedCurrentTimeSeconds(at: time) ?? 0
+                startTime = nil
+                isPaused = true
+                return
+            }
+            startTime = DocumentTimeline.safeAdd(ms / 1000.0, to: origin) ?? origin
+            holdTime = nil
+            isPaused = false
+            isCanceled = false
+        }
+
+        func setPlaybackRate(_ rate: Double, at time: Instant) {
+            let current = clampedCurrentTimeSeconds(at: time) ?? 0
+            playbackRate = rate
+            if !isPaused && !isCanceled {
+                if rate == 0 {
+                    holdTime = current
+                    startTime = nil
+                } else {
+                    holdTime = nil
+                    startTime = DocumentTimeline.safeAdd(-current / rate, to: time) ?? time
+                }
+            }
+        }
+
+        func snapshot(target: Node, pseudo: String, origin: Instant, at time: Instant) -> AnimationSnapshot {
+            let state = playState(at: time)
+            let curMs = clampedCurrentTimeSeconds(at: time).map { $0 * 1000.0 }
+            let startMs: Double? =
+                (isPaused || isCanceled)
+                ? nil
+                : startTime.map { (($0 - origin) / .seconds(1)) * 1000.0 }
+            return AnimationSnapshot(
+                handle: handle,
+                kind: .cssTransition(property: rule.property),
+                target: target,
+                pseudoElement: pseudo,
+                id: id,
+                playState: state,
+                currentTime: curMs,
+                startTime: startMs,
+                playbackRate: playbackRate,
+                duration: rule.duration * 1000.0,
+                delay: rule.delay * 1000.0,
+                iterations: 1
+            )
+        }
+    }
+
+    private final class State {
+        weak var node: Node?
+        let pseudo: String?
+        var baseStyle: [String: String]
+        var importantProperties: Set<String>
+        var cssAnimations: [AnimationInstance]
+        var webAnimations: [AnimationInstance]
+        var transitions: [String: TransitionInstance]
+        var context: CSSInterpolationContext
+        var isInlineContainer: Bool = false
+
+        init(
+            node: Node,
+            pseudo: String?,
+            baseStyle: [String: String],
+            importantProperties: Set<String> = [],
+            cssAnimations: [AnimationInstance] = [],
+            webAnimations: [AnimationInstance] = [],
+            transitions: [String: TransitionInstance] = [:],
+            context: CSSInterpolationContext = .init()
+        ) {
+            self.node = node
+            self.pseudo = pseudo
+            self.baseStyle = baseStyle
+            self.importantProperties = importantProperties
+            self.cssAnimations = cssAnimations
+            self.webAnimations = webAnimations
+            self.transitions = transitions
+            self.context = context
+        }
+
+        var hasAnyEffects: Bool {
+            !cssAnimations.isEmpty || !webAnimations.isEmpty || !transitions.isEmpty
+        }
+
+        /// All properties touched by any non-canceled animation or transition on this state.
+        func activeAnimatedProperties(includeSuppressed: Bool = false) -> Set<String> {
+            var props = Set<String>()
+            for anim in cssAnimations where !anim.isCanceled {
+                if includeSuppressed {
+                    props.formUnion(anim.rule.animatedProperties)
+                } else {
+                    props.formUnion(anim.rule.animatedProperties.subtracting(importantProperties))
+                }
+            }
+            for (prop, tr) in transitions where !tr.isCanceled {
+                props.insert(prop)
+            }
+            for anim in webAnimations where !anim.isCanceled {
+                props.formUnion(anim.rule.animatedProperties)
+            }
+            return props
+        }
+
+        func opacitySampler() -> OpacityEffectSampler? {
+            let cssOp = cssAnimations.filter { !$0.isCanceled && $0.rule.properties["opacity"] != nil }
+                .map { $0.timedSnapshot() }
+            let webOp = webAnimations.filter { !$0.isCanceled && $0.rule.properties["opacity"] != nil }
+                .map { $0.timedSnapshot() }
+            let trOp = transitions["opacity"].flatMap { $0.isCanceled ? nil : $0.timedSnapshot() }
+            let suppressed = importantProperties.contains("opacity")
+            let hasActiveCSS = !suppressed && !cssOp.isEmpty
+            guard hasActiveCSS || trOp != nil || !webOp.isEmpty else { return nil }
+            let underlying = baseStyle["opacity"].flatMap(normalizedComponent) ?? 1
+            return OpacityEffectSampler(
+                underlying: underlying,
+                cssAnimations: cssOp,
+                webAnimations: webOp,
+                suppressed: suppressed,
+                transition: trOp
+            )
+        }
+
+        func transformSampler() -> TransformEffectSampler? {
+            let tProps = DocumentTimeline.compositedTransformProperties
+            let cssTr = cssAnimations.filter {
+                !$0.isCanceled && !$0.rule.animatedProperties.isDisjoint(with: tProps)
+            }.map { $0.timedSnapshot() }
+            let webTr = webAnimations.filter {
+                !$0.isCanceled && !$0.rule.animatedProperties.isDisjoint(with: tProps)
+            }.map { $0.timedSnapshot() }
+            var trMap: [String: TimedTransition] = [:]
+            for prop in tProps {
+                if let tr = transitions[prop], !tr.isCanceled {
+                    trMap[prop] = tr.timedSnapshot()
+                }
+            }
+            let hasActiveCSS = cssTr.contains {
+                !$0.rule.animatedProperties.intersection(tProps).subtracting(importantProperties).isEmpty
+            }
+            guard hasActiveCSS || !trMap.isEmpty || !webTr.isEmpty else { return nil }
+            return TransformEffectSampler(
+                underlyingTranslate: baseStyle["translate"] ?? "none",
+                underlyingRotate: baseStyle["rotate"] ?? "none",
+                underlyingScale: baseStyle["scale"] ?? "none",
+                underlyingTransform: baseStyle["transform"] ?? "none",
+                cssAnimations: cssTr,
+                webAnimations: webTr,
+                suppressedProperties: importantProperties.intersection(tProps),
+                transitions: trMap,
+                baseContext: context
+            )
+        }
+
+        func samplePropertyValue(
+            _ property: String,
+            at time: Instant,
+            base: String,
+            suppressed: Bool,
+            context: CSSInterpolationContext,
+            includeTransitions: Bool = true
+        ) -> (value: String?, needsFrame: Bool, wake: Instant?) {
+            var current = base
+            var produced: String?
+            var needsFrame = false
+            var wake: Instant?
+
+            if !suppressed {
+                for anim in cssAnimations where !anim.isCanceled && anim.rule.properties[property] != nil {
+                    let t = anim.elapsed(at: time)
+                    let sample = anim.rule.sampleProperty(
+                        property,
+                        elapsed: t,
+                        underlying: current,
+                        context: context
+                    )
+                    if let v = sample.value {
+                        current = v
+                        produced = v
+                        if !sample.usesUnderlying {
+                            needsFrame = false
+                            wake = nil
+                        }
+                    }
+                    let schedule = anim.needsFrameAndWake(at: time)
+                    if schedule.needsFrame { needsFrame = true }
+                    if let w = schedule.wake { wake = min(wake ?? w, w) }
+                }
+            }
+
+            if includeTransitions, let tr = transitions[property], !tr.isCanceled {
+                let t = tr.elapsed(at: time)
+                let sample = tr.rule.sample(elapsed: t, context: context)
+                if let v = sample.value {
+                    current = v
+                    produced = v
+                    let schedule = tr.timedSnapshot().needsFrameAndWake(at: time)
+                    needsFrame = schedule.needsFrame
+                    wake = schedule.wake
+                }
+            }
+
+            for anim in webAnimations where !anim.isCanceled && anim.rule.properties[property] != nil {
+                let t = anim.elapsed(at: time)
+                let sample = anim.rule.sampleProperty(
+                    property,
+                    elapsed: t,
+                    underlying: current,
+                    context: context
+                )
+                if let v = sample.value {
+                    current = v
+                    produced = v
+                    if !sample.usesUnderlying {
+                        needsFrame = false
+                        wake = nil
+                    }
+                }
+                let schedule = anim.needsFrameAndWake(at: time)
+                if schedule.needsFrame { needsFrame = true }
+                if let w = schedule.wake { wake = min(wake ?? w, w) }
+            }
+
+            return (produced, needsFrame, wake)
+        }
+
+        /// Sample main-thread animated overrides (all non-composited properties) at `time`.
+        func sampleMainThreadOverrides(at time: Instant) -> (
+            overrides: [String: String],
+            needsFrame: Bool,
+            wake: Instant?,
+            earliestFiniteEnd: Instant?,
+            affectsLayout: Bool
+        ) {
+            let props = activeAnimatedProperties().subtracting(DocumentTimeline.compositedProperties)
+            guard !props.isEmpty else { return ([:], false, nil, nil, false) }
+
+            var ctx = context
+            var overrides: [String: String] = [:]
+            var needsFrame = false
+            var wake: Instant?
+            var affectsLayout = false
+
+            // Sample `color` first so `currentcolor` resolves against live animated `color`.
+            var ordered: [String] = []
+            if props.contains("color") { ordered.append("color") }
+            for prop in props where prop != "color" { ordered.append(prop) }
+
+            for prop in ordered {
+                let base = baseStyle[prop] ?? CSSInterpolation.initialValue(for: prop)
+                let sample = samplePropertyValue(
+                    prop,
+                    at: time,
+                    base: base,
+                    suppressed: importantProperties.contains(prop),
+                    context: ctx
+                )
+                if let value = sample.value {
+                    overrides[prop] = value
+                    if prop == "color", let parsed = parseColor(value) {
+                        ctx.currentColor = parsed
+                    }
+                }
+                if sample.needsFrame {
+                    needsFrame = true
+                    if isInlineContainer || !DocumentTimeline.mainThreadPaintOnlyProperties.contains(prop) {
+                        affectsLayout = true
+                    }
+                }
+                if let w = sample.wake {
+                    wake = min(wake ?? w, w)
+                }
+            }
+
+            // Compute earliest finite active end among running main-thread animations/transitions
+            // so the 60Hz tick lands precisely on the final frame.
+            var earliestEnd: Instant?
+            if needsFrame {
+                for anim in cssAnimations where !anim.isCanceled && !anim.isPaused && anim.playbackRate != 0 {
+                    let mtProps = anim.rule.animatedProperties
+                        .subtracting(DocumentTimeline.compositedProperties)
+                        .subtracting(importantProperties)
+                    guard !mtProps.isEmpty else { continue }
+                    let target = anim.playbackRate > 0 ? anim.rawEnd : 0
+                    if let end = anim.instant(forElapsed: target), end > time {
+                        earliestEnd = min(earliestEnd ?? end, end)
+                    }
+                }
+                for anim in webAnimations where !anim.isCanceled && !anim.isPaused && anim.playbackRate != 0 {
+                    guard
+                        !anim.rule.animatedProperties.subtracting(DocumentTimeline.compositedProperties)
+                            .isEmpty
+                    else { continue }
+                    let target = anim.playbackRate > 0 ? anim.rawEnd : 0
+                    if let end = anim.instant(forElapsed: target), end > time {
+                        earliestEnd = min(earliestEnd ?? end, end)
+                    }
+                }
+                for (prop, tr) in transitions
+                where !DocumentTimeline.compositedProperties.contains(prop) && !tr.isCanceled && !tr.isPaused
+                    && tr.playbackRate != 0
+                {
+                    let target = tr.playbackRate > 0 ? tr.rule.releaseTime : 0
+                    if let end = tr.instant(forElapsed: target), end > time {
+                        earliestEnd = min(earliestEnd ?? end, end)
+                    }
+                }
+            }
+
+            return (overrides, needsFrame, wake, earliestEnd, affectsLayout)
+        }
+    }
+
+    // MARK: - Stored Properties
+
     private let now: @Sendable () -> Instant
+    private let origin: Instant
     private var states = [Target: State]()
+    private var nextHandleID: UInt64 = 1
+    private var nextCreationOrder: UInt64 = 1
+    private var pendingEvents: [LifecycleEvent] = []
     private var nextRelease: Instant?
+    private var pendingStyleTickImpact: StyleTickImpact = .none
+    var needsBoxSync: Bool = false
+
     package private(set) var nextPaintDeadline: ContinuousClock.Instant?
+    package private(set) var nextStyleTick: ContinuousClock.Instant?
+    package private(set) var nextLifecycleEventDeadline: ContinuousClock.Instant?
+
+    package var nextDeadline: ContinuousClock.Instant? {
+        [nextPaintDeadline, nextStyleTick, nextLifecycleEventDeadline].compactMap { $0 }.min()
+    }
+
+    package var currentTime: Double {
+        (now() - origin) / .milliseconds(1)
+    }
+
+    package init(
+        now: @escaping @Sendable () -> ContinuousClock.Instant = { .now },
+        origin: ContinuousClock.Instant? = nil
+    ) {
+        self.now = now
+        self.origin = origin ?? now()
+    }
+
+    private func allocateHandle() -> AnimationHandle {
+        let id = nextHandleID
+        nextHandleID &+= 1
+        return AnimationHandle(rawValue: id)
+    }
+
+    private func allocateCreationOrder() -> UInt64 {
+        let order = nextCreationOrder
+        nextCreationOrder &+= 1
+        return order
+    }
+
+    // MARK: - Paint & Tick Scheduling
 
     func didPaint(_ list: DisplayList) {
         nextPaintDeadline = nextRelease == nil ? nil : list.nextAnimationRelease
@@ -138,76 +1379,615 @@ package final class DocumentTimeline {
     /// when it paints, even when the document has no JavaScript event loop.
     package func requestRepaint() { nextPaintDeadline = nil }
 
-    package init(now: @escaping @Sendable () -> ContinuousClock.Instant = { .now }) {
-        self.now = now
+    /// Consume a due main-thread style tick, recomputing the next cadence or
+    /// delay wake deadline, and report whether layout or paint-only refresh is needed.
+    package func consumeStyleTick() -> StyleTickImpact {
+        let time = now()
+        if let tick = nextStyleTick, tick > time {
+            return .none
+        }
+        var hasActive = false
+        var affectsLayout = false
+        var earliestWake: Instant?
+        var earliestEnd: Instant?
+
+        for state in states.values where state.node != nil && state.hasAnyEffects {
+            let sample = state.sampleMainThreadOverrides(at: time)
+            if sample.needsFrame {
+                hasActive = true
+                if sample.affectsLayout { affectsLayout = true }
+                if let end = sample.earliestFiniteEnd {
+                    earliestEnd = min(earliestEnd ?? end, end)
+                }
+            }
+            if let w = sample.wake {
+                earliestWake = min(earliestWake ?? w, w)
+            }
+        }
+
+        let impact: StyleTickImpact
+        if hasActive {
+            impact = affectsLayout ? .layout : .paint
+            let cadence = time + Self.styleTickCadence
+            nextStyleTick = earliestEnd.map { min(cadence, $0) } ?? cadence
+            needsBoxSync = true
+        } else if let wake = earliestWake {
+            // Delay expired or waiting for a later delay. Apply any finished/filling values now.
+            impact = pendingStyleTickImpact != .none ? pendingStyleTickImpact : .paint
+            nextStyleTick = wake
+            needsBoxSync = true
+        } else if nextStyleTick != nil {
+            // Main-thread animation just reached its end instant.
+            impact = pendingStyleTickImpact != .none ? pendingStyleTickImpact : .layout
+            nextStyleTick = nil
+            needsBoxSync = true
+        } else {
+            impact = .none
+        }
+        pendingStyleTickImpact = hasActive ? impact : .none
+        return impact
     }
+
+    private func recomputeStyleTick(at time: Instant) {
+        var hasActive = false
+        var affectsLayout = false
+        var earliestWake: Instant?
+        var earliestEnd: Instant?
+
+        for state in states.values where state.node != nil && state.hasAnyEffects {
+            let sample = state.sampleMainThreadOverrides(at: time)
+            if sample.needsFrame {
+                hasActive = true
+                if sample.affectsLayout { affectsLayout = true }
+                if let end = sample.earliestFiniteEnd {
+                    earliestEnd = min(earliestEnd ?? end, end)
+                }
+            }
+            if let w = sample.wake {
+                earliestWake = min(earliestWake ?? w, w)
+            }
+        }
+
+        if hasActive {
+            let cadence = time + Self.styleTickCadence
+            nextStyleTick = earliestEnd.map { min(cadence, $0) } ?? cadence
+            pendingStyleTickImpact = affectsLayout ? .layout : .paint
+        } else {
+            nextStyleTick = earliestWake
+            pendingStyleTickImpact = earliestWake != nil ? .layout : .none
+        }
+    }
+
+    // MARK: - Lifecycle Events
+
+    private func advanceEvents(for state: State, at time: Instant) {
+        guard let node = state.node else { return }
+        let pseudo = Self.formatPseudo(state.pseudo)
+
+        for tr in state.transitions.values where !tr.isCanceled && !tr.hasDispatchedEnd {
+            let elapsed = tr.elapsed(at: time)
+            if elapsed >= tr.rule.delay {
+                if !tr.hasDispatchedStart {
+                    tr.hasDispatchedStart = true
+                    pendingEvents.append(
+                        .transition(
+                            TransitionLifecycleEvent(
+                                kind: .start,
+                                target: node,
+                                propertyName: tr.rule.property,
+                                elapsedTime: tr.rule.startEventElapsedTime(),
+                                pseudoElement: pseudo
+                            )
+                        )
+                    )
+                }
+                if tr.rule.phase(elapsed: elapsed) == .after {
+                    tr.hasDispatchedEnd = true
+                    pendingEvents.append(
+                        .transition(
+                            TransitionLifecycleEvent(
+                                kind: .end,
+                                target: node,
+                                propertyName: tr.rule.property,
+                                elapsedTime: tr.rule.endEventElapsedTime(),
+                                pseudoElement: pseudo
+                            )
+                        )
+                    )
+                }
+            }
+        }
+
+        for anim in state.cssAnimations where !anim.isCanceled && !anim.hasDispatchedEnd {
+            let elapsed = anim.elapsed(at: time)
+            let delay = anim.rule.delay
+            let activeDur = anim.rule.activeDuration
+            let end = delay + activeDur
+            guard elapsed >= delay else { continue }
+
+            if activeDur == 0 {
+                if !anim.hasDispatchedStart {
+                    anim.hasDispatchedStart = true
+                    pendingEvents.append(
+                        .animation(
+                            AnimationLifecycleEvent(
+                                kind: .start,
+                                target: node,
+                                animationName: anim.rule.name,
+                                elapsedTime: anim.rule.startEventElapsedTime(),
+                                pseudoElement: pseudo
+                            )
+                        )
+                    )
+                }
+                if !anim.hasDispatchedEnd {
+                    anim.hasDispatchedEnd = true
+                    pendingEvents.append(
+                        .animation(
+                            AnimationLifecycleEvent(
+                                kind: .end,
+                                target: node,
+                                animationName: anim.rule.name,
+                                elapsedTime: anim.rule.endEventElapsedTime(),
+                                pseudoElement: pseudo
+                            )
+                        )
+                    )
+                }
+                continue
+            }
+
+            let endedNow = Self.hasEnded(elapsed: elapsed, end: end)
+            if !anim.hasDispatchedStart {
+                anim.hasDispatchedStart = true
+                let startElapsed = anim.rule.startEventElapsedTime()
+                pendingEvents.append(
+                    .animation(
+                        AnimationLifecycleEvent(
+                            kind: .start,
+                            target: node,
+                            animationName: anim.rule.name,
+                            elapsedTime: startElapsed,
+                            pseudoElement: pseudo
+                        )
+                    )
+                )
+                if anim.rule.duration > 0 {
+                    anim.lastIteration = Int(floor(Self.snapBoundary(startElapsed / anim.rule.duration)))
+                }
+            }
+
+            if endedNow {
+                anim.hasDispatchedEnd = true
+                pendingEvents.append(
+                    .animation(
+                        AnimationLifecycleEvent(
+                            kind: .end,
+                            target: node,
+                            animationName: anim.rule.name,
+                            elapsedTime: anim.rule.endEventElapsedTime(),
+                            pseudoElement: pseudo
+                        )
+                    )
+                )
+            } else if anim.rule.duration > 0 {
+                let activeElapsed = max(0, elapsed - delay)
+                let currentIter = Int(floor(Self.snapBoundary(activeElapsed / anim.rule.duration)))
+                if currentIter > anim.lastIteration {
+                    anim.lastIteration = currentIter
+                    pendingEvents.append(
+                        .animation(
+                            AnimationLifecycleEvent(
+                                kind: .iteration,
+                                target: node,
+                                animationName: anim.rule.name,
+                                elapsedTime: anim.rule.iterationEventElapsedTime(
+                                    iteration: Double(currentIter)
+                                ),
+                                pseudoElement: pseudo
+                            )
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    private func cancelAnimation(_ anim: AnimationInstance, on node: Node?, pseudo: String?, at time: Instant)
+    {
+        guard !anim.isWebAnimation, !anim.isCanceled, !anim.hasDispatchedEnd else {
+            anim.isCanceled = true
+            return
+        }
+        // If already in the active phase before cancellation, fire start first if not yet emitted.
+        if let node {
+            let elapsed = anim.elapsed(at: time)
+            let formatted = Self.formatPseudo(pseudo)
+            if !anim.hasDispatchedStart, elapsed >= anim.rule.delay {
+                anim.hasDispatchedStart = true
+                pendingEvents.append(
+                    .animation(
+                        AnimationLifecycleEvent(
+                            kind: .start,
+                            target: node,
+                            animationName: anim.rule.name,
+                            elapsedTime: anim.rule.startEventElapsedTime(),
+                            pseudoElement: formatted
+                        )
+                    )
+                )
+            }
+            if anim.hasDispatchedStart, !anim.hasDispatchedEnd {
+                pendingEvents.append(
+                    .animation(
+                        AnimationLifecycleEvent(
+                            kind: .cancel,
+                            target: node,
+                            animationName: anim.rule.name,
+                            elapsedTime: anim.rule.cancelEventElapsedTime(elapsed: elapsed),
+                            pseudoElement: formatted
+                        )
+                    )
+                )
+            }
+        }
+        anim.isCanceled = true
+    }
+
+    private func cancelTransition(_ tr: TransitionInstance, on node: Node?, pseudo: String?, at time: Instant)
+    {
+        guard !tr.isCanceled, !tr.hasDispatchedEnd else {
+            tr.isCanceled = true
+            return
+        }
+        if let node {
+            let elapsed = tr.elapsed(at: time)
+            let formatted = Self.formatPseudo(pseudo)
+            if !tr.hasDispatchedStart, elapsed >= tr.rule.delay {
+                tr.hasDispatchedStart = true
+                pendingEvents.append(
+                    .transition(
+                        TransitionLifecycleEvent(
+                            kind: .start,
+                            target: node,
+                            propertyName: tr.rule.property,
+                            elapsedTime: tr.rule.startEventElapsedTime(),
+                            pseudoElement: formatted
+                        )
+                    )
+                )
+            }
+            pendingEvents.append(
+                .transition(
+                    TransitionLifecycleEvent(
+                        kind: .cancel,
+                        target: node,
+                        propertyName: tr.rule.property,
+                        elapsedTime: tr.rule.cancelEventElapsedTime(elapsed: elapsed),
+                        pseudoElement: formatted
+                    )
+                )
+            )
+        }
+        tr.isCanceled = true
+    }
+
+    private func recomputeLifecycleEventDeadline(at time: Instant) {
+        if !pendingEvents.isEmpty {
+            nextLifecycleEventDeadline = time
+            return
+        }
+        var earliest: Instant?
+        for state in states.values where state.node != nil {
+            for tr in state.transitions.values
+            where !tr.isCanceled && !tr.isPaused && !tr.hasDispatchedEnd && tr.playbackRate > 0 {
+                let targetElapsed: Double
+                if !tr.hasDispatchedStart {
+                    targetElapsed = max(0, tr.rule.delay)
+                } else {
+                    targetElapsed = tr.rule.releaseTime
+                }
+                if tr.elapsed(at: time) >= targetElapsed {
+                    earliest = min(earliest ?? time, time)
+                } else if let due = tr.instant(forElapsed: targetElapsed) {
+                    earliest = min(earliest ?? due, due)
+                }
+            }
+            for anim in state.cssAnimations
+            where !anim.isCanceled && !anim.isPaused && !anim.hasDispatchedEnd && anim.playbackRate > 0 {
+                let delay = anim.rule.delay
+                let activeDur = anim.rule.activeDuration
+                let targetElapsed: Double
+                if !anim.hasDispatchedStart {
+                    targetElapsed = max(0, delay)
+                } else if activeDur == 0 {
+                    targetElapsed = max(0, delay)
+                } else {
+                    let end = delay + activeDur
+                    let nextIter =
+                        anim.rule.duration > 0
+                        ? delay + Double(anim.lastIteration + 1) * anim.rule.duration
+                        : end
+                    targetElapsed = end.isFinite ? min(nextIter, end) : nextIter
+                }
+                if anim.elapsed(at: time) >= targetElapsed {
+                    earliest = min(earliest ?? time, time)
+                } else if let due = anim.instant(forElapsed: targetElapsed) {
+                    earliest = min(earliest ?? due, due)
+                }
+            }
+        }
+        nextLifecycleEventDeadline = earliest
+    }
+
+    /// Advance phase/iteration tracking up to `now()`, drain and return all due
+    /// CSS animation and transition lifecycle events, and refresh `nextLifecycleEventDeadline`.
+    package func pollLifecycleEvents() -> [LifecycleEvent] {
+        let time = now()
+        for state in states.values {
+            advanceEvents(for: state, at: time)
+        }
+        let drained = pendingEvents
+        pendingEvents.removeAll(keepingCapacity: true)
+        recomputeLifecycleEventDeadline(at: time)
+        return drained
+    }
+
+    // MARK: - Box Tree Integration
 
     /// Resolve an entire style change at the same instant. Omitting the boxes of a
     /// hidden subtree cancels its effects, even if its descendants still have rules.
     @discardableResult
-    func update(_ root: Box, sheet: StyleSheet) -> LayoutEngine.AttributeStyleUpdate {
+    func update(
+        _ root: Box,
+        sheet: StyleSheet,
+        viewport: CGSize = CGSize(width: 800, height: 600),
+        fonts: FontBook? = nil
+    ) -> LayoutEngine.AttributeStyleUpdate {
         let time = now()
         var refresh = LayoutEngine.AttributeStyleUpdate.unchanged
         nextRelease = nil
-        // A recascade that changes no drawing keeps the previous display
-        // list and its deadline. A new paint replaces both together.
+        needsBoxSync = false
+
         var current = [Target: State](minimumCapacity: states.count)
+
+        func visit(_ box: Box, parent: Box?) {
+            let node = box.isGenerated ? box.node.parent : box.node
+            if let node, node.isElement, box.display != "none" {
+                let key = Target(node, pseudo: box.pseudoElement)
+                let parentStyle = parent?.cascadedStyle ?? [:]
+                let context = CSSInterpolationContext(
+                    fontSize: box.fontSize,
+                    rootFontSize: box.rootFontSize,
+                    viewport: viewport,
+                    referenceBox: box.frame.size,
+                    currentColor: parseColor(box.cascadedStyle["color"] ?? "")
+                        ?? parent?.color,
+                    zeroAdvance: box.zeroAdvance
+                )
+                let next = resolve(
+                    key,
+                    node: node,
+                    style: box.cascadedStyle,
+                    parentStyle: parentStyle,
+                    sheet: sheet,
+                    context: context,
+                    isInlineContainer: box.isInlineContainer,
+                    at: time
+                )
+                current[key] = next
+
+                let hadOpacity = box.opacityEffect != nil
+                let hadTransform = box.transformEffect != nil
+                attachComposited(next, to: box, at: time)
+                if hadOpacity != (box.opacityEffect != nil) || hadTransform != (box.transformEffect != nil),
+                    refresh != .rebuild
+                {
+                    refresh = box.isInlineContainer ? .rebuild : .paint
+                }
+
+                let mt = next.sampleMainThreadOverrides(at: time)
+                let applied = box.applyAnimatedStyle(mt.overrides, parent: parent, fonts: fonts)
+                if applied.changed {
+                    if applied.needsLayout || applied.needsRebuild {
+                        refresh = .rebuild
+                    } else if refresh == .unchanged {
+                        refresh = .paint
+                    }
+                }
+            }
+            for child in box.styleChildren {
+                visit(child, parent: box)
+            }
+        }
+
+        visit(root, parent: nil)
+
+        // Any previously tracked element absent from `current` became `display: none` or was detached.
+        for (key, oldState) in states where current[key] == nil {
+            for tr in oldState.transitions.values {
+                cancelTransition(tr, on: oldState.node, pseudo: oldState.pseudo, at: time)
+            }
+            for anim in oldState.cssAnimations {
+                cancelAnimation(anim, on: oldState.node, pseudo: oldState.pseudo, at: time)
+            }
+        }
+
+        states = current
+        recomputeStyleTick(at: time)
+        recomputeLifecycleEventDeadline(at: time)
+        return refresh
+    }
+
+    /// Record laid-out border box sizes so subsequent `computedStyle` calls resolve
+    /// percentage transforms against the element's current reference box.
+    func updateReferenceBoxes(_ root: Box) {
         root.visitStyleTree { box in
             let node = box.isGenerated ? box.node.parent : box.node
             guard let node, node.isElement, box.display != "none" else { return }
             let key = Target(node, pseudo: box.pseudoElement)
-            let next = resolve(key, node: node, style: box.style, sheet: sheet, at: time)
-            current[key] = next
-            let wasAttached = box.opacityEffect != nil
-            attach(next.effects, to: box, at: time)
-            // A change in cascade priority can suppress an effect even when
-            // the underlying opacity string stays identical.
-            if wasAttached != (box.opacityEffect != nil), refresh != .rebuild {
-                refresh = box.isInlineContainer ? .rebuild : .paint
+            if let state = states[key], state.node === node {
+                state.context.referenceBox = box.frame.size
             }
         }
-        states = current
-        return refresh
     }
 
-    private func attach(_ effects: Effects?, to box: Box, at time: Instant) {
+    private func attachComposited(_ state: State, to box: Box, at time: Instant) {
         box.opacityEffect = nil
-        guard let effects, !effects.suppressed || effects.transition != nil else { return }
-        let release = effects.release
-        if let end = release {
-            guard time < end else { return }
-            nextRelease = min(nextRelease ?? end, end)
+        box.transformEffect = nil
+
+        if let sampler = state.opacitySampler() {
+            let release = sampler.release
+            if let end = release {
+                if time < end {
+                    nextRelease = min(nextRelease ?? end, end)
+                    box.opacityEffect = (sampler.sample(at:), release)
+                }
+            } else {
+                box.opacityEffect = (sampler.sample(at:), nil)
+            }
         }
-        box.opacityEffect = (effects.sample(at:), release)
+
+        if !box.isInlineContainer, let sampler = state.transformSampler() {
+            let release = sampler.release
+            if let end = release {
+                if time < end {
+                    nextRelease = min(nextRelease ?? end, end)
+                    box.transformEffect = (sampler.sample(at:boxSize:), release)
+                }
+            } else {
+                box.transformEffect = (sampler.sample(at:boxSize:), nil)
+            }
+        }
     }
 
-    func expireEffects(in root: Box) -> LayoutEngine.AttributeStyleUpdate {
-        guard let nextRelease, now() >= nextRelease else { return .unchanged }
+    func expireEffects(in root: Box, fonts: FontBook? = nil) -> LayoutEngine.AttributeStyleUpdate {
         let time = now()
-        self.nextRelease = nil
-        nextPaintDeadline = nil
-        var refresh = LayoutEngine.AttributeStyleUpdate.paint
-        root.visitStyleTree { box in
-            guard box.opacityEffect != nil,
-                let node = box.isGenerated ? box.node.parent : box.node
-            else { return }
-            let key = Target(node, pseudo: box.pseudoElement)
-            attach(states[key]?.effects, to: box, at: time)
-            if box.isInlineContainer, box.opacityEffect == nil { refresh = .rebuild }
+        let releaseDue = nextRelease.map { time >= $0 } ?? false
+        guard releaseDue || needsBoxSync else { return .unchanged }
+
+        if releaseDue {
+            nextRelease = nil
+            nextPaintDeadline = nil
         }
+        needsBoxSync = false
+
+        var refresh = releaseDue ? LayoutEngine.AttributeStyleUpdate.paint : .unchanged
+        func visit(_ box: Box, parent: Box?) {
+            let node = box.isGenerated ? box.node.parent : box.node
+            if let node, node.isElement, box.display != "none" {
+                let key = Target(node, pseudo: box.pseudoElement)
+                if let state = states[key], state.node === node {
+                    let hadOpacity = box.opacityEffect != nil
+                    let hadTransform = box.transformEffect != nil
+                    attachComposited(state, to: box, at: time)
+                    if hadOpacity != (box.opacityEffect != nil)
+                        || hadTransform != (box.transformEffect != nil)
+                    {
+                        if box.isInlineContainer, box.opacityEffect == nil {
+                            refresh = .rebuild
+                        } else if refresh == .unchanged {
+                            refresh = .paint
+                        }
+                    }
+                    let mt = state.sampleMainThreadOverrides(at: time)
+                    let applied = box.applyAnimatedStyle(mt.overrides, parent: parent, fonts: fonts)
+                    if applied.changed {
+                        if applied.needsLayout || applied.needsRebuild {
+                            refresh = .rebuild
+                        } else if refresh == .unchanged {
+                            refresh = .paint
+                        }
+                    }
+                }
+            }
+            for child in box.styleChildren {
+                visit(child, parent: box)
+            }
+        }
+        visit(root, parent: nil)
+        recomputeStyleTick(at: time)
         return refresh
     }
+
+    /// Re-sample all active animated styles onto an existing box tree without
+    /// mutating `cascadedStyle` or re-triggering transitions.
+    func refreshAnimatedStyles(
+        in root: Box,
+        fonts: FontBook? = nil
+    ) -> (update: LayoutEngine.AttributeStyleUpdate, structureChanged: Bool) {
+        let time = now()
+        nextRelease = nil
+        needsBoxSync = false
+
+        var update = LayoutEngine.AttributeStyleUpdate.unchanged
+        var structureChanged = false
+
+        func visit(_ box: Box, parent: Box?) {
+            let node = box.isGenerated ? box.node.parent : box.node
+            if let node, node.isElement, box.display != "none" {
+                let key = Target(node, pseudo: box.pseudoElement)
+                if let state = states[key], state.node === node {
+                    let hadOpacity = box.opacityEffect != nil
+                    let hadTransform = box.transformEffect != nil
+                    attachComposited(state, to: box, at: time)
+                    if hadOpacity != (box.opacityEffect != nil)
+                        || hadTransform != (box.transformEffect != nil)
+                    {
+                        if box.isInlineContainer {
+                            update = .rebuild
+                        } else if update == .unchanged {
+                            update = .paint
+                        }
+                    }
+                    let mt = state.sampleMainThreadOverrides(at: time)
+                    let applied = box.applyAnimatedStyle(mt.overrides, parent: parent, fonts: fonts)
+                    if applied.changed {
+                        if applied.needsRebuild {
+                            structureChanged = true
+                            update = .rebuild
+                        } else if applied.needsLayout {
+                            update = .rebuild
+                        } else if update == .unchanged {
+                            update = .paint
+                        }
+                    }
+                }
+            }
+            for child in box.styleChildren {
+                visit(child, parent: box)
+            }
+        }
+
+        visit(root, parent: nil)
+        recomputeStyleTick(at: time)
+        recomputeLifecycleEventDeadline(at: time)
+        return (update, structureChanged)
+    }
+
+    // MARK: - Style Flush & Computed Style
 
     /// A style flush for any descendant observes the same hidden subtree.
     package func discardSubtree(_ root: Node) {
+        let time = now()
         func discard(_ node: Node) {
             guard node.isElement else { return }
             for pseudo in [nil, "before", "after"] {
-                states.removeValue(forKey: Target(node, pseudo: pseudo))
+                let key = Target(node, pseudo: pseudo)
+                if let old = states.removeValue(forKey: key), old.node === node {
+                    for tr in old.transitions.values {
+                        cancelTransition(tr, on: node, pseudo: pseudo, at: time)
+                    }
+                    for anim in old.cssAnimations {
+                        cancelAnimation(anim, on: node, pseudo: pseudo, at: time)
+                    }
+                }
             }
         }
         discard(root)
         root.flatTreeDescendants.forEach(discard)
+        recomputeStyleTick(at: time)
+        recomputeLifecycleEventDeadline(at: time)
     }
 
     /// A synchronous computed style read may start or interrupt an effect before
@@ -216,90 +1996,612 @@ package final class DocumentTimeline {
         for node: Node,
         pseudo: String?,
         style: [String: String],
-        sheet: StyleSheet
+        sheet: StyleSheet,
+        parentStyle: [String: String]? = nil,
+        viewport: CGSize = .zero
     ) {
+        let time = now()
         let key = Target(node, pseudo: pseudo)
-        if pseudo != nil,
-            style["display"] == "none" || ["none", "normal"].contains(style["content"] ?? "normal")
+        if style["display"]?.lowercased() == "none"
+            || (pseudo != nil && ["none", "normal"].contains(style["content"] ?? "normal"))
         {
-            states.removeValue(forKey: key)
+            if let old = states.removeValue(forKey: key), old.node === node {
+                for tr in old.transitions.values {
+                    cancelTransition(tr, on: node, pseudo: pseudo, at: time)
+                }
+                for anim in old.cssAnimations {
+                    cancelAnimation(anim, on: node, pseudo: pseudo, at: time)
+                }
+            }
+            recomputeStyleTick(at: time)
+            recomputeLifecycleEventDeadline(at: time)
             return
         }
-        states[key] = resolve(key, node: node, style: style, sheet: sheet, at: now())
+
+        let previous = states[key].flatMap { $0.node === node ? $0 : nil }
+        let effectiveViewport =
+            viewport == .zero
+            ? (previous?.context.viewport ?? CGSize(width: 800, height: 600))
+            : viewport
+        let fontSize =
+            style["font-size"].flatMap {
+                CSSLength(fontSize: 16, viewport: effectiveViewport, rootFontSize: 16).resolve($0, basis: 16)
+            } ?? previous?.context.fontSize ?? 16
+        let context = CSSInterpolationContext(
+            fontSize: fontSize,
+            rootFontSize: previous?.context.rootFontSize ?? 16,
+            viewport: effectiveViewport,
+            referenceBox: previous?.context.referenceBox ?? .zero,
+            currentColor: parseColor(style["color"] ?? ""),
+            zeroAdvance: previous?.context.zeroAdvance
+        )
+        states[key] = resolve(
+            key,
+            node: node,
+            style: style,
+            parentStyle: parentStyle ?? [:],
+            sheet: sheet,
+            context: context,
+            isInlineContainer: previous?.isInlineContainer ?? false,
+            at: time
+        )
+        recomputeStyleTick(at: time)
+        recomputeLifecycleEventDeadline(at: time)
     }
 
     package func computedStyle(for node: Node, pseudo: String?, base: [String: String]) -> [String: String] {
         let key = Target(node, pseudo: pseudo)
-        guard let state = states[key], state.node === node, let effects = state.effects else { return base }
+        guard let state = states[key], state.node === node, state.hasAnyEffects else { return base }
+        let time = now()
         var result = base
-        result["opacity"] = String(format: "%.6g", effects.sample(at: now()).opacity)
+        var ctx = state.context
+
+        // 1. Sample `color` first so `currentcolor` resolves against live animated `color`.
+        let props = state.activeAnimatedProperties()
+        if props.contains("color") {
+            let baseColor = base["color"] ?? CSSInterpolation.initialValue(for: "color")
+            let sample = state.samplePropertyValue(
+                "color",
+                at: time,
+                base: baseColor,
+                suppressed: state.importantProperties.contains("color"),
+                context: ctx
+            )
+            if let value = sample.value {
+                result["color"] = value
+                if let parsed = parseColor(value) { ctx.currentColor = parsed }
+            }
+        } else if let baseColor = base["color"], let parsed = parseColor(baseColor) {
+            ctx.currentColor = parsed
+        }
+
+        // 2. Opacity via numeric fast path (matches "%.6g" formatting).
+        if let sampler = state.opacitySampler() {
+            let frame = sampler.sample(at: time)
+            result["opacity"] = Self.formatOpacity(frame.opacity)
+        }
+
+        // 3. Transform via matrix formatting (`matrix(...)` / `matrix3d(...)`).
+        if props.contains("transform") {
+            let baseTransform = base["transform"] ?? "none"
+            let sample = state.samplePropertyValue(
+                "transform",
+                at: time,
+                base: baseTransform,
+                suppressed: state.importantProperties.contains("transform"),
+                context: ctx
+            )
+            if let value = sample.value {
+                result["transform"] = value
+            }
+        }
+
+        // 4. All other animated/transitioned properties (`translate`, `rotate`, `scale`,
+        //    backgrounds, borders, lengths, shadows, filters, clip-path, visibility, discrete).
+        for prop in props where prop != "color" && prop != "opacity" && prop != "transform" {
+            let baseValue = base[prop] ?? CSSInterpolation.initialValue(for: prop)
+            let sample = state.samplePropertyValue(
+                prop,
+                at: time,
+                base: baseValue,
+                suppressed: state.importantProperties.contains(prop),
+                context: ctx
+            )
+            if let value = sample.value {
+                result[prop] = value
+            }
+        }
+
         return result
     }
+
+    // MARK: - Resolution & Transition Detection
 
     private func resolve(
         _ key: Target,
         node: Node,
         style: [String: String],
+        parentStyle: [String: String],
         sheet: StyleSheet,
+        context: CSSInterpolationContext,
+        isInlineContainer: Bool,
         at time: Instant
     ) -> State {
         let previous = states[key].flatMap { $0.node === node ? $0 : nil }
-        let opacity = style["opacity"].flatMap(normalizedComponent) ?? 1
-        let (rules, suppressed) = sheet.opacityAnimations(for: node, style: style, pseudoElement: key.pseudo)
-        let transition = transition(
-            from: previous,
-            to: opacity,
-            suppressed: suppressed,
-            style: style,
-            sheet: sheet,
-            at: time
-        )
-        guard !rules.isEmpty || transition != nil else {
-            return State(node: node, opacity: opacity, effects: nil)
+        let hasAnimationName =
+            style["animation-name"].map { !$0.isEmpty && $0.lowercased() != "none" } ?? false
+        let hasTransitionRule = Self.hasActiveTransitionDeclaration(style)
+        let hadEffects = previous?.hasAnyEffects ?? false
+
+        // Fast path: static element with no animations, no transitions, and no prior effects.
+        guard hasAnimationName || hasTransitionRule || hadEffects else {
+            let state = State(node: node, pseudo: key.pseudo, baseStyle: style, context: context)
+            state.isInlineContainer = isInlineContainer
+            return state
         }
-        // CSS Animations §2 matches repeated names from the end, once per animation.
-        var remaining = previous?.effects?.animations ?? []
-        let animations = rules.reversed().map { rule in
-            let index = remaining.lastIndex { $0.rule.name == rule.name }
-            return Animation(rule, at: time, matching: index.map { remaining.remove(at: $0) })
+
+        let (rules, importantProperties): ([CSSAnimationEffect], Set<String>) =
+            hasAnimationName
+            ? sheet.cssAnimations(
+                for: node,
+                style: style,
+                pseudoElement: key.pseudo,
+                parentStyle: parentStyle
+            )
+            : ([], [])
+
+        // Advance existing event tracking before diffing/cancelling.
+        if let previous {
+            advanceEvents(for: previous, at: time)
         }
-        let effects = Effects(
-            underlying: opacity,
-            animations: animations.reversed(),
-            suppressed: suppressed,
-            transition: transition
+
+        // 1. Resolve transitions against `previous`.
+        var transitions: [String: TransitionInstance] = [:]
+        if let previous {
+            var candidates = Set<String>()
+            for prop in previous.transitions.keys { candidates.insert(prop) }
+            if hasTransitionRule {
+                for (prop, value) in style where previous.baseStyle[prop] != value {
+                    candidates.insert(prop)
+                }
+                for (prop, value) in previous.baseStyle where style[prop] != value {
+                    candidates.insert(prop)
+                }
+                candidates.formUnion(previous.importantProperties.symmetricDifference(importantProperties))
+                candidates = candidates.filter {
+                    CSSInterpolation.kind(for: $0) != .notAnimatable
+                }
+            }
+
+            let transitionRules =
+                hasTransitionRule && !candidates.isEmpty
+                ? sheet.cssTransitions(style: style, properties: candidates)
+                : [:]
+
+            for prop in candidates {
+                let prevInstance = previous.transitions[prop]
+                let active: TransitionInstance? = prevInstance.flatMap { inst in
+                    guard !inst.isCanceled, inst.rule.phase(elapsed: inst.elapsed(at: time)) != .after else {
+                        return nil
+                    }
+                    return inst
+                }
+
+                guard let rule = transitionRules[prop] else {
+                    if let active {
+                        cancelTransition(active, on: node, pseudo: key.pseudo, at: time)
+                    }
+                    continue
+                }
+
+                let beforeBase = previous.baseStyle[prop] ?? CSSInterpolation.initialValue(for: prop)
+                let afterBase = style[prop] ?? CSSInterpolation.initialValue(for: prop)
+                let suppressionChanged =
+                    previous.importantProperties.contains(prop) != importantProperties.contains(prop)
+                let baseChanged =
+                    !CSSInterpolation.valuesEqual(
+                        property: prop,
+                        beforeBase,
+                        afterBase,
+                        context: context
+                    ) || suppressionChanged
+
+                // Merely advancing an animation is not a change in the transition's
+                // target. A layout pass must leave the running transition alone.
+                guard baseChanged else {
+                    if let active { transitions[prop] = active }
+                    continue
+                }
+
+                // CSS Transitions §3 uses the previous animations at the same time
+                // on both sides of a style change. A transition overrides that stack.
+                let targetSample = previous.samplePropertyValue(
+                    prop,
+                    at: time,
+                    base: afterBase,
+                    suppressed: importantProperties.contains(prop),
+                    context: context,
+                    includeTransitions: false
+                )
+                let target = targetSample.value ?? afterBase
+
+                if let active {
+                    if CSSInterpolation.valuesEqual(
+                        property: prop,
+                        active.rule.to,
+                        target,
+                        context: context
+                    ) {
+                        transitions[prop] = active
+                        continue
+                    }
+                    let elapsed = active.elapsed(at: time)
+                    cancelTransition(active, on: node, pseudo: key.pseudo, at: time)
+                    if let retargeted = active.rule.retarget(
+                        to: target,
+                        elapsed: elapsed,
+                        transition: rule,
+                        context: context
+                    ) {
+                        let inst = TransitionInstance(
+                            handle: allocateHandle(),
+                            creationOrder: allocateCreationOrder(),
+                            rule: retargeted,
+                            at: time
+                        )
+                        inst.hasDispatchedRun = true
+                        pendingEvents.append(
+                            .transition(
+                                TransitionLifecycleEvent(
+                                    kind: .run,
+                                    target: node,
+                                    propertyName: retargeted.property,
+                                    elapsedTime: retargeted.startEventElapsedTime(),
+                                    pseudoElement: Self.formatPseudo(key.pseudo)
+                                )
+                            )
+                        )
+                        transitions[prop] = inst
+                    }
+                } else {
+                    let fromSample = previous.samplePropertyValue(
+                        prop,
+                        at: time,
+                        base: beforeBase,
+                        suppressed: previous.importantProperties.contains(prop),
+                        context: previous.context,
+                        includeTransitions: true
+                    )
+                    let from = fromSample.value ?? beforeBase
+                    if let started = rule.start(from: from, to: target, context: context) {
+                        let inst = TransitionInstance(
+                            handle: allocateHandle(),
+                            creationOrder: allocateCreationOrder(),
+                            rule: started,
+                            at: time
+                        )
+                        inst.hasDispatchedRun = true
+                        pendingEvents.append(
+                            .transition(
+                                TransitionLifecycleEvent(
+                                    kind: .run,
+                                    target: node,
+                                    propertyName: started.property,
+                                    elapsedTime: started.startEventElapsedTime(),
+                                    pseudoElement: Self.formatPseudo(key.pseudo)
+                                )
+                            )
+                        )
+                        transitions[prop] = inst
+                    }
+                }
+            }
+        }
+
+        // 2. Match CSS animations by name from the end, once per animation (CSS Animations §2).
+        var remaining = previous?.cssAnimations ?? []
+        var matchedReversed: [AnimationInstance] = []
+        matchedReversed.reserveCapacity(rules.count)
+        for rule in rules.reversed() {
+            if let index = remaining.lastIndex(where: { $0.rule.name == rule.name }) {
+                let existing = remaining.remove(at: index)
+                existing.rule = rule
+                if rule.paused != existing.lastCSSPaused {
+                    existing.lastCSSPaused = rule.paused
+                    existing.hasExplicitPlayState = false
+                    if rule.paused {
+                        existing.pause(at: time)
+                        existing.hasExplicitPlayState = false
+                    } else if existing.isPaused {
+                        let current = existing.holdTime ?? 0
+                        existing.holdTime = nil
+                        existing.isPaused = false
+                        existing.startTime =
+                            existing.playbackRate == 0
+                            ? nil
+                            : Self.safeAdd(-current / existing.playbackRate, to: time) ?? time
+                    }
+                }
+                matchedReversed.append(existing)
+            } else {
+                let created = AnimationInstance(
+                    handle: allocateHandle(),
+                    creationOrder: allocateCreationOrder(),
+                    rule: rule,
+                    isWebAnimation: false,
+                    at: time
+                )
+                matchedReversed.append(created)
+            }
+        }
+        // Any unmatched previous CSS animation was removed from `animation-name`.
+        for removed in remaining {
+            cancelAnimation(removed, on: node, pseudo: key.pseudo, at: time)
+        }
+
+        let webAnimations = (previous?.webAnimations ?? []).filter { !$0.isCanceled }
+        let state = State(
+            node: node,
+            pseudo: key.pseudo,
+            baseStyle: style,
+            importantProperties: importantProperties,
+            cssAnimations: matchedReversed.reversed(),
+            webAnimations: webAnimations,
+            transitions: transitions,
+            context: context
         )
-        return State(node: node, opacity: opacity, effects: effects)
+        state.isInlineContainer = isInlineContainer
+        return state
     }
 
-    private func transition(
-        from previous: State?,
-        to opacity: Double,
-        suppressed: Bool,
-        style: [String: String],
-        sheet: StyleSheet,
-        at time: Instant
-    ) -> Transition? {
-        guard let previous else { return nil }
-        let changed = previous.opacity != opacity || (previous.effects?.suppressed ?? false) != suppressed
-        let active = previous.effects?.transition.flatMap {
-            $0.rule.sample(elapsed: $0.elapsed(at: time)).opacity == nil ? nil : $0
+    // MARK: - Web Animations / `getAnimations()` Query & Control
+
+    /// Returns active animations in Web Animations composite order:
+    /// CSS transitions -> CSS animations -> Web animations (`Element.animate`).
+    package func activeAnimations(for node: Node? = nil, subtree: Bool = false) -> [AnimationSnapshot] {
+        let time = now()
+        var targetNodes: Set<ObjectIdentifier>?
+        if let node {
+            var set: Set<ObjectIdentifier> = [ObjectIdentifier(node)]
+            if subtree {
+                for desc in node.flatTreeDescendants where desc.isElement {
+                    set.insert(ObjectIdentifier(desc))
+                }
+            }
+            targetNodes = set
         }
-        guard changed || active != nil, let rule = sheet.opacityTransition(style: style) else { return nil }
-        // Merely advancing an animation is not a change in the transition's
-        // target. A layout pass must leave the running transition alone.
-        guard changed else { return active }
-        // CSS Transitions §3 uses the previous animations at the same time
-        // on both sides of a style change. A transition overrides that stack.
-        let target =
-            previous.effects?.animated(at: time, base: opacity, suppressed: suppressed).opacity ?? opacity
-        if let active {
-            let elapsed = active.elapsed(at: time)
-            if active.rule.to == target { return active }
-            return active.rule.retarget(to: target, elapsed: elapsed, transition: rule)
-                .map { Transition(rule: $0, start: time) }
+
+        var transitionItems: [(order: UInt64, snapshot: AnimationSnapshot)] = []
+        var cssAnimItems: [(order: UInt64, snapshot: AnimationSnapshot)] = []
+        var webAnimItems: [(order: UInt64, snapshot: AnimationSnapshot)] = []
+
+        for state in states.values {
+            guard let target = state.node else { continue }
+            if let targetNodes, !targetNodes.contains(ObjectIdentifier(target)) { continue }
+            let pseudo = Self.formatPseudo(state.pseudo)
+
+            for tr in state.transitions.values where !tr.isCanceled {
+                guard tr.playState(at: time) != .finished else { continue }
+                transitionItems.append(
+                    (tr.creationOrder, tr.snapshot(target: target, pseudo: pseudo, origin: origin, at: time))
+                )
+            }
+            for anim in state.cssAnimations where !anim.isCanceled {
+                let stateVal = anim.playState(at: time)
+                let filling =
+                    anim.rule.fill == .forwards || anim.rule.fill == .both
+                guard stateVal != .finished || filling else { continue }
+                cssAnimItems.append(
+                    (
+                        anim.creationOrder,
+                        anim.snapshot(target: target, pseudo: pseudo, origin: origin, at: time)
+                    )
+                )
+            }
+            for anim in state.webAnimations where !anim.isCanceled {
+                let stateVal = anim.playState(at: time)
+                let filling = anim.rule.fill == .forwards || anim.rule.fill == .both
+                guard stateVal != .finished || filling else { continue }
+                webAnimItems.append(
+                    (
+                        anim.creationOrder,
+                        anim.snapshot(target: target, pseudo: pseudo, origin: origin, at: time)
+                    )
+                )
+            }
         }
-        let from = previous.effects?.sample(at: time).opacity ?? previous.opacity
-        return rule.start(from: from, to: target).map { Transition(rule: $0, start: time) }
+
+        transitionItems.sort { $0.order < $1.order }
+        cssAnimItems.sort { $0.order < $1.order }
+        webAnimItems.sort { $0.order < $1.order }
+
+        return transitionItems.map(\.snapshot) + cssAnimItems.map(\.snapshot) + webAnimItems.map(\.snapshot)
+    }
+
+    private enum LocatedAnimation {
+        case animation(AnimationInstance, State)
+        case transition(TransitionInstance, State)
+    }
+
+    private func locate(_ handle: AnimationHandle) -> LocatedAnimation? {
+        for state in states.values {
+            if let anim = state.cssAnimations.first(where: { $0.handle == handle }) {
+                return .animation(anim, state)
+            }
+            if let anim = state.webAnimations.first(where: { $0.handle == handle }) {
+                return .animation(anim, state)
+            }
+            if let tr = state.transitions.values.first(where: { $0.handle == handle }) {
+                return .transition(tr, state)
+            }
+        }
+        return nil
+    }
+
+    package func animation(for handle: AnimationHandle) -> AnimationSnapshot? {
+        guard let found = locate(handle) else { return nil }
+        let time = now()
+        switch found {
+        case .animation(let anim, let state):
+            guard let target = state.node else { return nil }
+            return anim.snapshot(
+                target: target,
+                pseudo: Self.formatPseudo(state.pseudo),
+                origin: origin,
+                at: time
+            )
+        case .transition(let tr, let state):
+            guard let target = state.node else { return nil }
+            return tr.snapshot(
+                target: target,
+                pseudo: Self.formatPseudo(state.pseudo),
+                origin: origin,
+                at: time
+            )
+        }
+    }
+
+    package func setAnimationID(_ id: String, for handle: AnimationHandle) {
+        guard let found = locate(handle) else { return }
+        switch found {
+        case .animation(let anim, _): anim.id = id
+        case .transition(let tr, _): tr.id = id
+        }
+    }
+
+    package func setStartTime(_ ms: Double?, for handle: AnimationHandle) -> Bool {
+        guard let found = locate(handle) else { return false }
+        let time = now()
+        switch found {
+        case .animation(let anim, _): anim.setStartTime(ms, origin: origin, at: time)
+        case .transition(let tr, _): tr.setStartTime(ms, origin: origin, at: time)
+        }
+        needsBoxSync = true
+        recomputeStyleTick(at: time)
+        recomputeLifecycleEventDeadline(at: time)
+        return true
+    }
+
+    package func setCurrentTime(_ ms: Double?, for handle: AnimationHandle) -> Bool {
+        guard let found = locate(handle) else { return false }
+        let time = now()
+        switch found {
+        case .animation(let anim, _): anim.setCurrentTime(ms, at: time)
+        case .transition(let tr, _): tr.setCurrentTime(ms, at: time)
+        }
+        needsBoxSync = true
+        recomputeStyleTick(at: time)
+        recomputeLifecycleEventDeadline(at: time)
+        return true
+    }
+
+    package func setPlaybackRate(_ rate: Double, for handle: AnimationHandle) -> Bool {
+        guard rate.isFinite, let found = locate(handle) else { return false }
+        let time = now()
+        switch found {
+        case .animation(let anim, _): anim.setPlaybackRate(rate, at: time)
+        case .transition(let tr, _): tr.setPlaybackRate(rate, at: time)
+        }
+        needsBoxSync = true
+        recomputeStyleTick(at: time)
+        recomputeLifecycleEventDeadline(at: time)
+        return true
+    }
+
+    package func play(_ handle: AnimationHandle) -> Bool {
+        guard let found = locate(handle) else { return false }
+        let time = now()
+        switch found {
+        case .animation(let anim, _): anim.play(at: time)
+        case .transition(let tr, _): tr.play(at: time)
+        }
+        needsBoxSync = true
+        recomputeStyleTick(at: time)
+        recomputeLifecycleEventDeadline(at: time)
+        return true
+    }
+
+    package func pause(_ handle: AnimationHandle) -> Bool {
+        guard let found = locate(handle) else { return false }
+        let time = now()
+        switch found {
+        case .animation(let anim, _): anim.pause(at: time)
+        case .transition(let tr, _): tr.pause(at: time)
+        }
+        needsBoxSync = true
+        recomputeStyleTick(at: time)
+        recomputeLifecycleEventDeadline(at: time)
+        return true
+    }
+
+    package func cancel(_ handle: AnimationHandle) -> Bool {
+        guard let found = locate(handle) else { return false }
+        let time = now()
+        switch found {
+        case .animation(let anim, let state):
+            cancelAnimation(anim, on: state.node, pseudo: state.pseudo, at: time)
+            anim.holdTime = nil
+            anim.startTime = nil
+            anim.isPaused = false
+            anim.hasExplicitPlayState = true
+        case .transition(let tr, let state):
+            cancelTransition(tr, on: state.node, pseudo: state.pseudo, at: time)
+            tr.holdTime = nil
+            tr.startTime = nil
+            tr.isPaused = false
+        }
+        needsBoxSync = true
+        recomputeStyleTick(at: time)
+        recomputeLifecycleEventDeadline(at: time)
+        return true
+    }
+
+    package func finish(_ handle: AnimationHandle) -> Bool {
+        guard let found = locate(handle) else { return false }
+        let time = now()
+        let ok: Bool
+        switch found {
+        case .animation(let anim, let state):
+            ok = anim.finish(at: time)
+            if ok { advanceEvents(for: state, at: time) }
+        case .transition(let tr, let state):
+            ok = tr.finish(at: time)
+            if ok { advanceEvents(for: state, at: time) }
+        }
+        if ok {
+            needsBoxSync = true
+            recomputeStyleTick(at: time)
+            recomputeLifecycleEventDeadline(at: time)
+        }
+        return ok
+    }
+
+    package func addWebAnimation(
+        on node: Node,
+        effect: CSSAnimationEffect,
+        id: String = ""
+    ) -> AnimationSnapshot {
+        let time = now()
+        let key = Target(node, pseudo: nil)
+        let state: State
+        if let existing = states[key], existing.node === node {
+            state = existing
+        } else {
+            state = State(node: node, pseudo: nil, baseStyle: [:])
+            states[key] = state
+        }
+        let instance = AnimationInstance(
+            handle: allocateHandle(),
+            creationOrder: allocateCreationOrder(),
+            rule: effect,
+            isWebAnimation: true,
+            id: id,
+            at: time
+        )
+        state.webAnimations.append(instance)
+        needsBoxSync = true
+        recomputeStyleTick(at: time)
+        recomputeLifecycleEventDeadline(at: time)
+        return instance.snapshot(target: node, pseudo: "", origin: origin, at: time)
     }
 }

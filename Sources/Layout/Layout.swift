@@ -540,6 +540,28 @@ public final class LayoutEngine {
         if engine.expireEffects(in: root) { textIndex = nil }
     }
 
+    package func refreshAnimatedStyles() -> AttributeStyleUpdate {
+        guard let timeline = engine.timeline else { return .unchanged }
+        let (update, structureChanged) = timeline.refreshAnimatedStyles(in: root, fonts: engine.fonts)
+        switch update {
+        case .unchanged:
+            return .unchanged
+        case .paint:
+            engine.scrollGeometry = nil
+            if engine.hasPositionedBoxes { engine.positionedOrder = PositionedOrder(root: root) }
+            return .paint
+        case .rebuild:
+            textIndex = nil
+            if structureChanged {
+                root = engine.build(root.node)
+                engine.layoutDocument(root)
+            } else {
+                engine.relayoutForAnimation(root)
+            }
+            return .rebuild
+        }
+    }
+
     private func renderedText() -> RenderedText {
         expireEffects()
         if let textIndex { return textIndex }
@@ -636,9 +658,10 @@ final class Box {
     let positioning: Positioning
     private(set) lazy var isFlex = display.contains("flex")
     private(set) lazy var isGrid = display.contains("grid")
-    private(set) lazy var hasBorderRadius =
+    var hasBorderRadius: Bool {
         style["border-top-left-radius"] != nil || style["border-top-right-radius"] != nil
-        || style["border-bottom-right-radius"] != nil || style["border-bottom-left-radius"] != nil
+            || style["border-bottom-right-radius"] != nil || style["border-bottom-left-radius"] != nil
+    }
 
     let pseudoElement: String?
     var opacityEffect: (sample: OpacityEffect, release: ContinuousClock.Instant?)?
@@ -649,6 +672,17 @@ final class Box {
         )?
     var cascadedStyle: [String: String]
     var style: [String: String]
+    /// Original `style` values displaced by active main-thread animations, so
+    /// `cascadedStyle` stays unanimated and finished animations restore cleanly.
+    var animatedBaseStyle: [String: String?] = [:]
+    var unanimatedStyle: [String: String] {
+        guard !animatedBaseStyle.isEmpty else { return style }
+        var base = style
+        for (key, value) in animatedBaseStyle {
+            base[key] = value
+        }
+        return base
+    }
     let usedUserSelect: UsedUserSelect
     var children: [Box] = []
     // Keep the inheritance path through display:contents for paint-only
@@ -663,10 +697,10 @@ final class Box {
     var fontMetrics: FontMetrics { fontCascade.metrics(scale: scale) }
     let rootFontSize: Double
     var zeroAdvance: Double { fontCascade.zeroAdvance }
-    let fontSize: Double
-    private let specifiedLineHeight: Double?
+    private(set) var fontSize: Double
+    private var specifiedLineHeight: Double?
     var lineHeight: Double { specifiedLineHeight ?? fontMetrics.normalHeight }
-    let spacing: TextSpacing
+    private(set) var spacing: TextSpacing
     var color: Color
     var image: DecodedImage?
     // A flex automatic minimum can depend on image content even when
@@ -953,6 +987,108 @@ final class Box {
     func refreshFonts(using fonts: FontBook) {
         fontCascade = Self.cascade(style: style, size: fontSize, fonts: fonts)
     }
+
+    private static let typographyProperties: Set<String> = [
+        "font-family", "font-size", "font-weight", "font-width", "font-style",
+        "line-height", "letter-spacing", "word-spacing",
+    ]
+
+    /// Apply main-thread animated style overrides without mutating `cascadedStyle`.
+    func applyAnimatedStyle(
+        _ overrides: [String: String],
+        parent: Box?,
+        fonts: FontBook?
+    ) -> (changed: Bool, needsLayout: Bool, needsRebuild: Bool) {
+        guard !overrides.isEmpty || !animatedBaseStyle.isEmpty else {
+            return (false, false, false)
+        }
+        var changedKeys = Set<String>()
+
+        // Restore keys no longer animated.
+        for (key, original) in animatedBaseStyle where overrides[key] == nil {
+            if style[key] != original {
+                style[key] = original
+                changedKeys.insert(key)
+            }
+            animatedBaseStyle.removeValue(forKey: key)
+        }
+
+        // Apply active overrides, capturing original values once.
+        for (key, value) in overrides {
+            if animatedBaseStyle[key] == nil {
+                animatedBaseStyle[key] = style[key]
+            }
+            if style[key] != value {
+                style[key] = value
+                changedKeys.insert(key)
+            }
+        }
+
+        guard !changedKeys.isEmpty else { return (false, false, false) }
+
+        if changedKeys.contains("display") || changedKeys.contains("position") {
+            display = style["display"] ?? "inline"
+            return (true, true, true)
+        }
+
+        let typographyChanged = !changedKeys.isDisjoint(with: Self.typographyProperties)
+        if typographyChanged {
+            refreshTypography(parent: parent, fonts: fonts)
+        }
+        if changedKeys.contains("color") {
+            color = parseColor(style["color"] ?? "") ?? parent?.color ?? Color(0, 0, 0, 1)
+        }
+
+        // Propagate inherited animated properties to immediate text children.
+        for child in styleChildren where child.node.tag == "#text" {
+            var childTypography = false
+            for key in changedKeys {
+                if Self.typographyProperties.contains(key) {
+                    child.style[key] = style[key]
+                    childTypography = true
+                } else if key == "color" {
+                    child.style["color"] = style["color"]
+                    child.color = color
+                } else if key == "visibility" || key == "cursor" || key == "pointer-events"
+                    || key.hasPrefix("text-")
+                {
+                    child.style[key] = style[key]
+                }
+            }
+            if childTypography {
+                child.refreshTypography(parent: self, fonts: fonts)
+            }
+        }
+
+        let needsLayout =
+            isInlineContainer || typographyChanged
+            || changedKeys.contains { !DocumentTimeline.mainThreadPaintOnlyProperties.contains($0) }
+        return (true, needsLayout, false)
+    }
+
+    private func refreshTypography(parent: Box?, fonts: FontBook?) {
+        let parentSize = parent?.fontSize ?? 16
+        let resolved =
+            CSSLength(fontSize: parentSize, viewport: viewport, rootFontSize: rootFontSize)
+            .resolve(style["font-size"] ?? "", basis: parentSize) ?? parentSize
+        fontSize = max(resolved, 0)
+        if let fonts {
+            fontCascade = Self.cascade(style: style, size: fontSize, fonts: fonts)
+        }
+        let lengths = CSSLength(fontSize: fontSize, viewport: viewport, rootFontSize: rootFontSize)
+        switch lengths.evaluate(style["line-height"] ?? "", basis: fontSize) {
+        case .number(let factor) where factor >= 0 && (factor * fontSize).isFinite:
+            let layoutFontSize = fontSize.layoutUnit(.toNearestOrAwayFromZero)
+            specifiedLineHeight = (factor * layoutFontSize).layoutUnit(scale: scale)
+        case .length(let pixels) where pixels >= 0:
+            specifiedLineHeight = pixels.layoutUnit(.toNearestOrAwayFromZero, scale: scale)
+        default:
+            specifiedLineHeight = nil
+        }
+        let letter = style["letter-spacing"].flatMap { lengths.resolve($0, basis: fontSize) } ?? 0
+        let word = style["word-spacing"].flatMap { lengths.resolve($0, basis: fontSize) } ?? 0
+        spacing = TextSpacing(letter: letter, word: word)
+    }
 }
 
 extension Array where Element == DrawCommand {
@@ -990,16 +1126,16 @@ final class Engine {
     fileprivate(set) var hasFixedBoxes = false
     fileprivate var hasAbsoluteBoxes = false
     fileprivate var hasPositionedBoxes = false
-    private(set) var positionedOrder: PositionedOrder?
+    fileprivate(set) var positionedOrder: PositionedOrder?
     var scrollGeometry: ScrollGeometry?
 
     func expireEffects(in root: Box) -> Bool {
         guard let timeline else { return false }
-        switch timeline.expireEffects(in: root) {
+        switch timeline.expireEffects(in: root, fonts: fonts) {
         case .unchanged: return false
         case .rebuild:
-            // Inline groups are baked into line commands during layout.
-            layoutDocument(root)
+            // Inline groups and layout-affecting animated styles require relayout.
+            relayoutForAnimation(root)
             return true
         case .paint: break
         }
@@ -1182,7 +1318,7 @@ final class Engine {
         parent: Box?,
         pseudoElement: String? = nil
     ) -> [String: String] {
-        let inherited = parent?.style ?? [:]
+        let inherited = parent?.unanimatedStyle ?? [:]
         if node.tag == "#text" {
             var style: [String: String] = [:]
             for property in Self.textInheritedProperties {
@@ -1239,7 +1375,11 @@ final class Engine {
         let attributesChanged: Bool
         var effectsChanged = false
         var invalidatedSVG = Set<ObjectIdentifier>()
-        var previous: [(box: Box, style: [String: String], cascaded: [String: String], color: Color)] = []
+        var previous:
+            [(
+                box: Box, style: [String: String], cascaded: [String: String],
+                animatedBase: [String: String?], color: Color
+            )] = []
 
         init(attributesChanged: Bool = false) {
             self.attributesChanged = attributesChanged
@@ -1249,6 +1389,7 @@ final class Engine {
             for entry in previous.reversed() {
                 entry.box.style = entry.style
                 entry.box.cascadedStyle = entry.cascaded
+                entry.box.animatedBaseStyle = entry.animatedBase
                 entry.box.color = entry.color
             }
         }
@@ -1290,9 +1431,17 @@ final class Engine {
             }
 
             if update.attributesChanged {
-                update.previous.append((box, box.style, box.cascadedStyle, box.color))
+                update.previous.append(
+                    (box, box.style, box.cascadedStyle, box.animatedBaseStyle, box.color)
+                )
             }
-            for property in changed { box.style[property] = updated[property] }
+            for property in changed {
+                if box.animatedBaseStyle[property] != nil {
+                    box.animatedBaseStyle[property] = updated[property]
+                } else {
+                    box.style[property] = updated[property]
+                }
+            }
             box.cascadedStyle = updated
             box.color = parseColor(box.style["color"] ?? "") ?? parent?.color ?? Color(0, 0, 0, 1)
         }
@@ -1311,7 +1460,7 @@ final class Engine {
         // Opacity and filter can change stacking contexts without reflow.
         if parent == nil {
             if let timeline {
-                switch timeline.update(box, sheet: sheet) {
+                switch timeline.update(box, sheet: sheet, viewport: viewport, fonts: fonts) {
                 case .rebuild: return false
                 case .paint: update.effectsChanged = true
                 case .unchanged: break
@@ -1524,7 +1673,12 @@ final class Engine {
 
     func layoutDocument(_ root: Box) {
         scrollGeometry = nil
-        timeline?.update(root, sheet: sheet)
+        timeline?.update(root, sheet: sheet, viewport: viewport, fonts: fonts)
+        relayoutForAnimation(root)
+    }
+
+    func relayoutForAnimation(_ root: Box) {
+        scrollGeometry = nil
         hasScrollContainers = false
         layout(root, width: viewport.width, height: viewport.height)
         if hasAbsoluteBoxes || hasFixedBoxes { positionOutOfFlowBoxes(in: root) }
@@ -1533,6 +1687,7 @@ final class Engine {
         // Flex and grid can measure an item several times. Clamp positions only
         // against the final geometry, never against a speculative measurement.
         root.resolveOverflow(offsets: scrollOffsets)
+        timeline?.updateReferenceBoxes(root)
         if !fonts.demand.sources.isEmpty {
             requestFonts?(fonts.demand.sources)
             fonts.demand.sources.removeAll(keepingCapacity: true)
