@@ -195,6 +195,12 @@ final class ScriptBridge {
         loader.installModules(modules) { [weak self] in self?.policy.referrerPolicy ?? .noReferrer }
         if let timing = policy.network?.timing { performance.recordNavigation(timing) }
         events.wrapNode = { [weak self] in self?.wrap($0) ?? .null }
+        events.scrollOffset = { [weak self] in
+            CGPoint(x: 0, y: self?.clientGeometry?.viewport?.scroll ?? 0)
+        }
+        events.targetOrigin = { [weak self] node in
+            self?.clientGeometry?.box(for: node)?.rects.first?.origin
+        }
         events.installNativeProperties = { [weak self] in self?.installEventProperties(on: $0, for: $1) }
         events.afterCallback = { [weak self] in self?.checkpoint() }
         events.reportException = { [weak self] in self?.reportException($0) }

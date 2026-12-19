@@ -96,6 +96,7 @@ struct NodeInterfaces {
         bridge.installDocumentForms(documentInterface)
         bridge.installDocumentScripts(documentInterface)
         bridge.installDocumentPrototype(documentInterface)
+        ScriptXPath.install(on: documentInterface, in: bridge)
         permissions.install(on: documentInterface, in: bridge, frame: false)
         bridge.installStyleSheetLists(on: documentInterface, shadow: false)
         bridge.installGlobalEventHandlers(on: documentInterface, document: true)

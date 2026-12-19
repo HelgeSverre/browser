@@ -190,6 +190,14 @@ struct ScriptPolicy: Sendable {
         connectionLists.allSatisfy { $0.allowsExternal(url, documentURL: documentURL, resolvedBlob: true) }
     }
 
+    func allowsResolvedBlobImage(_ url: URL) -> Bool {
+        imageLists.allSatisfy { $0.allowsExternal(url, documentURL: documentURL, resolvedBlob: true) }
+    }
+
+    func allowsResolvedBlobStyleSheet(_ url: URL) -> Bool {
+        styleLists.allSatisfy { $0.allowsExternal(url, documentURL: documentURL, resolvedBlob: true) }
+    }
+
     func allowsInlineScript(nonce: String?) -> Bool {
         sourceLists.allSatisfy { $0.matchesNonce(nonce) || $0.allowsInline }
     }

@@ -8,7 +8,7 @@ extension ScriptBridge {
         "play", "playing", "pause", "ended", "error",
         "blur", "focus", "keydown", "keypress", "keyup", "load", "resize",
         "auxclick", "dblclick", "mousedown", "mouseenter", "mouseleave", "mousemove", "mouseout",
-        "mouseover", "mouseup",
+        "mouseover", "mouseup", "wheel", "mousewheel",
         "gotpointercapture", "lostpointercapture", "pointercancel", "pointerdown", "pointerenter",
         "pointerleave", "pointermove", "pointerout", "pointerover", "pointerup",
         "beforeinput", "input", "change", "click", "reset", "invalid", "submit", "formdata", "select",

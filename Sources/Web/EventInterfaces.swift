@@ -36,6 +36,8 @@ final class EventInterfaces {
         valueOptions: .weakMemory
     )
     var wrapNode: (DOMEventTarget?) -> JSValue = { _ in .null }
+    var scrollOffset: () -> CGPoint = { .zero }
+    var targetOrigin: (Node) -> CGPoint? = { _ in nil }
     var installNativeProperties: (JSObject, DOMEvent) -> Void = { _, _ in }
     var afterCallback: () -> Void = {}
     var reportException: (Error) -> Void = { _ in }
@@ -60,6 +62,7 @@ final class EventInterfaces {
     private lazy var transferPrototype = ScriptDataTransfer.install(in: context)
     private lazy var mousePrototype = installEvent("MouseEvent")
     private lazy var pointerPrototype = installEvent("PointerEvent")
+    private lazy var wheelPrototype = installEvent("WheelEvent")
     private lazy var messagePrototype = installEvent("MessageEvent")
     private lazy var closePrototype = installEvent("CloseEvent")
     private lazy var errorPrototype = installEvent("ErrorEvent")
@@ -124,6 +127,7 @@ final class EventInterfaces {
             _ = inputPrototype
             _ = mousePrototype
             _ = pointerPrototype
+            _ = wheelPrototype
         }
     }
 
@@ -169,6 +173,7 @@ final class EventInterfaces {
         if event.keyboard != nil { return keyboardPrototype }
         if event.input != nil { return inputPrototype }
         if event.pointer != nil { return pointerPrototype }
+        if event.wheel != nil { return wheelPrototype }
         if event.mouse != nil { return mousePrototype }
         return nil
     }
@@ -398,10 +403,11 @@ final class EventInterfaces {
         let message = name == "MessageEvent"
         let storage = name == "StorageEvent"
         let inheritsUI = ["InputEvent", "MouseEvent", "CompositionEvent", "KeyboardEvent"].contains(name)
-        let ui = inheritsUI || name == "UIEvent" || name == "PointerEvent"
+        let inheritsMouse = name == "PointerEvent" || name == "WheelEvent"
+        let ui = inheritsUI || name == "UIEvent" || inheritsMouse
         let parent =
             name == "Event"
-            ? nil : name == "PointerEvent" ? mousePrototype : inheritsUI ? uiPrototype : eventPrototype
+            ? nil : inheritsMouse ? mousePrototype : inheritsUI ? uiPrototype : eventPrototype
         let interface = context.installHostInterface(
             name,
             length: name == "FormDataEvent" ? 2 : 1,
@@ -508,11 +514,16 @@ final class EventInterfaces {
             switch name {
             case "InputEvent": uiFields.installInput(on: interface, in: context)
             case "MouseEvent":
-                uiFields.installMouse(on: interface, in: context) { [weak self] in
-                    self?.wrapNode($0) ?? .null
-                }
+                uiFields.installMouse(
+                    on: interface,
+                    in: context,
+                    wrap: { [weak self] in self?.wrapNode($0) ?? .null },
+                    scrollOffset: { [weak self] in self?.scrollOffset() ?? .zero },
+                    targetOrigin: { [weak self] in self?.targetOrigin($0) }
+                )
             case "KeyboardEvent": uiFields.installKeyboard(on: interface, in: context)
             case "PointerEvent": uiFields.installPointer(on: interface, in: context)
+            case "WheelEvent": uiFields.installWheel(on: interface)
             case "CompositionEvent": uiFields.installComposition(on: interface)
             default: uiFields.install(on: interface)
             }

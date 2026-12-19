@@ -1,3 +1,4 @@
+import CoreGraphics
 import DOM
 import JavaScript
 
@@ -15,7 +16,21 @@ struct UIEventFields {
     }
 
     func initializeNative(_ object: JSObject, event: DOMEvent, view: JSValue) {
-        initialize(object, view: view, detail: event.mouse?.detail ?? 0)
+        let legacyWhich: UInt32
+        if let keyboard = event.keyboard {
+            legacyWhich = keyboard.keyCode
+        } else if let mouse = event.mouse {
+            if ["mousedown", "mouseup", "click", "dblclick", "auxclick"].contains(event.type)
+                || mouse.buttons != 0
+            {
+                legacyWhich = UInt32(max(0, mouse.button + 1))
+            } else {
+                legacyWhich = 0
+            }
+        } else {
+            legacyWhich = 0
+        }
+        initialize(object, view: view, detail: event.mouse?.detail ?? 0, which: legacyWhich)
         if event.input != nil { dataTransfer.slot[object] = .null }
     }
 
@@ -71,7 +86,7 @@ struct UIEventFields {
             case .object(let ranges) where try context.iterate(.object(ranges)).isEmpty: break
             default: throw JSError.type("Expected a sequence of StaticRange objects")
             }
-        } else if name == "MouseEvent" || name == "PointerEvent" {
+        } else if name == "MouseEvent" || name == "PointerEvent" || name == "WheelEvent" {
             var mouse = MouseEventDetails()
             mouse.detail = detail
             mouse.modifiers = try DOMEventModifiers(member: member)
@@ -79,6 +94,10 @@ struct UIEventFields {
             mouse.buttons = try Int(UInt16(truncatingIfNeeded: context.int32(member("buttons"))))
             mouse.clientX = try context.eventNumber(member("clientX"))
             mouse.clientY = try context.eventNumber(member("clientY"))
+            mouse.screenX = try context.eventNumber(member("screenX"))
+            mouse.screenY = try context.eventNumber(member("screenY"))
+            mouse.movementX = try context.eventNumber(member("movementX"))
+            mouse.movementY = try context.eventNumber(member("movementY"))
             switch try member("relatedTarget") {
             case .undefined, .null: relatedTarget.slot[object] = .null
             case .object(let target) where target.eventTarget != nil:
@@ -88,6 +107,14 @@ struct UIEventFields {
             }
             event.mouse = mouse
             if name == "PointerEvent" { event.pointer = try PointerEventDetails(member: member, in: context) }
+            if name == "WheelEvent" {
+                event.wheel = WheelEventDetails(
+                    deltaX: try context.eventNumber(member("deltaX")),
+                    deltaY: try context.eventNumber(member("deltaY")),
+                    deltaZ: try context.eventNumber(member("deltaZ")),
+                    deltaMode: UInt32(bitPattern: try context.int32(member("deltaMode")))
+                )
+            }
         }
     }
 
@@ -147,12 +174,18 @@ struct UIEventFields {
     func installMouse(
         on interface: JSHostInterface,
         in context: JSContext,
-        wrap: @escaping (DOMEventTarget) -> JSValue
+        wrap: @escaping (DOMEventTarget) -> JSValue,
+        scrollOffset: @escaping () -> CGPoint,
+        targetOrigin: @escaping (Node) -> CGPoint?
     ) {
-        func mouse(_ receiver: JSValue) throws -> MouseEventDetails {
-            guard case .object(let object) = receiver, let mouse = (object.hostState as? DOMEvent)?.mouse
+        func mouseEvent(_ receiver: JSValue) throws -> (DOMEvent, MouseEventDetails) {
+            guard case .object(let object) = receiver, let event = object.hostState as? DOMEvent,
+                let mouse = event.mouse
             else { throw JSError.type("Expected a MouseEvent") }
-            return mouse
+            return (event, mouse)
+        }
+        func mouse(_ receiver: JSValue) throws -> MouseEventDetails {
+            try mouseEvent(receiver).1
         }
         interface.getter("relatedTarget") { [relatedTarget] receiver in
             guard case .object(let object) = receiver, let event = object.hostState as? DOMEvent,
@@ -168,7 +201,69 @@ struct UIEventFields {
         interface.getter("buttons") { .number(Double(try mouse($0).buttons)) }
         interface.getter("clientX") { .number(try mouse($0).clientX) }
         interface.getter("clientY") { .number(try mouse($0).clientY) }
+        interface.getter("x") { .number(try mouse($0).clientX) }
+        interface.getter("y") { .number(try mouse($0).clientY) }
+        interface.getter("screenX") { .number(try mouse($0).screenX) }
+        interface.getter("screenY") { .number(try mouse($0).screenY) }
+        interface.getter("movementX") { .number(try mouse($0).movementX) }
+        interface.getter("movementY") { .number(try mouse($0).movementY) }
+        interface.getter("pageX") { .number(try mouse($0).clientX + scrollOffset().x) }
+        interface.getter("pageY") { .number(try mouse($0).clientY + scrollOffset().y) }
+        interface.getter("offsetX") { receiver in
+            let (event, details) = try mouseEvent(receiver)
+            if let node = event.target as? Node, let origin = targetOrigin(node) {
+                return .number(details.clientX - origin.x)
+            }
+            return .number(details.clientX)
+        }
+        interface.getter("offsetY") { receiver in
+            let (event, details) = try mouseEvent(receiver)
+            if let node = event.target as? Node, let origin = targetOrigin(node) {
+                return .number(details.clientY - origin.y)
+            }
+            return .number(details.clientY)
+        }
         installModifiers(on: interface, in: context) { try mouse($0).modifiers }
+    }
+
+    func installWheel(on interface: JSHostInterface) {
+        func wheel(_ receiver: JSValue) throws -> WheelEventDetails {
+            guard case .object(let object) = receiver, let wheel = (object.hostState as? DOMEvent)?.wheel
+            else { throw JSError.type("Expected a WheelEvent") }
+            return wheel
+        }
+        interface.defineConstants([
+            ("DOM_DELTA_PIXEL", .number(0)),
+            ("DOM_DELTA_LINE", .number(1)),
+            ("DOM_DELTA_PAGE", .number(2)),
+        ])
+        func legacyWheelDelta(_ delta: Double, mode: UInt32) -> Double {
+            let scale: Double =
+                switch mode {
+                case 1: 40
+                case 2: 120
+                default: 1
+                }
+            let value = (-delta * scale).rounded()
+            return value == 0 ? 0 : value
+        }
+        interface.getter("deltaX") { .number(try wheel($0).deltaX) }
+        interface.getter("deltaY") { .number(try wheel($0).deltaY) }
+        interface.getter("deltaZ") { .number(try wheel($0).deltaZ) }
+        interface.getter("deltaMode") { .number(Double(try wheel($0).deltaMode)) }
+        interface.getter("wheelDeltaX") {
+            let details = try wheel($0)
+            return .number(legacyWheelDelta(details.deltaX, mode: details.deltaMode))
+        }
+        interface.getter("wheelDeltaY") {
+            let details = try wheel($0)
+            return .number(legacyWheelDelta(details.deltaY, mode: details.deltaMode))
+        }
+        interface.getter("wheelDelta") {
+            let details = try wheel($0)
+            let y = legacyWheelDelta(details.deltaY, mode: details.deltaMode)
+            return .number(y != 0 ? y : legacyWheelDelta(details.deltaX, mode: details.deltaMode))
+        }
     }
 
     func installPointer(on interface: JSHostInterface, in context: JSContext) {

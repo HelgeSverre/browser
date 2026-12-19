@@ -37,6 +37,7 @@ package struct DocumentInput: Sendable {
             focus: ObjectIdentifier?,
             mouse: MouseEventDetails
         )
+        case wheel(target: ObjectIdentifier?, mouse: MouseEventDetails, wheel: WheelEventDetails)
         case focus(ObjectIdentifier?)
         case select(UUID, index: Int?)
         case edit(EditingCommand, target: ObjectIdentifier)
@@ -143,6 +144,7 @@ final class DocumentInteraction {
     private let listBox = ListBoxInteraction()
     private weak var pressedListBox: Node?
     let pointerCapture = PointerCapture()
+    private var lastPointerLocation: CGPoint?
     /// Pointer Events §11. A canceled pointerdown suppresses mouse events
     /// other than click and boundary events until release.
     private var suppressesMouse = false
@@ -270,7 +272,43 @@ final class DocumentInteraction {
                 break
             }
             try activateFromKeyboard(details, down: down, target: focused, pressed: pressed, into: &result)
-        case .pointer(let phase, let id, let focusID, let mouse):
+        case .wheel(let id, let mouse, let wheel):
+            let target = id.flatMap(element) ?? document.children.first { $0.isElement } ?? document
+            var details = mouse
+            if details.screenX == 0 && details.screenY == 0 {
+                details.screenX = details.clientX
+                details.screenY = details.clientY
+            }
+            let event = DOMEvent(type: "wheel", bubbles: true, cancelable: true)
+            event.composed = true
+            event.mouse = details
+            event.wheel = wheel
+            let hasWheelListener = target.hasEventListenersOnPath(for: event)
+            result.canceled = try !target.dispatchEvent(event)
+            if !result.canceled && !hasWheelListener {
+                let legacy = DOMEvent(type: "mousewheel", bubbles: true, cancelable: true)
+                legacy.composed = true
+                legacy.mouse = details
+                legacy.wheel = wheel
+                result.canceled = try !target.dispatchEvent(legacy)
+            }
+        case .pointer(let phase, let id, let focusID, let rawMouse):
+            var mouse = rawMouse
+            if mouse.screenX == 0 && mouse.screenY == 0 {
+                mouse.screenX = mouse.clientX
+                mouse.screenY = mouse.clientY
+            }
+            if phase == .move {
+                if let previous = lastPointerLocation {
+                    mouse.movementX = mouse.clientX - previous.x
+                    mouse.movementY = mouse.clientY - previous.y
+                }
+                lastPointerLocation = CGPoint(x: mouse.clientX, y: mouse.clientY)
+            } else if phase == .down || phase == .up {
+                lastPointerLocation = CGPoint(x: mouse.clientX, y: mouse.clientY)
+            } else if phase == .cancel {
+                lastPointerLocation = nil
+            }
             if phase == .down || (phase != .up && phase != .cancel && mouse.buttons != 0) {
                 pointerCapture.pressed = true
             }

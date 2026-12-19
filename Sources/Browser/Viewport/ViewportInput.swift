@@ -71,6 +71,8 @@ extension NSEvent {
         details.modifiers = webModifiers
         details.clientX = point.x
         details.clientY = point.y
+        details.screenX = point.x
+        details.screenY = point.y
         switch type {
         case .leftMouseDown, .leftMouseUp, .otherMouseDown, .otherMouseUp:
             details.button = buttonNumber == 2 ? 1 : 0

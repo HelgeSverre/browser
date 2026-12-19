@@ -24,6 +24,7 @@ final class DocumentLoader {
     private var inbox = DocumentInbox<Reply>()
     private var active: [ObjectIdentifier: Task<Void, Never>] = [:]
     private var elements: [ObjectIdentifier: Node] = [:]
+    private var highPriority: [Pending] = []
     private var pending: [Pending] = []
     private var ordered: [ObjectIdentifier] = []
     private var waiting: [ObjectIdentifier: DocumentInbox<Reply>.Entry] = [:]
@@ -42,24 +43,42 @@ final class DocumentLoader {
     func enqueue(_ script: DocumentScript, element: Node, address: String, base: URL, policy: ScriptPolicy) {
         let id = ObjectIdentifier(element)
         elements[id] = element
-        pending.append(
+        let blob: BlobURLStore.Blob? =
+            if let url = URL(string: address, relativeTo: base)?.absoluteURL,
+                url.scheme?.lowercased() == "blob"
+            {
+                policy.blobURLs.resolve(url.absoluteString)
+            } else {
+                nil
+            }
+        highPriority.append(
             Pending(id: id) { resources in
                 var client = resources
                 client.base = base
-                return try await client.script(address, script: script, policy: policy)
+                return try await client.script(address, script: script, policy: policy, blob: blob)
             }
         )
         if !element.forceAsync && element["async"] == nil { ordered.append(id) }
     }
 
-    func enqueueResource(_ node: Node, fetch: @escaping @Sendable (Resources) async throws -> Response) {
+    func enqueueResource(
+        _ node: Node,
+        highPriority priority: Bool = false,
+        fetch: @escaping @Sendable (Resources) async throws -> Response
+    ) {
         let id = ObjectIdentifier(node)
         elements[id] = node
-        pending.append(Pending(id: id, fetch: fetch))
+        let item = Pending(id: id, fetch: fetch)
+        if priority {
+            highPriority.append(item)
+        } else {
+            pending.append(item)
+        }
     }
 
     func cancelResource(_ id: ObjectIdentifier) {
         guard elements.removeValue(forKey: id) != nil else { return }
+        highPriority.removeAll { $0.id == id }
         pending.removeAll { $0.id == id }
         active.removeValue(forKey: id)?.cancel()
         // The producer checks cancellation under this same lock before publishing.
@@ -84,7 +103,7 @@ final class DocumentLoader {
         if let response { return response }
         if active.count < resources.session.requestConcurrency {
             // Host callbacks (for example a resize) may enqueue work outside a task.
-            if !pending.isEmpty { return now }
+            if !highPriority.isEmpty || !pending.isEmpty { return now }
             if let graph = dynamicImports.first?.graph, active[ObjectIdentifier(graph)] == nil { return now }
         }
         return nil
@@ -108,8 +127,15 @@ final class DocumentLoader {
                 importReady = now()
             }
         }
-        while active.count < resources.session.requestConcurrency, !pending.isEmpty {
-            let request = pending.removeFirst()
+        while active.count < resources.session.requestConcurrency {
+            let request: Pending
+            if !highPriority.isEmpty {
+                request = highPriority.removeFirst()
+            } else if !pending.isEmpty {
+                request = pending.removeFirst()
+            } else {
+                break
+            }
             start(request.id, now: now) { try await request.fetch(resources) }
         }
     }
@@ -177,6 +203,7 @@ final class DocumentLoader {
         images.close()
         for task in active.values { task.cancel() }
         active.removeAll()
+        highPriority.removeAll()
         pending.removeAll()
         elements.removeAll()
         ordered.removeAll()

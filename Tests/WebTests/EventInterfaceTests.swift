@@ -1151,4 +1151,124 @@ import Testing
         #expect(page.diagnostics.isEmpty)
         #expect(page.title == "12InvalidStateError3")
     }
+
+    @Test func mouseKeyboardAndWheelEventsExposeCoordinatesLegacyCodesAndFallback() async throws {
+        let session = BrowserSession()
+        let page = Page(
+            html: """
+                <style>body{margin:0}#box{position:absolute;left:40px;top:30px;width:100px;height:80px}</style>
+                <div id=box tabindex=0></div><script>
+                  const box = document.getElementById("box");
+                  const log = [];
+                  const synthetic = new MouseEvent("mousemove", {
+                    clientX: 50, clientY: 60, screenX: 150, screenY: 160, movementX: 7, movementY: -3, button: 0
+                  });
+                  const wheel = new WheelEvent("wheel", {
+                    deltaX: -10, deltaY: 40, deltaZ: 2, deltaMode: WheelEvent.DOM_DELTA_LINE, clientX: 55, clientY: 65
+                  });
+                  if (synthetic.x === 50 && synthetic.y === 60 &&
+                      synthetic.screenX === 150 && synthetic.screenY === 160 &&
+                      synthetic.movementX === 7 && synthetic.movementY === -3 &&
+                      wheel instanceof MouseEvent &&
+                      WheelEvent.DOM_DELTA_PIXEL === 0 && WheelEvent.DOM_DELTA_LINE === 1 && WheelEvent.DOM_DELTA_PAGE === 2 &&
+                      wheel.deltaX === -10 && wheel.deltaY === 40 && wheel.deltaZ === 2 && wheel.deltaMode === 1 &&
+                      wheel.wheelDeltaX === 400 && wheel.wheelDeltaY === -1600 && wheel.wheelDelta === -1600 &&
+                      "onwheel" in box && "onmousewheel" in box) {
+                    log.push("init");
+                  }
+                  box.addEventListener("mousedown", e => {
+                    log.push(`md:${e.pageX},${e.pageY},${e.offsetX},${e.offsetY},${e.which}`);
+                  });
+                  box.addEventListener("mousemove", e => {
+                    log.push(`mm:${e.movementX},${e.movementY},${e.screenX},${e.screenY}`);
+                  });
+                  box.addEventListener("keydown", e => {
+                    log.push(`kd:${e.key}:${e.keyCode}:${e.which}`);
+                  });
+                  const onMouseWheel = e => {
+                    log.push(`mw:${e.deltaY}:${e.wheelDeltaY}`);
+                    e.preventDefault();
+                  };
+                  box.addEventListener("mousewheel", onMouseWheel);
+                  window.__attachWheel = () => {
+                    box.addEventListener("wheel", e => {
+                      log.push(`wh:${e.deltaY}:${e.wheelDeltaY}`);
+                      e.preventDefault();
+                    });
+                  };
+                  window.__finish = () => { document.title = log.join("|"); };
+                </script>
+                """,
+            url: url
+        )
+        try await page.prepare(session: session)
+        _ = page.layout(viewport: CGSize(width: 400, height: 300))
+        let docID = ObjectIdentifier(page.document)
+        let box = try #require(page.document.descendants.first { $0["id"] == "box" })
+        let boxID = ObjectIdentifier(box)
+
+        var downMouse = MouseEventDetails()
+        downMouse.clientX = 65
+        downMouse.clientY = 55
+        downMouse.button = 0
+        downMouse.buttons = 1
+        _ = try await page.runDueTask(
+            session: session,
+            input: DocumentInput(
+                documentID: docID,
+                action: .pointer(.down, target: boxID, focus: boxID, mouse: downMouse)
+            )
+        )
+        var moveMouse = MouseEventDetails()
+        moveMouse.clientX = 80
+        moveMouse.clientY = 45
+        moveMouse.buttons = 1
+        _ = try await page.runDueTask(
+            session: session,
+            input: DocumentInput(
+                documentID: docID,
+                action: .pointer(.move, target: boxID, focus: boxID, mouse: moveMouse)
+            )
+        )
+        for (key, code) in [
+            ("Enter", "Enter"), ("Escape", "Escape"), ("ArrowDown", "ArrowDown"), ("a", "KeyA"),
+            ("5", "Digit5"),
+        ] {
+            _ = try await page.runDueTask(
+                session: session,
+                input: DocumentInput(
+                    documentID: docID,
+                    action: .key(KeyboardEventDetails(key: key, code: code), down: true)
+                )
+            )
+        }
+        // Only mousewheel is registered -> legacy fallback fires and cancels default scrolling.
+        var wheelMouse = MouseEventDetails()
+        wheelMouse.clientX = 70
+        wheelMouse.clientY = 50
+        let firstWheel = try await page.runDueTask(
+            session: session,
+            input: DocumentInput(
+                documentID: docID,
+                action: .wheel(target: boxID, mouse: wheelMouse, wheel: WheelEventDetails(deltaY: -120))
+            )
+        )
+        #expect(firstWheel?.canceled == true)
+        // Once a wheel listener exists on the path, only wheel fires (no duplicate mousewheel).
+        _ = try await page.evaluateConsole("window.__attachWheel()", in: page.console, session: session)
+        let secondWheel = try await page.runDueTask(
+            session: session,
+            input: DocumentInput(
+                documentID: docID,
+                action: .wheel(target: boxID, mouse: wheelMouse, wheel: WheelEventDetails(deltaY: 60))
+            )
+        )
+        #expect(secondWheel?.canceled == true)
+        _ = try await page.evaluateConsole("window.__finish()", in: page.console, session: session)
+        #expect(page.diagnostics.isEmpty)
+        #expect(
+            page.title
+                == "init|md:65,55,25,25,1|mm:15,-10,80,45|kd:Enter:13:13|kd:Escape:27:27|kd:ArrowDown:40:40|kd:a:65:65|kd:5:53:53|mw:-120:120|wh:60:-60"
+        )
+    }
 }
