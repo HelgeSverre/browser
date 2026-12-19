@@ -245,15 +245,75 @@ public struct StyleSheet: Sendable {
         return custom ? value.text : CSSParser.normalizedValue(value.text, for: name)
     }
 
-    /// The one-argument form of CSS.supports also accepts a bare declaration.
+    /// The one-argument form of CSS.supports takes a supports condition, or a
+    /// bare declaration that is evaluated as if it were enclosed in parentheses.
     package static func supports(_ source: String) -> Bool {
-        var text = source.trimmingCharacters(in: .cssWhitespace)
-        if text.first == "(", matchingParen(in: text, from: text.startIndex) == text.indices.last {
-            text = text.dropFirst().dropLast().trimmingCharacters(in: .cssWhitespace)
+        supportsCondition(source) ?? supportsCondition("(" + source + ")") ?? false
+    }
+
+    /// CSS Conditional 3 §6. Returns nil when the text is not a valid
+    /// `<supports-condition>`, which makes an `@supports` rule ignored.
+    /// Unknown parenthesized or functional tests parse as false.
+    package static func supportsCondition(_ source: String) -> Bool? {
+        guard NativeStackLimit().hasSpace else { return nil }
+        let text = source.trimmingCharacters(in: .cssWhitespace)
+        var index = text.startIndex
+        func skipWhitespace() {
+            while index < text.endIndex, isCSSWhitespace(text[index]) { index = text.index(after: index) }
         }
-        if text.prefix(9).lowercased() == "selector(", text.last == ")" {
-            return ElementSelector(validating: String(text.dropFirst(9).dropLast())) != nil
+        // Consumes a keyword followed by whitespace.
+        func keyword(_ word: String) -> Bool {
+            guard text[index...].prefix(word.count).lowercased() == word else { return false }
+            let next = text.index(index, offsetBy: word.count)
+            guard next < text.endIndex, isCSSWhitespace(text[next]) else { return false }
+            index = next
+            return true
         }
+        func inParens() -> Bool? {
+            skipWhitespace()
+            guard index < text.endIndex else { return nil }
+            var name = ""
+            if text[index] != "(" {
+                let start = index
+                while index < text.endIndex,
+                    text[index].isLetter || text[index].isNumber || text[index] == "-"
+                {
+                    index = text.index(after: index)
+                }
+                name = text[start..<index].lowercased()
+                guard !name.isEmpty, index < text.endIndex, text[index] == "(" else { return nil }
+            }
+            guard let close = matchingParen(in: text, from: index) else { return nil }
+            let inner = String(text[text.index(after: index)..<close])
+            index = text.index(after: close)
+            switch name {
+            case "":
+                if let nested = supportsCondition(inner) { return nested }
+                return firstTopLevelColon(inner) != nil && supportsDeclaration(inner)
+            case "selector": return ElementSelector(validating: inner) != nil
+            default: return false
+            }
+        }
+        if keyword("not") {
+            guard let operand = inParens() else { return nil }
+            skipWhitespace()
+            return index == text.endIndex ? !operand : nil
+        }
+        guard var result = inParens() else { return nil }
+        var combinator: String?
+        while true {
+            skipWhitespace()
+            if index == text.endIndex { return result }
+            guard let word = ["and", "or"].first(where: keyword), combinator ?? word == word,
+                let operand = inParens()
+            else { return nil }
+            combinator = word
+            result = word == "and" ? result && operand : result || operand
+        }
+    }
+
+    private static func supportsDeclaration(_ source: String) -> Bool {
+        let text = source.trimmingCharacters(in: .cssWhitespace)
         guard let index = firstTopLevelColon(text) else { return false }
         let property = text[..<index].trimmingCharacters(in: .cssWhitespace)
         let value = String(text[text.index(after: index)...])

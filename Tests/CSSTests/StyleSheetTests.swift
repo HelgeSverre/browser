@@ -506,6 +506,64 @@ struct StyleSheetTests {
         #expect(wide.style(for: node)["display"] == "grid")
     }
 
+    @Test("supports rules apply only when their condition holds", arguments: [400.0, 600.0])
+    func supportsRules(viewportWidth: Double) {
+        let sheet = StyleSheet(
+            """
+            p { display: none; color: red; float: left; visibility: visible }
+            @supports (display: grid) { p { display: grid } }
+            @supports not (display: grid) { p { color: blue } }
+            @supports (no-such-property: 1) or ((color: green) and selector(a > b)) { p { color: green } }
+            @media (min-width: 500px) { @supports (float: right) { p { float: right } } }
+            @supports (unknown) { p { visibility: hidden } }
+            @supports display: grid { p { visibility: collapse } }
+            p { @supports not (unknown) { margin-left: 3px } }
+            """,
+            viewportWidth: viewportWidth
+        )
+        let style = sheet.style(for: Node(tag: "p"))
+        #expect(style["display"] == "grid")
+        #expect(style["color"] == "green")
+        #expect(style["float"] == (viewportWidth > 500 ? "right" : "left"))
+        #expect(style["visibility"] == "visible")
+        #expect(style["margin-left"] == "3px")
+        #expect(StyleSheet.supports("(display: grid) and (not (selector(:unknown-pseudo)))"))
+        #expect(!StyleSheet.supports("(display: grid) and (color: red) or (float: left)"))
+    }
+
+    @Test("grid placement shorthands cascade as line longhands")
+    func gridPlacementShorthands() {
+        let sheet = StyleSheet(
+            """
+            .a { grid-row-start: 3; grid-area: 1 / 2 }
+            .b { grid-area: main }
+            .c { grid-area: 2 / main / span 2; grid-column-end: 4 }
+            .d { grid-column: 1 / -1; grid-row: auto }
+            .e { grid-area: 1 / 2 / 3 / 4 / 5; grid-row: 1 / 2 / 3 }
+            """,
+            viewportWidth: 320
+        )
+        func lines(_ name: String) -> [String?] {
+            let style = sheet.style(for: Node(tag: "b", attributes: ["class": name]))
+            return ["grid-row-start", "grid-column-start", "grid-row-end", "grid-column-end"].map {
+                style[$0]
+            }
+        }
+        #expect(lines("a") == ["1", "2", "auto", "auto"])
+        #expect(lines("b") == ["main", "main", "main", "main"])
+        #expect(lines("c") == ["2", "main", "span 2", "4"])
+        #expect(lines("d") == ["auto", "1", "auto", "-1"])
+        #expect(lines("e").allSatisfy { $0 == nil || $0 == "auto" })
+        let gaps = StyleSheet(
+            ".a { grid-gap: 4px 8px } .b { grid-row-gap: 10px; grid-column-gap: 12px }",
+            viewportWidth: 320
+        )
+        let firstGap = gaps.style(for: Node(tag: "b", attributes: ["class": "a"]))
+        let secondGap = gaps.style(for: Node(tag: "b", attributes: ["class": "b"]))
+        #expect(firstGap["row-gap"] == "4px" && firstGap["column-gap"] == "8px")
+        #expect(secondGap["row-gap"] == "10px" && secondGap["column-gap"] == "12px")
+    }
+
     @Test("Unlayered declarations take precedence and expand box shorthands")
     func unlayeredShorthands() {
         let node = Node(tag: "section", attributes: ["class": "card"])
