@@ -933,6 +933,38 @@ final class CanvasBindings {
         (contexts[ObjectIdentifier(node)]?.hostState as? CanvasContext)?.bitmap?.image
     }
 
+    func snapshot(for node: Node) -> (image: CGImage, originClean: Bool)? {
+        let natural = CanvasDimensions(node)
+        guard natural.width > 0, natural.height > 0 else { return nil }
+        let source = contexts[ObjectIdentifier(node)]?.hostState as? CanvasContext
+        let clean = source?.originClean ?? true
+        if let cgImage = source?.bitmap?.image {
+            return (cgImage, clean)
+        }
+        guard let space = CGColorSpace(name: CGColorSpace.sRGB),
+            let provider = CGDataProvider(data: Data(count: natural.width * natural.height * 4) as CFData)
+        else { return nil }
+        let format = CGBitmapInfo(
+            rawValue: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+        )
+        guard
+            let blank = CGImage(
+                width: natural.width,
+                height: natural.height,
+                bitsPerComponent: 8,
+                bitsPerPixel: 32,
+                bytesPerRow: natural.width * 4,
+                space: space,
+                bitmapInfo: format,
+                provider: provider,
+                decode: nil,
+                shouldInterpolate: true,
+                intent: .defaultIntent
+            )
+        else { return nil }
+        return (blank, clean)
+    }
+
     func close() {
         for context in contexts.values { (context.hostState as? CanvasContext)?.close() }
         contexts.removeAll()
@@ -950,9 +982,18 @@ final class CanvasBindings {
         guard arguments.count >= 2 else {
             throw JSError.type("createPattern requires an image and repetition")
         }
-        let node = try bridge.wrappedElement(from: arguments[0])
-        guard node.namespace == .html, node.tag == "img" || node.tag == "canvas" else {
-            throw JSError.type("Expected an image or canvas")
+        let imageBitmap: ImageBitmapState?
+        let node: Node?
+        if case .object(let object) = arguments[0], let state = object.hostState as? ImageBitmapState {
+            imageBitmap = state
+            node = nil
+        } else {
+            let element = try bridge.wrappedElement(from: arguments[0])
+            guard element.namespace == .html, element.tag == "img" || element.tag == "canvas" else {
+                throw JSError.type("Expected an image, canvas, or ImageBitmap")
+            }
+            imageBitmap = nil
+            node = element
         }
         let repetitionText: String
         if case .null = arguments[1] {
@@ -971,54 +1012,21 @@ final class CanvasBindings {
         }
         let image: CGImage
         let clean: Bool
-        if node.tag == "canvas" {
+        if let imageBitmap {
+            guard !imageBitmap.closed, let cgImage = imageBitmap.cgImage else {
+                throw JSHostException("InvalidStateError", "The ImageBitmap is closed")
+            }
+            image = cgImage
+            clean = imageBitmap.originClean
+        } else if let node, node.tag == "canvas" {
             let natural = CanvasDimensions(node)
             guard natural.width > 0, natural.height > 0 else {
                 throw JSHostException("InvalidStateError", "Empty source canvas")
             }
-            if let source = contexts[ObjectIdentifier(node)]?.hostState as? CanvasContext {
-                clean = source.originClean
-                guard
-                    let bitmap = source.bitmap ?? CanvasBitmap(width: natural.width, height: natural.height),
-                    let cgImage = bitmap.image
-                        ?? bitmap.encoded(mimeType: "image/png", quality: nil).flatMap({ _ in bitmap.image })
-                else {
-                    // Fresh blank canvas
-                    guard let blank = CanvasBitmap(width: natural.width, height: natural.height),
-                        blank.replace(
-                            [0, 0, 0, 0],
-                            width: 1,
-                            height: 1,
-                            at: .zero,
-                            dirty: CGRect(x: 0, y: 0, width: 1, height: 1)
-                        ),
-                        let cgImage = blank.image
-                    else { return .null }
-                    image = cgImage
-                    let object = bridge.context.makeHostObject(prototype: patternPrototype)
-                    object.hostState = CanvasPatternState(
-                        image: image,
-                        repetition: repetition,
-                        originClean: clean
-                    )
-                    return .object(object)
-                }
-                image = cgImage
-            } else {
-                clean = true
-                guard let blank = CanvasBitmap(width: natural.width, height: natural.height),
-                    blank.replace(
-                        [0, 0, 0, 0],
-                        width: 1,
-                        height: 1,
-                        at: .zero,
-                        dirty: CGRect(x: 0, y: 0, width: 1, height: 1)
-                    ),
-                    let cgImage = blank.image
-                else { return .null }
-                image = cgImage
-            }
-        } else {
+            guard let snap = snapshot(for: node) else { return .null }
+            image = snap.image
+            clean = snap.originClean
+        } else if let node {
             guard let selection = bridge.imageRequests.selection(for: node) else { return .null }
             if selection.state == .broken {
                 throw JSHostException("InvalidStateError", "Broken source image")
@@ -1028,6 +1036,8 @@ final class CanvasBindings {
             }
             image = source.bitmap
             clean = source.originClean
+        } else {
+            return .null
         }
         let object = bridge.context.makeHostObject(prototype: patternPrototype)
         object.hostState = CanvasPatternState(image: image, repetition: repetition, originClean: clean)
@@ -1083,9 +1093,18 @@ final class CanvasBindings {
         guard arguments.count == 3 || arguments.count == 5 || arguments.count >= 9 else {
             throw JSError.type("Expected an image and destination, optionally a source rectangle")
         }
-        let node = try bridge.wrappedElement(from: arguments[0])
-        guard node.namespace == .html, node.tag == "img" || node.tag == "canvas" else {
-            throw JSError.type("Expected an image or canvas")
+        let imageBitmap: ImageBitmapState?
+        let node: Node?
+        if case .object(let object) = arguments[0], let state = object.hostState as? ImageBitmapState {
+            imageBitmap = state
+            node = nil
+        } else {
+            let element = try bridge.wrappedElement(from: arguments[0])
+            guard element.namespace == .html, element.tag == "img" || element.tag == "canvas" else {
+                throw JSError.type("Expected an image, canvas, or ImageBitmap")
+            }
+            imageBitmap = nil
+            node = element
         }
         let values = try arguments.dropFirst().prefix(8).map { try bridge.context.number($0) }
         guard values.allSatisfy(\.isFinite), let canvas = target.node else { return }
@@ -1093,7 +1112,14 @@ final class CanvasBindings {
         let image: CGImage?
         let natural: CGSize
         let clean: Bool
-        if node.tag == "canvas" {
+        if let imageBitmap {
+            guard !imageBitmap.closed, let cgImage = imageBitmap.cgImage else {
+                throw JSHostException("InvalidStateError", "The ImageBitmap is closed")
+            }
+            image = cgImage
+            natural = CGSize(width: cgImage.width, height: cgImage.height)
+            clean = imageBitmap.originClean
+        } else if let node, node.tag == "canvas" {
             natural = CanvasDimensions(node).size
             guard natural.width > 0, natural.height > 0 else {
                 throw JSHostException("InvalidStateError", "Empty source canvas")
@@ -1101,7 +1127,7 @@ final class CanvasBindings {
             guard let source = contexts[ObjectIdentifier(node)]?.hostState as? CanvasContext else { return }
             clean = source.originClean
             image = source.bitmap?.image
-        } else {
+        } else if let node {
             guard let selection = bridge.imageRequests.selection(for: node) else { return }
             if selection.state == .broken {
                 throw JSHostException("InvalidStateError", "Broken source image")
@@ -1110,6 +1136,8 @@ final class CanvasBindings {
             image = source.bitmap
             natural = source.naturalSize
             clean = source.originClean
+        } else {
+            return
         }
 
         let source =

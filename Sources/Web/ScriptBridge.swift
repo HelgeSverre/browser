@@ -44,7 +44,23 @@ final class ScriptBridge {
     var workers: WorkerHost?
     var policy: ScriptPolicy
     var constructingForms = Set<ObjectIdentifier>()
-    private var rejections = JSPendingRejections<PageConsole.Rejection>(limit: .max)
+    private final class PendingRejection {
+        let promise: JSObject
+        let reason: JSValue
+        let report: PageConsole.Rejection
+        var isHandled = false
+
+        init(promise: JSObject, reason: JSValue, report: PageConsole.Rejection) {
+            self.promise = promise
+            self.reason = reason
+            self.report = report
+        }
+    }
+
+    private var pendingRejections: [PendingRejection] = []
+    private var activeRejections: [PendingRejection] = []
+    private let outstandingRejectionReason = JSHostSlot("outstandingRejectionReason")
+    private var notifyingRejections = false
     var cachedNames: [String: [Node]]?
     private var layoutRequired = false
     var needsLayout: Bool {
@@ -236,10 +252,7 @@ final class ScriptBridge {
         events.reportException = { [weak self] in self?.reportException($0) }
         events.reportThrownValue = { [weak self] in self?.reportThrownValue($0) }
         context.promiseRejectionTracker = { [weak self] event in
-            guard let self else { return }
-            rejections.track(event) { reason in
-                PageConsole.Rejection(reason, frames: context.rejectionFrames)
-            }
+            self?.trackPromiseRejection(event)
         }
         context.installGlobalInterface("Window", inheriting: events.targetPrototype)
         let host = context.makeHostObject(prototype: nodeInterfaces.prototype(for: document))
@@ -283,6 +296,9 @@ final class ScriptBridge {
         _ = sheetPrototype
         window.hostState = windowTarget
         for type in Self.globalEventHandlerTypes {
+            eventListeners.installHandler(type, on: window, target: windowTarget)
+        }
+        for type in ["unhandledrejection", "rejectionhandled"] {
             eventListeners.installHandler(type, on: window, target: windowTarget)
         }
         clientGeometry?.didScroll = { [weak self] node in
@@ -545,20 +561,96 @@ final class ScriptBridge {
         }
     }
 
+    /// HTML §8.1.7.3.1 HostPromiseRejectionTracker for Window globals.
+    private func trackPromiseRejection(_ event: JSPromiseRejectionEvent) {
+        switch event {
+        case .rejected(let promise, let reason):
+            pendingRejections.append(
+                PendingRejection(
+                    promise: promise,
+                    reason: reason,
+                    report: PageConsole.Rejection(reason, frames: context.rejectionFrames)
+                )
+            )
+        case .handled(let promise):
+            var removedPending = false
+            pendingRejections.removeAll { entry in
+                guard entry.promise === promise else { return false }
+                removedPending = true
+                return true
+            }
+            if removedPending { return }
+            for entry in activeRejections where entry.promise === promise {
+                entry.isHandled = true
+                return
+            }
+            if let reason = outstandingRejectionReason[promise] {
+                outstandingRejectionReason[promise] = nil
+                timers.queueTask(for: document) { [weak self] _ in
+                    guard let self else { return }
+                    do {
+                        _ = try events.dispatchPromiseRejection(
+                            "rejectionhandled",
+                            on: window,
+                            promise: promise,
+                            reason: reason,
+                            cancelable: false
+                        )
+                    } catch {
+                        reportException(error)
+                    }
+                }
+            }
+        }
+    }
+
+    private func notifyAboutRejectedPromises() {
+        notifyingRejections = true
+        let batch = pendingRejections
+        pendingRejections.removeAll(keepingCapacity: true)
+        activeRejections = batch
+        defer {
+            activeRejections.removeAll(keepingCapacity: false)
+            notifyingRejections = false
+        }
+        for entry in batch {
+            if entry.isHandled { continue }
+            var notHandled = true
+            do {
+                notHandled = try events.dispatchPromiseRejection(
+                    "unhandledrejection",
+                    on: window,
+                    promise: entry.promise,
+                    reason: entry.reason,
+                    cancelable: true
+                )
+            } catch {
+                reportException(error)
+            }
+            if !entry.isHandled {
+                outstandingRejectionReason[entry.promise] = entry.reason
+            }
+            if notHandled {
+                reportException(entry.report)
+            }
+        }
+    }
+
     /// Native callbacks may finish with an empty script stack even while
     /// event dispatch continues. A nested callback returns to its caller first.
     func checkpoint() {
-        guard !context.isExecuting, !reportingError else { return }
+        guard !context.isExecuting, !reportingError, !notifyingRejections else { return }
         defer { if needsLayout { reconcileStyleLinks() } }
         do {
             if needsLayout { try audio.reconcile(in: context) }
-            let result = try context.withExceptionCapture { take in
-                try context.performMicrotaskCheckpoint { error in
-                    if let value = take() { reportThrownValue(value) } else { reportException(error) }
+            while true {
+                let result = try context.withExceptionCapture { take in
+                    try context.performMicrotaskCheckpoint { error in
+                        if let value = take() { reportThrownValue(value) } else { reportException(error) }
+                    }
                 }
-            }
-            if result.pendingJobs == 0 {
-                for rejection in rejections.drain() { reportException(rejection) }
+                guard result.pendingJobs == 0, !pendingRejections.isEmpty else { break }
+                notifyAboutRejectedPromises()
             }
         } catch {
             reportException(error)
@@ -579,7 +671,8 @@ final class ScriptBridge {
         selectionEvents.removeAll()
         pendingSelectionChanges.removeAll()
         context.promiseRejectionTracker = nil
-        _ = rejections.drain()
+        pendingRejections.removeAll()
+        activeRejections.removeAll()
         timers.cancelAll()
         animationFrames.cancelAll()
         animations.close()
