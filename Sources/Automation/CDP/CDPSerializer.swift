@@ -173,7 +173,7 @@ enum CDPSerializer {
     static func frame(_ info: AutomationFrameInfo) -> JSONValue {
         var dict: [String: JSONValue] = [
             "id": .string(info.id),
-            "loaderId": .string("loader-\(info.id)"),
+            "loaderId": .string(info.loaderId ?? "loader-\(info.id)"),
             "name": .string(info.name),
             "url": .string(info.url),
             "domainAndRegistry": .string(""),

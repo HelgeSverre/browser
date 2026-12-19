@@ -967,6 +967,7 @@ private actor HeadlessTarget {
     private var historyIndex: Int = -1
     private var nextHistoryEntryID = 1
     private var nextLoaderID = 1
+    private var currentLoaderID = "loader-1"
     private var nextContextID = 1
     private var currentContextID: Int?
     private var childFrameIDs: [ObjectIdentifier: String] = [:]
@@ -1129,6 +1130,7 @@ private actor HeadlessTarget {
             url: newPage.url.absoluteString,
             title: newPage.title
         )
+        currentLoaderID = loaderId
         switch historyMode {
         case .push:
             nextHistoryEntryID += 1
@@ -1308,6 +1310,7 @@ private actor HeadlessTarget {
         return AutomationFrameInfo(
             id: id,
             parentId: parentId,
+            loaderId: parentId == nil ? currentLoaderID : "loader-\(id)",
             url: page.url.absoluteString,
             name: name,
             securityOrigin: page.automationSecurityOrigin,

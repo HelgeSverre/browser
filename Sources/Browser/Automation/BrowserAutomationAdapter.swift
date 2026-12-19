@@ -200,6 +200,7 @@ final class LiveContentAutomation {
     var historyIndex = -1
     var nextHistoryEntryID = 1
     var nextLoaderID = 1
+    var currentLoaderID = "loader-1"
     var nextContextID = 1
     var currentContextID: Int?
 
@@ -1376,6 +1377,7 @@ extension Content {
 
         let loaderId = "loader-\(state.nextLoaderID)"
         state.nextLoaderID += 1
+        state.currentLoaderID = loaderId
         eventBus.emit(
             .navigationStarted(
                 targetId: snapshot.targetId,
@@ -1625,6 +1627,7 @@ extension Content {
         return AutomationFrameInfo(
             id: id,
             parentId: parentId,
+            loaderId: parentId == nil ? state.currentLoaderID : "loader-\(id)",
             url: page.url.absoluteString,
             name: name,
             securityOrigin: page.automationSecurityOrigin,

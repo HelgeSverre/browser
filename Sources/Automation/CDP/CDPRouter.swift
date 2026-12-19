@@ -60,6 +60,8 @@ public actor CDPRouter: AutomationProtocolRouter {
 
     private var isStartingEventLoop: Bool = false
     private var eventTask: Task<Void, Never>?
+    private var deferringNavCount: [String: Int] = [:]
+    private var deferredNavEvents: [String: [AutomationEvent]] = [:]
 
     public init(backend: any AutomationBackend) {
         self.backend = backend
@@ -185,6 +187,18 @@ public actor CDPRouter: AutomationProtocolRouter {
         }
 
         let context = CDPCommandContext(clientId: client.id, client: client, sessionId: sessionId)
+        let deferredTargetId: String? =
+            if method == "Page.navigate" || method == "Page.reload"
+                || method == "Page.navigateToHistoryEntry"
+            {
+                try? await resolveTargetId(for: context)
+            } else {
+                nil
+            }
+        if let deferredTargetId {
+            deferringNavCount[deferredTargetId, default: 0] += 1
+        }
+
         do {
             let result = try await dispatch(
                 method: method,
@@ -216,6 +230,26 @@ public actor CDPRouter: AutomationProtocolRouter {
                 code: -32000,
                 message: error.localizedDescription
             )
+        }
+
+        if let deferredTargetId {
+            let remaining = (deferringNavCount[deferredTargetId] ?? 1) - 1
+            if remaining <= 0 {
+                deferringNavCount.removeValue(forKey: deferredTargetId)
+                let queued = deferredNavEvents.removeValue(forKey: deferredTargetId) ?? []
+                if !queued.isEmpty {
+                    // Deliver post-navigation lifecycle events in a separate turn after the
+                    // Page.navigate/reload response has been written, matching Chromium's wire
+                    // timing so clients subscribing to Page.loadEventFired right after awaiting
+                    // Page.navigate never miss the event.
+                    Task {
+                        try? await Task.sleep(for: .milliseconds(15))
+                        await self.flushDeferredNavigationEvents(queued)
+                    }
+                }
+            } else {
+                deferringNavCount[deferredTargetId] = remaining
+            }
         }
     }
 
@@ -500,7 +534,33 @@ public actor CDPRouter: AutomationProtocolRouter {
 
     // MARK: - Backend Event Fanout
 
+    private func deferredNavigationTarget(for event: AutomationEvent) -> String? {
+        switch event {
+        case .frameNavigated(let targetId, _),
+            .domContentLoaded(let targetId, _, _, _),
+            .loadEventFired(let targetId, _, _, _),
+            .lifecycleEvent(let targetId, _, _, _, _),
+            .executionContextCreated(let targetId, _, _, _, _),
+            .executionContextDestroyed(let targetId, _):
+            return targetId
+        default:
+            return nil
+        }
+    }
+
+    private func flushDeferredNavigationEvents(_ events: [AutomationEvent]) async {
+        for event in events {
+            await handleBackendEvent(event)
+        }
+    }
+
     private func handleBackendEvent(_ event: AutomationEvent) async {
+        if let targetId = deferredNavigationTarget(for: event),
+            (deferringNavCount[targetId] ?? 0) > 0
+        {
+            deferredNavEvents[targetId, default: []].append(event)
+            return
+        }
         switch event {
         case .targetCreated(let info):
             await fanOutTargetCreated(info)
@@ -555,12 +615,18 @@ public actor CDPRouter: AutomationProtocolRouter {
                 params: .object(["timestamp": .double(timestamp)])
             )
 
-        case .loadEventFired(let targetId, _, _, let timestamp):
+        case .loadEventFired(let targetId, let frameId, _, let timestamp):
             await fanOutTargetEvent(
                 targetId: targetId,
                 domain: .page,
                 method: "Page.loadEventFired",
                 params: .object(["timestamp": .double(timestamp)])
+            )
+            await fanOutTargetEvent(
+                targetId: targetId,
+                domain: .page,
+                method: "Page.frameStoppedLoading",
+                params: .object(["frameId": .string(frameId)])
             )
 
         case .lifecycleEvent(let targetId, let frameId, let loaderId, let name, let timestamp):
@@ -576,6 +642,20 @@ public actor CDPRouter: AutomationProtocolRouter {
                     "timestamp": .double(timestamp),
                 ])
             )
+            if name == "load" {
+                await fanOutTargetEvent(
+                    targetId: targetId,
+                    domain: .page,
+                    requiresLifecycle: true,
+                    method: "Page.lifecycleEvent",
+                    params: .object([
+                        "frameId": .string(frameId),
+                        "loaderId": .string(loaderId),
+                        "name": .string("networkIdle"),
+                        "timestamp": .double(timestamp),
+                    ])
+                )
+            }
 
         case .executionContextCreated(let targetId, let contextId, let frameId, let origin, let name):
             if defaultContextIds[targetId] == nil && name.isEmpty {

@@ -90,6 +90,7 @@ public struct AutomationTargetInfo: Sendable, Equatable {
 public struct AutomationFrameInfo: Sendable, Equatable {
     public let id: String
     public let parentId: String?
+    public let loaderId: String?
     public let url: String
     public let name: String
     public let securityOrigin: String
@@ -98,6 +99,7 @@ public struct AutomationFrameInfo: Sendable, Equatable {
     public init(
         id: String,
         parentId: String? = nil,
+        loaderId: String? = nil,
         url: String,
         name: String = "",
         securityOrigin: String = "null",
@@ -105,6 +107,7 @@ public struct AutomationFrameInfo: Sendable, Equatable {
     ) {
         self.id = id
         self.parentId = parentId
+        self.loaderId = loaderId
         self.url = url
         self.name = name
         self.securityOrigin = securityOrigin
