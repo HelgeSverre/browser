@@ -49,6 +49,7 @@ final class ScriptWakeLock: JSReferenceHolder {
     }
 
     func visitReferences(_ graph: inout JSReferenceGraph) {
+        activeSentinels.claimStorage()
         for sentinel in activeSentinels {
             graph.visit(record: sentinel)
         }

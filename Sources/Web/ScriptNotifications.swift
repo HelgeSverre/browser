@@ -159,10 +159,12 @@ enum ScriptNotifications {
             let requireInteraction = try member("requireInteraction")?.isTruthy ?? false
 
             let silentOption: Bool?
-            if let rawSilent = try member("silent"), case .null = rawSilent {
-                silentOption = nil
-            } else if let rawSilent = try member("silent") {
-                silentOption = rawSilent.isTruthy
+            if let rawSilent = try member("silent") {
+                if case .null = rawSilent {
+                    silentOption = nil
+                } else {
+                    silentOption = rawSilent.isTruthy
+                }
             } else {
                 silentOption = nil
             }

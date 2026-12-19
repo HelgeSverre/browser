@@ -426,7 +426,11 @@ extension ScriptBridge {
             guard let first = arguments.first else {
                 throw JSError.type("Element.setHTMLUnsafe requires a markup string")
             }
-            let source = try context.string(first)
+            let source = try trustedTypes.enforce(
+                .html,
+                sink: "Element setHTMLUnsafe",
+                value: first
+            )
             let fragment = parseInertHTML(
                 source,
                 fragmentContext: element,

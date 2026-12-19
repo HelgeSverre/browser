@@ -102,8 +102,18 @@ extension ScriptBridge {
                 set: { [weak self] receiver, value in
                     guard let self else { return }
                     let node = try treeNode(from: receiver)
+                    guard let node else {
+                        return try AttributeInterfaces.setValue(
+                            rawValue: value,
+                            sink: "Attr value",
+                            nullToEmpty: true,
+                            undefinedToEmpty: true,
+                            of: receiver,
+                            in: self
+                        )
+                    }
                     let text: DOMString
-                    if let node, key == "textContent", node.namespace == .html, node.tag == "script" {
+                    if key == "textContent", node.namespace == .html, node.tag == "script" {
                         text = try trustedTypes.enforceDOMString(
                             .script,
                             sink: "Node textContent",
@@ -116,9 +126,6 @@ extension ScriptBridge {
                         case .null, .undefined: text = ""
                         default: text = try context.domString(value)
                         }
-                    }
-                    guard let node else {
-                        return try AttributeInterfaces.setValue(text, of: receiver, in: self)
                     }
                     if applies(to: node) { setTextContent(text, on: node) }
                 }

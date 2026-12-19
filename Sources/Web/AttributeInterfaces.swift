@@ -48,12 +48,42 @@ private final class AttributeView {
             set: { [weak bridge] receiver, input in
                 guard let bridge else { return }
                 let attr = try from(receiver)
-                try attr.setValue(bridge.context.domString(input), in: bridge)
+                try attr.setValue(rawValue: input, sink: "Attr value", in: bridge)
             }
         )
     }
 
-    func setValue(_ value: DOMString, in bridge: ScriptBridge) {
+    func setValue(
+        rawValue: JSValue,
+        sink: String,
+        nullToEmpty: Bool = false,
+        undefinedToEmpty: Bool = false,
+        in bridge: ScriptBridge
+    ) throws {
+        if let owner,
+            let sinkType = ScriptTrustedTypes.attributeType(
+                tagName: owner.tag,
+                attribute: name.localName,
+                elementNamespace: owner.namespace.uri,
+                attributeNamespace: name.namespace
+            )
+        {
+            let enforced = try bridge.trustedTypes.enforceDOMString(
+                sinkType,
+                sink: sink,
+                value: rawValue,
+                nullToEmpty: nullToEmpty,
+                undefinedToEmpty: undefinedToEmpty
+            )
+            bridge.changeAttribute(name, on: owner, to: enforced)
+            return
+        }
+        let value: DOMString
+        switch rawValue {
+        case .null where nullToEmpty: value = ""
+        case .undefined where undefinedToEmpty: value = ""
+        default: value = try bridge.context.domString(rawValue)
+        }
         if let owner {
             bridge.changeAttribute(name, on: owner, to: value)
         } else {
@@ -127,10 +157,24 @@ private final class AttributeMap: DOMMutationObserver {
             }
             return .object(object)
         }
+        let text: DOMString
+        if let sinkType = ScriptTrustedTypes.attributeType(
+            tagName: element.tag,
+            attribute: attr.name.localName,
+            elementNamespace: element.namespace.uri,
+            attributeNamespace: attr.name.namespace
+        ) {
+            text = try bridge.trustedTypes.enforceDOMString(
+                sinkType,
+                sink: "Element setAttributeNode",
+                value: .domString(attr.value)
+            )
+        } else {
+            text = attr.value
+        }
         let old = element.attributeList.entry(named: attr.name)
         let previous = attribute(old, in: bridge)
         if let old { detach(old.name, value: old.domValue) }
-        let text = attr.value
         attr.owner = element
         views[attr.name] = object
         bridge.changeAttribute(attr.name, on: element, to: text)
@@ -172,8 +216,21 @@ final class AttributeInterfaces {
         .domString(try AttributeView.from(receiver).value)
     }
 
-    static func setValue(_ value: DOMString, of receiver: JSValue, in bridge: ScriptBridge) throws {
-        try AttributeView.from(receiver).setValue(value, in: bridge)
+    static func setValue(
+        rawValue: JSValue,
+        sink: String,
+        nullToEmpty: Bool = false,
+        undefinedToEmpty: Bool = false,
+        of receiver: JSValue,
+        in bridge: ScriptBridge
+    ) throws {
+        try AttributeView.from(receiver).setValue(
+            rawValue: rawValue,
+            sink: sink,
+            nullToEmpty: nullToEmpty,
+            undefinedToEmpty: undefinedToEmpty,
+            in: bridge
+        )
     }
 
     static func matches(_ lhs: JSValue, _ rhs: JSValue, byValue: Bool) throws -> Bool {
@@ -403,27 +460,28 @@ final class AttributeInterfaces {
                 guard arguments.count >= count else { throw JSError.type("Missing attribute argument") }
                 let input = try AttributeArgument(arguments, namespaced: ns, in: bridge)
                 let rawValue = arguments[count - 1]
-                let tentativeName =
-                    input.namespaced
-                    ? (input.name.split(separator: ":", maxSplits: 1).last.map(String.init) ?? input.name)
-                    : (node.usesHTMLCasing ? input.name.asciiLowercased : input.name)
+                let isTrusted =
+                    bridge.trustedTypes.unwrap(rawValue, as: .html) != nil
+                    || bridge.trustedTypes.unwrap(rawValue, as: .script) != nil
+                    || bridge.trustedTypes.unwrap(rawValue, as: .scriptURL) != nil
+                let convertedRaw: DOMString? = isTrusted ? nil : try bridge.context.domString(rawValue)
+                let name = try input.validated(html: node.usesHTMLCasing)
                 let sinkType = ScriptTrustedTypes.attributeType(
                     tagName: node.tag,
-                    attribute: tentativeName,
+                    attribute: name.localName,
                     elementNamespace: node.namespace.uri,
-                    attributeNamespace: input.namespace
+                    attributeNamespace: name.namespace
                 )
                 let value: DOMString
                 if let sinkType {
                     value = try bridge.trustedTypes.enforceDOMString(
                         sinkType,
                         sink: ns ? "Element setAttributeNS" : "Element setAttribute",
-                        value: rawValue
+                        value: isTrusted ? rawValue : .domString(convertedRaw!)
                     )
                 } else {
-                    value = try bridge.context.domString(rawValue)
+                    value = try convertedRaw ?? bridge.context.domString(rawValue)
                 }
-                let name = try input.validated(html: node.usesHTMLCasing)
                 // Setting a value retains the prefix of an existing attribute.
                 let target =
                     ns

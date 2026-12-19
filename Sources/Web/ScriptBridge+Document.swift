@@ -127,7 +127,11 @@ extension ScriptBridge {
                     guard let first = arguments.first else {
                         throw JSError.type("Document.parseHTMLUnsafe requires a markup string")
                     }
-                    let source = try context.string(first)
+                    let source = try trustedTypes.enforce(
+                        .html,
+                        sink: "Document parseHTMLUnsafe",
+                        value: first
+                    )
                     return parseHTMLDocument(
                         source,
                         address: "about:blank",

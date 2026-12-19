@@ -401,7 +401,11 @@ final class RangeInterfaces {
             guard let value = arguments.first else {
                 throw JSError.type("createContextualFragment requires a markup string")
             }
-            let source = try bridge.context.string(value)
+            let source = try bridge.trustedTypes.enforce(
+                .html,
+                sink: "Range createContextualFragment",
+                value: value
+            )
             let node = range.startContainer
             let ownerDoc = node.nodeDocument ?? bridge.document
             let contextElement: Node

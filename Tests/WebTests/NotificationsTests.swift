@@ -240,7 +240,13 @@ struct NotificationsTests {
         defer { worker.terminate() }
         let result = await worker.run(
             """
-            const n = new Notification("worker-note", { body: "hi", data: { k: 1 } });
+            let silentReads = 0;
+            const opts = {
+              body: "hi",
+              data: { k: 1 },
+              get silent() { silentReads++; return false; }
+            };
+            const n = new Notification("worker-note", opts);
             const ok =
               typeof Notification === "function" &&
               n instanceof EventTarget &&
@@ -248,6 +254,7 @@ struct NotificationsTests {
               Notification.maxActions === 0 &&
               !("requestPermission" in Notification) &&
               Notification.requestPermission === undefined &&
+              silentReads === 1 &&
               n.title === "worker-note" &&
               n.body === "hi" &&
               n.data.k === 1;

@@ -379,6 +379,21 @@ import Testing
                   expectBlocked("iframe-srcdoc-attr", () => { frame.setAttribute("srcdoc", "<p>hi</p>"); });
                   expectBlocked("onclick-attr", () => { host.setAttribute("onclick", "void 0"); });
                   expectBlocked("domparser", () => { new DOMParser().parseFromString("<p>hi</p>", "text/html"); });
+                  expectBlocked("element-setHTMLUnsafe", () => { host.setHTMLUnsafe("<em>x</em>"); });
+                  expectBlocked("doc-parseHTMLUnsafe", () => { Document.parseHTMLUnsafe("<p>x</p>"); });
+                  const shadow = host.attachShadow({ mode: "open" });
+                  expectBlocked("shadow-innerHTML", () => { shadow.innerHTML = "<span>x</span>"; });
+                  expectBlocked("shadow-setHTMLUnsafe", () => { shadow.setHTMLUnsafe("<span>x</span>"); });
+                  const range = document.createRange();
+                  range.selectNodeContents(host);
+                  expectBlocked("range-ccf", () => { range.createContextualFragment("<b>x</b>"); });
+                  const smuggledAttr = document.createAttribute("src");
+                  smuggledAttr.value = "https://example.org/evil.js";
+                  expectBlocked("setAttributeNode", () => { scriptEl.setAttributeNode(smuggledAttr); });
+                  expectBlocked("setNamedItem", () => { scriptEl.attributes.setNamedItem(smuggledAttr); });
+                  let nsErr = "";
+                  try { scriptEl.setAttributeNS(null, "bad:src", "x"); } catch (e) { nsErr = e.name; }
+                  if (nsErr !== "NamespaceError") failures.push("invalid-ns:" + nsErr);
 
                   // Non-sink textContent on ordinary elements still accepts raw strings.
                   host.textContent = "plain text";
@@ -394,9 +409,21 @@ import Testing
 
                   scriptEl.text = p.createScript("1 + 1");
                   scriptEl.src = p.createScriptURL("https://example.org/ok.js");
+                  const attachedSrc = scriptEl.getAttributeNode("src");
+                  expectBlocked("attr-value", () => { attachedSrc.value = "https://example.org/evil2.js"; });
+                  expectBlocked("attr-nodeValue", () => { attachedSrc.nodeValue = "https://example.org/evil3.js"; });
+                  attachedSrc.value = p.createScriptURL("https://example.org/ok2.js");
+                  if (scriptEl.getAttribute("src") !== "https://example.org/ok2.js") failures.push("attr-value-tt");
                   host.setAttribute("onclick", p.createScript("void 0"));
                   const parsed = new DOMParser().parseFromString(p.createHTML("<p>doc</p>"), "text/html");
                   if (parsed.body.textContent !== "doc") failures.push("domparser-tt");
+                  host.setHTMLUnsafe(p.createHTML("<em>safe</em>"));
+                  shadow.innerHTML = p.createHTML("<span>s</span>");
+                  shadow.setHTMLUnsafe(p.createHTML("<span>s2</span>"));
+                  const parsedUnsafe = Document.parseHTMLUnsafe(p.createHTML("<p>u</p>"));
+                  if (parsedUnsafe.body.textContent !== "u") failures.push("parseHTMLUnsafe-tt");
+                  const frag = range.createContextualFragment(p.createHTML("<b>f</b>"));
+                  if (frag.textContent !== "f") failures.push("range-ccf-tt");
 
                   // Non-event attributes remain unrestricted.
                   host.setAttribute("data-safe", "value");

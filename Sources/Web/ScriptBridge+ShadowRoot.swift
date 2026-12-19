@@ -94,8 +94,12 @@ extension ScriptBridge {
                 guard root.shadowOptions != nil, let host = root.documentFragmentHost else {
                     throw JSError.type("Expected a ShadowRoot")
                 }
-                let source: String
-                if case .null = value { source = "" } else { source = try context.string(value) }
+                let source = try trustedTypes.enforce(
+                    .html,
+                    sink: "ShadowRoot innerHTML",
+                    value: value,
+                    nullToEmpty: true
+                )
                 let fragment = parseInertHTML(source, fragmentContext: host)
                 try insertChildren([fragment], into: root, at: .replaceAll)
             }
@@ -109,7 +113,11 @@ extension ScriptBridge {
             guard let first = arguments.first else {
                 throw JSError.type("ShadowRoot.setHTMLUnsafe requires a markup string")
             }
-            let source = try context.string(first)
+            let source = try trustedTypes.enforce(
+                .html,
+                sink: "ShadowRoot setHTMLUnsafe",
+                value: first
+            )
             let fragment = parseInertHTML(
                 source,
                 fragmentContext: host,
