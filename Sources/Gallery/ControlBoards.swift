@@ -478,6 +478,26 @@ extension Board {
         )
         let accent = SwatchPicker(label: "Accent colour", selected: theme.accent)
         let full = Switch(label: "Show the full address", isOn: true)
+        let searchItems: [Dropdown.Option] = [
+            Dropdown.Option("Brave", trailing: "search.brave.com"),
+            Dropdown.Option("Kagi", trailing: "kagi.com"),
+            Dropdown.Option("DuckDuckGo", trailing: "duckduckgo.com"),
+            Dropdown.Option("Google", trailing: "google.com"),
+            Dropdown.Option("Bing", trailing: "bing.com"),
+            Dropdown.Option("Yep", trailing: "yep.com"),
+            Dropdown.Option("Yahoo", trailing: "search.yahoo.com"),
+            Dropdown.Option("Perplexity", trailing: "perplexity.ai"),
+            Dropdown.Option("Qwant", trailing: "qwant.com"),
+            Dropdown.Option("Marginalia", trailing: "marginalia-search.com"),
+            Dropdown.Option("Custom", separatedBefore: true),
+            Dropdown.Option("Off"),
+        ]
+        let searchEngine = Dropdown(items: searchItems, label: "Search engine", selectedIndex: 0)
+        let searchField = TextField(
+            "https://search.brave.com/search?q=%s",
+            placeholder: "search.example/?q=%s",
+            label: "Search address"
+        )
         let column = SettingsColumn(
             title: "Appearance",
             groups: [
@@ -537,6 +557,23 @@ extension Board {
                         ),
                     ]
                 ),
+                (
+                    "Search engine",
+                    [
+                        SettingsRow(
+                            "Search engine",
+                            help: "Choose a preset or enter a custom search address below.",
+                            accessory: searchEngine
+                        ),
+                        SettingsRow(
+                            "Search address",
+                            help:
+                                "%s is replaced by what you type in the address field. Leave it empty to turn "
+                                + "search suggestions off.",
+                            accessory: GalleryFieldColumn(searchField)
+                        ),
+                    ]
+                ),
             ]
         )
         let bottom = column.arrange(left: Canvas.margin, top: 0, width: canvas.contentWidth)
@@ -574,7 +611,36 @@ extension Board {
         header.setFrameSize(NSSize(width: canvas.contentWidth, height: header.fittingSize.height))
         canvas.place(header, x: Canvas.margin, y: canvas.cursor)
         canvas.space(header.frame.height + 12)
-        canvas.row([SwatchPicker(label: "Group colour", selected: .green, colors: .hue)], below: 8)
+        canvas.row([SwatchPicker(label: "Group colour", selected: .green, colors: .hue)], below: 24)
+
+        let openHeader = SectionHeader("Search engine dropdown, open")
+        openHeader.setFrameSize(NSSize(width: canvas.contentWidth, height: openHeader.fittingSize.height))
+        canvas.place(openHeader, x: Canvas.margin, y: canvas.cursor)
+        canvas.space(openHeader.frame.height + 12)
+        let openEngine = Dropdown(items: searchItems, label: "Search engine", selectedIndex: 0)
+        openEngine.showsOpen = true
+        let openList = ListPanel(openEngine.listItems(), label: "Search engine")
+        openList.highlightedID = 1
+        let menuWidth = max(openEngine.fittingSize.width, openList.fittingSize.width)
+        openEngine.setFrameSize(
+            NSSize(width: openEngine.fittingSize.width, height: openEngine.fittingSize.height)
+        )
+        canvas.place(openEngine, x: Canvas.margin, y: canvas.cursor)
+        let menuSurface = canvas.surface(
+            openList,
+            x: Canvas.margin,
+            y: canvas.cursor + openEngine.frame.height + 6,
+            width: menuWidth
+        )
+        canvas.probe(
+            "search.dropdown.highlight",
+            menuSurface,
+            at: NSPoint(x: 10, y: 6 + 28 + 5),
+            measuresSize: false
+        ) {
+            $0.palette.accent
+        }
+        canvas.space(openEngine.frame.height + 6 + menuSurface.frame.height + 24)
 
         backdrop.setFrameSize(NSSize(width: canvas.bounds.width, height: canvas.cursor + Canvas.margin + 400))
     }
@@ -617,5 +683,30 @@ extension Board {
             $0.palette.hover
         }
         canvas.space(tree.frame.height + Canvas.margin)
+    }
+}
+
+/// Sizes a text field for a settings card preview, matching `SettingsPage`'s 300-point search field.
+@MainActor
+private final class GalleryFieldColumn: NSView {
+    private let field: TextField
+
+    init(_ field: TextField) {
+        self.field = field
+        super.init(frame: .zero)
+        addSubview(field)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override var isFlipped: Bool { true }
+    override var intrinsicContentSize: NSSize {
+        NSSize(width: 300, height: field.intrinsicContentSize.height)
+    }
+    override var fittingSize: NSSize { intrinsicContentSize }
+
+    override func layout() {
+        super.layout()
+        field.frame = bounds
     }
 }

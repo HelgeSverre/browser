@@ -51,8 +51,28 @@ public enum DropdownStyle {
 
 /// A button that shows the chosen option and opens a list of all of them.
 public final class Dropdown: KitControl {
-    public var options: [String] {
+    /// One selectable entry in the dropdown's list.
+    public struct Option: Hashable, Sendable {
+        public var title: String
+        /// Optional quiet text aligned at the trailing edge of the row in the open list.
+        public var trailing: String?
+        /// Places a separator above this option in the open list.
+        public var separatedBefore: Bool
+
+        public init(_ title: String, trailing: String? = nil, separatedBefore: Bool = false) {
+            self.title = title
+            self.trailing = trailing
+            self.separatedBefore = separatedBefore
+        }
+    }
+
+    public var items: [Option] {
         didSet { update() }
+    }
+
+    public var options: [String] {
+        get { items.map(\.title) }
+        set { items = newValue.map { Option($0) } }
     }
 
     public var selectedIndex: Int {
@@ -76,8 +96,8 @@ public final class Dropdown: KitControl {
     private let title = Label(style: DropdownStyle.text)
     private let chevron = IconView(.chevronDown, side: DropdownStyle.chevron)
 
-    public init(_ options: [String], label: String, selectedIndex: Int = 0) {
-        self.options = options
+    public init(items: [Option], label: String, selectedIndex: Int = 0) {
+        self.items = items
         self.label = label
         self.selectedIndex = selectedIndex
         super.init(frame: .zero)
@@ -88,6 +108,10 @@ public final class Dropdown: KitControl {
         update()
     }
 
+    public convenience init(_ options: [String], label: String, selectedIndex: Int = 0) {
+        self.init(items: options.map { Option($0) }, label: label, selectedIndex: selectedIndex)
+    }
+
     public var isOpen: Bool { popover?.isShown ?? false }
 
     public var state: DropdownState {
@@ -95,7 +119,7 @@ public final class Dropdown: KitControl {
     }
 
     public var selectedOption: String? {
-        options.indices.contains(selectedIndex) ? options[selectedIndex] : nil
+        items.indices.contains(selectedIndex) ? items[selectedIndex].title : nil
     }
 
     private func update() {
@@ -144,23 +168,31 @@ public final class Dropdown: KitControl {
 
     // MARK: The list
 
-    private func makeList() -> ListPanel {
-        let list = ListPanel(
-            options.indices.map { index in
+    /// Builds the rows and separators shown when the dropdown opens.
+    public func listItems() -> [ListItem] {
+        var rows: [ListItem] = []
+        for (index, item) in items.enumerated() {
+            if item.separatedBefore && index > 0 { rows.append(.separator) }
+            rows.append(
                 .row(
                     ListRow(
                         id: index,
-                        title: options[index],
+                        title: item.title,
+                        trailing: item.trailing,
                         check: index == selectedIndex ? .on : .off,
                         identifier: automationIdentifier(suffix: "option.\(index)")
                     )
                 )
-            },
-            label: label
-        )
+            )
+        }
+        return rows
+    }
+
+    private func makeList() -> ListPanel {
+        let list = ListPanel(listItems(), label: label)
         list.automationIdentifier = automationIdentifier(suffix: "list")
         list.handlesKeys = true
-        list.highlightedID = options.indices.contains(selectedIndex) ? AnyHashable(selectedIndex) : nil
+        list.highlightedID = items.indices.contains(selectedIndex) ? AnyHashable(selectedIndex) : nil
         list.onActivate = { [weak self] id in
             guard let self, let index = id.base as? Int else { return }
             self.close()

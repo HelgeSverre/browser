@@ -433,6 +433,8 @@ extension ViewportTests {
                 [
                     "  StaticText settings-group-search-engine-heading 'Search engine' = Search engine",
                     "  Group settings-group-search-engine 'Search engine'",
+                    "    Group setting-search-engine-row 'Search engine'",
+                    "      PopUpButton setting-search-engine 'Search engine' = \(SearchPreset.defaults[0].name)",
                     "    Group setting-search-address-row 'Search address'",
                     "      TextField setting-search-address 'Search address' = \(Settings.defaultSearchTemplate)",
                 ]
@@ -498,7 +500,7 @@ extension ViewportTests {
             case .appearance: ["setting-color-mode", "setting-accent"]
             case .tabs: ["setting-compact-tabs", "setting-group-labels", "setting-new-tab-group"]
             case .bookmarks: ["setting-bookmarks-position", "setting-full-address"]
-            case .search: ["setting-search-address"]
+            case .search: ["setting-search-engine", "setting-search-address"]
             case .history: ["setting-clear-history"]
             case .downloads: ["setting-download-folder"]
             }
@@ -700,6 +702,53 @@ extension ViewportTests {
         editor = try type("", into: field, in: window)
         editor.doCommand(by: returnKey)
         #expect(store.value.searchTemplate == nil && field.invalidMessage == nil)
+    }
+
+    @Test func choosingASearchPresetUpdatesTheAddressAndCustomOrOffStayInSync() throws {
+        let store = UserProfile().settings
+        let (page, window) = try hostedPage(.search, settings: store)
+        let engine = try #require(try element("setting-search-engine", in: page) as? Dropdown)
+        let field = try searchField(in: page)
+        let customIndex = SearchPreset.defaults.count
+        let offIndex = SearchPreset.defaults.count + 1
+        #expect(engine.selectedOption == SearchPreset.defaults[0].name)
+        #expect(field.text == SearchPreset.defaults[0].template)
+
+        // Choosing a preset saves its template and updates the address field immediately.
+        engine.choose(1)
+        #expect(store.value.searchTemplate == SearchPreset.defaults[1].template)
+        #expect(field.text == SearchPreset.defaults[1].template)
+        #expect(engine.selectedOption == SearchPreset.defaults[1].name)
+
+        // Committing a custom address moves the dropdown to Custom.
+        var editor = try type("https://search.example/?q=%s", into: field, in: window)
+        editor.doCommand(by: returnKey)
+        #expect(store.value.searchTemplate == "https://search.example/?q=%s")
+        #expect(engine.selectedIndex == customIndex && engine.selectedOption == "Custom")
+
+        // Choosing a preset while the field holds invalid text replaces the field and clears the error.
+        editor = try type("not a template", into: field, in: window)
+        editor.doCommand(by: returnKey)
+        #expect(field.invalidMessage != nil)
+        engine.choose(0)
+        #expect(store.value.searchTemplate == SearchPreset.defaults[0].template)
+        #expect(field.text == SearchPreset.defaults[0].template)
+        #expect(field.invalidMessage == nil)
+        #expect(engine.selectedIndex == 0)
+
+        // Choosing Off disables search and clears the field; clearing the field also selects Off.
+        engine.choose(offIndex)
+        #expect(store.value.searchTemplate == nil && field.text.isEmpty)
+        #expect(engine.selectedOption == "Off")
+        engine.choose(0)
+        editor = try type("", into: field, in: window)
+        editor.doCommand(by: returnKey)
+        #expect(store.value.searchTemplate == nil && engine.selectedOption == "Off")
+
+        // Choosing Custom focuses the address field for typing.
+        engine.choose(customIndex)
+        #expect(field.isFocused)
+        withExtendedLifetime(window) {}
     }
 
     @Test func aSearchAddressChangedElsewhereShowsUnlessTheUserIsTypingIt() throws {
