@@ -22,9 +22,44 @@ import Web
                   n.language = "changed";
                   let rejected = false;
                   try { get.call(Object.create(proto)); } catch (e) { rejected = e instanceof TypeError; }
-                  if (rejected && n === window.navigator && n === clientInformation &&
-                      Object.getPrototypeOf(n) === proto &&
-                      typeof WorkerNavigator === "undefined" && n.vendor === "" && n.platform === "macOS" &&
+                  let methodRejected = false;
+                  try { proto.javaEnabled.call({}); } catch (e) { methodRejected = e instanceof TypeError; }
+                  let pluginRejected = false;
+                  try { PluginArray.prototype.item.call({}); } catch (e) { pluginRejected = e instanceof TypeError; }
+                  let missingArgRejected = false;
+                  try { n.plugins.item(); } catch (e) { missingArgRejected = e instanceof TypeError; }
+                  let constructPluginRejected = false;
+                  try { new PluginArray(); } catch (e) { constructPluginRejected = e instanceof TypeError; }
+                  const plugins = n.plugins, mimeTypes = n.mimeTypes;
+                  const pluginChecks =
+                    plugins instanceof PluginArray && plugins === n.plugins &&
+                    plugins.length === 0 && plugins.item(0) === null &&
+                    plugins.namedItem("PDF Viewer") === null && plugins.refresh() === undefined &&
+                    Array.from(plugins).length === 0 &&
+                    mimeTypes instanceof MimeTypeArray && mimeTypes === n.mimeTypes &&
+                    mimeTypes.length === 0 && mimeTypes.item(0) === null &&
+                    mimeTypes.namedItem("application/pdf") === null &&
+                    Array.from(mimeTypes).length === 0 &&
+                    typeof Plugin === "function" && typeof MimeType === "function";
+                  const idChecks =
+                    n.appCodeName === "Mozilla" && n.appName === "Netscape" &&
+                    typeof n.appVersion === "string" && n.appVersion.length > 0 &&
+                    n.product === "Gecko" && n.productSub === "20100101" &&
+                    n.vendor === "" && n.vendorSub === "" &&
+                    n.oscpu === "macOS" && n.taintEnabled() === false &&
+                    n.cookieEnabled === true && n.webdriver === false &&
+                    n.maxTouchPoints === 0 && n.pdfViewerEnabled === false &&
+                    n.javaEnabled() === false &&
+                    Number.isInteger(n.hardwareConcurrency) && n.hardwareConcurrency >= 1;
+                  const replaceableClientInfo = (() => {
+                    const initial = window.clientInformation === n;
+                    window.clientInformation = 1;
+                    return initial && window.clientInformation === 1;
+                  })();
+                  if (rejected && methodRejected && pluginRejected && missingArgRejected &&
+                      constructPluginRejected && pluginChecks && idChecks && replaceableClientInfo &&
+                      n === window.navigator && Object.getPrototypeOf(n) === proto &&
+                      typeof WorkerNavigator === "undefined" && n.platform === "macOS" &&
                       n.onLine && n.language === languages[0] && Object.isFrozen(languages) &&
                       languages === n.languages) {
                     try { new Navigator(); } catch (e) {

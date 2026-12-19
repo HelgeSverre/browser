@@ -39,8 +39,19 @@ struct DedicatedWorkerRuntimeTests {
             n.onLine = false;
             let rejected = false;
             try { new WorkerNavigator(); } catch (e) { rejected = e instanceof TypeError; }
+            const windowOnlyAbsent = [
+              "vendor", "vendorSub", "productSub", "oscpu", "taintEnabled",
+              "cookieEnabled", "webdriver", "maxTouchPoints", "pdfViewerEnabled",
+              "javaEnabled", "plugins", "mimeTypes"
+            ].every(name => !(name in n));
             rejected && n instanceof WorkerNavigator && typeof Navigator === "undefined" &&
-              !("vendor" in n) && n.onLine && n.language === n.languages[0] && Object.isFrozen(n.languages)
+              typeof PluginArray === "undefined" && typeof MimeTypeArray === "undefined" &&
+              windowOnlyAbsent &&
+              n.appCodeName === "Mozilla" && n.appName === "Netscape" &&
+              typeof n.appVersion === "string" && n.appVersion.length > 0 &&
+              n.product === "Gecko" &&
+              Number.isInteger(n.hardwareConcurrency) && n.hardwareConcurrency >= 1 &&
+              n.onLine && n.language === n.languages[0] && Object.isFrozen(n.languages)
             """
         )
         #expect(result == .value("true"))

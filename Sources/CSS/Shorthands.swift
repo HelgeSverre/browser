@@ -120,10 +120,17 @@ extension CSSParser {
         case "inset-inline-end": return [declaration("right", value)]
         case "inset-block-start": return [declaration("top", value)]
         case "inset-block-end": return [declaration("bottom", value)]
-        case "gap":
+        case "grid-area", "grid-row", "grid-column":
+            let longhands = gridPlacementLonghands[name, default: []]
+            if let expanded = expandPendingOrWide(longhands: longhands) { return expanded }
+            guard let lines = gridPlacementLines(name, value) else { return [] }
+            return zip(longhands, lines).map { declaration($0, $1) }
+        case "gap", "grid-gap":
             let row = values.first ?? value
             let column = values.dropFirst().first ?? row
             return [declaration("row-gap", row), declaration("column-gap", column)]
+        case "grid-row-gap": return [declaration("row-gap", value)]
+        case "grid-column-gap": return [declaration("column-gap", value)]
         case "border-radius", "border-top-left-radius", "border-top-right-radius",
             "border-bottom-right-radius", "border-bottom-left-radius":
             let shorthand = name == "border-radius"
@@ -206,6 +213,35 @@ extension CSSParser {
         default: return [declaration(name, value)]
         }
     }
+}
+
+private let gridPlacementLonghands = [
+    "grid-area": ["grid-row-start", "grid-column-start", "grid-row-end", "grid-column-end"],
+    "grid-row": ["grid-row-start", "grid-row-end"],
+    "grid-column": ["grid-column-start", "grid-column-end"],
+]
+
+/// CSS Grid 2 §8.4. Splits `grid-area`, `grid-row` or `grid-column` into its
+/// grid lines, in the order of the longhands above. An omitted line copies the
+/// line it pairs with when that line is a custom identifier, so `grid-area: a`
+/// names the area on all four sides; otherwise it is `auto`.
+package func gridPlacementLines(_ shorthand: String, _ value: String) -> [String]? {
+    guard let count = gridPlacementLonghands[shorthand]?.count else { return nil }
+    let given = splitTopLevel(value, separator: "/").map { $0.trimmingCharacters(in: .cssWhitespace) }
+    guard (1...count).contains(given.count), !given.contains(where: \.isEmpty) else { return nil }
+    func isIdentifier(_ line: String) -> Bool {
+        let tokens = splitWhitespace(line.lowercased())
+        return tokens.count == 1 && tokens[0] != "auto" && tokens[0] != "span"
+            && Int(tokens[0]) == nil && !CSSPropertyValue.cssWideKeywords.contains(tokens[0])
+    }
+    var lines = given
+    while lines.count < count {
+        // Each omitted line pairs with the line two places earlier in a four-line
+        // area and with the start line in a two-line axis.
+        let partner = lines[lines.count - (count == 4 && lines.count >= 2 ? 2 : 1)]
+        lines.append(isIdentifier(partner) ? partner : "auto")
+    }
+    return lines
 }
 
 private let wrappingLonghands = [
