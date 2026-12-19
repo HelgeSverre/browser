@@ -91,21 +91,7 @@ struct DOMMatrixValue: GeometryValue {
         guard let list = AbsoluteTransformList(css) else {
             throw JSHostException("SyntaxError", "Expected an absolute CSS transform list")
         }
-        for operation in list.operations {
-            switch operation {
-            case .matrix(let elements): multiply(try Self(elements: elements))
-            case .translate(let offset): translate(offset)
-            case .scale(let factors): scale(factors)
-            case .rotate(let axis, let degrees): rotate(axis, degrees: degrees)
-            case .skew(let x, let y): skew(x, y)
-            case .perspective(let depth):
-                if let depth {
-                    var matrix = matrix_identity_double4x4
-                    matrix[2][3] = -1 / depth
-                    value = value * matrix
-                }
-            }
-        }
+        value = list.matrix
         is2D = list.is2D
     }
 

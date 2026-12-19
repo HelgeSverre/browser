@@ -69,7 +69,7 @@ public struct DisplayList: Sendable {
                 let visible = clips.visible.intersection(bounds)
                 guard !visible.isEmpty else { continue }
                 if let end = effects.opacityRelease { deadline = min(deadline ?? end, end) }
-                visit(children, in: visible.applying(effects.transform.inverted()))
+                visit(children, in: effects.transform.preimage(of: visible))
             }
         }
         visit(commands, in: CGRect(origin: .zero, size: size))
@@ -103,7 +103,7 @@ public struct DisplayList: Sendable {
                             }
                         }
                     }
-                    let local = effects.opacity > 0 ? area.applying(effects.transform.inverted()) : .null
+                    let local = effects.opacity > 0 ? effects.transform.preimage(of: area) : .null
                     if sample(&children, in: local) || effect != nil {
                         commands[index] = .group(bounds: bounds, effects: effects, commands: children)
                         changed = true
@@ -153,9 +153,17 @@ public struct GroupEffects: Sendable {
     package var opacityRelease: ContinuousClock.Instant?
     package let filters: [simd_float4x4]
     package var mask: ImageMask?
-    package var transform = CGAffineTransform.identity
+    /// Maps the group's page coordinates into its parent's.
+    package var transform = Transform3D.identity
+    /// CSS Transforms 2 §5: the children join this group's 3D rendering
+    /// context as separate planes instead of flattening into it.
+    package var preserves3D = false
+    /// The group paints nothing while its back faces the viewer.
+    package var hidesBackface = false
 
-    package var needsRasterization: Bool { mask != nil || !transform.isIdentity }
+    package var needsRasterization: Bool {
+        mask != nil || !transform.isIdentity || preserves3D || hidesBackface
+    }
 
     package func offset(_ point: CGPoint) -> Self {
         guard needsRasterization else { return self }
@@ -164,8 +172,8 @@ public struct GroupEffects: Sendable {
             moved.mask?.bounds = mask.bounds.offsetBy(dx: point.x, dy: point.y)
             moved.mask?.clip = mask.clip.offsetBy(dx: point.x, dy: point.y)
         }
-        moved.transform = CGAffineTransform(translationX: -point.x, y: -point.y)
-            .concatenating(transform).concatenating(CGAffineTransform(translationX: point.x, y: point.y))
+        moved.transform = Transform3D.translation(point.x, point.y)
+            .concatenating(transform).concatenating(.translation(-point.x, -point.y))
         return moved
     }
 
