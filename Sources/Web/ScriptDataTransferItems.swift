@@ -38,7 +38,9 @@ final class ScriptDataTransferItem {
             interface.method("getAsString", length: 1) { [weak context] receiver, arguments in
                 let item = try require(receiver)
                 guard let context else { throw JSError.host("DataTransferItem realm closed") }
-                let arg = arguments.first ?? .undefined
+                guard let arg = arguments.first else {
+                    throw JSError.type("DataTransferItem.getAsString requires 1 argument")
+                }
                 switch arg {
                 case .null, .undefined:
                     return .undefined

@@ -165,7 +165,7 @@ final class DocumentInteraction {
         var handledKeyboardActivation = false
         var selectPicker: SelectPicker?
         var clipboardText: String?
-        var clipboardItems: [(type: String, value: String)] = []
+        var clipboardEntries: [DataTransfer.Entry] = []
     }
 
     private func element(_ id: ObjectIdentifier?) -> Node? {
@@ -215,18 +215,38 @@ final class DocumentInteraction {
                 try listBox.selectAll(in: field, focus: focus)
                 break
             }
-            result.clipboardText = try focus.textEditing.perform(command, in: field) {
-                self.focus.isFocusedAndEligible(field)
+            if case .clipboard(let action) = command {
+                let outcome = try focus.textEditing.performClipboard(action, in: field) {
+                    self.focus.isFocusedAndEligible(field)
+                }
+                result.clipboardEntries = outcome.entries
+                result.clipboardText = outcome.entries.first(where: {
+                    if case .string("text/plain", _) = $0 { return true }
+                    return false
+                }).flatMap {
+                    if case .string(_, let value) = $0 { return value }
+                    return nil
+                }
+            } else {
+                result.clipboardText = try focus.textEditing.perform(command, in: field) {
+                    self.focus.isFocusedAndEligible(field)
+                }
             }
         case .copySelection(let fallbackText):
             let target = focus.activeElement(in: document) ?? document
-            let eventResult = try target.dispatchClipboardItems(.copy)
+            let eventResult = try target.dispatchClipboardTransfer(.copy)
             if !eventResult.allowed {
                 result.canceled = true
-                result.clipboardItems = eventResult.items
-                result.clipboardText = eventResult.items.first(where: { $0.type == "text/plain" })?.value
+                result.clipboardEntries = eventResult.entries
+                result.clipboardText = eventResult.entries.first(where: {
+                    if case .string("text/plain", _) = $0 { return true }
+                    return false
+                }).flatMap {
+                    if case .string(_, let value) = $0 { return value }
+                    return nil
+                }
             } else if !fallbackText.isEmpty {
-                result.clipboardItems = [("text/plain", fallbackText)]
+                result.clipboardEntries = [.string(type: "text/plain", value: fallbackText)]
                 result.clipboardText = fallbackText
             }
         case .pasteClipboard(let entries):

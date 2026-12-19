@@ -38,9 +38,11 @@ import Testing
                     errorName(() => Object.getOwnPropertyDescriptor(DataTransferItemList.prototype, "length").get.call({})) === "TypeError",
                   ];
 
+                  const liveFiles = dt.files;
                   // String items
                   const plain = items.add("hello world", "TEXT/PLAIN");
                   checks.push(
+                    dt.files === liveFiles && liveFiles.length === 0,
                     plain instanceof DataTransferItem,
                     plain === items[0],
                     plain.kind === "string",
@@ -52,6 +54,7 @@ import Testing
                     dt.types.join(",") === "text/plain",
                     errorName(() => items.add("dup", "text/plain")) === "NotSupportedError",
                     errorName(() => items.add("dup", "Text/Plain")) === "NotSupportedError",
+                    errorName(() => plain.getAsString()) === "TypeError",
                     errorName(() => plain.getAsString(42)) === "TypeError",
                   );
 
@@ -81,6 +84,8 @@ import Testing
                     itemB.type === "text/plain",
                     items.length === 3,
                     dt.types.join(",") === "text/plain,Files",
+                    dt.files === liveFiles,
+                    liveFiles.length === 2,
                     dt.files.length === 2,
                     dt.files[0] instanceof File,
                     dt.files[0].name === "sample.bin",

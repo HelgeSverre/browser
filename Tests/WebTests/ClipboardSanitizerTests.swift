@@ -72,6 +72,7 @@ import UniformTypeIdentifiers
               <embed src="y">
               <applet code="z"></applet>
               <base href="https://example.org/">
+              <link rel="stylesheet" href="https://example.org/x.css">
               <noscript><img src="track.png"></noscript>
               <meta http-equiv="refresh" content="0">
               <p><strong>Hello</strong> world</p>
@@ -79,9 +80,13 @@ import UniformTypeIdentifiers
               <a href="  java\tscript:run()">tab js</a>
               <a href="VBSCRIPT:msg()">bad vbs</a>
               <a href="data:text/html,<script>x</script>">bad data</a>
+              <a href="data:image/svg+xml,<svg onload=run()/>">bad svg data</a>
+              <a href="data:application/xhtml+xml,<html></html>">bad xhtml data</a>
               <a href="https://example.org/ok">ok link</a>
               <a href="#local">anchor</a>
-              <img src="data:image/png;base64,AA==" onerror="run()" alt="pic">
+              <img src="data:image/png;base64,AA==" srcset="javascript:run() 1x" onerror="run()" alt="pic">
+              <div srcdoc="<script>x</script>">framed</div>
+              <svg><set attributeName="href" to="javascript:run()"/></svg>
               <img src="javascript:run()" alt="badpic">
               <form action="javascript:run()"><button formaction="data:text/html,hi">Go</button></form>
               <form action="https://example.org/submit"><button formaction="/save">Save</button></form>
@@ -92,8 +97,10 @@ import UniformTypeIdentifiers
         let lower = clean.lowercased()
         for forbidden in [
             "<!--", "<script", "<iframe", "<frame", "<frameset", "<object",
-            "<embed", "<applet", "<base", "<noscript", "<meta",
-            "onclick", "onload", "onerror", "javascript:", "vbscript:", "data:text/html",
+            "<embed", "<applet", "<base", "<link", "<noscript", "<meta", "<set",
+            "onclick", "onload", "onerror", "srcdoc", "srcset",
+            "javascript:", "vbscript:", "data:text/html", "data:image/svg+xml",
+            "data:application/xhtml+xml",
         ] {
             #expect(!lower.contains(forbidden), "Expected '\(forbidden)' to be stripped from: \(clean)")
         }
@@ -450,5 +457,62 @@ import UniformTypeIdentifiers
             page.title
                 == "true|listener:true:clipboardchange:true:true:true:text/plain,image/svg+xml:true;handler:text/plain,image/svg+xml;listener:true:clipboardchange:true:true:true:text/plain:true"
         )
+    }
+
+    @Test func sanitizeSVGStripsAnimationAndNamespacedMetaAndReadReencodesPNG() async throws {
+        let svgDirty = """
+            <svg xmlns="http://www.w3.org/2000/svg" xmlns:html="http://www.w3.org/1999/xhtml">
+              <html:meta http-equiv="refresh" content="0;url=javascript:alert(1)"/>
+              <a href="#"><set attributeName="href" to="javascript:alert(1)"/><animate attributeName="x" to="1"/><rect width="4" height="4"/></a>
+            </svg>
+            """
+        let svgClean = String(
+            decoding: ClipboardSanitizer.sanitizeSVG(Data(svgDirty.utf8)),
+            as: UTF8.self
+        )
+        #expect(svgClean.contains("<rect"))
+        #expect(!svgClean.lowercased().contains("meta"))
+        #expect(!svgClean.lowercased().contains("<set"))
+        #expect(!svgClean.lowercased().contains("<animate"))
+
+        let page = Page(
+            html: """
+                <button id=read>Read</button>
+                <script>
+                  document.getElementById("read").addEventListener("click", async () => {
+                    const sanitized = await navigator.clipboard.read();
+                    const raw = await navigator.clipboard.read({ unsanitized: ["image/png"] });
+                    const sanitizedBlob = await sanitized[0].getType("image/png");
+                    const rawBlob = await raw[0].getType("image/png");
+                    const sanitizedBytes = new Uint8Array(await sanitizedBlob.arrayBuffer());
+                    const rawBytes = new Uint8Array(await rawBlob.arrayBuffer());
+                    const hasTrailer = (bytes) => new TextDecoder().decode(bytes).includes("TRAILER");
+                    document.title = [
+                      sanitizedBytes[0] === 0x89 && sanitizedBytes[1] === 0x50,
+                      hasTrailer(sanitizedBytes),
+                      hasTrailer(rawBytes)
+                    ].join("|");
+                  });
+                </script>
+                """,
+            url: URL(string: "https://example.org/")!
+        )
+        defer { page.close() }
+        let session = BrowserSession()
+        try await page.prepare(
+            session: session,
+            viewport: LayoutViewport(size: CGSize(width: 300, height: 200))
+        )
+        var pngWithTrailer = try Self.makeMinimalPNG()
+        pngWithTrailer.append(Data("TRAILER".utf8))
+        page.clipboard.write([
+            ClipboardRecord(representations: [
+                ClipboardRepresentation(type: "image/png", data: pngWithTrailer)
+            ])
+        ])
+        let button = try #require(page.document.descendants.first { $0["id"] == "read" })
+        try await clickElement(button, on: page, session: session)
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "true|false|true")
     }
 }

@@ -490,9 +490,14 @@ extension ScriptBridge {
         return windowDocument.activation.isActive(at: timers.now())
     }
 
-    private func writeClipboardData(_ items: [(type: String, value: String)]) {
-        let representations = items.map {
-            ClipboardRepresentation(type: $0.type, data: Data($0.value.utf8))
+    private func writeClipboardEntries(_ entries: [DataTransfer.Entry]) {
+        let representations: [ClipboardRepresentation] = entries.map { entry in
+            switch entry {
+            case .string(let type, let value):
+                ClipboardRepresentation(type: type, data: Data(value.utf8))
+            case .file(let file):
+                ClipboardRepresentation(type: file.type, data: file.data)
+            }
         }
         guard !representations.isEmpty else { return }
         clipboard.write([ClipboardRecord(representations: representations)])
@@ -526,8 +531,8 @@ extension ScriptBridge {
                     self.focus.isFocusedAndEligible(field)
                 }
                 guard outcome.handled else { return false }
-                if !outcome.items.isEmpty {
-                    writeClipboardData(outcome.items)
+                if !outcome.entries.isEmpty {
+                    writeClipboardEntries(outcome.entries)
                 }
                 if command == "cut" { needsLayout = true }
                 return true
@@ -540,10 +545,10 @@ extension ScriptBridge {
             } else {
                 target = focus.activeElement(in: document) ?? document
             }
-            let result = try target.dispatchClipboardItems(action)
+            let result = try target.dispatchClipboardTransfer(action)
             if !result.allowed {
-                if !result.items.isEmpty {
-                    writeClipboardData(result.items)
+                if !result.entries.isEmpty {
+                    writeClipboardEntries(result.entries)
                 }
                 return true
             }

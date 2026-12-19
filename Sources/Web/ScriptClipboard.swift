@@ -70,7 +70,7 @@ enum ScriptClipboard {
         let target = DOMEventTarget()
         let listeners: ScriptEventListeners
         let backend: ClipboardBackend
-        private var delivery: ChangeDelivery?
+        private let observerID: Mutex<UUID?> = Mutex(nil)
 
         init(events: EventInterfaces, backend: ClipboardBackend) {
             self.listeners = events.listeners.forSingleTarget()
@@ -83,121 +83,18 @@ enum ScriptClipboard {
             listeners.visitReferences(&graph)
         }
 
-        func installObserver(delivery: ChangeDelivery) {
-            self.delivery = delivery
-            let id = backend.addChangeObserver { [weak delivery] notice in
-                delivery?.receive(notice)
-            }
-            delivery.setObserverID(id)
+        func setObserverID(_ id: UUID) {
+            observerID.withLock { $0 = id }
         }
 
         func stopObserving() {
-            guard let id = delivery?.takeObserverID() else { return }
-            backend.removeChangeObserver(id)
-        }
-    }
-
-    /// Bridges `ClipboardBackend`'s `@Sendable` observer callbacks onto the document task queue.
-    private final class ChangeDelivery: @unchecked Sendable {
-        private struct PendingState {
-            var notices: [ClipboardChangeNotice] = []
-            var scheduled = false
-            var observerID: UUID?
-        }
-
-        private let pending = Mutex(PendingState())
-        private weak var bridge: ScriptBridge?
-        private weak var clipboardObject: JSObject?
-        private weak var changeEventPrototype: JSObject?
-        private let typesSlot: JSHostSlot
-        private let changeIdSlot: JSHostSlot
-        private let freeze: () throws -> JSCallback
-
-        init(
-            bridge: ScriptBridge,
-            clipboardObject: JSObject,
-            changeEventPrototype: JSObject,
-            typesSlot: JSHostSlot,
-            changeIdSlot: JSHostSlot,
-            freeze: @escaping () throws -> JSCallback
-        ) {
-            self.bridge = bridge
-            self.clipboardObject = clipboardObject
-            self.changeEventPrototype = changeEventPrototype
-            self.typesSlot = typesSlot
-            self.changeIdSlot = changeIdSlot
-            self.freeze = freeze
-        }
-
-        func setObserverID(_ id: UUID) {
-            pending.withLock { $0.observerID = id }
-        }
-
-        func takeObserverID() -> UUID? {
-            pending.withLock { state in
-                let old = state.observerID
-                state.observerID = nil
-                state.notices.removeAll()
-                state.scheduled = false
-                return old
-            }
-        }
-
-        func receive(_ notice: ClipboardChangeNotice) {
-            let shouldSchedule = pending.withLock { state -> Bool in
-                guard state.observerID != nil else { return false }
-                state.notices.append(notice)
-                if state.scheduled { return false }
-                state.scheduled = true
-                return true
-            }
-            if shouldSchedule {
-                schedule()
-            }
-        }
-
-        private func schedule() {
-            guard let bridge, !bridge.isClosed, let clipboardObject else { return }
-            bridge.timers.queueTask(for: clipboardObject) { [weak self] _ in
-                self?.deliver()
-            }
-        }
-
-        private func deliver() {
-            let notices = pending.withLock { state -> [ClipboardChangeNotice] in
-                let batch = state.notices
-                state.notices.removeAll(keepingCapacity: true)
-                state.scheduled = false
-                return batch
-            }
-            guard let bridge, !bridge.isClosed,
-                let clipboardObject,
-                let changeEventPrototype
+            guard
+                let id = observerID.withLock({ id -> UUID? in
+                    defer { id = nil }
+                    return id
+                })
             else { return }
-            for notice in notices {
-                guard !bridge.isClosed,
-                    bridge.windowDocument.window.active === bridge.windowDocument,
-                    !bridge.documentHidden
-                else { continue }
-                let event = DOMEvent(type: "clipboardchange", bubbles: false, cancelable: false)
-                do {
-                    try bridge.events.dispatch(
-                        event,
-                        on: clipboardObject,
-                        prototype: changeEventPrototype
-                    ) { object in
-                        let freezeFunction = try self.freeze()
-                        let typesArray = try bridge.context.makeArray(notice.types.map(JSValue.string))
-                        self.typesSlot[object] = try bridge.context.invoke(
-                            freezeFunction,
-                            arguments: [typesArray]
-                        )
-                        self.changeIdSlot[object] = .string(notice.changeId)
-                    }
-                } catch {
-                    bridge.reportException(error)
-                }
-            }
+            backend.removeChangeObserver(id)
         }
     }
 
@@ -524,15 +421,34 @@ enum ScriptClipboard {
             clipboardObject.hostState = state
             instance = clipboardObject
 
-            let delivery = ChangeDelivery(
-                bridge: bridge,
-                clipboardObject: clipboardObject,
-                changeEventPrototype: changeEventPrototype,
-                typesSlot: changeTypesSlot,
-                changeIdSlot: changeIdSlot,
-                freeze: { try freeze.get() }
-            )
-            state.installObserver(delivery: delivery)
+            bridge.deliverClipboardChange = {
+                [weak bridge, weak clipboardObject, weak changeEventPrototype] notice in
+                guard let bridge, !bridge.isClosed,
+                    let clipboardObject,
+                    let changeEventPrototype,
+                    bridge.windowDocument.window.active === bridge.windowDocument,
+                    !bridge.documentHidden
+                else { return }
+                let event = DOMEvent(type: "clipboardchange", bubbles: false, cancelable: false)
+                try bridge.events.dispatch(
+                    event,
+                    on: clipboardObject,
+                    prototype: changeEventPrototype
+                ) { object in
+                    let freezeFunction = try bridge.context.objectFreeze().get()
+                    let typesArray = try bridge.context.makeArray(notice.types.map(JSValue.string))
+                    changeTypesSlot[object] = try bridge.context.invoke(
+                        freezeFunction,
+                        arguments: [typesArray]
+                    )
+                    changeIdSlot[object] = .string(notice.changeId)
+                }
+            }
+            let observerID = bridge.clipboard.addChangeObserver {
+                [weak inbox = bridge.clipboardChanges, now = bridge.timers.now] notice in
+                inbox?.post(notice, at: now())
+            }
+            state.setObserverID(observerID)
             bridge.timers.onCancelAll { [weak state] in state?.stopObserving() }
 
             func requireClipboard(_ receiver: JSValue) throws {
@@ -674,6 +590,15 @@ enum ScriptClipboard {
                                     unsanitizedFormats.contains("image/svg+xml")
                                     ? $0.data
                                     : ClipboardSanitizer.sanitizeSVG($0.data)
+                            case "image/png":
+                                if unsanitizedFormats.contains("image/png") {
+                                    data = $0.data
+                                } else {
+                                    guard let clean = ClipboardSanitizer.reencodePNG($0.data) else {
+                                        return nil
+                                    }
+                                    data = clean
+                                }
                             default:
                                 data = $0.data
                             }

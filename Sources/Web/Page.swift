@@ -1758,6 +1758,7 @@ public final class Page {
             scripts.fetches.observe(wake)
             scripts.windowDocument.inbox.observe { wake.yield() }
             scripts.storageEvents.observe { wake.yield() }
+            scripts.clipboardChanges.observe { wake.yield() }
             scripts.workers?.observe(wake)
             let hasAudio = audio.observeTasks(wake)
             fetching =
@@ -2010,9 +2011,14 @@ public final class Page {
         } else {
             result = try interaction.handle(input)
         }
-        if !result.clipboardItems.isEmpty {
-            let representations = result.clipboardItems.map {
-                ClipboardRepresentation(type: $0.type, data: Data($0.value.utf8))
+        if !result.clipboardEntries.isEmpty {
+            let representations: [ClipboardRepresentation] = result.clipboardEntries.map { entry in
+                switch entry {
+                case .string(let type, let value):
+                    ClipboardRepresentation(type: type, data: Data(value.utf8))
+                case .file(let file):
+                    ClipboardRepresentation(type: file.type, data: file.data)
+                }
             }
             clipboard.write([ClipboardRecord(representations: representations)])
         }

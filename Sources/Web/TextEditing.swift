@@ -205,7 +205,13 @@ final class TextEditing {
             return nil
         case .clipboard(let action):
             let outcome = try performClipboard(action, in: field, focused: focused)
-            return outcome.items.first(where: { $0.type == "text/plain" })?.value
+            return outcome.entries.first(where: {
+                if case .string("text/plain", _) = $0 { return true }
+                return false
+            }).flatMap {
+                if case .string(_, let value) = $0 { return value }
+                return nil
+            }
         }
     }
 
@@ -213,11 +219,11 @@ final class TextEditing {
         _ action: ClipboardAction,
         in field: Node,
         focused: () -> Bool
-    ) throws -> (handled: Bool, items: [(type: String, value: String)]) {
+    ) throws -> (handled: Bool, entries: [DataTransfer.Entry]) {
         finishComposition(in: field)
         guard focused(), field.allows(action) else { return (false, []) }
-        let result = try field.dispatchClipboardItems(action)
-        guard result.allowed else { return (true, result.items) }
+        let result = try field.dispatchClipboardTransfer(action)
+        guard result.allowed else { return (true, result.entries) }
         guard focused(), field.allows(action), let range = field.textSelection?.range else {
             return (false, [])
         }
@@ -233,7 +239,7 @@ final class TextEditing {
             let value = field.controlValue as NSString
             let text = value.substring(with: NSRange(location: range.lowerBound, length: range.count))
             if case .cut = action { try apply(.cut, to: field, focused: focused) }
-            return (true, [("text/plain", text)])
+            return (true, [.string(type: "text/plain", value: text)])
         }
     }
 

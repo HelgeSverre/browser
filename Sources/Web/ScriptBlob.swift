@@ -236,9 +236,16 @@ final class ScriptBlob: JSImmutableClone {
 final class ScriptFileList: JSReferenceHolder {
     private static let prototypeSlot = JSHostSlot("fileListPrototype")
     private var files: [JSObject]
+    private let refresh: (() -> [JSObject]?)?
 
-    init(_ files: [JSObject] = []) {
+    init(_ files: [JSObject] = [], refresh: (() -> [JSObject]?)? = nil) {
         self.files = files
+        self.refresh = refresh
+    }
+
+    private func currentFiles() -> [JSObject] {
+        if let updated = refresh?() { files = updated }
+        return files
     }
 
     func visitReferences(_ graph: inout JSReferenceGraph) {
@@ -253,7 +260,7 @@ final class ScriptFileList: JSReferenceHolder {
         }
         let prototype = context.installHostInterface("FileList") { interface in
             interface.getter("length") { receiver in
-                .number(Double(try require(receiver).files.count))
+                .number(Double(try require(receiver).currentFiles().count))
             }
             interface.method("item", length: 1) { [weak context] receiver, arguments in
                 let list = try require(receiver)
@@ -262,7 +269,8 @@ final class ScriptFileList: JSReferenceHolder {
                 }
                 let index = UInt32(bitPattern: try context.int32(arg))
                 let position = Int(index)
-                return list.files.indices.contains(position) ? .object(list.files[position]) : .null
+                let current = list.currentFiles()
+                return current.indices.contains(position) ? .object(current[position]) : .null
             }
         }
         context.installArrayLikeIterator(on: prototype)
@@ -270,22 +278,26 @@ final class ScriptFileList: JSReferenceHolder {
         return prototype
     }
 
-    static func make(_ files: [JSObject] = [], in context: JSContext) -> JSObject {
+    static func make(
+        _ files: [JSObject] = [],
+        in context: JSContext,
+        refresh: (() -> [JSObject]?)? = nil
+    ) -> JSObject {
         let prototype = install(in: context)
-        let list = ScriptFileList(files)
+        let list = ScriptFileList(files, refresh: refresh)
         let object = context.makeHostObject(prototype: prototype)
         object.hostState = list
         object.defineLiveProperties(
             indexed: true,
             keys: { [weak list] in
                 guard let list else { return [] }
-                return list.files.indices.map(String.init)
+                return list.currentFiles().indices.map(String.init)
             },
             value: { [weak list] key in
-                guard let list, let index = JSObject.arrayIndex(key),
-                    list.files.indices.contains(index)
-                else { return nil }
-                return .object(list.files[index])
+                guard let list, let index = JSObject.arrayIndex(key) else { return nil }
+                let current = list.currentFiles()
+                guard current.indices.contains(index) else { return nil }
+                return .object(current[index])
             }
         )
         return object

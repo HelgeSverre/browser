@@ -6,6 +6,7 @@ import Layout
 import Metal
 import Networking
 import Rendering
+import Synchronization
 import Web
 
 /// Keep the last rendered bitmap at its natural point size until reflow finishes.
@@ -50,11 +51,23 @@ final class Viewport: NSView, NSMenuItemValidation {
     var onError: (Error) -> Void = { _ in }
     /// The link under the pointer changed, or the pointer moved over it. Nil when it is over none.
     var onLinkHover: (LinkHover?) -> Void = { _ in }
+    private final class PasteboardSuppression: Sendable {
+        private let state = Mutex(false)
+        var isSuppressed: Bool {
+            get { state.withLock { $0 } }
+            set { state.withLock { $0 = newValue } }
+        }
+    }
+
     private let usesSystemClipboard: Bool
-    var writeSelectionToPasteboard: ((String) -> Void)?
+    private let suppressSystemPasteboard = PasteboardSuppression()
+    var writeSelectionToPasteboard: ((String) -> Void)? {
+        didSet { suppressSystemPasteboard.isSuppressed = writeSelectionToPasteboard != nil }
+    }
     var readTextFromPasteboard: (() -> String?)?
 
-    static func systemClipboard() -> ClipboardBackend {
+    static func systemClipboard(isSuppressed: @escaping @Sendable () -> Bool = { false }) -> ClipboardBackend
+    {
         let customPrefix = "org.w3.web-custom-format."
         let svgType = NSPasteboard.PasteboardType("public.svg-image")
         let presentationStyleType = NSPasteboard.PasteboardType("org.w3.web-clipboard-presentation-style")
@@ -93,6 +106,7 @@ final class Viewport: NSView, NSMenuItemValidation {
                 return records
             },
             write: { records in
+                if isSuppressed() { return }
                 let pasteboard = NSPasteboard.general
                 pasteboard.clearContents()
                 guard !records.isEmpty else { return }
@@ -198,10 +212,11 @@ final class Viewport: NSView, NSMenuItemValidation {
         clipboard: ClipboardBackend? = nil
     ) {
         usesSystemClipboard = clipboard == nil
+        let suppression = suppressSystemPasteboard
         content = Content(
             session: session,
             networkLog: networkLog,
-            clipboard: clipboard ?? Viewport.systemClipboard()
+            clipboard: clipboard ?? Viewport.systemClipboard(isSuppressed: { suppression.isSuppressed })
         )
         super.init(frame: frame)
         NSWorkspace.shared.notificationCenter.addObserver(
@@ -383,14 +398,8 @@ final class Viewport: NSView, NSMenuItemValidation {
                     )
                     guard !Task.isCancelled else { return }
                     guard let update else { continue }
-                    if let text = update.clipboardText {
-                        if let writeSelectionToPasteboard {
-                            writeSelectionToPasteboard(text)
-                        } else if case .copySelection = input?.action {
-                            // Page.handleInput already wrote the full MIME items to page.clipboard.
-                        } else {
-                            content.clipboard.writeText(text)
-                        }
+                    if let text = update.clipboardText, let writeSelectionToPasteboard {
+                        writeSelectionToPasteboard(text)
                     }
                     apply(update, documentID: input?.documentID)
                     guard !Task.isCancelled, update.navigation == nil else { continue }
@@ -781,6 +790,10 @@ final class Viewport: NSView, NSMenuItemValidation {
 
     func windowDidBecomeKey() {
         content.clipboard.pollExternalChanges()
+        if hasPage && !inputPaused {
+            wake?.yield()
+            resumePageTasks()
+        }
         guard let window, let frame = frameData else { return }
         updateFocusOverlay(in: frame)
         let point = convert(window.mouseLocationOutsideOfEventStream, from: nil)
@@ -1076,7 +1089,7 @@ final class Viewport: NSView, NSMenuItemValidation {
                 action = .pasteRich(entries)
             }
             enqueue(.edit(.clipboard(action), target: field.id), documentID: focusedDocumentID)
-        } else if let documentID = selectionDocumentID {
+        } else if let documentID = focusedDocumentID ?? frameData?.documentID {
             let entries = readClipboardEntriesForPaste()
             guard !entries.isEmpty else { return }
             enqueue(.pasteClipboard(entries), documentID: documentID)
@@ -1119,6 +1132,8 @@ final class Viewport: NSView, NSMenuItemValidation {
                         )
                     )
                 default:
+                    // Async Clipboard API "web " custom formats are not exposed via legacy DataTransfer.
+                    guard !rep.type.hasPrefix("web ") else { continue }
                     if seenStringTypes.insert(rep.type).inserted {
                         entries.append(
                             .string(type: rep.type, value: String(decoding: rep.data, as: UTF8.self))

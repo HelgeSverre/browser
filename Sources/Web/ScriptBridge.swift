@@ -45,6 +45,8 @@ final class ScriptBridge {
     var pointerCapture = PointerCapture()
 
     let storageEvents = DocumentInbox<StorageEventTask>()
+    let clipboardChanges = DocumentInbox<ClipboardChangeNotice>()
+    var deliverClipboardChange: ((ClipboardChangeNotice) throws -> Void)?
     var storageObjects: [StorageEndpoint: JSObject] = [:]
     private var selectionEvents: [(target: Node, type: String)] = []
     private var pendingSelectionChanges = Set<ObjectIdentifier>()
@@ -474,6 +476,7 @@ final class ScriptBridge {
         if let event = audio.nextDeadline { deadline = min(deadline ?? event, event) }
         if let ready = history.nextDeadline { deadline = min(deadline ?? ready, ready) }
         if let ready = storageEvents.nextDeadline { deadline = min(deadline ?? ready, ready) }
+        if let ready = clipboardChanges.nextDeadline { deadline = min(deadline ?? ready, ready) }
         if let ready = animationsDeadline { deadline = min(deadline ?? ready, ready) }
         if !selectionEvents.isEmpty || imageRequests.hasEvents || windowDocument.inbox.nextDeadline != nil
             || workers?.hasEvents == true
@@ -541,6 +544,12 @@ final class ScriptBridge {
             let event = storageEvents.take(before: ready)?.message
         {
             try deliverStorageEvent(event)
+            return
+        }
+        if let ready = clipboardChanges.nextDeadline, ready == next,
+            let notice = clipboardChanges.take(before: ready)?.message
+        {
+            try deliverClipboardChange?(notice)
             return
         }
         if let ready = animDeadline, ready <= now, next.map({ ready <= $0 }) ?? true {
@@ -725,6 +734,8 @@ final class ScriptBridge {
         frameObjects.removeAllObjects()
 
         closeStorage()
+        clipboardChanges.removeAll { _ in true }
+        deliverClipboardChange = nil
         fetches.cancelAll()
         workers?.close()
         workers = nil

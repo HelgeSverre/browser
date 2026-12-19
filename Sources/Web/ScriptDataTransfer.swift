@@ -61,7 +61,6 @@ enum ScriptDataTransfer {
         let types = JSHostSlot("types")
         let revision = JSHostSlot("revision")
         let files = JSHostSlot("files")
-        let filesRevision = JSHostSlot("filesRevision")
         let items = JSHostSlot("items")
         interface.accessor(
             "dropEffect",
@@ -99,16 +98,17 @@ enum ScriptDataTransfer {
         }
         interface.getter("files") { [weak context] receiver in
             let (object, store) = try require(receiver)
-            if case .number(let version) = filesRevision[object], version == Double(store.revision),
-                let cached = files[object]
-            {
-                return cached
-            }
+            if let cached = files[object] { return cached }
             guard let context else { throw JSError.host("DataTransfer realm closed") }
-            let wrappers = try store.files.map { try makeFile($0, in: context) }
-            let list = JSValue.object(ScriptFileList.make(wrappers, in: context))
+            var syncedRevision = store.revision
+            let initial = try store.files.map { try makeFile($0, in: context) }
+            let listObject = ScriptFileList.make(initial, in: context) { [weak context] in
+                guard store.revision != syncedRevision, let context else { return nil }
+                syncedRevision = store.revision
+                return (try? store.files.map { try makeFile($0, in: context) }) ?? []
+            }
+            let list = JSValue.object(listObject)
             files[object] = list
-            filesRevision[object] = .number(Double(store.revision))
             return list
         }
         interface.getter("types") { [weak context] receiver in

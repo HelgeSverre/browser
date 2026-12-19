@@ -15,17 +15,36 @@ enum ClipboardSanitizer {
         "embed",
         "applet",
         "base",
+        "link",
         "noscript",
+        "noembed",
+        "noframes",
         "meta",
         "foreignobject",
+        "animate",
+        "set",
+        "animatemotion",
+        "animatetransform",
     ]
 
     private static let dangerousSVGElements: Set<String> = [
         "script",
         "foreignobject",
         "iframe",
+        "frame",
+        "frameset",
         "object",
         "embed",
+        "applet",
+        "base",
+        "link",
+        "meta",
+        "noscript",
+        "handler",
+        "animate",
+        "set",
+        "animatemotion",
+        "animatetransform",
     ]
 
     private static let htmlURLAttributes: Set<String> = [
@@ -34,11 +53,23 @@ enum ClipboardSanitizer {
         "xlink:href",
         "action",
         "formaction",
+        "poster",
+        "data",
+        "background",
+        "ping",
     ]
 
     private static let svgURLAttributes: Set<String> = [
         "href",
         "xlink:href",
+    ]
+
+    private static let safeDataImageTypes: Set<String> = [
+        "image/png",
+        "image/jpeg",
+        "image/jpg",
+        "image/gif",
+        "image/webp",
     ]
 
     /// Parses an HTML fragment and strips active/dangerous elements, comments,
@@ -142,8 +173,14 @@ enum ClipboardSanitizer {
         for entry in element.attributeList.entries {
             let local = entry.name.localName.lowercased()
             let qualified = serializedAttributeName(entry.name).lowercased()
-            if local.hasPrefix("on") || qualified.hasPrefix("on") {
+            if local.hasPrefix("on") || qualified.hasPrefix("on") || local == "srcdoc" {
                 attributesToRemove.append(entry.name)
+                continue
+            }
+            if local == "srcset" {
+                if isDangerousSrcset(entry.value) {
+                    attributesToRemove.append(entry.name)
+                }
                 continue
             }
             if (urlAttributes.contains(qualified) || urlAttributes.contains(local))
@@ -169,7 +206,17 @@ enum ClipboardSanitizer {
         }
     }
 
+    private static func isDangerousSrcset(_ value: String) -> Bool {
+        for candidate in value.split(separator: ",") {
+            let trimmed = candidate.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let firstToken = trimmed.split(whereSeparator: \.isWhitespace).first else { continue }
+            if isDangerousURL(String(firstToken)) { return true }
+        }
+        return false
+    }
+
     private static func isDangerousURL(_ value: String) -> Bool {
+        // Strip leading C0 controls/spaces and all embedded ASCII tab/LF/CR per URL parsing rules.
         var normalized = ""
         var started = false
         for byte in value.utf8 {
@@ -185,11 +232,19 @@ enum ClipboardSanitizer {
             } else {
                 break
             }
-            if normalized.utf8.count >= 14 { break }
+            // Only the scheme and (for data:) the media type before ',' or ';' matter.
+            if byte == UInt8(ascii: ",") { break }
         }
-        return normalized.hasPrefix("javascript:")
-            || normalized.hasPrefix("vbscript:")
-            || normalized.hasPrefix("data:text/html")
+        if normalized.hasPrefix("javascript:") || normalized.hasPrefix("vbscript:") {
+            return true
+        }
+        if normalized.hasPrefix("data:") {
+            let rest = normalized.dropFirst(5)
+            let mediaHeader = rest.prefix { $0 != "," && $0 != ";" }
+                .trimmingCharacters(in: .whitespaces)
+            return !safeDataImageTypes.contains(mediaHeader)
+        }
+        return false
     }
 
     private static func serializedElementName(_ element: Node) -> String {

@@ -55,6 +55,9 @@ package final class ClipboardBackend: Sendable {
     private let reader: @Sendable () -> [ClipboardRecord]
     private let writer: @Sendable ([ClipboardRecord]) -> Void
     private let changeCounter: (@Sendable () -> Int)?
+    /// Serializes writes with external changeCount polling so an in-flight write
+    /// never triggers a duplicate external poll notification.
+    private let ioLock = Mutex<Void>(())
     private let state: Mutex<ObserverState>
 
     package init() {
@@ -79,10 +82,14 @@ package final class ClipboardBackend: Sendable {
     package func read() -> [ClipboardRecord] { reader() }
 
     package func write(_ records: [ClipboardRecord]) {
-        writer(records)
-        let external = changeCounter?()
-        let types = Self.distinctTypes(in: records)
-        notifyObservers(types: types, externalCount: external)
+        let (notice, callbacks) = ioLock.withLock {
+            _ -> (ClipboardChangeNotice, [@Sendable (ClipboardChangeNotice) -> Void]) in
+            writer(records)
+            let external = changeCounter?()
+            let types = Self.distinctTypes(in: records)
+            return recordChange(types: types, externalCount: external)
+        }
+        for callback in callbacks { callback(notice) }
     }
 
     package func writeText(_ text: String) {
@@ -117,20 +124,27 @@ package final class ClipboardBackend: Sendable {
     /// notifies observers if the change count advanced.
     package func pollExternalChanges() {
         guard let changeCounter else { return }
-        let current = changeCounter()
-        let changed = state.withLock { s -> Bool in
-            guard s.lastExternalChangeCount != current else { return false }
-            s.lastExternalChangeCount = current
-            return true
+        let delivery = ioLock.withLock {
+            _ -> (ClipboardChangeNotice, [@Sendable (ClipboardChangeNotice) -> Void])? in
+            let current = changeCounter()
+            let changed = state.withLock { s -> Bool in
+                guard s.lastExternalChangeCount != current else { return false }
+                s.lastExternalChangeCount = current
+                return true
+            }
+            guard changed else { return nil }
+            let types = Self.distinctTypes(in: reader())
+            return recordChange(types: types, externalCount: current)
         }
-        guard changed else { return }
-        let types = Self.distinctTypes(in: read())
-        notifyObservers(types: types, externalCount: current)
+        guard let (notice, callbacks) = delivery else { return }
+        for callback in callbacks { callback(notice) }
     }
 
-    private func notifyObservers(types: [String], externalCount: Int?) {
-        let (notice, callbacks) = state.withLock {
-            s -> (ClipboardChangeNotice, [@Sendable (ClipboardChangeNotice) -> Void]) in
+    private func recordChange(
+        types: [String],
+        externalCount: Int?
+    ) -> (ClipboardChangeNotice, [@Sendable (ClipboardChangeNotice) -> Void]) {
+        state.withLock { s in
             s.generation &+= 1
             if let externalCount { s.lastExternalChangeCount = externalCount }
             let notice = ClipboardChangeNotice(
@@ -139,7 +153,6 @@ package final class ClipboardBackend: Sendable {
             )
             return (notice, Array(s.observers.values))
         }
-        for callback in callbacks { callback(notice) }
     }
 
     private static func distinctTypes(in records: [ClipboardRecord]) -> [String] {

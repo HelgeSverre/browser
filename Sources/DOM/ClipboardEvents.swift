@@ -68,10 +68,13 @@ package final class DataTransfer {
 
     fileprivate init(pasteRich entries: [Entry]) {
         mode = .readOnly
+        var seenStringTypes = Set<String>()
         for entry in entries {
             switch entry {
             case .string(let type, let value):
-                append(.string(type: Self.format(type).type, value: value))
+                let normalized = Self.format(type).type
+                guard seenStringTypes.insert(normalized).inserted else { continue }
+                append(.string(type: normalized, value: value))
             case .file(let file):
                 append(.file(file))
             }

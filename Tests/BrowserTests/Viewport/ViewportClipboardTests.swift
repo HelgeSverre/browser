@@ -237,7 +237,15 @@ struct ViewportClipboardTests {
             const plain = e.clipboardData.getData("text/plain");
             const html = e.clipboardData.getData("text/html");
             const types = e.clipboardData.types.join("+");
-            window.lastPaste = `${label}|${e.cancelable}|${e.bubbles}|${e.composed}|${types}|${plain}|${html}`;
+            const files = Array.from(e.clipboardData.files).map(f => `${f.name}:${f.type}:${f.size}`).join(",");
+            const fileItems = Array.from(e.clipboardData.items)
+              .filter(it => it.kind === "file")
+              .map(it => {
+                const f = it.getAsFile();
+                return `${it.type}:${f ? f.name : "null"}`;
+              })
+              .join(",");
+            window.lastPaste = `${label}|${e.cancelable}|${e.bubbles}|${e.composed}|${types}|${plain}|${html}|${files}|${fileItems}`;
             document.title = window.lastPaste;
           }
           document.addEventListener("paste", (e) => {
@@ -266,7 +274,10 @@ struct ViewportClipboardTests {
         #expect(viewport.validateMenuItem(pasteMenuItem))
         viewport.paste(nil)
         try await waitFor { latestTitle.hasPrefix("page|") }
-        #expect(latestTitle == "page|true|true|true|text/plain+text/html|hello|<em>hello</em>")
+        #expect(
+            latestTitle
+                == "page|true|true|true|text/plain+text/html+Files|hello|<em>hello</em>|image.png:image/png:\(pngData.count),image.svg:image/svg+xml:\(svgData.count)|image/png:image.png,image/svg+xml:image.svg"
+        )
 
         // Editable input allows Cmd+V, receives rich paste event, and inserts plain text.
         let targets = try #require(viewport.frameData?.programmaticFocusTargets)
@@ -277,7 +288,10 @@ struct ViewportClipboardTests {
         #expect(viewport.validateMenuItem(pasteMenuItem))
         viewport.paste(nil)
         try await waitFor { latestTitle.hasPrefix("input|") }
-        #expect(latestTitle == "input|true|true|true|text/plain+text/html|hello|<em>hello</em>")
+        #expect(
+            latestTitle
+                == "input|true|true|true|text/plain+text/html+Files|hello|<em>hello</em>|image.png:image/png:\(pngData.count),image.svg:image/svg+xml:\(svgData.count)|image/png:image.png,image/svg+xml:image.svg"
+        )
 
         let console = try #require(await viewport.content.console)
         var inputValue = ""
@@ -366,6 +380,89 @@ struct ViewportClipboardTests {
                 ["text/plain", "image/svg+xml"],
                 ["text/html"],
             ]
+        )
+    }
+
+    @Test func idleWindowDidBecomeKeyAndInputMultiMIMECopyDeliverClipboardChangeToJS() async throws {
+        let storage = Mutex<[ClipboardRecord]>([])
+        let changeCount = Mutex<Int>(1)
+        let clipboard = ClipboardBackend(
+            read: { storage.withLock { $0 } },
+            write: { records in
+                storage.withLock { $0 = records }
+                changeCount.withLock { $0 += 1 }
+            },
+            changeCount: { changeCount.withLock { $0 } }
+        )
+
+        let (window, viewport) = makeWindowedViewport(clipboard: clipboard)
+        defer {
+            viewport.stop()
+            window.close()
+        }
+        let file = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString + ".html")
+        defer { try? FileManager.default.removeItem(at: file) }
+        try """
+        <style>body { margin: 0 } input { width: 160px; height: 24px }</style>
+        <input id=edit value="hello">
+        <script>
+          const events = [];
+          navigator.clipboard.addEventListener("clipboardchange", (e) => {
+            events.push(e.types.join("+"));
+            document.title = "changes:" + events.join("|");
+          });
+          document.getElementById("edit").addEventListener("copy", (e) => {
+            e.preventDefault();
+            e.clipboardData.setData("text/plain", "override-plain");
+            e.clipboardData.setData("text/html", "<b>override</b>");
+            e.clipboardData.items.add(new File(["abc"], "note.txt", { type: "text/plain" }));
+          });
+          document.title = "ready";
+        </script>
+        """.write(to: file, atomically: true, encoding: .utf8)
+
+        _ = try await viewport.content.navigate(to: file)
+        viewport.startPage()
+        await viewport.drawing?.value
+        await viewport.pageTasks?.value
+
+        var latestTitle = ""
+        viewport.onDocumentUpdate = { if let title = $0.title { latestTitle = title } }
+
+        // Simulate external pasteboard change while pageTasks is idle, then wake via windowDidBecomeKey.
+        storage.withLock {
+            $0 = [
+                ClipboardRecord(representations: [
+                    ClipboardRepresentation(type: "text/plain", data: Data("external".utf8))
+                ])
+            ]
+        }
+        changeCount.withLock { $0 += 1 }
+        viewport.windowDidBecomeKey()
+        try await waitFor { latestTitle == "changes:text/plain" }
+
+        // Focus input, select all, and Cmd+C: canceled copy writes all MIME + file entries and fires clipboardchange.
+        let targets = try #require(viewport.frameData?.programmaticFocusTargets)
+        try click(viewport, at: targets[0].bounds)
+        await viewport.pageTasks?.value
+        await viewport.drawing?.value
+        viewport.selectAll(nil)
+        await viewport.pageTasks?.value
+        viewport.copy(nil)
+        try await waitFor { latestTitle == "changes:text/plain|text/plain+text/html" }
+
+        let records = clipboard.read()
+        #expect(records.count == 1)
+        #expect(records[0].plainText == "override-plain")
+        #expect(
+            records[0].representations.contains {
+                $0.type == "text/html" && String(decoding: $0.data, as: UTF8.self) == "<b>override</b>"
+            }
+        )
+        #expect(
+            records[0].representations.contains {
+                $0.type == "text/plain" && String(decoding: $0.data, as: UTF8.self) == "abc"
+            }
         )
     }
 }
