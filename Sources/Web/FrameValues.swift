@@ -16,17 +16,21 @@ extension ScriptBridge {
     func readGlobal(_ key: String, from source: ScriptBridge) throws -> JSValue? {
         let context = source.context
         let global = JSValue.object(source.window)
-        return try context.withRealmAccess(translatingErrors: { try importValue($0, from: source) }) {
-            guard try context.hasProperty(key, of: global) else { return nil }
-            return try importValue(context.property(key, of: global), from: source)
-        }
+        return try context.withRealmAccess(
+            translatingErrors: { try importValue($0, from: source) },
+            {
+                guard try context.hasProperty(key, of: global) else { return nil }
+                return try importValue(context.property(key, of: global), from: source)
+            }
+        )
     }
 
     func writeGlobal(_ key: String, to target: ScriptBridge, value: JSValue) throws -> Bool {
         let converted = try target.importValue(value, from: self)
-        return try target.context.withRealmAccess(translatingErrors: { try importValue($0, from: target) }) {
-            try target.context.setProperty(key, of: target.window, to: converted)
-        }
+        return try target.context.withRealmAccess(
+            translatingErrors: { try importValue($0, from: target) },
+            { try target.context.setProperty(key, of: target.window, to: converted) }
+        )
     }
 
     /// Primitives can cross directly. Reuse each realm's DOM and WindowProxy
