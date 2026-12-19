@@ -645,9 +645,9 @@ enum URLPatternCompiler {
                 }
             case .fullWildcard:
                 if !customName {
-                    if let previousPart, previousPart.type == .fixedText || previousPart.modifier != .none {
-                        result += "*"
-                    } else if previousPart == nil {
+                    if needsGrouping || !part.prefix.isEmpty || previousPart == nil
+                        || previousPart?.type == .fixedText || previousPart?.modifier != PartModifier.none
+                    {
                         result += "*"
                     } else {
                         result += "(\(fullWildcardRegexp))"
@@ -1168,17 +1168,35 @@ enum URLPatternCompiler {
         return value
     }
 
+    private static func escapeSpecialPathDelimiters(_ text: String) -> String {
+        var result = ""
+        result.reserveCapacity(text.count)
+        for scalar in text.unicodeScalars {
+            switch scalar {
+            case "?": result += "%3F"
+            case "#": result += "%23"
+            case "\\": result += "/"
+            default: result.unicodeScalars.append(scalar)
+            }
+        }
+        return result
+    }
+
     static func canonicalizePathname(_ raw: String, isSpecial: Bool) -> String {
         if raw.isEmpty { return "" }
         let cleaned = stripTabAndNewline(raw)
         if isSpecial {
-            if cleaned.hasPrefix("/") {
-                if let parsed = URLRecord.parse("http://dummy.test" + cleaned) {
-                    return parsed.get(.pathname)
+            let escaped = escapeSpecialPathDelimiters(cleaned)
+            let leadingSlash = escaped.hasPrefix("/")
+            let input = leadingSlash ? "http://dummy.test" + escaped : "http://dummy.test/-" + escaped
+            if let parsed = URLRecord.parse(input) {
+                let path = parsed.get(.pathname)
+                if !leadingSlash, path.hasPrefix("/-") {
+                    return String(path.dropFirst(2))
                 }
+                return path
             }
-            let replaced = cleaned.replacingOccurrences(of: "\\", with: "/")
-            return URLCoding.path.encode(replaced)
+            return URLCoding.path.encode(escaped)
         }
         return canonicalizeOpaquePathname(cleaned)
     }
@@ -1186,13 +1204,20 @@ enum URLPatternCompiler {
     static func encodePathnameCallback(_ input: String, isSpecial: Bool) -> String {
         if input.isEmpty { return "" }
         let cleaned = stripTabAndNewline(input)
-        if isSpecial && cleaned.hasPrefix("/") {
-            if let parsed = URLRecord.parse("http://dummy.test" + cleaned) {
-                return parsed.get(.pathname)
+        if isSpecial {
+            let escaped = escapeSpecialPathDelimiters(cleaned)
+            let leadingSlash = escaped.hasPrefix("/")
+            let parseInput = leadingSlash ? "http://dummy.test" + escaped : "http://dummy.test/-" + escaped
+            if let parsed = URLRecord.parse(parseInput) {
+                let path = parsed.get(.pathname)
+                if !leadingSlash, path.hasPrefix("/-") {
+                    return String(path.dropFirst(2))
+                }
+                return path
             }
+            return URLCoding.path.encode(escaped)
         }
-        let text = isSpecial ? cleaned.replacingOccurrences(of: "\\", with: "/") : cleaned
-        return URLCoding.path.encode(text)
+        return URLCoding.path.encode(cleaned)
     }
 
     static func canonicalizeOpaquePathname(_ raw: String) -> String {

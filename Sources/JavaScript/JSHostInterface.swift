@@ -108,10 +108,11 @@ extension JSContext {
     /// Web IDL LegacyUnforgeable attributes use the same accessor on every instance.
     package func unforgeableGetter(
         _ name: String,
+        configurable: Bool = false,
         _ body: @escaping (JSValue) throws -> JSValue
     ) -> (JSObject) -> Void {
         let getter = interpreter.makeBuiltin("get \(name)", 0) { _, receiver, _, _ in try body(receiver) }
-        let property = JSProperty(slot: .accessor(getter: getter, setter: nil), configurable: false)
+        let property = JSProperty(slot: .accessor(getter: getter, setter: nil), configurable: configurable)
         return { $0.defineOwn(name, property) }
     }
 

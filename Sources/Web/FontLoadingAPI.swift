@@ -234,7 +234,7 @@ final class ScriptFontFace: JSReferenceHolder {
                     }
                     self.loadedData = buffer
                     try self.finishSuccess(in: bridge)
-                case .failure, .timeout:
+                case .failure, .policyFailure, .timeout:
                     self.activeFetchID = nil
                     try self.finishFailure(
                         JSHostException("NetworkError", "Failed to load font resource"),

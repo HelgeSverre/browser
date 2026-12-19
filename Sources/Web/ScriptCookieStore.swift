@@ -93,27 +93,40 @@ enum ScriptCookieStore {
                 return bridge.location.documentURL
             }
 
-            func dispatchChange(_ mutation: ScriptCookieMutation, in bridge: ScriptBridge) {
+            func queueChange(_ mutation: ScriptCookieMutation, in bridge: ScriptBridge) {
                 guard !mutation.isEmpty else { return }
                 do {
-                    let freezeFunction = try freeze.get()
-                    let changedValues = try mutation.changed.map {
-                        JSValue.object(try makeCookieListItem($0, in: bridge.context))
-                    }
-                    let deletedValues = try mutation.deleted.map {
-                        JSValue.object(try makeCookieListItem($0, in: bridge.context))
-                    }
-                    let changedArray = try bridge.context.makeArray(changedValues)
-                    let deletedArray = try bridge.context.makeArray(deletedValues)
-                    let frozenChanged = try bridge.context.invoke(freezeFunction, arguments: [changedArray])
-                    let frozenDeleted = try bridge.context.invoke(freezeFunction, arguments: [deletedArray])
-                    try bridge.events.dispatch(
-                        DOMEvent(type: "change"),
-                        on: instance,
-                        prototype: changeEventPrototype
-                    ) { eventObject in
-                        changedSlot[eventObject] = frozenChanged
-                        deletedSlot[eventObject] = frozenDeleted
+                    try bridge.context.enqueueMicrotask { [weak bridge, weak instance] in
+                        guard let bridge, !bridge.isClosed, let instance else { return }
+                        do {
+                            let freezeFunction = try freeze.get()
+                            let changedValues = try mutation.changed.map {
+                                JSValue.object(try makeCookieListItem($0, in: bridge.context))
+                            }
+                            let deletedValues = try mutation.deleted.map {
+                                JSValue.object(try makeCookieListItem($0, in: bridge.context))
+                            }
+                            let changedArray = try bridge.context.makeArray(changedValues)
+                            let deletedArray = try bridge.context.makeArray(deletedValues)
+                            let frozenChanged = try bridge.context.invoke(
+                                freezeFunction,
+                                arguments: [changedArray]
+                            )
+                            let frozenDeleted = try bridge.context.invoke(
+                                freezeFunction,
+                                arguments: [deletedArray]
+                            )
+                            try bridge.events.dispatch(
+                                DOMEvent(type: "change"),
+                                on: instance,
+                                prototype: changeEventPrototype
+                            ) { eventObject in
+                                changedSlot[eventObject] = frozenChanged
+                                deletedSlot[eventObject] = frozenDeleted
+                            }
+                        } catch {
+                            bridge.reportException(error)
+                        }
                     }
                 } catch {
                     bridge.reportException(error)
@@ -221,8 +234,8 @@ enum ScriptCookieStore {
                             partitioned: initData.partitioned
                         )
                     )
+                    queueChange(mutation, in: bridge)
                     try context.resolve(promise, with: .undefined)
-                    dispatchChange(mutation, in: bridge)
                 } catch {
                     try context.reject(promise, because: error)
                 }
@@ -259,10 +272,10 @@ enum ScriptCookieStore {
                             path: deleteData.path
                         )
                     )
-                    try context.resolve(promise, with: .undefined)
                     if let removed {
-                        dispatchChange(ScriptCookieMutation(deleted: [removed]), in: bridge)
+                        queueChange(ScriptCookieMutation(deleted: [removed]), in: bridge)
                     }
+                    try context.resolve(promise, with: .undefined)
                 } catch {
                     try context.reject(promise, because: error)
                 }
@@ -273,7 +286,7 @@ enum ScriptCookieStore {
         // MARK: - window.cookieStore
 
         let window = bridge.window
-        let installCookieStore = context.unforgeableGetter("cookieStore") {
+        let installCookieStore = context.unforgeableGetter("cookieStore", configurable: true) {
             [weak window, weak storeObject] receiver in
             guard case .object(let object) = receiver, object === window else {
                 throw JSError.type("Window.cookieStore requires a Window receiver")
@@ -517,7 +530,10 @@ enum ScriptCookieStore {
         guard let first = arguments.first else {
             throw JSError.type("CookieStore.delete requires a name or options object")
         }
-        if case .object = first {
+        switch first {
+        case .undefined, .null:
+            throw JSError.type("CookieStoreDeleteOptions.name is required")
+        case .object:
             let rawName = try context.property("name", of: first)
             if case .undefined = rawName {
                 throw JSError.type("CookieStoreDeleteOptions.name is required")
@@ -534,8 +550,9 @@ enum ScriptCookieStore {
             // Read optional partitioned member per WebIDL dictionary conversion rules.
             _ = try context.property("partitioned", of: first)
             return DeleteOptions(name: name, domain: domain, path: path)
+        default:
+            return DeleteOptions(name: try context.string(first), domain: nil, path: "/")
         }
-        return DeleteOptions(name: try context.string(first), domain: nil, path: "/")
     }
 
     private static func parseExpiresTimestamp(_ value: JSValue, in context: JSContext) throws -> Date {

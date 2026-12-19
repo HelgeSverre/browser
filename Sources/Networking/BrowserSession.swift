@@ -1215,7 +1215,8 @@ private struct CookieStore: Sendable {
         }
         try Self.validateScriptName(name)
         let resolvedPath = try Self.validateScriptPath(path)
-        let (resolvedDomain, _) = try Self.resolveScriptDomain(domain, host: host)
+        let (resolvedDomain, hostOnly) = try Self.resolveScriptDomain(domain, host: host)
+        try Self.validateScriptPrefix(name: name, hostOnly: hostOnly, path: resolvedPath)
         guard
             let existing = entries.firstIndex(where: {
                 $0.name == name && $0.domain == resolvedDomain && $0.path == resolvedPath

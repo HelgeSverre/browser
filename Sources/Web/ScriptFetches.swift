@@ -29,6 +29,7 @@ final class ScriptFetches {
         case bytes(Data)
         case complete
         case failure
+        case policyFailure
         case timeout
     }
 
@@ -97,7 +98,7 @@ final class ScriptFetches {
     private enum Delivery: Sendable {
         case head(Response, Body?)
         case progress(Body)
-        case finished(success: Bool)
+        case finished(success: Bool, fatal: Bool = false)
         case read(Data?)
         case chunk(Data)
         case socket(ScriptWebSocket.Update)
@@ -527,7 +528,11 @@ final class ScriptFetches {
                     inbox.post(Reply(id: request.id, delivery: .finished(success: true)), at: now())
                 } catch {
                     if !request.notifyChunks { body.finish(error) }
-                    inbox.post(Reply(id: request.id, delivery: .finished(success: false)), at: now())
+                    let fatal = error is BrowserSessionError
+                    inbox.post(
+                        Reply(id: request.id, delivery: .finished(success: false, fatal: fatal)),
+                        at: now()
+                    )
                 }
             }
             if case .promise(_, let client?) = consumers[request.id] {
@@ -668,12 +673,13 @@ final class ScriptFetches {
             }
         case .progress(let body):
             if case .stream(let update) = consumers[reply.id] { try update(.bytes(body.take())) }
-        case .finished(let success):
+        case .finished(let success, let fatal):
             aborts.removeValue(forKey: reply.id)?.remove()
             deadlines.remove(reply.id)
             active.removeValue(forKey: reply.id)
             switch consumers.removeValue(forKey: reply.id) {
-            case .stream(let update): try update(success ? .complete : .failure)
+            case .stream(let update):
+                try update(success ? .complete : (fatal ? .policyFailure : .failure))
             case .promise(let promise, _): try context.reject(promise, typeError: "Failed to fetch")
             case nil: break
             }

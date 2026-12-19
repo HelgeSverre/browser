@@ -323,7 +323,9 @@ private final class CookieStoreTestProtocol: URLProtocol, @unchecked Sendable {
                     };
                     cookieStore.onchange = handler;
                     const sameHandler = cookieStore.onchange === handler;
-                    await cookieStore.set("a", "1");
+                    const p1 = cookieStore.set("a", "1");
+                    const syncFired = log.length !== 0;
+                    await p1;
                     await cookieStore.set("a", "1");
                     await cookieStore.set("a", "2");
                     await cookieStore.delete("missing");
@@ -331,7 +333,7 @@ private final class CookieStoreTestProtocol: URLProtocol, @unchecked Sendable {
                     cookieStore.onchange = null;
                     const cleared = cookieStore.onchange === null;
                     await cookieStore.set("b", "3");
-                    document.title = [sameHandler, cleared, log.join("|")].join("||");
+                    document.title = [sameHandler, cleared, !syncFired, log.join("|")].join("||");
                   })().catch(e => { document.title = "err:" + e; });
                 </script>
                 """,
@@ -342,7 +344,7 @@ private final class CookieStoreTestProtocol: URLProtocol, @unchecked Sendable {
         #expect(page.diagnostics.isEmpty)
         #expect(
             page.title
-                == "true||true||L:true:true:true:true:a=1/|H:a/|L:true:true:true:true:a=2/|H:a/|L:true:true:true:true:/a=2|H:/a|L:true:true:true:true:b=3/"
+                == "true||true||true||L:true:true:true:true:a=1/|H:a/|L:true:true:true:true:a=2/|H:a/|L:true:true:true:true:/a=2|H:/a|L:true:true:true:true:b=3/"
         )
     }
 
@@ -373,6 +375,11 @@ private final class CookieStoreTestProtocol: URLProtocol, @unchecked Sendable {
                       await rejectsType(() => cookieStore.set("bad", "1;2")),
                       await rejectsType(() => cookieStore.set("bad", "x\\ny")),
                       await rejectsType(() => cookieStore.set("", "")),
+                      await rejectsType(() => cookieStore.delete(null)),
+                      await rejectsType(() => cookieStore.delete(undefined)),
+                      await rejectsType(() => cookieStore.delete({ name: "__Host-bad", domain: "example.org" })),
+                      await rejectsType(() => cookieStore.delete({ name: "__Host-bad", path: "/sub" })),
+                      Object.getOwnPropertyDescriptor(window, "cookieStore").configurable === true,
                       await rejectsType(() => cookieStore.set({ name: "a", value: "1", expires: NaN })),
                       await rejectsType(() => cookieStore.set()),
                       await rejectsType(() => cookieStore.set("only")),

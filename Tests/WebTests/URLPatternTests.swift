@@ -174,8 +174,10 @@ import Testing
             const groupWithout = grouped.exec("https://example.test/12");
 
             const escaped = new URLPattern({ pathname: "/literal\\\\:id\\\\?q" });
-            const escOk = escaped.test("https://example.test/literal:id?q");
-            const escNo = escaped.test("https://example.test/literal123?q");
+            const escPath = escaped.pathname === "/literal\\\\:id%3Fq";
+            const escOk = escaped.test("https://example.test/literal:id%3Fq");
+            const escNo = escaped.test("https://example.test/literal:id") === false && escaped.test("https://example.test/literal123%3Fq") === false;
+            const wildSer = new URLPattern({ pathname: "/:id/*" }).pathname === "/:id/*" && new URLPattern({ pathname: "/:id(.*)" }).pathname === "/:id(.*)";
 
             const equivFull = new URLPattern({ pathname: "/a/(.*)" });
             const equivSeg = new URLPattern({ pathname: "/a/([^\\\\/]+?)" });
@@ -196,7 +198,7 @@ import Testing
               zeroWithout !== null && zeroWithout.pathname.groups.seg === undefined,
               groupWith.pathname.groups.id === "12",
               groupWithout.pathname.groups.id === "12",
-              escOk === true && escNo === false,
+              escPath && escOk === true && escNo === true && wildSer,
               named.hasRegExpGroups === false,
               wild.hasRegExpGroups === false,
               anonRegex.hasRegExpGroups === true,

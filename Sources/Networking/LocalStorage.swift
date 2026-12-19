@@ -57,6 +57,17 @@ package final class LocalStorage: Sendable {
 
     private let state = Mutex(State())
     private let session = UUID()
+    private static let sessionCleanups = Mutex<[@Sendable (UUID) -> Void]>([])
+
+    package static func registerSessionCleanup(_ handler: @escaping @Sendable (UUID) -> Void) {
+        sessionCleanups.withLock { $0.append(handler) }
+    }
+
+    deinit {
+        let id = session
+        let handlers = Self.sessionCleanups.withLock { $0 }
+        for handler in handlers { handler(id) }
+    }
 
     /// Non-storage APIs can match the session and partition without granting
     /// access to the storage map. An opaque origin gets a private key.
@@ -75,6 +86,7 @@ package final class LocalStorage: Sendable {
         }
 
         package var origin: String { partition?.origin ?? "null" }
+        package var sessionID: UUID { session }
     }
 
     package func area(for url: URL, ancestors: [URL]) -> Area? {

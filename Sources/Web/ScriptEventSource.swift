@@ -299,6 +299,8 @@ final class ScriptEventSource: ScriptEventTarget {
                 )
                 return state != .closed && generation == current
             }
+        case .policyFailure:
+            try failConnection(on: object, events: events)
         case .complete, .failure, .timeout:
             try reestablish(on: object, events: events, generation: current)
         }

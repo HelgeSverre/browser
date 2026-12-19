@@ -143,20 +143,8 @@ final class ScriptCacheStorage: JSReferenceHolder {
         }
 
         private static func insert(_ entry: Entry, into list: inout [Entry]) {
-            var matchIndices: [Int] = []
-            for index in list.indices {
-                if matches(query: entry.request, entry: list[index], options: .default) {
-                    matchIndices.append(index)
-                }
-            }
-            if let first = matchIndices.first {
-                list[first] = entry
-                for index in matchIndices.dropFirst().reversed() {
-                    list.remove(at: index)
-                }
-            } else {
-                list.append(entry)
-            }
+            list.removeAll { matches(query: entry.request, entry: $0, options: .default) }
+            list.append(entry)
         }
 
         private static func matches(
@@ -266,10 +254,18 @@ final class ScriptCacheStorage: JSReferenceHolder {
     }
 
     private static let stores = Mutex<[LocalStorage.Key: CacheMap]>([:])
+    private static let registerCleanupOnce: Void = {
+        LocalStorage.registerSessionCleanup { sessionID in
+            stores.withLock { map in
+                map = map.filter { $0.key.sessionID != sessionID }
+            }
+        }
+    }()
 
     private weak var events: EventInterfaces?
 
     private init(events: EventInterfaces) {
+        _ = Self.registerCleanupOnce
         self.events = events
     }
 

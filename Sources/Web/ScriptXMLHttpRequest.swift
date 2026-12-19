@@ -466,7 +466,7 @@ final class ScriptXMLHttpRequest: ScriptEventTarget {
             }
             try fire("progress")
             if generation == current, sending { try finish("load") }
-        case .failure:
+        case .failure, .policyFailure:
             try finish("error")
         case .timeout:
             try finish("timeout")

@@ -367,6 +367,41 @@ struct EventSourceTests {
         #expect(page.title == "error:2")
     }
 
+    @Test func failsPermanentlyOnCrossOriginCORSRejection() async throws {
+        EventSourceMockProtocol.reset()
+        let session = EventSourceMockProtocol.makeSession()
+        EventSourceMockProtocol.enqueue(
+            path: "/blocked",
+            response: .stream(
+                status: 200,
+                headers: ["Content-Type": "text/event-stream"],
+                chunks: [Data("data: secret\n\n".utf8)]
+            )
+        )
+        let page = Page(
+            html: """
+                <script>
+                  const log = [];
+                  const es = new EventSource("https://other.test/blocked");
+                  es.onopen = () => log.push("open");
+                  es.onmessage = () => log.push("message");
+                  es.onerror = () => {
+                    log.push("error:" + es.readyState);
+                    document.title = log.join("|");
+                  };
+                </script>
+                """,
+            url: URL(string: "https://example.test/")!
+        )
+        defer { page.close() }
+        try await page.prepare(session: session)
+        try await drainImports(on: page, session: session)
+        #expect(page.nextTaskDeadline == nil)
+        #expect(EventSourceMockProtocol.capturedRequests().count == 1)
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "error:2")
+    }
+
     @Test func worksInsideDedicatedWorkerAndClosesOnTeardown() async throws {
         EventSourceMockProtocol.reset()
         let session = EventSourceMockProtocol.makeSession()
