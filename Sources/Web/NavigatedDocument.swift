@@ -64,7 +64,7 @@ enum NavigatedDocument {
         case "application/xml": .xml
         case "application/xhtml+xml": .xhtml
         case "image/svg+xml": .svg
-        default: type.hasPrefix("application/") && type.hasSuffix("+xml") ? .xml : nil
+        default: type.hasSuffix("+xml") ? .xml : nil
         }
     }
 
@@ -85,6 +85,7 @@ enum NavigatedDocument {
                 + "<body><pre></pre></body></html>",
             scriptingEnabled: false
         )
+        document.quirksMode = false
         if let pre = document.descendants.first(where: { $0.tag == "pre" }), !text.isEmpty {
             pre.append(Node(tag: "#text", data: text))
         }
@@ -96,6 +97,7 @@ enum NavigatedDocument {
             "<html><head></head><body><img></body></html>",
             scriptingEnabled: false
         )
+        document.quirksMode = false
         document.descendants.first(where: { $0.tag == "img" })?
             .setAttribute("src", value: url.absoluteString)
         return document

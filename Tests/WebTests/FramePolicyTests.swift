@@ -872,12 +872,16 @@ struct FramePolicyTests {
     @Test(
         "A frame commits the document its response type calls for, never parsing text or images as HTML",
         arguments: [
-            ("note.txt", "0|1|pre|true|undefined|<p>x</p><script>parent.ran = true</script>"),
-            ("script.js", "0|1|pre|true|undefined|<p>x</p><script>parent.ran = true</script>"),
-            ("pixel.png", "0|1|img|true|undefined|"),
-            ("vector.svg", "0|0|svg|http://www.w3.org/2000/svg|undefined|"),
-            ("data.xml", "0|0|root||undefined|"),
-            ("broken.xml", "0|0|parsererror|http://www.mozilla.org/newlayout/xml/parsererror.xml|undefined|"),
+            ("note.txt", "0|1|pre|true|undefined|CSS1Compat|<p>x</p><script>parent.ran = true</script>"),
+            ("script.js", "0|1|pre|true|undefined|CSS1Compat|<p>x</p><script>parent.ran = true</script>"),
+            ("pixel.png", "0|1|img|true|undefined|CSS1Compat|"),
+            ("vector.svg", "0|0|svg|http://www.w3.org/2000/svg|undefined|CSS1Compat|"),
+            ("data.xml", "0|0|root||undefined|CSS1Compat|"),
+            ("custom.xml", "0|0|root||undefined|CSS1Compat|"),
+            (
+                "broken.xml",
+                "0|0|parsererror|http://www.mozilla.org/newlayout/xml/parsererror.xml|undefined|CSS1Compat|"
+            ),
         ]
     )
     func frameDocumentFollowsResponseType(path: String, expected: String) async throws {
@@ -897,6 +901,7 @@ struct FramePolicyTests {
                     first.localName,
                     d.body ? (first.localName !== 'img' || first.src.endsWith('/\(path)')) : first.namespaceURI,
                     typeof ran,
+                    d.compatMode,
                     d.body ? d.body.textContent : '',
                   ].join('|');
                 };
@@ -1419,6 +1424,8 @@ private final class FramePolicyProtocol: URLProtocol, @unchecked Sendable {
             response = makeResponse(url, 200, ["Content-Type": "image/svg+xml"])
         case ("embedder.example.test", "/data.xml"), ("embedder.example.test", "/broken.xml"):
             response = makeResponse(url, 200, ["Content-Type": "application/xml"])
+        case ("embedder.example.test", "/custom.xml"):
+            response = makeResponse(url, 200, ["Content-Type": "text/vnd.example+xml"])
         case (_, "/child.css"), (_, "/parent.css"):
             response = makeResponse(url, 200, ["Content-Type": "text/css"])
         case ("child.example.test", "/redirect"):
@@ -1517,6 +1524,7 @@ private final class FramePolicyProtocol: URLProtocol, @unchecked Sendable {
             let bodies = [
                 "/note.txt": markup, "/script.js": markup, "/pixel.png": markup,
                 "/vector.svg": svg, "/data.xml": "<root><item/></root>",
+                "/custom.xml": "<root><item/></root>",
             ]
             var body = Data((bodies[url.path] ?? "").utf8)
             // An unpaired continuation byte is not UTF-8, so the XML must be rejected.
