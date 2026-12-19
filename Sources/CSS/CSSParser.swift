@@ -122,6 +122,19 @@ struct CSSParser {
                     origin: origin,
                     depth: depth + 1
                 )
+            } else if let holds = Self.supportsPrelude(prelude) {
+                // The condition does not depend on the document, so a false
+                // block never enters the cascade.
+                guard holds else { continue }
+                parsed += parseRules(
+                    body,
+                    offset: bodyOffset,
+                    layer: layer,
+                    media: media,
+                    layers: &layers,
+                    origin: origin,
+                    depth: depth + 1
+                )
             } else if keyword == "@font-", prelude.lowercased() == "@font-face" {
                 if let face = FontFaceRule(body: body, media: media) { parsed.fontFaces.append(face) }
             } else if prelude.hasPrefix("@"),
@@ -196,6 +209,18 @@ struct CSSParser {
                         origin: origin,
                         depth: depth + 1
                     )
+                } else if let holds = Self.supportsPrelude(prelude) {
+                    guard holds else { continue }
+                    appendStyleRules(
+                        in: String(content),
+                        offset: offset + body[..<content.startIndex].utf8.count,
+                        selectors: selectors,
+                        to: &rules,
+                        layer: layer,
+                        media: media,
+                        origin: origin,
+                        depth: depth + 1
+                    )
                 } else if !prelude.hasPrefix("@") {
                     let children = Selector.nestedList(prelude, parents: selectors)
                     guard !children.isEmpty else { continue }
@@ -212,6 +237,16 @@ struct CSSParser {
                 }
             }
         }
+    }
+
+    /// Evaluates an `@supports` prelude, or returns nil for any other at-rule.
+    /// An invalid condition is false, which ignores the rule.
+    private static func supportsPrelude(_ prelude: String) -> Bool? {
+        let name = "@supports"
+        guard prelude.prefix(name.count).lowercased() == name else { return nil }
+        let condition = prelude.dropFirst(name.count)
+        guard let first = condition.first, isCSSWhitespace(first) || first == "(" else { return nil }
+        return StyleSheet.supportsCondition(String(condition)) ?? false
     }
 
     private static func registeredPropertyName(in prelude: String) -> String? {

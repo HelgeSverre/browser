@@ -139,6 +139,41 @@ struct GridTests {
         #expect(Double(second.frame.width) == width / 2)
     }
 
+    @Test("grid-area places items by line numbers and by area names")
+    func gridAreaPlacement() {
+        let document = HTMLParser.parse(
+            """
+            <div><b class="second"></b><b class="first"></b></div>
+            <div class="named"><b class="side"></b><b class="foot"></b><b class="main"></b></div>
+            """
+        )
+        let result = LayoutEngine.render(
+            document,
+            css: """
+                div { display:grid; grid-template-columns:30px 50px; grid-auto-rows:10px; width:80px }
+                .first { grid-area:1/1 }
+                .second { grid-row-start:2; grid-area:1/2 }
+                .named { grid-template-areas:"main side" "foot foot" }
+                .side { grid-area:side }
+                .foot { grid-row:foot; grid-column:foot-start/foot-end }
+                .main { grid-column:main; grid-row:main }
+                """,
+            viewport: CGSize(width: 200, height: 100)
+        )
+        func frame(_ name: String) -> CGRect? {
+            guard let node = document.descendants.first(where: { $0.attributes["class"] == name }),
+                let frame = result.frames[ObjectIdentifier(node)],
+                let parent = node.parent.flatMap({ result.frames[ObjectIdentifier($0)] })
+            else { return nil }
+            return frame.offsetBy(dx: -parent.minX, dy: -parent.minY)
+        }
+        #expect(frame("first") == CGRect(x: 0, y: 0, width: 30, height: 10))
+        #expect(frame("second") == CGRect(x: 30, y: 0, width: 50, height: 10))
+        #expect(frame("main") == CGRect(x: 0, y: 0, width: 30, height: 10))
+        #expect(frame("side") == CGRect(x: 30, y: 0, width: 50, height: 10))
+        #expect(frame("foot") == CGRect(x: 0, y: 10, width: 80, height: 10))
+    }
+
     @Test("automatic placement fills explicit columns before implicit rows")
     func automaticPlacementCreatesRows() {
         let engine = makeEngine()
@@ -614,6 +649,48 @@ struct GridTests {
 
         #expect(child.frame.origin == CGPoint(x: 40, y: 40))
         #expect(child.frame.size == CGSize(width: 20, height: 20))
+    }
+
+    @Test(
+        "Grid items with natural ratios keep them and percentage-capped images let items fit the cell",
+        arguments: [60.0, 90.0]
+    )
+    func replacedItems(column: Double) throws {
+        let image = try #require(
+            CGContext(
+                data: nil,
+                width: 200,
+                height: 100,
+                bitsPerComponent: 8,
+                bytesPerRow: 0,
+                space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            )?.makeImage()
+        )
+        let document = HTMLParser.parse(
+            #"<main><img class="ratio" src="sample"><div class="fit"><img src="sample" width="200" height="100"></div></main>"#
+        )
+        let result = LayoutEngine.render(
+            document,
+            css: """
+                body { margin:0 }
+                main { display:grid; grid-template-columns:\(column)px \(column)px; grid-template-rows:10px }
+                img { max-width:100%; height:auto; display:block }
+                .fit { justify-self:center }
+                """,
+            viewport: CGSize(width: 300, height: 200),
+            images: ["sample": image]
+        )
+        func frame(_ node: Node?) throws -> CGRect {
+            try #require(node.flatMap { result.frames[ObjectIdentifier($0)] })
+        }
+        let images = document.descendants.filter { $0.tag == "img" }
+        // `normal` alignment does not stretch a ratio-bearing item to the 10px row.
+        #expect(try frame(images.first) == CGRect(x: 0, y: 0, width: column, height: column / 2))
+        // The image's percentage maximum makes its min-content contribution zero.
+        let fit = try frame(document.descendants.first { $0.attributes["class"] == "fit" })
+        #expect(fit.minX == column && fit.width == column)
+        #expect(try frame(images.last).width == column)
     }
 
     @Test("Non-stretched grid items fit content in measured and fixed rows", arguments: ["auto", "28px"])
