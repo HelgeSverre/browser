@@ -22,18 +22,35 @@ extension Box {
     }
 
     /// CSS Values §6 snaps positive widths to at least one device pixel.
-    func borderWidth(_ prefix: String, scale: Double) -> Double {
-        let style = self[prefix + "-style"].lowercased()
-        guard !style.isEmpty, style != "none", style != "hidden" else { return 0 }
-        let value = self[prefix + "-width"]
+    func borderWidth(styleKey: String, widthKey: String, scale: Double) -> Double {
+        guard let rawStyle = style[styleKey], !rawStyle.isEmpty,
+            rawStyle != "none", rawStyle != "hidden"
+        else { return 0 }
+        let borderStyle = rawStyle.lowercased()
+        guard borderStyle != "none", borderStyle != "hidden" else { return 0 }
+        let value = style[widthKey] ?? ""
         let width: Double =
-            switch value.lowercased() {
+            switch value {
+            case "", "medium": 3
             case "thin": 1
-            case "medium", "": 3
             case "thick": 5
-            default: lengths.resolve(value, basis: 0) ?? 0
+            default:
+                switch value.lowercased() {
+                case "thin": 1
+                case "medium": 3
+                case "thick": 5
+                default: lengths.resolve(value, basis: 0) ?? 0
+                }
             }
         return width > 0 ? max(1, floor(width * scale)) / scale : 0
+    }
+
+    /// CSS Values §6 snaps positive widths to at least one device pixel.
+    func borderWidth(_ prefix: String, scale: Double) -> Double {
+        if prefix == "outline" {
+            return borderWidth(styleKey: "outline-style", widthKey: "outline-width", scale: scale)
+        }
+        return borderWidth(styleKey: prefix + "-style", widthKey: prefix + "-width", scale: scale)
     }
 
     func paintBorder(
@@ -46,17 +63,21 @@ extension Box {
     ) {
         let border = slice.edges(self.border)
         guard border.horizontal + border.vertical > 0 else { return }
-        func side(_ name: String, width: Double) -> BorderSide {
+        func side(styleKey: String, colorKey: String, width: Double) -> BorderSide {
             BorderSide(
                 width: width,
-                style: self["border-\(name)-style"].lowercased(),
-                color: parseColor(self["border-\(name)-color"]) ?? color
+                style: self[styleKey].lowercased(),
+                color: parseColor(self[colorKey]) ?? color
             )
         }
-        let top = side("top", width: border.top)
-        let right = side("right", width: border.right)
-        let bottom = side("bottom", width: border.bottom)
-        let left = side("left", width: border.left)
+        let top = side(styleKey: "border-top-style", colorKey: "border-top-color", width: border.top)
+        let right = side(styleKey: "border-right-style", colorKey: "border-right-color", width: border.right)
+        let bottom = side(
+            styleKey: "border-bottom-style",
+            colorKey: "border-bottom-color",
+            width: border.bottom
+        )
+        let left = side(styleKey: "border-left-style", colorKey: "border-left-color", width: border.left)
         if top.pattern == nil, top == right, top == bottom, top == left {
             commands.append(.stroke(rect, top.color, width: top.width, radii: radii))
             return

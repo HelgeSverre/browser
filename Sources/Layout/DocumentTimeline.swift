@@ -1925,6 +1925,135 @@ package final class DocumentTimeline {
 
     // MARK: - Box Tree Integration
 
+    private func updateBox(
+        _ box: Box,
+        parent: Box?,
+        sheet: StyleSheet,
+        viewport: CGSize,
+        fonts: FontBook?,
+        at time: Instant,
+        refresh: inout LayoutEngine.AttributeStyleUpdate
+    ) -> (key: Target, state: State)? {
+        let node = box.isGenerated ? box.node.parent : box.node
+        guard let node, node.isElement, box.display != "none" else { return nil }
+        let key = Target(node, pseudo: box.pseudoElement)
+        let previous = states[key].flatMap { $0.node === node ? $0 : nil }
+        let parentStyle = parent?.cascadedStyle ?? [:]
+        let referenceBox =
+            box.frame.size == .zero ? (previous?.context.referenceBox ?? .zero) : box.frame.size
+        let currentColor: Color?
+        if box.animatedBaseStyle["color"] == nil && box.inheritedAnimatedBaseStyle["color"] == nil
+            && box.style["color"] == box.cascadedStyle["color"]
+        {
+            currentColor = box.color
+        } else {
+            currentColor = parseColor(box.cascadedStyle["color"] ?? "") ?? parent?.color
+        }
+        let context = CSSInterpolationContext(
+            fontSize: box.fontSize,
+            rootFontSize: box.rootFontSize,
+            viewport: viewport,
+            referenceBox: referenceBox,
+            currentColor: currentColor,
+            zeroAdvance: box.zeroAdvance
+        )
+        let next = resolve(
+            key,
+            node: node,
+            style: box.cascadedStyle,
+            parentStyle: parentStyle,
+            sheet: sheet,
+            context: context,
+            isInlineContainer: box.isInlineContainer,
+            at: time
+        )
+
+        let hadOpacity = box.opacityEffect != nil
+        let hadTransform = box.transformEffect != nil
+        attachComposited(next, to: box, at: time)
+        let opacityChanged = hadOpacity != (box.opacityEffect != nil)
+        let transformChanged = hadTransform != (box.transformEffect != nil)
+        if opacityChanged || transformChanged, refresh != .rebuild {
+            if (box.isInlineContainer && opacityChanged)
+                || (transformChanged && !box.styleChildren.isEmpty)
+            {
+                refresh = .rebuild
+            } else {
+                refresh = .paint
+            }
+        }
+
+        let mt = next.sampleMainThreadOverrides(at: time)
+        let applied = box.applyAnimatedStyle(
+            mt.overrides,
+            parent: parent,
+            fonts: fonts,
+            sheet: sheet
+        )
+        if applied.changed {
+            if applied.needsLayout || applied.needsRebuild {
+                refresh = .rebuild
+            } else if refresh == .unchanged {
+                refresh = .paint
+            }
+        }
+        return (key, next)
+    }
+
+    private func recomputeNextRelease(at time: Instant) {
+        var earliest: Instant?
+        for key in animatedTargets {
+            guard let state = states[key], state.node != nil else { continue }
+            if let sampler = state.opacitySampler(at: time), let end = sampler.release, time < end {
+                earliest = min(earliest ?? end, end)
+            }
+            if !state.isInlineContainer, let sampler = state.transformSampler(at: time),
+                let end = sampler.release, time < end
+            {
+                earliest = min(earliest ?? end, end)
+            }
+        }
+        nextRelease = earliest
+    }
+
+    /// Incrementally update timeline state for boxes whose cascaded style changed
+    /// during a paint-only recascade. No elements were added, removed, or hidden.
+    @discardableResult
+    func updateChanged(
+        _ changedBoxes: [(box: Box, parent: Box?)],
+        sheet: StyleSheet,
+        viewport: CGSize = CGSize(width: 800, height: 600),
+        fonts: FontBook? = nil,
+        at instant: ContinuousClock.Instant? = nil
+    ) -> LayoutEngine.AttributeStyleUpdate {
+        if changedBoxes.isEmpty && animatedTargets.isEmpty && nextRelease == nil {
+            return .unchanged
+        }
+        guard !changedBoxes.isEmpty else { return .unchanged }
+        let time = instant ?? now()
+        var refresh = LayoutEngine.AttributeStyleUpdate.unchanged
+        for (box, parent) in changedBoxes {
+            if let (key, next) = updateBox(
+                box,
+                parent: parent,
+                sheet: sheet,
+                viewport: viewport,
+                fonts: fonts,
+                at: time,
+                refresh: &refresh
+            ) {
+                states[key] = next
+            }
+        }
+        recomputeNextRelease(at: time)
+        if nextRelease == nil {
+            nextPaintDeadline = nil
+        }
+        recomputeStyleTick(at: time)
+        recomputeLifecycleEventDeadline(at: time)
+        return refresh
+    }
+
     /// Resolve an entire style change at the same instant. Omitting the boxes of a
     /// hidden subtree cancels its effects, even if its descendants still have rules.
     @discardableResult
@@ -1942,70 +2071,16 @@ package final class DocumentTimeline {
         var current = [Target: State](minimumCapacity: states.count)
 
         func visit(_ box: Box, parent: Box?) {
-            let node = box.isGenerated ? box.node.parent : box.node
-            if let node, node.isElement, box.display != "none" {
-                let key = Target(node, pseudo: box.pseudoElement)
-                let previous = states[key].flatMap { $0.node === node ? $0 : nil }
-                let parentStyle = parent?.cascadedStyle ?? [:]
-                let referenceBox =
-                    box.frame.size == .zero ? (previous?.context.referenceBox ?? .zero) : box.frame.size
-                let currentColor: Color?
-                if box.animatedBaseStyle["color"] == nil && box.inheritedAnimatedBaseStyle["color"] == nil
-                    && box.style["color"] == box.cascadedStyle["color"]
-                {
-                    currentColor = box.color
-                } else {
-                    currentColor = parseColor(box.cascadedStyle["color"] ?? "") ?? parent?.color
-                }
-                let context = CSSInterpolationContext(
-                    fontSize: box.fontSize,
-                    rootFontSize: box.rootFontSize,
-                    viewport: viewport,
-                    referenceBox: referenceBox,
-                    currentColor: currentColor,
-                    zeroAdvance: box.zeroAdvance
-                )
-                let next = resolve(
-                    key,
-                    node: node,
-                    style: box.cascadedStyle,
-                    parentStyle: parentStyle,
-                    sheet: sheet,
-                    context: context,
-                    isInlineContainer: box.isInlineContainer,
-                    at: time
-                )
+            if let (key, next) = updateBox(
+                box,
+                parent: parent,
+                sheet: sheet,
+                viewport: viewport,
+                fonts: fonts,
+                at: time,
+                refresh: &refresh
+            ) {
                 current[key] = next
-
-                let hadOpacity = box.opacityEffect != nil
-                let hadTransform = box.transformEffect != nil
-                attachComposited(next, to: box, at: time)
-                let opacityChanged = hadOpacity != (box.opacityEffect != nil)
-                let transformChanged = hadTransform != (box.transformEffect != nil)
-                if opacityChanged || transformChanged, refresh != .rebuild {
-                    if (box.isInlineContainer && opacityChanged)
-                        || (transformChanged && !box.styleChildren.isEmpty)
-                    {
-                        refresh = .rebuild
-                    } else {
-                        refresh = .paint
-                    }
-                }
-
-                let mt = next.sampleMainThreadOverrides(at: time)
-                let applied = box.applyAnimatedStyle(
-                    mt.overrides,
-                    parent: parent,
-                    fonts: fonts,
-                    sheet: sheet
-                )
-                if applied.changed {
-                    if applied.needsLayout || applied.needsRebuild {
-                        refresh = .rebuild
-                    } else if refresh == .unchanged {
-                        refresh = .paint
-                    }
-                }
             }
             for child in box.styleChildren {
                 visit(child, parent: box)

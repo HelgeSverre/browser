@@ -312,6 +312,7 @@ extension Engine {
     }
 
     func textTransform(_ text: String, style: String) -> String {
+        guard !style.isEmpty, style != "none" else { return text }
         switch style.lowercased() {
         case "uppercase": return text.uppercased()
         case "lowercase": return text.lowercased()
@@ -399,19 +400,37 @@ extension Box {
 }
 
 private struct InlineWhitespace {
-    let collapse: String
-    let wrapMode: String
+    let collapses: Bool
+    let preservesNewlines: Bool
+    let wraps: Bool
 
     init(collapse: String, wrapMode: String) {
-        self.collapse = collapse.isEmpty ? "collapse" : collapse.lowercased()
-        self.wrapMode = wrapMode.lowercased()
+        let mode = collapse.isEmpty ? "collapse" : collapse
+        switch mode {
+        case "collapse":
+            collapses = true
+            preservesNewlines = false
+        case "preserve-breaks":
+            collapses = true
+            preservesNewlines = true
+        case "preserve", "break-spaces":
+            collapses = false
+            preservesNewlines = true
+        default:
+            let lower = mode.lowercased()
+            collapses = lower == "collapse" || lower == "preserve-breaks"
+            preservesNewlines =
+                lower == "preserve" || lower == "preserve-breaks" || lower == "break-spaces"
+        }
+        switch wrapMode {
+        case "", "wrap":
+            wraps = true
+        case "nowrap":
+            wraps = false
+        default:
+            wraps = wrapMode.lowercased() != "nowrap"
+        }
     }
-
-    var collapses: Bool { collapse == "collapse" || collapse == "preserve-breaks" }
-    var preservesNewlines: Bool {
-        collapse == "preserve" || collapse == "preserve-breaks" || collapse == "break-spaces"
-    }
-    var wraps: Bool { wrapMode != "nowrap" }
 }
 
 // CSS Text §5.3: visible hyphens are ordinary line break opportunities,
@@ -626,6 +645,10 @@ private struct InlineLineAccumulator {
 
     let engine: Engine
     let container: Box
+    private let containerOwner: DOM.Node?
+    private var lastOwnerNode: DOM.Node?
+    private var lastOwner: DOM.Node?
+    private var ownerCache: [ObjectIdentifier: DOM.Node?] = [:]
     var cursor: Double
     private(set) var maxLineEnd = 0.0
     private let floats: Engine.FloatContext?
@@ -645,6 +668,7 @@ private struct InlineLineAccumulator {
     init(engine: Engine, container: Box, y: Double, width: Double, floats: Engine.FloatContext?) {
         self.engine = engine
         self.container = container
+        self.containerOwner = Self.interactionOwner(for: container.node)
         self.cursor = y
         self.width = width
         self.floats = floats
@@ -1131,8 +1155,10 @@ private struct InlineLineAccumulator {
                 // glyph receives both halves, including its leading offset.
                 let trailing = engine.kerning(from: item.text, to: next) / 2
                 let paintX = x + paintShift + leading
-                let visibleGroup = !openGroups.contains { $0.group.effects.isAlwaysTransparent }
-                let owner = interactionOwner(for: box.node) ?? interactionOwner(for: container.node)
+                let visibleGroup =
+                    openGroups.isEmpty || !openGroups.contains { $0.group.effects.isAlwaysTransparent }
+                let boxOwner = cachedInteractionOwner(for: box.node)
+                let owner = boxOwner ?? containerOwner
                 let visible = visibleGroup && !box.isHidden
                 let generated = box.node.parent?.tag == "#generated"
                 var remaining = string.utf8.count
@@ -1178,7 +1204,7 @@ private struct InlineLineAccumulator {
                     baseline: baseline,
                     width: itemWidth
                 )
-                if let owner = interactionOwner(for: box.node),
+                if let owner = boxOwner,
                     !container.decoratedInlines.contains(ObjectIdentifier(owner))
                 {
                     container.interactionFragments.append(
@@ -1197,7 +1223,7 @@ private struct InlineLineAccumulator {
                 let itemWidth = measure(item)
                 let outerTop = position.group.offset + position.top
                 box.frame.origin = CGPoint(x: x + box.margin.left, y: outerTop + box.margin.top)
-                if let owner = interactionOwner(for: box.node) {
+                if let owner = cachedInteractionOwner(for: box.node) {
                     container.interactionFragments.append((box.frame, owner))
                 }
                 x += itemWidth
@@ -1240,7 +1266,7 @@ private struct InlineLineAccumulator {
             height: metrics.ascent + metrics.descent + box.padding.vertical + box.border.vertical
         )
         guard !rect.isEmpty else { return }
-        if let owner = interactionOwner(for: box.node) {
+        if let owner = cachedInteractionOwner(for: box.node) {
             container.decoratedInlines.insert(ObjectIdentifier(box.node))
             container.interactionFragments.append((rect, owner))
         }
@@ -1552,10 +1578,21 @@ private struct InlineLineAccumulator {
     }
 
     private func appendTextDecorations(for box: Box, x: Double, baseline: Double, width: Double) {
-        let declaration = (box["text-decoration"] + " " + box["text-decoration-line"]).lowercased()
+        let decoration = box["text-decoration"]
+        let line = box["text-decoration-line"]
+        guard width > 0, !decoration.isEmpty || !line.isEmpty else { return }
+        if decoration.isEmpty && line == "none" { return }
+        let declaration: String
+        if decoration.isEmpty {
+            declaration = line.lowercased()
+        } else if line.isEmpty {
+            declaration = decoration.lowercased()
+        } else {
+            declaration = (decoration + " " + line).lowercased()
+        }
         let underline = declaration.contains("underline")
         let strike = declaration.contains("line-through")
-        guard width > 0, underline || strike, !declaration.contains("none") else { return }
+        guard underline || strike, !declaration.contains("none") else { return }
         let color = parseColor(box["text-decoration-color"]) ?? box.color
         // CSS Text Decoration §2.4 rounds strokes in device pixels. For auto,
         // choose a tenth of an em, as in Blink's TextDecorationThickness.
@@ -1595,7 +1632,31 @@ private struct InlineLineAccumulator {
         }
     }
 
-    private func interactionOwner(for node: DOM.Node) -> DOM.Node? {
+    private mutating func cachedInteractionOwner(for node: DOM.Node) -> DOM.Node? {
+        if let last = lastOwnerNode {
+            if last === node { return lastOwner }
+            let id = ObjectIdentifier(node)
+            if let cached = ownerCache[id] {
+                lastOwnerNode = node
+                lastOwner = cached
+                return cached
+            }
+            if ownerCache.isEmpty {
+                ownerCache[ObjectIdentifier(last)] = lastOwner
+            }
+            let owner = Self.interactionOwner(for: node)
+            ownerCache[id] = owner
+            lastOwnerNode = node
+            lastOwner = owner
+            return owner
+        }
+        let owner = Self.interactionOwner(for: node)
+        lastOwnerNode = node
+        lastOwner = owner
+        return owner
+    }
+
+    private static func interactionOwner(for node: DOM.Node) -> DOM.Node? {
         var current: DOM.Node? = node
         while let candidate = current {
             if !candidate.tag.hasPrefix("#") { return candidate }

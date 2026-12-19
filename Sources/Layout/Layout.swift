@@ -356,22 +356,44 @@ public final class LayoutEngine {
         let repaintsCaret =
             changes.contains(.focus) && interactionCandidates.contains(where: \.isTextEntryControl)
         guard !engine.sheet.userActions.isDisjoint(with: changes) else { return repaintsCaret }
-        var update = Engine.PaintStyleUpdate()
+        var update: Engine.PaintStyleUpdate
         if let changed = userActionMatcher?.changedElements(for: changes) {
             guard !changed.isEmpty else { return repaintsCaret }
-            // SVG descendants have no boxes of their own. Repaint the enclosing image.
-            for node in changed where node.namespace == .svg {
-                if let svg = node.elementAncestors.last(where: { $0.tag == "svg" }) {
-                    update.invalidatedSVG.insert(ObjectIdentifier(svg))
+            var changedIDs = Set<ObjectIdentifier>()
+            var ancestorIDs = Set<ObjectIdentifier>()
+            var invalidatedSVG = Set<ObjectIdentifier>()
+            for node in changed {
+                let id = ObjectIdentifier(node)
+                changedIDs.insert(id)
+                var current = node.flatTreeParent
+                while let ancestor = current {
+                    let ancestorID = ObjectIdentifier(ancestor)
+                    if !ancestorIDs.insert(ancestorID).inserted { break }
+                    current = ancestor.flatTreeParent
+                }
+                // SVG descendants have no boxes of their own. Repaint the enclosing image.
+                if node.namespace == .svg,
+                    let svg = node.elementAncestors.last(where: { $0.tag == "svg" })
+                {
+                    invalidatedSVG.insert(ObjectIdentifier(svg))
                 }
             }
+            update = Engine.PaintStyleUpdate(changedIDs: changedIDs, ancestorIDs: ancestorIDs)
+            update.invalidatedSVG = invalidatedSVG
+            engine.evictMatches(for: changedIDs)
         } else {
             // A retained attribute update can change the match baseline for this state.
             userActionMatcher = engine.sheet.userActionMatcher(in: root.node)
+            update = Engine.PaintStyleUpdate()
+            engine.clearMatches()
         }
         textIndex = nil
-        engine.clearMatches()
-        if engine.updatePaintStyles(root, update: &update) { return true }
+        if engine.updatePaintStyles(root, update: &update) {
+            if update.invalidatesScrollGeometry || update.effectsChanged {
+                engine.scrollGeometry = nil
+            }
+            return true
+        }
         root = engine.build(root.node)
         engine.layoutDocument(root)
         didLayoutEmbeddedViewports?(embeddedViewports())
@@ -776,6 +798,7 @@ final class Box {
     /// First baseline exported by a flex formatting context for inline layout.
     var firstFlexBaseline: Double?
     var margin = Edges(), padding = Edges(), border = Edges()
+    var preparedState: (width: Double, scale: Double, generation: UInt64)?
     var lines: [DrawCommand] = []
     var ellipsized: EllipsizedContent?
     var textSources: [TextSource] = []
@@ -829,9 +852,13 @@ final class Box {
     }
 
     func length(_ value: String, _ basis: Double) -> Double? {
-        lengths.resolve(value, basis: basis)?.layoutUnit()
+        guard !value.isEmpty else { return nil }
+        return lengths.resolve(value, basis: basis)?.layoutUnit()
     }
-    func value(_ key: String, _ basis: Double) -> Double? { length(self[key], basis) }
+    func value(_ key: String, _ basis: Double) -> Double? {
+        guard let raw = style[key], !raw.isEmpty else { return nil }
+        return length(raw, basis)
+    }
 
     /// Border-box limits. An indefinite containing block gives a percentage
     /// maximum no upper bound, whereas a definite zero resolves it to zero.
@@ -1269,17 +1296,38 @@ final class Engine {
         if hasPositionedBoxes { positionedOrder = PositionedOrder(root: root) }
         return true
     }
+    struct IntrinsicWidthKey: Hashable {
+        let box: ObjectIdentifier
+        let width: Double
+        let percentagesAreAuto: Bool
+        let maxContent: Bool
+    }
+
+    struct MinimumWidthKey: Hashable {
+        let box: ObjectIdentifier
+        let width: Double
+    }
+
     var fonts: FontBook
     var requestFonts: ((Set<String>) -> Void)?
     private var matched: [ObjectIdentifier: StyleSheet.MatchedRules] = [:]
     var textMeasurements: [TextMeasurementKey: Double] = [:]
     var columnMinimums: [ObjectIdentifier: (width: Double, height: Double)] = [:]
+    var intrinsicWidths: [IntrinsicWidthKey: Double] = [:]
+    var minimumWidths: [MinimumWidthKey: Double] = [:]
+    private var prepareGeneration: UInt64 = 0
     private(set) var inlineOutlines = Set<ObjectIdentifier>()
     private(set) var generatedAttributes = Set<String>()
 
     func clearMatches() {
         matched.removeAll(keepingCapacity: true)
         scrollGeometry = nil
+    }
+
+    func evictMatches(for ids: Set<ObjectIdentifier>) {
+        for id in ids {
+            matched.removeValue(forKey: id)
+        }
     }
 
     func originatingStyle(for node: Node, inheriting parent: [String: String]) -> [String: String] {
@@ -1499,16 +1547,26 @@ final class Engine {
 
     fileprivate struct PaintStyleUpdate {
         let attributesChanged: Bool
+        let changedIDs: Set<ObjectIdentifier>?
+        let ancestorIDs: Set<ObjectIdentifier>?
         var effectsChanged = false
+        var invalidatesScrollGeometry = false
         var invalidatedSVG = Set<ObjectIdentifier>()
+        var changedBoxes: [(box: Box, parent: Box?)] = []
         var previous:
             [(
                 box: Box, style: [String: String], cascaded: [String: String],
                 animatedBase: [String: String?], inheritedAnimatedBase: [String: String?], color: Color
             )] = []
 
-        init(attributesChanged: Bool = false) {
+        init(
+            attributesChanged: Bool = false,
+            changedIDs: Set<ObjectIdentifier>? = nil,
+            ancestorIDs: Set<ObjectIdentifier>? = nil
+        ) {
             self.attributesChanged = attributesChanged
+            self.changedIDs = changedIDs
+            self.ancestorIDs = ancestorIDs
         }
 
         func restore() {
@@ -1524,87 +1582,159 @@ final class Engine {
 
     /// Re-cascades an existing tree without invoking block, flex, grid or inline
     /// layout. Every changed value must be independently paint-only.
-    fileprivate func updatePaintStyles(_ box: Box, parent: Box? = nil, update: inout PaintStyleUpdate) -> Bool
-    {
+    fileprivate func updatePaintStyles(
+        _ box: Box,
+        parent: Box? = nil,
+        parentInheritedChanged: Bool = false,
+        update: inout PaintStyleUpdate
+    ) -> Bool {
+        let nodeID = ObjectIdentifier(box.node)
+        let isSVGInvalidated = update.invalidatedSVG.contains(nodeID)
+        if isSVGInvalidated { box.image = nil }
+
+        let shouldRecascade: Bool
+        let isAncestor: Bool
+        if let changedIDs = update.changedIDs, let ancestorIDs = update.ancestorIDs {
+            let isAnonymous = box.node.tag == "#anonymous-table-box"
+            let isGeneratedChanged =
+                box.isGenerated
+                && box.node.parent.map { changedIDs.contains(ObjectIdentifier($0)) } == true
+            let isSelfChanged = changedIDs.contains(nodeID) || isGeneratedChanged
+            isAncestor = ancestorIDs.contains(nodeID) || isAnonymous
+            if parent != nil, !parentInheritedChanged, !isSelfChanged, !isSVGInvalidated, !isAncestor {
+                return true
+            }
+            shouldRecascade = parentInheritedChanged || isSelfChanged
+        } else {
+            shouldRecascade = true
+            isAncestor = true
+        }
+
         // Foreign, table and select subtrees can have rendered state outside the normal box children.
         if update.attributesChanged,
             box.node.namespace != .html || box.isTable || box.display.hasPrefix("table-") || box.select != nil
         {
             return false
         }
-        if update.invalidatedSVG.contains(ObjectIdentifier(box.node)) { box.image = nil }
-        let cascaded = cascadedStyle(for: box.node, parent: parent, pseudoElement: box.pseudoElement)
-        // Equal used font sizes can have different dependencies on the next viewport size.
-        if update.attributesChanged, !box.hasViewportTypography, hasViewportTypography(cascaded) {
-            return false
-        }
-        let updated = box.isGenerated ? cascaded : resolvedFontSize(in: cascaded, parent: parent)
-        if updated != box.cascadedStyle {
-            let changed = Set(box.cascadedStyle.keys).union(updated.keys).filter {
-                box.cascadedStyle[$0] != updated[$0]
-            }
-            guard changed.allSatisfy({ Self.paintOnlyProperties.contains($0) }) else { return false }
-            // Adding or removing a filter can change the containing block.
-            if changed.contains("filter"), hasAbsoluteBoxes || update.attributesChanged { return false }
-            if update.attributesChanged, changed.contains("background-image") { return false }
-            // Inline groups, fragment decorations and text visibility are baked into line commands.
-            if box.isInlineContainer || box.node.tag == "#text" {
-                if changed.contains(where: {
-                    ["opacity", "filter", "visibility"].contains($0) || $0.hasPrefix("background-")
-                        || $0.hasPrefix("border-")
-                }) {
-                    return false
-                }
-            }
 
-            if update.attributesChanged {
-                update.previous.append(
-                    (
-                        box, box.style, box.cascadedStyle, box.animatedBaseStyle,
-                        box.inheritedAnimatedBaseStyle, box.color
-                    )
-                )
+        var styleChanged = false
+        if shouldRecascade {
+            let cascaded = cascadedStyle(for: box.node, parent: parent, pseudoElement: box.pseudoElement)
+            // Equal used font sizes can have different dependencies on the next viewport size.
+            if update.attributesChanged, !box.hasViewportTypography, hasViewportTypography(cascaded) {
+                return false
             }
-            box.cascadedStyle = updated
-            for property in changed {
-                if box.animatedBaseStyle[property] != nil {
-                    box.animatedBaseStyle.updateValue(updated[property], forKey: property)
-                } else if let parent, Box.isInheritedAnimatedProperty(property),
-                    parent.animatedBaseStyle[property] != nil
-                        || parent.inheritedAnimatedBaseStyle[property] != nil,
-                    box.inheritsAnimatedProperty(property, from: parent, sheet: sheet)
+            let updated = box.isGenerated ? cascaded : resolvedFontSize(in: cascaded, parent: parent)
+            if updated != box.cascadedStyle {
+                styleChanged = true
+                let changed = Set(box.cascadedStyle.keys).union(updated.keys).filter {
+                    box.cascadedStyle[$0] != updated[$0]
+                }
+                guard changed.allSatisfy({ Self.paintOnlyProperties.contains($0) }) else { return false }
+                // Adding or removing a filter can change the containing block.
+                if changed.contains("filter"), hasAbsoluteBoxes || update.attributesChanged { return false }
+                if update.attributesChanged, changed.contains("background-image") { return false }
+                // Inline groups, fragment decorations and text visibility are baked into line commands.
+                if box.isInlineContainer || box.node.tag == "#text" {
+                    if changed.contains(where: {
+                        ["opacity", "filter", "visibility"].contains($0) || $0.hasPrefix("background-")
+                            || $0.hasPrefix("border-")
+                    }) {
+                        return false
+                    }
+                }
+                if !update.invalidatesScrollGeometry,
+                    changed.contains(where: { Self.scrollGeometryInvalidatingProperties.contains($0) })
                 {
-                    box.inheritedAnimatedBaseStyle.updateValue(updated[property], forKey: property)
-                    box.style[property] = parent.style[property]
-                } else {
-                    box.inheritedAnimatedBaseStyle.removeValue(forKey: property)
-                    box.style[property] = updated[property]
+                    update.invalidatesScrollGeometry = true
                 }
+
+                if update.attributesChanged {
+                    update.previous.append(
+                        (
+                            box, box.style, box.cascadedStyle, box.animatedBaseStyle,
+                            box.inheritedAnimatedBaseStyle, box.color
+                        )
+                    )
+                }
+                box.cascadedStyle = updated
+                for property in changed {
+                    if box.animatedBaseStyle[property] != nil {
+                        box.animatedBaseStyle.updateValue(updated[property], forKey: property)
+                    } else if let parent, Box.isInheritedAnimatedProperty(property),
+                        parent.animatedBaseStyle[property] != nil
+                            || parent.inheritedAnimatedBaseStyle[property] != nil,
+                        box.inheritsAnimatedProperty(property, from: parent, sheet: sheet)
+                    {
+                        box.inheritedAnimatedBaseStyle.updateValue(updated[property], forKey: property)
+                        box.style[property] = parent.style[property]
+                    } else {
+                        box.inheritedAnimatedBaseStyle.removeValue(forKey: property)
+                        box.style[property] = updated[property]
+                    }
+                }
+                box.color = parseColor(box.style["color"] ?? "") ?? parent?.color ?? Color(0, 0, 0, 1)
+                if box.isGenerated || box.node.isElement {
+                    update.changedBoxes.append((box, parent))
+                }
+            } else if box.isGenerated || box.node.isElement,
+                let animName = box.cascadedStyle["animation-name"],
+                !animName.isEmpty, animName.lowercased() != "none"
+            {
+                // Declaration `!important` priority or inherited keyframe values can change
+                // a running CSS animation even when the cascaded values are unchanged.
+                update.changedBoxes.append((box, parent))
             }
-            box.color = parseColor(box.style["color"] ?? "") ?? parent?.color ?? Color(0, 0, 0, 1)
         }
 
-        for child in box.hiddenChildren where cascadedStyle(for: child, parent: box)["display"] != "none" {
-            return false
+        if let changedIDs = update.changedIDs, !shouldRecascade {
+            for child in box.hiddenChildren where changedIDs.contains(ObjectIdentifier(child)) {
+                if cascadedStyle(for: child, parent: box)["display"] != "none" { return false }
+            }
+        } else {
+            for child in box.hiddenChildren where cascadedStyle(for: child, parent: box)["display"] != "none"
+            {
+                return false
+            }
         }
-        if !box.node.tag.hasPrefix("#"), !box.isReplaced, box.select == nil, !box.usesTextControl,
-            !generatedContentMatches(box)
+
+        if shouldRecascade, !box.node.tag.hasPrefix("#"), !box.isReplaced, box.select == nil,
+            !box.usesTextControl, !generatedContentMatches(box)
         {
             return false
         }
-        for child in box.styleChildren where !updatePaintStyles(child, parent: box, update: &update) {
-            return false
+
+        if styleChanged || isAncestor {
+            for child in box.styleChildren
+            where !updatePaintStyles(
+                child,
+                parent: box,
+                parentInheritedChanged: styleChanged,
+                update: &update
+            ) {
+                return false
+            }
         }
+
         // Opacity and filter can change stacking contexts without reflow.
         if parent == nil {
             if let timeline {
-                switch timeline.update(box, sheet: sheet, viewport: viewport, fonts: fonts) {
+                switch timeline.updateChanged(
+                    update.changedBoxes,
+                    sheet: sheet,
+                    viewport: viewport,
+                    fonts: fonts
+                ) {
                 case .rebuild: return false
                 case .paint: update.effectsChanged = true
                 case .unchanged: break
                 }
             }
-            if hasPositionedBoxes { positionedOrder = PositionedOrder(root: box) }
+            if hasPositionedBoxes
+                && (update.invalidatesScrollGeometry || update.effectsChanged || update.changedIDs == nil)
+            {
+                positionedOrder = PositionedOrder(root: box)
+            }
         }
         return true
     }
@@ -1645,19 +1775,53 @@ final class Engine {
         "mix-blend-mode", "opacity", "pointer-events", "visibility",
     ]
 
+    private static let scrollGeometryInvalidatingProperties: Set<String> = [
+        "visibility", "cursor", "pointer-events", "outline-style", "box-shadow",
+        "opacity", "filter", "clip-path", "transform",
+    ]
+
     func prepare(_ box: Box, width: Double) {
-        func edges(_ key: String) -> Edges {
-            func side(_ name: String) -> Double {
-                let prefix = key + "-" + name
-                if key == "border" { return box.borderWidth(prefix, scale: scale) }
-                return box.value(prefix, width) ?? box.value(key, width) ?? 0
-            }
-            return Edges(top: side("top"), right: side("right"), bottom: side("bottom"), left: side("left"))
+        if let prepared = box.preparedState,
+            prepared.generation == prepareGeneration,
+            prepared.width == width,
+            prepared.scale == scale
+        {
+            return
         }
-        box.margin = edges("margin")
-        box.border = edges("border")
-        box.padding = box.hasCollapsedBorders ? Edges() : edges("padding")
+        let marginFallback = box.value("margin", width) ?? 0
+        box.margin = Edges(
+            top: box.value("margin-top", width) ?? marginFallback,
+            right: box.value("margin-right", width) ?? marginFallback,
+            bottom: box.value("margin-bottom", width) ?? marginFallback,
+            left: box.value("margin-left", width) ?? marginFallback
+        )
+        box.border = Edges(
+            top: box.borderWidth(styleKey: "border-top-style", widthKey: "border-top-width", scale: scale),
+            right: box.borderWidth(
+                styleKey: "border-right-style",
+                widthKey: "border-right-width",
+                scale: scale
+            ),
+            bottom: box.borderWidth(
+                styleKey: "border-bottom-style",
+                widthKey: "border-bottom-width",
+                scale: scale
+            ),
+            left: box.borderWidth(styleKey: "border-left-style", widthKey: "border-left-width", scale: scale)
+        )
+        if box.hasCollapsedBorders {
+            box.padding = Edges()
+        } else {
+            let paddingFallback = box.value("padding", width) ?? 0
+            box.padding = Edges(
+                top: box.value("padding-top", width) ?? paddingFallback,
+                right: box.value("padding-right", width) ?? paddingFallback,
+                bottom: box.value("padding-bottom", width) ?? paddingFallback,
+                left: box.value("padding-left", width) ?? paddingFallback
+            )
+        }
         box.select?.addInsets(to: &box.padding)
+        box.preparedState = (width: width, scale: scale, generation: prepareGeneration)
     }
 
     enum WidthConstraint {
@@ -1689,8 +1853,18 @@ final class Engine {
         maxContent: Bool = false
     ) -> Double {
         box.measuredIntrinsicWidth = true
+        let key = IntrinsicWidthKey(
+            box: ObjectIdentifier(box),
+            width: width,
+            percentagesAreAuto: percentagesAreAuto,
+            maxContent: maxContent
+        )
+        if let cached = intrinsicWidths[key] { return cached }
+        let result: Double
         if box.node.tag == "#text" {
-            return preferredInlineWidth(of: box, width: width, percentagesAreAuto: percentagesAreAuto)
+            result = preferredInlineWidth(of: box, width: width, percentagesAreAuto: percentagesAreAuto)
+            intrinsicWidths[key] = result
+            return result
         }
         let avail = max(0, width - box.extras.width)
         var preferred = 0.0
@@ -1725,11 +1899,13 @@ final class Engine {
                 constraint: maxContent ? .maxContent : .available
             )
         }
-        return box.clampWidth(
+        result = box.clampWidth(
             preferred + box.extras.width,
             in: width,
             defaultMax: maxContent ? .infinity : width
         )
+        intrinsicWidths[key] = result
+        return result
     }
 
     /// Fit a prepared box to its content. A fit-content maximum must measure
@@ -1765,7 +1941,14 @@ final class Engine {
     /// Measure a prepared box's content before any specified width caps its automatic minimum.
     func minimumContentWidth(of box: Box, width: Double) -> Double {
         box.measuredIntrinsicWidth = true
-        if box.node.tag == "#text" { return minimumTextWidth(box) }
+        let key = MinimumWidthKey(box: ObjectIdentifier(box), width: width)
+        if let cached = minimumWidths[key] { return cached }
+        let result: Double
+        if box.node.tag == "#text" {
+            result = minimumTextWidth(box)
+            minimumWidths[key] = result
+            return result
+        }
         if box.isReplaced || box.isTable || box.usesNativeRange || box.usesTextControl {
             let natural = intrinsicContentWidth(
                 of: box,
@@ -1776,11 +1959,14 @@ final class Engine {
             // CSS Sizing 3 §5.2.2: a compressible replaced element resolves a
             // percentage width or max-width against zero for its min-content
             // contribution, so `max-width: 100%` lets its container shrink.
-            guard box.isReplaced, box["width"].contains("%") || box["max-width"].contains("%") else {
-                return natural
+            if box.isReplaced, box["width"].contains("%") || box["max-width"].contains("%") {
+                let compressed = box["width"].contains("%") ? box.dimension("width", 0) ?? natural : natural
+                result = box.clampWidth(compressed, in: 0)
+            } else {
+                result = natural
             }
-            let compressed = box["width"].contains("%") ? box.dimension("width", 0) ?? natural : natural
-            return box.clampWidth(compressed, in: 0)
+            minimumWidths[key] = result
+            return result
         }
         let available = max(0, width - box.extras.width)
         var content = 0.0
@@ -1806,7 +1992,9 @@ final class Engine {
                 content = max(content, childWidth + child.margin.horizontal)
             }
         }
-        return box.clampWidth(content + box.extras.width, in: width)
+        result = box.clampWidth(content + box.extras.width, in: width)
+        minimumWidths[key] = result
+        return result
     }
 
     func layoutDocument(_ root: Box) {
@@ -1818,10 +2006,16 @@ final class Engine {
     func relayoutForAnimation(_ root: Box) {
         scrollGeometry = nil
         hasScrollContainers = false
+        prepareGeneration &+= 1
+        columnMinimums.removeAll(keepingCapacity: true)
+        intrinsicWidths.removeAll(keepingCapacity: true)
+        minimumWidths.removeAll(keepingCapacity: true)
         layout(root, width: viewport.width, height: viewport.height)
         if hasAbsoluteBoxes || hasFixedBoxes { positionOutOfFlowBoxes(in: root) }
         positionedOrder = hasPositionedBoxes ? PositionedOrder(root: root) : nil
         columnMinimums.removeAll(keepingCapacity: true)
+        intrinsicWidths.removeAll(keepingCapacity: true)
+        minimumWidths.removeAll(keepingCapacity: true)
         // Flex and grid can measure an item several times. Clamp positions only
         // against the final geometry, never against a speculative measurement.
         root.resolveOverflow(offsets: scrollOffsets)
@@ -1890,9 +2084,11 @@ final class Engine {
             let remaining = max(0, available - w - extra.width)
             if box["margin-left"] == "auto" {
                 box.margin.left = box["margin-right"] == "auto" ? (remaining / 2).layoutUnit() : remaining
+                box.preparedState = nil
             }
             if box["margin-right"] == "auto" {
                 box.margin.right = remaining - (box["margin-left"] == "auto" ? box.margin.left : 0)
+                box.preparedState = nil
             }
         }
         let limits =
@@ -1902,9 +2098,7 @@ final class Engine {
         let maximum = limits.upperBound - extra.height
         let fixed = specifiedHeight ?? ratio?.height(forWidth: outer)
         let h = forcedHeightIsDefinite ? fixed.map { max(minimum, min($0 - extra.height, maximum)) } : nil
-        let flowButton =
-            (box.node.tag == "button" && box.node.namespace == .html || box.node.isButtonInput)
-            && !box.isFlex && !box.isGrid && !box.isTable
+        let flowButton = box.isFlowButton
         var natural = 0.0
         if box.node.tag == "#text" {
             natural = inline([.box(box, nil)], in: box, y: 0, width: w)
@@ -2038,6 +2232,7 @@ final class Engine {
             }
         }
         child.margin = resolvedMargin
+        child.preparedState = nil
         var staticOrigin = CGPoint.zero
         if parent.isFlex, (left == nil && right == nil) || (top == nil && bottom == nil) {
             staticOrigin = staticFlexOffset(of: child, in: parent, size: content.size)

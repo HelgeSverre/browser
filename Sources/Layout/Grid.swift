@@ -256,7 +256,7 @@ extension Engine {
             let measured = measuredItems[index] && !item.usesPercentageHeight
             if !measured
                 || (vertical == "stretch"
-                    && !item.canReuseBlockLayout(atHeight: cellHeight - item.margin.vertical))
+                    && !item.reuseLayoutIfPossible(atHeight: max(0, cellHeight - item.margin.vertical)))
             {
                 layout(
                     item,

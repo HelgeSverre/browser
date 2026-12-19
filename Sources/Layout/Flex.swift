@@ -716,7 +716,9 @@ extension Engine {
                         )
                         item.cross = Double(item.box.frame.width)
                     }
-                } else if !item.box.canReuseBlockLayout(atHeight: forced) {
+                } else if item.box.reuseLayoutIfPossible(atHeight: forced) {
+                    item.cross = Double(item.box.frame.height)
+                } else {
                     layout(
                         item.box,
                         width: item.target,
