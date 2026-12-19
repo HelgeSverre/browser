@@ -210,6 +210,7 @@ extension JSInterpreter {
         installReflect()
         installJSON()
         installKeyedCollections()
+        installWeakRefs()
         installDate()
         installIntl()
         installURIFunctions()

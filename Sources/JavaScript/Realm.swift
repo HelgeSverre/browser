@@ -7,10 +7,16 @@ final class JSRealm {
     /// Non-owning registries of every object and scope in the realm. Raw
     /// pointers avoid forming weak references, which would move every
     /// object's reference count into a side table and slow all ARC traffic.
+    private struct WeakFinalizationRegistry {
+        weak var value: JSFinalizationRegistry?
+    }
+
     private var objects: [UnsafeMutableRawPointer?] = []
     private var scopes: [UnsafeMutableRawPointer?] = []
+    private var finalizationRegistries: [WeakFinalizationRegistry] = []
     private var compactionThreshold = 4096
     private var scopeCompactionThreshold = 4096
+    private var finalizationRegistryCompactionThreshold = 64
     private var allocationsSinceCollection = 0
     private var collectionInterval = JSRealm.minimumCollectionInterval
 
@@ -74,6 +80,47 @@ final class JSRealm {
         scopeCompactionThreshold = max(4096, write * 2)
     }
 
+    func registerFinalizationRegistry(_ registry: JSFinalizationRegistry) {
+        finalizationRegistries.append(WeakFinalizationRegistry(value: registry))
+        if finalizationRegistries.count > finalizationRegistryCompactionThreshold {
+            compactFinalizationRegistries()
+        }
+    }
+
+    var pendingFinalizationCount: Int {
+        guard !finalizationRegistries.isEmpty else { return 0 }
+        var count = 0
+        for entry in finalizationRegistries {
+            if let registry = entry.value, registry.cleanupCallback != nil {
+                count += registry.deadCellCount
+            }
+        }
+        return count
+    }
+
+    func takeNextFinalizationCleanup() -> (callback: JSObject, heldValue: JSValue)? {
+        guard !finalizationRegistries.isEmpty else { return nil }
+        var hasDeadEntries = false
+        for entry in finalizationRegistries {
+            guard let registry = entry.value else {
+                hasDeadEntries = true
+                continue
+            }
+            guard let callback = registry.cleanupCallback else { continue }
+            if let heldValue = registry.takeDeadCellHeldValue() {
+                if hasDeadEntries { compactFinalizationRegistries() }
+                return (callback, heldValue)
+            }
+        }
+        if hasDeadEntries { compactFinalizationRegistries() }
+        return nil
+    }
+
+    private func compactFinalizationRegistries() {
+        finalizationRegistries.removeAll { $0.value == nil }
+        finalizationRegistryCompactionThreshold = max(64, finalizationRegistries.count * 2)
+    }
+
     /// Claim only previously unowned host values. Mark before descending
     /// to handle cyclic graphs without recursion or evaluating getters.
     @discardableResult
@@ -127,6 +174,7 @@ final class JSRealm {
         }
         objects.removeAll()
         scopes.removeAll()
+        finalizationRegistries.removeAll()
         for object in liveObjects {
             object.realmEntry = -1
             object.releaseReferences()

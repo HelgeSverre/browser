@@ -255,6 +255,7 @@ extension JSObject: JSReferenceHolder {
         graph.visit(record: regExpIteration)
         graph.visit(record: collection)
         graph.visit(record: weakCollection)
+        graph.visit(record: finalizationRegistry)
         graph.visit(record: promise)
         graph.visit(record: proxy)
     }
