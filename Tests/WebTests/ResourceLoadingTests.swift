@@ -6,7 +6,8 @@ import Layout
 import Networking
 import Synchronization
 import Testing
-import Web
+
+@testable import Web
 
 @Suite("Subresource loading", .serialized)
 struct ResourceLoadingTests {
@@ -1729,6 +1730,316 @@ struct ResourceLoadingTests {
         try await blocked.prepare(session: session, policyHeaders: ["img-src 'none'"])
         try await drainImports(on: blocked, session: session)
         #expect(blocked.title == "blocked")
+    }
+
+    @Test func imageDecodeHandlesDataBlobAndFailureCases() async throws {
+        let session = BrowserSession()
+        // Minimal valid 1x1 transparent PNG.
+        let png =
+            "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII="
+        let page = Page(
+            html: """
+                <title></title><script>
+                  const out = [];
+                  out.push('len:' + HTMLImageElement.prototype.decode.length);
+
+                  const jobs = [];
+                  const checkReject = (label, promise, expectedName, isDOMException = true) => {
+                    jobs.push(
+                      promise.then(
+                        () => out.push(label + ':unexpected-resolve'),
+                        (err) => {
+                          const ok = err && err.name === expectedName &&
+                            (!isDOMException || err instanceof DOMException);
+                          out.push(label + ':' + (ok ? expectedName : 'wrong:' + (err && err.name)));
+                        }
+                      )
+                    );
+                  };
+
+                  // Invalid receivers reject asynchronously with TypeError without throwing synchronously.
+                  checkReject('bad-obj', HTMLImageElement.prototype.decode.call({}), 'TypeError', false);
+                  checkReject('bad-el', HTMLImageElement.prototype.decode.call(document.createElement('div')), 'TypeError', false);
+
+                  // Missing and empty src reject with EncodingError.
+                  checkReject('no-src', new Image().decode(), 'EncodingError');
+                  const emptyImg = new Image();
+                  emptyImg.src = '';
+                  checkReject('empty-src', emptyImg.decode(), 'EncodingError');
+
+                  // Inert document image rejects with EncodingError.
+                  const inertImg = document.implementation.createHTMLDocument('inert').createElement('img');
+                  inertImg.src = '\(png)';
+                  checkReject('inert', inertImg.decode(), 'EncodingError');
+
+                  // Corrupt bytes reject with EncodingError, including repeated decode() after failure.
+                  const badPng = new Image();
+                  badPng.src = 'data:image/png;base64,AAAA';
+                  jobs.push(
+                    badPng.decode().then(
+                      () => out.push('bad-png:unexpected'),
+                      (e1) => badPng.decode().then(
+                        () => out.push('bad-png2:unexpected'),
+                        (e2) => out.push('bad-png:' + (e1 instanceof DOMException && e1.name === 'EncodingError' && e2.name === 'EncodingError'))
+                      )
+                    )
+                  );
+
+                  const badSvg = new Image();
+                  badSvg.src = 'data:image/svg+xml,not-valid-svg';
+                  checkReject('bad-svg', badSvg.decode(), 'EncodingError');
+
+                  // data:image/svg+xml (raw markup and percent-encoded with spaces) and data:image/png;base64.
+                  const svgRaw = new Image();
+                  svgRaw.src = 'data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" width="5" height="3"><rect width="5" height="3" fill="red"/></svg>';
+                  jobs.push(
+                    svgRaw.decode().then((v) => {
+                      out.push('svg-raw:' + (v === undefined) + ':' + svgRaw.naturalWidth + 'x' + svgRaw.naturalHeight);
+                      return svgRaw.decode().then((v2) => out.push('svg-raw-again:' + (v2 === undefined)));
+                    })
+                  );
+
+                  const svgEsc = new Image();
+                  svgEsc.src = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='7' height='2'%3E%3C/svg%3E";
+                  jobs.push(
+                    svgEsc.decode().then((v) => {
+                      out.push('svg-esc:' + (v === undefined) + ':' + svgEsc.naturalWidth + 'x' + svgEsc.naturalHeight);
+                    })
+                  );
+
+                  const pngImg = new Image();
+                  pngImg.src = '\(png)';
+                  jobs.push(
+                    pngImg.decode().then((v) => {
+                      out.push('png:' + (v === undefined) + ':' + pngImg.naturalWidth + 'x' + pngImg.naturalHeight);
+                    })
+                  );
+
+                  // blob: URL resolves while valid and rejects after revocation.
+                  const blobURL = URL.createObjectURL(
+                    new Blob(['<svg xmlns="http://www.w3.org/2000/svg" width="6" height="4"></svg>'], { type: 'image/svg+xml' })
+                  );
+                  const blobImg = new Image();
+                  blobImg.src = blobURL;
+                  jobs.push(
+                    blobImg.decode().then((v) => {
+                      out.push('blob:' + (v === undefined) + ':' + blobImg.naturalWidth + 'x' + blobImg.naturalHeight);
+                      URL.revokeObjectURL(blobURL);
+                      const revoked = new Image();
+                      revoked.src = blobURL;
+                      return revoked.decode().then(
+                        () => out.push('blob-revoked:unexpected'),
+                        (e) => out.push('blob-revoked:' + (e instanceof DOMException && e.name === 'EncodingError'))
+                      );
+                    })
+                  );
+
+                  Promise.all(jobs).then(() => { document.title = out.sort().join('|'); });
+                </script>
+                """,
+            url: URL(string: "https://example.test/")!
+        )
+        try await page.prepare(session: session)
+        try await drainImports(on: page, session: session)
+        let parts = Set(page.title.split(separator: "|").map(String.init))
+        #expect(parts.contains("len:0"))
+        #expect(parts.contains("bad-obj:TypeError"))
+        #expect(parts.contains("bad-el:TypeError"))
+        #expect(parts.contains("no-src:EncodingError"))
+        #expect(parts.contains("empty-src:EncodingError"))
+        #expect(parts.contains("inert:EncodingError"))
+        #expect(parts.contains("bad-png:true"))
+        #expect(parts.contains("bad-svg:EncodingError"))
+        #expect(parts.contains("svg-raw:true:5x3"))
+        #expect(parts.contains("svg-raw-again:true"))
+        #expect(parts.contains("svg-esc:true:7x2"))
+        #expect(parts.contains("png:true:1x1"))
+        #expect(parts.contains("blob:true:6x4"))
+        #expect(parts.contains("blob-revoked:true"))
+        #expect(page.diagnostics == [.resourceLoadFailure])
+        page.close()
+    }
+
+    @Test func imageDecodeHandlesInFlightNetworkConcurrencyAndSourceMutation() async throws {
+        ResourceWindowProtocol.reset()
+        defer { ResourceWindowProtocol.reset() }
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [ResourceWindowProtocol.self]
+        let session = BrowserSession(configuration: configuration)
+
+        let page = Page(
+            html: """
+                <title></title>
+                <img id="markup" src="/markup.svg">
+                <script>
+                  const out = [];
+                  const jobs = [];
+                  const markup = document.getElementById('markup');
+                  // Decode called on a markup <img> before load completes, then again after load completes.
+                  jobs.push(
+                    markup.decode().then((v1) => {
+                      out.push('markup-before:' + (v1 === undefined) + ':' + markup.complete + ':' + markup.naturalWidth);
+                      return markup.decode().then((v2) => out.push('markup-after:' + (v2 === undefined)));
+                    })
+                  );
+
+                  // Multiple concurrent decode() calls on one in-flight detached image.
+                  const multi = new Image();
+                  multi.src = '/multi.svg';
+                  jobs.push(
+                    Promise.all([multi.decode(), multi.decode()]).then(([a, b]) => {
+                      out.push('multi:' + (a === undefined && b === undefined) + ':' + multi.naturalWidth);
+                    })
+                  );
+
+                  // Same-turn src mutation before fetch starts rejects the earlier decode() and resolves the later one.
+                  const swap = new Image();
+                  swap.src = '/swap-a.svg';
+                  const swapOld = swap.decode();
+                  swap.src = '/swap-b.svg';
+                  const swapNew = swap.decode();
+                  jobs.push(
+                    swapOld.then(
+                      () => out.push('swap-old:unexpected'),
+                      (e) => out.push('swap-old:' + (e instanceof DOMException && e.name === 'EncodingError'))
+                    )
+                  );
+                  jobs.push(
+                    swapNew.then((v) => out.push('swap-new:' + (v === undefined) + ':' + swap.naturalWidth))
+                  );
+
+                  // Corrupt network image rejects decode() with EncodingError.
+                  const broken = new Image();
+                  broken.src = '/broken.svg';
+                  jobs.push(
+                    broken.decode().then(
+                      () => out.push('broken:unexpected'),
+                      (e) => out.push('broken:' + (e instanceof DOMException && e.name === 'EncodingError'))
+                    )
+                  );
+
+                  // Unreferenced detached image with pending decode survives cycle collection.
+                  (() => {
+                    const ephemeral = new Image();
+                    ephemeral.src = '/ephemeral.svg';
+                    jobs.push(
+                      ephemeral.decode().then((v) => {
+                        out.push('ephemeral:' + (v === undefined) + ':' + ephemeral.naturalWidth);
+                      })
+                    );
+                  })();
+
+                  // In-flight network image mutated mid-decode (triggered once /multi.svg finishes).
+                  const mid = new Image();
+                  mid.src = '/mid-a.svg';
+                  const midOld1 = mid.decode();
+                  const midOld2 = mid.decode();
+                  jobs.push(
+                    midOld1.then(
+                      () => out.push('mid-old1:unexpected'),
+                      (e) => out.push('mid-old1:' + (e instanceof DOMException && e.name === 'EncodingError'))
+                    ),
+                    midOld2.then(
+                      () => out.push('mid-old2:unexpected'),
+                      (e) => out.push('mid-old2:' + (e instanceof DOMException && e.name === 'EncodingError'))
+                    )
+                  );
+                  let resolveMidDone;
+                  jobs.push(new Promise((r) => { resolveMidDone = r; }));
+                  multi.addEventListener('load', () => {
+                    mid.src = '/mid-b.svg';
+                    mid.decode().then((v) => {
+                      out.push('mid-new:' + (v === undefined) + ':' + mid.naturalWidth);
+                      resolveMidDone();
+                    });
+                  });
+
+                  Promise.all(jobs).then(() => { document.title = out.sort().join('|'); });
+                </script>
+                """,
+            url: URL(string: "https://example.test/")!
+        )
+
+        let markupResponder = Task {
+            try await ResourceWindowProtocol.waitForRequests(1)
+            let markupReq = try #require(
+                ResourceWindowProtocol.pending.withLock { $0.first { $0.path == "/markup.svg" } }
+            )
+            markupReq.finish(source: "<svg xmlns='http://www.w3.org/2000/svg' width='9' height='3'></svg>")
+        }
+        defer { markupResponder.cancel() }
+        try await page.prepare(session: session)
+        try await markupResponder.value
+
+        // Wait for the five detached images to be in flight, then run cycle collection while pending.
+        try await ResourceWindowProtocol.waitForRequests(5)
+        _ = page.scripts?.context.collectCycles()
+        let pendingFirst = ResourceWindowProtocol.pending.withLock { $0 }
+        #expect(
+            Set(pendingFirst.map(\.path))
+                == ["/multi.svg", "/swap-b.svg", "/broken.svg", "/ephemeral.svg", "/mid-a.svg"]
+        )
+
+        let responder = Task {
+            for req in pendingFirst {
+                switch req.path {
+                case "/multi.svg":
+                    req.finish(source: "<svg xmlns='http://www.w3.org/2000/svg' width='8' height='4'></svg>")
+                case "/swap-b.svg":
+                    req.finish(source: "<svg xmlns='http://www.w3.org/2000/svg' width='11' height='2'></svg>")
+                case "/broken.svg":
+                    req.finish(source: "corrupt bytes")
+                case "/ephemeral.svg":
+                    req.finish(source: "<svg xmlns='http://www.w3.org/2000/svg' width='13' height='6'></svg>")
+                default:
+                    // Leave /mid-a.svg open until /multi.svg's load handler mutates mid.src to /mid-b.svg.
+                    break
+                }
+            }
+
+            // Wait until /mid-b.svg is requested (confirming /mid-a.svg was mutated mid-flight).
+            let deadline = ContinuousClock.now + .seconds(3)
+            var midB: ResourceWindowProtocol.Request?
+            while midB == nil, ContinuousClock.now < deadline {
+                midB = ResourceWindowProtocol.pending.withLock { $0.first { $0.path == "/mid-b.svg" } }
+                if midB == nil { try await Task.sleep(for: .milliseconds(2)) }
+            }
+            try #require(midB != nil, "Expected /mid-b.svg request after mutating src mid-decode")
+            midB?.finish(source: "<svg xmlns='http://www.w3.org/2000/svg' width='12' height='5'></svg>")
+        }
+        defer { responder.cancel() }
+
+        try await drainImports(on: page, session: session)
+        try await responder.value
+
+        let parts = Set(page.title.split(separator: "|").map(String.init))
+        #expect(parts.contains("markup-before:true:true:9"))
+        #expect(parts.contains("markup-after:true"))
+        #expect(parts.contains("multi:true:8"))
+        #expect(parts.contains("swap-old:true"))
+        #expect(parts.contains("swap-new:true:11"))
+        #expect(parts.contains("broken:true"))
+        #expect(parts.contains("ephemeral:true:13"))
+        #expect(parts.contains("mid-old1:true"))
+        #expect(parts.contains("mid-old2:true"))
+        #expect(parts.contains("mid-new:true:12"))
+        _ = page.scripts?.context.collectCycles()
+        page.close()
+
+        // Closing a page with an in-flight decode cancels cleanly without hanging.
+        let closing = Page(
+            html: """
+                <script>
+                  const img = new Image();
+                  img.src = '/never-arrives.svg';
+                  img.decode().then(() => { document.title = 'done'; }, () => { document.title = 'err'; });
+                </script>
+                """,
+            url: URL(string: "https://example.test/")!
+        )
+        try await closing.prepare(session: session)
+        try await ResourceWindowProtocol.waitForRequests(1)
+        closing.close()
     }
 }
 
