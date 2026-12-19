@@ -28,6 +28,8 @@ final class ScriptBridge {
         valueOptions: .strongMemory
     )
     var frameWindow: ((Node) -> WindowIdentity?)?
+    /// The page replaces this with the capture state its input handling uses.
+    var pointerCapture = PointerCapture()
 
     let storageEvents = DocumentInbox<StorageEventTask>()
     var storageObjects: [StorageEndpoint: JSObject] = [:]

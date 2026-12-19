@@ -1259,6 +1259,7 @@ public final class Page {
         )
         requestedHidden = visibility.hidden
         bridge.documentHidden = requestedHidden
+        bridge.pointerCapture = interaction.pointerCapture
         bridge.frameWindow = { [weak self] frame in
             guard let self, frame.root(composed: true) === document else { return nil }
             if inlineFrames[ObjectIdentifier(frame)] == nil { synchronizeDocument() }

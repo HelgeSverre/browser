@@ -91,6 +91,24 @@ package struct MouseEventDetails: Sendable {
     package init() {}
 }
 
+/// Pointer Events §4.1. The fields a PointerEvent adds to its mouse details.
+package struct PointerEventDetails: Sendable {
+    package var pointerId = 0
+    package var width = 1.0
+    package var height = 1.0
+    package var pressure = 0.0
+    package var tangentialPressure = 0.0
+    package var tiltX = 0
+    package var tiltY = 0
+    package var twist = 0
+    package var altitudeAngle = Double.pi / 2
+    package var azimuthAngle = 0.0
+    package var pointerType = ""
+    package var isPrimary = false
+
+    package init() {}
+}
+
 package struct KeyboardEventDetails: Sendable {
     package let key: String
     package let code: String
@@ -120,6 +138,7 @@ public final class DOMEvent {
     fileprivate var path: [EventPathItem] = []
     fileprivate var dispatchObjects: [AnyObject] = []
     package var mouse: MouseEventDetails?
+    package var pointer: PointerEventDetails?
     package var input: InputEventDetails?
     package var compositionData: String?
     package var clipboardData: DataTransfer?
