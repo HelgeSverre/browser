@@ -33,8 +33,11 @@ public struct Settings: Codable, Sendable, Equatable {
     public var developerPanelDock = DeveloperPanelDock.bottom
     /// The panel's height while it is docked at the bottom, and its width while it is at the side.
     public var developerPanelHeight = 400.0, developerPanelWidth = 480.0
+    /// The default search address template used for typed queries that are not URLs.
+    public static let defaultSearchTemplate = "https://search.brave.com/search?q=%s"
+
     /// A search address for typed text that is not a URL; `nil` turns the search fallback off.
-    public var searchTemplate: String?
+    public var searchTemplate: String? = defaultSearchTemplate
     /// A custom absolute directory. Nil uses the system Downloads directory.
     public var downloadFolder: String?
 
@@ -43,6 +46,12 @@ public struct Settings: Codable, Sendable, Equatable {
             return URL(fileURLWithPath: downloadFolder, isDirectory: true)
         }
         return .downloadsDirectory
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case colorMode, accent, bookmarksPosition, showsFullAddress, compactTabs, showsGroupLabels
+        case newTabOpensInSameGroup, sidePanelWidth, downloadFolder, developerPanelIsOpen
+        case developerPanelDock, developerPanelHeight, developerPanelWidth, searchTemplate
     }
 
     public init() {}
@@ -66,6 +75,31 @@ public struct Settings: Codable, Sendable, Equatable {
         developerPanelDock = value(.developerPanelDock, or: defaults.developerPanelDock)
         developerPanelHeight = value(.developerPanelHeight, or: defaults.developerPanelHeight)
         developerPanelWidth = value(.developerPanelWidth, or: defaults.developerPanelWidth)
-        searchTemplate = try? container.decodeIfPresent(String.self, forKey: .searchTemplate)
+        if !container.contains(.searchTemplate) {
+            searchTemplate = defaults.searchTemplate
+        } else if (try? container.decodeNil(forKey: .searchTemplate)) == true {
+            searchTemplate = nil
+        } else {
+            searchTemplate =
+                (try? container.decode(String.self, forKey: .searchTemplate)) ?? defaults.searchTemplate
+        }
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(colorMode, forKey: .colorMode)
+        try container.encode(accent, forKey: .accent)
+        try container.encode(bookmarksPosition, forKey: .bookmarksPosition)
+        try container.encode(showsFullAddress, forKey: .showsFullAddress)
+        try container.encode(compactTabs, forKey: .compactTabs)
+        try container.encode(showsGroupLabels, forKey: .showsGroupLabels)
+        try container.encode(newTabOpensInSameGroup, forKey: .newTabOpensInSameGroup)
+        try container.encode(sidePanelWidth, forKey: .sidePanelWidth)
+        try container.encodeIfPresent(downloadFolder, forKey: .downloadFolder)
+        try container.encode(developerPanelIsOpen, forKey: .developerPanelIsOpen)
+        try container.encode(developerPanelDock, forKey: .developerPanelDock)
+        try container.encode(developerPanelHeight, forKey: .developerPanelHeight)
+        try container.encode(developerPanelWidth, forKey: .developerPanelWidth)
+        try container.encode(searchTemplate, forKey: .searchTemplate)
     }
 }

@@ -142,7 +142,10 @@ extension ViewportTests {
         try press("setting-full-address", in: bookmarks.page)
         #expect(!store.value.showsFullAddress)
         // The page writes only what the user changed.
-        #expect(store.value.searchTemplate == nil && store.value.sidePanelWidth == Settings().sidePanelWidth)
+        #expect(
+            store.value.searchTemplate == Settings.defaultSearchTemplate
+                && store.value.sidePanelWidth == Settings().sidePanelWidth
+        )
     }
 
     @Test func downloadFolderRejectsMissingPathsAndCanBeReset() throws {
@@ -431,7 +434,7 @@ extension ViewportTests {
                     "  StaticText settings-group-search-engine-heading 'Search engine' = Search engine",
                     "  Group settings-group-search-engine 'Search engine'",
                     "    Group setting-search-address-row 'Search address'",
-                    "      TextField setting-search-address 'Search address' = ",
+                    "      TextField setting-search-address 'Search address' = \(Settings.defaultSearchTemplate)",
                 ]
             case .history:
                 [
@@ -651,12 +654,12 @@ extension ViewportTests {
         let height = row.frame.height
         // The field is wider than the kit's default, so a whole address shows.
         #expect(field.frame.width == 300)
-        #expect(field.text.isEmpty && field.placeholder == "search.example/?q=%s")
-        #expect(store.value.searchTemplate == nil)
+        #expect(field.text == Settings.defaultSearchTemplate && field.placeholder == "search.example/?q=%s")
+        #expect(store.value.searchTemplate == Settings.defaultSearchTemplate)
 
         // Typing saves nothing until Return.
         var editor = try type("https://search.example/find?q=%s", into: field, in: window)
-        #expect(store.value.searchTemplate == nil)
+        #expect(store.value.searchTemplate == Settings.defaultSearchTemplate)
         editor.doCommand(by: returnKey)
         #expect(store.value.searchTemplate == "https://search.example/find?q=%s")
         // Without a scheme the address is read over https, and the field shows what was saved.
@@ -755,11 +758,18 @@ extension ViewportTests {
         let page = try installedPage(for: tab, settings: browser.profile.settings)
         let suggestions = window.address.suggestions
 
-        // No address is shipped, so words that are no address offer nothing.
+        // The default Brave template offers a search row out of the box; clearing it turns suggestions off.
+        try typeAddress("garden notes", in: window)
+        #expect(suggestions.rows.map(\.kind) == [.search])
+        #expect(suggestions.rows.first?.title == "garden notes")
+
+        var editor = try type("", into: try searchField(in: page), in: host)
+        editor.doCommand(by: returnKey)
+        #expect(browser.profile.settings.value.searchTemplate == nil)
         try typeAddress("garden notes", in: window)
         #expect(!suggestions.isOpen)
 
-        let editor = try type("search.example/find?q=%s", into: try searchField(in: page), in: host)
+        editor = try type("search.example/find?q=%s", into: try searchField(in: page), in: host)
         editor.doCommand(by: returnKey)
         #expect(browser.profile.settings.value.searchTemplate == "https://search.example/find?q=%s")
         try typeAddress("garden notes", in: window)

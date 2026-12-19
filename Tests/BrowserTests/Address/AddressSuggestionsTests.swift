@@ -19,7 +19,10 @@ extension ViewportTests {
     }
 
     /// Two windows with a loaded tab each beside the one typed in, and two bookmarks.
-    private func stage(in browser: Browser) async throws -> Stage {
+    /// Clears the default search template so tests exercising typed-address, tab and
+    /// bookmark rows stay independent of search fallback unless they opt in.
+    private func stage(in browser: Browser, searchTemplate: String? = nil) async throws -> Stage {
+        browser.profile.settings.update { $0.searchTemplate = searchTemplate }
         try browser.profile.bookmarks.update { tree in
             let links = [
                 ("Reading list", "https://example.test/links"), ("Garden", "https://docs.example/plants"),
