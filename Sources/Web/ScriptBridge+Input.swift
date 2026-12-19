@@ -45,12 +45,22 @@ extension ScriptBridge {
         property(
             "value",
             reflectsAttribute: false,
-            get: { .domString($0.domControlValue) },
-            set: { context, node, value in
+            get: { [weak self] node in
+                if node.tag == "input", node.inputType == "file",
+                    let first = self?.selectedFiles?(node).first
+                {
+                    return .string("C:\\fakepath\\\(first.name)")
+                }
+                return .domString(node.domControlValue)
+            },
+            set: { [weak self] context, node, value in
                 let text: DOMString
                 if case .null = value { text = "" } else { text = try context.domString(value) }
                 guard node.setDOMControlValue(text) else {
                     throw JSHostException("InvalidStateError", "A file input can only be cleared by script")
+                }
+                if node.tag == "input", node.inputType == "file", text == "" {
+                    self?.clearSelectedFiles?(node)
                 }
             }
         )
@@ -73,6 +83,12 @@ extension ScriptBridge {
             return
         }
         installSubmissionAttributes(prototype, kind: kind)
+        prototype.getter("files") { [weak self] receiver in
+            guard let self else { return .null }
+            let node = try input(self, receiver)
+            guard node.inputType == "file" else { return .null }
+            return makeFileList(for: node)
+        }
         for (name, key) in [("checked", \Node.inputChecked), ("indeterminate", \Node.inputIndeterminate)] {
             property(
                 name,

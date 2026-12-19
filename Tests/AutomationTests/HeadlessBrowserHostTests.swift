@@ -1,0 +1,384 @@
+import Automation
+import CoreGraphics
+import Foundation
+import ImageIO
+import Testing
+
+@Suite("HeadlessBrowserHost automation backend")
+struct HeadlessBrowserHostTests {
+    @Test func targetLifecycleNavigationHistoryAndDOMQueries() async throws {
+        let host = HeadlessBrowserHost()
+        defer { Task { await host.closeBrowser() } }
+
+        #expect(await host.listUserContexts() == ["default"])
+        let secondContext = try await host.createUserContext()
+        #expect(await host.listUserContexts() == ["default", secondContext])
+
+        let target = try await host.createTarget(
+            url: "about:blank",
+            width: 800,
+            height: 600,
+            userContextId: nil
+        )
+        #expect(target.browserContextId == "default")
+        #expect(await host.listTargets().count == 1)
+
+        let page1 =
+            "data:text/html,<title>Page One</title><main><h1 id='title'>Hello</h1><p class='item'>First</p><p class='item'>Second</p></main>"
+        let nav1 = try await host.navigate(
+            targetId: target.id,
+            url: page1,
+            frameId: nil,
+            waitUntil: .complete
+        )
+        #expect(nav1.frameId == target.id)
+        #expect(nav1.errorText == nil)
+
+        let doc = try await host.getDocument(targetId: target.id, depth: -1, pierce: false)
+        #expect(doc.nodeType == 9)
+        #expect(doc.children != nil)
+
+        let titleId = try #require(
+            try await host.querySelector(targetId: target.id, nodeId: doc.nodeId, selector: "#title")
+        )
+        let items = try await host.querySelectorAll(
+            targetId: target.id,
+            nodeId: doc.nodeId,
+            selector: ".item"
+        )
+        #expect(items.count == 2)
+
+        let outer = try await host.getOuterHTML(
+            targetId: target.id,
+            nodeId: titleId,
+            backendNodeId: nil,
+            objectId: nil
+        )
+        #expect(outer == "<h1 id=\"title\">Hello</h1>")
+
+        try await host.setAttributeValue(
+            targetId: target.id,
+            nodeId: titleId,
+            name: "data-role",
+            value: "hero"
+        )
+        let attrs = try await host.getAttributes(targetId: target.id, nodeId: titleId)
+        #expect(attrs.contains("data-role"))
+        #expect(attrs.contains("hero"))
+
+        try await host.removeAttribute(targetId: target.id, nodeId: titleId, name: "data-role")
+        #expect(!(try await host.getAttributes(targetId: target.id, nodeId: titleId)).contains("data-role"))
+
+        // Locate nodes via CSS, XPath, innerText, and accessibility.
+        let byXPath = try await host.locateNodes(
+            targetId: target.id,
+            frameId: nil,
+            locator: .xpath("//p[@class='item']"),
+            maxNodeCount: nil,
+            startNodeIds: nil
+        )
+        #expect(byXPath.count == 2)
+
+        let byText = try await host.locateNodes(
+            targetId: target.id,
+            frameId: nil,
+            locator: .innerText("Second", ignoreCase: false, matchType: "full"),
+            maxNodeCount: nil,
+            startNodeIds: nil
+        )
+        #expect(byText.count == 1)
+
+        let byAX = try await host.locateNodes(
+            targetId: target.id,
+            frameId: nil,
+            locator: .accessibility(name: "Hello", role: "heading"),
+            maxNodeCount: nil,
+            startNodeIds: nil
+        )
+        #expect(byAX.count == 1)
+
+        // History navigation.
+        let page2 = "data:text/html,<title>Page Two</title><div>Second Page</div>"
+        _ = try await host.navigate(targetId: target.id, url: page2, frameId: nil, waitUntil: .complete)
+        let history = try await host.navigationHistory(targetId: target.id)
+        #expect(history.entries.count == 3)  // about:blank, page1, page2
+        #expect(history.currentIndex == 2)
+
+        try await host.traverseHistory(targetId: target.id, delta: -1)
+        let backTitle = try await host.evaluate(
+            targetId: target.id,
+            frameId: nil,
+            expression: "document.title",
+            awaitPromise: false,
+            returnByValue: true,
+            objectGroup: nil
+        )
+        #expect(backTitle.result.value == .string("Page One"))
+
+        try await host.closeTarget(target.id)
+        #expect(await host.listTargets().isEmpty)
+        try await host.removeUserContext(secondContext)
+        #expect(await host.listUserContexts() == ["default"])
+    }
+
+    @Test func evaluateCallFunctionOnAndInputInteraction() async throws {
+        let host = HeadlessBrowserHost()
+        defer { Task { await host.closeBrowser() } }
+
+        let html = """
+            <!doctype html>
+            <html><body style="margin:0;padding:0">
+            <input id="name" type="text" style="display:block;width:200px;height:40px;margin:0;border:0;padding:0">
+            <button id="go" style="display:block;width:120px;height:40px;margin:0;border:0;padding:0">Go</button>
+            <script>
+                window.clicks = 0;
+                document.getElementById('go').addEventListener('click', () => { window.clicks += 1; });
+            </script>
+            </body></html>
+            """
+        let target = try await host.createTarget(
+            url: "data:text/html,\(html)",
+            width: 640,
+            height: 480,
+            userContextId: nil
+        )
+
+        let doc = try await host.getDocument(targetId: target.id, depth: 1, pierce: false)
+        let inputId = try #require(
+            try await host.querySelector(targetId: target.id, nodeId: doc.nodeId, selector: "#name")
+        )
+        let buttonId = try #require(
+            try await host.querySelector(targetId: target.id, nodeId: doc.nodeId, selector: "#go")
+        )
+
+        let inputObj = try await host.resolveNode(
+            targetId: target.id,
+            nodeId: inputId,
+            backendNodeId: nil,
+            objectGroup: "dom"
+        )
+        let inputObjectId = try #require(inputObj.objectId)
+        #expect(try await host.requestNode(targetId: target.id, objectId: inputObjectId) == inputId)
+
+        // Focus and type into input.
+        try await host.focusNode(targetId: target.id, nodeId: inputId, backendNodeId: nil, objectId: nil)
+        try await host.insertText(targetId: target.id, text: "Ada")
+
+        let readValue = try await host.callFunctionOn(
+            targetId: target.id,
+            frameId: nil,
+            functionDeclaration: "function(suffix) { return this.value + suffix; }",
+            objectId: inputObjectId,
+            arguments: [AutomationCallArgument(value: .string("!"))],
+            awaitPromise: false,
+            returnByValue: true,
+            objectGroup: nil
+        )
+        #expect(readValue.result.value == .string("Ada!"))
+
+        // Query button box model and click its center.
+        let box = try await host.getBoxModel(
+            targetId: target.id,
+            nodeId: buttonId,
+            backendNodeId: nil,
+            objectId: nil
+        )
+        let centerX = (box.border[0] + box.border[2]) / 2
+        let centerY = (box.border[1] + box.border[5]) / 2
+
+        let hit = try await host.nodeForLocation(
+            targetId: target.id,
+            x: Int(centerX),
+            y: Int(centerY)
+        )
+        #expect(hit?.nodeId == buttonId)
+
+        try await host.dispatchMouseEvent(
+            targetId: target.id,
+            event: AutomationMouseEvent(kind: .pressed, x: centerX, y: centerY, button: "left", buttons: 1)
+        )
+        try await host.dispatchMouseEvent(
+            targetId: target.id,
+            event: AutomationMouseEvent(kind: .released, x: centerX, y: centerY, button: "left", buttons: 0)
+        )
+
+        let clicks = try await host.evaluate(
+            targetId: target.id,
+            frameId: nil,
+            expression: "window.clicks",
+            awaitPromise: false,
+            returnByValue: true,
+            objectGroup: nil
+        )
+        #expect(clicks.result.value == .int(1))
+    }
+
+    @Test func screenshotsCookiesEmulationAndEventStreaming() async throws {
+        let host = HeadlessBrowserHost(dialogTimeout: .seconds(2))
+        let stream = await host.events()
+
+        let collector = Task<[AutomationEvent], Never> {
+            var collected: [AutomationEvent] = []
+            for await event in stream {
+                collected.append(event)
+                if case .dialogOpening(let targetId, _) = event {
+                    try? await host.handleDialog(targetId: targetId, accept: true, promptText: "yes-user")
+                }
+            }
+            return collected
+        }
+
+        let target = try await host.createTarget(
+            url: "about:blank",
+            width: 320,
+            height: 240,
+            userContextId: nil
+        )
+        _ = try await host.addPreloadScript(targetId: target.id, source: "window.__preloadRan = true;")
+        _ = try await host.navigate(
+            targetId: target.id,
+            url:
+                "data:text/html,<body style='margin:0;background:#336699'><div style='width:100px;height:100px;background:#ffffff'></div><script>console.log('ready');</script></body>",
+            frameId: nil,
+            waitUntil: .complete
+        )
+
+        // Screenshot PNG magic bytes and exact dimensions.
+        let png = try await host.captureScreenshot(
+            targetId: target.id,
+            options: AutomationScreenshotOptions(format: .png)
+        )
+        let pngMagic: [UInt8] = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]
+        #expect(Array(png.prefix(8)) == pngMagic)
+
+        let source = try #require(CGImageSourceCreateWithData(png as CFData, nil))
+        let cgImage = try #require(CGImageSourceCreateImageAtIndex(source, 0, nil))
+        #expect(cgImage.width == 320)
+        #expect(cgImage.height == 240)
+
+        // Clipped JPEG screenshot.
+        let jpeg = try await host.captureScreenshot(
+            targetId: target.id,
+            options: AutomationScreenshotOptions(
+                format: .jpeg,
+                quality: 85,
+                clip: CGRect(x: 0, y: 0, width: 100, height: 80)
+            )
+        )
+        #expect(Array(jpeg.prefix(2)) == [0xFF, 0xD8])
+        let jpegSource = try #require(CGImageSourceCreateWithData(jpeg as CFData, nil))
+        let jpegImage = try #require(CGImageSourceCreateImageAtIndex(jpegSource, 0, nil))
+        #expect(jpegImage.width == 100)
+        #expect(jpegImage.height == 80)
+
+        // Emulation: viewport, UA, media.
+        try await host.setViewport(
+            targetId: target.id,
+            override: AutomationViewportOverride(width: 500, height: 400, deviceScaleFactor: 2)
+        )
+        let metrics = try await host.layoutMetrics(targetId: target.id)
+        #expect(metrics.viewportWidth == 500)
+        #expect(metrics.viewportHeight == 400)
+        #expect(metrics.scale == 2)
+
+        try await host.setUserAgent(
+            targetId: target.id,
+            userAgent: "HeadlessTest/1.0",
+            acceptLanguage: "en-US",
+            platform: "macOS"
+        )
+        try await host.setEmulatedMedia(
+            targetId: target.id,
+            media: AutomationEmulatedMedia(media: "print", features: ["prefers-color-scheme": "dark"])
+        )
+        let envCheck = try await host.evaluate(
+            targetId: target.id,
+            frameId: nil,
+            expression:
+                "[window.__preloadRan, navigator.userAgent, matchMedia('(prefers-color-scheme: dark)').matches, matchMedia('print').matches]",
+            awaitPromise: false,
+            returnByValue: true,
+            objectGroup: nil
+        )
+        #expect(
+            envCheck.result.value
+                == .array([.bool(true), .string("HeadlessTest/1.0"), .bool(true), .bool(true)])
+        )
+
+        // Dialog interception & resolution via handleDialog.
+        let promptRes = try await host.evaluate(
+            targetId: target.id,
+            frameId: nil,
+            expression: "prompt('who?', 'default')",
+            awaitPromise: false,
+            returnByValue: true,
+            objectGroup: nil
+        )
+        #expect(promptRes.result.value == .string("yes-user"))
+
+        // Cookies.
+        try await host.setCookie(
+            targetId: target.id,
+            cookie: AutomationCookie(name: "token", value: "xyz", domain: "example.org"),
+            url: "https://example.org/"
+        )
+        let cookies = try await host.getCookies(targetId: target.id, urls: ["https://example.org/"])
+        #expect(cookies.count == 1)
+        #expect(cookies[0].name == "token")
+        #expect(cookies[0].value == "xyz")
+        try await host.deleteCookies(
+            targetId: target.id,
+            name: "token",
+            url: "https://example.org/",
+            domain: nil,
+            path: nil
+        )
+        #expect(try await host.getCookies(targetId: target.id, urls: nil).isEmpty)
+
+        // Give console forwarder a brief moment to emit console.log('ready').
+        try await Task.sleep(for: .milliseconds(30))
+        await host.closeBrowser()
+
+        let events = await collector.value
+        #expect(events.contains(where: { if case .targetCreated = $0 { true } else { false } }))
+        #expect(events.contains(where: { if case .navigationStarted = $0 { true } else { false } }))
+        #expect(events.contains(where: { if case .frameNavigated = $0 { true } else { false } }))
+        #expect(events.contains(where: { if case .domContentLoaded = $0 { true } else { false } }))
+        #expect(events.contains(where: { if case .loadEventFired = $0 { true } else { false } }))
+        #expect(events.contains(where: { if case .executionContextCreated = $0 { true } else { false } }))
+        #expect(
+            events.contains(where: {
+                if case .consoleMessage(_, let msg) = $0 { return msg.text == "ready" }
+                return false
+            })
+        )
+        #expect(events.contains(where: { if case .dialogOpening = $0 { true } else { false } }))
+        #expect(events.contains(where: { if case .dialogClosed = $0 { true } else { false } }))
+        #expect(events.contains(where: { if case .targetDestroyed = $0 { true } else { false } }))
+    }
+
+    @Test func pluggableAXTreeProviderOverridesFallback() async throws {
+        let host = HeadlessBrowserHost(axTreeProvider: { _, _, frameId in
+            [
+                AutomationAXNode(
+                    nodeId: "custom-1",
+                    role: "RootWebArea",
+                    name: "CustomAX",
+                    frameId: frameId
+                )
+            ]
+        })
+        defer { Task { await host.closeBrowser() } }
+
+        let target = try await host.createTarget(
+            url: "data:text/html,<p>Hi</p>",
+            width: 400,
+            height: 300,
+            userContextId: nil
+        )
+        let tree = try await host.getFullAXTree(targetId: target.id, depth: nil, frameId: nil)
+        #expect(tree.count == 1)
+        #expect(tree[0].nodeId == "custom-1")
+        #expect(tree[0].name == "CustomAX")
+    }
+}
