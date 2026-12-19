@@ -43,6 +43,7 @@ public struct Response: Sendable {
     package fileprivate(set) var redirected = false
     package fileprivate(set) var crossedOrigin = false
     package fileprivate(set) var isCORS = false
+    package fileprivate(set) var referrer: String?
     package fileprivate(set) var headers: [String: [String]]
 
     public init(
@@ -652,6 +653,7 @@ public actor BrowserSession {
                 guard let redirected = redirectURL(from: http, relativeTo: current) else {
                     response.redirected = redirects > 0
                     response.crossedOrigin = crossedOrigin
+                    response.referrer = referer
                     if document, !awaitingDecision {
                         response.navigationTiming = NavigationFetchTiming(
                             restart: restartTime,

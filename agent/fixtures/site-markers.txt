@@ -31,3 +31,4 @@ dev-null.sh
 chatflow.no
 norgeibilder.no
 linkedin.com
+kart.finn.no

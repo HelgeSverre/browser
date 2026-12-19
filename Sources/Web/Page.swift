@@ -60,6 +60,7 @@ public final class Page {
     package private(set) var hasHostRuntimeFailure = false
     package private(set) var console = PageConsole()
     private(set) var documentNetwork: DocumentNetwork?
+    private(set) var documentReferrer = ""
     private var runtimeFailures: [PageDiagnostic.RuntimeFailure] = []
     let authorSheets: DocumentStyleSheets
     public var styles: String { authorSheets.current.text }
@@ -963,6 +964,7 @@ public final class Page {
                 screen: screen,
                 policyHeaders: response.headerValues(for: "Content-Security-Policy"),
                 referrerHeaders: response.headerValues(for: "Referrer-Policy"),
+                referrer: response.referrer ?? "",
                 embedderPolicy: response.headerValues(for: "Cross-Origin-Embedder-Policy").first,
                 network: network,
                 preview: preview,
@@ -984,6 +986,7 @@ public final class Page {
         screen: ScreenMetrics?,
         policyHeaders: [String],
         referrerHeaders: [String],
+        referrer: String = "",
         embedderPolicy: String?,
         network: DocumentNetwork,
         preview: LoadingPreview? = nil,
@@ -994,6 +997,7 @@ public final class Page {
     ) async throws {
         close()
         documentNetwork = network
+        documentReferrer = referrer
         // Headless renders use the initial output canvas as a fixed virtual display.
         screenMetrics = screen ?? ScreenMetrics(size: viewport?.size ?? .zero)
         displayPreferences = network.clientHints.preferences
@@ -1380,6 +1384,7 @@ public final class Page {
             authorSheets: authorSheets,
             url: url,
             location: location,
+            referrer: documentReferrer,
             policy: policy,
             now: frameClock,
             timeOrigin: timeOrigin,

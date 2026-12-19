@@ -697,4 +697,123 @@ import Web
         #expect(page.diagnostics.isEmpty)
         #expect(page.title == "[object HTMLMetaElement]")
     }
+
+    @Test func domImplementationHasFeatureAlwaysReturnsTrueAndChecksReceiver() async throws {
+        let page = Page(
+            html: """
+                <script>
+                  const impl = document.implementation;
+                  const method = DOMImplementation.prototype.hasFeature;
+                  const xmlImpl = impl.createDocument(null, "root").implementation;
+                  const htmlImpl = impl.createHTMLDocument("t").implementation;
+                  const invalid = [Object.create(DOMImplementation.prototype), {}, null].every(target => {
+                    try { method.call(target); return false; } catch (error) { return error instanceof TypeError; }
+                  });
+                  if (method === impl.hasFeature && method.length === 0 &&
+                      impl.hasFeature() === true &&
+                      impl.hasFeature("HTML", "2.0") === true &&
+                      impl.hasFeature("Nonexistent", "99") === true &&
+                      xmlImpl.hasFeature("SVG", "1.1") === true &&
+                      htmlImpl.hasFeature() === true &&
+                      invalid) {
+                    document.title = "ok";
+                  }
+                </script>
+                """,
+            url: url
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "ok")
+    }
+
+    @Test func documentReferrerDefaultsToEmptyStringAndTracksNavigationReferrer() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [ReferrerEchoProtocol.self]
+        let session = BrowserSession(configuration: config)
+        let parentURL = URL(string: "https://origin.example.test/start?item=1#section")!
+        let html = """
+            <iframe id="same" src="https://origin.example.test/child"></iframe>
+            <iframe id="none" referrerpolicy="no-referrer" src="https://origin.example.test/child"></iframe>
+            <iframe id="narrow" src="https://origin.example.test/redirect"></iframe>
+            <script>
+              const descriptor = Object.getOwnPropertyDescriptor(Document.prototype, "referrer");
+              const bad = [Object.create(Document.prototype), {}, null].every(target => {
+                try { descriptor.get.call(target); return false; } catch (error) { return error instanceof TypeError; }
+              });
+              const detached = [
+                document.implementation.createHTMLDocument("d").referrer,
+                document.implementation.createDocument(null, "root").referrer,
+                new DOMParser().parseFromString("<p></p>", "text/html").referrer,
+                Document.parseHTMLUnsafe("<p></p>").referrer
+              ];
+              addEventListener("load", () => {
+                const sameDoc = document.getElementById("same").contentDocument;
+                const noneDoc = document.getElementById("none").contentDocument;
+                const narrowDoc = document.getElementById("narrow").contentDocument;
+                const sameSent = sameDoc.body.dataset.sent;
+                const noneSent = noneDoc.body.dataset.sent;
+                const narrowSent = narrowDoc.body.dataset.sent;
+                document.title = [
+                  typeof descriptor.get === "function" && descriptor.set === undefined,
+                  bad,
+                  document.referrer === "",
+                  detached.every(value => value === ""),
+                  sameDoc.referrer === "https://origin.example.test/start?item=1" &&
+                    sameDoc.referrer === sameSent &&
+                    sameDoc.body.dataset.own === sameSent,
+                  noneDoc.referrer === "" && noneSent === "" && noneDoc.body.dataset.own === "",
+                  narrowDoc.referrer === "" && narrowSent === "" && narrowDoc.body.dataset.own === ""
+                ].join(",");
+              });
+            </script>
+            """
+        let page = Page(html: html, url: parentURL)
+        try await page.prepare(session: session)
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "true,true,true,true,true,true,true")
+    }
+}
+
+private final class ReferrerEchoProtocol: URLProtocol, @unchecked Sendable {
+    override class func canInit(with request: URLRequest) -> Bool {
+        request.url?.host == "origin.example.test"
+    }
+
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        guard let url = request.url else { return }
+        let status: Int
+        var headers = ["Content-Type": "text/html"]
+        let body: Data
+        if url.path == "/redirect" {
+            status = 302
+            headers["Location"] = "https://origin.example.test/child"
+            headers["Referrer-Policy"] = "no-referrer"
+            body = Data()
+        } else {
+            status = 200
+            let sent = request.value(forHTTPHeaderField: "Referer") ?? ""
+            body = Data(
+                """
+                <!doctype html><html><body data-sent="\(sent)">\
+                <script>document.body.dataset.own = document.referrer;</script></body></html>
+                """.utf8
+            )
+        }
+        guard
+            let response = HTTPURLResponse(
+                url: url,
+                statusCode: status,
+                httpVersion: "HTTP/1.1",
+                headerFields: headers
+            )
+        else { return }
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        if !body.isEmpty { client?.urlProtocol(self, didLoad: body) }
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() {}
 }

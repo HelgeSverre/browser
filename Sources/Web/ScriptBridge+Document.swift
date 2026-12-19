@@ -68,7 +68,12 @@ extension ScriptBridge {
         framePage: Page?
     ) {
         let instance = context.makeHostObject(prototype: nodeInterfaces.implementation)
-        instance.hostState = DocumentImplementation(document: node, origin: origin, address: address)
+        instance.hostState = DocumentImplementation(
+            document: node,
+            origin: origin,
+            address: address,
+            referrer: node === document ? documentReferrer : (framePage?.documentReferrer ?? "")
+        )
         implementation[object] = .object(instance)
         // A retained implementation can expose the same wrapper via a new doctype's ownerDocument.
         JSHostSlot("associated document")[instance] = .object(object)
@@ -149,6 +154,15 @@ extension ScriptBridge {
                 throw JSError.type("Expected a Document")
             }
             return value
+        }
+        prototype.getter("referrer") { [implementation] receiver in
+            guard case .object(let object) = receiver,
+                case .object(let instance) = implementation[object],
+                let state = instance.hostState as? DocumentImplementation
+            else {
+                throw JSError.type("Expected a Document")
+            }
+            return .string(state.referrer)
         }
         prototype.getter("doctype") { [weak self] receiver in
             guard let self else { return .undefined }

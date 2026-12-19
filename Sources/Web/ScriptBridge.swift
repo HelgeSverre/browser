@@ -97,6 +97,7 @@ final class ScriptBridge {
     let screen: ScriptScreen
     let visualViewportTarget = DOMEventTarget()
     var documentHidden = false
+    let documentReferrer: String
     var titleChanged = false
     let windowTarget: DOMEventTarget
     var window: JSObject { context.globalObject }
@@ -172,6 +173,7 @@ final class ScriptBridge {
         authorSheets: DocumentStyleSheets,
         url: URL,
         location: DocumentLocation? = nil,
+        referrer: String = "",
         policy: ScriptPolicy,
         now: @escaping @Sendable () -> ContinuousClock.Instant,
         timeOrigin: ContinuousClock.Instant? = nil,
@@ -202,6 +204,7 @@ final class ScriptBridge {
         self.computedStyle = computedStyle
         let location = location ?? DocumentLocation(url: url)
         self.location = location
+        documentReferrer = referrer
         datasetPrototype = context.installHostInterface("DOMStringMap")
         rectangles = RectangleInterfaces(context)
         ruleInterfaces = RuleInterfaces(context)
