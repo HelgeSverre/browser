@@ -18,6 +18,7 @@ final class EventInterfaces {
     private let detail = JSHostSlot("detail")
     private let timeStamp = JSHostSlot("timeStamp")
     private let target = JSHostSlot("target")
+    let controllerSignalSlot = JSHostSlot("signal")
     private let messageFields: MessageEventFields
     private(set) lazy var ports = MessagePorts(context: context, events: self)
     private let uiFields = UIEventFields()
@@ -57,6 +58,7 @@ final class EventInterfaces {
 
     private(set) lazy var eventPrototype = installEvent("Event")
     private lazy var uiPrototype = installEvent("UIEvent")
+    private lazy var focusPrototype = installEvent("FocusEvent")
     private lazy var compositionPrototype = installEvent("CompositionEvent")
     private lazy var keyboardPrototype = installEvent("KeyboardEvent")
     private lazy var inputPrototype = installEvent("InputEvent")
@@ -78,6 +80,7 @@ final class EventInterfaces {
     private lazy var animationPrototype = installEvent("AnimationEvent")
     private lazy var transitionPrototype = installEvent("TransitionEvent")
     private lazy var animationPlaybackPrototype = installEvent("AnimationPlaybackEvent")
+    private lazy var mediaQueryListPrototype = installEvent("MediaQueryListEvent")
     private lazy var webGLContextPrototype = installEvent("WebGLContextEvent")
     private(set) lazy var targetPrototype = installTarget()
     private(set) lazy var signalPrototype = ScriptAbortSignal.install(in: context, events: self)
@@ -137,6 +140,7 @@ final class EventInterfaces {
             _ = storagePrototype
             _ = transferPrototype
             _ = clipboardPrototype
+            _ = focusPrototype
             _ = compositionPrototype
             _ = keyboardPrototype
             _ = inputPrototype
@@ -146,6 +150,7 @@ final class EventInterfaces {
             _ = animationPrototype
             _ = transitionPrototype
             _ = animationPlaybackPrototype
+            _ = mediaQueryListPrototype
             _ = webGLContextPrototype
         }
     }
@@ -188,6 +193,7 @@ final class EventInterfaces {
     }
 
     private func nativeUIPrototype(for event: DOMEvent) -> JSObject? {
+        if event.isFocusEvent { return focusPrototype }
         if event.compositionData != nil { return compositionPrototype }
         if event.keyboard != nil { return keyboardPrototype }
         if event.input != nil { return inputPrototype }
@@ -211,6 +217,8 @@ final class EventInterfaces {
                 transitionPrototype
             } else if event.animationPlayback != nil {
                 animationPlaybackPrototype
+            } else if event.mediaQueryList != nil {
+                mediaQueryListPrototype
             } else if event.clipboardData != nil {
                 clipboardPrototype
             } else {
@@ -232,7 +240,7 @@ final class EventInterfaces {
         }
         bind(object, to: event, created: event.created)
         event.retainDuringDispatch(object)
-        if ui == nil { installNativeProperties(object, event) }
+        if ui == nil && event.mediaQueryList == nil { installNativeProperties(object, event) }
         return object
     }
 
@@ -513,7 +521,8 @@ final class EventInterfaces {
         let custom = name == "CustomEvent"
         let message = name == "MessageEvent"
         let storage = name == "StorageEvent"
-        let inheritsUI = ["InputEvent", "MouseEvent", "CompositionEvent", "KeyboardEvent"].contains(name)
+        let inheritsUI = ["FocusEvent", "InputEvent", "MouseEvent", "CompositionEvent", "KeyboardEvent"]
+            .contains(name)
         let inheritsMouse = name == "PointerEvent" || name == "WheelEvent"
         let ui = inheritsUI || name == "UIEvent" || inheritsMouse
         let parent =
@@ -663,6 +672,12 @@ final class EventInterfaces {
                     timelineTime: nullableTime("timelineTime")
                 )
             }
+            if name == "MediaQueryListEvent" {
+                event.mediaQueryList = try MediaQueryListEventDetails(
+                    media: context.eventString(member("media")),
+                    matches: member("matches").isTruthy
+                )
+            }
             if name == "WebGLContextEvent" {
                 webGLStatusMessage.slot[object] = .string(try context.eventString(member("statusMessage")))
             }
@@ -670,6 +685,8 @@ final class EventInterfaces {
         }
         if ui {
             switch name {
+            case "FocusEvent":
+                uiFields.installFocus(on: interface) { [weak self] in self?.wrapNode($0) ?? .null }
             case "InputEvent": uiFields.installInput(on: interface, in: context)
             case "MouseEvent":
                 uiFields.installMouse(
@@ -721,6 +738,17 @@ final class EventInterfaces {
             }
             interface.getter("currentTime") { try details($0).currentTime.map(JSValue.number) ?? .null }
             interface.getter("timelineTime") { try details($0).timelineTime.map(JSValue.number) ?? .null }
+            return interface.prototype
+        }
+        if name == "MediaQueryListEvent" {
+            func details(_ receiver: JSValue) throws -> MediaQueryListEventDetails {
+                guard case .object(let object) = receiver,
+                    let details = (object.hostState as? DOMEvent)?.mediaQueryList
+                else { throw JSError.type("Expected a MediaQueryListEvent") }
+                return details
+            }
+            interface.getter("media") { .string(try details($0).media) }
+            interface.getter("matches") { .boolean(try details($0).matches) }
             return interface.prototype
         }
         if name == "SubmitEvent" {

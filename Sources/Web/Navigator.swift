@@ -15,6 +15,7 @@ enum Navigator: String {
     @discardableResult
     func install(
         in context: JSContext,
+        events: EventInterfaces,
         timers: ScriptTimers,
         activation: WindowActivation?,
         isSecureContext: Bool,
@@ -83,9 +84,19 @@ enum Navigator: String {
                 timers: timers,
                 allowsHighEntropyValues: allowsHighEntropyValues
             )
+            let permissions = ScriptPermissions.install(in: context, events: events)
+            attribute("permissions") { .object(permissions) }
             if isSecureContext {
                 attribute("userAgentData") { try data.get() }
                 attribute("deviceMemory") { .number(ClientHintPreferences.deviceMemory) }
+                let locks = ScriptLocks.install(in: context, events: events, timers: timers)
+                attribute("locks") { .object(locks) }
+                let storage = ScriptStorageManager.install(
+                    in: context,
+                    events: events,
+                    isWindow: self == .window
+                )
+                attribute("storage") { .object(storage) }
             }
             guard self == .window else { return }
             // Gecko navigator compatibility mode matches the empty vendor and product token.

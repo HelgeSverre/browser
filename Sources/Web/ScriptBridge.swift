@@ -133,7 +133,6 @@ final class ScriptBridge {
         "animationstart", "animationiteration", "animationend", "animationcancel",
         "transitionrun", "transitionstart", "transitionend", "transitioncancel",
     ]
-    var mediaEvents: [ObjectIdentifier: (media: String, matches: Bool)] = [:]
     private var mediaQueryLists: [ScriptMediaQueryList] = []
     private var mediaUpdateQueued = false
     private var resizeFrom: CGSize?
@@ -701,7 +700,6 @@ final class ScriptBridge {
         scrollDeadline = nil
         eventListeners.removeAll()
         mediaQueryLists.removeAll()
-        mediaEvents.removeAll()
         if document.documentWindow === windowTarget {
             document.documentWindow = nil
             document.didAdoptElement = nil
@@ -791,8 +789,7 @@ final class ScriptBridge {
         }
         for list in changed {
             let event = DOMEvent(type: "change")
-            mediaEvents[ObjectIdentifier(event)] = (list.media, list.matches)
-            defer { mediaEvents.removeValue(forKey: ObjectIdentifier(event)) }
+            event.mediaQueryList = MediaQueryListEventDetails(media: list.media, matches: list.matches)
             do {
                 try list.target.dispatchEvent(event)
             } catch {

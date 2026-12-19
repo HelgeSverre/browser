@@ -17,6 +17,7 @@ struct ScriptPolicy: Sendable {
     private var attributeLists: [CSPSourceList] = []
     private var mediaLists: [CSPSourceList] = []
     private var connectionLists: [CSPSourceList] = []
+    private var connectionPolicies: [(policy: String, list: CSPSourceList)] = []
     private var styleLists: [CSPSourceList] = []
     private var fontLists: [CSPSourceList] = []
     private var imageLists: [CSPSourceList] = []
@@ -87,7 +88,9 @@ struct ScriptPolicy: Sendable {
             mediaLists.append(CSPSourceList(tokens: media))
         }
         if let connections = directives["connect-src"] ?? directives["default-src"] {
-            connectionLists.append(CSPSourceList(tokens: connections))
+            let list = CSPSourceList(tokens: connections)
+            connectionLists.append(list)
+            connectionPolicies.append((value, list))
         }
         if let styles = directives["style-src-elem"] ?? directives["style-src"] ?? directives["default-src"] {
             styleLists.append(CSPSourceList(tokens: styles))
@@ -183,6 +186,16 @@ struct ScriptPolicy: Sendable {
             (!opaqueOrigin || webSocket) && (!sameOriginOnly || matchesCSPOrigin(url, documentURL))
                 && connectionLists.allSatisfy { $0.allowsExternal(url, documentURL: documentURL) }
         }
+    }
+
+    func violatedConnectionPolicy(for url: URL, resolvedBlob: Bool = false) -> (
+        effectiveDirective: String, originalPolicy: String
+    )? {
+        for entry in connectionPolicies
+        where !entry.list.allowsExternal(url, documentURL: documentURL, resolvedBlob: resolvedBlob) {
+            return ("connect-src", entry.policy)
+        }
+        return nil
     }
 
     /// A resolved blob inherits its creator's origin, including opaque origins.

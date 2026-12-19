@@ -155,6 +155,19 @@ final class AttributeInterfaces {
         try AttributeView.from(receiver).document
     }
 
+    static func ownerElement(of receiver: JSValue) throws -> Node? {
+        try AttributeView.from(receiver).owner
+    }
+
+    static func adopt(_ receiver: JSValue, into document: Node, in bridge: ScriptBridge) throws {
+        let attr = try AttributeView.from(receiver)
+        if let owner = attr.owner {
+            bridge.changeAttribute(attr.name, on: owner, to: nil)
+            attr.owner = nil
+        }
+        attr.detachedDocument = document
+    }
+
     static func value(of receiver: JSValue) throws -> JSValue {
         .domString(try AttributeView.from(receiver).value)
     }

@@ -28,6 +28,15 @@ enum ScriptDataTransfer {
 
         let types = JSHostSlot("types")
         let revision = JSHostSlot("revision")
+        let files = JSHostSlot("files")
+        interface.getter("files") { [weak context] receiver in
+            let (object, _) = try require(receiver)
+            if let cached = files[object] { return cached }
+            guard let context else { throw JSError.host("DataTransfer realm closed") }
+            let list = JSValue.object(ScriptFileList.make([], in: context))
+            files[object] = list
+            return list
+        }
         interface.getter("types") { [weak context] receiver in
             let (object, store) = try require(receiver)
             if case .number(let version) = revision[object], version == Double(store.revision),

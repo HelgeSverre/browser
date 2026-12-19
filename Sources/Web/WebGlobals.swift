@@ -41,9 +41,12 @@ enum WebGlobals {
             clock: clock,
             isWindow: isWindow
         )
+        fetches.performance = performance
+        fetches.reporting = ReportingQueue(context: context, events: events, timers: timers)
         install(in: context, isSecureContext: isSecureContext)
         let navigator = (isWindow ? Navigator.window : Navigator.worker).install(
             in: context,
+            events: events,
             timers: timers,
             activation: activation,
             isSecureContext: isSecureContext,
@@ -58,6 +61,7 @@ enum WebGlobals {
         }
         TextEncodingStreams.install(in: context)
         ScriptAbortSignal.installTimeout(in: context, events: events, timers: timers)
+        ScriptScheduler.install(in: context, events: events, timers: timers)
         ScriptFileReader.install(in: context, events: events, timers: timers, isWindow: isWindow)
         ImageBitmap.install(in: context)
         timers.install(in: context)

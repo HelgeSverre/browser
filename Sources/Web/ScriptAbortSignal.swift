@@ -50,6 +50,9 @@ final class ScriptAbortSignal: ScriptEventTarget {
     private var algorithms: [any AbortAlgorithm] = [] {
         didSet { updateObservation() }
     }
+    var taskState: ScriptTaskSignal? {
+        didSet { updateObservation() }
+    }
     private(set) var reason: JSValue = .undefined
     var aborted: Bool {
         if case .undefined = reason { return false }
@@ -61,9 +64,12 @@ final class ScriptAbortSignal: ScriptEventTarget {
         listeners = events.listeners.forSingleTarget()
     }
 
-    private static func make(in context: JSContext, events: EventInterfaces) -> (JSObject, ScriptAbortSignal)
-    {
-        let object = context.makeHostObject(prototype: events.signalPrototype)
+    private static func make(
+        in context: JSContext,
+        events: EventInterfaces,
+        prototype: JSObject? = nil
+    ) -> (JSObject, ScriptAbortSignal) {
+        let object = context.makeHostObject(prototype: prototype ?? events.signalPrototype)
         let signal = ScriptAbortSignal(in: context, events: events)
         object.hostState = signal
         return (object, signal)
@@ -83,10 +89,17 @@ final class ScriptAbortSignal: ScriptEventTarget {
         for dependent in dependents { graph.visit(record: dependent) }
         algorithms.claimStorage()
         for algorithm in algorithms { graph.visit(record: algorithm) }
+        if let taskState { graph.visit(record: taskState) }
     }
 
     private func updateObservation() {
-        entry?.observed = listeners.observes("abort") || !algorithms.isEmpty
+        let taskObserved = taskState?.isObserved ?? false
+        entry?.observed = listeners.observes("abort") || !algorithms.isEmpty || taskObserved
+        taskState?.updateRetention(observed: taskObserved || listeners.observes("prioritychange"))
+    }
+
+    func ensureListenerObservation() {
+        listeners.didChange = { [weak self] in self?.updateObservation() }
     }
 
     private func observe(_ object: JSObject) -> Entry {
@@ -136,9 +149,10 @@ final class ScriptAbortSignal: ScriptEventTarget {
     static func dependent(
         on parents: [Parent],
         in context: JSContext,
-        events: EventInterfaces
+        events: EventInterfaces,
+        prototype: JSObject? = nil
     ) -> JSValue {
-        let (object, signal) = make(in: context, events: events)
+        let (object, signal) = make(in: context, events: events, prototype: prototype)
         if let aborted = parents.first(where: \.signal.aborted) {
             signal.reason = aborted.signal.reason
             return .object(object)
@@ -176,7 +190,15 @@ final class ScriptAbortSignal: ScriptEventTarget {
         try events.dispatch(DOMEvent(type: "abort"), on: object)
     }
 
-    private func abort(_ value: JSValue, object: JSObject, in context: JSContext, events: EventInterfaces)
+    static func makeTaskSignal(
+        in context: JSContext,
+        events: EventInterfaces,
+        prototype: JSObject
+    ) -> (JSObject, ScriptAbortSignal) {
+        make(in: context, events: events, prototype: prototype)
+    }
+
+    func abort(_ value: JSValue, object: JSObject, in context: JSContext, events: EventInterfaces)
         throws
     {
         guard !aborted else { return }
@@ -271,7 +293,7 @@ final class ScriptAbortSignal: ScriptEventTarget {
                 }
             )
         }
-        let slot = JSHostSlot("signal")
+        let slot = events.controllerSignalSlot
         let controller = context.installHostInterface("AbortController", length: 0) { object, _ in
             slot[object] = .object(try makeSignal(nil))
         }

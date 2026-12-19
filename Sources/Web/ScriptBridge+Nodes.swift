@@ -148,6 +148,92 @@ extension ScriptBridge {
             guard let node else { return receiver }
             return wrap(node.root(composed: composed))
         }
+        installNamespaceLookups(on: prototype)
+    }
+
+    /// WHATWG DOM §4.4 namespace lookup algorithms.
+    private func installNamespaceLookups(on prototype: JSHostInterface) {
+        func normalized(_ arguments: [JSValue], method: String, in context: JSContext) throws -> String? {
+            guard let value = arguments.first else {
+                throw JSError.type("Node.\(method) requires 1 argument")
+            }
+            switch value {
+            case .null, .undefined: return nil
+            default:
+                let string = try context.string(value)
+                return string.isEmpty ? nil : string
+            }
+        }
+
+        func effectiveElement(for node: Node) -> Node? {
+            if node.isElement { return node }
+            if node.tag == "#document" { return node.firstElementChild }
+            if node.tag == "#doctype" || node.isDocumentFragment { return nil }
+            return node.parent.flatMap { $0.isElement ? $0 : nil }
+        }
+
+        func locateNamespace(on node: Node?, prefix: String?) -> String? {
+            var current = node.flatMap(effectiveElement)
+            while let element = current {
+                if let uri = element.namespace.uri, element.prefix == prefix {
+                    return uri
+                }
+                for entry in element.attributeList.entries where entry.name.namespace == QualifiedName.xmlns {
+                    let matches =
+                        if let prefix {
+                            entry.name.prefix == "xmlns" && entry.name.localName == prefix
+                        } else {
+                            entry.name.prefix == nil && entry.name.localName == "xmlns"
+                        }
+                    if matches {
+                        return entry.value.isEmpty ? nil : entry.value
+                    }
+                }
+                current = element.parent.flatMap { $0.isElement ? $0 : nil }
+            }
+            return nil
+        }
+
+        func locatePrefix(on node: Node?, namespace: String) -> String? {
+            var current = node.flatMap(effectiveElement)
+            while let element = current {
+                if element.namespace.uri == namespace, let prefix = element.prefix {
+                    return prefix
+                }
+                for entry in element.attributeList.entries
+                where entry.name.prefix == "xmlns" && entry.value == namespace {
+                    return entry.name.localName
+                }
+                current = element.parent.flatMap { $0.isElement ? $0 : nil }
+            }
+            return nil
+        }
+
+        func lookupTarget(_ receiver: JSValue, in bridge: ScriptBridge) throws -> Node? {
+            if let node = try bridge.treeNode(from: receiver) { return node }
+            return try AttributeInterfaces.ownerElement(of: receiver)
+        }
+
+        prototype.method("lookupNamespaceURI", length: 1) { [weak self] receiver, arguments in
+            guard let self else { return .undefined }
+            let node = try lookupTarget(receiver, in: self)
+            let prefix = try normalized(arguments, method: "lookupNamespaceURI", in: self.context)
+            return locateNamespace(on: node, prefix: prefix).map(JSValue.string) ?? .null
+        }
+        prototype.method("lookupPrefix", length: 1) { [weak self] receiver, arguments in
+            guard let self else { return .undefined }
+            let node = try lookupTarget(receiver, in: self)
+            guard let namespace = try normalized(arguments, method: "lookupPrefix", in: self.context) else {
+                return .null
+            }
+            return locatePrefix(on: node, namespace: namespace).map(JSValue.string) ?? .null
+        }
+        prototype.method("isDefaultNamespace", length: 1) { [weak self] receiver, arguments in
+            guard let self else { return .undefined }
+            let node = try lookupTarget(receiver, in: self)
+            let namespace = try normalized(arguments, method: "isDefaultNamespace", in: self.context)
+            return .boolean(locateNamespace(on: node, prefix: nil) == namespace)
+        }
     }
 
     enum ParentNodeKind: UInt32 {
