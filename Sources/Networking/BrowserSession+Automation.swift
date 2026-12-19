@@ -208,6 +208,7 @@ extension CookieStore {
                 secure: secure,
                 httpOnly: cookie.httpOnly,
                 sameSite: SameSite(automationName: cookie.sameSite),
+                partitioned: false,
                 creationOrder: creationOrder
             )
         )

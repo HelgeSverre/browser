@@ -7,6 +7,7 @@ Work from a [GitHub issue](https://github.com/HelgeSverre/browser/issues) with a
 * Keep website captures and their assets outside Git. Place local comparisons in ignored `agent/output/sites/` or set `ACCEPTANCE_FIXTURES`. The [comparison plan](fixtures/acceptance.json) pins only metadata and manifest hashes. Use tiny self-authored, single-file examples for regressions. Never load reference pixels, recorded Chrome geometry or site-specific rules into the browser.
 * [Release procedure](release.md) covers tag checks and signing.
 * [Driving the built shell](qa/README.md) repeats the live run of the shell with real input: test pages, a local server and a driver for the accessibility tree, keys and the pointer.
+* [Remote browser automation](automation.md) documents `--remote-debugging-port`, `--headless`, CDP (`agent-browser`), and WebDriver BiDi (`browse`).
 
 ## Regression protocol
 
