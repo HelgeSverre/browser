@@ -24,7 +24,9 @@ extension ScriptFetches {
         )
         let headers = ScriptHeaders.install(in: context)
         installResponse(in: context, headers: headers, bodyPrototypes: bodyPrototypes, settings: settings)
-        ScriptRequest.install(
+        requestSettings = settings
+        defaultReferrerPolicy = referrerPolicy
+        requestPrototype = ScriptRequest.install(
             in: context,
             events: events,
             streams: streams,

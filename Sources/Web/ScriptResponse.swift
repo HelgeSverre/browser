@@ -5,6 +5,16 @@ import WebAssemblyBindings
 
 /// Realm-local Fetch response bindings shared by document and worker hosts.
 final class ScriptResponse {
+    struct Snapshot: Sendable {
+        let status: Int
+        let statusText: String
+        let type: String
+        let url: String
+        let redirected: Bool
+        let headers: ScriptHeaders.Snapshot
+        let body: Data?
+    }
+
     /// The filtered HTTP fields and body belong to the response, independently
     /// of any properties that script shadows on its wrapper.
     final class State: JSReferenceHolder {
@@ -147,6 +157,20 @@ final class ScriptResponse {
             }
         }
 
+        fileprivate init(snapshot: Snapshot) {
+            status = snapshot.status
+            statusText = snapshot.statusText
+            type = snapshot.type
+            url = snapshot.url
+            redirected = snapshot.redirected
+            headers = ScriptHeaders(snapshot: snapshot.headers)
+            if let body = snapshot.body {
+                content = .bytes(body)
+            } else {
+                content = .null
+            }
+        }
+
         /// Keep native reads (including streaming compilation) off the JS heap until
         /// script asks for a stream or cloning requires two independent branches.
         fileprivate func readable(using streams: ScriptStreams.Readable, in context: JSContext) throws
@@ -176,10 +200,31 @@ final class ScriptResponse {
 
         var ok: Bool { (200..<300).contains(status) }
         var contentType: String? { headers.get("content-type") }
+        var headerSnapshot: ScriptHeaders.Snapshot { headers.snapshot }
+        var hasBody: Bool {
+            if case .null = content { return false }
+            return true
+        }
+        var isLocked: Bool {
+            if case .readable(let body) = content { return body.stream.reader != nil }
+            return false
+        }
         var isUsed: Bool {
             if case .used = content { return true }
             if case .readable(let body) = content { return body.stream.disturbed }
             return false
+        }
+
+        func snapshot(body: Data?) -> Snapshot {
+            Snapshot(
+                status: status,
+                statusText: statusText,
+                type: type,
+                url: url,
+                redirected: redirected,
+                headers: headers.snapshot,
+                body: body
+            )
         }
 
         func consume(
@@ -324,6 +369,12 @@ final class ScriptResponse {
     ) -> JSValue {
         let object = context.makeHostObject(prototype: prototype)
         object.hostState = State(response, body: body, fetches: fetches)
+        return .object(object)
+    }
+
+    func value(for snapshot: Snapshot, in context: JSContext) -> JSValue {
+        let object = context.makeHostObject(prototype: prototype)
+        object.hostState = State(snapshot: snapshot)
         return .object(object)
     }
 

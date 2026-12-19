@@ -166,6 +166,9 @@ final class ScriptFetches {
     private var active: [Int: Task<Void, Never>] = [:]
     private var consumers: [Int: Consumer] = [:]
     private var response: ScriptResponse?
+    var requestPrototype: JSObject?
+    var requestSettings: (() -> ScriptRequest.Settings)?
+    var defaultReferrerPolicy: ReferrerPolicy?
     var parseDocument: ((Data, String, URL) -> JSValue)?
     var blobURLs = BlobURLStore.Environment()
     var now: @Sendable () -> ContinuousClock.Instant = { .now }
@@ -217,6 +220,53 @@ final class ScriptFetches {
             headers: headers,
             bodyPrototypes: bodyPrototypes,
             settings: settings
+        )
+    }
+
+    func makeResponseValue(for snapshot: ScriptResponse.Snapshot, in context: JSContext) throws -> JSValue {
+        guard let response else { throw JSError.host("Response realm is not initialized") }
+        return response.value(for: snapshot, in: context)
+    }
+
+    func makeRequestValue(for snapshot: ScriptRequest.Snapshot, in context: JSContext) throws -> JSValue {
+        guard let requestPrototype, let events else {
+            throw JSError.host("Request realm is not initialized")
+        }
+        return ScriptRequest.makeValue(
+            for: snapshot,
+            prototype: requestPrototype,
+            in: context,
+            events: events
+        )
+    }
+
+    func resolveRequest(_ input: JSValue, in context: JSContext) throws -> ScriptRequest {
+        if let existing = try? ScriptRequest.require(input) { return existing }
+        return try convertRequest(input, in: context)
+    }
+
+    func convertRequest(_ input: JSValue, in context: JSContext) throws -> ScriptRequest {
+        guard let events, let streams, let requestSettings else {
+            throw JSError.host("Fetch realm is not initialized")
+        }
+        return try ScriptRequest(
+            [input],
+            in: context,
+            events: events,
+            streams: streams,
+            settings: requestSettings
+        )
+    }
+
+    func startRequest(_ request: ScriptRequest, promise: JSHostPromise, in context: JSContext) throws {
+        guard let requestSettings else { throw JSError.host("Fetch realm is not initialized") }
+        let environment = requestSettings()
+        try request.start(
+            promise,
+            with: self,
+            in: context,
+            settings: environment,
+            defaultPolicy: defaultReferrerPolicy ?? environment.policy.referrerPolicy
         )
     }
 

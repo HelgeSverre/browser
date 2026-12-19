@@ -4,7 +4,15 @@ import Networking
 
 /// The native Fetch header list and its Web IDL mutation guard.
 final class ScriptHeaders {
-    enum Guard { case none, immutable, response, request, noCORS }
+    enum Guard: Sendable { case none, immutable, response, request, noCORS }
+    struct Snapshot: Sendable {
+        let fields: [String: [String]]
+        let guardKind: Guard
+
+        func get(_ name: String) -> String? {
+            fields[name.lowercased()]?.joined(separator: ", ")
+        }
+    }
     private typealias Pair = (name: String, value: String)
     private var ordered: [Pair]?
     private var fields: [String: [String]] {
@@ -16,6 +24,22 @@ final class ScriptHeaders {
     init(network fields: [String: [String]]) {
         self.fields = fields
         guardKind = .immutable
+    }
+
+    var snapshot: Snapshot { Snapshot(fields: fields, guardKind: guardKind) }
+
+    init(snapshot: Snapshot) {
+        fields = snapshot.fields
+        guardKind = snapshot.guardKind
+        if guardKind == .request || guardKind == .noCORS {
+            for (name, values) in fields {
+                for value in values {
+                    if let header = FetchHeader(name: name, value: value) {
+                        author.combine(header)
+                    }
+                }
+            }
+        }
     }
 
     init(copying original: ScriptHeaders) {

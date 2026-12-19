@@ -5,6 +5,12 @@ import Networking
 /// The Fetch request belongs to the realm. Only its validated transport fields
 /// are passed to the network session, never script-visible wrapper properties.
 final class ScriptRequest: JSReferenceHolder {
+    struct Snapshot: Sendable {
+        let url: String
+        let method: String
+        let headers: ScriptHeaders.Snapshot
+    }
+
     typealias Settings = (client: URL, base: () -> URLRecord?, policy: ScriptPolicy)
 
     private struct Options {
@@ -40,12 +46,16 @@ final class ScriptRequest: JSReferenceHolder {
         return record
     }
 
-    private static func require(_ receiver: JSValue) throws -> ScriptRequest {
+    static func require(_ receiver: JSValue) throws -> ScriptRequest {
         guard case .object(let object) = receiver, let request = object.hostState as? ScriptRequest else {
             throw JSError.type("Expected a Request")
         }
         return request
     }
+
+    var requestURL: String { url }
+    var requestMethod: String { options.method }
+    var snapshot: Snapshot { Snapshot(url: url, method: options.method, headers: headers.snapshot) }
 
     private struct RequestInit {
         let input: JSValue
@@ -200,6 +210,30 @@ final class ScriptRequest: JSReferenceHolder {
         }
     }
 
+    private init(snapshot: Snapshot, in context: JSContext, events: EventInterfaces) {
+        url = snapshot.url
+        blob = nil
+        var options = Options()
+        options.method = snapshot.method
+        self.options = options
+        headers = ScriptHeaders(snapshot: snapshot.headers)
+        signal = ScriptAbortSignal.dependent(on: [], in: context, events: events)
+        body = nil
+        bytes = nil
+    }
+
+    static func makeValue(
+        for snapshot: Snapshot,
+        prototype: JSObject,
+        in context: JSContext,
+        events: EventInterfaces
+    ) -> JSValue {
+        let object = context.makeHostObject(prototype: prototype)
+        object.hostState = ScriptRequest(snapshot: snapshot, in: context, events: events)
+        return .object(object)
+    }
+
+    @discardableResult
     static func install(
         in context: JSContext,
         events: EventInterfaces,
@@ -207,7 +241,7 @@ final class ScriptRequest: JSReferenceHolder {
         headers: JSObject,
         bodyPrototypes: ScriptBlob.Prototypes,
         settings: @escaping () -> Settings
-    ) {
+    ) -> JSObject {
         let make = {
             [weak context, weak events] (arguments: [JSValue], cloning: Bool) throws -> ScriptRequest in
             guard let context, let events else { throw JSError.host("Request realm closed") }
@@ -274,6 +308,7 @@ final class ScriptRequest: JSReferenceHolder {
             try body.consume { try complete($0, headers.get("content-type")) }
             request.bytes = nil
         }
+        return prototype
     }
 
     func start(
