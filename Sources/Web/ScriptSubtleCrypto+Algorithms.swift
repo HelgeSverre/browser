@@ -36,13 +36,23 @@ enum CryptoHash: String, Sendable {
     case sha512 = "SHA-512"
 
     init?(caseInsensitive name: String) {
-        switch name.lowercased() {
+        switch Self.asciiLowercased(name) {
         case "sha-1": self = .sha1
         case "sha-256": self = .sha256
         case "sha-384": self = .sha384
         case "sha-512": self = .sha512
         default: return nil
         }
+    }
+
+    static func asciiLowercased(_ value: String) -> String {
+        String(
+            value.unicodeScalars.map { scalar in
+                scalar.value >= 0x41 && scalar.value <= 0x5A
+                    ? Character(Unicode.Scalar(scalar.value + 0x20)!)
+                    : Character(scalar)
+            }
+        )
     }
 
     var byteLength: Int {
@@ -869,8 +879,7 @@ enum CryptoRSA {
             kSecAttrKeyType as String: kSecAttrKeyTypeRSA,
             kSecAttrKeySizeInBits as String: modulusLength,
         ]
-        var error: Unmanaged<CFError>?
-        guard let privateKey = SecKeyCreateRandomKey(attrs as CFDictionary, &error),
+        guard let privateKey = SecKeyCreateRandomKey(attrs as CFDictionary, nil),
             let publicKey = SecKeyCopyPublicKey(privateKey)
         else {
             throw SubtleCryptoError.operation("RSA key generation failed")
@@ -889,8 +898,7 @@ enum CryptoRSA {
             kSecAttrKeyClass as String: kSecAttrKeyClassPublic,
             kSecAttrKeySizeInBits as String: modulusBits,
         ]
-        var error: Unmanaged<CFError>?
-        guard let key = SecKeyCreateWithData(Data(pkcs1) as CFData, attrs as CFDictionary, &error) else {
+        guard let key = SecKeyCreateWithData(Data(pkcs1) as CFData, attrs as CFDictionary, nil) else {
             throw SubtleCryptoError.data("Invalid RSA public key")
         }
         return (key, components.n, components.e)
@@ -909,8 +917,7 @@ enum CryptoRSA {
             kSecAttrKeyClass as String: kSecAttrKeyClassPrivate,
             kSecAttrKeySizeInBits as String: modulusBits,
         ]
-        var error: Unmanaged<CFError>?
-        guard let key = SecKeyCreateWithData(Data(pkcs1) as CFData, attrs as CFDictionary, &error),
+        guard let key = SecKeyCreateWithData(Data(pkcs1) as CFData, attrs as CFDictionary, nil),
             let pub = SecKeyCopyPublicKey(key)
         else {
             throw SubtleCryptoError.data("Invalid RSA private key")
@@ -919,8 +926,7 @@ enum CryptoRSA {
     }
 
     static func exportExternal(_ key: SecKey) throws -> [UInt8] {
-        var error: Unmanaged<CFError>?
-        guard let data = SecKeyCopyExternalRepresentation(key, &error) as Data? else {
+        guard let data = SecKeyCopyExternalRepresentation(key, nil) as Data? else {
             throw SubtleCryptoError.operation("Failed to export RSA key")
         }
         return [UInt8](data)
@@ -941,8 +947,7 @@ enum CryptoRSA {
             case .sha384: .rsaSignatureMessagePKCS1v15SHA384
             case .sha512: .rsaSignatureMessagePKCS1v15SHA512
             }
-        var error: Unmanaged<CFError>?
-        guard let sig = SecKeyCreateSignature(key, alg, Data(data) as CFData, &error) as Data? else {
+        guard let sig = SecKeyCreateSignature(key, alg, Data(data) as CFData, nil) as Data? else {
             throw SubtleCryptoError.operation("RSASSA-PKCS1-v1_5 signing failed")
         }
         return [UInt8](sig)
@@ -956,8 +961,7 @@ enum CryptoRSA {
             case .sha384: .rsaSignatureMessagePKCS1v15SHA384
             case .sha512: .rsaSignatureMessagePKCS1v15SHA512
             }
-        var error: Unmanaged<CFError>?
-        return SecKeyVerifySignature(key, alg, Data(data) as CFData, Data(signature) as CFData, &error)
+        return SecKeyVerifySignature(key, alg, Data(data) as CFData, Data(signature) as CFData, nil)
     }
 
     // RSA-PSS (RFC 8017)
@@ -976,8 +980,7 @@ enum CryptoRSA {
                 case .sha384: .rsaSignatureMessagePSSSHA384
                 case .sha512: .rsaSignatureMessagePSSSHA512
                 }
-            var error: Unmanaged<CFError>?
-            guard let sig = SecKeyCreateSignature(key, alg, Data(data) as CFData, &error) as Data? else {
+            guard let sig = SecKeyCreateSignature(key, alg, Data(data) as CFData, nil) as Data? else {
                 throw SubtleCryptoError.operation("RSA-PSS signing failed")
             }
             return [UInt8](sig)
@@ -988,9 +991,8 @@ enum CryptoRSA {
         if padded.count < k {
             padded = [UInt8](repeating: 0, count: k - padded.count) + padded
         }
-        var error: Unmanaged<CFError>?
         guard
-            let sig = SecKeyCreateDecryptedData(key, .rsaEncryptionRaw, Data(padded) as CFData, &error)
+            let sig = SecKeyCreateDecryptedData(key, .rsaEncryptionRaw, Data(padded) as CFData, nil)
                 as Data?
         else {
             throw SubtleCryptoError.operation("RSA-PSS signing failed")
@@ -1016,12 +1018,10 @@ enum CryptoRSA {
                 case .sha384: .rsaSignatureMessagePSSSHA384
                 case .sha512: .rsaSignatureMessagePSSSHA512
                 }
-            var error: Unmanaged<CFError>?
-            return SecKeyVerifySignature(key, alg, Data(data) as CFData, Data(signature) as CFData, &error)
+            return SecKeyVerifySignature(key, alg, Data(data) as CFData, Data(signature) as CFData, nil)
         }
-        var error: Unmanaged<CFError>?
         guard
-            let emData = SecKeyCreateEncryptedData(key, .rsaEncryptionRaw, Data(signature) as CFData, &error)
+            let emData = SecKeyCreateEncryptedData(key, .rsaEncryptionRaw, Data(signature) as CFData, nil)
                 as Data?
         else {
             return false
@@ -1120,9 +1120,8 @@ enum CryptoRSA {
                 case .sha384: .rsaEncryptionOAEPSHA384
                 case .sha512: .rsaEncryptionOAEPSHA512
                 }
-            var error: Unmanaged<CFError>?
             guard
-                let encrypted = SecKeyCreateEncryptedData(key, alg, Data(plaintext) as CFData, &error)
+                let encrypted = SecKeyCreateEncryptedData(key, alg, Data(plaintext) as CFData, nil)
                     as Data?
             else {
                 throw SubtleCryptoError.operation("RSA-OAEP encryption failed")
@@ -1145,9 +1144,8 @@ enum CryptoRSA {
         var maskedSeed = [UInt8](repeating: 0, count: hLen)
         for i in 0..<hLen { maskedSeed[i] = seed[i] ^ seedMask[i] }
         let em = [0x00] + maskedSeed + maskedDB
-        var error: Unmanaged<CFError>?
         guard
-            let encrypted = SecKeyCreateEncryptedData(key, .rsaEncryptionRaw, Data(em) as CFData, &error)
+            let encrypted = SecKeyCreateEncryptedData(key, .rsaEncryptionRaw, Data(em) as CFData, nil)
                 as Data?
         else {
             throw SubtleCryptoError.operation("RSA-OAEP encryption failed")
@@ -1174,9 +1172,8 @@ enum CryptoRSA {
                 case .sha384: .rsaEncryptionOAEPSHA384
                 case .sha512: .rsaEncryptionOAEPSHA512
                 }
-            var error: Unmanaged<CFError>?
             guard
-                let decrypted = SecKeyCreateDecryptedData(key, alg, Data(ciphertext) as CFData, &error)
+                let decrypted = SecKeyCreateDecryptedData(key, alg, Data(ciphertext) as CFData, nil)
                     as Data?
             else {
                 throw SubtleCryptoError.operation("RSA-OAEP decryption failed")
@@ -1187,9 +1184,8 @@ enum CryptoRSA {
         guard k >= 2 * hLen + 2 else {
             throw SubtleCryptoError.operation("RSA-OAEP decryption error")
         }
-        var error: Unmanaged<CFError>?
         guard
-            let emData = SecKeyCreateDecryptedData(key, .rsaEncryptionRaw, Data(ciphertext) as CFData, &error)
+            let emData = SecKeyCreateDecryptedData(key, .rsaEncryptionRaw, Data(ciphertext) as CFData, nil)
                 as Data?
         else {
             throw SubtleCryptoError.operation("RSA-OAEP decryption failed")

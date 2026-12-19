@@ -520,6 +520,23 @@ struct SubtleCryptoTests {
             // JWK validation errors
             await assertRejects(crypto.subtle.importKey("jwk", { kty: "RSA", k: "AA" }, { name: "AES-GCM" }, true, ["encrypt"]), "DataError", "wrong jwk kty");
             await assertRejects(crypto.subtle.importKey("jwk", { kty: "oct", k: "AAAAAAAAAAAAAAAAAAAAAA", ext: false }, { name: "AES-GCM" }, true, ["encrypt"]), "DataError", "jwk ext false");
+            await assertRejects(crypto.subtle.importKey("jwk", { kty: "oct", k: "AAAAAAAAAAAAAAAAAAAAAA", use: "other" }, { name: "AES-GCM" }, true, ["encrypt"]), "DataError", "jwk unknown use");
+            assertEq(SubtleCrypto.prototype.deriveBits.length, 2, "deriveBits length");
+            // Intrinsic JSON in wrapKey/unwrapKey("jwk") and DataError on malformed unwrapped JSON
+            const wrapper = await crypto.subtle.generateKey({ name: "AES-GCM", length: 128 }, true, ["encrypt", "wrapKey", "unwrapKey"]);
+            const target = await crypto.subtle.generateKey({ name: "HMAC", hash: "SHA-256" }, true, ["sign"]);
+            const iv = new Uint8Array(12);
+            const savedJSON = globalThis.JSON;
+            globalThis.JSON = null;
+            try {
+              const wrapped = await crypto.subtle.wrapKey("jwk", target, wrapper, { name: "AES-GCM", iv });
+              const unwrapped = await crypto.subtle.unwrapKey("jwk", wrapped, wrapper, { name: "AES-GCM", iv }, { name: "HMAC", hash: "SHA-256" }, true, ["sign"]);
+              assertEq(unwrapped.algorithm.name, "HMAC", "intrinsic JSON unwrap");
+              const badCipher = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, wrapper, bytes("not json"));
+              await assertRejects(crypto.subtle.unwrapKey("jwk", badCipher, wrapper, { name: "AES-GCM", iv }, { name: "HMAC", hash: "SHA-256" }, true, ["sign"]), "DataError", "malformed unwrapped JWK JSON");
+            } finally {
+              globalThis.JSON = savedJSON;
+            }
             """
         )
     }

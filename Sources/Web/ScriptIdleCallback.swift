@@ -135,6 +135,7 @@ final class ScriptIdleCallback {
 
     func cancelAll() {
         closed = true
+        deadlinePrototype = nil
         pending.removeAll()
         delivering.removeAll()
     }

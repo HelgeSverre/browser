@@ -144,7 +144,7 @@ enum ScriptSubtleCrypto {
                 _ in
                 try handleDecrypt(args, in: context)
             }
-            promiseMethod("deriveBits", length: 3, on: interface, context: context, keyProto: keyPrototype) {
+            promiseMethod("deriveBits", length: 2, on: interface, context: context, keyProto: keyPrototype) {
                 context,
                 args,
                 _ in
@@ -291,7 +291,7 @@ enum ScriptSubtleCrypto {
     // MARK: - Argument Parsing Helpers
 
     private static func canonicalAlgorithmName(_ raw: String) -> String? {
-        switch raw.lowercased() {
+        switch CryptoHash.asciiLowercased(raw) {
         case "sha-1": "SHA-1"
         case "sha-256": "SHA-256"
         case "sha-384": "SHA-384"
@@ -1681,12 +1681,10 @@ enum ScriptSubtleCrypto {
         let exportedValue = try exportKeyValue(format: format, key: key, in: context)
         let bytesToWrap: [UInt8]
         if format == "jwk" {
-            let json = try context.invokeMethod(
-                "stringify",
-                on: context.globalObject["JSON"] ?? .undefined,
-                arguments: [exportedValue]
-            )
-            bytesToWrap = Array(try context.string(json).utf8)
+            guard let json = try context.stringifyJSON(exportedValue) else {
+                throw SubtleCryptoError.operation("Failed to serialize JWK")
+            }
+            bytesToWrap = Array(json.utf8)
         } else {
             bytesToWrap = try context.copiedArrayBufferBytes(exportedValue)
         }
@@ -1750,11 +1748,11 @@ enum ScriptSubtleCrypto {
             guard let jsonText = String(bytes: unwrappedBytes, encoding: .utf8) else {
                 throw SubtleCryptoError.data("Unwrapped JWK is not valid UTF-8")
             }
-            keyDataValue = try context.invokeMethod(
-                "parse",
-                on: context.globalObject["JSON"] ?? .undefined,
-                arguments: [.string(jsonText)]
-            )
+            do {
+                keyDataValue = try context.parseJSON(jsonText)
+            } catch {
+                throw SubtleCryptoError.data("Unwrapped JWK is not valid JSON")
+            }
         } else {
             keyDataValue = try context.makeArrayBuffer(copying: unwrappedBytes)
         }
@@ -2483,6 +2481,8 @@ enum ScriptSubtleCrypto {
                 guard usages.allSatisfy({ validEnc.contains($0) }) else {
                     throw SubtleCryptoError.data("JWK 'use' is 'enc', incompatible with requested usages")
                 }
+            } else if !usages.isEmpty {
+                throw SubtleCryptoError.data("Unsupported JWK 'use' value '\(useStr)'")
             }
         }
         let opsVal = try context.property("key_ops", of: .object(jwk))

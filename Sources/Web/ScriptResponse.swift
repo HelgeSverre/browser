@@ -283,9 +283,6 @@ final class ScriptResponse {
                 guard let context, let prototype else { throw JSError.host("Context closed") }
                 guard let input = args.first else { throw JSError.type("Missing redirect URL") }
                 let urlText = try context.string(input)
-                guard let parsed = URLRecord.parse(urlText, base: settings().base()) else {
-                    throw JSError.type("Invalid redirect URL")
-                }
                 let code: Int
                 if let statusArg = args.dropFirst().first, case .undefined = statusArg {
                     code = 302
@@ -293,6 +290,9 @@ final class ScriptResponse {
                     code = Int(UInt16(truncatingIfNeeded: try context.int32(statusArg)))
                 } else {
                     code = 302
+                }
+                guard let parsed = URLRecord.parse(urlText, base: settings().base()) else {
+                    throw JSError.type("Invalid redirect URL")
                 }
                 guard [301, 302, 303, 307, 308].contains(code) else {
                     throw JSError.range("Invalid redirect status")
