@@ -7,11 +7,13 @@ final class DocumentImplementation {
     let document: Node
     let origin: HTTPOrigin?
     let address: String
+    let referrer: String
 
-    init(document: Node, origin: HTTPOrigin?, address: String) {
+    init(document: Node, origin: HTTPOrigin?, address: String, referrer: String = "") {
         self.document = document
         self.origin = origin
         self.address = address
+        self.referrer = referrer
     }
 
     static func from(_ value: JSValue) throws -> DocumentImplementation {
@@ -31,6 +33,10 @@ extension ScriptBridge {
     }
 
     func installDOMImplementation(_ interface: JSHostInterface) {
+        interface.method("hasFeature", length: 0) { receiver, _ in
+            _ = try DocumentImplementation.from(receiver)
+            return .boolean(true)
+        }
         interface.method("createHTMLDocument", length: 0) { [weak self] receiver, arguments in
             guard let self else { return .undefined }
             let creator = try DocumentImplementation.from(receiver)
