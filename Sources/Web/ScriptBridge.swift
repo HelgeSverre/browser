@@ -90,6 +90,7 @@ final class ScriptBridge {
     private var currentScript: Node?
     let events: EventInterfaces
     let animations: ScriptAnimations
+    weak var timeline: DocumentTimeline?
     var eventListeners: ScriptEventListeners { events.listeners }
 
     var observesAnimationLifecycleEvents: Bool {
@@ -192,6 +193,7 @@ final class ScriptBridge {
         if windowDocument == nil { self.windowDocument.window.activate(self.windowDocument) }
 
         events = EventInterfaces(context: context, clock: clock)
+        self.timeline = timeline
         animations = ScriptAnimations(context: context, events: events, clock: clock, timeline: timeline)
         history = ScriptHistory(location: location, context: context, events: events, now: now)
         let shared = WebGlobals.installShared(

@@ -1,4 +1,5 @@
 import Foundation
+import Layout
 import Networking
 
 extension Page {
@@ -11,8 +12,31 @@ extension Page {
         session: BrowserSession = BrowserSession(),
         isolation: isolated (any Actor)? = #isolation
     ) async throws {
+        var layout: LayoutEngine?
+        func syncLayout(applying update: TaskUpdate? = nil) {
+            guard let viewport = clientGeometry?.viewport else { return }
+            if let update {
+                _ = update.applyLayout(to: &layout)
+            }
+            if layout == nil {
+                layout = makeLayout(
+                    viewport: viewport.size,
+                    scale: viewport.scale,
+                    scrollbarStyle: viewport.scrollbarStyle
+                )
+            }
+        }
+        if duration != nil {
+            syncLayout()
+        }
         for source in scripts {
-            _ = try await evaluateConsole(source, in: console, session: session, isolation: isolation)
+            let update = try await evaluateConsole(
+                source,
+                in: console,
+                session: session,
+                isolation: isolation
+            )
+            if duration != nil { syncLayout(applying: update) }
         }
         guard let duration else { return }
         let clock = ContinuousClock()
@@ -23,7 +47,8 @@ extension Page {
             try Task.checkCancellation()
             let (deadline, _) = observeTasks(wake)
             if let deadline, deadline <= clock.now {
-                _ = try await runDueTask(session: session, isolation: isolation)
+                let update = try await runDueTask(session: session, isolation: isolation)
+                syncLayout(applying: update)
                 continue
             }
             let poll = clock.now + .milliseconds(10)

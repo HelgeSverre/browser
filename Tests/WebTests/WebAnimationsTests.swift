@@ -263,7 +263,9 @@ import Testing
                 <script>
                   const sheet = document.styleSheets[0];
                   const kf = sheet.cssRules[0];
-                  const initialKeys = Array.from({ length: kf.cssRules.length }, (_, i) => kf.cssRules[i].keyText);
+                  const spreadRules = [...sheet.cssRules];
+                  const spreadKeyframes = [...kf.cssRules];
+                  const initialKeys = spreadKeyframes.map(r => r.keyText);
                   const foundFrom = kf.findRule("from");
                   const found0 = kf.findRule("0%");
                   const found50 = kf.findRule("50%");
@@ -294,6 +296,8 @@ import Testing
                   const inserted = sheet.cssRules[insertedIndex];
 
                   if (kf instanceof CSSKeyframesRule && kf instanceof CSSRule &&
+                      spreadRules.length === 1 && spreadRules[0] === kf &&
+                      spreadKeyframes.length === 3 &&
                       kf.type === CSSRule.KEYFRAMES_RULE && CSSRule.KEYFRAMES_RULE === 7 &&
                       CSSRule.KEYFRAME_RULE === 8 &&
                       foundFrom instanceof CSSKeyframeRule && foundFrom instanceof CSSRule &&
@@ -519,5 +523,68 @@ import Testing
         try await page.prepare(session: session, now: { clock.withLock { $0 } })
         #expect(page.diagnostics.isEmpty)
         #expect(page.title == "ok")
+    }
+
+    @Test func percentageTransformAnimationResolvesReferenceBoxBeforeGeometryRead() async throws {
+        let start = ContinuousClock.now
+        let clock = Mutex(start)
+        let page = Page(
+            html: """
+                <style>
+                  @keyframes shift {
+                    from { transform: translate(0%, 0%); }
+                    to { transform: translate(100%, 100%); }
+                  }
+                  #box { width: 50px; height: 25px; animation: shift 1s linear -0.5s paused; }
+                </style>
+                <div id="box"></div>
+                <script>
+                  document.title = getComputedStyle(document.getElementById("box")).transform;
+                </script>
+                """,
+            url: url
+        )
+        defer { page.close() }
+        try await page.prepare(
+            session: BrowserSession(),
+            viewport: LayoutViewport(size: CGSize(width: 200, height: 100)),
+            now: { clock.withLock { $0 } }
+        )
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "matrix(1, 0, 0, 1, 25, 12.5)")
+    }
+
+    @Test func settleFlushesTimerDrivenStyleMutationsToStartTransitions() async throws {
+        let session = BrowserSession()
+        let page = Page(
+            html: """
+                <style>
+                  #box { opacity: 1; transition: opacity 15ms linear; width: 40px; height: 20px; }
+                </style>
+                <div id="box"></div>
+                <script>
+                  const log = [];
+                  const box = document.getElementById("box");
+                  for (const type of ["transitionrun", "transitionstart", "transitionend"]) {
+                    box.addEventListener(type, e => log.push(e.type + ":" + e.propertyName));
+                  }
+                  setTimeout(() => { box.style.opacity = "0"; }, 0);
+                </script>
+                """,
+            url: url
+        )
+        defer { page.close() }
+        try await page.prepare(
+            session: session,
+            viewport: LayoutViewport(size: CGSize(width: 200, height: 100))
+        )
+        try await page.settle(evaluating: [], for: .milliseconds(200), session: session)
+        _ = try await page.evaluateConsole(
+            "document.title = log.join('|')",
+            in: page.console,
+            session: session
+        )
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "transitionrun:opacity|transitionstart:opacity|transitionend:opacity")
     }
 }

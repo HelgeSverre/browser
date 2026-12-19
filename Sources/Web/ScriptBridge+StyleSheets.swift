@@ -739,6 +739,7 @@ extension ScriptBridge {
             let index = Int(try context.int32(value))
             return (0..<count()).contains(index) ? item(index) : .null
         }
+        context.installArrayLikeIterator(on: list)
         return .object(list)
     }
 }

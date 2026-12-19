@@ -8,6 +8,11 @@ import Layout
 final class ClientGeometry {
     private weak var layout: LayoutEngine?
     var hasPresentedLayout: Bool { layout != nil }
+    var hasCurrentLayout: Bool { layout != nil || measurement != nil }
+
+    func ensureLayout() {
+        _ = currentLayout()
+    }
     func usesStyleAttribute(_ name: String) -> Bool {
         layout?.usesStyleAttribute(name) ?? true
     }

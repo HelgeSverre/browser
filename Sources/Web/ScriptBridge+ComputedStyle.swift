@@ -29,7 +29,16 @@ extension ScriptBridge {
         let declaration = JSObject()
         let read = { [weak self, weak node] (property: String) -> JSValue in
             guard let self, let node else { return .string("") }
-            let style = computedStyle(node, pseudo)
+            var style = computedStyle(node, pseudo)
+            if property == "transform" || property == "translate",
+                pseudo == nil,
+                let clientGeometry,
+                !clientGeometry.hasCurrentLayout,
+                timeline?.activeAnimations(for: node, subtree: false).isEmpty == false
+            {
+                clientGeometry.ensureLayout()
+                style = computedStyle(node, pseudo)
+            }
             if let pseudo, pseudo == "before" || pseudo == "after" {
                 if property == "content" {
                     guard let content = style[property], content.lowercased() != "normal" else {
