@@ -198,11 +198,59 @@ extension ScriptBridge {
             return ranges.wrap(DOMRange(document: owner), in: context)
         }
         installDocumentEditing(on: prototype)
+        installFontLoadingAPI(on: prototype)
+        installHitTesting(on: prototype, shadow: false)
         prototype.method("createEvent", length: 1) { [weak self] receiver, arguments in
             guard let self else { return .undefined }
             _ = try wrappedParent(receiver, as: .document)
             guard let argument = arguments.first else { throw JSError.type("Expected an event interface") }
             return try events.createEvent(context.string(argument))
+        }
+    }
+
+    func installHitTesting(on prototype: JSHostInterface, shadow: Bool) {
+        func scopeRoot(from receiver: JSValue) throws -> Node {
+            if shadow {
+                let node = try wrappedNode(from: receiver)
+                guard node.shadowOptions != nil else { throw JSError.type("Expected a ShadowRoot") }
+                return node
+            }
+            return try wrappedParent(receiver, as: .document)
+        }
+
+        prototype.method("elementFromPoint", length: 2) { [weak self] receiver, arguments in
+            guard let self else { return .null }
+            let scope = try scopeRoot(from: receiver)
+            guard arguments.count >= 2 else {
+                throw JSError.type("elementFromPoint requires x and y coordinates")
+            }
+            let x = try context.number(arguments[0])
+            let y = try context.number(arguments[1])
+            guard scope.root(composed: true) === document, let geometry = clientGeometry else {
+                return .null
+            }
+            return wrap(
+                geometry.element(at: CGPoint(x: x, y: y), in: document, retargetTo: scope)
+            )
+        }
+
+        prototype.method("elementsFromPoint", length: 2) { [weak self] receiver, arguments in
+            guard let self else { return .undefined }
+            let scope = try scopeRoot(from: receiver)
+            guard arguments.count >= 2 else {
+                throw JSError.type("elementsFromPoint requires x and y coordinates")
+            }
+            let x = try context.number(arguments[0])
+            let y = try context.number(arguments[1])
+            guard scope.root(composed: true) === document, let geometry = clientGeometry else {
+                return try context.makeArray([])
+            }
+            let nodes = geometry.elements(
+                at: CGPoint(x: x, y: y),
+                in: document,
+                retargetTo: scope
+            )
+            return try context.makeArray(nodes.map { wrap($0) })
         }
     }
 

@@ -1,0 +1,327 @@
+import CoreText
+import Foundation
+import JavaScript
+import Networking
+import Testing
+
+@testable import Web
+
+@Suite("Font loading, hit testing, and scrollIntoView")
+struct FontLoadingAndHitTestTests {
+    private static func systemFontBytes() throws -> Data {
+        let small = URL(fileURLWithPath: "/System/Library/Fonts/Supplemental/NotoSansLycian-Regular.ttf")
+        if FileManager.default.fileExists(atPath: small.path) {
+            return try Data(contentsOf: small)
+        }
+        let font = CTFontCreateWithName("Menlo" as CFString, 16, nil)
+        let url = try #require(CTFontCopyAttribute(font, kCTFontURLAttribute) as? URL)
+        return try Data(contentsOf: url)
+    }
+
+    @Test("FontFace binary loading, descriptors, and error handling")
+    func fontFaceBinaryLoading() async throws {
+        let fontData = try Self.systemFontBytes()
+        let base64 = fontData.base64EncodedString()
+        let page = Page(
+            html: """
+                <script>
+                  function decodeBase64(value) {
+                    const binary = atob(value);
+                    const bytes = new Uint8Array(binary.length);
+                    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+                    return bytes;
+                  }
+                  const bytes = decodeBase64("\(base64)");
+                  const face = new FontFace("TestFont", bytes, {
+                    style: "italic",
+                    weight: "700",
+                    stretch: "condensed",
+                    unicodeRange: "u+0041-005a",
+                    variant: "small-caps",
+                    featureSettings: '"liga" 1',
+                    display: "swap"
+                  });
+                  const bad = new FontFace("BadFont", new Uint8Array([0, 1, 2, 3]));
+                  const dataFace = new FontFace("DataFont", "url(data:font/ttf;base64,\(base64))");
+                  const initialStatus = face.status;
+                  const samePromise = face.load() === face.loaded;
+                  Promise.all([
+                    face.loaded,
+                    dataFace.load(),
+                    bad.load().then(() => "unexpected", (e) => e.name)
+                  ]).then(([resolved, dataResolved, badError]) => {
+                    document.title = [
+                      initialStatus,
+                      face.status,
+                      samePromise,
+                      resolved === face,
+                      face.family,
+                      face.style,
+                      face.weight,
+                      face.stretch,
+                      face.unicodeRange,
+                      face.variant,
+                      face.featureSettings,
+                      face.display,
+                      dataFace.status,
+                      dataResolved === dataFace,
+                      bad.status,
+                      badError
+                    ].join("|");
+                  });
+                </script>
+                """,
+            url: URL(string: "https://example.test/")!
+        )
+        defer { page.close() }
+        try await page.prepare(
+            session: BrowserSession(),
+            viewport: .init(size: CGSize(width: 200, height: 200))
+        )
+        #expect(page.diagnostics.isEmpty)
+        #expect(
+            page.title
+                == "unloaded|loaded|true|true|TestFont|italic|700|condensed|U+41-5A|small-caps|\"liga\" 1|swap|loaded|true|error|SyntaxError"
+        )
+    }
+
+    @Test("document.fonts set operations, iteration, ready, check, load, and events")
+    func fontFaceSetOperations() async throws {
+        let fontData = try Self.systemFontBytes()
+        let base64 = fontData.base64EncodedString()
+        let page = Page(
+            html: """
+                <script>
+                  function decodeBase64(value) {
+                    const binary = atob(value);
+                    const bytes = new Uint8Array(binary.length);
+                    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+                    return bytes;
+                  }
+                  const bytes = decodeBase64("\(base64)");
+                  const f1 = new FontFace("Alpha", bytes);
+                  const f2 = new FontFace("Beta", bytes, { weight: "700", unicodeRange: "U+0041-0045" });
+                  const events = [];
+                  document.fonts.addEventListener("loading", (e) => events.push("loading:" + e.fontfaces.length));
+                  document.fonts.addEventListener("loadingdone", (e) => events.push("done:" + e.fontfaces.length));
+                  const returnedThis = document.fonts.add(f1) === document.fonts;
+                  document.fonts.add(f1);
+                  document.fonts.add(f2);
+                  const sizeBefore = document.fonts.size;
+                  const hasF1 = document.fonts.has(f1);
+                  const checkUnloaded = document.fonts.check("16px Alpha");
+                  const checkMissing = document.fonts.check("16px sans-serif");
+                  const checkOutOfRange = document.fonts.check("bold 16px Beta", "z");
+                  const checkInRange = document.fonts.check("bold 16px Beta", "A");
+                  let invalidCheck = "";
+                  try { document.fonts.check("not-a-font"); } catch (e) { invalidCheck = e.name; }
+                  const iterated = [...document.fonts].map((f) => f.family).join(",");
+                  const valuesArr = [...document.fonts.values()].map((f) => f.family).join(",");
+                  const keysArr = [...document.fonts.keys()].map((f) => f.family).join(",");
+                  const entriesArr = [...document.fonts.entries()].map(([k, v]) => (k === v ? k.family : "bad")).join(",");
+                  const forEachFamilies = [];
+                  document.fonts.forEach((value, key, set) => {
+                    forEachFamilies.push(value === key && set === document.fonts ? value.family : "bad");
+                  });
+                  Promise.all([
+                    document.fonts.load("16px Alpha"),
+                    document.fonts.load("bold 16px Beta", "A"),
+                    document.fonts.load("16px sans-serif"),
+                    document.fonts.ready
+                  ]).then(([loadedAlpha, loadedBeta, loadedSystem, readySet]) => {
+                    const checkAfter = document.fonts.check("16px Alpha");
+                    const checkBetaAfter = document.fonts.check("bold 16px Beta", "A");
+                    const deleted = document.fonts.delete(f1);
+                    const deletedAgain = document.fonts.delete(f1);
+                    const sizeAfterDelete = document.fonts.size;
+                    document.fonts.clear();
+                    document.title = [
+                      returnedThis,
+                      sizeBefore,
+                      hasF1,
+                      checkUnloaded,
+                      checkMissing,
+                      checkOutOfRange,
+                      checkInRange,
+                      invalidCheck,
+                      iterated,
+                      valuesArr,
+                      keysArr,
+                      entriesArr,
+                      forEachFamilies.join(","),
+                      loadedAlpha.length === 1 && loadedAlpha[0] === f1,
+                      loadedBeta.length === 1 && loadedBeta[0] === f2,
+                      loadedSystem.length === 0,
+                      readySet === document.fonts,
+                      document.fonts.status,
+                      checkAfter,
+                      checkBetaAfter,
+                      deleted,
+                      deletedAgain,
+                      sizeAfterDelete,
+                      document.fonts.size,
+                      events.join(",")
+                    ].join("|");
+                  });
+                </script>
+                """,
+            url: URL(string: "https://example.test/")!
+        )
+        defer { page.close() }
+        try await page.prepare(
+            session: BrowserSession(),
+            viewport: .init(size: CGSize(width: 200, height: 200))
+        )
+        #expect(page.diagnostics.isEmpty)
+        #expect(
+            page.title
+                == "true|2|true|false|true|true|false|SyntaxError|Alpha,Beta|Alpha,Beta|Alpha,Beta|Alpha,Beta|Alpha,Beta|true|true|true|true|loaded|true|true|true|false|1|0|loading:1,done:1,loading:1,done:1"
+        )
+    }
+
+    @Test("elementFromPoint and elementsFromPoint respect z-index, pointer-events, bounds, and shadow DOM")
+    func hitTestingAndShadowRetargeting() async throws {
+        let page = Page(
+            html: """
+                <!doctype html>
+                <html>
+                  <body style="margin: 0; height: 200px">
+                    <div id="low" style="position: absolute; left: 10px; top: 10px; width: 100px; height: 100px; z-index: 1"></div>
+                    <div id="high" style="position: absolute; left: 20px; top: 20px; width: 80px; height: 80px; z-index: 5"></div>
+                    <div id="pass" style="position: absolute; left: 20px; top: 20px; width: 80px; height: 80px; z-index: 10; pointer-events: none"></div>
+                    <div id="host" style="position: absolute; left: 150px; top: 10px; width: 80px; height: 80px"></div>
+                    <script>
+                      const host = document.getElementById("host");
+                      const shadow = host.attachShadow({ mode: "open" });
+                      const inner = document.createElement("div");
+                      inner.id = "inner";
+                      inner.style.cssText = "width: 60px; height: 60px";
+                      shadow.appendChild(inner);
+
+                      const top = document.elementFromPoint(30, 30);
+                      const stack = document.elementsFromPoint(30, 30).map((e) => e.id || e.tagName);
+                      const lowOnly = document.elementFromPoint(15, 15);
+                      const outNeg = document.elementFromPoint(-1, 10);
+                      const outX = document.elementFromPoint(300, 10);
+                      const outY = document.elementFromPoint(10, 200);
+                      const outNaN = document.elementFromPoint(NaN, 10);
+                      const outInf = document.elementFromPoint(Infinity, 10);
+                      const outList = document.elementsFromPoint(300, 10);
+
+                      const docHitShadow = document.elementFromPoint(160, 20);
+                      const docStackShadow = document.elementsFromPoint(160, 20).map((e) => e.id || e.tagName);
+                      const shadowHit = shadow.elementFromPoint(160, 20);
+                      const shadowStack = shadow.elementsFromPoint(160, 20).map((e) => e.id || e.tagName);
+
+                      document.title = [
+                        top?.id,
+                        stack.join(","),
+                        lowOnly?.id,
+                        outNeg === null,
+                        outX === null,
+                        outY === null,
+                        outNaN === null,
+                        outInf === null,
+                        outList.length === 0,
+                        docHitShadow === host,
+                        docStackShadow.join(","),
+                        shadowHit === inner,
+                        shadowStack.join(",")
+                      ].join("|");
+                    </script>
+                  </body>
+                </html>
+                """,
+            url: URL(string: "https://example.test/")!
+        )
+        defer { page.close() }
+        try await page.prepare(
+            session: BrowserSession(),
+            viewport: .init(size: CGSize(width: 300, height: 200))
+        )
+        #expect(page.diagnostics.isEmpty)
+        #expect(
+            page.title
+                == "high|high,low,BODY,HTML|low|true|true|true|true|true|true|true|host,BODY,HTML|true|inner,host,BODY,HTML"
+        )
+    }
+
+    @Test("Element.scrollIntoView handles start, end, center, nearest, bounds, and scroll containers")
+    func scrollIntoViewBehavior() async throws {
+        let page = Page(
+            html: """
+                <!doctype html>
+                <html>
+                  <body style="margin: 0">
+                    <div id="spacer1" style="height: 400px"></div>
+                    <div id="target" style="height: 100px"></div>
+                    <div id="spacer2" style="height: 500px"></div>
+                    <div id="scroller" style="height: 100px; overflow-y: scroll">
+                      <div style="height: 200px"></div>
+                      <div id="child" style="height: 40px"></div>
+                      <div style="height: 200px"></div>
+                    </div>
+                    <div id="fixed" style="position: fixed; top: 10px; left: 0; width: 20px; height: 20px"></div>
+                    <script>
+                      const target = document.getElementById("target");
+                      const scroller = document.getElementById("scroller");
+                      const child = document.getElementById("child");
+                      const fixed = document.getElementById("fixed");
+
+                      target.scrollIntoView();
+                      const atStart = window.scrollY;
+
+                      target.scrollIntoView(false);
+                      const atEnd = window.scrollY;
+
+                      target.scrollIntoView({ block: "center" });
+                      const atCenter = window.scrollY;
+
+                      window.scrollTo(0, 0);
+                      target.scrollIntoView({ block: "nearest" });
+                      const nearestFromTop = window.scrollY;
+
+                      // Already visible in viewport (scrollY=300 shows 300..500, target is 400..500).
+                      target.scrollIntoView({ block: "nearest" });
+                      const nearestVisible = window.scrollY;
+
+                      window.scrollTo(0, 600);
+                      target.scrollIntoView({ block: "nearest" });
+                      const nearestFromBelow = window.scrollY;
+
+                      const beforeFixed = window.scrollY;
+                      fixed.scrollIntoView({ block: "end" });
+                      const afterFixed = window.scrollY;
+
+                      let invalidBlock = "";
+                      try { target.scrollIntoView({ block: "middle" }); } catch (e) { invalidBlock = e.name; }
+
+                      child.scrollIntoView({ block: "start" });
+                      const innerScrollTop = scroller.scrollTop;
+
+                      document.title = [
+                        atStart,
+                        atEnd,
+                        atCenter,
+                        nearestFromTop,
+                        nearestVisible,
+                        nearestFromBelow,
+                        beforeFixed === afterFixed,
+                        invalidBlock,
+                        innerScrollTop
+                      ].join("|");
+                    </script>
+                  </body>
+                </html>
+                """,
+            url: URL(string: "https://example.test/")!
+        )
+        defer { page.close() }
+        try await page.prepare(
+            session: BrowserSession(),
+            viewport: .init(size: CGSize(width: 200, height: 200))
+        )
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "400|300|350|300|300|400|true|TypeError|200")
+    }
+}
