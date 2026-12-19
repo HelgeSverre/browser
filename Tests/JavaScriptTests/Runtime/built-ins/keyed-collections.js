@@ -25,4 +25,159 @@ describe("keyed collections", () => {
         expect(() => new WeakMap().set(1, 1)).toThrow(TypeError);
         expect(() => Map()).toThrow(TypeError);
     });
+
+    test("Set methods combine and compare sets, maps, and set-like records", () => {
+        const a = new Set([1, 2, 3, NaN]);
+        const b = new Set([3, 4, NaN]);
+        const map = new Map([[2, "x"], [4, "y"]]);
+        const setLike = {
+            size: 2,
+            has(value) { return value === 2 || value === 5; },
+            keys() { return [2, 5].values(); },
+        };
+
+        expect([...a.union(b)]).toEqual([1, 2, 3, NaN, 4]);
+        expect([...a.intersection(b)]).toEqual([3, NaN]);
+        expect([...a.difference(b)]).toEqual([1, 2]);
+        expect([...a.symmetricDifference(b)]).toEqual([1, 2, 4]);
+        expect([...a.intersection(map)]).toEqual([2]);
+        expect([...a.union(setLike)]).toEqual([1, 2, 3, NaN, 5]);
+        expect(new Set([2, 3]).isSubsetOf(a)).toBe(true);
+        expect(new Set([2, 9]).isSubsetOf(a)).toBe(false);
+        expect(a.isSupersetOf(new Set([1, NaN]))).toBe(true);
+        expect(a.isSupersetOf(b)).toBe(false);
+        expect(new Set([1, 2]).isDisjointFrom(new Set([3, 4]))).toBe(true);
+        expect(new Set([1, 2]).isDisjointFrom(new Set([2, 3]))).toBe(false);
+
+        class SubSet extends Set {
+            static get [Symbol.species]() { throw new Error("species must not be accessed"); }
+        }
+        const subResult = new SubSet([1]).union(new Set([2]));
+        expect(Object.getPrototypeOf(subResult)).toBe(Set.prototype);
+
+        for (const name of [
+            "union", "intersection", "difference", "symmetricDifference",
+            "isSubsetOf", "isSupersetOf", "isDisjointFrom",
+        ]) {
+            const desc = Object.getOwnPropertyDescriptor(Set.prototype, name);
+            expect([desc.writable, desc.enumerable, desc.configurable, desc.value.name, desc.value.length])
+                .toEqual([true, false, true, name, 1]);
+            expect(() => new Set.prototype[name]()).toThrow(TypeError);
+        }
+    });
+
+    test("Set methods validate Set records, canonicalize -0, and respect size branches", () => {
+        const set = new Set([1, 2]);
+        expect(() => Set.prototype.union.call({}, null)).toThrow(TypeError);
+        expect(() => set.union(null)).toThrow(TypeError);
+        expect(() => set.union({ size: undefined, has() {}, keys() {} })).toThrow(TypeError);
+        expect(() => set.union({ size: NaN, has() {}, keys() {} })).toThrow(TypeError);
+        expect(() => set.union({ size: -1, has() {}, keys() {} })).toThrow(RangeError);
+        expect(() => set.union({ size: -Infinity, has() {}, keys() {} })).toThrow(RangeError);
+        expect(() => set.union({ size: 1, has: 1, keys() {} })).toThrow(TypeError);
+        expect(() => set.union({ size: 1, has() {}, keys: 1 })).toThrow(TypeError);
+
+        // -0.5 truncates toward zero to 0 (valid) and Infinity chooses the has() branch.
+        const zeroTrunc = { size: -0.5, has() { throw new Error("unexpected has"); }, keys() { return [].values(); } };
+        expect([...set.intersection(zeroTrunc)]).toEqual([]);
+
+        const seenHas = [];
+        const infinite = {
+            size: Infinity,
+            has(value) { seenHas.push(value); return value === 2; },
+            keys() { throw new Error("unexpected keys"); },
+        };
+        expect([...set.intersection(infinite)]).toEqual([2]);
+        expect(seenHas).toEqual([1, 2]);
+        expect(set.isSupersetOf(infinite)).toBe(false);
+
+        const minusZeroLike = { size: 1, has() { return true; }, keys() { return [-0].values(); } };
+        expect(Object.is([...new Set([-0])][0], +0)).toBe(true);
+        expect(Object.is([...new Set().union(minusZeroLike)][0], +0)).toBe(true);
+        expect(Object.is([...new Set([0, 1]).intersection(minusZeroLike)][0], +0)).toBe(true);
+        expect(Object.is([...new Set().symmetricDifference(minusZeroLike)][0], +0)).toBe(true);
+        expect([...new Set([0, 1]).difference(minusZeroLike)]).toEqual([1]);
+    });
+
+    test("Set methods close iterators on early exit and handle live mutations", () => {
+        for (const method of ["isSupersetOf", "isDisjointFrom"]) {
+            let closed = 0;
+            const set = method === "isSupersetOf" ? new Set([1, 2]) : new Set([1, 2, 3]);
+            const other = {
+                size: 2,
+                has() { throw new Error("unexpected has"); },
+                keys() {
+                    let i = 0;
+                    const items = method === "isSupersetOf" ? [1, 9, 2] : [9, 2, 3];
+                    return {
+                        next() { return i < items.length ? { done: false, value: items[i++] } : { done: true }; },
+                        return() { closed += 1; return { done: true }; },
+                    };
+                },
+            };
+            expect(set[method](other)).toBe(false);
+            expect(closed).toBe(1);
+
+            const badReturn = {
+                size: 2,
+                has() {},
+                keys() {
+                    return {
+                        next() { return { done: false, value: method === "isSupersetOf" ? 9 : 1 }; },
+                        return() { return 42; },
+                    };
+                },
+            };
+            expect(() => set[method](badReturn)).toThrow(TypeError);
+        }
+
+        // difference with this.size <= other.size iterates its initial copy, ignoring mutations to this.
+        const diffBase = new Set(["a", "b"]);
+        const diffResult = diffBase.difference({
+            size: 2,
+            has(v) {
+                if (v === "a") {
+                    diffBase.delete("b");
+                    diffBase.add("c");
+                }
+                return v === "a";
+            },
+            keys() { throw new Error("unexpected keys"); },
+        });
+        expect([...diffResult]).toEqual(["b"]);
+
+        // intersection with this.size <= other.size iterates live this and deduplicates re-added entries.
+        const interBase = new Set(["a", "b"]);
+        const interResult = interBase.intersection({
+            size: 2,
+            has(v) {
+                if (v === "a" && !interBase.has("c")) {
+                    interBase.delete("a");
+                    interBase.add("a");
+                    interBase.add("c");
+                }
+                return v === "a" || v === "c";
+            },
+            keys() { throw new Error("unexpected keys"); },
+        });
+        expect([...interResult]).toEqual(["a", "c"]);
+
+        // symmetricDifference handles duplicate keys from other and live mutations to this.
+        const symBase = new Set(["a", "b"]);
+        const symResult = symBase.symmetricDifference({
+            size: 4,
+            has() { throw new Error("unexpected has"); },
+            keys() {
+                const values = ["x", "x", "a", "a", "b"];
+                let i = 0;
+                return {
+                    next() {
+                        if (i === 4) symBase.delete("b");
+                        return i < values.length ? { done: false, value: values[i++] } : { done: true };
+                    },
+                };
+            },
+        });
+        expect([...symResult]).toEqual(["b", "x"]);
+    });
 });

@@ -40,15 +40,36 @@ final class JSCollection {
         positions[JSCollectionKey(key)].flatMap { entries[$0]?.value }
     }
 
+    func contains(_ key: JSValue) -> Bool {
+        positions[JSCollectionKey(key)] != nil
+    }
+
+    func add(_ value: JSValue) {
+        let lookup = JSCollectionKey(value)
+        guard positions[lookup] == nil else { return }
+        let stored = JSInterpreter.canonicalizeKeyedCollectionKey(value)
+        positions[lookup] = entries.count
+        entries.append((stored, stored))
+    }
+
+    func copy() -> JSCollection {
+        let duplicate = JSCollection(isSet: isSet)
+        duplicate.entries.reserveCapacity(positions.count)
+        duplicate.positions.reserveCapacity(positions.count)
+        for case let entry? in entries {
+            duplicate.positions[JSCollectionKey(entry.key)] = duplicate.entries.count
+            duplicate.entries.append(entry)
+        }
+        return duplicate
+    }
+
     func set(_ key: JSValue, _ value: JSValue) {
         let lookup = JSCollectionKey(key)
         if let position = positions[lookup] {
             entries[position]?.value = value
             return
         }
-        // Map and Set store -0 as +0.
-        var stored = key
-        if case .number(let number) = key, number == 0 { stored = .number(0) }
+        let stored = JSInterpreter.canonicalizeKeyedCollectionKey(key)
         positions[lookup] = entries.count
         entries.append((stored, value))
     }
@@ -210,11 +231,10 @@ extension JSInterpreter {
             if isSet {
                 method(prototype, "add", 1) { interpreter, this, arguments, _ in
                     let collection = try interpreter.collection(this, isSet: true, "Set.prototype.add")
-                    if collection.value(for: arguments.at(0)) == nil {
-                        collection.set(arguments.at(0), arguments.at(0))
-                    }
+                    collection.add(arguments.at(0))
                     return this
                 }
+                installSetMethods(on: prototype)
             } else {
                 method(prototype, "get", 1) { interpreter, this, arguments, _ in
                     try interpreter.collection(this, isSet: false, "Map.prototype.get").value(
@@ -375,5 +395,183 @@ extension JSInterpreter {
         }
         installWeak(isSet: false)
         installWeak(isSet: true)
+    }
+
+    private struct JSSetRecord {
+        let setObject: JSObject
+        let size: Double
+        let has: JSValue
+        let keys: JSValue
+    }
+
+    /// `CanonicalizeKeyedCollectionKey`: `-0` becomes `+0`.
+    static func canonicalizeKeyedCollectionKey(_ key: JSValue) -> JSValue {
+        if case .number(let number) = key, number == 0 { return .number(0) }
+        return key
+    }
+
+    /// `GetSetRecord(obj)`.
+    private func getSetRecord(_ value: JSValue, _ operation: String) throws -> JSSetRecord {
+        let object = try requireObject(value, operation)
+        let rawSize = try get(object, "size")
+        let numSize = try toNumber(rawSize)
+        if numSize.isNaN { throw JSError.type("\(operation) requires a numeric size") }
+        let intSize = JSNumber.toIntegerOrInfinity(numSize)
+        if intSize < 0 { throw JSError.range("\(operation) requires a non-negative size") }
+        let has = try get(object, "has")
+        guard JSInterpreter.isCallable(has) else {
+            throw JSError.type("\(operation) requires a callable 'has' property")
+        }
+        let keys = try get(object, "keys")
+        guard JSInterpreter.isCallable(keys) else {
+            throw JSError.type("\(operation) requires a callable 'keys' property")
+        }
+        return JSSetRecord(setObject: object, size: intSize, has: has, keys: keys)
+    }
+
+    private func makeSet(_ data: JSCollection, prototype: JSObject) -> JSValue {
+        let result = makeObject(prototype: prototype)
+        result.collection = data
+        return .object(result)
+    }
+
+    private func installSetMethods(on prototype: JSObject) {
+        method(prototype, "union", 1) { interpreter, this, arguments, _ in
+            let set = try interpreter.collection(this, isSet: true, "Set.prototype.union")
+            let other = try interpreter.getSetRecord(arguments.at(0), "Set.prototype.union")
+            let keysIter = try interpreter.getIterator(.object(other.setObject), method: other.keys)
+            let result = set.copy()
+            while let next = try interpreter.iteratorStep(keysIter) {
+                result.add(next)
+            }
+            return interpreter.makeSet(result, prototype: prototype)
+        }
+        method(prototype, "intersection", 1) { interpreter, this, arguments, _ in
+            let set = try interpreter.collection(this, isSet: true, "Set.prototype.intersection")
+            let other = try interpreter.getSetRecord(arguments.at(0), "Set.prototype.intersection")
+            let result = JSCollection(isSet: true)
+            let thisSize = Double(set.count)
+            if thisSize <= other.size {
+                var index = 0
+                while index < set.entries.count {
+                    try interpreter.step()
+                    let entry = set.entries[index]
+                    index += 1
+                    guard let entry else { continue }
+                    let inOther = JSInterpreter.toBoolean(
+                        try interpreter.call(other.has, this: .object(other.setObject), [entry.key])
+                    )
+                    if inOther { result.add(entry.key) }
+                }
+            } else {
+                let keysIter = try interpreter.getIterator(.object(other.setObject), method: other.keys)
+                while let next = try interpreter.iteratorStep(keysIter) {
+                    let canonical = JSInterpreter.canonicalizeKeyedCollectionKey(next)
+                    if set.contains(canonical) { result.add(canonical) }
+                }
+            }
+            return interpreter.makeSet(result, prototype: prototype)
+        }
+        method(prototype, "difference", 1) { interpreter, this, arguments, _ in
+            let set = try interpreter.collection(this, isSet: true, "Set.prototype.difference")
+            let other = try interpreter.getSetRecord(arguments.at(0), "Set.prototype.difference")
+            let result = set.copy()
+            let thisSize = Double(set.count)
+            if thisSize <= other.size {
+                var index = 0
+                while index < result.entries.count {
+                    try interpreter.step()
+                    let entry = result.entries[index]
+                    index += 1
+                    guard let entry else { continue }
+                    let inOther = JSInterpreter.toBoolean(
+                        try interpreter.call(other.has, this: .object(other.setObject), [entry.key])
+                    )
+                    if inOther { _ = result.remove(entry.key) }
+                }
+            } else {
+                let keysIter = try interpreter.getIterator(.object(other.setObject), method: other.keys)
+                while let next = try interpreter.iteratorStep(keysIter) {
+                    let canonical = JSInterpreter.canonicalizeKeyedCollectionKey(next)
+                    _ = result.remove(canonical)
+                }
+            }
+            return interpreter.makeSet(result, prototype: prototype)
+        }
+        method(prototype, "symmetricDifference", 1) { interpreter, this, arguments, _ in
+            let set = try interpreter.collection(this, isSet: true, "Set.prototype.symmetricDifference")
+            let other = try interpreter.getSetRecord(arguments.at(0), "Set.prototype.symmetricDifference")
+            let keysIter = try interpreter.getIterator(.object(other.setObject), method: other.keys)
+            let result = set.copy()
+            while let next = try interpreter.iteratorStep(keysIter) {
+                let canonical = JSInterpreter.canonicalizeKeyedCollectionKey(next)
+                let inResult = result.contains(canonical)
+                if set.contains(canonical) {
+                    if inResult { _ = result.remove(canonical) }
+                } else if !inResult {
+                    result.add(canonical)
+                }
+            }
+            return interpreter.makeSet(result, prototype: prototype)
+        }
+        method(prototype, "isSubsetOf", 1) { interpreter, this, arguments, _ in
+            let set = try interpreter.collection(this, isSet: true, "Set.prototype.isSubsetOf")
+            let other = try interpreter.getSetRecord(arguments.at(0), "Set.prototype.isSubsetOf")
+            let thisSize = Double(set.count)
+            if thisSize > other.size { return .boolean(false) }
+            var index = 0
+            while index < set.entries.count {
+                try interpreter.step()
+                let entry = set.entries[index]
+                index += 1
+                guard let entry else { continue }
+                let inOther = JSInterpreter.toBoolean(
+                    try interpreter.call(other.has, this: .object(other.setObject), [entry.key])
+                )
+                if !inOther { return .boolean(false) }
+            }
+            return .boolean(true)
+        }
+        method(prototype, "isSupersetOf", 1) { interpreter, this, arguments, _ in
+            let set = try interpreter.collection(this, isSet: true, "Set.prototype.isSupersetOf")
+            let other = try interpreter.getSetRecord(arguments.at(0), "Set.prototype.isSupersetOf")
+            let thisSize = Double(set.count)
+            if thisSize < other.size { return .boolean(false) }
+            let keysIter = try interpreter.getIterator(.object(other.setObject), method: other.keys)
+            while let next = try interpreter.iteratorStep(keysIter) {
+                if !set.contains(next) {
+                    try interpreter.iteratorClose(keysIter)
+                    return .boolean(false)
+                }
+            }
+            return .boolean(true)
+        }
+        method(prototype, "isDisjointFrom", 1) { interpreter, this, arguments, _ in
+            let set = try interpreter.collection(this, isSet: true, "Set.prototype.isDisjointFrom")
+            let other = try interpreter.getSetRecord(arguments.at(0), "Set.prototype.isDisjointFrom")
+            let thisSize = Double(set.count)
+            if thisSize <= other.size {
+                var index = 0
+                while index < set.entries.count {
+                    try interpreter.step()
+                    let entry = set.entries[index]
+                    index += 1
+                    guard let entry else { continue }
+                    let inOther = JSInterpreter.toBoolean(
+                        try interpreter.call(other.has, this: .object(other.setObject), [entry.key])
+                    )
+                    if inOther { return .boolean(false) }
+                }
+            } else {
+                let keysIter = try interpreter.getIterator(.object(other.setObject), method: other.keys)
+                while let next = try interpreter.iteratorStep(keysIter) {
+                    if set.contains(next) {
+                        try interpreter.iteratorClose(keysIter)
+                        return .boolean(false)
+                    }
+                }
+            }
+            return .boolean(true)
+        }
     }
 }
