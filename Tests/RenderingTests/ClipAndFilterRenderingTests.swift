@@ -1,0 +1,340 @@
+import CoreGraphics
+import Graphics
+import HTML
+import Layout
+import Metal
+import Rendering
+import Testing
+
+@Suite("CSS rounded inset clip-path and spatial filters")
+struct ClipAndFilterRenderingTests {
+    private func render(
+        _ html: String,
+        css: String,
+        size: CGSize,
+        scale: Double = 1,
+        metal: Bool = false
+    ) throws -> CGImage {
+        let document = HTMLParser.parse(html)
+        let list = LayoutEngine.render(document, css: css, viewport: size, scale: scale).displayList
+        if metal {
+            return try MetalRenderer().render(list, scale: scale)
+        }
+        return try SoftwareRenderer.render(list, scale: scale)
+    }
+
+    private func pixel(_ image: CGImage, x: Int, y: Int) -> [UInt8] {
+        let bytes = rgbaBytes(image)
+        let offset = (y * image.width + x) * 4
+        return Array(bytes[offset..<(offset + 4)])
+    }
+
+    private func maxChannelDifference(_ lhs: CGImage, _ rhs: CGImage) -> Int {
+        let a = rgbaBytes(lhs)
+        let b = rgbaBytes(rhs)
+        precondition(a.count == b.count)
+        var maxDiff = 0
+        for i in a.indices {
+            maxDiff = max(maxDiff, abs(Int(a[i]) - Int(b[i])))
+        }
+        return maxDiff
+    }
+
+    @Test(
+        "clip-path: inset(... round ...) clips rounded and elliptical corners smoothly",
+        arguments: [false, true]
+    )
+    func roundedInsetClipPathClipsCorners(metal: Bool) throws {
+        if metal && MTLCreateSystemDefaultDevice() == nil { return }
+        // 60x60 box inset by 10px -> [10, 50) x [10, 50) with 12px uniform corner radius.
+        let uniform = try render(
+            "<div></div>",
+            css: """
+                body { margin: 0; background: white; }
+                div { width: 60px; height: 60px; background: rgb(255, 0, 0);
+                      clip-path: inset(10px round 12px); }
+                """,
+            size: CGSize(width: 60, height: 60),
+            metal: metal
+        )
+        // Center of inset rect is opaque red.
+        #expect(pixel(uniform, x: 30, y: 30) == [255, 0, 0, 255])
+        // Midpoints of inset edges remain inside the clip.
+        #expect(pixel(uniform, x: 30, y: 12) == [255, 0, 0, 255])
+        #expect(pixel(uniform, x: 12, y: 30) == [255, 0, 0, 255])
+        // Corners of the inset rect outside the 12px arc are clipped to white.
+        #expect(pixel(uniform, x: 11, y: 11) == [255, 255, 255, 255])
+        #expect(pixel(uniform, x: 48, y: 11) == [255, 255, 255, 255])
+        #expect(pixel(uniform, x: 11, y: 48) == [255, 255, 255, 255])
+        #expect(pixel(uniform, x: 48, y: 48) == [255, 255, 255, 255])
+        // Outside the inset rect is clipped to white.
+        #expect(pixel(uniform, x: 5, y: 30) == [255, 255, 255, 255])
+
+        // Elliptical corner radius: 24px horizontal / 8px vertical on 60x40 box.
+        let elliptical = try render(
+            "<div></div>",
+            css: """
+                body { margin: 0; background: white; }
+                div { width: 60px; height: 40px; background: rgb(0, 0, 255);
+                      clip-path: inset(0 round 24px / 8px); }
+                """,
+            size: CGSize(width: 60, height: 40),
+            metal: metal
+        )
+        // At (4, 2): dx=20/24, dy=6/8 -> (0.833)^2 + (0.75)^2 > 1 -> clipped out (white).
+        #expect(pixel(elliptical, x: 4, y: 2) == [255, 255, 255, 255])
+        // At (4, 10): below the 8px vertical radius -> inside (blue).
+        #expect(pixel(elliptical, x: 4, y: 10) == [0, 0, 255, 255])
+        // At (26, 2): past the 24px horizontal radius -> inside (blue).
+        #expect(pixel(elliptical, x: 26, y: 2) == [0, 0, 255, 255])
+
+        // Overlapping corner radii (100px on 40x20 box) scale to a clean 10px pill.
+        let pill = try render(
+            "<div></div>",
+            css: """
+                body { margin: 0; background: white; }
+                div { width: 40px; height: 20px; background: rgb(0, 128, 0);
+                      clip-path: inset(0 round 100px); }
+                """,
+            size: CGSize(width: 40, height: 20),
+            metal: metal
+        )
+        #expect(pixel(pill, x: 1, y: 1) == [255, 255, 255, 255])
+        #expect(pixel(pill, x: 20, y: 2) == [0, 128, 0, 255])
+        #expect(pixel(pill, x: 20, y: 10) == [0, 128, 0, 255])
+    }
+
+    @Test(
+        "filter: blur(...) produces a smooth halo beyond box bounds and blur(0px) is identity",
+        arguments: [false, true]
+    )
+    func blurCreatesSmoothUnclippedHalo(metal: Bool) throws {
+        if metal && MTLCreateSystemDefaultDevice() == nil { return }
+        let css = """
+            body { margin: 0; background: white; }
+            div { position: absolute; left: 25px; top: 25px; width: 30px; height: 30px;
+                  background: rgb(255, 0, 0); filter: blur(4px); }
+            """
+        let image = try render("<div></div>", css: css, size: CGSize(width: 80, height: 80), metal: metal)
+
+        // Deep interior remains nearly pure red.
+        let center = pixel(image, x: 40, y: 40)
+        #expect(center[0] == 255)
+        #expect(center[1] < 5)
+        #expect(center[2] < 5)
+
+        // Outside the sharp box right edge (x = 55), blur extends a smooth monotonic halo into white.
+        let at54 = pixel(image, x: 54, y: 40)
+        let at56 = pixel(image, x: 56, y: 40)
+        let at59 = pixel(image, x: 59, y: 40)
+        let at63 = pixel(image, x: 63, y: 40)
+        let far = pixel(image, x: 76, y: 40)
+        // Green/blue channels increase monotonically from red interior toward white exterior.
+        #expect(at54[1] > 10 && at54[1] < 160)
+        #expect(at56[1] > at54[1] && at56[1] < 245)
+        #expect(at59[1] > at56[1] && at59[1] < 254)
+        #expect(at63[1] >= at59[1])
+        #expect(far == [255, 255, 255, 255])
+
+        // blur(0px) matches filter: none pixel-for-pixel.
+        let noneImage = try render(
+            "<div></div>",
+            css: """
+                body { margin: 0; background: white; }
+                div { width: 20px; height: 20px; background: rgb(0, 128, 255); filter: none; }
+                """,
+            size: CGSize(width: 30, height: 30),
+            metal: metal
+        )
+        let zeroBlur = try render(
+            "<div></div>",
+            css: """
+                body { margin: 0; background: white; }
+                div { width: 20px; height: 20px; background: rgb(0, 128, 255); filter: blur(0px); }
+                """,
+            size: CGSize(width: 30, height: 30),
+            metal: metal
+        )
+        #expect(rgbaBytes(noneImage) == rgbaBytes(zeroBlur))
+    }
+
+    @Test(
+        "filter: drop-shadow(...) renders tinted offset shadow behind non-rectangular alpha silhouette",
+        arguments: [false, true]
+    )
+    func dropShadowUsesAlphaMaskBehindOriginal(metal: Bool) throws {
+        if metal && MTLCreateSystemDefaultDevice() == nil { return }
+        // Hollow red square frame (border only, transparent center) casting a sharp blue shadow (+10px, +10px).
+        let frame = try render(
+            "<div></div>",
+            css: """
+                body { margin: 0; background: white; }
+                div { position: absolute; left: 10px; top: 10px; width: 20px; height: 20px;
+                      border: 6px solid rgb(255, 0, 0); background: transparent;
+                      filter: drop-shadow(10px 10px 0px rgb(0, 0, 255)); }
+                """,
+            size: CGSize(width: 70, height: 70),
+            metal: metal
+        )
+        // Original top border at (20, 12) stays pure red (shadow is behind it).
+        #expect(pixel(frame, x: 20, y: 12) == [255, 0, 0, 255])
+        // Inside the transparent interior at (28, 22), the shifted top border (y in [20, 26)) casts a blue shadow!
+        #expect(pixel(frame, x: 28, y: 22) == [0, 0, 255, 255])
+        // Inside the transparent interior where neither frame nor shifted frame covers (e.g. (18, 18)) stays white!
+        #expect(pixel(frame, x: 18, y: 18) == [255, 255, 255, 255])
+        // Shifted bottom-right border outside original box at (48, 48) is pure blue!
+        #expect(pixel(frame, x: 48, y: 48) == [0, 0, 255, 255])
+
+        // Blurred drop-shadow with negative offset and default currentcolor.
+        let blurredShadow = try render(
+            "<div></div>",
+            css: """
+                body { margin: 0; background: white; }
+                div { position: absolute; left: 30px; top: 30px; width: 20px; height: 20px;
+                      background: rgb(255, 0, 0); color: rgb(0, 0, 255);
+                      filter: drop-shadow(-10px -8px 3px); }
+                """,
+            size: CGSize(width: 70, height: 70),
+            metal: metal
+        )
+        // Original box center stays pure red.
+        #expect(pixel(blurredShadow, x: 40, y: 40) == [255, 0, 0, 255])
+        // Offset shadow center at (25, 26) is strongly blue-tinted.
+        let shadowCore = pixel(blurredShadow, x: 25, y: 26)
+        #expect(shadowCore[2] == 255 && shadowCore[0] < 30 && shadowCore[1] < 30)
+        // Blurred shadow halo extends further up-left to (18, 20) (neither pure blue nor pure white).
+        let shadowHalo = pixel(blurredShadow, x: 18, y: 20)
+        #expect(shadowHalo[2] == 255 && shadowHalo[0] > 40 && shadowHalo[0] < 250)
+    }
+
+    @Test(
+        "mixed color and spatial filters execute strictly in declaration order",
+        arguments: [false, true]
+    )
+    func mixedFilterDeclarationOrderIsPreserved(metal: Bool) throws {
+        if metal && MTLCreateSystemDefaultDevice() == nil { return }
+        // Case 1: grayscale first, THEN blue drop-shadow -> box becomes gray, shadow stays blue.
+        let grayThenShadow = try render(
+            "<div></div>",
+            css: """
+                body { margin: 0; background: white; }
+                div { position: absolute; left: 10px; top: 10px; width: 20px; height: 20px;
+                      background: rgb(255, 0, 0);
+                      filter: grayscale(100%) drop-shadow(24px 0px 0px rgb(0, 0, 255)); }
+                """,
+            size: CGSize(width: 70, height: 40),
+            metal: metal
+        )
+        let box1 = pixel(grayThenShadow, x: 20, y: 20)
+        let shadow1 = pixel(grayThenShadow, x: 44, y: 20)
+        #expect(box1[0] == box1[1] && box1[1] == box1[2] && box1[0] > 40 && box1[0] < 70)
+        #expect(shadow1 == [0, 0, 255, 255])
+
+        // Case 2: blue drop-shadow first, THEN grayscale -> BOTH box AND shadow become gray.
+        let shadowThenGray = try render(
+            "<div></div>",
+            css: """
+                body { margin: 0; background: white; }
+                div { position: absolute; left: 10px; top: 10px; width: 20px; height: 20px;
+                      background: rgb(255, 0, 0);
+                      filter: drop-shadow(24px 0px 0px rgb(0, 0, 255)) grayscale(100%); }
+                """,
+            size: CGSize(width: 70, height: 40),
+            metal: metal
+        )
+        let box2 = pixel(shadowThenGray, x: 20, y: 20)
+        let shadow2 = pixel(shadowThenGray, x: 44, y: 20)
+        #expect(box2[0] == box2[1] && box2[1] == box2[2] && box2[0] > 40 && box2[0] < 70)
+        #expect(shadow2[0] == shadow2[1] && shadow2[1] == shadow2[2] && shadow2[0] < 30)
+    }
+
+    @Test("CPU and Metal renderers closely match on blur, drop-shadow, and HiDPI scale")
+    func softwareAndMetalSpatialFiltersMatch() throws {
+        guard MTLCreateSystemDefaultDevice() != nil else { return }
+        let css = """
+            body { margin: 0; background: white; }
+            div { position: absolute; left: 20px; top: 20px; width: 20px; height: 20px;
+                  background: rgb(220, 40, 80); border-radius: 6px;
+                  filter: blur(2px) drop-shadow(8px 6px 3px rgba(0, 80, 200, 0.75));
+                  opacity: 0.9; }
+            """
+        for scale in [1.0, 2.0] {
+            let software = try render(
+                "<div></div>",
+                css: css,
+                size: CGSize(width: 70, height: 70),
+                scale: scale,
+                metal: false
+            )
+            let metal = try render(
+                "<div></div>",
+                css: css,
+                size: CGSize(width: 70, height: 70),
+                scale: scale,
+                metal: true
+            )
+            #expect(maxChannelDifference(software, metal) <= 2)
+        }
+    }
+
+    @Test(
+        "large Gaussian blur radius renders smoothly without clipping or failure",
+        arguments: [false, true]
+    )
+    func largeBlurRadiusRendersSmoothly(metal: Bool) throws {
+        if metal && MTLCreateSystemDefaultDevice() == nil { return }
+        let image = try render(
+            "<div></div>",
+            css: """
+                body { margin: 0; background: white; }
+                div { position: absolute; left: 50px; top: 50px; width: 40px; height: 40px;
+                      background: rgb(255, 0, 0); filter: blur(36px); }
+                """,
+            size: CGSize(width: 140, height: 140),
+            metal: metal
+        )
+        let center = pixel(image, x: 70, y: 70)
+        let edge = pixel(image, x: 110, y: 70)
+        // Center is clearly red-tinted over white, and blur spreads far beyond the box edge.
+        #expect(center[0] == 255 && center[1] < 220)
+        #expect(edge[0] == 255 && edge[1] > center[1] && edge[1] < 254)
+    }
+
+    @Test(
+        "partially offscreen source still casts drop-shadow into viewport and works with transforms",
+        arguments: [false, true]
+    )
+    func offscreenSourceShadowAndTransformedFilter(metal: Bool) throws {
+        if metal && MTLCreateSystemDefaultDevice() == nil { return }
+        // Red box is entirely offscreen to the left (x in [-20, 0)), casting a blue shadow into [10, 30).
+        let offscreen = try render(
+            "<div></div>",
+            css: """
+                body { margin: 0; background: white; }
+                div { position: absolute; left: -20px; top: 10px; width: 20px; height: 20px;
+                      background: rgb(255, 0, 0);
+                      filter: drop-shadow(30px 0px 0px rgb(0, 0, 255)); }
+                """,
+            size: CGSize(width: 50, height: 40),
+            metal: metal
+        )
+        #expect(pixel(offscreen, x: 20, y: 20) == [0, 0, 255, 255])
+        #expect(pixel(offscreen, x: 5, y: 20) == [255, 255, 255, 255])
+
+        // Combined transform + drop-shadow (exercises rasterized transform path with spatial filter).
+        let transformed = try render(
+            "<div></div>",
+            css: """
+                body { margin: 0; background: white; }
+                div { position: absolute; left: 10px; top: 10px; width: 20px; height: 20px;
+                      background: rgb(255, 0, 0); transform-origin: 0 0; transform: scale(1.5);
+                      filter: drop-shadow(10px 0px 0px rgb(0, 0, 255)); }
+                """,
+            size: CGSize(width: 80, height: 60),
+            metal: metal
+        )
+        // Scaled red box covers x in [10, 40), y in [10, 40); scaled shadow extends to x in [40, 55).
+        #expect(pixel(transformed, x: 25, y: 25) == [255, 0, 0, 255])
+        #expect(pixel(transformed, x: 47, y: 25) == [0, 0, 255, 255])
+    }
+}

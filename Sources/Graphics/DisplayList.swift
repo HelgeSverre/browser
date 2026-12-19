@@ -159,6 +159,7 @@ public struct DisplayList: Sendable {
                         let local: CGRect
                         if childResult.boundsChanged {
                             var computed = DrawCommand.paintBounds(of: children) ?? .null
+                            computed = effects.filterOutputBounds(for: computed)
                             if let mask = effects.mask {
                                 computed = computed.intersection(mask.bounds).intersection(mask.clip)
                             }
@@ -273,12 +274,23 @@ package struct TransformFrame: Sendable {
 
 package typealias TransformEffect = @Sendable (ContinuousClock.Instant) -> TransformFrame
 
-/// Apply each premultiplied sRGB transform in order, then composite at the group opacity.
+/// One filter operation on an isolated group's premultiplied sRGB surface,
+/// evaluated in declaration order.
+package enum FilterOperation: Equatable, Sendable {
+    case colorMatrix(simd_float4x4)
+    /// Gaussian blur with standard deviation in CSS pixels (`>= 0`).
+    case blur(Double)
+    /// Drop shadow with offset and Gaussian standard deviation in CSS pixels,
+    /// and unpremultiplied sRGB color.
+    case dropShadow(offset: CGSize, blur: Double, color: Color)
+}
+
+/// Apply each filter operation in order on the isolated surface, then composite at the group opacity.
 public struct GroupEffects: Sendable {
     public fileprivate(set) var opacity: Double
     package var opacityEffect: OpacityEffect?
     package var opacityRelease: ContinuousClock.Instant?
-    package let filters: [simd_float4x4]
+    package let filters: [FilterOperation]
     package var mask: ImageMask?
     /// Maps the group's page coordinates into its parent's.
     package var transform = Transform3D.identity
@@ -298,6 +310,85 @@ public struct GroupEffects: Sendable {
 
     package var needsRasterization: Bool {
         mask != nil || !transform.isIdentity || transformEffect != nil || preserves3D || hidesBackface
+    }
+
+    package var hasSpatialFilters: Bool {
+        filters.contains { operation in
+            switch operation {
+            case .blur(let radius): return radius > 0
+            case .dropShadow: return true
+            case .colorMatrix: return false
+            }
+        }
+    }
+
+    /// Returns the ordered color matrices when no spatial filter is present,
+    /// preserving the single-pass color filter fast path.
+    package var colorMatrices: [simd_float4x4]? {
+        guard !hasSpatialFilters else { return nil }
+        return filters.compactMap { operation in
+            if case .colorMatrix(let matrix) = operation { return matrix }
+            return nil
+        }
+    }
+
+    /// Expands local CSS ink bounds forward through spatial filters so blur
+    /// halos and offset drop-shadows are never clipped by the group's surface.
+    package func filterOutputBounds(for bounds: CGRect) -> CGRect {
+        guard hasSpatialFilters, !bounds.isNull, !bounds.isEmpty else { return bounds }
+        var current = bounds
+        for filter in filters {
+            switch filter {
+            case .colorMatrix:
+                break
+            case .blur(let radius) where radius > 0:
+                let margin = ceil(3 * radius)
+                current = current.insetBy(dx: -margin, dy: -margin)
+            case .blur:
+                break
+            case .dropShadow(let offset, let blur, let color):
+                guard color.w > 0 else { continue }
+                let margin = blur > 0 ? ceil(3 * blur) : 0
+                let shadow =
+                    current
+                    .offsetBy(dx: offset.width, dy: offset.height)
+                    .insetBy(dx: -margin, dy: -margin)
+                current = current.union(shadow)
+            }
+        }
+        return current
+    }
+
+    /// Expands a device-pixel output rectangle backward through spatial filters
+    /// so every source pixel contributing to `output` is rasterized into the
+    /// filter input surface.
+    package func requiredInputBounds(for output: CGRect, scale: Double) -> CGRect {
+        guard hasSpatialFilters, !output.isNull, !output.isEmpty else { return output }
+        var required = output
+        for filter in filters.reversed() {
+            switch filter {
+            case .colorMatrix:
+                break
+            case .blur(let radius) where radius > 0:
+                let margin = ceil(3 * radius * scale)
+                required = required.insetBy(dx: -margin, dy: -margin)
+            case .blur:
+                break
+            case .dropShadow(let offset, let blur, let color):
+                guard color.w > 0 else { continue }
+                let margin = blur > 0 ? ceil(3 * blur * scale) : 0
+                let dx = offset.width * scale
+                let dy = offset.height * scale
+                let extraX: Double = dx.rounded() == dx ? 0 : 1
+                let extraY: Double = dy.rounded() == dy ? 0 : 1
+                let shadowNeeded =
+                    required
+                    .offsetBy(dx: -dx, dy: -dy)
+                    .insetBy(dx: -(margin + extraX), dy: -(margin + extraY))
+                required = required.union(shadowNeeded)
+            }
+        }
+        return required
     }
 
     package func offset(_ point: CGPoint) -> Self {
@@ -332,7 +423,7 @@ public struct GroupEffects: Sendable {
         self.init(opacity: opacity, filters: [])
     }
 
-    package init(opacity: Double, filters: [simd_float4x4], opacityEffect: OpacityEffect? = nil) {
+    package init(opacity: Double, filters: [FilterOperation], opacityEffect: OpacityEffect? = nil) {
         self.opacity = min(1, max(0, opacity))
         self.opacityEffect = opacityEffect
         self.filters = filters

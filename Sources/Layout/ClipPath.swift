@@ -1,12 +1,18 @@
 import CSS
 import CoreGraphics
+import Graphics
+
+struct InsetClip {
+    let rect: CGRect
+    let radii: CornerRadii
+}
 
 extension Box {
     var insetClipPath: CSSInsetClipPath? {
         style["clip-path"].flatMap(CSSInsetClipPath.init)
     }
 
-    func insetClip(in frame: CGRect) -> CGRect? {
+    func insetClip(in frame: CGRect) -> InsetClip? {
         guard let shape = insetClipPath else { return nil }
         let reference: CGRect
         switch shape.reference {
@@ -46,11 +52,35 @@ extension Box {
         }
         let x = axis(reference.width, left, right)
         let y = axis(reference.height, top, bottom)
-        return CGRect(
+        let insetRect = CGRect(
             x: reference.minX + x.offset,
             y: reference.minY + y.offset,
             width: x.size,
             height: y.size
         )
+
+        let radii: CornerRadii
+        if let roundX = shape.roundX, let roundY = shape.roundY,
+            roundX.count == 4, roundY.count == 4
+        {
+            guard let tlX = lengths.resolve(roundX[0], basis: insetRect.width),
+                let trX = lengths.resolve(roundX[1], basis: insetRect.width),
+                let brX = lengths.resolve(roundX[2], basis: insetRect.width),
+                let blX = lengths.resolve(roundX[3], basis: insetRect.width),
+                let tlY = lengths.resolve(roundY[0], basis: insetRect.height),
+                let trY = lengths.resolve(roundY[1], basis: insetRect.height),
+                let brY = lengths.resolve(roundY[2], basis: insetRect.height),
+                let blY = lengths.resolve(roundY[3], basis: insetRect.height)
+            else { return nil }
+            radii = CornerRadii(
+                topLeft: CGSize(width: max(0, tlX), height: max(0, tlY)),
+                topRight: CGSize(width: max(0, trX), height: max(0, trY)),
+                bottomRight: CGSize(width: max(0, brX), height: max(0, brY)),
+                bottomLeft: CGSize(width: max(0, blX), height: max(0, blY))
+            ).fitted(to: insetRect.size)
+        } else {
+            radii = .zero
+        }
+        return InsetClip(rect: insetRect, radii: radii)
     }
 }

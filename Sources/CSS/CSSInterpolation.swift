@@ -1032,8 +1032,8 @@ package enum CSSInterpolation {
         progress p: Double,
         context: CSSInterpolationContext
     ) -> String? {
-        guard let a = parseInsetClipPath(from), let b = parseInsetClipPath(to),
-            a.referenceBox == b.referenceBox
+        guard let a = CSSInsetClipPath(from), let b = CSSInsetClipPath(to),
+            a.referenceBoxToken == b.referenceBoxToken
         else { return nil }
         guard
             let top = interpolateLengthPercent(
@@ -1067,27 +1067,40 @@ package enum CSSInterpolation {
         else { return nil }
 
         var inner = collapseQuad([top, right, bottom, left]).joined(separator: " ")
-        if a.round != nil || b.round != nil {
-            let ra = a.round ?? ["0px", "0px", "0px", "0px"]
-            let rb = b.round ?? ["0px", "0px", "0px", "0px"]
-            var radii: [String] = []
-            for (lr, rr) in zip(ra, rb) {
-                guard
-                    let v = interpolateLengthPercent(
-                        from: lr,
-                        to: rr,
-                        progress: p,
-                        nonNegative: true,
-                        context: context
-                    )
-                else { return nil }
-                radii.append(v)
+        if a.roundX != nil || b.roundX != nil {
+            let zeros = ["0px", "0px", "0px", "0px"]
+            func interpolateQuad(_ lhs: [String], _ rhs: [String]) -> [String]? {
+                var out: [String] = []
+                out.reserveCapacity(4)
+                for (l, r) in zip(lhs, rhs) {
+                    guard
+                        let v = interpolateLengthPercent(
+                            from: l,
+                            to: r,
+                            progress: p,
+                            nonNegative: true,
+                            context: context
+                        )
+                    else { return nil }
+                    out.append(v)
+                }
+                return out
             }
-            if !radii.allSatisfy({ $0 == "0px" || $0 == "0%" }) {
-                inner += " round " + collapseQuad(radii).joined(separator: " ")
+            guard let rx = interpolateQuad(a.roundX ?? zeros, b.roundX ?? zeros),
+                let ry = interpolateQuad(a.roundY ?? zeros, b.roundY ?? zeros)
+            else { return nil }
+            let isZero: (String) -> Bool = { $0 == "0px" || $0 == "0%" }
+            if !(rx.allSatisfy(isZero) && ry.allSatisfy(isZero)) {
+                let xText = collapseQuad(rx).joined(separator: " ")
+                if rx == ry {
+                    inner += " round " + xText
+                } else {
+                    let yText = collapseQuad(ry).joined(separator: " ")
+                    inner += " round " + xText + " / " + yText
+                }
             }
         }
-        if let box = a.referenceBox {
+        if let box = a.referenceBoxToken {
             return "inset(\(inner)) \(box)"
         }
         return "inset(\(inner))"
@@ -1100,65 +1113,6 @@ package enum CSSInterpolation {
         if b != t { return [t, r, b] }
         if r != t { return [t, r] }
         return [t]
-    }
-
-    private struct ParsedInsetClipPath {
-        var referenceBox: String?
-        var top: String
-        var right: String
-        var bottom: String
-        var left: String
-        var round: [String]?
-    }
-
-    private static func parseInsetClipPath(_ source: String) -> ParsedInsetClipPath? {
-        let components = splitWhitespace(source)
-        guard (1...2).contains(components.count),
-            let shape = components.first(where: { $0.lowercased().hasPrefix("inset(") }),
-            let open = shape.firstIndex(of: "("),
-            matchingParen(in: shape, from: open) == shape.index(before: shape.endIndex)
-        else { return nil }
-
-        var refBox: String?
-        if components.count == 2 {
-            guard let box = components.first(where: { $0 != shape }) else { return nil }
-            let lower = box.lowercased()
-            let validBoxes: Set<String> = [
-                "margin-box", "border-box", "padding-box", "content-box",
-                "fill-box", "stroke-box", "view-box", "half-border-box",
-            ]
-            guard validBoxes.contains(lower) else { return nil }
-            refBox = lower == "border-box" ? nil : lower
-        }
-
-        let inner = String(shape[shape.index(after: open)..<shape.index(before: shape.endIndex)])
-        let tokens = splitWhitespace(inner)
-        if let roundIdx = tokens.firstIndex(where: { $0.lowercased() == "round" }) {
-            let offsetTokens = Array(tokens[..<roundIdx])
-            let roundTokens = Array(tokens[(roundIdx + 1)...])
-            guard (1...4).contains(offsetTokens.count), offsetTokens.allSatisfy(CSSLength.accepts),
-                (1...4).contains(roundTokens.count), roundTokens.allSatisfy(CSSLength.accepts)
-            else { return nil }
-            let sides = expandedQuad(offsetTokens)
-            return ParsedInsetClipPath(
-                referenceBox: refBox,
-                top: sides[0],
-                right: sides[1],
-                bottom: sides[2],
-                left: sides[3],
-                round: expandedQuad(roundTokens)
-            )
-        }
-        guard (1...4).contains(tokens.count), tokens.allSatisfy(CSSLength.accepts) else { return nil }
-        let sides = expandedQuad(tokens)
-        return ParsedInsetClipPath(
-            referenceBox: refBox,
-            top: sides[0],
-            right: sides[1],
-            bottom: sides[2],
-            left: sides[3],
-            round: nil
-        )
     }
 
     // MARK: - Positions (background-position, transform-origin, object-position)

@@ -42,7 +42,12 @@ struct Raster {
         return true
     }
 
-    mutating func apply(_ effects: GroupEffects) {
+    mutating func apply(_ effects: GroupEffects, scale: Double) {
+        if effects.hasSpatialFilters {
+            applyFilters(effects.filters, scale: scale)
+            return
+        }
+        guard let matrices = effects.colorMatrices, !matrices.isEmpty else { return }
         pixels.withUnsafeMutableBytes { (bytes: UnsafeMutableRawBufferPointer) in
             let samples = bytes.bindMemory(to: Pixel.self)
             for index in samples.indices where samples[index].w != 0 {
@@ -56,7 +61,7 @@ extension GroupEffects {
     fileprivate func filtered(_ pixel: Raster.Pixel) -> SIMD4<Float> {
         // Premultiplied transforms are homogeneous. Keep exact byte inputs through half-way blends.
         var color = SIMD4<Float>(pixel)
-        for transform in filters {
+        for transform in colorMatrices ?? [] {
             let result = transform * color
             color = simd_clamp(result, .zero, SIMD4(repeating: result.w))
         }

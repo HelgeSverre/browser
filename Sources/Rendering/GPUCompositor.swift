@@ -3,6 +3,23 @@ import CoreText
 import Foundation
 import Graphics
 import Metal
+import MetalPerformanceShaders
+
+struct FilterPipelines {
+    let colorMatrix: any MTLComputePipelineState
+    let blur1D: any MTLComputePipelineState
+    let dropShadowComposite: any MTLComputePipelineState
+}
+
+private struct BlurUniforms {
+    var step: SIMD2<Int32>
+    var radius: UInt32
+}
+
+private struct DropShadowUniforms {
+    var premultipliedColor: SIMD4<Float>
+    var offset: SIMD2<Float>
+}
 
 private enum CompositorConstants {
     static let quadVertexCount = 6
@@ -133,6 +150,7 @@ final class GPUCompositor {
     private let commandQueue: any MTLCommandQueue
     private let pipeline: any MTLRenderPipelineState
     private let presentation: (any MTLRenderPipelineState)?
+    private let filterPipelines: FilterPipelines
     private let backdrop: MetalRenderer.Backdrop
     private let pixelFormat: MTLPixelFormat
     private let transparentTexture: any MTLTexture
@@ -142,6 +160,7 @@ final class GPUCompositor {
         commandQueue: any MTLCommandQueue,
         pipeline: any MTLRenderPipelineState,
         presentation: (any MTLRenderPipelineState)?,
+        filterPipelines: FilterPipelines,
         backdrop: MetalRenderer.Backdrop,
         pixelFormat: MTLPixelFormat
     ) throws {
@@ -149,6 +168,7 @@ final class GPUCompositor {
         self.commandQueue = commandQueue
         self.pipeline = pipeline
         self.presentation = presentation
+        self.filterPipelines = filterPipelines
         self.backdrop = backdrop
         self.pixelFormat = pixelFormat
         let transparent = [UInt8](repeating: 0, count: RenderLimits.bytesPerPixel)
@@ -321,7 +341,8 @@ final class GPUCompositor {
         defer { pass.endEncoding() }
         _ = try beginPass(pass, action: .clear)
         let plainLayer = layer?.isPlainLayer == true
-        let transparencyLayer = layer?.filters.isEmpty == true && !plainLayer
+        let hasFilters = layer.map { $0.hasSpatialFilters || !($0.colorMatrices?.isEmpty ?? true) } ?? false
+        let transparencyLayer = layer != nil && !hasFilters && !plainLayer
         var clips: [ClipRegion] = []
         for command in commands {
             let isolated = command.isolatedText(
@@ -500,6 +521,48 @@ final class GPUCompositor {
                     continue
                 }
                 pass.endEncoding()
+                if effects.hasSpatialFilters {
+                    let inputBounds = effects.requiredInputBounds(for: groupBounds, scale: scale).integral
+                    let sourceTexture = try makeGroupTexture(bounds: inputBounds)
+                    let groupSnapshot: (any MTLTexture)?
+                    if let snapshot,
+                        sourceTexture.width > snapshot.width || sourceTexture.height > snapshot.height
+                    {
+                        groupSnapshot = try makeRenderTarget(
+                            width: sourceTexture.width,
+                            height: sourceTexture.height,
+                            shaderRead: true
+                        )
+                    } else {
+                        groupSnapshot = snapshot
+                    }
+                    try encode(
+                        commands,
+                        into: sourceTexture,
+                        snapshot: groupSnapshot,
+                        origin: inputBounds.origin,
+                        commandBuffer: commandBuffer,
+                        scale: scale,
+                        layer: effects
+                    )
+                    let filteredTexture = try applySpatialFilters(
+                        effects.filters,
+                        to: sourceTexture,
+                        scale: scale,
+                        commandBuffer: commandBuffer
+                    )
+                    try encodeItem(
+                        inputBounds,
+                        drawBounds: groupBounds,
+                        color: SIMD4(1, 1, 1, Float(effects.opacity)),
+                        kind: .groupTexture,
+                        parameterCount: 0,
+                        texture: filteredTexture,
+                        clips: clips,
+                        context: pass
+                    )
+                    continue
+                }
                 let texture = try makeGroupTexture(bounds: groupBounds)
                 try encode(
                     commands,
@@ -510,16 +573,17 @@ final class GPUCompositor {
                     scale: scale,
                     layer: effects
                 )
+                let matrices = effects.colorMatrices ?? []
                 try encodeItem(
                     groupBounds,
                     color: SIMD4(1, 1, 1, Float(effects.opacity)),
                     kind: .groupTexture,
-                    parameterCount: effects.filters.count,
+                    parameterCount: matrices.count,
                     texture: texture,
                     clips: clips,
                     context: pass
                 ) { encoder in
-                    try bind(effects.filters, to: encoder, at: 1)
+                    try bind(matrices, to: encoder, at: 1)
                 }
             }
         }
@@ -610,8 +674,204 @@ final class GPUCompositor {
         }
     }
 
+    private func makeFilterTexture(width: Int, height: Int) throws -> any MTLTexture {
+        let descriptor = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: .rgba16Float,
+            width: width,
+            height: height,
+            mipmapped: false
+        )
+        descriptor.usage = [.shaderRead, .shaderWrite]
+        descriptor.storageMode = .private
+        guard let texture = device.makeTexture(descriptor: descriptor) else {
+            throw RenderingError.textureCreationFailed
+        }
+        return texture
+    }
+
+    private func dispatch(
+        _ pipeline: any MTLComputePipelineState,
+        width: Int,
+        height: Int,
+        on encoder: any MTLComputeCommandEncoder
+    ) {
+        let threadWidth = min(16, max(1, pipeline.threadExecutionWidth))
+        let threadHeight = min(16, max(1, pipeline.maxTotalThreadsPerThreadgroup / threadWidth))
+        let threadsPerGroup = MTLSize(width: threadWidth, height: threadHeight, depth: 1)
+        let groups = MTLSize(
+            width: (width + threadWidth - 1) / threadWidth,
+            height: (height + threadHeight - 1) / threadHeight,
+            depth: 1
+        )
+        encoder.dispatchThreadgroups(groups, threadsPerThreadgroup: threadsPerGroup)
+    }
+
+    private func encodeGaussianBlur(
+        source: any MTLTexture,
+        destination: any MTLTexture,
+        scratch: any MTLTexture,
+        sigma: Double,
+        commandBuffer: any MTLCommandBuffer
+    ) throws {
+        if sigma > directGaussianMaxSigma {
+            let mps = MPSImageGaussianBlur(device: device, sigma: Float(sigma))
+            mps.edgeMode = .zero
+            mps.encode(commandBuffer: commandBuffer, sourceTexture: source, destinationTexture: destination)
+            return
+        }
+        let weights = gaussianWeights(sigma: sigma)
+        let radius = UInt32(weights.count - 1)
+        let width = source.width
+        let height = source.height
+
+        guard let encoder = commandBuffer.makeComputeCommandEncoder() else {
+            throw RenderingError.commandBufferCreationFailed
+        }
+        encoder.setComputePipelineState(filterPipelines.blur1D)
+        try weights.withUnsafeBytes { bytes in
+            if bytes.count <= 4096 {
+                encoder.setBytes(bytes.baseAddress!, length: bytes.count, index: 1)
+            } else {
+                guard bytes.count <= device.maxBufferLength,
+                    let buffer = device.makeBuffer(
+                        bytes: bytes.baseAddress!,
+                        length: bytes.count,
+                        options: .storageModeShared
+                    )
+                else { throw RenderingError.bufferCreationFailed }
+                encoder.setBuffer(buffer, offset: 0, index: 1)
+            }
+        }
+
+        // Horizontal pass: source -> scratch
+        var horizontal = BlurUniforms(step: SIMD2(1, 0), radius: radius)
+        encoder.setBytes(&horizontal, length: MemoryLayout<BlurUniforms>.stride, index: 0)
+        encoder.setTexture(source, index: 0)
+        encoder.setTexture(scratch, index: 1)
+        dispatch(filterPipelines.blur1D, width: width, height: height, on: encoder)
+
+        // Vertical pass: scratch -> destination
+        var vertical = BlurUniforms(step: SIMD2(0, 1), radius: radius)
+        encoder.setBytes(&vertical, length: MemoryLayout<BlurUniforms>.stride, index: 0)
+        encoder.setTexture(scratch, index: 0)
+        encoder.setTexture(destination, index: 1)
+        dispatch(filterPipelines.blur1D, width: width, height: height, on: encoder)
+        encoder.endEncoding()
+    }
+
+    private func applySpatialFilters(
+        _ filters: [FilterOperation],
+        to source: any MTLTexture,
+        scale: Double,
+        commandBuffer: any MTLCommandBuffer
+    ) throws -> any MTLTexture {
+        let width = source.width
+        let height = source.height
+        var current: any MTLTexture = source
+        var ping: (any MTLTexture)?
+        var pong: (any MTLTexture)?
+        var aux: (any MTLTexture)?
+
+        func nextTarget() throws -> any MTLTexture {
+            if let existing = ping, existing !== current { return existing }
+            if let existing = pong, existing !== current { return existing }
+            let created = try makeFilterTexture(width: width, height: height)
+            if ping == nil {
+                ping = created
+            } else {
+                pong = created
+            }
+            return created
+        }
+
+        func scratchTexture(excluding a: any MTLTexture, and b: any MTLTexture) throws -> any MTLTexture {
+            if let existing = aux, existing !== a, existing !== b { return existing }
+            if let existing = ping, existing !== a, existing !== b { return existing }
+            if let existing = pong, existing !== a, existing !== b { return existing }
+            let created = try makeFilterTexture(width: width, height: height)
+            aux = created
+            return created
+        }
+
+        for operation in filters {
+            switch operation {
+            case .colorMatrix(var matrix):
+                let destination = try nextTarget()
+                guard let encoder = commandBuffer.makeComputeCommandEncoder() else {
+                    throw RenderingError.commandBufferCreationFailed
+                }
+                encoder.setComputePipelineState(filterPipelines.colorMatrix)
+                encoder.setTexture(current, index: 0)
+                encoder.setTexture(destination, index: 1)
+                encoder.setBytes(&matrix, length: MemoryLayout<simd_float4x4>.stride, index: 0)
+                dispatch(filterPipelines.colorMatrix, width: width, height: height, on: encoder)
+                encoder.endEncoding()
+                current = destination
+
+            case .blur(let radius) where radius > 0:
+                let sigma = radius * scale
+                guard sigma > 0 else { continue }
+                let destination = try nextTarget()
+                let scratch = try scratchTexture(excluding: current, and: destination)
+                try encodeGaussianBlur(
+                    source: current,
+                    destination: destination,
+                    scratch: scratch,
+                    sigma: sigma,
+                    commandBuffer: commandBuffer
+                )
+                current = destination
+
+            case .blur:
+                break
+
+            case .dropShadow(let offset, let blur, let color):
+                let clampedColor = simd_clamp(color, .zero, SIMD4(repeating: 1))
+                guard clampedColor.w > 0 else { continue }
+                let destination = try nextTarget()
+                let blurredSource: any MTLTexture
+                let sigma = blur * scale
+                if sigma > 0 {
+                    let blurred = try scratchTexture(excluding: current, and: destination)
+                    try encodeGaussianBlur(
+                        source: current,
+                        destination: blurred,
+                        scratch: destination,
+                        sigma: sigma,
+                        commandBuffer: commandBuffer
+                    )
+                    blurredSource = blurred
+                } else {
+                    blurredSource = current
+                }
+                guard let encoder = commandBuffer.makeComputeCommandEncoder() else {
+                    throw RenderingError.commandBufferCreationFailed
+                }
+                var uniforms = DropShadowUniforms(
+                    premultipliedColor: SIMD4(
+                        clampedColor.x * clampedColor.w,
+                        clampedColor.y * clampedColor.w,
+                        clampedColor.z * clampedColor.w,
+                        clampedColor.w
+                    ),
+                    offset: SIMD2(Float(offset.width * scale), Float(offset.height * scale))
+                )
+                encoder.setComputePipelineState(filterPipelines.dropShadowComposite)
+                encoder.setTexture(current, index: 0)
+                encoder.setTexture(blurredSource, index: 1)
+                encoder.setTexture(destination, index: 2)
+                encoder.setBytes(&uniforms, length: MemoryLayout<DropShadowUniforms>.stride, index: 0)
+                dispatch(filterPipelines.dropShadowComposite, width: width, height: height, on: encoder)
+                encoder.endEncoding()
+                current = destination
+            }
+        }
+        return current
+    }
+
     private func encodeItem(
         _ bounds: CGRect,
+        drawBounds: CGRect? = nil,
         color: Color,
         kind: RenderKind,
         radii: CornerRadii = .zero,
@@ -628,7 +888,8 @@ final class GPUCompositor {
         }
         let viewport = context.viewport
         let clipBounds = clips.reduce(viewport) { $0.intersection($1.bounds) }
-        let visible = bounds.intersection(clipBounds)
+        var visible = bounds.intersection(clipBounds)
+        if let drawBounds { visible = visible.intersection(drawBounds) }
         let scissor = visible.offsetBy(dx: -viewport.minX, dy: -viewport.minY)
             .integral.intersection(CGRect(origin: .zero, size: viewport.size))
         guard !scissor.isEmpty, !scissor.isNull else { return }

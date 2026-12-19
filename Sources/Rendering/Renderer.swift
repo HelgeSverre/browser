@@ -277,8 +277,7 @@ final class SoftwarePass {
                     // then transform the masked result about its origin.
                     let local = rect.applying(affine.inverted())
                     let source = pixelRect(local, scale: scale).integral
-                    var layer = try rasterize(commands, in: source)
-                    if !effects.filters.isEmpty { layer.apply(effects) }
+                    let layer = try rasterizeFiltered(commands, in: source, effects: effects)
                     let image = try layer.makeImage()
                     let coverage = try effects.mask.map {
                         try rasterize([.clip($0.clip, radii: .zero), $0.command, .restore], in: source)
@@ -298,18 +297,32 @@ final class SoftwarePass {
                     for plane in planes {
                         try paint(plane, visible: visible, in: context)
                     }
-                } else if effects.filters.isEmpty && !effects.isPlainLayer {
+                } else if !effects.hasSpatialFilters && (effects.colorMatrices?.isEmpty ?? false)
+                    && !effects.isPlainLayer
+                {
                     context.clip(to: rect)
                     context.beginTransparencyLayer(auxiliaryInfo: nil)
                     defer { context.endTransparencyLayer() }
                     try paint(commands, in: context, bitmapOrigin: nil)
+                } else if effects.hasSpatialFilters {
+                    let layer = try rasterizeFiltered(commands, in: allocation, effects: effects)
+                    if let bitmapOrigin, clips.allSatisfy({ $0 == .integral }) {
+                        let position = allocation.offsetBy(dx: -bitmapOrigin.x, dy: -bitmapOrigin.y).origin
+                        let opacityOnly = GroupEffects(opacity: effects.opacity)
+                        if layer.composite(into: context, at: position, blend: opacityOnly.blend) { continue }
+                    }
+                    let image = try layer.makeImage()
+                    withFlippedRect(rect, in: context) {
+                        context.interpolationQuality = .none
+                        context.draw(image, in: CGRect(origin: .zero, size: rect.size))
+                    }
                 } else {
                     var layer = try rasterize(commands, in: allocation, plainLayer: effects.isPlainLayer)
                     if let bitmapOrigin, clips.allSatisfy({ $0 == .integral }) {
                         let position = allocation.offsetBy(dx: -bitmapOrigin.x, dy: -bitmapOrigin.y).origin
                         if layer.composite(into: context, at: position, blend: effects.blend) { continue }
                     }
-                    if !effects.filters.isEmpty { layer.apply(effects) }
+                    if !effects.filters.isEmpty { layer.apply(effects, scale: scale) }
                     let image = try layer.makeImage()
                     withFlippedRect(rect, in: context) {
                         context.interpolationQuality = .none
@@ -318,6 +331,22 @@ final class SoftwarePass {
                 }
             }
         }
+    }
+
+    private func rasterizeFiltered(
+        _ commands: [DrawCommand],
+        in target: CGRect,
+        effects: GroupEffects
+    ) throws -> Raster {
+        if effects.hasSpatialFilters {
+            let input = effects.requiredInputBounds(for: target, scale: scale).integral
+            var layer = try rasterize(commands, in: input)
+            layer.applyFilters(effects.filters, scale: scale)
+            return input == target ? layer : layer.cropped(from: input, to: target)
+        }
+        var layer = try rasterize(commands, in: target)
+        if !effects.filters.isEmpty { layer.apply(effects, scale: scale) }
+        return layer
     }
 
     private func paint(_ plane: Plane3D, visible: CGRect, in context: CGContext) throws {
@@ -335,8 +364,7 @@ final class SoftwarePass {
             // Fast path: affine plane uses Core Graphics directly.
             let local = pixelRect(area.applying(affine.inverted()), scale: scale).integral
             guard local.width > 0, local.height > 0 else { return }
-            var layer = try rasterize(plane.commands, in: local)
-            if !plane.effects.filters.isEmpty { layer.apply(plane.effects) }
+            let layer = try rasterizeFiltered(plane.commands, in: local, effects: plane.effects)
             let image = try layer.makeImage()
             let coverage = try plane.effects.mask.map {
                 try rasterize([.clip($0.clip, radii: .zero), $0.command, .restore], in: local)
@@ -363,8 +391,7 @@ final class SoftwarePass {
         guard !localBounds.isEmpty, !localBounds.isNull else { return }
         let source = pixelRect(localBounds, scale: scale).integral
         guard source.width > 0, source.height > 0 else { return }
-        var layer = try rasterize(plane.commands, in: source)
-        if !plane.effects.filters.isEmpty { layer.apply(plane.effects) }
+        let layer = try rasterizeFiltered(plane.commands, in: source, effects: plane.effects)
         let warped = try layer.warped(from: source, through: plane.transform, into: target, scale: scale)
         let image = try warped.makeImage()
         context.saveGState()
@@ -440,6 +467,7 @@ public final class MetalRenderer {
         descriptor.colorAttachments[0].pixelFormat = format
         let pipeline: any MTLRenderPipelineState
         let presentation: (any MTLRenderPipelineState)?
+        let filterPipelines: FilterPipelines
         do {
             pipeline = try device.makeRenderPipelineState(descriptor: descriptor)
             if framebufferFetch {
@@ -456,6 +484,19 @@ public final class MetalRenderer {
                 descriptor.fragmentFunction = presentFragment
                 presentation = try device.makeRenderPipelineState(descriptor: descriptor)
             }
+            guard let colorMatrixFn = library.makeFunction(name: "filterColorMatrix"),
+                let blur1DFn = library.makeFunction(name: "filterBlur1D"),
+                let dropShadowFn = library.makeFunction(name: "filterDropShadowComposite")
+            else {
+                throw RenderingError.shaderCompilationFailed(
+                    "The filter compute shader entry points are missing."
+                )
+            }
+            filterPipelines = FilterPipelines(
+                colorMatrix: try device.makeComputePipelineState(function: colorMatrixFn),
+                blur1D: try device.makeComputePipelineState(function: blur1DFn),
+                dropShadowComposite: try device.makeComputePipelineState(function: dropShadowFn)
+            )
         } catch let error as RenderingError {
             throw error
         } catch {
@@ -467,6 +508,7 @@ public final class MetalRenderer {
             commandQueue: commandQueue,
             pipeline: pipeline,
             presentation: presentation,
+            filterPipelines: filterPipelines,
             backdrop: backdrop,
             pixelFormat: format
         )
@@ -785,6 +827,88 @@ public final class MetalRenderer {
             return frame.read(uint2(position.xy));
         }
         #endif
+
+        struct BlurUniforms {
+            int2 step;
+            uint radius;
+        };
+
+        struct DropShadowUniforms {
+            float4 premultipliedColor;
+            float2 offset;
+        };
+
+        kernel void filterColorMatrix(
+            texture2d<float, access::read> src [[texture(0)]],
+            texture2d<float, access::write> dst [[texture(1)]],
+            constant float4x4& matrix [[buffer(0)]],
+            uint2 gid [[thread_position_in_grid]]
+        ) {
+            if (gid.x >= dst.get_width() || gid.y >= dst.get_height()) return;
+            float4 color = src.read(gid);
+            if (color.a <= 0.0) {
+                dst.write(float4(0.0), gid);
+                return;
+            }
+            float4 result = matrix * color;
+            float alpha = clamp(result.a, 0.0, 1.0);
+            dst.write(clamp(result, 0.0, alpha), gid);
+        }
+
+        kernel void filterBlur1D(
+            texture2d<float, access::read> src [[texture(0)]],
+            texture2d<float, access::write> dst [[texture(1)]],
+            constant BlurUniforms& uniforms [[buffer(0)]],
+            const device float* weights [[buffer(1)]],
+            uint2 gid [[thread_position_in_grid]]
+        ) {
+            int2 size = int2(dst.get_width(), dst.get_height());
+            if (int(gid.x) >= size.x || int(gid.y) >= size.y) return;
+            float4 sum = src.read(gid) * weights[0];
+            int radius = int(uniforms.radius);
+            int2 step = uniforms.step;
+            for (int k = 1; k <= radius; ++k) {
+                float w = weights[k];
+                int2 p1 = int2(gid) - step * k;
+                int2 p2 = int2(gid) + step * k;
+                if (p1.x >= 0 && p1.y >= 0 && p1.x < size.x && p1.y < size.y) {
+                    sum += src.read(uint2(p1)) * w;
+                }
+                if (p2.x >= 0 && p2.y >= 0 && p2.x < size.x && p2.y < size.y) {
+                    sum += src.read(uint2(p2)) * w;
+                }
+            }
+            dst.write(sum, gid);
+        }
+
+        kernel void filterDropShadowComposite(
+            texture2d<float, access::read> original [[texture(0)]],
+            texture2d<float, access::read> blurred [[texture(1)]],
+            texture2d<float, access::write> dst [[texture(2)]],
+            constant DropShadowUniforms& uniforms [[buffer(0)]],
+            uint2 gid [[thread_position_in_grid]]
+        ) {
+            int2 size = int2(dst.get_width(), dst.get_height());
+            if (int(gid.x) >= size.x || int(gid.y) >= size.y) return;
+            float4 src = original.read(gid);
+            float2 pos = float2(gid) - uniforms.offset;
+            int2 p0 = int2(floor(pos));
+            float2 f = pos - float2(p0);
+            float alpha = 0.0;
+            for (int dy = 0; dy <= 1; ++dy) {
+                float wy = dy == 0 ? (1.0 - f.y) : f.y;
+                int y = p0.y + dy;
+                if (y < 0 || y >= size.y) continue;
+                for (int dx = 0; dx <= 1; ++dx) {
+                    float wx = dx == 0 ? (1.0 - f.x) : f.x;
+                    int x = p0.x + dx;
+                    if (x < 0 || x >= size.x) continue;
+                    alpha += blurred.read(uint2(x, y)).a * (wx * wy);
+                }
+            }
+            float4 shadow = uniforms.premultipliedColor * alpha;
+            dst.write(src + shadow * (1.0 - src.a), gid);
+        }
         """
 }
 

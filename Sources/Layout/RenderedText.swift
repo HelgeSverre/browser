@@ -221,7 +221,7 @@ final class RenderedText {
             var clip = box.positioning == .fixed ? CGRect(origin: .zero, size: viewport) : clip
             // A fixed run remains stationary while a clipping ancestor may scroll.
             var paths = inheritedPaths
-            if let shape = box.insetClip(in: frame) { paths.intersect(shape, fixed: fixed) }
+            if let shape = box.insetClip(in: frame) { paths.intersect(shape.rect, fixed: fixed) }
             if let path = fixed ? paths.stationary : paths.scrolling { clip = clip.intersection(path) }
             let scrollingClip = fixed ? paths.scrolling : nil
             if box.node.tag != "#text", box["pointer-events"] != "none" {

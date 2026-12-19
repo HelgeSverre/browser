@@ -50,8 +50,10 @@ package struct ScrollSnapshot: Sendable {
             guard command.intersectsVertically(area) else { return nil }
             // A horizontally scrolling text layer can span the whole document.
             // Cull its lines before shaping, preserving clips and restores.
-            // Rotations and masks need their original source coordinates.
-            if case .group(let bounds, let effects, let children) = command, !effects.needsRasterization {
+            // Rotations, masks and spatial filters need their original source coordinates.
+            if case .group(let bounds, let effects, let children) = command,
+                !effects.needsRasterization, !effects.hasSpatialFilters
+            {
                 return .group(
                     bounds: bounds.offsetBy(dx: offset.x, dy: offset.y),
                     effects: effects,

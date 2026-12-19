@@ -1,3 +1,7 @@
+import CSS
+import CoreGraphics
+import Graphics
+import HTML
 import Testing
 import simd
 
@@ -78,6 +82,131 @@ import simd
             "brightness(1", "blur(1px)", "url(example.svg#filter)",
         ]
         for value in invalid { #expect(colorFilters(value) == nil) }
+    }
+
+    @Test func spatialFilterOperationsResolveUnitsCurrentColorAndOrder() throws {
+        let lengths = CSSLength(fontSize: 20, viewport: CGSize(width: 200, height: 100))
+        let current = Color(0.2, 0.4, 0.6, 1)
+
+        #expect(filterOperations("blur()", lengths: lengths, currentColor: current) == [.blur(0)])
+        #expect(filterOperations("blur(0.5em)", lengths: lengths, currentColor: current) == [.blur(10)])
+
+        let shadowDefault = try #require(
+            filterOperations("drop-shadow(1em -4px 6px)", lengths: lengths, currentColor: current)
+        )
+        #expect(
+            shadowDefault == [.dropShadow(offset: CGSize(width: 20, height: -4), blur: 6, color: current)]
+        )
+
+        let shadowColorBefore = try #require(
+            filterOperations(
+                "drop-shadow(rgba(255, 0, 0, 0.5) 4px 8px)",
+                lengths: lengths,
+                currentColor: current
+            )
+        )
+        #expect(
+            shadowColorBefore == [
+                .dropShadow(offset: CGSize(width: 4, height: 8), blur: 0, color: Color(1, 0, 0, 0.5))
+            ]
+        )
+
+        let mixed = try #require(
+            filterOperations(
+                "brightness(150%) blur(2px) drop-shadow(3px 5px 1px #0000ff) grayscale(100%)",
+                lengths: lengths,
+                currentColor: current
+            )
+        )
+        #expect(mixed.count == 4)
+        if case .colorMatrix = mixed[0] {} else { Issue.record("Expected colorMatrix first") }
+        #expect(mixed[1] == .blur(2))
+        #expect(
+            mixed[2] == .dropShadow(offset: CGSize(width: 3, height: 5), blur: 1, color: Color(0, 0, 1, 1))
+        )
+        if case .colorMatrix = mixed[3] {} else { Issue.record("Expected colorMatrix last") }
+
+        for bad in [
+            "blur(-1px)", "blur(50%)", "drop-shadow(2px)", "drop-shadow(1px 2px 3px 4px)",
+            "drop-shadow(inset 1px 2px)", "drop-shadow(1px 2px -1px)", "drop-shadow(1px red 2px)",
+            "url(example.svg#filter)",
+        ] {
+            #expect(filterOperations(bad, lengths: lengths, currentColor: current) == nil)
+        }
+    }
+
+    @Test func spatialFiltersExpandGroupBoundsAndZeroBlurSkipsIsolation() throws {
+        func groups(for filter: String) -> [(CGRect, GroupEffects)] {
+            let result = LayoutEngine.render(
+                HTMLParser.parse("<div></div>"),
+                css: """
+                    body { margin: 0; }
+                    div { position: absolute; left: 40px; top: 40px; width: 20px; height: 20px;
+                          background: red; filter: \(filter); }
+                    """,
+                viewport: CGSize(width: 120, height: 120)
+            )
+            return result.displayList.commands.compactMap { command in
+                if case .group(let bounds, let effects, _) = command { return (bounds, effects) }
+                return nil
+            }
+        }
+
+        // blur(0px) is a no-op with zero group isolation overhead.
+        #expect(groups(for: "blur(0px)").isEmpty)
+
+        // blur(4px) expands 20x20 box at (40, 40) by ceil(3 * 4) = 12px on each side -> (28, 28, 44, 44).
+        let blurred = try #require(groups(for: "blur(4px)").first)
+        #expect(blurred.0 == CGRect(x: 28, y: 28, width: 44, height: 44))
+        #expect(blurred.1.hasSpatialFilters)
+
+        // drop-shadow(10px 6px 2px blue): shadow is (50, 46, 20, 20) expanded by 6px -> (44, 40, 32, 32).
+        // Union with original (40, 40, 20, 20) -> (40, 40, 36, 32).
+        let shadowed = try #require(groups(for: "drop-shadow(10px 6px 2px blue)").first)
+        #expect(shadowed.0 == CGRect(x: 40, y: 40, width: 36, height: 32))
+        #expect(shadowed.1.hasSpatialFilters)
+    }
+
+    @Test func roundedInsetClipPathResolvesRadiiAndOverlappingScaling() throws {
+        func clipCommand(for clipPath: String, width: Int = 100, height: Int = 60) -> (CGRect, CornerRadii)? {
+            let result = LayoutEngine.render(
+                HTMLParser.parse("<div></div>"),
+                css: """
+                    body { margin: 0; }
+                    div { width: \(width)px; height: \(height)px; background: red; clip-path: \(clipPath); }
+                    """,
+                viewport: CGSize(width: 200, height: 200)
+            )
+            return result.displayList.commands.compactMap { command in
+                if case .clip(let rect, let radii) = command { return (rect, radii) }
+                return nil
+            }.first
+        }
+
+        // Inset (10, 10, 10, 10) on 100x60 -> 80x40 inset rect.
+        // Elliptical radii 25% / 50% resolve against 80x40 -> x=20, y=20.
+        let elliptical = try #require(clipCommand(for: "inset(10px round 25% / 50%)"))
+        #expect(elliptical.0 == CGRect(x: 10, y: 10, width: 80, height: 40))
+        #expect(elliptical.1 == CornerRadii(20))
+
+        // Asymmetric 4-corner elliptical radii.
+        let asymmetric = try #require(clipCommand(for: "inset(0 round 4px 8px 12px 16px / 2px 6px)"))
+        #expect(asymmetric.0 == CGRect(x: 0, y: 0, width: 100, height: 60))
+        #expect(
+            asymmetric.1
+                == CornerRadii(
+                    topLeft: CGSize(width: 4, height: 2),
+                    topRight: CGSize(width: 8, height: 6),
+                    bottomRight: CGSize(width: 12, height: 2),
+                    bottomLeft: CGSize(width: 16, height: 6)
+                )
+        )
+
+        // CSS Backgrounds 3 §5.5 overlapping corner radius scaling:
+        // On a 40x20 box, round 100px -> f = min(40/200, 20/200) = 0.1 -> radii scale to 10px.
+        let scaled = try #require(clipCommand(for: "inset(0 round 100px)", width: 40, height: 20))
+        #expect(scaled.0 == CGRect(x: 0, y: 0, width: 40, height: 20))
+        #expect(scaled.1 == CornerRadii(10))
     }
 }
 

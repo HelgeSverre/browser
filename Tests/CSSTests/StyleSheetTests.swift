@@ -194,9 +194,56 @@ struct StyleSheetTests {
         )
         #expect(sheet.style(for: Node(tag: "div"))["clip-path"] == "content-box inset(2px 15% 4px -1em)")
         #expect(StyleSheet.supports("clip-path: inset(0 calc(25% - 2px)) half-border-box"))
+        #expect(StyleSheet.supports("clip-path: inset(0 round 4px)"))
+        #expect(StyleSheet.supports("clip-path: inset(10px 20px round 4px 8px 12px 16px)"))
+        #expect(StyleSheet.supports("clip-path: inset(5% round 10px 20px / 5px 15px 25px)"))
+        #expect(StyleSheet.supports("clip-path: inset(0 round 8px/4px)"))
+        #expect(StyleSheet.supports("clip-path: padding-box inset(4px round calc(10px / 2) / 25%)"))
         #expect(!StyleSheet.supports("clip-path: inset()"))
         #expect(!StyleSheet.supports("clip-path: inset(0 1px 2px 3px 4px)"))
-        #expect(!StyleSheet.supports("clip-path: inset(0 round 4px)"))
+        #expect(!StyleSheet.supports("clip-path: inset(0 round)"))
+        #expect(!StyleSheet.supports("clip-path: inset(round 4px)"))
+        #expect(!StyleSheet.supports("clip-path: inset(0 round -4px)"))
+        #expect(!StyleSheet.supports("clip-path: inset(0 round 4px / -2px)"))
+        #expect(!StyleSheet.supports("clip-path: inset(0 round 4px /)"))
+        #expect(!StyleSheet.supports("clip-path: inset(0 round / 4px)"))
+        #expect(!StyleSheet.supports("clip-path: inset(0 round 4px / 4px / 4px)"))
+        #expect(!StyleSheet.supports("clip-path: inset(0 round 1px 2px 3px 4px 5px)"))
+        #expect(!StyleSheet.supports("clip-path: inset(0 round 4)"))
+        #expect(!StyleSheet.supports("clip-path: inset(0 round 4px round 2px)"))
+    }
+
+    @Test func filterSupportsBlurAndDropShadowAndRejectsInvalidSyntax() {
+        #expect(StyleSheet.supports("filter: blur()"))
+        #expect(StyleSheet.supports("filter: blur(0)"))
+        #expect(StyleSheet.supports("filter: blur(4px)"))
+        #expect(StyleSheet.supports("filter: blur(0.5em)"))
+        #expect(StyleSheet.supports("filter: blur(calc(2px + 1px))"))
+        #expect(StyleSheet.supports("filter: drop-shadow(2px 4px)"))
+        #expect(StyleSheet.supports("filter: drop-shadow(2px 4px 6px)"))
+        #expect(StyleSheet.supports("filter: drop-shadow(-2px 4px 0px red)"))
+        #expect(StyleSheet.supports("filter: drop-shadow(rgba(0, 0, 0, 0.5) 2px 4px 6px)"))
+        #expect(StyleSheet.supports("filter: drop-shadow(2px 4px 6px rgb(255 0 0 / 50%))"))
+        #expect(StyleSheet.supports("filter: drop-shadow(currentcolor 0 4px 8px)"))
+        #expect(
+            StyleSheet.supports(
+                "filter: brightness(150%) blur(2px) drop-shadow(4px 4px 2px rgba(0, 0, 0, 0.5)) grayscale(50%)"
+            )
+        )
+
+        #expect(!StyleSheet.supports("filter: blur(-2px)"))
+        #expect(!StyleSheet.supports("filter: blur(50%)"))
+        #expect(!StyleSheet.supports("filter: blur(calc(10% + 2px))"))
+        #expect(!StyleSheet.supports("filter: blur(4)"))
+        #expect(!StyleSheet.supports("filter: blur(2px 4px)"))
+        #expect(!StyleSheet.supports("filter: drop-shadow()"))
+        #expect(!StyleSheet.supports("filter: drop-shadow(2px)"))
+        #expect(!StyleSheet.supports("filter: drop-shadow(2px 4px 6px 8px)"))
+        #expect(!StyleSheet.supports("filter: drop-shadow(inset 2px 4px)"))
+        #expect(!StyleSheet.supports("filter: drop-shadow(2px 4px -2px)"))
+        #expect(!StyleSheet.supports("filter: drop-shadow(10% 20%)"))
+        #expect(!StyleSheet.supports("filter: drop-shadow(2px red 4px)"))
+        #expect(!StyleSheet.supports("filter: drop-shadow(red 2px 4px blue)"))
     }
 
     @Test func invalidDeclarationsLeaveThePreviousValueInTheCascade() {
