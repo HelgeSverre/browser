@@ -1152,30 +1152,34 @@ final class ScriptAnimations {
                 continue
             case .object(let object):
                 var frame = ScriptKeyframe()
-                try context.forEachRecordEntry(object, validatingKey: { _ in }) { key, value in
-                    switch key {
-                    case "offset":
-                        switch value {
-                        case .null, .undefined:
-                            frame.offset = nil
-                        default:
-                            let offset = try context.number(value)
-                            guard offset.isFinite, offset >= 0, offset <= 1 else {
-                                throw JSError.type("Keyframe offset must be between 0 and 1")
+                try context.forEachRecordEntry(
+                    object,
+                    validatingKey: { _ in },
+                    { key, value in
+                        switch key {
+                        case "offset":
+                            switch value {
+                            case .null, .undefined:
+                                frame.offset = nil
+                            default:
+                                let offset = try context.number(value)
+                                guard offset.isFinite, offset >= 0, offset <= 1 else {
+                                    throw JSError.type("Keyframe offset must be between 0 and 1")
+                                }
+                                frame.offset = offset
                             }
-                            frame.offset = offset
+                        case "easing":
+                            if case .undefined = value { break }
+                            frame.easing = try context.string(value)
+                        case "composite":
+                            if case .undefined = value { break }
+                            frame.composite = try validateComposite(context.string(value))
+                        default:
+                            if case .undefined = value { break }
+                            frame.properties[cssPropertyName(from: key)] = try context.string(value)
                         }
-                    case "easing":
-                        if case .undefined = value { break }
-                        frame.easing = try context.string(value)
-                    case "composite":
-                        if case .undefined = value { break }
-                        frame.composite = try validateComposite(context.string(value))
-                    default:
-                        if case .undefined = value { break }
-                        frame.properties[cssPropertyName(from: key)] = try context.string(value)
                     }
-                }
+                )
                 if let offset = frame.offset {
                     if let lastOffset, offset < lastOffset {
                         throw JSError.type("Keyframe offsets must be loosely sorted")
@@ -1197,86 +1201,90 @@ final class ScriptAnimations {
         var propertySeries: [(name: String, values: [String])] = []
         var maxCount = 0
 
-        try context.forEachRecordEntry(object, validatingKey: { _ in }) { key, value in
-            switch key {
-            case "offset":
-                var list: [JSValue] = []
-                let isList: Bool
-                if case .string = value {
-                    isList = false
-                } else {
-                    isList = try context.forEachIterable(value) { list.append($0) }
-                }
-                if isList {
-                    for entry in list {
-                        switch entry {
-                        case .null, .undefined: offsets.append(nil)
+        try context.forEachRecordEntry(
+            object,
+            validatingKey: { _ in },
+            { key, value in
+                switch key {
+                case "offset":
+                    var list: [JSValue] = []
+                    let isList: Bool
+                    if case .string = value {
+                        isList = false
+                    } else {
+                        isList = try context.forEachIterable(value) { list.append($0) }
+                    }
+                    if isList {
+                        for entry in list {
+                            switch entry {
+                            case .null, .undefined: offsets.append(nil)
+                            default:
+                                let n = try context.number(entry)
+                                guard n.isFinite, n >= 0, n <= 1 else {
+                                    throw JSError.type("Keyframe offset must be between 0 and 1")
+                                }
+                                offsets.append(n)
+                            }
+                        }
+                    } else {
+                        switch value {
+                        case .null, .undefined: offsets = [nil]
                         default:
-                            let n = try context.number(entry)
+                            let n = try context.number(value)
                             guard n.isFinite, n >= 0, n <= 1 else {
                                 throw JSError.type("Keyframe offset must be between 0 and 1")
                             }
-                            offsets.append(n)
+                            offsets = [n]
                         }
                     }
-                } else {
-                    switch value {
-                    case .null, .undefined: offsets = [nil]
-                    default:
-                        let n = try context.number(value)
-                        guard n.isFinite, n >= 0, n <= 1 else {
-                            throw JSError.type("Keyframe offset must be between 0 and 1")
-                        }
-                        offsets = [n]
+                case "easing":
+                    var list: [String] = []
+                    let isList: Bool
+                    if case .string = value {
+                        isList = false
+                    } else {
+                        isList = try context.forEachIterable(value) { list.append(try context.string($0)) }
                     }
+                    if isList {
+                        easings = list
+                    } else if case .undefined = value {
+                        break
+                    } else {
+                        easings = [try context.string(value)]
+                    }
+                case "composite":
+                    var list: [String] = []
+                    let isList: Bool
+                    if case .string = value {
+                        isList = false
+                    } else {
+                        isList = try context.forEachIterable(
+                            value,
+                            { list.append(try validateComposite(context.string($0))) }
+                        )
+                    }
+                    if isList {
+                        composites = list
+                    } else if case .undefined = value {
+                        break
+                    } else {
+                        composites = [try validateComposite(context.string(value))]
+                    }
+                default:
+                    if case .undefined = value { break }
+                    var list: [String] = []
+                    let isList: Bool
+                    if case .string = value {
+                        isList = false
+                    } else {
+                        isList = try context.forEachIterable(value) { list.append(try context.string($0)) }
+                    }
+                    let values = isList ? list : [try context.string(value)]
+                    maxCount = max(maxCount, values.count)
+                    propertySeries.append((cssPropertyName(from: key), values))
                 }
-            case "easing":
-                var list: [String] = []
-                let isList: Bool
-                if case .string = value {
-                    isList = false
-                } else {
-                    isList = try context.forEachIterable(value) { list.append(try context.string($0)) }
-                }
-                if isList {
-                    easings = list
-                } else if case .undefined = value {
-                    break
-                } else {
-                    easings = [try context.string(value)]
-                }
-            case "composite":
-                var list: [String] = []
-                let isList: Bool
-                if case .string = value {
-                    isList = false
-                } else {
-                    isList = try context.forEachIterable(
-                        value,
-                        { list.append(try validateComposite(context.string($0))) }
-                    )
-                }
-                if isList {
-                    composites = list
-                } else if case .undefined = value {
-                    break
-                } else {
-                    composites = [try validateComposite(context.string(value))]
-                }
-            default:
-                if case .undefined = value { break }
-                var list: [String] = []
-                let isList: Bool
-                if case .string = value {
-                    isList = false
-                } else {
-                    isList = try context.forEachIterable(value) { list.append(try context.string($0)) }
-                }
-                let values = isList ? list : [try context.string(value)]
-                maxCount = max(maxCount, values.count)
-                propertySeries.append((cssPropertyName(from: key), values))
             }
-        }
+        )
 
         guard maxCount > 0 else { return [] }
         var frames = (0..<maxCount).map { _ in ScriptKeyframe() }
