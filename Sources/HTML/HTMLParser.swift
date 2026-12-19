@@ -7,16 +7,31 @@ import DOM
 /// while the token model stays private so it can be expanded without exposing
 /// parser internals to layout or JavaScript.
 public enum HTMLParser {
-    public static func parse(_ source: String, scriptingEnabled: Bool = true) -> Node {
+    public static func parse(
+        _ source: String,
+        scriptingEnabled: Bool = true,
+        allowDeclarativeShadowRoots: Bool = true
+    ) -> Node {
         var tokenizer = Tokenizer(source, scriptingEnabled: scriptingEnabled, trackLocations: true)
-        return Builder(scriptingEnabled: scriptingEnabled).build(tokenizer.tokens())
+        return Builder(
+            scriptingEnabled: scriptingEnabled,
+            allowDeclarativeShadowRoots: allowDeclarativeShadowRoots
+        ).build(tokenizer.tokens())
     }
 
-    package static func parseInert(_ source: String, fragmentContext: Node? = nil) -> Node {
+    package static func parseInert(
+        _ source: String,
+        fragmentContext: Node? = nil,
+        allowDeclarativeShadowRoots: Bool = false
+    ) -> Node {
         let target = fragmentContext?.templateContents ?? fragmentContext
         let scripting = target?.nodeDocument?.documentWindow != nil
         var tokenizer = Tokenizer(source, scriptingEnabled: scripting)
-        let builder = Builder(scriptingEnabled: scripting, fragmentContext: fragmentContext)
+        let builder = Builder(
+            scriptingEnabled: scripting,
+            fragmentContext: fragmentContext,
+            allowDeclarativeShadowRoots: allowDeclarativeShadowRoots
+        )
         tokenizer.parseInert(into: builder, context: fragmentContext)
         return builder.finish()
     }
@@ -602,15 +617,23 @@ struct Tokenizer {
 }
 
 final class Builder {
+    private struct TemplateRoot {
+        let stackIndex: Int
+        let isInert: Bool
+    }
+
     private let scriptingEnabled: Bool
+    private let allowDeclarativeShadowRoots: Bool
     private let document: Node
     private let fragmentContext: Node?
     private var initial = true
     private let insertion: InsertionPoint?
     private var stack: [Node]
-    /// Template fragments are insertion targets and boundaries for all open-element searches.
-    private var templateRoots: [Int] = []
-    private var scope: ArraySlice<Node> { stack[(templateRoots.last ?? 0)...] }
+    /// Template fragments and declarative shadow roots are insertion targets and
+    /// boundaries for all open-element searches.
+    private var templateRoots: [TemplateRoot] = []
+    private var inertTemplateDepth = 0
+    private var scope: ArraySlice<Node> { stack[(templateRoots.last?.stackIndex ?? 0)...] }
     private var html: Node?
     private var head: Node?
     private var body: Node?
@@ -634,8 +657,13 @@ final class Builder {
         "a", "b", "big", "code", "em", "font", "i", "s", "small", "span", "strike", "strong", "tt", "u",
     ]
 
-    init(scriptingEnabled: Bool, fragmentContext: Node? = nil) {
+    init(
+        scriptingEnabled: Bool,
+        fragmentContext: Node? = nil,
+        allowDeclarativeShadowRoots: Bool = false
+    ) {
         self.scriptingEnabled = scriptingEnabled
+        self.allowDeclarativeShadowRoots = allowDeclarativeShadowRoots
         self.fragmentContext = fragmentContext
         if let context = fragmentContext {
             // Redirect insertions at the artificial root to a detached fragment.
@@ -658,6 +686,7 @@ final class Builder {
         initial = false
         self.insertion = insertion
         scriptingEnabled = true
+        allowDeclarativeShadowRoots = true
         stack = ancestors
         document = ancestors[0]
         html = ancestors.first { $0.tag == "html" }
@@ -700,7 +729,7 @@ final class Builder {
         case .endTag(let name):
             let closed = current
             end(name)
-            if templateRoots.isEmpty, closed.tag == name, name == "script" || name == "style" {
+            if inertTemplateDepth == 0, closed.tag == name, name == "script" || name == "style" {
                 insertion?.completed(closed)
             }
         case .text(let value): text(value)
@@ -733,7 +762,7 @@ final class Builder {
         } else {
             parent.append(node)
         }
-        if templateRoots.isEmpty, node.tag == "meta" || node.tag == "link" { insertion?.completed(node) }
+        if inertTemplateDepth == 0, node.tag == "meta" || node.tag == "link" { insertion?.completed(node) }
     }
 
     var current: Node { stack.last ?? document }
@@ -748,10 +777,16 @@ final class Builder {
         }
         if name == "template", namespaceForStartTag(name) == .html {
             let parent = templateRoots.isEmpty && body == nil ? ensureHead() : current
+            if let shadow = attachDeclarativeShadowRoot(to: parent, attributes: attributes) {
+                templateRoots.append(TemplateRoot(stackIndex: stack.count, isInert: false))
+                stack.append(shadow)
+                return
+            }
             let node = makeNode(tag: name, attributes: attributes)
             append(node, to: parent)
             guard let contents = node.templateContents else { return }
-            templateRoots.append(stack.count)
+            templateRoots.append(TemplateRoot(stackIndex: stack.count, isInert: true))
+            inertTemplateDepth += 1
             stack.append(contents)
             return
         }
@@ -865,11 +900,34 @@ final class Builder {
         }
     }
 
+    /// HTML §13.2.6.4.4. Attach a declarative shadow root directly on the
+    /// `<template>` start tag when enabled and the host accepts a shadow tree.
+    private func attachDeclarativeShadowRoot(to host: Node, attributes: AttributeList) -> Node? {
+        guard allowDeclarativeShadowRoots else { return nil }
+        guard let rawMode = attributes["shadowrootmode"]?.asciiLowercased,
+            let mode = ShadowRootOptions.Mode(rawValue: rawMode)
+        else { return nil }
+        // In the fragment case a top-level template never attaches a shadow root
+        // to the fragment context element (hostIsRoot).
+        if fragmentContext != nil, host === document { return nil }
+        if host === document || host === html { return nil }
+        var options = ShadowRootOptions(mode: mode)
+        options.delegatesFocus = attributes["shadowrootdelegatesfocus"] != nil
+        options.serializable = attributes["shadowrootserializable"] != nil
+        options.clonable = attributes["shadowrootclonable"] != nil
+        if attributes["shadowrootslotassignment"]?.asciiLowercased == "manual" {
+            options.slotAssignment = .manual
+        }
+        options.declarative = true
+        return host.attachShadow(options)
+    }
+
     private func end(_ name: String) {
         if name == "template", !scope.contains(where: { $0.tag == "template" }),
-            let start = templateRoots.popLast()
+            let root = templateRoots.popLast()
         {
-            stack.removeSubrange(start...)
+            if root.isInert { inertTemplateDepth -= 1 }
+            stack.removeSubrange(root.stackIndex...)
             return
         }
         if name == "body" || name == "html", tableIndex != nil {

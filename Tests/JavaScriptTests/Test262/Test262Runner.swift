@@ -38,7 +38,8 @@ final class Test262Runner {
         "Symbol.isConcatSpreadable",
         "Symbol.iterator", "destructuring-binding", "destructuring-assignment", "default-parameters",
         "rest-parameters", "object-rest", "object-spread", "class", "new.target", "super", "Reflect",
-        "Reflect.construct", "ArrayBuffer", "Map", "Set", "WeakMap", "WeakSet", "symbols-as-weakmap-keys",
+        "Reflect.construct", "ArrayBuffer", "Map", "Set", "set-methods", "WeakMap", "WeakSet",
+        "symbols-as-weakmap-keys",
         "class-fields-public", "class-fields-private", "class-methods-private",
         "class-static-fields-public", "class-static-fields-private", "class-static-methods-private",
         "class-static-block", "class-fields-private-in", "hashbang",
@@ -52,6 +53,8 @@ final class Test262Runner {
         "__getter__", "__setter__", "Array.prototype.flat", "Array.prototype.flatMap", "array-grouping",
         "Array.prototype.at", "Array.prototype.values", "stable-array-sort", "Reflect.set",
         "Reflect.setPrototypeOf", "for-in-order", "Symbol.unscopables", "__proto__",
+        "String.prototype.isWellFormed", "String.prototype.toWellFormed", "RegExp.escape",
+        "Math.sumPrecise", "AggregateError", "well-formed-json-stringify",
     ]
 
     /// Flags that require host behaviour the engine does not have: shared-memory agents.

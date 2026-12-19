@@ -150,6 +150,8 @@ enum InstanceSamples {
             """
         samples["Window"] = "globalThis"
         samples["Navigator"] = "globalThis.navigator"
+        samples["PluginArray"] = "globalThis.navigator?.plugins"
+        samples["MimeTypeArray"] = "globalThis.navigator?.mimeTypes"
         samples["Clipboard"] = "globalThis.navigator?.clipboard"
         samples["ClipboardItem"] = construct("ClipboardItem", "{'text/plain': 'sample'}")
         samples["Selection"] = "globalThis.getSelection?.()"

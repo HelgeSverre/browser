@@ -267,4 +267,134 @@ enum JSNumber {
         if abs(base) == 1, exponent.isInfinite { return .nan }
         return Foundation.pow(base, exponent)
     }
+
+    /// Exact fixed-point accumulator over the entire finite IEEE-754 binary64 range.
+    /// Every finite double is an exact integer multiple of `2^-1074`; 35 `UInt64` words
+    /// (2240 signed two's-complement bits) cover `2^-1074` through `2^1024` with 141 bits
+    /// of headroom above `Double.greatestFiniteMagnitude` for cancellation without overflow.
+    struct ExactSum {
+        private static let wordCount = 35
+        private var words = [UInt64](repeating: 0, count: wordCount)
+
+        /// Adds a finite non-zero double to the exact sum.
+        mutating func add(_ value: Double) {
+            let bits = value.bitPattern
+            let isNegative = (bits >> 63) != 0
+            let biasedExp = Int((bits >> 52) & 0x7FF)
+            let fraction = bits & 0x000F_FFFF_FFFF_FFFF
+            let mantissa: UInt64
+            let bitOffset: Int
+            if biasedExp == 0 {
+                mantissa = fraction
+                bitOffset = 0
+            } else {
+                mantissa = (1 << 52) | fraction
+                bitOffset = biasedExp - 1
+            }
+
+            let wordIndex = bitOffset >> 6
+            let bitShift = bitOffset & 63
+            let lo = mantissa << bitShift
+            let hi = bitShift == 0 ? 0 : (mantissa >> (64 - bitShift))
+
+            if !isNegative {
+                let (sum0, c0) = words[wordIndex].addingReportingOverflow(lo)
+                words[wordIndex] = sum0
+                var carry: UInt64 = c0 ? 1 : 0
+                if hi != 0 || carry != 0 {
+                    let (sum1, c1) = words[wordIndex + 1].addingReportingOverflow(hi)
+                    let (sum2, c2) = sum1.addingReportingOverflow(carry)
+                    words[wordIndex + 1] = sum2
+                    carry = (c1 || c2) ? 1 : 0
+                    var index = wordIndex + 2
+                    while carry != 0, index < Self.wordCount {
+                        let (sum, overflow) = words[index].addingReportingOverflow(1)
+                        words[index] = sum
+                        carry = overflow ? 1 : 0
+                        index += 1
+                    }
+                }
+            } else {
+                let (diff0, b0) = words[wordIndex].subtractingReportingOverflow(lo)
+                words[wordIndex] = diff0
+                var borrow: UInt64 = b0 ? 1 : 0
+                if hi != 0 || borrow != 0 {
+                    let (diff1, b1) = words[wordIndex + 1].subtractingReportingOverflow(hi)
+                    let (diff2, b2) = diff1.subtractingReportingOverflow(borrow)
+                    words[wordIndex + 1] = diff2
+                    borrow = (b1 || b2) ? 1 : 0
+                    var index = wordIndex + 2
+                    while borrow != 0, index < Self.wordCount {
+                        let (diff, underflow) = words[index].subtractingReportingOverflow(1)
+                        words[index] = diff
+                        borrow = underflow ? 1 : 0
+                        index += 1
+                    }
+                }
+            }
+        }
+
+        /// Rounds the exact sum to the nearest IEEE-754 binary64 value (ties to even).
+        /// An exact zero sum returns `+0.0`.
+        func rounded() -> Double {
+            let isNegative = (words[Self.wordCount - 1] & (1 << 63)) != 0
+            var magnitude = words
+            if isNegative {
+                var carry: UInt64 = 1
+                for i in 0..<Self.wordCount {
+                    let (sum, overflow) = (~magnitude[i]).addingReportingOverflow(carry)
+                    magnitude[i] = sum
+                    carry = overflow ? 1 : 0
+                }
+            }
+            var topWord = Self.wordCount - 1
+            while topWord >= 0, magnitude[topWord] == 0 { topWord -= 1 }
+            guard topWord >= 0 else { return 0.0 }
+
+            let msb = topWord * 64 + (63 - magnitude[topWord].leadingZeroBitCount)
+            let signBit: UInt64 = isNegative ? (1 << 63) : 0
+
+            // Subnormal range: exact multiple of 2^-1074 with no discarded low bits.
+            if msb < 52 {
+                return Double(bitPattern: signBit | magnitude[0])
+            }
+
+            let shift = msb - 52
+            let wordIndex = shift >> 6
+            let bitIndex = shift & 63
+            var significand = magnitude[wordIndex] >> bitIndex
+            if bitIndex > 11 {
+                significand |= magnitude[wordIndex + 1] << (64 - bitIndex)
+            }
+
+            var biasedExp = shift + 1
+            if shift > 0 {
+                let halfPos = shift - 1
+                let halfWord = halfPos >> 6
+                let halfBit = halfPos & 63
+                let roundBit = ((magnitude[halfWord] >> halfBit) & 1) != 0
+                var sticky = false
+                if halfBit > 0 {
+                    sticky = (magnitude[halfWord] & ((UInt64(1) << halfBit) - 1)) != 0
+                }
+                if !sticky {
+                    for i in 0..<halfWord where magnitude[i] != 0 {
+                        sticky = true
+                        break
+                    }
+                }
+                if roundBit && (sticky || (significand & 1) != 0) {
+                    significand += 1
+                    if significand == (1 << 53) {
+                        significand >>= 1
+                        biasedExp += 1
+                    }
+                }
+            }
+
+            if biasedExp >= 2047 { return isNegative ? -.infinity : .infinity }
+            let fraction = significand & 0x000F_FFFF_FFFF_FFFF
+            return Double(bitPattern: signBit | (UInt64(biasedExp) << 52) | fraction)
+        }
+    }
 }

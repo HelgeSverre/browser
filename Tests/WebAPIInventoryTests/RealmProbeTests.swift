@@ -21,8 +21,10 @@ struct RealmProbeTests {
             interfaces: [
                 "CDATASection", "CSSConditionRule", "CSSMediaRule", "CloseEvent", "Crypto", "Document",
                 "FormDataEvent",
-                "HTMLInputElement", "Location", "MediaList", "NavigatorUAData", "Node", "PerformanceMeasure",
+                "HTMLInputElement", "Location", "MediaList", "MimeTypeArray", "NavigatorUAData", "Node",
+                "PerformanceMeasure",
                 "PerformanceNavigationTiming", "PerformanceResourceTiming", "PermissionsPolicy",
+                "PluginArray",
                 "ProcessingInstruction", "ReadableStreamBYOBRequest", "StorageEvent",
                 "SubmitEvent", "URL", "URLSearchParams", "UserActivation", "ValidityState",
                 "WebAssembly.Instance", "WebAssembly.Module", "WebSocket", "Worker", "XMLDocument",
@@ -39,6 +41,8 @@ struct RealmProbeTests {
             #expect(snapshot.global["PerformanceNavigationTiming"] == nil)
             #expect(snapshot.instances["PerformanceNavigationTiming"] == nil)
             #expect(snapshot.instances["PerformanceResourceTiming"] == nil)
+            #expect(snapshot.instances["PluginArray"] == nil)
+            #expect(snapshot.instances["MimeTypeArray"] == nil)
             #expect(snapshot.instances["UserActivation"] == nil)
         } else {
             #expect(snapshot.global["importScripts"] == nil)
@@ -47,6 +51,10 @@ struct RealmProbeTests {
             #expect(snapshot.instances["HTMLInputElement"]?["value"] != nil)
             #expect(snapshot.instances["Location"]?["href"]?.own == true)
             #expect(snapshot.instances["UserActivation"]?["isActive"]?.accessor == true)
+            #expect(snapshot.instances["PluginArray"]?["refresh"]?.callable == true)
+            #expect(snapshot.instances["MimeTypeArray"]?["namedItem"]?.callable == true)
+            #expect(snapshot.sampleMismatches["PluginArray"] == nil)
+            #expect(snapshot.sampleMismatches["MimeTypeArray"] == nil)
             #expect(snapshot.instances["XMLDocument"]?["createCDATASection"]?.callable == true)
             #expect(snapshot.instances["CDATASection"]?["data"]?.accessor == true)
             #expect(snapshot.instances["ProcessingInstruction"]?["target"]?.accessor == true)

@@ -637,17 +637,29 @@ final class ScriptBridge {
         bind(node, to: instance, origin: origin)
     }
 
-    func parseHTMLDocument(_ source: String) -> JSValue {
-        let parsed = parseInertHTML(source)
+    func parseHTMLDocument(
+        _ source: String,
+        address: String? = nil,
+        allowDeclarativeShadowRoots: Bool = false
+    ) -> JSValue {
+        let parsed = parseInertHTML(source, allowDeclarativeShadowRoots: allowDeclarativeShadowRoots)
         return bind(
             parsed,
             origin: windowDocument.origin.httpOrigin,
-            address: location.documentURL.absoluteString
+            address: address ?? location.documentURL.absoluteString
         )
     }
 
-    func parseInertHTML(_ source: String, fragmentContext: Node? = nil) -> Node {
-        HTMLParser.parseInert(source, fragmentContext: fragmentContext)
+    func parseInertHTML(
+        _ source: String,
+        fragmentContext: Node? = nil,
+        allowDeclarativeShadowRoots: Bool = false
+    ) -> Node {
+        HTMLParser.parseInert(
+            source,
+            fragmentContext: fragmentContext,
+            allowDeclarativeShadowRoots: allowDeclarativeShadowRoots
+        )
     }
 
     func cloneNode(_ source: JSValue, into destination: Node? = nil, options: JSValue) throws -> JSValue {
