@@ -179,6 +179,7 @@ extension JSInterpreter {
     func makeGenerator(_ node: JSFunctionNode, function: JSObject, scope: JSScope) throws -> JSObject {
         let prototype = try prototype(forNew: function, default: generatorPrototype(isAsync: node.isAsync))
         let iterator = makeObject(prototype: prototype)
+        registerScope(scope)
         iterator.generator = JSGeneratorExecution(interpreter: self, node: node, scope: scope)
         return iterator
     }

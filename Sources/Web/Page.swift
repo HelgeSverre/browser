@@ -24,6 +24,7 @@ public final class Page {
     }
 
     let visibility: Visibility
+    package var clipboard: ClipboardBackend
     private var requestedHidden = false
     public let document: Node
     let location: DocumentLocation
@@ -324,10 +325,12 @@ public final class Page {
         navigationContext: NavigationContext,
         inlineFrameContext: InlineFrameContext,
         visibility: Visibility = Visibility(),
+        clipboard: ClipboardBackend = ClipboardBackend(),
         inheritedBaseURL: URL? = nil,
         initialBlank: Bool = false
     ) {
         self.visibility = visibility
+        self.clipboard = clipboard
         self.document = HTMLParser.parse(html, scriptingEnabled: scripting)
         authorSheets = DocumentStyleSheets(document: document)
         interaction = DocumentInteraction(document: document)
@@ -642,6 +645,7 @@ public final class Page {
         screen: ScreenMetrics? = nil,
         preferences: ClientHintPreferences? = nil,
         visibility: Visibility = Visibility(),
+        clipboard: ClipboardBackend = ClipboardBackend(),
         downloadFolder: URL? = nil,
         networkLog: NetworkLog? = nil,
         history: NavigationHistory,
@@ -682,6 +686,7 @@ public final class Page {
                 screen: screen,
                 preferences: preferences,
                 visibility: visibility,
+                clipboard: clipboard,
                 downloadFolder: downloadFolder,
                 progress: progress,
                 preview: target == url ? preview : nil,
@@ -743,6 +748,7 @@ public final class Page {
         screen: ScreenMetrics?,
         preferences: ClientHintPreferences?,
         visibility: Visibility,
+        clipboard: ClipboardBackend,
         downloadFolder: URL?,
         progress: @escaping ProgressHandler,
         preview: LoadingPreview?,
@@ -805,7 +811,8 @@ public final class Page {
             scripting: scripting,
             navigationContext: response.navigationContext,
             inlineFrameContext: root,
-            visibility: visibility
+            visibility: visibility,
+            clipboard: clipboard
         )
         var provisional = history
         provisional.commit(response.url, replacing: entry, restoring: restoring)
@@ -1273,6 +1280,7 @@ public final class Page {
             now: frameClock,
             timeOrigin: timeOrigin,
             focus: interaction.focus,
+            clipboard: clipboard,
             audio: audio,
             clientGeometry: clientGeometry,
             screen: screenMetrics,

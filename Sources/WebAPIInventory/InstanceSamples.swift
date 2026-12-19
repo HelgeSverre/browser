@@ -150,6 +150,9 @@ enum InstanceSamples {
             """
         samples["Window"] = "globalThis"
         samples["Navigator"] = "globalThis.navigator"
+        samples["Clipboard"] = "globalThis.navigator?.clipboard"
+        samples["ClipboardItem"] = construct("ClipboardItem", "{'text/plain': 'sample'}")
+        samples["Selection"] = "globalThis.getSelection?.()"
         samples["UserActivation"] = "globalThis.navigator?.userActivation"
         // A navigation entry inherits Resource Timing without requiring a subresource fetch.
         let navigation = "globalThis.performance?.getEntriesByType?.('navigation')?.[0]"
@@ -160,6 +163,7 @@ enum InstanceSamples {
         samples["Storage"] = "globalThis.localStorage"
         samples["Screen"] = "globalThis.screen"
         samples["ScreenOrientation"] = "globalThis.screen?.orientation"
+        samples["VisualViewport"] = "globalThis.visualViewport"
         samples["CustomElementRegistry"] = "globalThis.customElements"
         samples["MediaQueryList"] = "globalThis.matchMedia?.('all')"
         samples["DataTransfer"] = construct("DataTransfer")
@@ -193,6 +197,14 @@ enum InstanceSamples {
         samples["DOMRectList"] = "\(element)?.getClientRects?.()"
         samples["TreeWalker"] = "\(document)?.createTreeWalker?.(\(document))"
         samples["NodeIterator"] = "\(document)?.createNodeIterator?.(\(document))"
+        let range = "\(document)?.createRange?.()"
+        samples["Range"] = range
+        samples["NodeRange"] = range
+        samples["AbstractRange"] = range
+        samples["StaticRange"] = construct(
+            "StaticRange",
+            "{startContainer: \(document), startOffset: 0, endContainer: \(document), endOffset: 0}"
+        )
         samples["Element"] = "\(document)?.createElementNS?.(null, 'item')"
         let svg = "\(document)?.createElementNS?.('http://www.w3.org/2000/svg', 'a')"
         samples["SVGElement"] = svg

@@ -90,7 +90,9 @@ extension Box {
             let right =
                 child.overflow.clipsX
                 ? 0 : max(0, child.overflowExtent.width - child.padding.right - child.border.right)
-            let below = child.overflow.clipsY ? 0 : child.overflowExtent.height
+            let below =
+                !child.overflow.clipsY || (node.tag == "#document" && child.overflow.allowsWheelY)
+                ? child.overflowExtent.height : 0
             overflowExtent.width = max(overflowExtent.width, child.frame.maxX + right - used.width)
             overflowExtent.height = max(overflowExtent.height, child.frame.maxY + below - used.height)
         }

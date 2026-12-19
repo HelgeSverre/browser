@@ -119,6 +119,7 @@ extension ScriptBridge {
         expose(["innerHeight"]) { $0.size.height.rounded() }
         expose(["scrollX", "pageXOffset"]) { $0.scrollOffset.x }
         expose(["scrollY", "pageYOffset"]) { $0.scrollOffset.y }
+        installVisualViewport()
         for name in ["scroll", "scrollTo"] {
             window[name] = .object(
                 context.makeHostFunction(name, length: 0) { [weak self] arguments in
@@ -141,6 +142,54 @@ extension ScriptBridge {
                 }
             )
         }
+    }
+
+    private func installVisualViewport() {
+        let target = visualViewportTarget
+        func check(_ receiver: JSValue) throws {
+            guard case .object(let object) = receiver, object.hostState === target else {
+                throw JSError.type("Expected a VisualViewport")
+            }
+        }
+        let metrics: [(String, Double, (LayoutViewport) -> Double)] = [
+            ("offsetLeft", 0, { _ in 0 }),
+            ("offsetTop", 0, { _ in 0 }),
+            ("pageLeft", 0, { $0.scrollOffset.x }),
+            ("pageTop", 0, { $0.scrollOffset.y }),
+            ("width", 0, { $0.size.width }),
+            ("height", 0, { $0.size.height }),
+            ("scale", 1, { _ in 1 }),
+        ]
+        let prototype = context.installHostInterface("VisualViewport", inheriting: events.targetPrototype) {
+            interface in
+            for (name, fallback, read) in metrics {
+                interface.getter(name) { [weak clientGeometry] receiver in
+                    try check(receiver)
+                    return .number(clientGeometry?.viewport.map(read) ?? fallback)
+                }
+            }
+            for event in ["resize", "scroll", "scrollend"] {
+                interface.accessor(
+                    "on\(event)",
+                    get: { [weak self] receiver in
+                        try check(receiver)
+                        return self?.eventListeners.handler(event, on: target) ?? .null
+                    },
+                    set: { [weak self] receiver, value in
+                        try check(receiver)
+                        self?.eventListeners.setHandler(event, on: target, to: value)
+                    }
+                )
+            }
+        }
+        let viewport = context.makeHostObject(prototype: prototype)
+        viewport.hostState = target
+        register(viewport, for: target)
+        window.defineThrowingAccessor(
+            "visualViewport",
+            getter: { .object(viewport) },
+            setter: { [weak context] value in context?.setGlobal("visualViewport", value: value) }
+        )
     }
 
     private func viewportScrollTop(_ arguments: [JSValue]) throws -> Double? {

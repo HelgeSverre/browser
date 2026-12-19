@@ -1,0 +1,255 @@
+import Foundation
+import Layout
+import Networking
+import Testing
+
+@testable import Web
+
+@Suite struct RangeTests {
+    private func check(_ markup: String, _ script: String, viewport: CGSize? = nil) async throws {
+        let page = Page(
+            html: """
+                <section>\(markup)</section><script>
+                  const root = document.querySelector('section');
+                  function check(ok, message) { if (!ok) throw new Error(message); }
+                  function rejects(name, action) {
+                    try { action(); } catch (error) { return error.name === name; }
+                    return false;
+                  }
+                  try {
+                    \(script)
+                    document.title = "passed";
+                  } catch (error) { document.title = String(error); }
+                </script>
+                """,
+            url: URL(string: "https://example.org/")!
+        )
+        defer { page.close() }
+        try await page.prepare(
+            session: BrowserSession(),
+            viewport: viewport.map { LayoutViewport(size: $0) }
+        )
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "passed")
+    }
+
+    @Test func rangeAndStaticRangePrototypeHierarchyAndConstruction() async throws {
+        try await check(
+            "<p id=a>hello</p>",
+            """
+            const p = document.getElementById("a");
+            const r1 = document.createRange();
+            const r2 = new Range();
+            check(r1 instanceof Range && r1 instanceof NodeRange && r1 instanceof AbstractRange, "Range hierarchy");
+            check(r2 instanceof Range && r2.startContainer === document && r2.startOffset === 0, "Range constructor");
+            check(r1.collapsed && r1.commonAncestorContainer === document, "initial collapsed state");
+            check(Range.START_TO_START === 0 && Range.START_TO_END === 1 &&
+              Range.END_TO_END === 2 && Range.END_TO_START === 3, "Range constants");
+            check(r1.START_TO_START === 0 && r1.END_TO_START === 3, "prototype constants");
+
+            const sr = new StaticRange({
+              startContainer: p.firstChild, startOffset: 1,
+              endContainer: p.firstChild, endOffset: 99
+            });
+            check(sr instanceof StaticRange && sr instanceof NodeRange && sr instanceof AbstractRange, "StaticRange hierarchy");
+            check(!(sr instanceof Range), "StaticRange is not Range");
+            check(sr.startContainer === p.firstChild && sr.startOffset === 1 && sr.endOffset === 99 && !sr.collapsed,
+              "StaticRange allows out-of-bounds offsets");
+            p.firstChild.data = "x";
+            check(sr.endOffset === 99, "StaticRange does not track mutations");
+
+            const attr = document.createAttribute("data-x");
+            check(rejects("InvalidNodeTypeError", () => new StaticRange({
+              startContainer: attr, startOffset: 0, endContainer: p, endOffset: 0
+            })), "StaticRange rejects Attr");
+            const doctype = document.implementation.createDocumentType("html", "", "");
+            check(rejects("InvalidNodeTypeError", () => new StaticRange({
+              startContainer: doctype, startOffset: 0, endContainer: p, endOffset: 0
+            })), "StaticRange rejects DocumentType");
+            check(rejects("TypeError", () => new AbstractRange()), "AbstractRange non-constructible");
+            check(rejects("TypeError", () => new NodeRange()), "NodeRange non-constructible");
+            check(rejects("TypeError", () => new StaticRange({})), "StaticRange requires dictionary fields");
+            """
+        )
+    }
+
+    @Test func boundarySettersComparisonsAndContainment() async throws {
+        try await check(
+            "<div id=d><span>alpha</span><b>beta</b><i>gamma</i></div>",
+            """
+            const d = document.getElementById("d");
+            const [s, b, i] = d.children;
+            const r = document.createRange();
+            r.selectNode(b);
+            check(r.startContainer === d && r.startOffset === 1 && r.endContainer === d && r.endOffset === 2, "selectNode");
+            check(r.toString() === "beta" && r.commonAncestorContainer === d, "selectNode text");
+            check(r.intersectsNode(b) && !r.intersectsNode(s) && !r.intersectsNode(i), "intersectsNode");
+
+            r.setStart(s.firstChild, 2);
+            r.setEnd(i.firstChild, 3);
+            check(r.toString() === "phabetagam", "cross-element toString");
+            check(r.commonAncestorContainer === d, "commonAncestorContainer");
+            check(r.comparePoint(s.firstChild, 1) === -1 && r.comparePoint(s.firstChild, 2) === 0 &&
+              r.comparePoint(b.firstChild, 2) === 0 && r.comparePoint(i.firstChild, 4) === 1, "comparePoint");
+            check(r.isPointInRange(b.firstChild, 0) && !r.isPointInRange(s.firstChild, 0), "isPointInRange");
+            check(r.intersectsNode(s) && r.intersectsNode(b) && r.intersectsNode(i), "partial intersection");
+
+            const r2 = r.cloneRange();
+            check(r2 !== r && r.compareBoundaryPoints(Range.START_TO_START, r2) === 0, "cloneRange equal");
+            r2.collapse(true);
+            check(r2.collapsed && r.compareBoundaryPoints(Range.END_TO_START, r2) === 0 &&
+              r.compareBoundaryPoints(Range.START_TO_END, r2) === 1, "compareBoundaryPoints");
+
+            // Setting start past end collapses to the new start.
+            r2.setStartAfter(i);
+            check(r2.collapsed && r2.startContainer === d && r2.startOffset === 3, "setStartAfter collapses");
+            r2.setEndBefore(s);
+            check(r2.collapsed && r2.startContainer === d && r2.startOffset === 0, "setEndBefore collapses");
+
+            const detached = document.createElement("div");
+            check(rejects("InvalidNodeTypeError", () => r.selectNode(detached)), "selectNode requires parent");
+            check(rejects("IndexSizeError", () => r.setStart(s.firstChild, 6)), "offset out of range");
+            check(rejects("NotSupportedError", () => r.compareBoundaryPoints(99, r2)), "invalid how");
+            const other = document.createRange();
+            other.selectNodeContents(detached);
+            check(rejects("WrongDocumentError", () => r.compareBoundaryPoints(0, other)), "different roots");
+            check(!r.isPointInRange(detached, 0) && !r.intersectsNode(detached), "different roots false");
+            r.detach();
+            check(r.toString() === "phabetagam", "detach is a no-op");
+            """
+        )
+    }
+
+    @Test func liveMutationUpdatesAcrossInsertRemoveReplaceSplitAndNormalize() async throws {
+        try await check(
+            "<div id=box><em>1</em><p>abcdef</p><span>2</span></div>",
+            """
+            const box = document.getElementById("box");
+            const p = box.children[1];
+            const text = p.firstChild;
+
+            // Insertion and removal on parent container.
+            const rParent = document.createRange();
+            rParent.setStart(box, 1);
+            rParent.setEnd(box, 2);
+            box.insertBefore(document.createElement("u"), box.firstChild);
+            check(rParent.startOffset === 2 && rParent.endOffset === 3, "insert before shifts offsets");
+            box.removeChild(box.firstChild);
+            check(rParent.startOffset === 1 && rParent.endOffset === 2, "remove before decrements offsets");
+
+            // Removing an ancestor containing a range boundary moves it to the parent.
+            const rInner = document.createRange();
+            rInner.setStart(text, 2);
+            rInner.setEnd(text, 5);
+            box.removeChild(p);
+            check(rInner.startContainer === box && rInner.startOffset === 1 &&
+              rInner.endContainer === box && rInner.endOffset === 1 && rInner.collapsed, "remove ancestor collapses");
+
+            // CharacterData edits: insertData, deleteData, replaceData.
+            box.appendChild(p);
+            const rText = document.createRange();
+            rText.setStart(text, 2);
+            rText.setEnd(text, 5);
+            text.insertData(1, "XX");
+            check(rText.startOffset === 4 && rText.endOffset === 7 && rText.toString() === "cde", "insertData shifts");
+            text.deleteData(1, 2);
+            check(rText.startOffset === 2 && rText.endOffset === 5 && rText.toString() === "cde", "deleteData shifts");
+            text.replaceData(1, 3, "!");
+            check(rText.startOffset === 1 && rText.endOffset === 3 && rText.toString() === "!e", "replaceData clamps and shifts");
+
+            // splitText moves offsets beyond split point into the new sibling node.
+            text.data = "hello world";
+            const rSplit = document.createRange();
+            rSplit.setStart(text, 3);
+            rSplit.setEnd(text, 9);
+            const tail = text.splitText(5);
+            check(rSplit.startContainer === text && rSplit.startOffset === 3 &&
+              rSplit.endContainer === tail && rSplit.endOffset === 4 && rSplit.toString() === "lo wor", "splitText");
+
+            // normalize merges adjacent text nodes and preserves range text.
+            p.normalize();
+            check(rSplit.startContainer === text && rSplit.startOffset === 3 &&
+              rSplit.endContainer === text && rSplit.endOffset === 9 && rSplit.toString() === "lo wor", "normalize");
+            """
+        )
+    }
+
+    @Test func deleteExtractCloneInsertAndSurroundContents() async throws {
+        try await check(
+            "<div id=c><p>one <b>two</b> three</p></div>",
+            """
+            const c = document.getElementById("c");
+            const p = c.firstChild;
+
+            // cloneContents leaves DOM untouched.
+            const r = document.createRange();
+            r.setStart(p.firstChild, 2);
+            r.setEnd(p.lastChild, 4);
+            const cloned = r.cloneContents();
+            check(cloned.textContent === "e two thr" && p.textContent === "one two three", "cloneContents");
+
+            // extractContents removes and returns partial/contained structure.
+            const extracted = r.extractContents();
+            check(extracted.textContent === "e two thr" && p.textContent === "onee" && r.collapsed, "extractContents");
+            check(extracted.querySelector("b").textContent === "two", "extractContents keeps element");
+
+            // insertNode splits a Text node and expands a collapsed range around the inserted node.
+            const rIns = document.createRange();
+            rIns.setStart(p.firstChild, 1);
+            rIns.collapse(true);
+            const mark = document.createElement("mark");
+            mark.textContent = "!";
+            rIns.insertNode(mark);
+            check(p.textContent === "o!nee" && rIns.toString() === "!", "insertNode into text");
+
+            // deleteContents removes selected slice across nodes.
+            // p currently has ["o", <mark>!</mark>, "n", "ee"].
+            const rDel = document.createRange();
+            rDel.setStart(p.firstChild, 0);
+            rDel.setEnd(p.lastChild, 1);
+            rDel.deleteContents();
+            check(p.textContent === "e" && rDel.collapsed, "deleteContents");
+
+            // surroundContents wraps a clean selection and rejects partial elements.
+            p.innerHTML = "hello <em>world</em>!";
+            const rSur = document.createRange();
+            rSur.selectNode(p.querySelector("em"));
+            const wrapper = document.createElement("strong");
+            rSur.surroundContents(wrapper);
+            check(p.innerHTML === "hello <strong><em>world</em></strong>!", "surroundContents");
+
+            const rPartial = document.createRange();
+            rPartial.setStart(p.firstChild, 2);
+            rPartial.setEnd(p.querySelector("em").firstChild, 2);
+            check(rejects("InvalidStateError", () => rPartial.surroundContents(document.createElement("span"))),
+              "surroundContents rejects partial non-Text");
+            """
+        )
+    }
+
+    @Test func contextualFragmentAndClientRects() async throws {
+        try await check(
+            "<style>#box { width: 120px; height: 40px; }</style><div id=box>sample</div>",
+            """
+            const box = document.getElementById("box");
+            const r = document.createRange();
+            r.selectNode(box);
+            const rect = r.getBoundingClientRect();
+            const rects = r.getClientRects();
+            check(rect instanceof DOMRect && rect.width === 120 && rect.height === 40, "getBoundingClientRect");
+            check(rects instanceof DOMRectList && rects.length >= 1, "getClientRects");
+
+            const frag = r.createContextualFragment("<span class=k>hi</span><!--c-->");
+            check(frag instanceof DocumentFragment && frag.firstChild.tagName === "SPAN" &&
+              frag.firstChild.textContent === "hi", "createContextualFragment");
+
+            // Detached range returns empty rects.
+            const det = document.createRange();
+            const orphan = document.createElement("div");
+            det.selectNodeContents(orphan);
+            check(det.getClientRects().length === 0 && det.getBoundingClientRect().width === 0, "detached rects");
+            """,
+            viewport: CGSize(width: 400, height: 300)
+        )
+    }
+}

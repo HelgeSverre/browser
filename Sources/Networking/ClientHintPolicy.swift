@@ -21,7 +21,11 @@ package struct ClientHintPolicy: Sendable {
 
     private static let highEntropy = "ch-ua-high-entropy-values"
     private static let defaults: [String: Bool] = {
-        var features = [highEntropy: true]
+        var features = [
+            highEntropy: true,
+            "clipboard-read": false,
+            "clipboard-write": false,
+        ]
         for hint in ClientHint.allCases { features[hint.featureName] = hint.isDefault }
         return features
     }()

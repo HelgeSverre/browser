@@ -72,5 +72,12 @@ extension ScriptBridge {
         option("delegatesFocus") { .boolean($0.delegatesFocus) }
         option("serializable") { .boolean($0.serializable) }
         option("clonable") { .boolean($0.clonable) }
+        prototype.method("getAnimations", length: 0) { [weak self] receiver, _ in
+            guard let self else { return .undefined }
+            guard try wrappedNode(from: receiver).shadowOptions != nil else {
+                throw JSError.type("Expected a ShadowRoot")
+            }
+            return try context.makeArray([])
+        }
     }
 }

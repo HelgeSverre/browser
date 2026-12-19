@@ -158,6 +158,8 @@ extension JSInterpreter {
 
     func classScope(_ node: JSClassNode, in scope: JSScope) -> JSScope {
         let classScope = makeScope(parent: scope)
+        setStaticLayout(classScope, node.layout)
+        registerScope(classScope)
         if !node.privateNames.isEmpty {
             classScope.privateNames = Dictionary(
                 uniqueKeysWithValues: node.privateNames.map { (JSString($0), JSPrivateName($0)) }

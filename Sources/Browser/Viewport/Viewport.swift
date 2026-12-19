@@ -56,6 +56,68 @@ final class Viewport: NSView, NSMenuItemValidation {
         pasteboard.setString(text, forType: .string)
     }
     var readTextFromPasteboard: () -> String? = { NSPasteboard.general.string(forType: .string) }
+
+    static func systemClipboard() -> ClipboardBackend {
+        let customPrefix = "org.w3.web-custom-format."
+        return ClipboardBackend(
+            read: {
+                let pasteboard = NSPasteboard.general
+                guard let pbItems = pasteboard.pasteboardItems, !pbItems.isEmpty else { return [] }
+                var records: [ClipboardRecord] = []
+                for item in pbItems {
+                    var reps: [ClipboardRepresentation] = []
+                    if let text = item.string(forType: .string) {
+                        reps.append(ClipboardRepresentation(type: "text/plain", data: Data(text.utf8)))
+                    }
+                    if let html = item.data(forType: .html) {
+                        reps.append(ClipboardRepresentation(type: "text/html", data: html))
+                    }
+                    if let png = item.data(forType: .png) {
+                        reps.append(ClipboardRepresentation(type: "image/png", data: png))
+                    }
+                    for type in item.types where type.rawValue.hasPrefix(customPrefix) {
+                        if let data = item.data(forType: type) {
+                            let mime = "web " + String(type.rawValue.dropFirst(customPrefix.count))
+                            reps.append(ClipboardRepresentation(type: mime, data: data))
+                        }
+                    }
+                    if !reps.isEmpty { records.append(ClipboardRecord(representations: reps)) }
+                }
+                return records
+            },
+            write: { records in
+                let pasteboard = NSPasteboard.general
+                pasteboard.clearContents()
+                guard !records.isEmpty else { return }
+                var items: [NSPasteboardItem] = []
+                for record in records {
+                    let item = NSPasteboardItem()
+                    var wrote = false
+                    for rep in record.representations {
+                        switch rep.type {
+                        case "text/plain":
+                            if item.setString(String(decoding: rep.data, as: UTF8.self), forType: .string) {
+                                wrote = true
+                            }
+                        case "text/html":
+                            if item.setData(rep.data, forType: .html) { wrote = true }
+                        case "image/png":
+                            if item.setData(rep.data, forType: .png) { wrote = true }
+                        default:
+                            if rep.type.hasPrefix("web ") {
+                                let pbType = NSPasteboard.PasteboardType(
+                                    customPrefix + String(rep.type.dropFirst(4))
+                                )
+                                if item.setData(rep.data, forType: pbType) { wrote = true }
+                            }
+                        }
+                    }
+                    if wrote { items.append(item) }
+                }
+                if !items.isEmpty { pasteboard.writeObjects(items) }
+            }
+        )
+    }
     private let accessibleLists = AccessibleListBoxes()
     private(set) var frameData: Frame? {
         didSet { accessibleLists.update(frameData, in: self) }
@@ -115,8 +177,12 @@ final class Viewport: NSView, NSMenuItemValidation {
     }
     var onSearchResults: ((PageSearch.Results) -> Void)?
 
-    init(frame: NSRect = .zero, session: BrowserSession = BrowserSession()) {
-        content = Content(session: session, networkLog: networkLog)
+    init(
+        frame: NSRect = .zero,
+        session: BrowserSession = BrowserSession(),
+        clipboard: ClipboardBackend = Viewport.systemClipboard()
+    ) {
+        content = Content(session: session, networkLog: networkLog, clipboard: clipboard)
         super.init(frame: frame)
         NSWorkspace.shared.notificationCenter.addObserver(
             self,

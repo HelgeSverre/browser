@@ -329,7 +329,7 @@ enum CSSPropertyValue {
         return (number.value, input[number.end...].lowercased())
     }
 
-    fileprivate static func serialize(_ number: Double) -> String {
+    static func serialize(_ number: Double) -> String {
         if let integer = Int(exactly: number) { return String(integer) }
         return String(format: "%.15g", locale: Locale(identifier: "en_US_POSIX"), number)
     }

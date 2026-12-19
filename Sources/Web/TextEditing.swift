@@ -204,24 +204,35 @@ final class TextEditing {
             field.setTextSelection(start: 0, end: Int.max, userInitiated: true)
             return nil
         case .clipboard(let action):
-            finishComposition(in: field)
-            guard focused(), field.allows(action) else { return nil }
-            let result = try field.dispatchClipboardEvent(action)
-            guard result.allowed else { return result.text }
-            guard focused(), field.allows(action), let range = field.textSelection?.range else { return nil }
-            switch action {
-            case .paste(let text):
-                let insertion = field.normalizedLineBreaks(in: text)
-                guard !insertion.isEmpty else { return nil }
-                try apply(.paste(insertion), to: field, focused: focused)
-                return nil
-            case .copy, .cut:
-                guard !range.isEmpty else { return nil }
-                let value = field.controlValue as NSString
-                let text = value.substring(with: NSRange(location: range.lowerBound, length: range.count))
-                if case .cut = action { try apply(.cut, to: field, focused: focused) }
-                return text
-            }
+            let outcome = try performClipboard(action, in: field, focused: focused)
+            return outcome.items.first(where: { $0.type == "text/plain" })?.value
+        }
+    }
+
+    func performClipboard(
+        _ action: ClipboardAction,
+        in field: Node,
+        focused: () -> Bool
+    ) throws -> (handled: Bool, items: [(type: String, value: String)]) {
+        finishComposition(in: field)
+        guard focused(), field.allows(action) else { return (false, []) }
+        let result = try field.dispatchClipboardItems(action)
+        guard result.allowed else { return (true, result.items) }
+        guard focused(), field.allows(action), let range = field.textSelection?.range else {
+            return (false, [])
+        }
+        switch action {
+        case .paste(let text):
+            let insertion = field.normalizedLineBreaks(in: text)
+            guard !insertion.isEmpty else { return (false, []) }
+            try apply(.paste(insertion), to: field, focused: focused)
+            return (true, [])
+        case .copy, .cut:
+            guard !range.isEmpty else { return (false, []) }
+            let value = field.controlValue as NSString
+            let text = value.substring(with: NSRange(location: range.lowerBound, length: range.count))
+            if case .cut = action { try apply(.cut, to: field, focused: focused) }
+            return (true, [("text/plain", text)])
         }
     }
 

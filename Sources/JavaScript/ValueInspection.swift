@@ -186,7 +186,7 @@ extension JSObject {
                 result.append((name, nil))
             }
         }
-        let fields = storage.sorted {
+        let fields = storage.entries.sorted {
             let lhs = Self.arrayIndex($0.key.text) ?? Int.max
             let rhs = Self.arrayIndex($1.key.text) ?? Int.max
             return (lhs, $0.value.sequence) < (rhs, $1.value.sequence)
@@ -199,7 +199,9 @@ extension JSObject {
                 if result.count == count { return result }
                 needsLength = false
             }
-            if kind == .arguments, let binding = mappedParameters[name], let scope = parameterScope {
+            if kind == .arguments, let index = Self.arrayIndex(name),
+                let binding = mappedParameters[index], let scope = parameterScope
+            {
                 result.append((name, scope.bindings[binding]?.value))
             } else {
                 append(name, property)

@@ -66,6 +66,7 @@ actor Content {
     private let session: BrowserSession
     /// The tab's request log, handed to every document it loads. It records nothing until asked.
     private let networkLog: NetworkLog
+    nonisolated let clipboard: ClipboardBackend
     private var page: Page?
     private var layout: LayoutEngine?
     private var paintedLayout: LayoutEngine?
@@ -76,9 +77,14 @@ actor Content {
     private var runsTask = false
     private var taskWaiters: [CheckedContinuation<Void, Never>] = []
 
-    init(session: BrowserSession = BrowserSession(), networkLog: NetworkLog = NetworkLog()) {
+    init(
+        session: BrowserSession = BrowserSession(),
+        networkLog: NetworkLog = NetworkLog(),
+        clipboard: ClipboardBackend = ClipboardBackend()
+    ) {
         self.session = session
         self.networkLog = networkLog
+        self.clipboard = clipboard
     }
 
     struct Navigation: Sendable {
@@ -108,6 +114,7 @@ actor Content {
         guard !Task.isCancelled, !context.isClosed, let initial = context.takeInitialPage() else {
             return nil
         }
+        initial.clipboard = clipboard
         initial.updateVisibility(hidden: visibility.hidden)
         return install(initial)
     }
@@ -177,6 +184,7 @@ actor Content {
             screen: screen,
             preferences: preferences,
             visibility: visibility,
+            clipboard: clipboard,
             downloadFolder: downloadFolder,
             networkLog: networkLog,
             history: history,

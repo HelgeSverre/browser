@@ -203,8 +203,8 @@ import Testing
             """
         )
         let css = """
-            main { width:90vw }
-            p {font-size:clamp(12px, 3vw, 28px); line-height:1.2; height:10vh}
+            main { width:90svw }
+            p {font-size:clamp(12px, 3dvw, 28px); line-height:1.2; height:10dvh}
             span { font-size:1.8em; display:inline-block; width:25vw }
             .grid { display:grid; grid-template-columns:1fr 1fr; gap:1vw }
             aside { display:none }

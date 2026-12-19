@@ -13,6 +13,28 @@ import Testing
         #expect(lengths.resolve("1e2px", basis: 1) == 100)
         #expect(lengths.resolve("25%", basis: 320) == 80)
         #expect(lengths.resolve("10vw", basis: 1) == 80)
+        #expect(lengths.resolve("10svw", basis: 1) == 80)
+        #expect(lengths.resolve("10lvw", basis: 1) == 80)
+        #expect(lengths.resolve("10dvw", basis: 1) == 80)
+        #expect(lengths.resolve("10vi", basis: 1) == 80)
+        #expect(lengths.resolve("10svi", basis: 1) == 80)
+        #expect(lengths.resolve("10lvi", basis: 1) == 80)
+        #expect(lengths.resolve("10dvi", basis: 1) == 80)
+        #expect(lengths.resolve("10vh", basis: 1) == 60)
+        #expect(lengths.resolve("10svh", basis: 1) == 60)
+        #expect(lengths.resolve("10lvh", basis: 1) == 60)
+        #expect(lengths.resolve("10dvh", basis: 1) == 60)
+        #expect(lengths.resolve("10vb", basis: 1) == 60)
+        #expect(lengths.resolve("10svb", basis: 1) == 60)
+        #expect(lengths.resolve("10lvb", basis: 1) == 60)
+        #expect(lengths.resolve("10dvb", basis: 1) == 60)
+        #expect(lengths.resolve("10svmin", basis: 1) == 60)
+        #expect(lengths.resolve("10lvmin", basis: 1) == 60)
+        #expect(lengths.resolve("10dvmin", basis: 1) == 60)
+        #expect(lengths.resolve("10svmax", basis: 1) == 80)
+        #expect(lengths.resolve("10lvmax", basis: 1) == 80)
+        #expect(lengths.resolve("10dvmax", basis: 1) == 80)
+        #expect(lengths.resolve("calc(50dvh + 10svw)", basis: 1) == 380)
         #expect(lengths.resolve("1in", basis: 1) == 96)
         #expect(lengths.resolve("12pt", basis: 1) == 16)
         #expect(lengths.resolve("-4e7PX", basis: 1) == -40_000_000)
@@ -68,11 +90,49 @@ import Testing
         #expect(color(mixed, is: Color(0.2, 0, 0.8, 0.5)))
     }
 
+    @Test func mixesOKLabAndLinearSRGB() {
+        #expect(
+            color(
+                parseColor("color-mix(in srgb-linear, white, black)"),
+                is: Color(0.7354, 0.7354, 0.7354, 1),
+                accuracy: 0.0005
+            )
+        )
+        #expect(
+            color(
+                parseColor("color-mix(in oklab, white, black)"),
+                is: parseColor("oklab(0.5 0 0)") ?? .zero,
+                accuracy: 0.0005
+            )
+        )
+        #expect(
+            color(
+                parseColor("color-mix(in oklab, #336699 40%, transparent)"),
+                is: Color(0.2, 0.4, 0.6, 0.4),
+                accuracy: 0.0005
+            )
+        )
+        #expect(
+            color(
+                parseColor("color-mix(in oklab, #336699 100%, white)"),
+                is: Color(0.2, 0.4, 0.6, 1),
+                accuracy: 0.0005
+            )
+        )
+        #expect(
+            color(
+                parseColor("color-mix(in oklab, red 50%, blue)"),
+                is: parseColor("oklab(0.539985 0.096203 -0.092841)") ?? .zero,
+                accuracy: 0.001
+            )
+        )
+    }
+
     @Test func rejectsInvalidAndExcessiveExpressions() {
         for value in [
             "in srgb, red -1%, blue", "in srgb, red, blue 101%", "in srgb, red 2, blue",
             "in srgb, red 50% 30%, blue", "in srgb, red, blue,", "in srgb, red, unknown 0%",
-            "in srgb-linear, red, blue", "red, blue",
+            "in unknown-space, red, blue", "red, blue",
         ] {
             #expect(parseColor("color-mix(\(value))") == nil)
         }

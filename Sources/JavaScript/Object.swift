@@ -5,7 +5,9 @@ struct JSAccessor {
     let setter: ((JSValue) -> Void)?
 }
 
-struct JSProperty {
+struct JSProperty: FastMapStoredValue {
+    static var fastMapEmpty: JSProperty { JSProperty(slot: .data(.undefined)) }
+
     enum Slot {
         case data(JSValue)
         case accessor(getter: JSObject?, setter: JSObject?)
@@ -169,6 +171,10 @@ public final class JSObject: CustomStringConvertible {
     }
     var nativeError: NativeError?
     var realm: JSRealm?
+    var realmEntry: Int = -1
+    /// Intrinsic prototypes are retained by the interpreter, so releasing a
+    /// reference to one cannot trigger nested object destruction.
+    var isIntrinsicPrototype = false
     var prototype: JSObject?
     private var hostProperties: HostProperties?
     /// Internal data for a native wrapper, independent of its mutable JavaScript prototype.
@@ -213,7 +219,7 @@ public final class JSObject: CustomStringConvertible {
     /// Objects created by the host inherit from the intrinsic prototype of the context that reads them.
     var usesIntrinsicPrototype = false
     var extensible = true
-    var storage: [JSString: JSProperty] = [:]
+    var storage = FastStringMap<JSString, JSProperty>()
     /// Properties keyed by symbols. They share the creation sequence of `storage`.
     var symbolStorage: [JSSymbol: JSProperty] = [:]
     /// Private fields, methods and accessors. Methods are data properties that are not writable.
@@ -241,6 +247,81 @@ public final class JSObject: CustomStringConvertible {
     /// The `[[BooleanData]]`, `[[NumberData]]` or `[[StringData]]` of a wrapper object.
     var primitive: JSValue?
     var callable: JSCallable?
+    /// Non-owning mirrors of a `.user` callable's node and closure for the call fast path.
+    var userNodeRaw: UnsafeMutableRawPointer?
+    var userClosureRaw: UnsafeMutableRawPointer?
+    /// Own `length`, `name` and `prototype` properties of a user function that have
+    /// not yet been materialized into `storage`. Bits: 1 length, 2 name, 4 prototype.
+    private var lazyFunctionBits: UInt8 = 0
+    private var lazyFunctionSequenceBase: Int32 = 0
+    var lazyPrototypeBase: JSObject?
+    private var lazyFunctionNameValue: JSString?
+    private static let lazyLengthKey: JSString = "length"
+    private static let lazyNameKey: JSString = "name"
+    private static let lazyPrototypeKey: JSString = "prototype"
+
+    @inline(__always) private var lazyUserFunctionNode: JSFunctionNode? {
+        userNodeRaw.map { Unmanaged<JSFunctionNode>.fromOpaque($0).takeUnretainedValue() }
+    }
+
+    /// Registers a user function's not-yet-visible intrinsic own properties. Their
+    /// creation sequence is reserved now so enumeration keeps the specification order.
+    func configureLazyFunctionProperties(prototypeBase: JSObject?) {
+        var bits: UInt8 = 1 | 2
+        if prototypeBase != nil { bits |= 4 }
+        lazyFunctionBits = bits
+        lazyFunctionSequenceBase = Int32(nextSequence)
+        nextSequence += bits.nonzeroBitCount
+        lazyPrototypeBase = prototypeBase
+    }
+
+    @inline(__always) private func lazySequence(for bit: UInt8) -> Int {
+        Int(lazyFunctionSequenceBase) + (lazyFunctionBits & (bit - 1)).nonzeroBitCount
+    }
+
+    @inline(__always) func overrideLazyFunctionName(_ name: JSString) -> Bool {
+        guard kind == .function, lazyFunctionBits & 2 != 0 else { return false }
+        lazyFunctionNameValue = name
+        return true
+    }
+
+    /// Moves all remaining intrinsic function properties into storage. Used before
+    /// integrity levels rewrite stored property attributes.
+    func materializeLazyFunctionProperties() {
+        guard kind == .function, lazyFunctionBits != 0 else { return }
+        let bits = lazyFunctionBits
+        let base = Int(lazyFunctionSequenceBase)
+        let hasLength = bits & 1 != 0
+        let hasName = bits & 2 != 0
+        if bits & 4 != 0 {
+            _ = ownProperty(Self.lazyPrototypeKey)
+        }
+        if hasLength, let node = lazyUserFunctionNode {
+            lazyFunctionBits &= ~1
+            var property = JSProperty(
+                slot: .data(.number(Double(node.formals == nil ? node.parameters.count : node.length))),
+                writable: false,
+                enumerable: false,
+                configurable: true
+            )
+            property.sequence = base
+            storage[Self.lazyLengthKey] = property
+        }
+        if hasName, let node = lazyUserFunctionNode {
+            let sequence = base + (hasLength ? 1 : 0)
+            let name = lazyFunctionNameValue ?? JSString(node.name ?? node.inferredName ?? "")
+            lazyFunctionNameValue = nil
+            lazyFunctionBits &= ~2
+            var property = JSProperty(
+                slot: .data(.string(name)),
+                writable: false,
+                enumerable: false,
+                configurable: true
+            )
+            property.sequence = sequence
+            storage[Self.lazyNameKey] = property
+        }
+    }
     /// The script values a builtin function works with. Its closure reaches them through this
     /// record, which the cycle pass can enumerate, and holds no strong reference of its own.
     var captures: (any JSReferenceHolder)?
@@ -249,7 +330,7 @@ public final class JSObject: CustomStringConvertible {
     /// The function environment whose parameters a non-strict arguments object mirrors.
     var parameterScope: JSScope?
     /// Maps an index key of a non-strict arguments object to the parameter it mirrors.
-    var mappedParameters: [JSString: String] = [:]
+    var mappedParameters: [Int: String] = [:]
     /// The internal slots of an Array Iterator or String Iterator.
     var iteration: JSIterationState?
     /// The internal slots of a synchronous generator iterator.
@@ -263,7 +344,133 @@ public final class JSObject: CustomStringConvertible {
     /// Set for a proxy exotic object, which stores no properties of its own.
     var proxy: JSProxy?
 
+    @inline(__always) func fastOwnDataValue(named name: String) -> JSValue? {
+        guard kind == .ordinary, proxy == nil, typedArray == nil, hostOperations == nil else { return nil }
+        return storage.withValueRead(name) { property -> JSValue? in
+            if case .data(let value) = property.pointee.slot { return value }
+            return nil
+        } ?? nil
+    }
+
+    @inline(__always) func fastOwnDataValue(_ identifier: JSIdentifier) -> JSValue? {
+        guard kind == .ordinary, proxy == nil, typedArray == nil, hostOperations == nil else { return nil }
+        if let packed = identifier.packed {
+            return storage.withValueRead(packed: packed) { property -> JSValue? in
+                if case .data(let value) = property.pointee.slot { return value }
+                return nil
+            } ?? nil
+        }
+        return storage.withValueRead(identifier.name) { property -> JSValue? in
+            if case .data(let value) = property.pointee.slot { return value }
+            return nil
+        } ?? nil
+    }
+
+    @inline(__always) func fastContainsOwn(_ identifier: JSIdentifier) -> Bool? {
+        guard kind == .ordinary, proxy == nil, typedArray == nil, hostOperations == nil else { return nil }
+        if let packed = identifier.packed {
+            if storage.containsPacked(packed) { return true }
+        } else if storage.containsKey(JSString(identifier.name)) {
+            return true
+        }
+        return hostProperties == nil ? false : nil
+    }
+
+    @inline(__always) func fastSetOwnData(_ identifier: JSIdentifier, _ value: JSValue) -> Bool {
+        guard kind == .ordinary, proxy == nil, typedArray == nil, hostOperations == nil else { return false }
+        var changed = false
+        let update: (inout JSProperty) -> Void = { property in
+            if case .data = property.slot, property.writable {
+                property.slot = .data(value)
+                changed = true
+            }
+        }
+        if let packed = identifier.packed {
+            _ = storage.withValueResult(packed: packed, update)
+        } else {
+            _ = storage.withValueResult(identifier.name, update)
+        }
+        return changed
+    }
+
+    /// Fast path for an own writable data property on an ordinary object.
+    @inline(__always) func fastOwnDataValue(packed: PackedASCII) -> JSValue? {
+        storage.withValueRead(packed: packed) { property -> JSValue? in
+            if case .data(let value) = property.pointee.slot { return value }
+            return nil
+        } ?? nil
+    }
+
+    @inline(__always) func fastContainsOwnPacked(_ packed: PackedASCII) -> Bool {
+        storage.containsPacked(packed)
+    }
+
+    @inline(__always) func fastOwnDataValue(_ key: JSPropertyKey) -> JSValue? {
+        guard kind == .ordinary, proxy == nil, typedArray == nil, hostOperations == nil,
+            case .string(let name) = key
+        else { return nil }
+        return storage.withValueRead(name) { property -> JSValue? in
+            if case .data(let value) = property.pointee.slot { return value }
+            return nil
+        } ?? nil
+    }
+
+    /// Definitive own-property existence for an ordinary object with no
+    /// exotic storage. Nil when the ordinary property machinery must decide.
+    @inline(__always) func fastContainsOwn(_ key: JSPropertyKey) -> Bool? {
+        guard kind == .ordinary, proxy == nil, typedArray == nil, hostOperations == nil,
+            case .string(let name) = key
+        else { return nil }
+        if storage.containsKey(name) { return true }
+        return hostProperties == nil ? false : nil
+    }
+
+    @inline(__always) func fastSetOwnData(_ key: JSPropertyKey, _ value: JSValue) -> Bool {
+        guard kind == .ordinary, proxy == nil, typedArray == nil, hostOperations == nil,
+            case .string(let name) = key
+        else { return false }
+        var changed = false
+        _ = storage.withValue(name) { property in
+            if case .data = property.slot, property.writable {
+                property.slot = .data(value)
+                changed = true
+            }
+        }
+        return changed
+    }
+
     deinit {
+        realm?.unregister(self)
+        // Primitive arrays cannot create recursive destruction chains, so
+        // their references can be released directly without the drain queue.
+        if kind == .array, storage.isEmpty, symbolStorage.isEmpty, privateElements.isEmpty,
+            mappedParameters.isEmpty, homeObject == nil, callable == nil, parameterScope == nil,
+            hostState == nil, captures == nil, classElements == nil, iteration == nil,
+            generator == nil, regExpIteration == nil, hostProperties == nil, numberFormat == nil,
+            dateTimeFormat == nil, arrayBuffer == nil, typedArray == nil, dataView == nil,
+            collection == nil, weakCollection == nil, promise == nil, proxy == nil,
+            prototype == nil || prototype!.isIntrinsicPrototype,
+            elements.allSatisfy({
+                if case .object = $0 { return false }
+                return true
+            })
+        {
+            return
+        }
+        var primitiveIsObject = false
+        if let primitive, case .object = primitive { primitiveIsObject = true }
+        if kind == .ordinary, elements.isEmpty, symbolStorage.isEmpty, privateElements.isEmpty,
+            mappedParameters.isEmpty, homeObject == nil, callable == nil, parameterScope == nil,
+            hostState == nil, captures == nil, classElements == nil, iteration == nil,
+            generator == nil, regExpIteration == nil, hostProperties == nil, numberFormat == nil,
+            dateTimeFormat == nil, arrayBuffer == nil, typedArray == nil, dataView == nil,
+            collection == nil, weakCollection == nil, promise == nil, proxy == nil,
+            !primitiveIsObject,
+            prototype == nil || prototype!.isIntrinsicPrototype,
+            storage.hasOnlyPrimitiveData()
+        {
+            return
+        }
         // Releasing a long chain of objects must not recurse once per link. See `JSRelease`.
         if let remains = Remains(taking: self) { JSRelease.discard(consume remains) }
     }
@@ -452,6 +659,46 @@ public final class JSObject: CustomStringConvertible {
     }
 
     private func ownProperty(_ key: JSString) -> JSProperty? {
+        if kind == .function, lazyFunctionBits != 0 {
+            if key == Self.lazyLengthKey, lazyFunctionBits & 1 != 0, let node = lazyUserFunctionNode {
+                return JSProperty(
+                    slot: .data(.number(Double(node.formals == nil ? node.parameters.count : node.length))),
+                    writable: false,
+                    enumerable: false,
+                    configurable: true,
+                    sequence: lazySequence(for: 1)
+                )
+            }
+            if key == Self.lazyNameKey, lazyFunctionBits & 2 != 0, let node = lazyUserFunctionNode {
+                let name = lazyFunctionNameValue ?? JSString(node.name ?? node.inferredName ?? "")
+                return JSProperty(
+                    slot: .data(.string(name)),
+                    writable: false,
+                    enumerable: false,
+                    configurable: true,
+                    sequence: lazySequence(for: 2)
+                )
+            }
+            if key == Self.lazyPrototypeKey, lazyFunctionBits & 4 != 0, let node = lazyUserFunctionNode {
+                let sequence = lazySequence(for: 4)
+                let prototype = JSObject(prototype: lazyPrototypeBase, kind: .ordinary)
+                realm?.register(prototype)
+                if !node.isGenerator {
+                    prototype.defineOwn("constructor", .hidden(.object(self)))
+                }
+                lazyFunctionBits &= ~4
+                lazyPrototypeBase = nil
+                let property = JSProperty(
+                    slot: .data(.object(prototype)),
+                    writable: true,
+                    enumerable: false,
+                    configurable: false,
+                    sequence: sequence
+                )
+                storage[key] = property
+                return property
+            }
+        }
         switch kind {
         case .array:
             if let index = JSObject.arrayIndex(key) {
@@ -471,8 +718,8 @@ public final class JSObject: CustomStringConvertible {
                 return JSProperty(slot: .data(.string(unit)), writable: false, configurable: false)
             }
         case .arguments:
-            guard let name = mappedParameters[key], let binding = parameterScope?.bindings[name],
-                var property = storage[key]
+            guard let index = JSObject.arrayIndex(key), let name = mappedParameters[index],
+                let binding = parameterScope?.binding(named: name), var property = storage[key]
             else { break }
             property.slot = .data(binding.value)
             return property
@@ -545,6 +792,26 @@ public final class JSObject: CustomStringConvertible {
     }
 
     private func defineOwn(_ key: JSString, _ property: JSProperty) {
+        if kind == .function, lazyFunctionBits != 0 {
+            var bit: UInt8 = 0
+            if key == Self.lazyLengthKey {
+                bit = 1
+            } else if key == Self.lazyNameKey {
+                bit = 2
+            } else if key == Self.lazyPrototypeKey {
+                bit = 4
+            }
+            if bit != 0, lazyFunctionBits & bit != 0 {
+                let sequence = lazySequence(for: bit)
+                lazyFunctionBits &= ~bit
+                if bit == 2 { lazyFunctionNameValue = nil }
+                if bit == 4 { lazyPrototypeBase = nil }
+                var stored = property
+                stored.sequence = sequence
+                storage[key] = stored
+                return
+            }
+        }
         if kind == .array, let index = JSObject.arrayIndex(key) {
             if index < elements.count {
                 if property.isPlainData, case .data(let value) = property.slot {
@@ -569,9 +836,11 @@ public final class JSObject: CustomStringConvertible {
             nextSequence += 1
         }
         storage[key] = stored
-        if let name = mappedParameters[key] {
-            if case .data(let value) = property.slot { parameterScope?.bindings[name]?.value = value }
-            if property.isAccessor || !property.writable { mappedParameters[key] = nil }
+        if let index = JSObject.arrayIndex(key), let name = mappedParameters[index] {
+            if case .data(let value) = property.slot {
+                _ = parameterScope?.withBinding(named: name) { $0.value = value }
+            }
+            if property.isAccessor || !property.writable { mappedParameters[index] = nil }
         }
     }
 
@@ -580,13 +849,29 @@ public final class JSObject: CustomStringConvertible {
     }
 
     private func removeOwn(_ key: JSString) {
+        if kind == .function, lazyFunctionBits != 0 {
+            if key == Self.lazyLengthKey, lazyFunctionBits & 1 != 0 {
+                lazyFunctionBits &= ~1
+                return
+            }
+            if key == Self.lazyNameKey, lazyFunctionBits & 2 != 0 {
+                lazyFunctionBits &= ~2
+                lazyFunctionNameValue = nil
+                return
+            }
+            if key == Self.lazyPrototypeKey, lazyFunctionBits & 4 != 0 {
+                lazyFunctionBits &= ~4
+                lazyPrototypeBase = nil
+                return
+            }
+        }
         if kind == .array, let index = JSObject.arrayIndex(key), index < elements.count {
             sparsify(from: index + 1)
             elements.removeLast()
             return
         }
         storage[key] = nil
-        mappedParameters[key] = nil
+        if let index = JSObject.arrayIndex(key) { mappedParameters[index] = nil }
     }
 
     /// Moves dense elements from `index` onwards into keyed storage.
@@ -607,8 +892,10 @@ public final class JSObject: CustomStringConvertible {
         }
         if length < elements.count { elements.removeSubrange(length...) }
         var blocked = -1
-        for (key, property) in storage {
-            guard let index = JSObject.arrayIndex(key.text), index >= length else { continue }
+        for key in storage.keys {
+            guard let index = JSObject.arrayIndex(key.text), index >= length,
+                let property = storage[key]
+            else { continue }
             if property.configurable { storage[key] = nil } else { blocked = max(blocked, index) }
         }
         arrayLength = max(length, blocked + 1)
@@ -621,12 +908,19 @@ public final class JSObject: CustomStringConvertible {
     func ownStringKeys() -> [JSString] {
         var indexes: [Int] = []
         var names: [(Int, JSString)] = []
-        for (key, property) in storage {
+        storage.forEachEntry { key, property in
             if let index = JSObject.arrayIndex(key) {
                 indexes.append(index)
             } else {
                 names.append((property.sequence, key))
             }
+        }
+        if kind == .function, lazyFunctionBits != 0 {
+            let bits = lazyFunctionBits
+            let base = Int(lazyFunctionSequenceBase)
+            if bits & 1 != 0 { names.append((base, Self.lazyLengthKey)) }
+            if bits & 2 != 0 { names.append((base + (bits & 1 != 0 ? 1 : 0), Self.lazyNameKey)) }
+            if bits & 4 != 0 { names.append((base + (bits & 3).nonzeroBitCount, Self.lazyPrototypeKey)) }
         }
         indexes.sort()
         names.sort { $0.0 < $1.0 }
@@ -653,13 +947,18 @@ public final class JSObject: CustomStringConvertible {
     package func releaseReferences() {
         hostProperties = nil
         hostState = nil
-        storage = [:]
+        storage = FastStringMap()
         symbolStorage = [:]
         privateElements = [:]
         classElements = nil
         elements = []
         prototype = nil
         callable = nil
+        userNodeRaw = nil
+        userClosureRaw = nil
+        lazyFunctionBits = 0
+        lazyPrototypeBase = nil
+        lazyFunctionNameValue = nil
         captures = nil
         homeObject = nil
         primitive = nil
@@ -685,8 +984,17 @@ public final class JSObject: CustomStringConvertible {
 }
 
 /// An environment record.
+enum JSBindingLookup {
+    case missing
+    case value(JSValue)
+    case uninitialized
+    case imported
+}
+
 final class JSScope {
-    struct Binding {
+    struct Binding: FastMapStoredValue {
+        static var fastMapEmpty: Binding { Binding(value: .undefined) }
+
         var value: JSValue
         var initialized = true
         var mutable = true
@@ -700,14 +1008,48 @@ final class JSScope {
         var imported: (scope: JSScope, name: String)?
     }
 
-    var parent: JSScope?
-    var bindings: [JSString: Binding] = [:]
+    private var parentStorage: JSScope?
+    /// Raw, non-owning pointer mirroring `parentStorage` so scope walks do not retain/release.
+    var parentRaw: UnsafeMutableRawPointer?
+    var parent: JSScope? {
+        @inline(__always) get { parentRaw.map { Unmanaged<JSScope>.fromOpaque($0).takeUnretainedValue() } }
+        @inline(__always) set {
+            parentStorage = newValue
+            parentRaw = newValue.map { Unmanaged.passUnretained($0).toOpaque() }
+        }
+    }
+    var bindings = FastStringMap<JSString, Binding>()
+    var registeredInRealm = false
+    var realm: JSRealm?
+    var realmEntry: Int = -1
+    /// Intrinsic prototypes are retained by the interpreter, so releasing a
+    /// reference to one cannot trigger nested object destruction.
+    var isIntrinsicPrototype = false
     var resources: [JSDisposableResource] = []
     /// The binding object of an object environment record: the global object or a `with` target.
-    var object: JSObject?
+    private var objectStorage: JSObject?
+    /// Raw, non-owning pointer mirroring `objectStorage` for allocation-free scope walks.
+    var objectRaw: UnsafeMutableRawPointer?
+    /// Whether this scope or an enclosing scope is a `with` environment.
+    var hasWith = false
+    var object: JSObject? {
+        @inline(__always) get { objectRaw.map { Unmanaged<JSObject>.fromOpaque($0).takeUnretainedValue() } }
+        @inline(__always) set {
+            objectStorage = newValue
+            objectRaw = newValue.map { Unmanaged.passUnretained($0).toOpaque() }
+        }
+    }
     var isWith = false
     /// `var` declarations are hoisted to the nearest scope that has this set.
     var isVarScope = false
+    /// Raw pointer to the enclosing var scope, set when a scope becomes a var scope.
+    var varScopeRaw: UnsafeMutableRawPointer?
+    /// Number of parent links to the root scope.
+    var scopeDepth = 0
+    /// Non-owning token for a fixed, eval-free binding layout.
+    var layoutID: UnsafeMutableRawPointer?
+    /// True when this scope or an enclosing scope has a dynamic or untracked binding layout.
+    var hasDynamicLayout = true
     /// Set for the scope of a `catch` parameter, which a `var` declared by `eval` may redeclare.
     var isCatchParameter = false
     /// The `this` value of a function or script. Arrow functions and blocks leave it unset.
@@ -725,17 +1067,142 @@ final class JSScope {
     /// The private names of a class body, set on the scope of its class definition.
     var privateNames: [JSString: JSPrivateName]?
 
-    init(parent: JSScope?) { self.parent = parent }
+    init(parent: JSScope?) {
+        self.parent = parent
+        self.hasWith = parent?.hasWith ?? false
+        self.varScopeRaw = parent?.varScopeRaw
+        self.scopeDepth = parent.map { $0.scopeDepth + 1 } ?? 0
+    }
 
     deinit {
+        realm?.unregister(self)
         // A chain of closures nests scopes as deeply as objects. See `JSRelease`.
         if let remains = Remains(taking: self) { JSRelease.discard(consume remains) }
     }
 
-    func declare(_ name: String, _ value: JSValue) { bindings[name] = Binding(value: value) }
+    func declare(_ name: String, _ value: JSValue) {
+        let binding = Binding(value: value)
+        if !bindings.withValue(JSString(name), { $0 = binding }) {
+            bindings[name] = binding
+        }
+    }
+
+    @inline(__always) func declare(_ identifier: JSIdentifier, _ value: JSValue) {
+        if !bindings.withValue(named: identifier, { $0.value = value }) {
+            bindings[identifier] = Binding(value: value)
+        }
+    }
+
+    @inline(__always) func bindValue(named identifier: JSIdentifier, _ value: inout JSValue) {
+        bindings.bindValue(named: identifier, &value)
+    }
+
+    @inline(__always) func bindValue(packed: PackedASCII?, name: String, _ value: inout JSValue) {
+        bindings.bindValue(packed: packed, name: name, &value)
+    }
+
+    @inline(__always) func bindLexical(
+        packed: PackedASCII?,
+        name: String,
+        mutable: Bool,
+        _ value: inout JSValue
+    ) {
+        bindings.bindLexical(packed: packed, name: name, mutable: mutable, &value)
+    }
+
+    @inline(__always) func binding(named name: String) -> Binding? { bindings[name] }
+    /// Resolves an imported binding target, if `name` is one. Rare module path.
+    func importedBinding(named name: String) -> (scope: JSScope, name: String)? {
+        guard let binding = bindings[name], let imported = binding.imported else { return nil }
+        return (imported.scope, imported.name)
+    }
+    func importedBinding(named identifier: JSIdentifier) -> (scope: JSScope, name: String)? {
+        importedBinding(named: identifier.name)
+    }
+    @inline(__always) func bindingLookup(named name: String) -> JSBindingLookup {
+        bindings.lookupBinding(named: name)
+    }
+    @inline(__always) func bindingLookup(named identifier: JSIdentifier) -> JSBindingLookup {
+        bindings.lookupBinding(named: identifier)
+    }
+    @inline(__always) func bindingLookup(named identifier: JSIdentifier, slot: Int) -> JSBindingLookup {
+        bindings.lookupBinding(named: identifier, slot: slot)
+    }
+    @inline(__always) func hasBinding(named identifier: JSIdentifier, slot: Int) -> Bool {
+        bindings.hasBinding(named: identifier, slot: slot)
+    }
+    @inline(__always) func cachedBindingValue(slot: Int, identifier: JSIdentifier) -> JSValue? {
+        guard let packed = identifier.packed else { return nil }
+        return bindings.cachedValue(slot: slot, expecting: packed)
+    }
+    @inline(__always) func withCachedBinding<T>(
+        slot: Int,
+        identifier: JSIdentifier,
+        _ body: (UnsafePointer<Binding>) -> T
+    ) -> T? {
+        guard let packed = identifier.packed else { return nil }
+        return bindings.withCachedBinding(slot: slot, expecting: packed, body)
+    }
+    @inline(__always) func writeCachedBinding(slot: Int, identifier: JSIdentifier, _ value: JSValue) -> Bool {
+        guard let packed = identifier.packed else { return false }
+        return bindings.writeCachedValue(slot: slot, expecting: packed, value)
+    }
+    @inline(__always) func incrementCachedBinding(
+        slot: Int,
+        identifier: JSIdentifier,
+        delta: Double,
+        prefix: Bool
+    ) -> JSValue? {
+        guard let packed = identifier.packed else { return nil }
+        return bindings.incrementCachedValue(slot: slot, expecting: packed, delta: delta, prefix: prefix)
+    }
+    @inline(__always) func bindingLookupAndSlot(named identifier: JSIdentifier) -> (JSBindingLookup, Int) {
+        bindings.lookupBindingAndSlot(named: identifier)
+    }
+    @inline(__always) func containsBindingAndSlot(named identifier: JSIdentifier) -> (Bool, Int) {
+        bindings.containsBindingAndSlot(named: identifier)
+    }
+    @inline(__always) func bindingExists(named identifier: JSIdentifier) -> Bool {
+        bindings.containsBinding(named: identifier)
+    }
+    @inline(__always) func withBinding(named identifier: JSIdentifier, _ body: (inout Binding) throws -> Void)
+        rethrows -> Bool
+    {
+        try bindings.withValue(named: identifier, body)
+    }
+    @inline(__always) var bindingCount: Int { bindings.count }
+    @inline(__always) func bindingExists(named name: String) -> Bool { bindings.containsBinding(named: name) }
+    @inline(__always) func setBinding(named name: String, _ binding: Binding?) { bindings[name] = binding }
+    @inline(__always) func setBinding(named identifier: JSIdentifier, _ binding: Binding?) {
+        bindings[identifier] = binding
+    }
+    @inline(__always) func setBinding(packed: PackedASCII?, name: String, _ binding: Binding?) {
+        bindings.setBinding(packed: packed, name: name, binding)
+    }
+    @inline(__always) func withBinding(
+        packed: PackedASCII?,
+        name: String,
+        _ body: (inout Binding) throws -> Void
+    ) rethrows -> Bool {
+        if let packed { return try bindings.withValue(packed: packed, body) }
+        return try bindings.withValue(JSString(name), body)
+    }
+    @inline(__always) func bindingExists(packed: PackedASCII?, name: String) -> Bool {
+        if let packed { return bindings.containsPacked(packed) }
+        return bindings.containsBinding(named: name)
+    }
+    @inline(__always) func withBinding(named name: String, _ body: (inout Binding) throws -> Void) rethrows
+        -> Bool
+    {
+        try bindings.withValue(JSString(name), body)
+    }
+    @inline(__always) func reserveBindings(_ minimum: Int) { bindings.reserveCapacity(minimum) }
+    @inline(__always) func clearBindings(keepingCapacity: Bool) {
+        bindings.removeAll(keepingCapacity: keepingCapacity)
+    }
 
     func releaseReferences() {
-        bindings = [:]
+        bindings = FastStringMap()
         resources = []
         parent = nil
         object = nil
@@ -759,7 +1226,7 @@ extension JSObject {
     /// A record moves whole: destroying it inside the drain loop releases its contents at the
     /// same constant depth.
     struct Remains {
-        var storage: [JSString: JSProperty] = [:]
+        var storage = FastStringMap<JSString, JSProperty>()
         var symbolStorage: [JSSymbol: JSProperty] = [:]
         var privateElements: [JSPrivateName: JSProperty] = [:]
         var elements: [JSValue] = []
@@ -834,7 +1301,7 @@ extension JSScope {
     /// The references a scope holds to other script values.
     struct Remains {
         var parent: JSScope?
-        var bindings: [JSString: Binding] = [:]
+        var bindings = FastStringMap<JSString, Binding>()
         var resources: [JSDisposableResource] = []
         var object: JSObject?
         var thisValue: JSValue?
@@ -845,14 +1312,16 @@ extension JSScope {
         /// Takes the references out of `scope`. Returns nil for a scope that holds none.
         init?(taking scope: JSScope) {
             guard
-                scope.parent != nil || !scope.bindings.isEmpty || !scope.resources.isEmpty
-                    || scope.object != nil || scope.thisValue != nil || scope.importMeta != nil
+                scope.parentStorage != nil || !scope.bindings.isEmpty || !scope.resources.isEmpty
+                    || scope.objectStorage != nil || scope.thisValue != nil || scope.importMeta != nil
                     || scope.function != nil || scope.newTarget != nil
             else { return nil }
-            swap(&parent, &scope.parent)
+            swap(&parent, &scope.parentStorage)
+            scope.parentRaw = nil
             swap(&bindings, &scope.bindings)
             swap(&resources, &scope.resources)
-            swap(&object, &scope.object)
+            swap(&object, &scope.objectStorage)
+            scope.objectRaw = nil
             swap(&thisValue, &scope.thisValue)
             swap(&importMeta, &scope.importMeta)
             swap(&function, &scope.function)

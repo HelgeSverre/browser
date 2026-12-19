@@ -47,6 +47,8 @@ package struct ShadowRootOptions {
 /// APIs as those layers are introduced.
 public final class Node: DOMEventTarget {
     var nodeIteratorRegistrations: [ObjectIdentifier: NodeIteratorRegistration] = [:]
+    var rangeRegistrations: [ObjectIdentifier: RangeRegistration] = [:]
+    var suppressesRangeDataNotification = false
 
     public let tag: String
     public let namespace: NodeNamespace
@@ -191,6 +193,13 @@ public final class Node: DOMEventTarget {
         didSet {
             if isText, let parent, parent.tag == "textarea", parent.valueState == nil {
                 parent.clampTextSelection()
+            }
+            if !suppressesRangeDataNotification {
+                notifyRangesDidReplaceData(
+                    offset: 0,
+                    count: oldValue.utf16Count,
+                    replacementLength: domData.utf16Count
+                )
             }
             if oldValue != domData { nodeDocument?.selectorRevision &+= 1 }
             queueMutation(DOMMutation(type: .characterData, target: self, oldValue: oldValue))
@@ -416,6 +425,43 @@ public final class Node: DOMEventTarget {
         return false
     }
 
+    /// DOM §4.2.3 pre-insertion validity without mutating the tree.
+    package func validatePreInsertion(_ node: Node, before child: Node?) throws(InsertionError) {
+        guard isParentNode, !node.isHostIncludingInclusiveAncestor(of: self) else {
+            throw .hierarchyRequest
+        }
+        if let child, child.parent !== self { throw .notFound }
+        let additions = Self.insertionNodes([node])
+        let acceptsDoctype = tag == "#document"
+        guard
+            additions.allSatisfy({
+                $0.tag != "#document" && ($0.tag != "#doctype" || acceptsDoctype)
+            })
+        else {
+            throw .hierarchyRequest
+        }
+        if tag == "#document" {
+            var result = children
+            if let existing = result.firstIndex(where: { $0 === node }) {
+                result.remove(at: existing)
+            }
+            let index = child.flatMap { c in result.firstIndex { $0 === c } } ?? result.endIndex
+            result.insert(contentsOf: additions, at: index)
+            var hasDoctype = false
+            var hasElement = false
+            for entry in result {
+                if entry.isText { throw .hierarchyRequest }
+                if entry.tag == "#doctype" {
+                    guard !hasDoctype, !hasElement else { throw .hierarchyRequest }
+                    hasDoctype = true
+                } else if entry.isElement {
+                    guard !hasElement else { throw .hierarchyRequest }
+                    hasElement = true
+                }
+            }
+        }
+    }
+
     @discardableResult
     package func insertChildren(_ nodes: [Node], at position: ChildInsertion = .before(nil))
         throws(InsertionError) -> [Node]
@@ -526,6 +572,7 @@ public final class Node: DOMEventTarget {
         let previous = previousSibling ?? (index == 0 ? nil : children[index - 1])
         for child in added { child.parent = self }
         children.insert(contentsOf: added, at: index)
+        notifyRangesDidInsert(at: index, count: added.count)
         slotChildrenChanged()
         updateOptions(adding: added, removing: removed)
         updateRadioGroups(adding: added, removing: removed)
@@ -553,6 +600,7 @@ public final class Node: DOMEventTarget {
         let child = children[index]
         child.installTransientMutationRegistrations(from: self)
         prepareToRemove(child)
+        notifyRangesWillRemove(child, at: index)
         children.remove(at: index)
         child.parent = nil
         // A replacement first removes its children. Clamp before the new text arrives.

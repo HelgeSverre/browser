@@ -53,17 +53,22 @@ extension JSParser {
             }
         }
         try checkTarget(left, operation: operation)
+        guard let operation = JSAssignmentOperator(operation) else { return left }
         advance()
         let right = try assignment(allowIn: allowIn)
-        if namesFunction, case .identifier(let name) = left, ["=", "&&=", "||=", "??="].contains(operation) {
-            right.inferName(name)
+        if namesFunction, case .identifier(let identifier) = left,
+            [JSAssignmentOperator.assign, .logicalAndAssign, .logicalOrAssign, .nullishCoalescingAssign]
+                .contains(operation)
+        {
+            right.inferName(identifier.name)
         }
         return .assignment(left, operation, right)
     }
 
     func checkTarget(_ target: JSExpression, operation: String) throws {
         switch target {
-        case .identifier(let name):
+        case .identifier(let identifier):
+            let name = identifier.name
             if state.strict, name == "eval" || name == "arguments" {
                 throw JSSyntaxFailure("'\(name)' cannot be assigned in strict mode code")
             }
@@ -99,8 +104,69 @@ extension JSParser {
     }
 
     private static func isLogical(_ expression: JSExpression) -> Bool {
-        if case .binary(_, let operation, _) = expression { return operation == "||" || operation == "&&" }
+        if case .binary(_, let operation, _) = expression {
+            return operation == .logicalAnd || operation == .logicalOr
+        }
         return false
+    }
+
+    /// Folds operators whose operands are already constant primitives. These
+    /// expressions have no observable evaluation steps or side effects, and
+    /// obfuscated scripts contain many numeric masks and switch labels.
+    private static func foldUnary(_ operation: JSUnaryOperator, _ operand: JSExpression) -> JSExpression {
+        guard case .literal(let value) = operand else { return .unary(operation, operand) }
+        switch operation {
+        case .logicalNot:
+            return .literal(.boolean(!JSInterpreter.toBoolean(value)))
+        case .void:
+            return .literal(.undefined)
+        case .plus, .minus, .bitwiseNot:
+            guard case .number(let number) = value else { return .unary(operation, operand) }
+            switch operation {
+            case .plus: return .literal(.number(number))
+            case .minus: return .literal(.number(-number))
+            default: return .literal(.number(Double(~JSNumber.toInt32(number))))
+            }
+        default:
+            return .unary(operation, operand)
+        }
+    }
+
+    private static func foldBinary(_ left: JSExpression, _ operation: JSBinaryOperator, _ right: JSExpression)
+        -> JSExpression
+    {
+        if case .literal(.number(let x)) = left, case .literal(.number(let y)) = right {
+            let folded: JSValue
+            switch operation {
+            case .add: folded = .number(x + y)
+            case .subtract: folded = .number(x - y)
+            case .multiply: folded = .number(x * y)
+            case .divide: folded = .number(x / y)
+            case .remainder: folded = .number(x.truncatingRemainder(dividingBy: y))
+            case .power: folded = .number(JSNumber.power(x, y))
+            case .bitwiseAnd: folded = .number(Double(JSNumber.toInt32(x) & JSNumber.toInt32(y)))
+            case .bitwiseOr: folded = .number(Double(JSNumber.toInt32(x) | JSNumber.toInt32(y)))
+            case .bitwiseXor: folded = .number(Double(JSNumber.toInt32(x) ^ JSNumber.toInt32(y)))
+            case .leftShift: folded = .number(Double(JSNumber.toInt32(x) << (JSNumber.toUint32(y) & 31)))
+            case .rightShift: folded = .number(Double(JSNumber.toInt32(x) >> (JSNumber.toUint32(y) & 31)))
+            case .unsignedRightShift:
+                folded = .number(Double(JSNumber.toUint32(x) >> (JSNumber.toUint32(y) & 31)))
+            case .lessThan: folded = .boolean(x < y)
+            case .greaterThan: folded = .boolean(x > y)
+            case .lessThanOrEqual: folded = .boolean(x <= y)
+            case .greaterThanOrEqual: folded = .boolean(x >= y)
+            case .looselyEqual, .strictlyEqual: folded = .boolean(x == y)
+            case .looselyNotEqual, .strictlyNotEqual: folded = .boolean(x != y)
+            default: return .binary(left, operation, right)
+            }
+            return .literal(folded)
+        }
+        if operation == .add, case .literal(.string(let x)) = left, case .literal(.string(let y)) = right,
+            x.byteCount + y.byteCount <= JSInterpreter.maximumMaterializedBytes
+        {
+            return .literal(.string(x + y))
+        }
+        return .binary(left, operation, right)
     }
 
     private func binary(minimumPrecedence: Int, allowIn: Bool) throws -> JSExpression {
@@ -118,6 +184,9 @@ extension JSParser {
         var left = first
         var leftParenthesized = isParenthesized(from: start)
         if isPunctuator("**"), !leftParenthesized {
+            if Self.unaryOperator(tokens[start].kind) != nil {
+                throw JSSyntaxFailure("a unary expression cannot be the base of '**'")
+            }
             switch left {
             case .unary, .await: throw JSSyntaxFailure("a unary expression cannot be the base of '**'")
             default: break
@@ -126,6 +195,9 @@ extension JSParser {
         while let operation = binaryOperator(allowIn: allowIn),
             let precedence = JSParser.binaryPrecedence[operation], precedence >= minimumPrecedence
         {
+            guard let binaryOperation = JSBinaryOperator(operation) else {
+                throw JSSyntaxFailure("unsupported binary operator '\(operation)'")
+            }
             advance()
             let rightStart = index
             let right = try recursing {
@@ -142,7 +214,7 @@ extension JSParser {
                     throw JSSyntaxFailure("'??' cannot be mixed with '||' or '&&' without parentheses")
                 }
             }
-            left = .binary(left, operation, right)
+            left = JSParser.foldBinary(left, binaryOperation, right)
             leftParenthesized = false
         }
         return left
@@ -161,11 +233,11 @@ extension JSParser {
         return try unary()
     }
 
-    private static func unaryOperator(_ kind: JSToken.Kind) -> String? {
+    private static func unaryOperator(_ kind: JSToken.Kind) -> JSUnaryOperator? {
         switch kind {
-        case .punctuator(let text) where ["+", "-", "~", "!"].contains(text): text
-        case .keyword(let text) where ["delete", "void", "typeof"].contains(text): text
-        default: nil
+        case .punctuator(let text): return JSUnaryOperator(text)
+        case .keyword(let text): return JSUnaryOperator(text)
+        default: return nil
         }
     }
 
@@ -197,10 +269,10 @@ extension JSParser {
         if let operation = Self.unaryOperator(current.kind) {
             advance()
             let operand = try recursing { try unary() }
-            if operation == "delete", state.strict, case .identifier = operand {
+            if operation == .delete, state.strict, case .identifier = operand {
                 throw JSSyntaxFailure("an unqualified name cannot be deleted in strict mode code")
             }
-            if operation == "delete" {
+            if operation == .delete {
                 var target = operand
                 if case .optionalChain(let chain) = target { target = chain }
                 switch target {
@@ -209,7 +281,7 @@ extension JSParser {
                 default: break
                 }
             }
-            return .unary(operation, operand)
+            return JSParser.foldUnary(operation, operand)
         }
         return nil
     }
@@ -238,6 +310,7 @@ extension JSParser {
                 throw JSSyntaxFailure("expected 'target' after 'new.'")
             }
             guard state.allowsNewTarget else { throw JSSyntaxFailure("'new.target' outside a function") }
+            state.usesFunctionObject = true
             advance()
             return .newTarget
         }
@@ -289,6 +362,7 @@ extension JSParser {
             guard state.allowsSuperCall else {
                 throw JSSyntaxFailure("'super' call outside a derived constructor")
             }
+            state.usesFunctionObject = true
             advance()
             advance()
             base = .superCall(try arguments())
@@ -302,6 +376,7 @@ extension JSParser {
                 _ = consume(",")
             }
             try expect(")")
+            state.usesDynamicImport = true
             base = .dynamicImport(specifier, options)
         } else {
             base = try primary()
@@ -428,6 +503,7 @@ extension JSParser {
     private func superProperty() throws -> JSExpression {
         advance()
         guard state.allowsSuperProperty else { throw JSSyntaxFailure("'super' outside a method") }
+        state.usesFunctionObject = true
         if consume(".") { return .superMember(.literal(.string(try propertyName()))) }
         guard consume("[") else { throw JSSyntaxFailure("expected a property after 'super'") }
         let key = try expression()
@@ -440,8 +516,12 @@ extension JSParser {
         if name == "arguments", state.forbidsArguments {
             throw JSSyntaxFailure("'arguments' is not allowed in a class field initializer or static block")
         }
-        if name == "arguments" || name == "eval" { state.usesArguments = true }
-        return .identifier(name)
+        if name == "arguments" || name == "eval" {
+            state.usesArguments = true
+            state.usesFunctionObject = true
+            if name == "eval" { state.usesDirectEval = true }
+        }
+        return identifierExpression(name)
     }
 
     private func primaryValue() throws -> JSExpression {
@@ -486,6 +566,7 @@ extension JSParser {
             advance()
             return .literal(.null)
         case .keyword("this"):
+            state.usesThis = true
             advance()
             return .this
         default: throw JSSyntaxFailure("expected expression")
@@ -605,7 +686,7 @@ extension JSParser {
                     advance()
                     let initializer = try assignment()
                     initializer.inferName(name)
-                    value = .assignment(value, "=", initializer)
+                    value = .assignment(value, .assign, initializer)
                 }
                 properties.append(JSPropertyNode(key: key, kind: .value, value: value))
             }

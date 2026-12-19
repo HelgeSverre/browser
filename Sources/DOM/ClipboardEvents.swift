@@ -22,6 +22,7 @@ package final class DataTransfer {
     }
 
     package var types: [String] { items.map(\.type) }
+    package var entries: [(type: String, value: String)] { items }
 
     private static func format(_ name: String) -> (type: String, firstURL: Bool) {
         let name = name.trimmingCharacters(in: CharacterSet(charactersIn: " \t\r\n\u{c}")).asciiLowercased
@@ -80,10 +81,10 @@ package final class DataTransfer {
 }
 
 extension Node {
-    /// Only cancellation lets a copy or cut handler replace the default text.
-    /// The optional result distinguishes an explicit empty string from no write.
-    package func dispatchClipboardEvent(_ action: ClipboardAction) throws(DOMEventError)
-        -> (allowed: Bool, text: String?)
+    /// Only cancellation lets a copy or cut handler replace the default data.
+    /// Returns all MIME entries written to `clipboardData` when canceled.
+    package func dispatchClipboardItems(_ action: ClipboardAction) throws(DOMEventError)
+        -> (allowed: Bool, items: [(type: String, value: String)])
     {
         let type: String
         let store: DataTransfer
@@ -103,6 +104,16 @@ extension Node {
         event.composed = true
         event.clipboardData = store
         let allowed = try dispatchEvent(event)
-        return (allowed, !allowed && type != "paste" ? store.data(for: "text/plain") : nil)
+        return (allowed, !allowed && type != "paste" ? store.entries : [])
+    }
+
+    /// Only cancellation lets a copy or cut handler replace the default text.
+    /// The optional result distinguishes an explicit empty string from no write.
+    package func dispatchClipboardEvent(_ action: ClipboardAction) throws(DOMEventError)
+        -> (allowed: Bool, text: String?)
+    {
+        let result = try dispatchClipboardItems(action)
+        let text = result.items.first(where: { $0.type == "text/plain" })?.value
+        return (result.allowed, text)
     }
 }

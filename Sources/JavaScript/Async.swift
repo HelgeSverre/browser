@@ -74,6 +74,7 @@ final class JSAsyncExecution: JSReferenceHolder {
         self.strict = strict
         self.generator = generator
         self.parent = parent
+        interpreter.registerScope(scope)
     }
 
     func visitReferences(_ graph: inout JSReferenceGraph) {
@@ -253,13 +254,18 @@ final class JSAsyncExecution: JSReferenceHolder {
             executeDeclarations(kind, declarators, completion: completion)
         case .block(let block):
             executeBlock(block, in: scope, completion: completion)
-        case .switch(let discriminant, let cases, let declarations):
+        case .switch(let discriminant, let cases, let declarations, let cache):
             evaluate(discriminant) { [unowned self] result in
                 switch result {
                 case .failure(let error): completion(.failure(error))
                 case .success(let subject):
                     let inner = self.interpreter.lexicalScope(declarations, in: self.scope)
-                    self.nestedExecution(in: inner).executeSwitch(subject, cases, completion: completion)
+                    self.nestedExecution(in: inner).executeSwitch(
+                        subject,
+                        cases,
+                        cache: cache,
+                        completion: completion
+                    )
                 }
             }
         case .if(let condition, let consequent, let alternative):
@@ -288,19 +294,20 @@ final class JSAsyncExecution: JSReferenceHolder {
             executeWhile(condition, body: body, labels: labels, completion: completion)
         case .doWhile(let body, let condition):
             executeDoWhile(body, condition: condition, labels: labels, completion: completion)
-        case .for(let initializer, let test, let update, let body, let perIteration):
+        case .for(let initializer, let test, let update, let body, let perIteration, let captures):
             executeFor(
                 initializer,
                 test: test,
                 update: update,
                 body: body,
                 perIteration: perIteration,
+                captures: captures,
                 labels: labels,
                 completion: completion
             )
-        case .forIn(let kind, let target, let subject, let body, let iteration):
+        case .forIn(let kind, let target, let subject, let body, let iteration, let layout):
             executeIteration(
-                JSIterationBinding(kind, target),
+                JSIterationBinding(kind, target, layout: layout),
                 iteration: iteration,
                 subject: subject,
                 body: body,
@@ -349,9 +356,28 @@ final class JSAsyncExecution: JSReferenceHolder {
     private func executeSwitch(
         _ subject: JSValue,
         _ cases: [JSSwitchCase],
+        cache: JSSwitchCache,
         completion: @escaping (Result<JSCompletion, Error>) -> Void
     ) {
         unowned let frame = self
+        func runFrom(_ start: Int?) {
+            guard let start else {
+                completion(.success(.normal(.undefined)))
+                return
+            }
+            // Fall-through runs one statement list, without evaluating any further tests.
+            frame.run(cases[start...].flatMap(\.body), in: frame.scope) { result in
+                if case .success(.breakTo(nil, let value)) = result {
+                    completion(.success(.normal(value)))
+                } else {
+                    completion(result)
+                }
+            }
+        }
+        if case .start(let start) = cache.match(cases: cases, subject: subject) {
+            runFrom(start)
+            return
+        }
         let depth = keep(.value(subject))
         var search = JSSwitchSearch(cases)
 
@@ -370,18 +396,7 @@ final class JSAsyncExecution: JSReferenceHolder {
                 return
             }
             frame.release(from: depth)
-            guard let start = search.start else {
-                completion(.success(.normal(.undefined)))
-                return
-            }
-            // Fall-through runs one statement list, without evaluating any further tests.
-            frame.run(cases[start...].flatMap(\.body), in: frame.scope) { result in
-                if case .success(.breakTo(nil, let value)) = result {
-                    completion(.success(.normal(value)))
-                } else {
-                    completion(result)
-                }
-            }
+            runFrom(search.start)
         }
         drive(nil)
     }
@@ -808,6 +823,7 @@ final class JSAsyncExecution: JSReferenceHolder {
         update: JSExpression?,
         body: JSStatement,
         perIteration: [JSLexicalName],
+        captures: Bool,
         labels: [JSString],
         completion: @escaping (Result<JSCompletion, Error>) -> Void
     ) {
@@ -816,13 +832,16 @@ final class JSAsyncExecution: JSReferenceHolder {
             initialScope = scope
         } else {
             initialScope = interpreter.makeScope(parent: scope)
+            if let first = perIteration.first {
+                interpreter.setStaticLayout(initialScope, first.layout)
+            }
             interpreter.instantiate(JSDeclarations(lexicals: perIteration), in: initialScope)
         }
         // The nested frame holds the loop scope while the initializer is suspended.
         let setup = nestedExecution(initializer.map { [$0] } ?? [], in: initialScope)
         // A resource in a classic for head lives across all iterations.
         let ownsResources = initializer?.isResourceDeclaration == true
-        let copiedBindings = ownsResources ? [] : perIteration
+        let copiedBindings = (ownsResources || !captures) ? [] : perIteration
         setup.run { [unowned setup] result in
             func finish(_ result: Result<JSCompletion, Error>) {
                 if ownsResources {
@@ -1306,19 +1325,19 @@ final class JSAsyncExecution: JSReferenceHolder {
                 case .failure(let error): completion(.failure(error))
                 case .success(let lhs):
                     switch operation {
-                    case "&&":
+                    case .logicalAnd:
                         if JSInterpreter.toBoolean(lhs) {
                             self.evaluate(right, completion: completion)
                         } else {
                             completion(.success(lhs))
                         }
-                    case "||":
+                    case .logicalOr:
                         if JSInterpreter.toBoolean(lhs) {
                             completion(.success(lhs))
                         } else {
                             self.evaluate(right, completion: completion)
                         }
-                    case "??":
+                    case .nullishCoalescing:
                         if JSInterpreter.isNullish(lhs) {
                             self.evaluate(right, completion: completion)
                         } else {
@@ -1338,7 +1357,7 @@ final class JSAsyncExecution: JSReferenceHolder {
                     }
                 }
             }
-        case .unary("delete", .member(let object, let key)):
+        case .unary(.delete, .member(let object, let key)):
             evaluateMember(object, key) { [unowned self] result in
                 completion(
                     self.strictResult {
@@ -1730,7 +1749,7 @@ final class JSAsyncExecution: JSReferenceHolder {
 
     private func evaluateAssignment(
         _ reference: JSReference,
-        operation: String,
+        operation: JSAssignmentOperator,
         value: JSExpression,
         completion: @escaping (Result<JSValue, Error>) -> Void
     ) {
@@ -1975,10 +1994,10 @@ final class JSAsyncExecution: JSReferenceHolder {
             return containsAwait(test) || containsAwait(yes) || no.map(containsAwait) == true
         case .while(let test, let body), .doWhile(let body, let test):
             return containsAwait(test) || containsAwait(body)
-        case .for(let initializer, let test, let update, let body, _):
+        case .for(let initializer, let test, let update, let body, _, _):
             return initializer.map(containsAwait) == true || test.map(containsAwait) == true
                 || update.map(containsAwait) == true || containsAwait(body)
-        case .forIn(let kind, let target, let object, let body, let iteration):
+        case .forIn(let kind, let target, let object, let body, let iteration, _):
             return kind == .awaitUsing || iteration == .awaitOf || containsAwait(object)
                 || containsAwait(target)
                 || containsAwait(body)
@@ -1986,7 +2005,7 @@ final class JSAsyncExecution: JSReferenceHolder {
             return block.statements.contains(where: containsAwait) || parameter.map(containsAwait) == true
                 || handler?.statements.contains(where: containsAwait) == true
                 || finalizer?.statements.contains(where: containsAwait) == true
-        case .switch(let expression, let cases, _):
+        case .switch(let expression, let cases, _, _):
             return containsAwait(expression)
                 || cases.contains {
                     $0.test.map(containsAwait) == true || $0.body.contains(where: containsAwait)

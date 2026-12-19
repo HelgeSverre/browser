@@ -37,16 +37,15 @@ private struct IntlDecimal {
         digits = bytes.dropFirst(leading).map { $0 - 48 }
     }
 
-    private var zero: Bool { digits == [0] }
+    var zero: Bool { digits == [0] }
 
-    mutating func round(using format: JSNumberFormat) {
-        if format.style == "percent", !zero { point += 2 }
+    mutating func round(using format: JSNumberFormat, applyPercent: Bool = true) {
+        if applyPercent, format.style == "percent", !zero { point += 2 }
         var significant = format.significant
         if let range = significant, let fraction = format.fraction {
             let places = range.upperBound - point
-            if format.priority == "morePrecision"
-                ? places < fraction.upperBound : places >= fraction.upperBound
-            {
+            let morePrecision = format.priority == "morePrecision" || format.priority == "auto"
+            if morePrecision ? places < fraction.upperBound : places >= fraction.upperBound {
                 significant = nil
             }
         }
@@ -135,14 +134,59 @@ extension JSNumberFormat {
                 if decimal == nil { decimal = IntlDecimal(number) }
             }
         }
-        decimal?.round(using: self)
+        var compactTemplate: Double?
+        var scientificExponent: Int?
+        if var value = decimal {
+            if style == "percent", !value.zero { value.point += 2 }
+            switch notation {
+            case "compact":
+                let raw = value
+                let initialMagnitude = value.zero ? 0 : max(0, value.point - 1)
+                var scale = compactScale(forMagnitude: initialMagnitude)
+                value.point -= scale
+                value.round(using: self, applyPercent: false)
+                let roundedMagnitude = value.zero ? 0 : max(0, value.point - 1 + scale)
+                let adjustedScale = compactScale(forMagnitude: roundedMagnitude)
+                if adjustedScale != scale {
+                    scale = adjustedScale
+                    value = raw
+                    value.point -= scale
+                    value.round(using: self, applyPercent: false)
+                }
+                decimal = value
+                if scale > 0 {
+                    compactTemplate = pow(10.0, Double(min(15, max(0, value.point - 1 + scale))))
+                }
+            case "scientific", "engineering":
+                let step = notation == "engineering" ? 3 : 1
+                var exponent =
+                    value.zero ? 0 : Int(floor(Double(value.point - 1) / Double(step))) * step
+                value.point -= exponent
+                value.round(using: self, applyPercent: false)
+                if !value.zero, value.point > step {
+                    let shift = Int(floor(Double(value.point - 1) / Double(step))) * step
+                    exponent += shift
+                    value.point -= shift
+                }
+                decimal = value
+                scientificExponent = exponent
+            default:
+                value.round(using: self, applyPercent: false)
+                decimal = value
+            }
+        }
         let isZero = decimal?.digits.allSatisfy({ $0 == 0 }) ?? false
         let negative =
             !number.isNaN && number.sign == .minus && sign != "never"
             && !(isZero && (sign == "negative" || sign == "exceptZero"))
         let plus = sign == "always" || (sign == "exceptZero" && !isZero && !number.isNaN)
         if decimal != nil && !number.isFinite { number = 1 }
-        let template = pattern(negative ? -abs(number) : abs(number), plus: plus)
+        let sample = compactTemplate ?? abs(number)
+        let template = pattern(
+            negative ? -sample : sample,
+            plus: plus,
+            compact: compactTemplate != nil
+        )
         var parts: [Part] = []
         var emitted = false
         for run in template.runs {
@@ -151,6 +195,9 @@ extension JSNumberFormat {
                 if !emitted {
                     if let decimal {
                         parts += localizedDigits(decimal)
+                        if let exponent = scientificExponent {
+                            parts += exponentParts(exponent)
+                        }
                     } else {
                         parts.append((number.isNaN ? "nan" : "infinity", text))
                     }
@@ -163,7 +210,12 @@ extension JSNumberFormat {
             case .currency: type = "currency"
             case .percent: type = "percentSign"
             case .sign: type = negative ? "minusSign" : "plusSign"
-            default: type = "literal"
+            default:
+                if compactTemplate != nil, emitted {
+                    parts += splitCompactRun(text)
+                    continue
+                }
+                type = "literal"
             }
             parts.append((type, text))
         }
@@ -180,9 +232,43 @@ extension JSNumberFormat {
         )
     }
 
+    private func compactScale(forMagnitude magnitude: Int) -> Int {
+        guard magnitude >= 3 else { return 0 }
+        let clamped = min(magnitude, 15)
+        let probe = pow(10.0, Double(clamped)).formatted(
+            .number.locale(locale).notation(.compactName).grouping(.never).attributed
+        )
+        var integerDigits = 0
+        for run in probe.runs where run.numberPart == .integer && run.numberSymbol == nil {
+            integerDigits += probe[run.range].characters.count
+        }
+        guard integerDigits > 0 else { return 0 }
+        return max(0, clamped - (integerDigits - 1))
+    }
+
+    private func splitCompactRun(_ text: String) -> [Part] {
+        let trimmedStart = text.prefix(while: \.isWhitespace)
+        let remainder = text.dropFirst(trimmedStart.count)
+        let trimmedEnd = remainder.reversed().prefix(while: \.isWhitespace)
+        let body = remainder.dropLast(trimmedEnd.count)
+        var result: [Part] = []
+        if !trimmedStart.isEmpty { result.append(("literal", String(trimmedStart))) }
+        if !body.isEmpty { result.append(("compact", String(body))) }
+        if !trimmedEnd.isEmpty { result.append(("literal", String(trimmedEnd.reversed()))) }
+        return result
+    }
+
+    private func exponentParts(_ exponent: Int) -> [Part] {
+        var result: [Part] = [("exponentSeparator", formatter.exponentSymbol ?? "E")]
+        if exponent < 0 { result.append(("exponentMinusSign", formatter.minusSign ?? "-")) }
+        let digits = String(abs(exponent)).utf8.map { symbols[Int($0 - 48)] }.joined()
+        result.append(("exponentInteger", digits))
+        return result
+    }
+
     /// Use the locale's attributed pattern for signs, bidirectional marks,
     /// spacing and currency placement. Only the numeric field is replaced.
-    private func pattern(_ number: Double, plus: Bool) -> AttributedString {
+    private func pattern(_ number: Double, plus: Bool, compact: Bool = false) -> AttributedString {
         let strategy: NumberFormatStyleConfiguration.SignDisplayStrategy = plus ? .always() : .automatic
         if let currency {
             let presentation: CurrencyFormatStyleConfiguration.Presentation =
@@ -204,6 +290,11 @@ extension JSNumberFormat {
         }
         if style == "percent" {
             return number.formatted(.percent.locale(locale).sign(strategy: strategy).attributed)
+        }
+        if compact {
+            return number.formatted(
+                .number.locale(locale).notation(.compactName).sign(strategy: strategy).attributed
+            )
         }
         return number.formatted(.number.locale(locale).sign(strategy: strategy).attributed)
     }

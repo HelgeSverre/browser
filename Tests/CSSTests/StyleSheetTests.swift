@@ -443,6 +443,63 @@ struct StyleSheetTests {
         #expect(sheet.style(for: reset, inheriting: parentStyle)["color"] == "teal")
     }
 
+    @Test("typed registered properties validate values, normalize zero lengths, and control inheritance")
+    func registeredTypedProperties() {
+        let parent = Node(tag: "section", attributes: ["class": "parent"])
+        let child = Node(tag: "div", attributes: ["class": "child"])
+        let invalid = Node(tag: "div", attributes: ["class": "invalid"])
+        parent.append(child)
+        parent.append(invalid)
+        let sheet = StyleSheet(
+            """
+            @property --offset { syntax: "<length>"; inherits: false; initial-value: 0; }
+            @property --alpha { syntax: "<percentage>"; inherits: false; initial-value: 100%; }
+            @property --stop { syntax: "<length-percentage>"; inherits: true; initial-value: 50%; }
+            @property --accent { syntax: "<color>"; inherits: false; initial-value: red; }
+            @property --turn { syntax: "<angle>"; inherits: false; initial-value: 0; }
+            @property --size { syntax: "<length> | auto"; inherits: false; initial-value: auto; }
+            .parent {
+              --offset: 4px;
+              --stop: 25%;
+              --accent: purple;
+              width: calc(1px + var(--offset));
+            }
+            .child {
+              --ring: inset 0 0 0 calc(1px + var(--offset)) var(--accent);
+              box-shadow: var(--ring);
+              color: var(--accent);
+              opacity: var(--alpha);
+              left: var(--stop);
+              width: var(--size);
+              --angle-out: var(--turn);
+            }
+            .invalid {
+              --offset: not-a-length;
+              --stop: invalid-token;
+              --bad-source: not-a-color;
+              --accent: var(--bad-source);
+              width: calc(2px + var(--offset));
+              left: var(--stop);
+              color: var(--accent);
+            }
+            """,
+            viewportWidth: 320
+        )
+        let parentStyle = sheet.style(for: parent)
+        let childStyle = sheet.style(for: child, inheriting: parentStyle)
+        let invalidStyle = sheet.style(for: invalid, inheriting: parentStyle)
+        #expect(parentStyle["width"] == "calc(1px + 4px)")
+        #expect(childStyle["box-shadow"] == "inset 0 0 0 calc(1px + 0px) red")
+        #expect(childStyle["color"] == "red")
+        #expect(childStyle["opacity"] == "100%")
+        #expect(childStyle["left"] == "25%")
+        #expect(childStyle["width"] == "auto")
+        #expect(childStyle["--angle-out"] == "0deg")
+        #expect(invalidStyle["width"] == "calc(2px + 0px)")
+        #expect(invalidStyle["left"] == "25%")
+        #expect(invalidStyle["color"] == "red")
+    }
+
     @Test("invalid and initial-less registrations leave normal variables usable")
     func invalidAndMissingRegisteredProperties() {
         let parent = Node(tag: "section", attributes: ["class": "parent"])
@@ -450,13 +507,23 @@ struct StyleSheetTests {
         parent.append(child)
         let sheet = StyleSheet(
             """
-            @property --typed { syntax: "<color>"; inherits: false; initial-value: red; }
+            @property --unknown-type { syntax: "<unknown>"; inherits: false; initial-value: red; }
+            @property --relative-initial { syntax: "<length>"; inherits: false; initial-value: 1em; }
+            @property --typed-no-initial { syntax: "<color>"; inherits: false; }
             @property --missing-inherits { syntax: "*"; initial-value: red; }
             @property--not-a-rule { syntax: "*"; inherits: false; initial-value: red; }
             @property --optional { syntax: "*"; inherits: false; }
-            .parent { --typed: purple; --missing-inherits: navy; --not-a-rule: olive; }
+            .parent {
+              --unknown-type: purple;
+              --relative-initial: 12px;
+              --typed-no-initial: green;
+              --missing-inherits: navy;
+              --not-a-rule: olive;
+            }
             .child {
-              color: var(--typed);
+              color: var(--unknown-type);
+              width: var(--relative-initial);
+              caret-color: var(--typed-no-initial);
               outline-color: var(--missing-inherits);
               background-color: var(--not-a-rule);
               border-color: var(--optional, teal);
@@ -466,6 +533,8 @@ struct StyleSheetTests {
         )
         let childStyle = sheet.style(for: child, inheriting: sheet.style(for: parent))
         #expect(childStyle["color"] == "purple")
+        #expect(childStyle["width"] == "12px")
+        #expect(childStyle["caret-color"] == "green")
         #expect(childStyle["outline-color"] == "navy")
         #expect(childStyle["background-color"] == "olive")
         #expect(childStyle["border-top-color"] == "teal")

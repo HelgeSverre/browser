@@ -98,7 +98,17 @@ extension JSParser {
     {
         node.strict = inner.strict
         node.usesArguments = inner.usesArguments
+        node.usesDirectEval = inner.usesDirectEval
+        node.usesThis = inner.usesThis
+        node.usesFunctionObject = inner.usesFunctionObject
+        node.usesDynamicImport = inner.usesDynamicImport
+        node.isDirectCallable =
+            node.kind == .normal && node.formals == nil && !node.usesArguments
+            && !node.isGenerator && !node.isAsync
+        node.isReceiverIndependent = node.isDirectCallable && !node.usesThis && !node.usesFunctionObject
         node.varNames = inner.varNames
+        node.parameterIdentifiers = node.parameters.map(makeIdentifier)
+        node.varIdentifiers = node.varNames.map(makeIdentifier)
         node.declarations = top.declarations
         if inner.parameters.count != node.parameters.count,
             inner.strict || node.formals != nil || node.isArrow || node.isMethod
@@ -426,7 +436,13 @@ extension JSParser {
                 index = start
                 return nil
             }
-            defer { if inner.usesArguments { outer.usesArguments = true } }
+            defer {
+                if inner.usesArguments { outer.usesArguments = true }
+                if inner.usesDirectEval { outer.usesDirectEval = true }
+                if inner.usesThis { outer.usesThis = true }
+                if inner.usesFunctionObject { outer.usesFunctionObject = true }
+                if inner.usesDynamicImport { outer.usesDynamicImport = true }
+            }
             guard isPunctuator("=>"), !current.newlineBefore else {
                 throw JSSyntaxFailure("expected '=>' after arrow parameters")
             }

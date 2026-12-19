@@ -9,6 +9,7 @@ enum WebGlobals {
         let textEncoding: TextEncodingInstaller
         let webAssembly: WebAssemblyHost
         let performance: PerformanceTimeline
+        let navigator: Navigator.Installed
     }
 
     static func installShared(
@@ -40,7 +41,7 @@ enum WebGlobals {
             isWindow: isWindow
         )
         install(in: context, isSecureContext: isSecureContext)
-        (isWindow ? Navigator.window : Navigator.worker).install(
+        let navigator = (isWindow ? Navigator.window : Navigator.worker).install(
             in: context,
             timers: timers,
             activation: activation,
@@ -56,7 +57,8 @@ enum WebGlobals {
         return SharedSubsystems(
             textEncoding: textEncoding,
             webAssembly: webAssembly,
-            performance: performance
+            performance: performance,
+            navigator: navigator
         )
     }
 
