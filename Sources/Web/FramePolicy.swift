@@ -2,33 +2,27 @@ import DOM
 import Foundation
 import Networking
 
-enum FrameLoadError: Error, Equatable, Sendable {
-    case unsupportedSandbox
-}
-
 struct FrameSandbox: Equatable, Sendable {
     let allowsScripts: Bool
     let preservesOrigin: Bool
     let allowsForms: Bool
 
-    static func parse(_ value: String?) -> FrameSandbox? {
+    /// Parses a sandboxing directive per HTML §7.1.4. All sandboxing flags
+    /// start set; recognized tokens clear their flag while unimplemented
+    /// standard tokens and unknown tokens are ignored.
+    static func parse(_ value: String?) -> FrameSandbox {
         guard let value else {
             return FrameSandbox(allowsScripts: true, preservesOrigin: true, allowsForms: true)
         }
-        let tokens = Set(classTokens(value.asciiLowercased))
-        // Accept allow-popups on the container. Creating a popup still
-        // requires an auxiliary browsing context, which frames do not own.
-        // Popup escape is equally inert here, but accepting the standard token
-        // keeps the surrounding origin and script flags intact.
-        let supported = [
-            "allow-same-origin", "allow-scripts", "allow-forms", "allow-popups",
-            "allow-popups-to-escape-sandbox",
-        ]
-        guard tokens.isSubset(of: supported) else { return nil }
+        return parse(tokens: classTokens(value))
+    }
+
+    static func parse(tokens: [String]) -> FrameSandbox {
+        let flags = Set(tokens.map(\.asciiLowercased))
         return FrameSandbox(
-            allowsScripts: tokens.contains("allow-scripts"),
-            preservesOrigin: tokens.contains("allow-same-origin"),
-            allowsForms: tokens.contains("allow-forms")
+            allowsScripts: flags.contains("allow-scripts"),
+            preservesOrigin: flags.contains("allow-same-origin"),
+            allowsForms: flags.contains("allow-forms")
         )
     }
 }
@@ -39,7 +33,7 @@ struct FramePolicy: Sendable {
     let embedderURL: URL
     let ancestorURLs: [URL]
     let topLevelURL: URL
-    let sandbox: FrameSandbox?
+    let sandbox: FrameSandbox
     let referrerPolicy: ReferrerPolicy
     private let sourceLists: [CSPSourceList]
     let network: DocumentNetwork?
@@ -78,12 +72,6 @@ struct FramePolicy: Sendable {
 
     func load(_ url: URL, using session: BrowserSession) async throws -> Response {
         let inspector = network?.source(.document, from: source, policy: "Frame policy")
-        guard sandbox != nil else {
-            inspector?.begin(url, method: submission?.post == nil ? "GET" : "POST").fail(
-                BrowserSessionError.policyRejected
-            )
-            throw FrameLoadError.unsupportedSandbox
-        }
         return try await session.fetch(
             url,
             topLevel: topLevelURL,

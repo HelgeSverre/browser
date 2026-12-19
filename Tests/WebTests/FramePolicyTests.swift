@@ -70,16 +70,53 @@ struct FramePolicyTests {
         #expect(overridden.status == 200)
 
         let bareSandbox = FramePolicy(embedderURL: embedder, sandbox: "")
-        #expect(bareSandbox.sandbox?.allowsScripts == false)
-        #expect(bareSandbox.sandbox?.preservesOrigin == false)
-        let popupsSandbox = FramePolicy(embedderURL: embedder, sandbox: "allow-popups")
-        #expect(popupsSandbox.sandbox == bareSandbox.sandbox)
-        #expect(popupsSandbox.sandbox?.allowsScripts == false)
-        let loadedWithPopups = try await popupsSandbox.load(
+        #expect(
+            bareSandbox.sandbox
+                == FrameSandbox(allowsScripts: false, preservesOrigin: false, allowsForms: false)
+        )
+        let loadedBare = try await bareSandbox.load(
             URL(string: "https://child.example.test/allowed")!,
             using: session
         )
-        #expect(loadedWithPopups.status == 200)
+        #expect(loadedBare.status == 200)
+
+        for restricted in ["allow-popups", "allow-modals", "allow-top-navigation allow-downloads"] {
+            let restrictedPolicy = FramePolicy(embedderURL: embedder, sandbox: restricted)
+            #expect(restrictedPolicy.sandbox == bareSandbox.sandbox)
+            let loaded = try await restrictedPolicy.load(
+                URL(string: "https://child.example.test/allowed")!,
+                using: session
+            )
+            #expect(loaded.status == 200)
+        }
+
+        let standardTokens = FramePolicy(
+            embedderURL: embedder,
+            sandbox:
+                "allow-forms allow-popups allow-same-origin allow-scripts allow-top-navigation allow-modals allow-popups-to-escape-sandbox allow-storage-access-by-user-activation"
+        )
+        #expect(
+            standardTokens.sandbox
+                == FrameSandbox(allowsScripts: true, preservesOrigin: true, allowsForms: true)
+        )
+        let loadedStandard = try await standardTokens.load(
+            URL(string: "https://child.example.test/allowed")!,
+            using: session
+        )
+        #expect(loadedStandard.status == 200)
+
+        for unknownTokens in ["allow-scripts allow-future-feature", "ALLOW-SCRIPTS\tallow-unknown-token\n"] {
+            let unknownPolicy = FramePolicy(embedderURL: embedder, sandbox: unknownTokens)
+            #expect(
+                unknownPolicy.sandbox
+                    == FrameSandbox(allowsScripts: true, preservesOrigin: false, allowsForms: false)
+            )
+            let loadedUnknown = try await unknownPolicy.load(
+                URL(string: "https://child.example.test/allowed")!,
+                using: session
+            )
+            #expect(loadedUnknown.status == 200)
+        }
     }
 
     @Test("Frame requests use the top-level site for cookies and constrain the referrer")
@@ -548,6 +585,86 @@ struct FramePolicyTests {
         try await page.prepare(session: session)
         while page.nextTaskDeadline != nil { _ = try await page.runDueTask(session: session) }
         #expect(page.title.hasPrefix("Inside|Inside|"))
+    }
+
+    @Test func sandboxIgnoresUnsupportedAndUnknownTokensWhileEnforcingRecognizedFlags() async throws {
+        let session = BrowserSession(configuration: FramePolicyProtocol.configuration())
+
+        // Standard unimplemented tokens alongside recognized tokens load cleanly
+        // and preserve scripts, same-origin access, and form submission.
+        FramePolicyProtocol.reset()
+        let full = Page(
+            html: """
+                <iframe sandbox="allow-forms allow-popups allow-same-origin allow-scripts allow-top-navigation allow-modals allow-popups-to-escape-sandbox allow-storage-access-by-user-activation"
+                        src="/editor"></iframe>
+                <script>
+                const frame = document.querySelector('iframe');
+                frame.onload = () => {
+                  document.title = frame.contentDocument ? frame.contentWindow.location.pathname : 'opaque';
+                };
+                </script>
+                """,
+            url: embedder
+        )
+        defer { full.close() }
+        try await full.prepare(session: session)
+        #expect(full.inlineFrames.values.first?.page.url.path == "/save")
+        #expect(full.title == "/save")
+        #expect(FramePolicyProtocol.submissions.withLock { $0 } == ["GET /save?q=updated"])
+
+        // Unknown/future tokens do not block frame loads, and omitted flags stay enforced.
+        FramePolicyProtocol.reset()
+        let unknown = Page(
+            html: """
+                <iframe sandbox="allow-scripts allow-future-feature" src="/echo"></iframe>
+                <iframe sandbox="allow-scripts allow-future-feature" src="/editor"></iframe>
+                <script>
+                const [echo, editor] = document.querySelectorAll('iframe');
+                onmessage = e => {
+                  if (e.source === echo.contentWindow) {
+                    document.title = [
+                      e.origin,
+                      e.data,
+                      echo.contentDocument === null,
+                      editor.contentDocument === null,
+                    ].join(':');
+                  }
+                };
+                echo.onload = () => echo.contentWindow.postMessage('ping', '*');
+                </script>
+                """,
+            url: embedder
+        )
+        defer { unknown.close() }
+        try await unknown.prepare(session: session)
+        while unknown.nextTaskDeadline != nil { _ = try await unknown.runDueTask(session: session) }
+        #expect(unknown.title == "null:ping:true:true")
+        #expect(FramePolicyProtocol.submissions.withLock { $0 }.isEmpty)
+
+        // Bare sandbox and unimplemented-only tokens still load the frame while
+        // keeping scripts, same-origin access, and forms restricted.
+        for attribute in ["sandbox", "sandbox='allow-modals'"] {
+            FramePolicyProtocol.reset()
+            let restricted = Page(
+                html: """
+                    <iframe \(attribute) src="/editor"></iframe>
+                    <script>
+                    const frame = document.querySelector('iframe');
+                    frame.onload = () => {
+                      document.title = frame.contentDocument === null ? 'opaque' : 'exposed';
+                    };
+                    </script>
+                    """,
+                url: embedder
+            )
+            defer { restricted.close() }
+            try await restricted.prepare(session: session)
+            let child = try #require(restricted.inlineFrames.values.first?.page)
+            #expect(child.url.path == "/editor")
+            #expect(child.document.descendants.contains { $0.tag == "form" })
+            #expect(restricted.title == "opaque")
+            #expect(FramePolicyProtocol.submissions.withLock { $0 }.isEmpty)
+        }
     }
 
     @Test func scriptlessSrcdocExposesLayoutMetricsToItsEmbedder() async throws {

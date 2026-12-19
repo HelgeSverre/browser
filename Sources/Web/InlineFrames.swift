@@ -108,8 +108,8 @@ final class InlineFrameDocument {
         let sandbox = FrameSandbox.parse(element["sandbox"])
         var context = parent.inlineFrameContext.descendant(
             embeddedBy: parent.url,
-            sandboxedOrigin: parent.sandboxedOrigin || sandbox?.preservesOrigin != true,
-            allowsForms: parent.permitsForms && sandbox?.allowsForms == true,
+            sandboxedOrigin: parent.sandboxedOrigin || !sandbox.preservesOrigin,
+            allowsForms: parent.permitsForms && sandbox.allowsForms,
             name: element["name"] ?? "",
             sessionStorage: parent.sessionStorage
         )
@@ -183,7 +183,7 @@ final class InlineFrameDocument {
         } else if case .external = source, canLoad(declared) {
             destinationSource = .network(declared)
         } else if case .srcdoc(let html) = source, parent.permitsScripting,
-            FrameSandbox.parse(element["sandbox"])?.allowsScripts == true,
+            FrameSandbox.parse(element["sandbox"]).allowsScripts,
             let policy = parent.framePolicy,
             page.document.descendants.contains(where: {
                 $0.tag == "script" || $0.tag == "iframe" || ScriptBridge.hasContentHandler($0)

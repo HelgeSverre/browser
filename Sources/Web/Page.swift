@@ -1000,19 +1000,19 @@ public final class Page {
         viewportWidth = Double(viewport?.size.width ?? 0)
         console = network.console
         let sandboxPolicies = policyHeaders.flatMap(splitCSPPolicies).compactMap {
-            cspDirectives(in: $0)["sandbox"]?.map { $0.lowercased() }
+            cspDirectives(in: $0)["sandbox"].map(FrameSandbox.parse(tokens:))
         }
         permitsScripting =
-            scriptingEnabled && scripting && sandboxPolicies.allSatisfy { $0.contains("allow-scripts") }
+            scriptingEnabled && scripting && sandboxPolicies.allSatisfy(\.allowsScripts)
         permitsForms =
-            inlineFrameContext.allowsForms && sandboxPolicies.allSatisfy { $0.contains("allow-forms") }
+            inlineFrameContext.allowsForms && sandboxPolicies.allSatisfy(\.allowsForms)
         document.submitForm = { [weak self] form, trigger in
             guard let self else { return }
             performScriptOperation { try planSubmission(form, trigger: trigger) }
         }
         sandboxedOrigin =
             inlineFrameContext.sandboxedOrigin
-            || sandboxPolicies.contains { !$0.contains("allow-same-origin") }
+            || sandboxPolicies.contains { !$0.preservesOrigin }
         windowDocument = WindowDocument(
             window: windowDocument.window,
             origin: inlineFrameContext.origin(
@@ -1362,7 +1362,7 @@ public final class Page {
     func inheritFramePolicy(_ policy: ScriptPolicy, from parent: Page, element: Node) {
         framePolicy = policy
         permitsScripting =
-            parent.permitsScripting && FrameSandbox.parse(element["sandbox"])?.allowsScripts == true
+            parent.permitsScripting && FrameSandbox.parse(element["sandbox"]).allowsScripts
         frameClock = parent.frameClock
         let resolvedOrigin = frameClock()
         timeOrigin = resolvedOrigin
