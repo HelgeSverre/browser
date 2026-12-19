@@ -401,8 +401,12 @@ extension ScriptBridge {
                     guard let self else { return }
                     let element = try wrappedElement(from: receiver)
                     // DOMString conversion may move the element to another parent.
-                    let source: String
-                    if case .null = value { source = "" } else { source = try context.string(value) }
+                    let source = try trustedTypes.enforce(
+                        .html,
+                        sink: outer ? "Element outerHTML" : "Element innerHTML",
+                        value: value,
+                        nullToEmpty: true
+                    )
                     if outer {
                         try replaceMarkup(of: element, with: source)
                     } else {
@@ -528,7 +532,14 @@ extension ScriptBridge {
                 // Conversion can move the receiver and takes precedence over position errors.
                 let content: Content
                 switch method {
-                case "insertAdjacentHTML": content = .html(try context.string(arguments[1]))
+                case "insertAdjacentHTML":
+                    content = .html(
+                        try trustedTypes.enforce(
+                            .html,
+                            sink: "Element insertAdjacentHTML",
+                            value: arguments[1]
+                        )
+                    )
                 case "insertAdjacentElement": content = .node(try wrappedElement(from: arguments[1]))
                 default: content = .node(Node(tag: "#text", domData: try context.domString(arguments[1])))
                 }

@@ -402,7 +402,27 @@ final class AttributeInterfaces {
                 let node = try bridge.wrappedElement(from: receiver)
                 guard arguments.count >= count else { throw JSError.type("Missing attribute argument") }
                 let input = try AttributeArgument(arguments, namespaced: ns, in: bridge)
-                let value = try bridge.context.domString(arguments[count - 1])
+                let rawValue = arguments[count - 1]
+                let tentativeName =
+                    input.namespaced
+                    ? (input.name.split(separator: ":", maxSplits: 1).last.map(String.init) ?? input.name)
+                    : (node.usesHTMLCasing ? input.name.asciiLowercased : input.name)
+                let sinkType = ScriptTrustedTypes.attributeType(
+                    tagName: node.tag,
+                    attribute: tentativeName,
+                    elementNamespace: node.namespace.uri,
+                    attributeNamespace: input.namespace
+                )
+                let value: DOMString
+                if let sinkType {
+                    value = try bridge.trustedTypes.enforceDOMString(
+                        sinkType,
+                        sink: ns ? "Element setAttributeNS" : "Element setAttribute",
+                        value: rawValue
+                    )
+                } else {
+                    value = try bridge.context.domString(rawValue)
+                }
                 let name = try input.validated(html: node.usesHTMLCasing)
                 // Setting a value retains the prefix of an existing attribute.
                 let target =

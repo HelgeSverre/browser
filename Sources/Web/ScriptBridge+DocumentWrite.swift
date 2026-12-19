@@ -36,7 +36,10 @@ extension ScriptBridge {
             throw JSHostException("InvalidStateError", "The parser insertion point is unavailable")
         }
         var source = ""
-        for value in values { source += try context.string(value) }
+        let sink = lineFeed ? "Document writeln" : "Document write"
+        for value in values {
+            source += try trustedTypes.enforce(.html, sink: sink, value: value)
+        }
         if lineFeed { source.append("\n") }
         needsLayout = true
         parserInsertion.write(source)

@@ -31,7 +31,7 @@ extension ScriptBridge {
                     let node = try scriptElement(receiver)
                     try set(self, node, value)
                     needsLayout = true
-                    if name == "src" || name == "text" || name == "innerText" {
+                    if name == "text" || name == "innerText" {
                         prepareInsertedScript(node)
                     }
                 }
@@ -39,7 +39,19 @@ extension ScriptBridge {
         }
 
         let kind: WebInterface = .webHTMLScriptElement
-        reflectURL("src", on: prototype, kind: kind)
+        property(
+            "src",
+            get: { bridge, node in bridge.reflectedURL(node["src"], of: node) },
+            set: { bridge, node, value in
+                let url = try bridge.trustedTypes.enforce(
+                    .scriptURL,
+                    sink: "HTMLScriptElement src",
+                    value: value
+                )
+                node.setAttribute("src", value: url)
+                bridge.attributeDidChange("src", on: node)
+            }
+        )
         reflectCrossOrigin(on: prototype, kind: kind)
         reflectReferrerPolicy(on: prototype, kind: kind)
         reflectString("htmlFor", attribute: "for", on: prototype, kind: kind)
@@ -92,14 +104,24 @@ extension ScriptBridge {
         property(
             "text",
             get: { _, node in .domString(node.domChildTextContent) },
-            set: { bridge, node, value in node.domTextContent = try bridge.context.domString(value) }
+            set: { bridge, node, value in
+                node.domTextContent = try bridge.trustedTypes.enforceDOMString(
+                    .script,
+                    sink: "HTMLScriptElement text",
+                    value: value
+                )
+            }
         )
         property(
             "innerText",
             get: { _, node in .domString(node.domTextContent) },
             set: { bridge, node, value in
-                let text: String
-                if case .null = value { text = "" } else { text = try bridge.context.string(value) }
+                let text = try bridge.trustedTypes.enforce(
+                    .script,
+                    sink: "HTMLScriptElement innerText",
+                    value: value,
+                    nullToEmpty: true
+                )
                 try node.replaceScriptInnerText(text)
             }
         )

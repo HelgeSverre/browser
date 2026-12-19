@@ -103,9 +103,19 @@ extension ScriptBridge {
                     guard let self else { return }
                     let node = try treeNode(from: receiver)
                     let text: DOMString
-                    switch value {
-                    case .null, .undefined: text = ""
-                    default: text = try context.domString(value)
+                    if let node, key == "textContent", node.namespace == .html, node.tag == "script" {
+                        text = try trustedTypes.enforceDOMString(
+                            .script,
+                            sink: "Node textContent",
+                            value: value,
+                            nullToEmpty: true,
+                            undefinedToEmpty: true
+                        )
+                    } else {
+                        switch value {
+                        case .null, .undefined: text = ""
+                        default: text = try context.domString(value)
+                        }
                     }
                     guard let node else {
                         return try AttributeInterfaces.setValue(text, of: receiver, in: self)

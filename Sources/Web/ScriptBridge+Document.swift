@@ -21,7 +21,11 @@ extension ScriptBridge {
                 throw JSError.type("Expected a DOMParser")
             }
             guard arguments.count >= 2 else { throw JSError.type("Expected markup and a content type") }
-            let source = try context.string(arguments[0])
+            let source = try trustedTypes.enforce(
+                .html,
+                sink: "DOMParser parseFromString",
+                value: arguments[0]
+            )
             switch try context.string(arguments[1]) {
             case "text/html": return parseHTMLDocument(source)
             case "text/xml": return parseXMLDocument(source, contentType: .textXML)
