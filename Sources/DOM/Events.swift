@@ -86,9 +86,28 @@ package struct MouseEventDetails: Sendable {
     package var detail = 0
     package var clientX = 0.0
     package var clientY = 0.0
+    package var screenX = 0.0
+    package var screenY = 0.0
+    package var movementX = 0.0
+    package var movementY = 0.0
     package var modifiers = DOMEventModifiers()
 
     package init() {}
+}
+
+/// UI Events §5.2. The fields a WheelEvent adds to its mouse details.
+package struct WheelEventDetails: Sendable {
+    package var deltaX = 0.0
+    package var deltaY = 0.0
+    package var deltaZ = 0.0
+    package var deltaMode: UInt32 = 0
+
+    package init(deltaX: Double = 0, deltaY: Double = 0, deltaZ: Double = 0, deltaMode: UInt32 = 0) {
+        self.deltaX = deltaX
+        self.deltaY = deltaY
+        self.deltaZ = deltaZ
+        self.deltaMode = deltaMode
+    }
 }
 
 /// Pointer Events §4.1. The fields a PointerEvent adds to its mouse details.
@@ -122,6 +141,41 @@ package struct KeyboardEventDetails: Sendable {
     package init(key: String, code: String) {
         self.key = key
         self.code = code
+        self.keyCode = Self.legacyKeyCode(key: key, code: code)
+    }
+
+    private static func legacyKeyCode(key: String, code: String) -> UInt32 {
+        switch key {
+        case "Backspace": return 8
+        case "Tab": return 9
+        case "Enter": return 13
+        case "Shift": return 16
+        case "Control": return 17
+        case "Alt": return 18
+        case "Escape": return 27
+        case " ": return 32
+        case "PageUp": return 33
+        case "PageDown": return 34
+        case "End": return 35
+        case "Home": return 36
+        case "ArrowLeft": return 37
+        case "ArrowUp": return 38
+        case "ArrowRight": return 39
+        case "ArrowDown": return 40
+        case "Delete": return 46
+        default: break
+        }
+        if key.count == 1, let scalar = key.unicodeScalars.first {
+            let value = scalar.value
+            if (0x30...0x39).contains(value) { return value }
+            if (0x41...0x5A).contains(value) { return value }
+            if (0x61...0x7A).contains(value) { return value - 32 }
+        }
+        switch code {
+        case "Enter", "NumpadEnter": return 13
+        case "Space": return 32
+        default: return 0
+        }
     }
 }
 
@@ -138,6 +192,7 @@ public final class DOMEvent {
     fileprivate var path: [EventPathItem] = []
     fileprivate var dispatchObjects: [AnyObject] = []
     package var mouse: MouseEventDetails?
+    package var wheel: WheelEventDetails?
     package var pointer: PointerEventDetails?
     package var input: InputEventDetails?
     package var compositionData: String?
@@ -292,6 +347,14 @@ public class DOMEventTarget {
         guard eventListeners[type]?.contains(where: { $0.token === token }) == true else { return }
         token.removed = true
         discardRemovedListeners(for: type)
+    }
+
+    package func hasEventListeners(for type: String) -> Bool {
+        eventListeners[type]?.contains(where: { !$0.token.removed }) == true
+    }
+
+    package func hasEventListenersOnPath(for event: DOMEvent) -> Bool {
+        eventPath(event, overriding: nil).contains { $0.current.hasEventListeners(for: event.type) }
     }
 
     private func discardRemovedListeners(for type: String) {

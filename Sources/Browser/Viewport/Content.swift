@@ -323,6 +323,19 @@ actor Content {
         ) ?? delta
     }
 
+    func wheel(
+        _ input: DocumentInput,
+        at hit: DocumentHitRegion?,
+        by delta: CGVector
+    ) async throws -> (canceled: Bool, remaining: CGVector, needsLayout: Bool) {
+        let update = try await nextTask(input: input)
+        if update?.canceled == true {
+            return (true, .zero, update?.needsLayout == true)
+        }
+        let remaining = hit.map { scroll(at: $0, by: delta) } ?? delta
+        return (false, remaining, update?.needsLayout == true)
+    }
+
     nonisolated func frame(
         for request: FrameRequest,
         target: WindowTarget?,

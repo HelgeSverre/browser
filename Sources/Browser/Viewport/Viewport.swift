@@ -530,14 +530,43 @@ final class Viewport: NSView, NSMenuItemValidation {
         let unit: CGFloat = event.hasPreciseScrollingDeltas ? -1 : -28
         let delta = CGVector(dx: event.scrollingDeltaX * unit, dy: event.scrollingDeltaY * unit)
         let point = convert(event.locationInWindow, from: nil)
-        scroll(at: point, by: delta)
+        scroll(at: point, by: delta, event: event)
     }
 
-    func scroll(at point: CGPoint, by viewDelta: CGVector) {
-        let delta = (frameData?.request.zoom ?? zoom).cssDelta(for: viewDelta)
-        guard let frame = frameData, let hit = frame.hit(at: point),
-            hit.documentID != frame.documentID || hit.hasWheelTarget
-        else {
+    func scroll(at point: CGPoint, by viewDelta: CGVector, event: NSEvent? = nil) {
+        let scale = frameData?.request.zoom ?? zoom
+        let delta = scale.cssDelta(for: viewDelta)
+        guard let frame = frameData else {
+            scroll(by: delta.dy)
+            return
+        }
+        let hit = frame.hit(at: point)
+        if let event, hasPage {
+            let cssPoint = scale.cssPoint(for: point)
+            var mouse = event.mouseDetails(at: cssPoint)
+            if let hit { mouse = hit.mouse(mouse) }
+            let wheel = WheelEventDetails(deltaX: delta.dx, deltaY: delta.dy)
+            let targetDoc = hit?.documentID ?? frame.documentID
+            let input = DocumentInput(
+                documentID: targetDoc,
+                action: .wheel(target: hit?.nodeID, mouse: mouse, wheel: wheel)
+            )
+            let scrollHit =
+                hit.flatMap { $0.documentID != frame.documentID || $0.hasWheelTarget ? $0 : nil }
+            let documentID = frame.documentID
+            Task { [weak self, content] in
+                guard let outcome = try? await content.wheel(input, at: scrollHit, by: delta),
+                    let self, frameData?.documentID == documentID
+                else { return }
+                let containerMoved = !outcome.canceled && outcome.remaining != delta
+                if containerMoved || outcome.needsLayout { revision &+= 1 }
+                let previous = scroll
+                if !outcome.canceled { scroll(by: outcome.remaining.dy) }
+                if containerMoved || outcome.needsLayout, scroll == previous { requestFrame() }
+            }
+            return
+        }
+        guard let hit, hit.documentID != frame.documentID || hit.hasWheelTarget else {
             scroll(by: delta.dy)
             return
         }
