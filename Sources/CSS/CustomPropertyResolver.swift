@@ -10,12 +10,18 @@ struct CustomPropertyResolver {
     }
 
     private let values: [String: String]
+    private let inherited: [String: String]
     private let registrations: [String: PropertyRegistration]
     private var states: [String: State] = [:]
     private var pending: [String] = []
 
-    init(values: [String: String], registrations: [String: PropertyRegistration] = [:]) {
+    init(
+        values: [String: String],
+        inherited: [String: String] = [:],
+        registrations: [String: PropertyRegistration] = [:]
+    ) {
         self.values = values
+        self.inherited = inherited
         self.registrations = registrations
     }
 
@@ -47,16 +53,39 @@ struct CustomPropertyResolver {
         pending.append(name)
 
         var root: Int?
-        let replacement = substitute(value, cycleStart: &root)
+        var replacement = substitute(value, cycleStart: &root)
         if let root, root < index {
             cycleStart = min(cycleStart ?? root, root)
             return nil
         }
 
-        let result = root == nil ? replacement : nil
-        for member in pending[index...] { states[member] = .computed(result) }
+        if root == nil {
+            if let registration = registrations[name], registration.syntax != .universal {
+                replacement =
+                    replacement.flatMap { registration.normalizedValue($0) }
+                    ?? (registration.inherits ? inherited[name] : nil)
+                    ?? registration.initialValue
+            }
+            for member in pending[index...] { states[member] = .computed(replacement) }
+        } else {
+            for member in pending[index...] {
+                let fallback: String? =
+                    if let registration = registrations[member], registration.syntax != .universal {
+                        (registration.inherits ? inherited[member] : nil) ?? registration.initialValue
+                    } else {
+                        nil
+                    }
+                states[member] = .computed(fallback)
+            }
+            replacement =
+                if let registration = registrations[name], registration.syntax != .universal {
+                    (registration.inherits ? inherited[name] : nil) ?? registration.initialValue
+                } else {
+                    nil
+                }
+        }
         pending.removeSubrange(index...)
-        return result
+        return replacement
     }
 
     private mutating func substitute(_ value: String, cycleStart: inout Int?) -> String? {

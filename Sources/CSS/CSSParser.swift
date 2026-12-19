@@ -281,14 +281,8 @@ struct CSSParser {
                 continue
             }
         }
-        guard let syntax, isUniversalSyntax(syntax), let inherits else { return nil }
-        return PropertyRegistration(inherits: inherits, initialValue: initialValue)
-    }
-
-    private static func isUniversalSyntax(_ value: String) -> Bool {
-        guard value.count >= 2, let quote = value.first, quote == "\"" || quote == "'", value.last == quote
-        else { return false }
-        return value.dropFirst().dropLast() == "*"
+        guard let syntax, let inherits else { return nil }
+        return PropertyRegistration(syntax: syntax, inherits: inherits, initialValue: initialValue)
     }
 
     static func declarations(_ text: String) -> [Declaration] {
