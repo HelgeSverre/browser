@@ -1,4 +1,5 @@
 import CoreGraphics
+import CoreText
 import DOM
 import Foundation
 import Graphics
@@ -7,6 +8,29 @@ import Graphics
 /// values and opaque identities cross the document executor. No page-sized
 /// texture is needed, even when the document is taller than the GPU limit.
 package struct ScrollSnapshot: Sendable {
+    private static let baseStripHeight: CGFloat = 512
+    private static let maxStripsPerCommand = 8
+
+    private struct ClipSpan: Sendable {
+        let openIndex: Int
+        var closeIndex: Int
+        let parentClip: Int
+    }
+
+    private struct IndexedCommand: Sendable {
+        let index: Int
+        let firstStrip: Int
+        let minY: CGFloat
+        let maxY: CGFloat
+        let enclosingClip: Int
+    }
+
+    private struct AnchoredCommand: Sendable {
+        let index: Int
+        let command: DrawCommand
+        let enclosingClip: Int
+    }
+
     private let commands: [DrawCommand]
     private let anchored: IndexSet
     private let viewport: CGRect
@@ -14,6 +38,12 @@ package struct ScrollSnapshot: Sendable {
     private let uncachedImages: [CGRect]
     private let rotations: [CGRect]
     package let fixed: Set<ObjectIdentifier>
+    private let stripHeight: CGFloat
+    private let clips: [ClipSpan]
+    private let strips: [[IndexedCommand]]
+    private let tallCommands: [IndexedCommand]
+    private let anchoredCommands: [AnchoredCommand]
+    private let isIndexed: Bool
 
     init(_ list: DisplayList, recording: Recording, scale: Double) {
         commands = list.commands
@@ -23,6 +53,169 @@ package struct ScrollSnapshot: Sendable {
         self.scale = scale
         uncachedImages = recording.uncachedImages
         rotations = recording.rotations
+
+        let canvasHeight = max(recording.canvas.height, recording.viewport.height, 1)
+        let desiredStrips = max(1, Int(ceil(canvasHeight / Self.baseStripHeight)))
+        let stripCap = max(64, list.commands.count)
+        let stripCount = min(desiredStrips, stripCap)
+        let resolvedStripHeight =
+            desiredStrips > stripCap
+            ? max(Self.baseStripHeight, ceil(canvasHeight / CGFloat(stripCount)))
+            : Self.baseStripHeight
+        stripHeight = resolvedStripHeight
+
+        var clips: [ClipSpan] = []
+        var openClipStack: [(id: Int, bounds: (minY: CGFloat, maxY: CGFloat)?)] = []
+        var strips = Array(repeating: [IndexedCommand](), count: stripCount)
+        var tallCommands: [IndexedCommand] = []
+        var anchoredCommands: [AnchoredCommand] = []
+        var balanced = true
+
+        func stripIndex(for y: CGFloat) -> Int {
+            let raw = Int(floor(y / resolvedStripHeight))
+            return max(0, min(stripCount - 1, raw))
+        }
+
+        for (index, command) in list.commands.enumerated() {
+            let enclosing = openClipStack.last?.id ?? -1
+            if recording.anchored.contains(index) {
+                if let projected = Self.project(command, in: recording.viewport, by: .zero) {
+                    anchoredCommands.append(
+                        AnchoredCommand(index: index, command: projected, enclosingClip: enclosing)
+                    )
+                }
+                continue
+            }
+            switch command {
+            case .clip(let rect, _):
+                let id = clips.count
+                clips.append(ClipSpan(openIndex: index, closeIndex: -1, parentClip: enclosing))
+                let tightened: (minY: CGFloat, maxY: CGFloat)?
+                if !rect.isNull, rect.minY.isFinite, rect.maxY.isFinite {
+                    if let parent = openClipStack.last?.bounds {
+                        tightened = (max(parent.minY, rect.minY), min(parent.maxY, rect.maxY))
+                    } else {
+                        tightened = (rect.minY, rect.maxY)
+                    }
+                } else {
+                    tightened = openClipStack.last?.bounds
+                }
+                openClipStack.append((id: id, bounds: tightened))
+            case .clipOut:
+                let id = clips.count
+                clips.append(ClipSpan(openIndex: index, closeIndex: -1, parentClip: enclosing))
+                openClipStack.append((id: id, bounds: openClipStack.last?.bounds))
+            case .restore:
+                guard let closed = openClipStack.popLast() else {
+                    balanced = false
+                    break
+                }
+                clips[closed.id].closeIndex = index
+            default:
+                guard var range = Self.verticalRange(of: command) else { continue }
+                if range.minY.isFinite && range.maxY.isFinite {
+                    if let clipBounds = openClipStack.last?.bounds {
+                        range.minY = max(range.minY, clipBounds.minY)
+                        range.maxY = min(range.maxY, clipBounds.maxY)
+                    }
+                    guard range.minY <= range.maxY else { continue }
+                }
+                if !range.minY.isFinite || !range.maxY.isFinite {
+                    tallCommands.append(
+                        IndexedCommand(
+                            index: index,
+                            firstStrip: -1,
+                            minY: range.minY,
+                            maxY: range.maxY,
+                            enclosingClip: enclosing
+                        )
+                    )
+                } else {
+                    let first = stripIndex(for: range.minY)
+                    let last = stripIndex(for: range.maxY)
+                    let entry = IndexedCommand(
+                        index: index,
+                        firstStrip: first,
+                        minY: range.minY,
+                        maxY: range.maxY,
+                        enclosingClip: enclosing
+                    )
+                    if last - first + 1 > Self.maxStripsPerCommand {
+                        tallCommands.append(entry)
+                    } else {
+                        for strip in first...last {
+                            strips[strip].append(entry)
+                        }
+                    }
+                }
+            }
+            if !balanced { break }
+        }
+        if !openClipStack.isEmpty { balanced = false }
+
+        if balanced {
+            self.clips = clips
+            self.strips = strips
+            self.tallCommands = tallCommands
+            self.anchoredCommands = anchoredCommands
+            isIndexed = true
+        } else {
+            self.clips = []
+            self.strips = []
+            self.tallCommands = []
+            self.anchoredCommands = []
+            isIndexed = false
+        }
+    }
+
+    private static func verticalRange(of command: DrawCommand) -> (minY: CGFloat, maxY: CGFloat)? {
+        switch command {
+        case .fill(let rect, _, _), .stroke(let rect, _, _, _), .image(_, let rect, _),
+            .tile(_, let rect, _), .gradient(_, let rect):
+            guard !rect.isNull, !rect.minY.isNaN, !rect.maxY.isNaN else { return nil }
+            return (rect.minY, rect.maxY)
+        case .shadow(let shadow):
+            let bounds: CGRect
+            if shadow.inset {
+                bounds = shadow.box
+            } else {
+                let margin = shadow.blur * 1.5
+                bounds = shadow.silhouette.insetBy(dx: -margin, dy: -margin)
+            }
+            guard !bounds.isNull, !bounds.minY.isNaN, !bounds.maxY.isNaN else { return nil }
+            return (bounds.minY, bounds.maxY)
+        case .text(_, let font, _, let point, _):
+            let outset = CTFontGetSize(font) * 2
+            let minY = point.y - outset
+            let maxY = point.y + outset
+            guard !minY.isNaN, !maxY.isNaN else { return nil }
+            return (minY, maxY)
+        case .group(let bounds, let effects, _):
+            if effects.transformEffect != nil || effects.hasDescendantTransformEffect {
+                return (-.infinity, .infinity)
+            }
+            guard !bounds.isNull, !bounds.minY.isNaN, !bounds.maxY.isNaN else { return nil }
+            return (bounds.minY, bounds.maxY)
+        case .clip, .clipOut, .restore:
+            return nil
+        }
+    }
+
+    private static func project(_ command: DrawCommand, in area: CGRect, by offset: CGPoint) -> DrawCommand? {
+        guard command.intersectsVertically(area) else { return nil }
+        // A horizontally scrolling text layer can span the whole document.
+        // Cull its lines before shaping, preserving clips and restores.
+        // Rotations, masks and spatial filters need their original source coordinates.
+        if case .group(let bounds, let effects, let children) = command,
+            !effects.needsRasterization, !effects.hasSpatialFilters
+        {
+            return .group(
+                bounds: bounds.offsetBy(dx: offset.x, dy: offset.y),
+                effects: effects,
+                commands: children.compactMap { project($0, in: area, by: offset) }
+            )
+        }
+        return offset == .zero ? command : command.offset(offset)
     }
 
     package func needsRasterization(at scroll: Double) -> Bool {
@@ -46,28 +239,99 @@ package struct ScrollSnapshot: Sendable {
         guard covers(scroll: scroll) else { return nil }
         let shift = CGPoint(x: 0, y: -scroll)
         let visible = viewport.offsetBy(dx: 0, dy: scroll)
-        func project(_ command: DrawCommand, in area: CGRect, by offset: CGPoint) -> DrawCommand? {
-            guard command.intersectsVertically(area) else { return nil }
-            // A horizontally scrolling text layer can span the whole document.
-            // Cull its lines before shaping, preserving clips and restores.
-            // Rotations, masks and spatial filters need their original source coordinates.
-            if case .group(let bounds, let effects, let children) = command,
-                !effects.needsRasterization, !effects.hasSpatialFilters
-            {
-                return .group(
-                    bounds: bounds.offsetBy(dx: offset.x, dy: offset.y),
-                    effects: effects,
-                    commands: children.compactMap { project($0, in: area, by: offset) }
-                )
+        guard isIndexed else {
+            var list = DisplayList(size: viewport.size)
+            for (index, command) in commands.enumerated() {
+                let fixed = anchored.contains(index)
+                if let item = Self.project(
+                    command,
+                    in: fixed ? viewport : visible,
+                    by: fixed ? .zero : shift
+                ) {
+                    list.commands.append(item)
+                }
             }
-            return offset == .zero ? command : command.offset(offset)
+            return list
         }
-        var list = DisplayList(size: viewport.size)
-        for (index, command) in commands.enumerated() {
-            let fixed = anchored.contains(index)
-            if let item = project(command, in: fixed ? viewport : visible, by: fixed ? .zero : shift) {
-                list.commands.append(item)
+
+        let stripCount = strips.count
+        let firstStrip = max(0, min(stripCount - 1, Int(floor(visible.minY / stripHeight))))
+        let lastStrip = max(0, min(stripCount - 1, Int(floor(visible.maxY / stripHeight))))
+
+        var matching: [IndexedCommand] = []
+        for strip in firstStrip...lastStrip {
+            let bucket = strips[strip]
+            if strip == firstStrip {
+                for entry in bucket where entry.minY <= visible.maxY && entry.maxY >= visible.minY {
+                    matching.append(entry)
+                }
+            } else {
+                for entry in bucket
+                where entry.firstStrip == strip && entry.minY <= visible.maxY && entry.maxY >= visible.minY {
+                    matching.append(entry)
+                }
             }
+        }
+        for entry in tallCommands where entry.minY <= visible.maxY && entry.maxY >= visible.minY {
+            matching.append(entry)
+        }
+        if firstStrip != lastStrip || !tallCommands.isEmpty {
+            matching.sort { $0.index < $1.index }
+        }
+
+        var list = DisplayList(size: viewport.size)
+        list.commands.reserveCapacity(matching.count + anchoredCommands.count)
+        var openClips: [Int] = []
+        var toOpen: [Int] = []
+
+        func reconcileClips(before index: Int, enclosing: Int) {
+            while let top = openClips.last, clips[top].closeIndex < index {
+                list.commands.append(.restore)
+                openClips.removeLast()
+            }
+            let current = openClips.last ?? -1
+            if current != enclosing {
+                toOpen.removeAll(keepingCapacity: true)
+                var cursor = enclosing
+                while cursor != current, cursor >= 0 {
+                    toOpen.append(cursor)
+                    cursor = clips[cursor].parentClip
+                }
+                for clipID in toOpen.reversed() {
+                    let clipCommand = commands[clips[clipID].openIndex]
+                    list.commands.append(shift == .zero ? clipCommand : clipCommand.offset(shift))
+                    openClips.append(clipID)
+                }
+            }
+        }
+
+        var s = 0
+        var f = 0
+        while s < matching.count || f < anchoredCommands.count {
+            let useScrolling: Bool
+            if s < matching.count && f < anchoredCommands.count {
+                useScrolling = matching[s].index < anchoredCommands[f].index
+            } else {
+                useScrolling = s < matching.count
+            }
+            if useScrolling {
+                let entry = matching[s]
+                s += 1
+                guard let item = Self.project(commands[entry.index], in: visible, by: shift) else {
+                    continue
+                }
+                reconcileClips(before: entry.index, enclosing: entry.enclosingClip)
+                list.commands.append(item)
+            } else {
+                let entry = anchoredCommands[f]
+                f += 1
+                reconcileClips(before: entry.index, enclosing: entry.enclosingClip)
+                list.commands.append(entry.command)
+            }
+        }
+        while !openClips.isEmpty {
+            list.commands.append(.restore)
+            openClips.removeLast()
         }
         return list
     }

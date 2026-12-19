@@ -219,8 +219,11 @@ struct InteractionGeometry {
         )
     }
 
-    func apply(to result: inout LayoutResult, candidates: [Node]) {
+    @discardableResult
+    func apply(to result: inout LayoutResult, candidates: [Node]) -> ScrollGeometry.CachedInteractions {
         var links: [ObjectIdentifier: [LinkRegion]] = [:]
+        var focusOrder: [Int] = []
+        var textInputs: [(index: Int, node: Node)] = []
         for node in candidates where !node.excludedFromInteraction && !isHidden(node) {
             let id = ObjectIdentifier(node)
             let rects = rectangles(for: node)
@@ -239,6 +242,7 @@ struct InteractionGeometry {
             )
             focus.scrollClip = result.scrollPorts[id]?.ancestor(of: id)?.clip
             focus.isRangeInput = node.isRangeInput
+            let index = result.programmaticFocusTargets.count
             if let selection = node.textSelection {
                 let focused = node.userActionState.contains(.focus)
                 focus.textInput = .init(
@@ -250,15 +254,89 @@ struct InteractionGeometry {
                     lines: focused ? textLines : [],
                     origin: focused ? textOrigin : .zero
                 )
+                textInputs.append((index, node))
             }
             result.programmaticFocusTargets.append(focus)
             if focus.tabIndex.map({ $0 >= 0 }) ?? node.naturallyFocusable {
-                result.focusTargets.append(focus)
+                focusOrder.append(index)
             }
         }
         for id in paintOrder {
             if let regions = links[id] { result.links.append(contentsOf: regions) }
         }
+        // HTML §6.6.3. Positive tabindex groups come before ordinarily
+        // focusable elements. Swift's stable sort preserves tree order in ties.
+        focusOrder.sort {
+            let lhs = result.programmaticFocusTargets[$0].tabIndex ?? 0
+            let rhs = result.programmaticFocusTargets[$1].tabIndex ?? 0
+            if lhs == 0 || rhs == 0 { return lhs > rhs }
+            return lhs < rhs
+        }
+        result.focusTargets.reserveCapacity(focusOrder.count)
+        for index in focusOrder {
+            result.focusTargets.append(result.programmaticFocusTargets[index])
+        }
+        applyHitRegions(to: &result)
+        return ScrollGeometry.CachedInteractions(
+            links: result.links,
+            programmaticFocusTargets: result.programmaticFocusTargets,
+            focusOrder: focusOrder,
+            textInputs: textInputs
+        )
+    }
+
+    func applyCached(
+        _ cached: ScrollGeometry.CachedInteractions,
+        delta: Double,
+        to result: inout LayoutResult
+    ) {
+        if delta == 0 {
+            result.links = cached.links
+        } else {
+            var links = cached.links
+            for i in links.indices {
+                links[i].rect.origin.y += delta
+            }
+            result.links = links
+        }
+        var programmatic = cached.programmaticFocusTargets
+        if delta != 0 {
+            for i in programmatic.indices {
+                for j in programmatic[i].rects.indices {
+                    programmatic[i].rects[j].origin.y += delta
+                }
+                if let clip = programmatic[i].scrollClip {
+                    programmatic[i].scrollClip = clip.offsetBy(dx: 0, dy: delta)
+                }
+            }
+        }
+        for (index, node) in cached.textInputs {
+            if let selection = node.textSelection {
+                let focused = node.userActionState.contains(.focus)
+                programmatic[index].textInput = .init(
+                    editable: node["readonly"] == nil,
+                    secure: node.isPasswordField,
+                    selection: selection.range,
+                    marked: node.markedTextRange,
+                    value: focused && !node.isPasswordField ? node.controlValue : nil,
+                    lines: focused ? textLines : [],
+                    origin: focused ? textOrigin : .zero
+                )
+            } else {
+                programmatic[index].textInput = nil
+            }
+        }
+        var focusTargets: [FocusTarget] = []
+        focusTargets.reserveCapacity(cached.focusOrder.count)
+        for index in cached.focusOrder {
+            focusTargets.append(programmatic[index])
+        }
+        result.programmaticFocusTargets = programmatic
+        result.focusTargets = focusTargets
+        applyHitRegions(to: &result)
+    }
+
+    private func applyHitRegions(to result: inout LayoutResult) {
         result.hitRegions = hits.compactMap { hit in
             let id = ObjectIdentifier(hit.node)
             // Inline text has the computed style of its originating box, which
@@ -289,14 +367,6 @@ struct InteractionGeometry {
                 containsEmbeddedContent: hit.containsEmbeddedContent,
                 hasWheelTarget: result.scrollPorts[id]?.acceptsWheel == true
             )
-        }
-        // HTML §6.6.3. Positive tabindex groups come before ordinarily
-        // focusable elements. Swift's stable sort preserves tree order in ties.
-        result.focusTargets.sort {
-            let lhs = $0.tabIndex ?? 0
-            let rhs = $1.tabIndex ?? 0
-            if lhs == 0 || rhs == 0 { return lhs > rhs }
-            return lhs < rhs
         }
     }
 

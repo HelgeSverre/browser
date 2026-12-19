@@ -156,9 +156,11 @@ private final class PaintPass {
     private let recording: ScrollSnapshot.Recording?
     private let retained: ScrollGeometry?
     private let collecting: Bool
+    private let delta: Double
     private let visible: CGRect
     private var bands: [ObjectIdentifier: ScrollGeometry.Band] = [:]
     private var parents: [Box] = []
+    private var orderedChildren: [ObjectIdentifier: [Box]] = [:]
 
     private var result: LayoutResult
     private var interactions: InteractionGeometry
@@ -207,11 +209,19 @@ private final class PaintPass {
         self.retained = retained
         collecting = canReuse && retained == nil
         let delta = (retained?.scroll ?? scroll) - scroll
+        self.delta = delta
         // Snapping either edge can cross the viewport boundary by one device pixel.
         visible = canvas.offsetBy(dx: 0, dy: -delta).insetBy(dx: 0, dy: -1 / scale)
+        let initialFrames: [ObjectIdentifier: CGRect]
+        if let retained {
+            initialFrames =
+                delta == 0 ? retained.frames : retained.frames.mapValues { $0.offsetBy(dx: 0, dy: delta) }
+        } else {
+            initialFrames = [:]
+        }
         result = LayoutResult(
             displayList: DisplayList(size: canvas.size),
-            frames: retained?.frames.mapValues { $0.offsetBy(dx: 0, dy: delta) } ?? [:],
+            frames: initialFrames,
             embeddedViewports: [:],
             contentHeight: root.frame.height + root.overflowExtent.height,
             links: []
@@ -270,20 +280,31 @@ private final class PaintPass {
         for (id, bounds) in inlineBounds where observedInline.contains(id) {
             result.frames[id] = bounds
         }
-        interactions.apply(to: &result, candidates: candidates)
-        if collecting {
-            ScrollGeometry.Band.includeDescendants(of: parents, in: &bands)
-            interactions.prepareForScroll(by: 0)
-            engine.scrollGeometry = ScrollGeometry(
-                scroll: scroll,
-                revision: root.node.selectorRevision,
-                observed: observesGeometry,
-                frames: result.frames,
-                clips: result.ancestorClips,
-                overridesNativeFocus: result.overridesNativeFocus,
-                interactions: interactions,
-                bands: bands
-            )
+        if let retained {
+            interactions.applyCached(retained.cachedInteractions, delta: delta, to: &result)
+        } else {
+            let cached = interactions.apply(to: &result, candidates: candidates)
+            if collecting {
+                ScrollGeometry.Band.includeDescendants(of: parents, in: &bands)
+                var childTables: [ObjectIdentifier: ScrollGeometry.ChildBandTable] = [:]
+                childTables.reserveCapacity(orderedChildren.count)
+                for (id, ordered) in orderedChildren {
+                    childTables[id] = ScrollGeometry.ChildBandTable(ordered: ordered, bands: bands)
+                }
+                interactions.prepareForScroll(by: 0)
+                engine.scrollGeometry = ScrollGeometry(
+                    scroll: scroll,
+                    revision: root.node.selectorRevision,
+                    observed: observesGeometry,
+                    frames: result.frames,
+                    clips: result.ancestorClips,
+                    overridesNativeFocus: result.overridesNativeFocus,
+                    interactions: interactions,
+                    bands: bands,
+                    childTables: childTables,
+                    cachedInteractions: cached
+                )
+            }
         }
         return result
     }
@@ -552,11 +573,11 @@ private final class PaintPass {
                 viewport: paintViewport
             )
         }
-        func paintChild(_ child: Box, flow: FlowPaint? = nil) {
+        func paintChild(_ child: Box, flow: FlowPaint? = nil, bandChecked: Bool = false) {
             let fixed = child.positioning == .fixed
             let absolute = child.positioning == .absolute
             let id = ObjectIdentifier(child)
-            if !childInTransform, retained?.bands[id]?.misses(visible) == true { return }
+            if !childInTransform, !bandChecked, retained?.bands[id]?.misses(visible) == true { return }
             let delayed = order?.deferred.contains(id) == true
             let replayClips = fixed ? [] : (absolute ? nextAbsoluteClips : clips)
             func paint() {
@@ -596,6 +617,22 @@ private final class PaintPass {
             }
         }
 
+        func visitChildren(_ body: (Box, Bool) -> Void) {
+            if let table = retained?.childTables[ObjectIdentifier(box)] {
+                if !childInTransform {
+                    table.forEachVisible(in: visible) { body($0, true) }
+                } else {
+                    for child in table.ordered { body(child, false) }
+                }
+                return
+            }
+            let ordered = box.childrenInPaintOrder(hasPositionedBoxes: order != nil)
+            if collecting, ordered.count > 1 {
+                orderedChildren[ObjectIdentifier(box)] = ordered
+            }
+            for child in ordered { body(child, false) }
+        }
+
         // Flex and grid items ignore float. In normal flow, let ordinary
         // blocks share the queues, keeping clips and effects self-contained.
         let layers =
@@ -609,30 +646,30 @@ private final class PaintPass {
             {
                 layers.inline.append(paintContents)
             }
-            for child in box.childrenInPaintOrder {
+            visitChildren { child, bandChecked in
                 if let level = child.stackLevel(allowStatic: false) {
                     if level < 0 {
-                        paintChild(child)
+                        paintChild(child, bandChecked: bandChecked)
                     } else {
-                        layers.positioned.append((level, { paintChild(child) }))
+                        layers.positioned.append((level, { paintChild(child, bandChecked: bandChecked) }))
                     }
                 } else if engine.floatSide(of: child) != nil {
-                    layers.floats.append { paintChild(child) }
+                    layers.floats.append { paintChild(child, bandChecked: bandChecked) }
                 } else if child.display.hasPrefix("inline") {
-                    layers.inline.append { paintChild(child) }
+                    layers.inline.append { paintChild(child, bandChecked: bandChecked) }
                 } else if child.display != "block" || child.clipsContents || child.groupEffects != nil
                     || child.hasImageMask || child.hasTransformEffect
                     || child.isReplaced && child.hasBorderRadius
                 {
-                    paintChild(child)
+                    paintChild(child, bandChecked: bandChecked)
                 } else {
-                    paintChild(child, flow: layers)
+                    paintChild(child, flow: layers, bandChecked: bandChecked)
                 }
             }
             if flow == nil { layers.finish() }
         } else {
             paintContents()
-            for child in box.childrenInPaintOrder { paintChild(child) }
+            visitChildren { child, bandChecked in paintChild(child, bandChecked: bandChecked) }
         }
         if let scrollLayer, !scrollLayer.isEmpty {
             result.displayList.commands.isolateScrollingText(from: contentStart, in: scrollLayer)
@@ -1065,16 +1102,48 @@ extension Box {
         return insetClipPath == nil ? nil : 0
     }
 
-    fileprivate var childrenInPaintOrder: [Box] {
+    fileprivate func childrenInPaintOrder(hasPositionedBoxes: Bool) -> [Box] {
         guard children.count > 1 else { return children }
+        if !hasPositionedBoxes {
+            // Only clip-path can elevate a static child when no box is positioned or has z-index.
+            var seenClip = false
+            var needsSort = false
+            for child in children {
+                if child.style["clip-path"] != nil, child.insetClipPath != nil {
+                    seenClip = true
+                } else if seenClip {
+                    needsSort = true
+                    break
+                }
+            }
+            if !needsSort { return children }
+        }
         let allowStatic = allowsStaticIndex
+        var previous = (level: Int.min, phase: 0)
+        var sorted = true
+        for child in children {
+            let key: (level: Int, phase: Int)
+            if let level = child.stackLevel(allowStatic: allowStatic) {
+                key = (level, 1)
+            } else {
+                key = (0, 0)
+            }
+            if key < previous {
+                sorted = false
+                break
+            }
+            previous = key
+        }
+        if sorted { return children }
         // CSS 2 Appendix E. Positioned siblings at auto and zero share a
         // level above ordinary flow. Stable sorting preserves their tree order.
-        func order(_ child: Box) -> (level: Int, phase: Int) {
-            guard let level = child.stackLevel(allowStatic: allowStatic) else { return (0, 0) }
-            return (level, 1)
+        let keyed = children.map { child -> (box: Box, level: Int, phase: Int) in
+            if let level = child.stackLevel(allowStatic: allowStatic) {
+                return (child, level, 1)
+            }
+            return (child, 0, 0)
         }
-        return children.sorted { order($0) < order($1) }
+        return keyed.sorted { ($0.level, $0.phase) < ($1.level, $1.phase) }.map(\.box)
     }
 
     fileprivate func shadows(in rect: CGRect, radii: CornerRadii) -> [BoxShadow] {

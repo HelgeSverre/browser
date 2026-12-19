@@ -26,15 +26,18 @@ struct FrameRequest: Sendable, Equatable {
 
 struct Frame: Sendable {
     var image: CGImage?
-    var links: [LinkRegion]
-    var focusTargets: [FocusTarget]
-    var programmaticFocusTargets: [FocusTarget]
+    private let storedLinks: [LinkRegion]
+    private let storedFocusTargets: [FocusTarget]
+    private let storedProgrammaticFocusTargets: [FocusTarget]
+    var previewScrollOffset: Double = 0
     let focusDocuments: [ObjectIdentifier: ObjectIdentifier]
     let overridesNativeFocus: Set<ObjectIdentifier>
     var inputRegions: [DocumentHitRegion]
     let documentViewports: [DocumentViewport]
     let documentID: ObjectIdentifier
     let hasScripts: Bool
+    var hasWheelListeners: Bool
+    var hasNonPassiveWheelListeners: Bool
     var taskDeadlineChanged: Bool
     let hasTextSelection: Bool
     var focus: FocusChange?
@@ -47,6 +50,103 @@ struct Frame: Sendable {
     var isScrollPreview = false
     /// Retain the visible commands only while another sample can change the image.
     var animation: WindowAnimation?
+
+    init(
+        image: CGImage?,
+        links: [LinkRegion],
+        focusTargets: [FocusTarget],
+        programmaticFocusTargets: [FocusTarget],
+        focusDocuments: [ObjectIdentifier: ObjectIdentifier],
+        overridesNativeFocus: Set<ObjectIdentifier>,
+        inputRegions: [DocumentHitRegion],
+        documentViewports: [DocumentViewport],
+        documentID: ObjectIdentifier,
+        hasScripts: Bool,
+        hasWheelListeners: Bool = false,
+        hasNonPassiveWheelListeners: Bool = false,
+        taskDeadlineChanged: Bool,
+        hasTextSelection: Bool,
+        focus: FocusChange?,
+        height: Double,
+        request: FrameRequest,
+        searchResults: PageSearch.Results,
+        listBoxes: [ListBoxSnapshot] = []
+    ) {
+        self.image = image
+        storedLinks = links
+        storedFocusTargets = focusTargets
+        storedProgrammaticFocusTargets = programmaticFocusTargets
+        self.focusDocuments = focusDocuments
+        self.overridesNativeFocus = overridesNativeFocus
+        self.inputRegions = inputRegions
+        self.documentViewports = documentViewports
+        self.documentID = documentID
+        self.hasScripts = hasScripts
+        self.hasWheelListeners = hasWheelListeners
+        self.hasNonPassiveWheelListeners = hasNonPassiveWheelListeners
+        self.taskDeadlineChanged = taskDeadlineChanged
+        self.hasTextSelection = hasTextSelection
+        self.focus = focus
+        self.height = height
+        self.request = request
+        self.searchResults = searchResults
+        self.listBoxes = listBoxes
+    }
+
+    var links: [LinkRegion] {
+        guard previewScrollOffset != 0 else { return storedLinks }
+        let fixed = scrolling?.snapshot.fixed
+        var result = storedLinks
+        for i in result.indices where fixed?.contains(result[i].nodeID) != true {
+            result[i].rect.origin.y += previewScrollOffset
+        }
+        return result
+    }
+
+    var focusTargets: [FocusTarget] {
+        guard previewScrollOffset != 0 else { return storedFocusTargets }
+        let fixed = scrolling?.snapshot.fixed
+        let shift = CGPoint(x: 0, y: previewScrollOffset)
+        return storedFocusTargets.map { target in
+            fixed?.contains(target.id) == true ? target : target.offset(by: shift)
+        }
+    }
+
+    var programmaticFocusTargets: [FocusTarget] {
+        guard previewScrollOffset != 0 else { return storedProgrammaticFocusTargets }
+        let fixed = scrolling?.snapshot.fixed
+        let shift = CGPoint(x: 0, y: previewScrollOffset)
+        return storedProgrammaticFocusTargets.map { target in
+            fixed?.contains(target.id) == true ? target : target.offset(by: shift)
+        }
+    }
+
+    /// Resolve a single focus target on demand, avoiding O(N) array cloning on scroll previews.
+    func focusTarget(for id: ObjectIdentifier) -> FocusTarget? {
+        guard let target = storedProgrammaticFocusTargets.first(where: { $0.id == id }) else {
+            return nil
+        }
+        guard previewScrollOffset != 0, scrolling?.snapshot.fixed.contains(id) != true else {
+            return target
+        }
+        return target.offset(by: CGPoint(x: 0, y: previewScrollOffset))
+    }
+
+    func isRangeInput(_ id: ObjectIdentifier) -> Bool {
+        storedProgrammaticFocusTargets.contains { $0.id == id && $0.isRangeInput }
+    }
+
+    func nextFocusTarget(
+        after current: ObjectIdentifier?,
+        direction: KeyboardNavigation.FocusDirection
+    ) -> FocusTarget? {
+        KeyboardNavigation.nextTarget(
+            after: current,
+            in: storedFocusTargets,
+            direction: direction,
+            tree: storedProgrammaticFocusTargets
+        )
+    }
 }
 
 enum NavigationAction: Sendable, Equatable {
@@ -335,13 +435,13 @@ actor Content {
         _ input: DocumentInput,
         at hit: DocumentHitRegion?,
         by delta: CGVector
-    ) async throws -> (canceled: Bool, remaining: CGVector, needsLayout: Bool) {
+    ) async throws -> (update: Page.TaskUpdate?, remaining: CGVector) {
         let update = try await nextTask(input: input)
         if update?.canceled == true {
-            return (true, .zero, update?.needsLayout == true)
+            return (update, .zero)
         }
         let remaining = hit.map { scroll(at: $0, by: delta) } ?? delta
-        return (false, remaining, update?.needsLayout == true)
+        return (update, remaining)
     }
 
     nonisolated func frame(
@@ -360,7 +460,7 @@ actor Content {
         return try await compositor.draw(frame, list: list, target: target, scrolling: scrolling)
     }
 
-    private func prepareFrame(
+    func prepareFrame(
         for request: FrameRequest,
         scrolling: ScrollUpdate?
     ) throws -> (Frame, DisplayList)? {
@@ -416,6 +516,8 @@ actor Content {
             documentViewports: page.documentViewports(in: result),
             documentID: ObjectIdentifier(page.document),
             hasScripts: page.hasScripts,
+            hasWheelListeners: page.hasWheelListeners,
+            hasNonPassiveWheelListeners: page.hasNonPassiveWheelListeners,
             taskDeadlineChanged: page.nextTaskDeadline != previousDeadline,
             hasTextSelection: textSelection.range != nil,
             focus: page.takeFocusChange(),

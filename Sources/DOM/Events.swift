@@ -29,6 +29,7 @@ private struct EventListener {
     let token = DOMEventListenerToken()
     let options: DOMEventListenerOptions
     let callback: (DOMEvent) -> Void
+    weak var wheelDocument: Node?
 }
 
 public enum DOMEventError: Error {
@@ -325,8 +326,34 @@ public final class DOMEvent {
 /// Common event dispatch for tree nodes and the document's window.
 public class DOMEventTarget {
     private var eventListeners: [String: [EventListener]] = [:]
+    private var wheelListenerCount = 0
+    private var nonPassiveWheelListenerCount = 0
+    private var documentWheelListenerCount = 0
+    private var documentNonPassiveWheelListenerCount = 0
+
+    package var hasWheelListeners: Bool { wheelListenerCount > 0 }
+    package var hasNonPassiveWheelListeners: Bool { nonPassiveWheelListenerCount > 0 }
+    package var hasDocumentWheelListeners: Bool { documentWheelListenerCount > 0 }
+    package var hasDocumentNonPassiveWheelListeners: Bool { documentNonPassiveWheelListenerCount > 0 }
 
     public init() {}
+
+    deinit {
+        guard wheelListenerCount > 0 else { return }
+        for type in ["wheel", "mousewheel"] {
+            guard let listeners = eventListeners[type] else { continue }
+            for listener in listeners where !listener.token.removed {
+                if let document = listener.wheelDocument {
+                    document.documentWheelListenerCount -= 1
+                    if !listener.options.passive { document.documentNonPassiveWheelListenerCount -= 1 }
+                }
+            }
+        }
+    }
+
+    private static func isWheelEventType(_ type: String) -> Bool {
+        type == "wheel" || type == "mousewheel"
+    }
 
     func eventParent(for event: DOMEvent, originRoot: Node?) -> DOMEventTarget? { nil }
 
@@ -378,14 +405,33 @@ public class DOMEventTarget {
         options: DOMEventListenerOptions = .init(),
         _ listener: @escaping (DOMEvent) -> Void
     ) -> DOMEventListenerToken {
-        let entry = EventListener(options: options, callback: listener)
+        var entry = EventListener(options: options, callback: listener)
+        if Self.isWheelEventType(type) {
+            wheelListenerCount += 1
+            if !options.passive { nonPassiveWheelListenerCount += 1 }
+            if let document = (self as? Node)?.nodeDocument {
+                document.documentWheelListenerCount += 1
+                if !options.passive { document.documentNonPassiveWheelListenerCount += 1 }
+                entry.wheelDocument = document
+            }
+        }
         eventListeners[type, default: []].append(entry)
         return entry.token
     }
 
     public func removeEventListener(_ type: String, token: DOMEventListenerToken) {
-        guard eventListeners[type]?.contains(where: { $0.token === token }) == true else { return }
-        token.removed = true
+        guard let list = eventListeners[type],
+            let entry = list.first(where: { $0.token === token && !$0.token.removed })
+        else { return }
+        entry.token.removed = true
+        if Self.isWheelEventType(type) {
+            wheelListenerCount -= 1
+            if !entry.options.passive { nonPassiveWheelListenerCount -= 1 }
+            if let document = entry.wheelDocument {
+                document.documentWheelListenerCount -= 1
+                if !entry.options.passive { document.documentNonPassiveWheelListenerCount -= 1 }
+            }
+        }
         discardRemovedListeners(for: type)
     }
 
@@ -474,6 +520,14 @@ public class DOMEventTarget {
         for listener in snapshot where listener.options.capture == capture && !listener.token.removed {
             if listener.options.once {
                 listener.token.removed = true
+                if Self.isWheelEventType(event.type) {
+                    wheelListenerCount -= 1
+                    if !listener.options.passive { nonPassiveWheelListenerCount -= 1 }
+                    if let document = listener.wheelDocument {
+                        document.documentWheelListenerCount -= 1
+                        if !listener.options.passive { document.documentNonPassiveWheelListenerCount -= 1 }
+                    }
+                }
                 removedOnce = true
             }
             event.passiveListener = listener.options.passive

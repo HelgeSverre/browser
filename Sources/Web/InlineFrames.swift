@@ -486,6 +486,15 @@ extension Page {
         focus: [FocusTarget], programmatic: [FocusTarget],
         documentOwners: [ObjectIdentifier: ObjectIdentifier]
     ) {
+        if result.embeddedViewports.isEmpty {
+            let documentID = ObjectIdentifier(document)
+            var documentOwners: [ObjectIdentifier: ObjectIdentifier] = [:]
+            documentOwners.reserveCapacity(result.programmaticFocusTargets.count)
+            for target in result.programmaticFocusTargets {
+                documentOwners[target.id] = documentID
+            }
+            return (result.focusTargets, result.programmaticFocusTargets, documentOwners)
+        }
         var focus: [FocusTarget] = []
         var programmatic: [FocusTarget] = []
         var documentOwners: [ObjectIdentifier: ObjectIdentifier] = [:]

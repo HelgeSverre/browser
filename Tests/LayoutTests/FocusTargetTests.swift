@@ -569,6 +569,119 @@ struct FocusTargetTests {
         #expect(!result.hitRegions.contains { $0.nodeID == fixedID })
     }
 
+    @Test func scrollReuseMatchesFreshPaintAcrossIndexedBandsAndLiveTextInput() throws {
+        var rows = ""
+        for i in 0..<40 {
+            let extra =
+                i == 2
+                ? " class=outlined"
+                : i == 10
+                    ? " class=lifted"
+                    : ""
+            rows += "<div\(extra)><a href=\"/item-\(i)\" tabindex=\"\(i == 25 ? 1 : 0)\">Item \(i)</a></div>"
+        }
+        let html = "<input id=field type=text value=hello>\(rows)"
+        let css = """
+            body { margin:0; font:16px/20px monospace }
+            input { display:block; height:24px; width:120px }
+            div { height:60px }
+            .outlined { outline:2px solid blue }
+            .lifted { margin-top:-20px }
+            a { display:block; height:24px; width:80px }
+            """
+        let viewport = CGSize(width: 240, height: 200)
+        let document = parse(html)
+        let engine = LayoutEngine(document, css: css, viewport: viewport, images: [:], fonts: [:])
+
+        // First paint collects ScrollGeometry (including child band tables and cached interactions).
+        _ = engine.paint(scroll: 0)
+
+        // Mutate live focus and text selection without changing selectorRevision.
+        let field = try #require(document.descendants.first { $0["id"] == "field" })
+        field.userActionState.insert(.focus)
+        field.setTextSelection(start: 1, end: 4)
+
+        for offset in [0.0, 480.0, 1200.0, 1800.0] {
+            let reused = engine.paint(scroll: offset)
+            let fresh = LayoutEngine(document, css: css, viewport: viewport, images: [:], fonts: [:])
+                .paint(scroll: offset)
+            #expect(reused.links == fresh.links)
+            #expect(reused.focusTargets == fresh.focusTargets)
+            #expect(reused.programmaticFocusTargets == fresh.programmaticFocusTargets)
+            #expect(reused.hitRegions.map(\.nodeID) == fresh.hitRegions.map(\.nodeID))
+            let reusedField = try #require(
+                reused.programmaticFocusTargets.first { $0.id == ObjectIdentifier(field) }
+            )
+            #expect(reusedField.textInput?.selection == 1..<4)
+            #expect(reusedField.textInput?.value == "hello")
+        }
+    }
+
+    @Test func scrollSnapshotPreservesNestedClipsAndInterleavedFixedLayersAcrossStrips() throws {
+        var sections = ""
+        for i in 0..<6 {
+            sections += """
+                <section class=outer>
+                  <div class=inner>
+                    <p id=row-\(i)>Row \(i)</p>
+                  </div>
+                </section>
+                """
+        }
+        let html = """
+            <div class=backdrop></div>
+            <header id=fixed-back></header>
+            \(sections)
+            <footer id=fixed-front></footer>
+            """
+        let css = """
+            body { margin:0; position:relative }
+            .backdrop { position:absolute; top:0; left:0; width:200px; height:3200px; background:#eee }
+            #fixed-back { position:fixed; top:0; left:0; width:200px; height:20px; z-index:1; background:red }
+            #fixed-front { position:fixed; top:160px; left:0; width:200px; height:20px; z-index:2; background:blue }
+            .outer { overflow:hidden; height:480px; margin-bottom:40px }
+            .inner { overflow:hidden; height:420px; background:#ddd }
+            p { margin:0; height:40px; background:#333 }
+            """
+        let viewport = CGSize(width: 200, height: 180)
+        let document = parse(html)
+        let engine = LayoutEngine(document, css: css, viewport: viewport, images: [:], fonts: [:])
+        let (snapshot, _) = try #require(engine.scrollSnapshot(near: 0, palette: .fallback))
+
+        for offset in [0.0, 512.0, 1024.0, 1560.0, 2600.0] {
+            let list = try #require(snapshot.displayList(at: offset))
+            // Verify clip/restore balance across strip boundaries.
+            var depth = 0
+            for command in list.commands {
+                switch command {
+                case .clip, .clipOut: depth += 1
+                case .restore:
+                    depth -= 1
+                    #expect(depth >= 0)
+                default: break
+                }
+            }
+            #expect(depth == 0)
+            // Verify both interleaved fixed layers remain present at their viewport positions.
+            let hasRedHeader = list.commands.contains {
+                if case .fill(let rect, let color, _) = $0 {
+                    return rect == CGRect(x: 0, y: 0, width: 200, height: 20) && color.x > 0.9
+                        && color.z < 0.1
+                }
+                return false
+            }
+            let hasBlueFooter = list.commands.contains {
+                if case .fill(let rect, let color, _) = $0 {
+                    return rect == CGRect(x: 0, y: 160, width: 200, height: 20) && color.z > 0.9
+                        && color.x < 0.1
+                }
+                return false
+            }
+            #expect(hasRedHeader)
+            #expect(hasBlueFooter)
+        }
+    }
+
     private func parse(_ body: String) -> Node {
         HTMLParser.parse("<!doctype html><body>" + body + "</body>")
     }

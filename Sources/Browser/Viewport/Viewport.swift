@@ -426,6 +426,8 @@ final class Viewport: NSView, NSMenuItemValidation {
 
     /// Show what a task of the document changed, and tell the tab.
     private func apply(_ update: Page.TaskUpdate, documentID: ObjectIdentifier? = nil) {
+        frameData?.hasWheelListeners = update.hasWheelListeners
+        frameData?.hasNonPassiveWheelListeners = update.hasNonPassiveWheelListeners
         if let change = update.focus, !inputs.contains(where: \.changesFocus) {
             applyFocus(change, documentID: documentID)
             if !update.needsLayout, let frame = frameData { updateFocusOverlay(in: frame) }
@@ -608,6 +610,22 @@ final class Viewport: NSView, NSMenuItemValidation {
         }
         let hit = frame.hit(at: point)
         if let event, hasPage {
+            let scrollHit =
+                hit.flatMap { $0.documentID != frame.documentID || $0.hasWheelTarget ? $0 : nil }
+            if !frame.hasNonPassiveWheelListeners && scrollHit == nil {
+                scroll(by: delta.dy)
+                if frame.hasWheelListeners {
+                    let cssPoint = scale.cssPoint(for: point)
+                    var mouse = event.mouseDetails(at: cssPoint)
+                    if let hit { mouse = hit.mouse(mouse) }
+                    let wheel = WheelEventDetails(deltaX: delta.dx, deltaY: delta.dy)
+                    enqueue(
+                        .wheel(target: hit?.nodeID, mouse: mouse, wheel: wheel),
+                        documentID: frame.documentID
+                    )
+                }
+                return
+            }
             let cssPoint = scale.cssPoint(for: point)
             var mouse = event.mouseDetails(at: cssPoint)
             if let hit { mouse = hit.mouse(mouse) }
@@ -617,18 +635,20 @@ final class Viewport: NSView, NSMenuItemValidation {
                 documentID: targetDoc,
                 action: .wheel(target: hit?.nodeID, mouse: mouse, wheel: wheel)
             )
-            let scrollHit =
-                hit.flatMap { $0.documentID != frame.documentID || $0.hasWheelTarget ? $0 : nil }
             let documentID = frame.documentID
             Task { [weak self, content] in
                 guard let outcome = try? await content.wheel(input, at: scrollHit, by: delta),
                     let self, frameData?.documentID == documentID
                 else { return }
-                let containerMoved = !outcome.canceled && outcome.remaining != delta
-                if containerMoved || outcome.needsLayout { revision &+= 1 }
+                let canceled = outcome.update?.canceled == true
+                let containerMoved = !canceled && outcome.remaining != delta
+                if let update = outcome.update {
+                    apply(update, documentID: targetDoc)
+                }
+                if containerMoved { revision &+= 1 }
                 let previous = scroll
-                if !outcome.canceled { scroll(by: outcome.remaining.dy) }
-                if containerMoved || outcome.needsLayout, scroll == previous { requestFrame() }
+                if !canceled { scroll(by: outcome.remaining.dy) }
+                if containerMoved, scroll == previous { requestFrame() }
             }
             return
         }
@@ -771,10 +791,7 @@ final class Viewport: NSView, NSMenuItemValidation {
         if phase == .down {
             pressedDocumentID = hitDocumentID
             pressedViewportOrigin = hit?.viewportOrigin ?? .zero
-            pressedRange =
-                hit?.focusID.map { id in
-                    frame.programmaticFocusTargets.contains { $0.id == id && $0.isRangeInput }
-                } ?? false
+            pressedRange = hit?.focusID.map(frame.isRangeInput) ?? false
         }
         let documentID: ObjectIdentifier?
         switch phase {
@@ -886,7 +903,7 @@ final class Viewport: NSView, NSMenuItemValidation {
 
     private var focusedControl: FocusTarget? {
         guard let focusedTargetID else { return nil }
-        return frameData?.programmaticFocusTargets.first { $0.id == focusedTargetID }
+        return frameData?.focusTarget(for: focusedTargetID)
     }
 
     private var focusedListBox: ListBoxSnapshot? {
@@ -1086,19 +1103,48 @@ final class Viewport: NSView, NSMenuItemValidation {
                 active = request
                 let update = ScrollUpdate(from: frameData, to: request)
                 scrollUpdate = update
+                let usesMetal = canRenderMetal(for: request)
                 do {
-                    let drawable = drawable(for: request)
-                    let frame = try await withTaskExecutorPreference(DocumentExecutor.shared) {
-                        try await content.frame(
+                    // Run CPU layout and paint before acquiring a CAMetalDrawable so
+                    // scroll previews and animations are never starved of drawables.
+                    let prepared = try await withTaskExecutorPreference(DocumentExecutor.shared) {
+                        try await content.prepareFrame(
                             for: request,
-                            target: drawable.map(WindowTarget.init),
-                            scrolling: update
+                            scrolling: usesMetal ? update : nil
                         )
                     }
                     guard !Task.isCancelled else { return }
+                    let currentScale = Double(window?.backingScaleFactor ?? 1)
+                    guard let (preparedFrame, list) = prepared,
+                        bounds.size == request.size, currentScale == request.scale
+                    else {
+                        scrolling?.cancel()
+                        scrolling = nil
+                        scrollUpdate = nil
+                        active = nil
+                        continue
+                    }
+                    _ = update.beginRendering()
                     scrolling?.cancel()
+                    await scrolling?.value
                     scrolling = nil
-                    if let frame { present(frame, on: drawable) }
+                    guard !Task.isCancelled else { return }
+                    guard bounds.size == request.size,
+                        Double(window?.backingScaleFactor ?? 1) == request.scale
+                    else {
+                        scrollUpdate = nil
+                        active = nil
+                        continue
+                    }
+                    let drawable = usesMetal ? drawable(for: request) : nil
+                    let frame = try await content.compositor.draw(
+                        preparedFrame,
+                        list: list,
+                        target: drawable.map(WindowTarget.init),
+                        scrolling: update
+                    )
+                    guard !Task.isCancelled else { return }
+                    present(frame, on: drawable)
                 } catch {
                     guard !Task.isCancelled else { return }
                     onError(error)
@@ -1146,14 +1192,22 @@ final class Viewport: NSView, NSMenuItemValidation {
         }
     }
 
-    private func drawable(for request: FrameRequest) -> (any CAMetalDrawable)? {
-        guard let gpu else { return nil }
+    private func canRenderMetal(for request: FrameRequest) -> Bool {
+        guard gpu != nil else { return false }
         let pixels = CGSize(
             width: ceil(request.size.width * request.scale),
             height: ceil(request.size.height * request.scale)
         )
-        guard pixels.width <= RenderLimits.maximumDimension, pixels.height <= RenderLimits.maximumDimension
-        else { return nil }
+        return pixels.width <= RenderLimits.maximumDimension
+            && pixels.height <= RenderLimits.maximumDimension
+    }
+
+    private func drawable(for request: FrameRequest) -> (any CAMetalDrawable)? {
+        guard let gpu, canRenderMetal(for: request) else { return nil }
+        let pixels = CGSize(
+            width: ceil(request.size.width * request.scale),
+            height: ceil(request.size.height * request.scale)
+        )
         if gpu.drawableSize != pixels { gpu.drawableSize = pixels }
         return gpu.nextDrawable()
     }
@@ -1348,12 +1402,7 @@ final class Viewport: NSView, NSMenuItemValidation {
 
     func moveFocus(_ direction: KeyboardNavigation.FocusDirection) {
         guard let frame = frameData,
-            let target = KeyboardNavigation.nextTarget(
-                after: focusedTargetID,
-                in: frame.focusTargets,
-                direction: direction,
-                tree: frame.programmaticFocusTargets
-            )
+            let target = frame.nextFocusTarget(after: focusedTargetID, direction: direction)
         else {
             clearFocus()
             onFocusExit()
@@ -1372,7 +1421,7 @@ final class Viewport: NSView, NSMenuItemValidation {
             focusOverlay.isHidden = true
             return
         }
-        guard let target = frame.programmaticFocusTargets.first(where: { $0.id == id }) else {
+        guard let target = frame.focusTarget(for: id) else {
             if !isCurrent(frame) {
                 focusOverlay.isHidden = true
                 return
