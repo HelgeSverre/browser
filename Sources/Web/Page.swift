@@ -955,7 +955,11 @@ public final class Page {
         )
         location.windowDocument = windowDocument
         if inlineFrameContext.window == nil { activateWindow() }
-        let elements = document.descendants
+        var elements: [Node] = []
+        Node.forEachShadowIncluding([document]) { node in
+            if node !== document { elements.append(node) }
+        }
+        let documentElements = document.descendants
         document.hidesNonces = !policyHeaders.isEmpty
         if document.hidesNonces {
             for element in elements { element.hideNonce() }
@@ -1001,7 +1005,7 @@ public final class Page {
         if let viewport { hints.setViewport(viewport.size, scale: viewport.scale) }
         network.clientHints = hints
         let metadata = ClientHintMetadata.capture(
-            elements,
+            documentElements,
             isTopLevel: inlineFrameContext.ancestorURLs.isEmpty,
             isSecureContext: policy.isSecureContext
         )
@@ -1024,9 +1028,10 @@ public final class Page {
         var sheets: [ObjectIdentifier: Resources.SheetRequest] = [:]
         for node in elements {
             switch node.tag {
-            case "base" where node.namespace == .html && baseHref == nil:
+            case "base"
+            where node.namespace == .html && baseHref == nil && node.root(composed: false) === document:
                 baseHref = node["href"]
-            case "meta":
+            case "meta" where node.root(composed: false) === document:
                 if let update = metadata[ObjectIdentifier(node)], let current = discoveryPolicy.network {
                     let next = current.snapshot()
                     update.apply(to: &next.clientHints)
@@ -1074,7 +1079,7 @@ public final class Page {
                     externalSheet = styleSheet(for: node, response: response)
                 }
                 activateStyleSheet(node, externalSheet: externalSheet)
-            case "meta":
+            case "meta" where node.root(composed: false) === document:
                 metadata[ObjectIdentifier(node)]?.apply(to: &network.clientHints)
                 if let bridge {
                     bridge.policy.applyParserPolicy(node)
@@ -1851,7 +1856,10 @@ public final class Page {
     private func loadAssets(using resources: Resources, viewport: LayoutViewport?, policy: ScriptPolicy)
         async throws
     {
-        let nodes = document.descendants
+        var nodes: [Node] = []
+        Node.forEachShadowIncluding([document]) { node in
+            if node !== document { nodes.append(node) }
+        }
         let sheet = styleSheet
         let cssImages = sheet.referencedImages(in: nodes)
         let requests = loader.images

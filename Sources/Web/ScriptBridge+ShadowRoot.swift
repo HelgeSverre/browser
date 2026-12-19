@@ -79,5 +79,43 @@ extension ScriptBridge {
             }
             return try context.makeArray([])
         }
+        prototype.accessor(
+            "innerHTML",
+            get: { [weak self] receiver in
+                guard let self else { return .undefined }
+                let root = try wrappedNode(from: receiver)
+                guard root.shadowOptions != nil else { throw JSError.type("Expected a ShadowRoot") }
+                return try serializeMarkup(of: root, includingElement: false)
+            },
+            set: { [weak self] receiver, value in
+                guard let self else { return }
+                let root = try wrappedNode(from: receiver)
+                guard root.shadowOptions != nil, let host = root.documentFragmentHost else {
+                    throw JSError.type("Expected a ShadowRoot")
+                }
+                let source: String
+                if case .null = value { source = "" } else { source = try context.string(value) }
+                let fragment = parseInertHTML(source, fragmentContext: host)
+                try insertChildren([fragment], into: root, at: .replaceAll)
+            }
+        )
+        prototype.method("setHTMLUnsafe", length: 1) { [weak self] receiver, arguments in
+            guard let self else { return .undefined }
+            let root = try wrappedNode(from: receiver)
+            guard root.shadowOptions != nil, let host = root.documentFragmentHost else {
+                throw JSError.type("Expected a ShadowRoot")
+            }
+            guard let first = arguments.first else {
+                throw JSError.type("ShadowRoot.setHTMLUnsafe requires a markup string")
+            }
+            let source = try context.string(first)
+            let fragment = parseInertHTML(
+                source,
+                fragmentContext: host,
+                allowDeclarativeShadowRoots: true
+            )
+            try insertChildren([fragment], into: root, at: .replaceAll)
+            return .undefined
+        }
     }
 }

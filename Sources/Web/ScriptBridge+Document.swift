@@ -80,6 +80,22 @@ extension ScriptBridge {
     }
 
     func installDocumentPrototype(_ prototype: JSHostInterface) {
+        if case .object(let constructor) = prototype.prototype["constructor"] {
+            constructor["parseHTMLUnsafe"] = .object(
+                context.makeHostFunction("parseHTMLUnsafe", length: 1) { [weak self] arguments in
+                    guard let self else { return .undefined }
+                    guard let first = arguments.first else {
+                        throw JSError.type("Document.parseHTMLUnsafe requires a markup string")
+                    }
+                    let source = try context.string(first)
+                    return parseHTMLDocument(
+                        source,
+                        address: "about:blank",
+                        allowDeclarativeShadowRoots: true
+                    )
+                }
+            )
+        }
         installParentNodeMethods(on: prototype, for: .document)
         installTreeTraversal(on: prototype)
         prototype.method("getAnimations", length: 0) { [weak self] receiver, _ in

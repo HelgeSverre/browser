@@ -200,6 +200,179 @@ struct HTMLParserTests {
         #expect(cells.allSatisfy { $0.namespace == .html })
         #expect(cells[1].textContent == "next")
     }
+
+    @Test("attaches declarative shadow roots with options and case-insensitive modes")
+    func declarativeShadowRootModesAndOptions() throws {
+        let document = HTMLParser.parse(
+            """
+            <!doctype html>
+            <body>
+              <div id=a><template shadowrootmode="OPEN" shadowrootdelegatesfocus shadowrootclonable shadowrootserializable shadowrootslotassignment="MANUAL"><span>one</span></template><b>light</b></div>
+              <x-card id=b><template SHADOWROOTMODE="ClOsEd"><p>hidden</p></template></x-card>
+              <p id=c><template shadowrootmode="open"><div>block</div></template>tail</p>
+            </body>
+            """
+        )
+        let hostA = try #require(document.descendants.first { $0["id"] == "a" })
+        let shadowA = try #require(hostA.shadowRoot)
+        let optionsA = try #require(shadowA.shadowOptions)
+        #expect(optionsA.mode == .open)
+        #expect(optionsA.delegatesFocus)
+        #expect(optionsA.clonable)
+        #expect(optionsA.serializable)
+        #expect(optionsA.slotAssignment == .manual)
+        #expect(optionsA.declarative)
+        #expect(shadowA.documentFragmentHost === hostA)
+        #expect(shadowA.ownerDocument === document)
+        #expect(shadowA.elementChildren.map(\.tag) == ["span"])
+        #expect(shadowA.textContent == "one")
+        #expect(hostA.elementChildren.map(\.tag) == ["b"])
+
+        let hostB = try #require(document.descendants.first { $0["id"] == "b" })
+        let shadowB = try #require(hostB.shadowRoot)
+        let optionsB = try #require(shadowB.shadowOptions)
+        #expect(optionsB.mode == .closed)
+        #expect(!optionsB.delegatesFocus)
+        #expect(!optionsB.clonable)
+        #expect(!optionsB.serializable)
+        #expect(optionsB.slotAssignment == .named)
+        #expect(shadowB.textContent == "hidden")
+        #expect(hostB.children.isEmpty)
+
+        let hostC = try #require(document.descendants.first { $0["id"] == "c" })
+        let shadowC = try #require(hostC.shadowRoot)
+        #expect(shadowC.elementChildren.map(\.tag) == ["div"])
+        #expect(hostC.textContent == "tail")
+
+        let bodyHost = HTMLParser.parse(
+            "<body><template shadowrootmode=open><em>in body</em></template></body>"
+        )
+        let body = try #require(bodyHost.descendants.first { $0.tag == "body" })
+        #expect(body.shadowRoot?.textContent == "in body")
+        #expect(body.children.isEmpty)
+    }
+
+    @Test("leaves invalid, duplicate, disabled, and top-level fragment templates in light DOM")
+    func declarativeShadowRootFallbacksAndBoundaries() throws {
+        let document = HTMLParser.parse(
+            """
+            <!doctype html>
+            <template shadowrootmode="open"><i>in head</i></template>
+            <body>
+              <div id=dup><template shadowrootmode="open"><span>first</span></template><template shadowrootmode="closed"><span>second</span></template></div>
+              <div id=badmode><template shadowrootmode="invalid"><span>kept</span></template><template shadowrootmode="open"><span>attached</span></template></div>
+              <button id=btn><template shadowrootmode="open"><span>nope</span></template></button>
+              <a id=link><template shadowrootmode="open"><span>nope</span></template></a>
+              <font-face id=disallowed><template shadowrootmode="open"><span>nope</span></template></font-face>
+              <svg><foreignObject id=fo><template shadowrootmode="open"><span>nope</span></template></foreignObject></svg>
+              <div id=scope><template shadowrootmode="open"></div><span>still shadow</span></template><b id=after>light</b></div>
+              <div id=unclosed><template shadowrootmode="open"><em>eof
+            """
+        )
+        let head = try #require(document.descendants.first { $0.tag == "head" })
+        #expect(head.shadowRoot == nil)
+        #expect(head.elementChildren.map(\.tag) == ["template"])
+
+        let dup = try #require(document.descendants.first { $0["id"] == "dup" })
+        #expect(dup.shadowRoot?.textContent == "first")
+        #expect(dup.elementChildren.map(\.tag) == ["template"])
+        #expect(dup.firstElementChild?.templateContents?.textContent == "second")
+
+        let badmode = try #require(document.descendants.first { $0["id"] == "badmode" })
+        #expect(badmode.shadowRoot?.textContent == "attached")
+        #expect(badmode.elementChildren.map(\.tag) == ["template"])
+        #expect(badmode.firstElementChild?.templateContents?.textContent == "kept")
+
+        for id in ["btn", "link", "disallowed", "fo"] {
+            let host = try #require(document.descendants.first { $0["id"] == id })
+            #expect(host.shadowRoot == nil, "host \(id) must not attach shadow root")
+            #expect(host.elementChildren.map(\.tag) == ["template"])
+            #expect(host.firstElementChild?.templateContents?.textContent == "nope")
+        }
+
+        let scoped = try #require(document.descendants.first { $0["id"] == "scope" })
+        #expect(scoped.shadowRoot?.textContent == "still shadow")
+        #expect(scoped.elementChildren.map(\.tag) == ["b"])
+
+        let unclosed = try #require(document.descendants.first { $0["id"] == "unclosed" })
+        #expect(unclosed.shadowRoot?.textContent == "eof")
+        #expect(unclosed.children.isEmpty)
+
+        let disabled = HTMLParser.parse(
+            "<div><template shadowrootmode=open><span>off</span></template></div>",
+            allowDeclarativeShadowRoots: false
+        )
+        let disabledHost = try #require(disabled.descendants.first { $0.tag == "div" })
+        #expect(disabledHost.shadowRoot == nil)
+        #expect(disabledHost.elementChildren.map(\.tag) == ["template"])
+
+        let context = Node(tag: "div")
+        let inertDefault = HTMLParser.parseInert(
+            "<section><template shadowrootmode=open><span>no</span></template></section>",
+            fragmentContext: context
+        )
+        #expect(inertDefault.firstElementChild?.shadowRoot == nil)
+        #expect(inertDefault.firstElementChild?.firstElementChild?.tag == "template")
+
+        let unsafeFragment = HTMLParser.parseInert(
+            "<template shadowrootmode=open><span>top</span></template><section><template shadowrootmode=open><span>nested</span></template></section>",
+            fragmentContext: context,
+            allowDeclarativeShadowRoots: true
+        )
+        #expect(context.shadowRoot == nil)
+        #expect(unsafeFragment.elementChildren.map(\.tag) == ["template", "section"])
+        #expect(unsafeFragment.elementChildren[0].templateContents?.textContent == "top")
+        #expect(unsafeFragment.elementChildren[1].shadowRoot?.textContent == "nested")
+    }
+
+    @Test("supports nested declarative shadow hosts, inert templates, and slot assignment")
+    func nestedDeclarativeShadowRootsAndSlots() throws {
+        let document = HTMLParser.parse(
+            """
+            <div id=outer>
+              <span slot=lead>before</span>
+              <template shadowrootmode=open>
+                <slot name=lead></slot>
+                <section id=inner>
+                  <template shadowrootmode=closed>
+                    <slot></slot>
+                  </template>
+                  <em>projected</em>
+                </section>
+                <template id=inert><b>inert</b></template>
+                <slot></slot>
+              </template>
+              <span id=def>after</span>
+            </div>
+            <template id=holder>
+              <div id=inside-template><template shadowrootmode=open><u>nested in template</u></template></div>
+            </template>
+            """
+        )
+        let outer = try #require(document.descendants.first { $0["id"] == "outer" })
+        let outerShadow = try #require(outer.shadowRoot)
+        let slots = outerShadow.descendants.filter { $0.tag == "slot" }
+        #expect(slots.count == 2)
+        #expect(slots[0].assignedNodes().map(\.textContent) == ["before"])
+        #expect(slots[1].assignedNodes().contains { $0["id"] == "def" })
+
+        let inner = try #require(outerShadow.descendants.first { $0["id"] == "inner" })
+        let innerShadow = try #require(inner.shadowRoot)
+        #expect(innerShadow.shadowOptions?.mode == .closed)
+        let innerSlot = try #require(innerShadow.descendants.first { $0.tag == "slot" })
+        #expect(innerSlot.assignedNodes().contains { $0.tag == "em" })
+
+        let inert = try #require(outerShadow.descendants.first { $0["id"] == "inert" })
+        #expect(inert.templateContents?.textContent == "inert")
+
+        let holder = try #require(document.descendants.first { $0["id"] == "holder" })
+        let insideTemplate = try #require(
+            holder.templateContents?.descendants.first { $0["id"] == "inside-template" }
+        )
+        #expect(insideTemplate.shadowRoot?.textContent == "nested in template")
+        #expect(insideTemplate.shadowRoot?.ownerDocument === holder.templateContents?.ownerDocument)
+        #expect(insideTemplate.shadowRoot?.ownerDocument !== document)
+    }
 }
 
 @Test func nestedTableScope() throws {
