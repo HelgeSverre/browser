@@ -2004,10 +2004,19 @@ public final class Page {
     }
 
     private func handleInput(_ input: DocumentInput) throws -> DocumentInteraction.Result {
-        guard let scroll = input.presentedScroll, let clientGeometry else {
-            return try interaction.handle(input)
+        let result: DocumentInteraction.Result
+        if let scroll = input.presentedScroll, let clientGeometry {
+            result = try clientGeometry.withPresentedScroll(scroll) { try interaction.handle(input) }
+        } else {
+            result = try interaction.handle(input)
         }
-        return try clientGeometry.withPresentedScroll(scroll) { try interaction.handle(input) }
+        if !result.clipboardItems.isEmpty {
+            let representations = result.clipboardItems.map {
+                ClipboardRepresentation(type: $0.type, data: Data($0.value.utf8))
+            }
+            clipboard.write([ClipboardRecord(representations: representations)])
+        }
+        return result
     }
 
     private func runDocumentTask(

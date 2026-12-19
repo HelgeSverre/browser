@@ -236,6 +236,7 @@ final class ScriptBridge {
             timeline: timeline
         )
         history = ScriptHistory(location: location, context: context, events: events, now: now)
+        let clientHintPolicy = policy.network?.clientHints.policy
         let shared = WebGlobals.installShared(
             in: context,
             rectanglePrototype: rectangles.mutable,
@@ -246,8 +247,9 @@ final class ScriptBridge {
             isWindow: true,
             activation: self.windowDocument.activation,
             isSecureContext: policy.isSecureContext,
-            allowsHighEntropyValues: policy.network?.clientHints.policy?.allowsHighEntropyValues ?? true,
-            navigatorOverrides: navigatorOverrides
+            allowsHighEntropyValues: clientHintPolicy?.allowsHighEntropyValues ?? true,
+            navigatorOverrides: navigatorOverrides,
+            policyAllows: { feature in clientHintPolicy?.allowsFeature(feature) ?? true }
         )
         textEncoding = shared.textEncoding
         webAssembly = shared.webAssembly

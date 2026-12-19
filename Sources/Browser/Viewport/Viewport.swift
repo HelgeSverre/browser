@@ -50,15 +50,14 @@ final class Viewport: NSView, NSMenuItemValidation {
     var onError: (Error) -> Void = { _ in }
     /// The link under the pointer changed, or the pointer moved over it. Nil when it is over none.
     var onLinkHover: (LinkHover?) -> Void = { _ in }
-    var writeSelectionToPasteboard: (String) -> Void = { text in
-        let pasteboard = NSPasteboard.general
-        pasteboard.clearContents()
-        pasteboard.setString(text, forType: .string)
-    }
-    var readTextFromPasteboard: () -> String? = { NSPasteboard.general.string(forType: .string) }
+    private let usesSystemClipboard: Bool
+    var writeSelectionToPasteboard: ((String) -> Void)?
+    var readTextFromPasteboard: (() -> String?)?
 
     static func systemClipboard() -> ClipboardBackend {
         let customPrefix = "org.w3.web-custom-format."
+        let svgType = NSPasteboard.PasteboardType("public.svg-image")
+        let presentationStyleType = NSPasteboard.PasteboardType("org.w3.web-clipboard-presentation-style")
         return ClipboardBackend(
             read: {
                 let pasteboard = NSPasteboard.general
@@ -75,13 +74,21 @@ final class Viewport: NSView, NSMenuItemValidation {
                     if let png = item.data(forType: .png) {
                         reps.append(ClipboardRepresentation(type: "image/png", data: png))
                     }
+                    if let svg = item.data(forType: svgType) {
+                        reps.append(ClipboardRepresentation(type: "image/svg+xml", data: svg))
+                    }
                     for type in item.types where type.rawValue.hasPrefix(customPrefix) {
                         if let data = item.data(forType: type) {
                             let mime = "web " + String(type.rawValue.dropFirst(customPrefix.count))
                             reps.append(ClipboardRepresentation(type: mime, data: data))
                         }
                     }
-                    if !reps.isEmpty { records.append(ClipboardRecord(representations: reps)) }
+                    if !reps.isEmpty {
+                        let style = item.string(forType: presentationStyleType) ?? "unspecified"
+                        let validStyle =
+                            style == "inline" || style == "attachment" ? style : "unspecified"
+                        records.append(ClipboardRecord(representations: reps, presentationStyle: validStyle))
+                    }
                 }
                 return records
             },
@@ -103,6 +110,8 @@ final class Viewport: NSView, NSMenuItemValidation {
                             if item.setData(rep.data, forType: .html) { wrote = true }
                         case "image/png":
                             if item.setData(rep.data, forType: .png) { wrote = true }
+                        case "image/svg+xml":
+                            if item.setData(rep.data, forType: svgType) { wrote = true }
                         default:
                             if rep.type.hasPrefix("web ") {
                                 let pbType = NSPasteboard.PasteboardType(
@@ -112,10 +121,16 @@ final class Viewport: NSView, NSMenuItemValidation {
                             }
                         }
                     }
-                    if wrote { items.append(item) }
+                    if wrote {
+                        if record.presentationStyle != "unspecified" {
+                            item.setString(record.presentationStyle, forType: presentationStyleType)
+                        }
+                        items.append(item)
+                    }
                 }
                 if !items.isEmpty { pasteboard.writeObjects(items) }
-            }
+            },
+            changeCount: { NSPasteboard.general.changeCount }
         )
     }
     private let accessibleLists = AccessibleListBoxes()
@@ -180,9 +195,14 @@ final class Viewport: NSView, NSMenuItemValidation {
     init(
         frame: NSRect = .zero,
         session: BrowserSession = BrowserSession(),
-        clipboard: ClipboardBackend = Viewport.systemClipboard()
+        clipboard: ClipboardBackend? = nil
     ) {
-        content = Content(session: session, networkLog: networkLog, clipboard: clipboard)
+        usesSystemClipboard = clipboard == nil
+        content = Content(
+            session: session,
+            networkLog: networkLog,
+            clipboard: clipboard ?? Viewport.systemClipboard()
+        )
         super.init(frame: frame)
         NSWorkspace.shared.notificationCenter.addObserver(
             self,
@@ -334,6 +354,17 @@ final class Viewport: NSView, NSMenuItemValidation {
                                 action: .edit(edit, target: target)
                             )
                             selection = nil
+                        } else if command == .copy {
+                            if selectionDocumentID == documentID {
+                                let fallbackText = await content.selectedText(in: documentID) ?? ""
+                                input = DocumentInput(
+                                    documentID: documentID,
+                                    action: .copySelection(fallbackText: fallbackText)
+                                )
+                                selection = nil
+                            } else {
+                                continue
+                            }
                         } else {
                             if selectionDocumentID == documentID {
                                 await performSelectionCommand(command, in: documentID)
@@ -352,7 +383,15 @@ final class Viewport: NSView, NSMenuItemValidation {
                     )
                     guard !Task.isCancelled else { return }
                     guard let update else { continue }
-                    if let text = update.clipboardText { writeSelectionToPasteboard(text) }
+                    if let text = update.clipboardText {
+                        if let writeSelectionToPasteboard {
+                            writeSelectionToPasteboard(text)
+                        } else if case .copySelection = input?.action {
+                            // Page.handleInput already wrote the full MIME items to page.clipboard.
+                        } else {
+                            content.clipboard.writeText(text)
+                        }
+                    }
                     apply(update, documentID: input?.documentID)
                     guard !Task.isCancelled, update.navigation == nil else { continue }
                     if let token = event?.textUpdate, token == pendingText?.id {
@@ -741,6 +780,7 @@ final class Viewport: NSView, NSMenuItemValidation {
     }
 
     func windowDidBecomeKey() {
+        content.clipboard.pollExternalChanges()
         guard let window, let frame = frameData else { return }
         updateFocusOverlay(in: frame)
         let point = convert(window.mouseLocationOutsideOfEventStream, from: nil)
@@ -1018,10 +1058,76 @@ final class Viewport: NSView, NSMenuItemValidation {
     }
 
     @objc func paste(_ sender: Any?) {
-        guard hasPage, !inputPaused, let field = focusedTextControl, field.textInput?.editable == true,
-            let text = readTextFromPasteboard()
-        else { return }
-        enqueue(.edit(.clipboard(.paste(text)), target: field.id), documentID: focusedDocumentID)
+        guard hasPage, !inputPaused else { return }
+        if let field = focusedTextControl {
+            guard field.textInput?.editable == true else { return }
+            let entries = readClipboardEntriesForPaste()
+            guard !entries.isEmpty else { return }
+            let hasRich = entries.contains { entry in
+                switch entry {
+                case .file: true
+                case .string(let type, _): type != "text/plain"
+                }
+            }
+            let action: ClipboardAction
+            if !hasRich, entries.count == 1, case .string("text/plain", let text) = entries[0] {
+                action = .paste(text)
+            } else {
+                action = .pasteRich(entries)
+            }
+            enqueue(.edit(.clipboard(action), target: field.id), documentID: focusedDocumentID)
+        } else if let documentID = selectionDocumentID {
+            let entries = readClipboardEntriesForPaste()
+            guard !entries.isEmpty else { return }
+            enqueue(.pasteClipboard(entries), documentID: documentID)
+        }
+    }
+
+    private func readClipboardEntriesForPaste() -> [DataTransfer.Entry] {
+        let overrideText = readTextFromPasteboard?()
+        if readTextFromPasteboard != nil && usesSystemClipboard {
+            return overrideText.map { [.string(type: "text/plain", value: $0)] } ?? []
+        }
+        var entries = Self.pasteEntries(from: content.clipboard.read())
+        if let overrideText {
+            if let index = entries.firstIndex(where: {
+                if case .string("text/plain", _) = $0 { return true }
+                return false
+            }) {
+                entries[index] = .string(type: "text/plain", value: overrideText)
+            } else {
+                entries.insert(.string(type: "text/plain", value: overrideText), at: 0)
+            }
+        }
+        return entries
+    }
+
+    static func pasteEntries(from records: [ClipboardRecord]) -> [DataTransfer.Entry] {
+        var entries: [DataTransfer.Entry] = []
+        var seenStringTypes = Set<String>()
+        for record in records {
+            for rep in record.representations {
+                switch rep.type {
+                case "image/png":
+                    entries.append(
+                        .file(DataTransfer.FileItem(name: "image.png", type: "image/png", data: rep.data))
+                    )
+                case "image/svg+xml":
+                    entries.append(
+                        .file(
+                            DataTransfer.FileItem(name: "image.svg", type: "image/svg+xml", data: rep.data)
+                        )
+                    )
+                default:
+                    if seenStringTypes.insert(rep.type).inserted {
+                        entries.append(
+                            .string(type: rep.type, value: String(decoding: rep.data, as: UTF8.self))
+                        )
+                    }
+                }
+            }
+        }
+        return entries
     }
 
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
@@ -1030,7 +1136,10 @@ final class Viewport: NSView, NSMenuItemValidation {
         case #selector(copy(_:)):
             return editor?.canCopy ?? (selectionDocumentID != nil && frameData?.hasTextSelection == true)
         case #selector(cut(_:)): return editor?.editable == true && editor?.canCopy == true
-        case #selector(paste(_:)): return editor?.editable == true
+        case #selector(paste(_:)):
+            guard hasPage && !inputPaused else { return false }
+            if let editor { return editor.editable }
+            return true
         case #selector(selectAll(_:)):
             return selectionDocumentID != nil
                 || (hasPage && !inputPaused && selectionTarget(for: .selectAll) != nil)
@@ -1062,7 +1171,11 @@ final class Viewport: NSView, NSMenuItemValidation {
             }
         case .copy:
             if let text = await content.selectedText(in: documentID), !text.isEmpty, !Task.isCancelled {
-                writeSelectionToPasteboard(text)
+                if let writeSelectionToPasteboard {
+                    writeSelectionToPasteboard(text)
+                } else {
+                    content.clipboard.writeText(text)
+                }
             }
         }
     }

@@ -20,7 +20,8 @@ enum Navigator: String {
         activation: WindowActivation?,
         isSecureContext: Bool,
         allowsHighEntropyValues: Bool,
-        overrides: NavigatorOverrides? = nil
+        overrides: NavigatorOverrides? = nil,
+        policyAllows: @escaping (String) -> Bool = { _ in true }
     ) -> Installed {
         let preferred = Locale.preferredLanguages
         let languages = preferred.isEmpty ? [Locale.current.identifier(.bcp47)] : preferred
@@ -84,7 +85,11 @@ enum Navigator: String {
                 timers: timers,
                 allowsHighEntropyValues: allowsHighEntropyValues
             )
-            let permissions = ScriptPermissions.install(in: context, events: events)
+            let permissions = ScriptPermissions.install(
+                in: context,
+                events: events,
+                policyAllows: policyAllows
+            )
             attribute("permissions") { .object(permissions) }
             if isSecureContext {
                 attribute("userAgentData") { try data.get() }

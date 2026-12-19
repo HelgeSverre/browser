@@ -64,7 +64,11 @@ enum ScriptPermissions {
         }
     }
 
-    static func install(in context: JSContext, events: EventInterfaces) -> JSObject {
+    static func install(
+        in context: JSContext,
+        events: EventInterfaces,
+        policyAllows: @escaping (String) -> Bool = { _ in true }
+    ) -> JSObject {
         let statusPrototype = context.installHostInterface(
             "PermissionStatus",
             inheriting: events.targetPrototype
@@ -104,7 +108,7 @@ enum ScriptPermissions {
                             throw JSError.type("PermissionDescriptor.name is required")
                         }
                         let name = try context.string(rawName)
-                        guard let permissionState = supportedStates[name] else {
+                        guard let defaultState = supportedStates[name] else {
                             throw JSError.type(
                                 "'\(name)' is not a valid value for enumeration PermissionName"
                             )
@@ -116,6 +120,13 @@ enum ScriptPermissions {
                             } else if !userVisibleOnly.isTruthy {
                                 throw JSError.type("Push permission requires userVisibleOnly to be true")
                             }
+                        }
+
+                        let permissionState: String
+                        if (name == "clipboard-read" || name == "clipboard-write") && !policyAllows(name) {
+                            permissionState = "denied"
+                        } else {
+                            permissionState = defaultState
                         }
 
                         let statusObject = context.makeHostObject(prototype: statusPrototype)
