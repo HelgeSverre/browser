@@ -2418,7 +2418,7 @@ public final class Page {
                 bridge.processImportMap(script)
                 return true
             }
-            guard bridge.policy.allowsInlineScript(nonce: script.nonce) else {
+            guard bridge.policy.allowsInlineScript(nonce: script.nonce, source: source) else {
                 record(.scriptPolicyRejected)
                 return true
             }
@@ -2524,7 +2524,7 @@ public final class Page {
                 return
             }
         case .inline(let text):
-            guard policy.allowsInlineScript(nonce: script.nonce) else {
+            guard policy.allowsInlineScript(nonce: script.nonce, source: text) else {
                 record(.scriptPolicyRejected)
                 return
             }

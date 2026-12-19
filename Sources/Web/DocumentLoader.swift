@@ -245,7 +245,9 @@ final class DocumentModules {
         case .inline(let text):
             source = text
         }
-        guard policy.allowsInlineScript(nonce: script.nonce) else { throw BrowserSessionError.policyRejected }
+        guard policy.allowsInlineScript(nonce: script.nonce, source: source) else {
+            throw BrowserSessionError.policyRejected
+        }
         defer { nextInlineIdentity += 1 }
         let identity = "inline-module:\(nextInlineIdentity)"
         try map.register(
