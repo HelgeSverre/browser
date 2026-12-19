@@ -212,12 +212,14 @@ final class ScriptLocks: JSReferenceHolder {
 
         func releaseAll(forClient clientId: String) {
             state.withLock { state in
+                let hadPending = state.pending.contains { $0.clientId == clientId }
                 state.pending.removeAll { $0.clientId == clientId }
                 let hadHeld = state.held.contains { $0.clientId == clientId }
                 state.held.removeAll { $0.clientId == clientId }
+                state.seenClients.remove(clientId)
                 state.grantedInbox.removeValue(forKey: clientId)
                 state.brokenInbox.removeValue(forKey: clientId)
-                if hadHeld {
+                if hadPending || hadHeld {
                     _ = Self.grantEligible(in: &state, forClient: clientId)
                 }
             }
@@ -553,7 +555,25 @@ final class ScriptLocks: JSReferenceHolder {
         return .object(object)
     }
 
+    func close() {
+        pollingScheduled = false
+        for request in requests.values {
+            request.detachAbortAlgorithm()
+        }
+        requests.removeAll()
+        boundManager?.releaseAll(forClient: clientId)
+    }
+
+    private func drainInbox(manager: OriginLockManager) {
+        let outcome = manager.poll(forClient: clientId)
+        for id in outcome.broken {
+            handleBroken(requestID: id)
+        }
+        scheduleGrants(outcome.granted, manager: manager)
+    }
+
     private func invokeCallback(requestID: UInt64, granted: Bool, manager: OriginLockManager) {
+        drainInbox(manager: manager)
         guard let context, let request = requests[requestID] else { return }
         if request.isBroken {
             requests.removeValue(forKey: requestID)
@@ -571,6 +591,7 @@ final class ScriptLocks: JSReferenceHolder {
                 arguments: [lockValue]
             )
         } catch {
+            drainInbox(manager: manager)
             if request.isHeld {
                 request.isHeld = false
                 let next = manager.release(id: request.id, forClient: clientId)
@@ -585,8 +606,9 @@ final class ScriptLocks: JSReferenceHolder {
 
         do {
             try context.observePromise(callbackResult, retaining: request) {
-                [weak self, weak context] result in
-                guard let self, let context else { return }
+                [weak self, weak context, weak request] result in
+                guard let self, let context, let request else { return }
+                self.drainInbox(manager: manager)
                 if request.isHeld {
                     request.isHeld = false
                     let next = manager.release(id: request.id, forClient: self.clientId)
@@ -602,6 +624,7 @@ final class ScriptLocks: JSReferenceHolder {
                 }
             }
         } catch {
+            drainInbox(manager: manager)
             if request.isHeld {
                 request.isHeld = false
                 let next = manager.release(id: request.id, forClient: clientId)
@@ -628,100 +651,106 @@ final class ScriptLocks: JSReferenceHolder {
             interface.method("request", length: 2) { [weak context] receiver, arguments in
                 guard let context else { return .undefined }
                 let promise = try context.makePromise()
-                do {
-                    let locks = try requireLockManager(receiver)
-                    let manager = try locks.requireManager()
+                try context.withExceptionCapture { take in
+                    do {
+                        let locks = try requireLockManager(receiver)
+                        let manager = try locks.requireManager()
 
-                    guard arguments.count >= 2 else {
-                        throw JSError.type("LockManager.request requires at least 2 arguments")
-                    }
-                    let name = try context.string(arguments[0])
-                    let options: LockOptions
-                    let callbackArg: JSValue
-                    if arguments.count == 2 {
-                        options = LockOptions()
-                        callbackArg = arguments[1]
-                    } else {
-                        options = try LockOptions.parse(arguments[1], in: context)
-                        callbackArg = arguments[2]
-                    }
-                    let callback = try context.callback(from: callbackArg)
+                        guard arguments.count >= 2 else {
+                            throw JSError.type("LockManager.request requires at least 2 arguments")
+                        }
+                        let name = try context.string(arguments[0])
+                        let options: LockOptions
+                        let callbackArg: JSValue
+                        if arguments.count == 2 {
+                            options = LockOptions()
+                            callbackArg = arguments[1]
+                        } else {
+                            options = try LockOptions.parse(arguments[1], in: context)
+                            callbackArg = arguments[2]
+                        }
+                        let callback = try context.callback(from: callbackArg)
 
-                    // Web Locks §5.2 validation checks.
-                    if name.hasPrefix("-") {
-                        throw JSHostException("NotSupportedError", "Names cannot start with '-'")
-                    }
-                    if options.steal && options.ifAvailable {
-                        throw JSHostException(
-                            "NotSupportedError",
-                            "The 'steal' and 'ifAvailable' options cannot be used together"
+                        // Web Locks §5.2 validation checks.
+                        if name.hasPrefix("-") {
+                            throw JSHostException("NotSupportedError", "Names cannot start with '-'")
+                        }
+                        if options.steal && options.ifAvailable {
+                            throw JSHostException(
+                                "NotSupportedError",
+                                "The 'steal' and 'ifAvailable' options cannot be used together"
+                            )
+                        }
+                        if options.steal && options.mode != .exclusive {
+                            throw JSHostException(
+                                "NotSupportedError",
+                                "The 'steal' option may only be used with 'exclusive' mode"
+                            )
+                        }
+                        if options.signal != nil && (options.steal || options.ifAvailable) {
+                            throw JSHostException(
+                                "NotSupportedError",
+                                "The 'signal' option cannot be used with 'steal' or 'ifAvailable'"
+                            )
+                        }
+                        if let signal = options.signal, signal.aborted {
+                            let reason = try context.rejectionReason(signal.reason)
+                            try context.reject(promise, because: reason)
+                            return
+                        }
+
+                        let id = manager.allocateID()
+                        let request = ActiveRequest(
+                            id: id,
+                            name: name,
+                            mode: options.mode,
+                            promise: promise,
+                            callback: callback,
+                            callbackValue: callbackArg,
+                            signal: options.signal
                         )
-                    }
-                    if options.steal && options.mode != .exclusive {
-                        throw JSHostException(
-                            "NotSupportedError",
-                            "The 'steal' option may only be used with 'exclusive' mode"
+                        locks.requests[id] = request
+
+                        let outcome = manager.enqueue(
+                            id: id,
+                            name: name,
+                            mode: options.mode,
+                            ifAvailable: options.ifAvailable,
+                            steal: options.steal,
+                            clientId: locks.clientId
                         )
-                    }
-                    if options.signal != nil && (options.steal || options.ifAvailable) {
-                        throw JSHostException(
-                            "NotSupportedError",
-                            "The 'signal' option cannot be used with 'steal' or 'ifAvailable'"
-                        )
-                    }
-                    if let signal = options.signal, signal.aborted {
-                        let reason = try context.rejectionReason(signal.reason)
-                        try context.reject(promise, because: reason)
-                        return promise.value
-                    }
 
-                    let id = manager.allocateID()
-                    let request = ActiveRequest(
-                        id: id,
-                        name: name,
-                        mode: options.mode,
-                        promise: promise,
-                        callback: callback,
-                        callbackValue: callbackArg,
-                        signal: options.signal
-                    )
-                    locks.requests[id] = request
+                        for brokenID in outcome.brokenSameClient {
+                            locks.handleBroken(requestID: brokenID)
+                        }
 
-                    let outcome = manager.enqueue(
-                        id: id,
-                        name: name,
-                        mode: options.mode,
-                        ifAvailable: options.ifAvailable,
-                        steal: options.steal,
-                        clientId: locks.clientId
-                    )
+                        switch outcome.kind {
+                        case .grantedImmediately:
+                            request.grantDispatched = true
+                            request.isHeld = true
+                            locks.scheduleGrant(requestID: id, granted: true, manager: manager)
+                        case .unavailable:
+                            request.grantDispatched = true
+                            request.isHeld = false
+                            locks.scheduleGrant(requestID: id, granted: false, manager: manager)
+                        case .queued:
+                            if let signal = options.signal {
+                                let algorithm = LockAbortAlgorithm(locks: locks, requestID: id)
+                                request.abortAlgorithm = algorithm
+                                try signal.add(algorithm)
+                            }
+                        }
 
-                    for brokenID in outcome.brokenSameClient {
-                        locks.handleBroken(requestID: brokenID)
-                    }
-
-                    switch outcome.kind {
-                    case .grantedImmediately:
-                        request.grantDispatched = true
-                        request.isHeld = true
-                        locks.scheduleGrant(requestID: id, granted: true, manager: manager)
-                    case .unavailable:
-                        request.grantDispatched = true
-                        request.isHeld = false
-                        locks.scheduleGrant(requestID: id, granted: false, manager: manager)
-                    case .queued:
-                        if let signal = options.signal {
-                            let algorithm = LockAbortAlgorithm(locks: locks, requestID: id)
-                            request.abortAlgorithm = algorithm
-                            try signal.add(algorithm)
+                        if outcome.multiClient {
+                            locks.ensurePolling(manager: manager)
+                        }
+                    } catch {
+                        if let thrown = take() {
+                            try context.reject(promise, because: try context.rejectionReason(thrown))
+                        } else {
+                            try context.reject(promise, because: error)
                         }
                     }
-
-                    if outcome.multiClient {
-                        locks.ensurePolling(manager: manager)
-                    }
-                } catch {
-                    try context.reject(promise, because: error)
                 }
                 return promise.value
             }
@@ -765,6 +794,7 @@ final class ScriptLocks: JSReferenceHolder {
         )
         locks.ownerObject = managerObject
         managerObject.hostState = locks
+        timers.onCancelAll { [weak locks] in locks?.close() }
         return managerObject
     }
 }

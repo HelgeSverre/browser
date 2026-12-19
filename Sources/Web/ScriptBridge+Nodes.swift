@@ -153,8 +153,10 @@ extension ScriptBridge {
 
     /// WHATWG DOM §4.4 namespace lookup algorithms.
     private func installNamespaceLookups(on prototype: JSHostInterface) {
-        func normalized(_ value: JSValue?) throws -> String? {
-            guard let value else { return nil }
+        func normalized(_ arguments: [JSValue], method: String, in context: JSContext) throws -> String? {
+            guard let value = arguments.first else {
+                throw JSError.type("Node.\(method) requires 1 argument")
+            }
             switch value {
             case .null, .undefined: return nil
             default:
@@ -207,27 +209,29 @@ extension ScriptBridge {
             return nil
         }
 
-        func lookupTarget(_ receiver: JSValue) throws -> Node? {
-            if let node = try treeNode(from: receiver) { return node }
+        func lookupTarget(_ receiver: JSValue, in bridge: ScriptBridge) throws -> Node? {
+            if let node = try bridge.treeNode(from: receiver) { return node }
             return try AttributeInterfaces.ownerElement(of: receiver)
         }
 
         prototype.method("lookupNamespaceURI", length: 1) { [weak self] receiver, arguments in
             guard let self else { return .undefined }
-            let node = try lookupTarget(receiver)
-            let prefix = try normalized(arguments.first)
+            let node = try lookupTarget(receiver, in: self)
+            let prefix = try normalized(arguments, method: "lookupNamespaceURI", in: self.context)
             return locateNamespace(on: node, prefix: prefix).map(JSValue.string) ?? .null
         }
         prototype.method("lookupPrefix", length: 1) { [weak self] receiver, arguments in
             guard let self else { return .undefined }
-            let node = try lookupTarget(receiver)
-            guard let namespace = try normalized(arguments.first) else { return .null }
+            let node = try lookupTarget(receiver, in: self)
+            guard let namespace = try normalized(arguments, method: "lookupPrefix", in: self.context) else {
+                return .null
+            }
             return locatePrefix(on: node, namespace: namespace).map(JSValue.string) ?? .null
         }
         prototype.method("isDefaultNamespace", length: 1) { [weak self] receiver, arguments in
             guard let self else { return .undefined }
-            let node = try lookupTarget(receiver)
-            let namespace = try normalized(arguments.first)
+            let node = try lookupTarget(receiver, in: self)
+            let namespace = try normalized(arguments, method: "isDefaultNamespace", in: self.context)
             return .boolean(locateNamespace(on: node, prefix: nil) == namespace)
         }
     }

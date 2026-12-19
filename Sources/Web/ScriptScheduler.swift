@@ -370,8 +370,10 @@ final class ScriptScheduler {
         guard !isClosed else { return }
         let currentTime = now()
         let isDelayed = delayMilliseconds > 0
+        // Clamp to ~31 years before adding to ContinuousClock.Instant to avoid Int64 nanosecond overflow.
+        let clampedDelay = min(delayMilliseconds, 1_000_000_000_000)
         let readyAt =
-            isDelayed ? currentTime.advanced(by: .milliseconds(delayMilliseconds)) : currentTime
+            isDelayed ? currentTime.advanced(by: .milliseconds(clampedDelay)) : currentTime
         let task = ScheduledTask(
             promise: promise,
             callback: callback,

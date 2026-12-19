@@ -89,41 +89,49 @@ enum ScriptPermissions {
                 [weak context, weak events, weak statusPrototype] receiver, arguments in
                 guard let context else { return .undefined }
                 let promise = try context.makePromise()
-                do {
-                    try requirePermissions(receiver)
-                    guard let events, let statusPrototype else {
-                        throw JSError.host("Context closed")
-                    }
-                    guard case .object = arguments.first else {
-                        throw JSError.type("Permissions.query requires a permission descriptor object")
-                    }
-                    let descriptor = arguments[0]
-                    let rawName = try context.property("name", of: descriptor)
-                    if case .undefined = rawName {
-                        throw JSError.type("PermissionDescriptor.name is required")
-                    }
-                    let name = try context.string(rawName)
-                    guard let permissionState = supportedStates[name] else {
-                        throw JSError.type("'\(name)' is not a valid value for enumeration PermissionName")
-                    }
-                    if name == "push" {
-                        let userVisibleOnly = try context.property("userVisibleOnly", of: descriptor)
-                        if case .undefined = userVisibleOnly {
-                            // Omitted userVisibleOnly is accepted without error.
-                        } else if !userVisibleOnly.isTruthy {
-                            throw JSError.type("Push permission requires userVisibleOnly to be true")
+                try context.withExceptionCapture { take in
+                    do {
+                        try requirePermissions(receiver)
+                        guard let events, let statusPrototype else {
+                            throw JSError.host("Context closed")
+                        }
+                        guard case .object = arguments.first else {
+                            throw JSError.type("Permissions.query requires a permission descriptor object")
+                        }
+                        let descriptor = arguments[0]
+                        let rawName = try context.property("name", of: descriptor)
+                        if case .undefined = rawName {
+                            throw JSError.type("PermissionDescriptor.name is required")
+                        }
+                        let name = try context.string(rawName)
+                        guard let permissionState = supportedStates[name] else {
+                            throw JSError.type(
+                                "'\(name)' is not a valid value for enumeration PermissionName"
+                            )
+                        }
+                        if name == "push" {
+                            let userVisibleOnly = try context.property("userVisibleOnly", of: descriptor)
+                            if case .undefined = userVisibleOnly {
+                                // Omitted userVisibleOnly is accepted without error.
+                            } else if !userVisibleOnly.isTruthy {
+                                throw JSError.type("Push permission requires userVisibleOnly to be true")
+                            }
+                        }
+
+                        let statusObject = context.makeHostObject(prototype: statusPrototype)
+                        statusObject.hostState = StatusState(
+                            name: name,
+                            state: permissionState,
+                            events: events
+                        )
+                        try context.resolve(promise, with: .object(statusObject))
+                    } catch {
+                        if let thrown = take() {
+                            try context.reject(promise, because: try context.rejectionReason(thrown))
+                        } else {
+                            try context.reject(promise, because: error)
                         }
                     }
-
-                    let statusObject = context.makeHostObject(prototype: statusPrototype)
-                    statusObject.hostState = StatusState(
-                        name: name,
-                        state: permissionState,
-                        events: events
-                    )
-                    try context.resolve(promise, with: .object(statusObject))
-                } catch {
-                    try context.reject(promise, because: error)
                 }
                 return promise.value
             }

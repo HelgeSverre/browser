@@ -68,6 +68,7 @@ import Testing
         #expect(page.title == "true/true/21")
 
         let worker = DedicatedWorkerRuntime()
+        defer { worker.terminate() }
         let workerResult = await worker.run(
             """
             const supported = PerformanceObserver.supportedEntryTypes;

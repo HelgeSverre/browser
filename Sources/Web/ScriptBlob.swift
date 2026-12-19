@@ -1,6 +1,5 @@
 import Foundation
 import JavaScript
-import Synchronization
 
 /// File API byte snapshots shared by the Window and Worker bindings.
 final class ScriptBlob: JSImmutableClone {
@@ -235,33 +234,21 @@ final class ScriptBlob: JSImmutableClone {
 
 /// W3C File API §5 FileList host interface.
 final class ScriptFileList: JSReferenceHolder {
-    private final class Entry: @unchecked Sendable {
-        weak var context: JSContext?
-        weak var prototype: JSObject?
-
-        init(context: JSContext, prototype: JSObject) {
-            self.context = context
-            self.prototype = prototype
-        }
-    }
-
-    private static let entries = Mutex<[Entry]>([])
-    private let files: [JSObject]
+    private static let prototypeSlot = JSHostSlot("fileListPrototype")
+    private var files: [JSObject]
 
     init(_ files: [JSObject] = []) {
         self.files = files
     }
 
     func visitReferences(_ graph: inout JSReferenceGraph) {
-        for file in files { graph.link(self, to: file) }
+        files.claimStorage()
+        for file in files { graph.visit(.object(file)) }
     }
 
     @discardableResult
     static func install(in context: JSContext) -> JSObject {
-        if let existing = entries.withLock({ entries -> JSObject? in
-            entries.removeAll { $0.context == nil || $0.prototype == nil }
-            return entries.first { $0.context === context }?.prototype
-        }) {
+        if case .object(let existing) = prototypeSlot[context.globalObject] {
             return existing
         }
         let prototype = context.installHostInterface("FileList") { interface in
@@ -279,7 +266,7 @@ final class ScriptFileList: JSReferenceHolder {
             }
         }
         context.installArrayLikeIterator(on: prototype)
-        entries.withLock { $0.append(Entry(context: context, prototype: prototype)) }
+        prototypeSlot[context.globalObject] = .object(prototype)
         return prototype
     }
 

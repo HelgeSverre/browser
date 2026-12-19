@@ -813,6 +813,8 @@ final class ScriptFetches {
         pendingBeacons.removeAll()
         consumers.removeAll()
         resourceRecords.removeAll()
+        reporting?.close()
+        reporting = nil
         inbox = DocumentInbox()
         deadlines = Deadlines()
     }

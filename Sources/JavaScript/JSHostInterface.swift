@@ -289,7 +289,7 @@ extension JSContext {
 
 /// A script value held privately by a host wrapper. Like a private field,
 /// the reference participates in cycle collection even when it points back to the wrapper.
-package struct JSHostSlot {
+package struct JSHostSlot: Sendable {
     private let key: JSPrivateName
 
     package init(_ name: String) {

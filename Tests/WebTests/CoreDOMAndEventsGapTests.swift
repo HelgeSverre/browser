@@ -280,6 +280,9 @@ import Testing
                     errorName(() => Node.prototype.lookupNamespaceURI.call({}, null)) === "TypeError",
                     errorName(() => Node.prototype.lookupPrefix.call({}, A)) === "TypeError",
                     errorName(() => Node.prototype.isDefaultNamespace.call({}, HTML)) === "TypeError",
+                    errorName(() => document.lookupNamespaceURI()) === "TypeError",
+                    errorName(() => document.lookupPrefix()) === "TypeError",
+                    errorName(() => document.isDefaultNamespace()) === "TypeError",
                   ];
                   document.title = checks.every(Boolean) ? "ok" : "fail:" + checks.map((c, i) => c ? "" : i).filter(Boolean).join(",");
                 </script>

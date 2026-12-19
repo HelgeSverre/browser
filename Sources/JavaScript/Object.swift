@@ -61,7 +61,7 @@ public final class JSSymbol: Hashable, CustomStringConvertible {
 }
 
 /// A private name. Each evaluation of a class body creates its own.
-final class JSPrivateName: Hashable {
+final class JSPrivateName: Hashable, Sendable {
     let name: String
 
     init(_ name: String) { self.name = name }

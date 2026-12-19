@@ -83,13 +83,23 @@ final class ScriptTimers {
         pending.removeAll { $0.owner === owner }
     }
 
+    private var cleanupHandlers: [() -> Void] = []
+
+    func onCancelAll(_ handler: @escaping () -> Void) {
+        cleanupHandlers.append(handler)
+    }
+
     func cancelAll() {
         pending.removeAll()
         runningID = nil
         scheduler?.cancelAll()
+        let handlers = cleanupHandlers
+        cleanupHandlers.removeAll()
+        for handler in handlers { handler() }
     }
 
     func runNext(in context: JSContext) throws {
+        while pending.last?.lostOwner == true { pending.removeLast() }
         let currentTime = now()
         let timerDeadline = pending.last?.deadline
         let taskDeadline = scheduler?.nextDeadline

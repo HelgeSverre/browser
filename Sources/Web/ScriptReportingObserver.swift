@@ -185,10 +185,12 @@ final class ReportingQueue {
             let rawTypes = try context.property("types", of: options)
             let types: Set<String>?
             switch rawTypes {
-            case .undefined, .null:
+            case .undefined:
                 types = nil
             case .object:
-                types = Set(try context.iterate(rawTypes).map { try context.string($0) })
+                let list = try context.iterate(rawTypes).map { try context.string($0) }
+                // W3C Reporting API v1 §4.2: an empty types list observes all report types.
+                types = list.isEmpty ? nil : Set(list)
             default:
                 throw JSError.type("Expected a sequence of report types")
             }
@@ -211,6 +213,15 @@ final class ReportingQueue {
             added = true
         }
         if added { scheduleDelivery() }
+    }
+
+    func close() {
+        timers?.cancelTasks(for: self)
+        for (_, state) in observers { state.records.removeAll() }
+        observers.removeAll()
+        bufferedReports.removeAll()
+        insertionOrder.removeAll()
+        deliveryScheduled = false
     }
 
     func record(type: String, url: String, body: [(String, FieldValue)]?) {

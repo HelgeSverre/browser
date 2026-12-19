@@ -654,6 +654,12 @@ private final class CoordinationStubProtocol: URLProtocol, @unchecked Sendable {
             await assertRejects(navigator.permissions.query(undefined), "TypeError", "undefined descriptor");
             await assertRejects(navigator.permissions.query("geolocation"), "TypeError", "primitive descriptor");
             await assertRejects(navigator.permissions.query(), "TypeError", "missing descriptor");
+            let permThrown = null;
+            try { await navigator.permissions.query({ get name() { throw "perm-boom"; } }); } catch (e) { permThrown = e; }
+            assertEq(permThrown, "perm-boom", "permissions.query rejects asynchronously with thrown getter value");
+            let lockThrown = null;
+            try { await navigator.locks.request({ toString() { throw "lock-boom"; } }, () => {}); } catch (e) { lockThrown = e; }
+            assertEq(lockThrown, "lock-boom", "locks.request rejects asynchronously with thrown toString value");
             """,
             url: uniqueOrigin(prefix: "perms")
         )

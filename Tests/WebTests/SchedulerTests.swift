@@ -8,6 +8,23 @@ import Testing
 struct SchedulerTests {
     private static let origin = URL(string: "https://example.org/")!
 
+    private static func drainImmediate(on page: Page, session: BrowserSession) async throws {
+        while try await page.runDueTask(session: session) != nil {}
+    }
+
+    private static func drainUntilTitleChanges(
+        on page: Page,
+        session: BrowserSession,
+        timeout: Duration = .seconds(2)
+    ) async throws {
+        let deadline = ContinuousClock.now + timeout
+        while page.title == origin.absoluteString, ContinuousClock.now < deadline {
+            if try await page.runDueTask(session: session) == nil {
+                try await Task.sleep(for: .milliseconds(5))
+            }
+        }
+    }
+
     @Test func windowAndWorkerExposeInterfacesAndPrototypeChains() async throws {
         let probe = """
             (() => {
@@ -108,7 +125,7 @@ struct SchedulerTests {
         defer { page.close() }
         let session = BrowserSession()
         try await page.prepare(session: session)
-        try await page.settle(evaluating: [], for: .milliseconds(50), session: session)
+        try await Self.drainImmediate(on: page, session: session)
         #expect(page.title == "ub1,ub2,uv1,uv2,bg1,bg2")
     }
 
@@ -175,7 +192,7 @@ struct SchedulerTests {
         defer { page.close() }
         let session = BrowserSession()
         try await page.prepare(session: session)
-        try await page.settle(evaluating: [], for: .milliseconds(50), session: session)
+        try await Self.drainImmediate(on: page, session: session)
         #expect(
             page.title
                 == "ub-first,promoted,uv,fixed-bg|true:true:prioritychange:background:user-blocking:false:false:true;on:background->user-blocking|NotAllowedError|TypeError|TypeError"
@@ -230,7 +247,7 @@ struct SchedulerTests {
         defer { page.close() }
         let session = BrowserSession()
         try await page.prepare(session: session)
-        try await page.settle(evaluating: [], for: .milliseconds(50), session: session)
+        try await Self.drainImmediate(on: page, session: session)
         #expect(
             page.title
                 == "delayed:cancelled-delay:false|null:true|pre:true:false|queued:AbortError:false|running:finished:true"
@@ -320,7 +337,7 @@ struct SchedulerTests {
         defer { page.close() }
         let session = BrowserSession()
         try await page.prepare(session: session)
-        try await page.settle(evaluating: [], for: .milliseconds(50), session: session)
+        try await Self.drainImmediate(on: page, session: session)
         #expect(
             page.title
                 == "TypeError,TypeError,TypeError,TypeError,TypeError|user-visible|user-blocking|true:boom|true:false|NotAllowedError|leaf:background->user-blocking,eph:background->user-blocking,pre:background->user-blocking|leaf-task,uv-task"
@@ -384,7 +401,7 @@ struct SchedulerTests {
         defer { page.close() }
         let session = BrowserSession()
         try await page.prepare(session: session)
-        try await page.settle(evaluating: [], for: .milliseconds(150), session: session)
+        try await Self.drainUntilTitleChanges(on: page, session: session)
         #expect(
             page.title
                 == "brandP:TypeError,brandY:TypeError,cb:TypeError,huge:TypeError,inf:TypeError,nan:TypeError,neg:TypeError,negf:trunc,opt:TypeError,prio:TypeError,sig:TypeError|async:async-val,rej:rej,sync:42,throw:RangeError:bad|ub,ub-start,ub-after-yield,yield:undefined,bg,delayed"
