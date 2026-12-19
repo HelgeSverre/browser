@@ -1026,6 +1026,68 @@ struct StyleSheetTests {
         let paragraph = Node(tag: "p", attributes: ["class": "reset"])
         #expect(noUA.style(for: paragraph, inheriting: ["color": "teal"])["color"] == "teal")
     }
+
+    @Test("CSSOM serialization round-trips ::slotted, ::part, and @container rules")
+    func cssomRoundTripsSlottedPartAndContainerRules() {
+        let source = """
+            ::slotted(:is([closed], [closed="true"])) { display: none; }
+            x-widget::part(action primary):hover { color: red; }
+            @container card (min-width: 400px) {
+                .body { padding-top: 12px; }
+            }
+            """
+        let rules = StyleSheet.cssRules(in: source, viewportWidth: 800)
+        #expect(rules.count == 3)
+        #expect(rules[0].selectorText == "::slotted(:is([closed], [closed=\"true\"]))")
+        #expect(rules[1].selectorText == "x-widget::part(action primary):hover")
+        #expect(rules[2].kind == .container)
+        #expect(rules[2].containerName == "card")
+        #expect(rules[2].containerQuery == "(min-width: 400px)")
+        #expect(rules[2].children.count == 1)
+
+        // Reserializing (as CSSStyleSheet.replaceSync() does) preserves every rule for the cascade.
+        let roundTripped = rules.map(\.cssText).joined(separator: "\n")
+        let reparsed = StyleSheet(roundTripped, viewportWidth: 800)
+        let body = Node(tag: "div", attributes: ["class": "body"])
+        let wideCard = [ContainerSnapshot(names: ["card"], width: 500, height: nil)]
+        let narrowCard = [ContainerSnapshot(names: ["card"], width: 300, height: nil)]
+        #expect(reparsed.style(for: body, containers: wideCard)["padding-top"] == "12px")
+        #expect(reparsed.style(for: body, containers: narrowCard)["padding-top"] == nil)
+    }
+
+    @Test("@container queries evaluate named, range, axis-specific, and nested rules")
+    func containerQueriesEvaluateNamesRangesAndAxes() {
+        let sheet = StyleSheet(
+            """
+            .item { color: black; }
+            @container (min-width: 500px) { .item { color: green; } }
+            @container outer (height >= 300px) { .item { background-color: blue; } }
+            @container (300px <= inline-size <= 700px) {
+                .item {
+                    padding-top: 8px;
+                    @container (orientation: landscape) { margin-top: 4px; }
+                }
+            }
+            """,
+            viewportWidth: 800
+        )
+        let item = Node(tag: "div", attributes: ["class": "item"])
+        let inlineOnly = ContainerSnapshot(names: ["inner"], width: 520, height: nil)
+        let outerSize = ContainerSnapshot(names: ["outer"], width: 800, height: 400)
+
+        // Nearest inline container satisfies width/inline-size; outer size container satisfies height & orientation.
+        let style = sheet.style(for: item, containers: [inlineOnly, outerSize])
+        #expect(style["color"] == "green")
+        #expect(style["background-color"] == "blue")
+        #expect(style["padding-top"] == "8px")
+        #expect(style["margin-top"] == "4px")
+
+        // Without any size container, height and orientation queries do not match.
+        let inlineStyle = sheet.style(for: item, containers: [inlineOnly])
+        #expect(inlineStyle["color"] == "green")
+        #expect(inlineStyle["background-color"] == nil)
+        #expect(inlineStyle["margin-top"] == nil)
+    }
 }
 
 @Test func zeroWeightAndScopeOfWhere() {

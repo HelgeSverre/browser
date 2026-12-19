@@ -227,4 +227,91 @@ struct DeclarationTests {
         #expect(style["background-color"] != "red")
         #expect(style["text-wrap-mode"] != "nowrap")
     }
+
+    @Test("CSS Color 5 relative color syntax resolves channels, alpha, calc, and custom properties")
+    func relativeColorSyntax() throws {
+        let halfBlue = try #require(parseColor("rgb(from #007ac2 r g b / 0.5)"))
+        #expect(abs(halfBlue.x - 0) < 0.002)
+        #expect(abs(halfBlue.y - 122 / 255) < 0.002)
+        #expect(abs(halfBlue.z - 194 / 255) < 0.002)
+        #expect(abs(halfBlue.w - 0.5) < 0.002)
+
+        let nestedRGB = try #require(parseColor("rgb(from rgb(10, 20, 30) r g b / 20%)"))
+        #expect(abs(nestedRGB.x - 10 / 255) < 0.002)
+        #expect(abs(nestedRGB.y - 20 / 255) < 0.002)
+        #expect(abs(nestedRGB.z - 30 / 255) < 0.002)
+        #expect(abs(nestedRGB.w - 0.2) < 0.002)
+
+        // Omitting `/ alpha` preserves the origin color's alpha channel.
+        let preservedAlpha = try #require(parseColor("rgba(from rgba(10, 20, 30, 0.4) r g b)"))
+        #expect(abs(preservedAlpha.w - 0.4) < 0.002)
+
+        let calculatedRGB = try #require(
+            parseColor("rgb(from #102030 calc(r + 16) none b / calc(alpha * 0.5))")
+        )
+        #expect(abs(calculatedRGB.x - 32 / 255) < 0.002)
+        #expect(abs(calculatedRGB.y - 0) < 0.002)
+        #expect(abs(calculatedRGB.z - 48 / 255) < 0.002)
+        #expect(abs(calculatedRGB.w - 0.5) < 0.002)
+
+        let rotatedHSL = try #require(parseColor("hsl(from #ff0000 calc(h + 120) s l / 50%)"))
+        #expect(abs(rotatedHSL.x - 0) < 0.002)
+        #expect(abs(rotatedHSL.y - 1) < 0.002)
+        #expect(abs(rotatedHSL.z - 0) < 0.002)
+        #expect(abs(rotatedHSL.w - 0.5) < 0.002)
+
+        let baseOKLCH = try #require(parseColor("#007ac2"))
+        let lighterOKLCH = try #require(parseColor("oklch(from #007ac2 calc(l + 0.1) c h / 0.8)"))
+        #expect(lighterOKLCH.y > baseOKLCH.y)
+        #expect(abs(lighterOKLCH.w - 0.8) < 0.002)
+
+        let sheet = StyleSheet(
+            """
+            div {
+                --brand: #007ac2;
+                color: rgb(from var(--brand) r g b / 0.5);
+                background-color: hsla(from var(--brand) h s l / 25%);
+            }
+            """,
+            viewportWidth: 800
+        )
+        let style = sheet.style(for: Node(tag: "div"))
+        let resolvedColor = try #require(style["color"].flatMap(parseColor))
+        #expect(abs(resolvedColor.z - 194 / 255) < 0.002)
+        #expect(abs(resolvedColor.w - 0.5) < 0.002)
+        let resolvedBG = try #require(style["background-color"].flatMap(parseColor))
+        #expect(abs(resolvedBG.w - 0.25) < 0.002)
+    }
+
+    @Test("container shorthand expands container-name and container-type and validates values")
+    func containerShorthandExpansion() {
+        let sheet = StyleSheet(
+            """
+            .a { container: card / inline-size; }
+            .b { container: outer inner / size; }
+            .c { container: sidebar; }
+            .d { container: / size; container-type: invalid; }
+            """,
+            viewportWidth: 800
+        )
+        let aStyle = sheet.style(for: Node(tag: "div", attributes: ["class": "a"]))
+        #expect(aStyle["container-name"] == "card")
+        #expect(aStyle["container-type"] == "inline-size")
+
+        let bStyle = sheet.style(for: Node(tag: "div", attributes: ["class": "b"]))
+        #expect(bStyle["container-name"] == "outer inner")
+        #expect(bStyle["container-type"] == "size")
+
+        let cStyle = sheet.style(for: Node(tag: "div", attributes: ["class": "c"]))
+        #expect(cStyle["container-name"] == "sidebar")
+        #expect(cStyle["container-type"] == "normal")
+
+        let dStyle = sheet.style(for: Node(tag: "div", attributes: ["class": "d"]))
+        #expect(dStyle["container-name"] == nil)
+        #expect(dStyle["container-type"] == nil)
+
+        #expect(StyleSheet.supports("container: card / inline-size"))
+        #expect(StyleSheet.supports("container-type: size"))
+        #expect(!StyleSheet.supports("container-type: invalid"))
+    }
 }

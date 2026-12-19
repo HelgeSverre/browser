@@ -1,9 +1,12 @@
 import Foundation
 import simd
 
-/// Parses absolute `oklab()` components and converts them to the engine's
-/// gamma-encoded sRGB color representation.
+/// Parses absolute or relative `oklab()` components and converts them to the
+/// engine's gamma-encoded sRGB color representation.
 func parseOKLab(_ body: String) -> SIMD4<Float>? {
+    if let relative = parseRelativeColor(body) {
+        return evaluateRelativeOKLab(relative)
+    }
     guard let arguments = parseOKLabArguments(body),
         let lightness = oklabUnitInterval(arguments.components[0]),
         let a = oklabOpponent(arguments.components[1]),
@@ -13,9 +16,12 @@ func parseOKLab(_ body: String) -> SIMD4<Float>? {
     return oklabColor(lightness: lightness, a: a, b: b, alpha: arguments.alpha)
 }
 
-/// Parses absolute `oklch()` components and converts polar chroma and hue to
-/// the rectangular OKLab components used by the conversion matrices.
+/// Parses absolute or relative `oklch()` components and converts polar chroma
+/// and hue to the rectangular OKLab components used by the conversion matrices.
 func parseOKLCH(_ body: String) -> SIMD4<Float>? {
+    if let relative = parseRelativeColor(body) {
+        return evaluateRelativeOKLCH(relative)
+    }
     guard let arguments = parseOKLabArguments(body),
         let lightness = oklabUnitInterval(arguments.components[0]),
         let chroma = oklabChroma(arguments.components[1]),
@@ -28,6 +34,72 @@ func parseOKLCH(_ body: String) -> SIMD4<Float>? {
         a: chroma * cos(radians),
         b: chroma * sin(radians),
         alpha: arguments.alpha
+    )
+}
+
+private func evaluateRelativeOKLab(_ parts: RelativeColorParts) -> SIMD4<Float>? {
+    let origin = parts.origin
+    let lab = oklab(from: SIMD3(Double(origin.x), Double(origin.y), Double(origin.z)))
+    let channels: [String: Double] = [
+        "l": lab.x,
+        "a": lab.y,
+        "b": lab.z,
+        "alpha": Double(origin.w),
+    ]
+    guard
+        let lightness = evaluateColorChannel(parts.channels[0], channels: channels, percentageReference: 1),
+        let a = evaluateColorChannel(parts.channels[1], channels: channels, percentageReference: 0.4),
+        let b = evaluateColorChannel(parts.channels[2], channels: channels, percentageReference: 0.4)
+    else { return nil }
+    let alpha: Double
+    if let alphaToken = parts.alpha {
+        guard let evaluated = evaluateColorChannel(alphaToken, channels: channels, percentageReference: 1)
+        else { return nil }
+        alpha = min(1, max(0, evaluated))
+    } else {
+        alpha = Double(origin.w)
+    }
+    return oklabColor(lightness: min(1, max(0, lightness)), a: a, b: b, alpha: alpha)
+}
+
+private func evaluateRelativeOKLCH(_ parts: RelativeColorParts) -> SIMD4<Float>? {
+    let origin = parts.origin
+    let lab = oklab(from: SIMD3(Double(origin.x), Double(origin.y), Double(origin.z)))
+    let chroma0 = hypot(lab.y, lab.z)
+    var hue0 = chroma0 < 1e-7 ? 0 : atan2(lab.z, lab.y) * 180 / .pi
+    if hue0 < 0 { hue0 += 360 }
+    let channels: [String: Double] = [
+        "l": lab.x,
+        "c": chroma0,
+        "h": hue0,
+        "alpha": Double(origin.w),
+    ]
+    guard
+        let lightness = evaluateColorChannel(parts.channels[0], channels: channels, percentageReference: 1),
+        let chroma = evaluateColorChannel(parts.channels[1], channels: channels, percentageReference: 0.4),
+        let rawHue = evaluateColorChannel(
+            parts.channels[2],
+            channels: channels,
+            percentageReference: 0,
+            allowPercentages: false,
+            allowAngles: true
+        )
+    else { return nil }
+    let alpha: Double
+    if let alphaToken = parts.alpha {
+        guard let evaluated = evaluateColorChannel(alphaToken, channels: channels, percentageReference: 1)
+        else { return nil }
+        alpha = min(1, max(0, evaluated))
+    } else {
+        alpha = Double(origin.w)
+    }
+    let clampedChroma = max(0, chroma)
+    let radians = rawHue * .pi / 180
+    return oklabColor(
+        lightness: min(1, max(0, lightness)),
+        a: clampedChroma * cos(radians),
+        b: clampedChroma * sin(radians),
+        alpha: alpha
     )
 }
 

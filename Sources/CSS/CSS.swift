@@ -1,3 +1,4 @@
+import CoreGraphics
 import DOM
 import Foundation
 import Platform
@@ -11,6 +12,11 @@ public struct StyleSheet: Sendable {
 
     private let rules: RuleBuckets
     private let pseudoElementRules: [String: RuleBuckets]
+    private let slottedRules: RuleBuckets
+    private let slottedPseudoElementRules: [String: RuleBuckets]
+    private let partRulesByName: [String: [SelectorRule]]
+    private let partPseudoElementRules: [String: [String: [SelectorRule]]]
+    package private(set) var hasContainerQueries: Bool = false
     package let fontFaces: [FontFaceRule]
     private let registrationRules: [RegisteredPropertyRule]
     private let keyframeRules: [KeyframesRule]
@@ -18,6 +24,7 @@ public struct StyleSheet: Sendable {
     private var registeredProperties: [String: PropertyRegistration]
     package private(set) var userActions: UserActionState = []
     private var viewportWidth: Double
+    private var viewportHeight: Double?
     private var shadowSheets: [ObjectIdentifier: StyleSheet] = [:]
 
     /// Include inactive media rules and relative selectors. A later viewport
@@ -28,59 +35,136 @@ public struct StyleSheet: Sendable {
         for buckets in pseudoElementRules.values {
             buckets.forEachRule { names.formUnion($0.selector.attributeNames) }
         }
+        slottedRules.forEachRule { names.formUnion($0.selector.attributeNames) }
+        for buckets in slottedPseudoElementRules.values {
+            buckets.forEachRule { names.formUnion($0.selector.attributeNames) }
+        }
+        for list in partRulesByName.values {
+            for rule in list { names.formUnion(rule.selector.attributeNames) }
+        }
+        for byName in partPseudoElementRules.values {
+            for list in byName.values {
+                for rule in list { names.formUnion(rule.selector.attributeNames) }
+            }
+        }
         for shadow in shadowSheets.values { names.formUnion(shadow.attributeSelectorNames) }
         return names
     }
 
     /// Highlight styles are resolved during paint, outside the box cascade.
     package var hasSelectionRules: Bool {
-        pseudoElementRules["selection"] != nil || shadowSheets.values.contains(where: \.hasSelectionRules)
+        pseudoElementRules["selection"] != nil
+            || slottedPseudoElementRules["selection"] != nil
+            || partPseudoElementRules["selection"] != nil
+            || shadowSheets.values.contains(where: \.hasSelectionRules)
     }
 
     package func withShadowSheets(_ sheets: [ObjectIdentifier: StyleSheet]) -> StyleSheet {
         var result = self
         result.shadowSheets = sheets
-        for sheet in sheets.values { result.userActions.formUnion(sheet.userActions) }
+        for sheet in sheets.values {
+            result.userActions.formUnion(sheet.userActions)
+            if sheet.hasContainerQueries { result.hasContainerQueries = true }
+        }
         return result
     }
 
     /// Media queries remain attached to the parsed rules and are evaluated when
     /// computing style, so changing the viewport never reparses the stylesheet.
     public func resized(to width: Double) -> StyleSheet {
+        resized(width: width, height: viewportHeight)
+    }
+
+    public func resized(to size: CGSize) -> StyleSheet {
+        resized(width: size.width, height: size.height)
+    }
+
+    private func resized(width: Double, height: Double?) -> StyleSheet {
         var updated = self
         updated.viewportWidth = width
-        updated.shadowSheets = shadowSheets.mapValues { $0.resized(to: width) }
-        updated.registeredProperties = Self.activeRegistrations(updated.registrationRules, at: width)
-        updated.keyframes = KeyframesRule.active(keyframeRules, at: width)
+        updated.viewportHeight = height
+        updated.shadowSheets = shadowSheets.mapValues { $0.resized(width: width, height: height) }
+        updated.registeredProperties = Self.activeRegistrations(
+            updated.registrationRules,
+            at: width,
+            height: height
+        )
+        updated.keyframes = KeyframesRule.active(keyframeRules, at: width, height: height)
         return updated
     }
 
     /// Crossing a media boundary may add or remove boxes, including currently
     /// hidden elements. Between boundaries reflow can reuse the cascaded styles.
     public func mediaChanges(at width: Double) -> Bool {
-        guard width != viewportWidth else { return false }
-        if shadowSheets.values.contains(where: { $0.mediaChanges(at: width) }) { return true }
-        if registeredProperties != Self.activeRegistrations(registrationRules, at: width) { return true }
-        if keyframeRules.contains(where: { $0.media?.matches(viewportWidth) != $0.media?.matches(width) }) {
+        mediaChanges(width: width, height: viewportHeight)
+    }
+
+    public func mediaChanges(at size: CGSize) -> Bool {
+        mediaChanges(width: size.width, height: size.height)
+    }
+
+    private func mediaChanges(width: Double, height: Double?) -> Bool {
+        guard width != viewportWidth || height != viewportHeight else { return false }
+        if shadowSheets.values.contains(where: { $0.mediaChanges(width: width, height: height) }) {
+            return true
+        }
+        if registeredProperties != Self.activeRegistrations(registrationRules, at: width, height: height) {
+            return true
+        }
+        if keyframeRules.contains(where: {
+            $0.media?.matches(viewportWidth, height: viewportHeight)
+                != $0.media?.matches(width, height: height)
+        }) {
             return true
         }
         let hasMediaChange: (SelectorRule) -> Bool = { rule in
             guard let media = rule.media else { return false }
-            return media.matches(viewportWidth) != media.matches(width)
+            return media.matches(viewportWidth, height: viewportHeight)
+                != media.matches(width, height: height)
         }
         if rules.containsRule(where: hasMediaChange) { return true }
-        return pseudoElementRules.values.contains { $0.containsRule(where: hasMediaChange) }
+        if pseudoElementRules.values.contains(where: { $0.containsRule(where: hasMediaChange) }) {
+            return true
+        }
+        if slottedRules.containsRule(where: hasMediaChange) { return true }
+        if slottedPseudoElementRules.values.contains(where: { $0.containsRule(where: hasMediaChange) }) {
+            return true
+        }
+        if partRulesByName.values.contains(where: { $0.contains(where: hasMediaChange) }) { return true }
+        return partPseudoElementRules.values.contains { byName in
+            byName.values.contains { $0.contains(where: hasMediaChange) }
+        }
     }
 
     public init(_ css: String, viewportWidth: Double) {
+        self.init(css, viewportWidth: viewportWidth, viewportHeight: nil)
+    }
+
+    public init(_ css: String, viewport: CGSize) {
+        self.init(css, viewportWidth: viewport.width, viewportHeight: viewport.height)
+    }
+
+    public init(_ css: String, viewportWidth: Double, viewportHeight: Double?) {
         self.viewportWidth = viewportWidth
+        self.viewportHeight = viewportHeight
         let parsed = CSSParser(css, viewportWidth: viewportWidth).parse()
         fontFaces = parsed.fontFaces
         registrationRules = parsed.registrations
         keyframeRules = parsed.keyframes
-        keyframes = KeyframesRule.active(keyframeRules, at: viewportWidth)
-        registeredProperties = Self.activeRegistrations(parsed.registrations, at: viewportWidth)
-        (rules, pseudoElementRules) = Self.index(parsed.rules, actions: &userActions)
+        keyframes = KeyframesRule.active(keyframeRules, at: viewportWidth, height: viewportHeight)
+        registeredProperties = Self.activeRegistrations(
+            parsed.registrations,
+            at: viewportWidth,
+            height: viewportHeight
+        )
+        let indexed = Self.index(parsed.rules, actions: &userActions)
+        rules = indexed.ordinary
+        pseudoElementRules = indexed.pseudo
+        slottedRules = indexed.slotted
+        slottedPseudoElementRules = indexed.slottedPseudo
+        partRulesByName = indexed.part
+        partPseudoElementRules = indexed.partPseudo
+        hasContainerQueries = indexed.hasContainerQueries
     }
 
     /// Builds a sheet with an explicit user-agent origin. User-agent normal rules
@@ -88,18 +172,39 @@ public struct StyleSheet: Sendable {
     /// correctly replaces a default link color.
     public init(author css: String, userAgent userAgentCSS: String, viewportWidth: Double) {
         let parsed = CSSParser(css, viewportWidth: viewportWidth).parse()
-        self.init(author: parsed, userAgent: userAgentCSS, viewportWidth: viewportWidth)
+        self.init(
+            author: parsed,
+            userAgent: userAgentCSS,
+            viewportWidth: viewportWidth,
+            viewportHeight: nil
+        )
+    }
+
+    public init(author css: String, userAgent userAgentCSS: String, viewport: CGSize) {
+        let parsed = CSSParser(css, viewportWidth: viewport.width).parse()
+        self.init(
+            author: parsed,
+            userAgent: userAgentCSS,
+            viewportWidth: viewport.width,
+            viewportHeight: viewport.height
+        )
     }
 
     package init(
         authorSheets: [ParsedAuthorStyleSheet],
         userAgent userAgentCSS: String,
-        viewportWidth: Double
+        viewportWidth: Double,
+        viewportHeight: Double? = nil
     ) {
         var author = ParsedStyleSheet()
         var layers = LayerRegistry()
         for sheet in authorSheets { author += sheet.resolved(in: &layers) }
-        self.init(author: author, userAgent: userAgentCSS, viewportWidth: viewportWidth)
+        self.init(
+            author: author,
+            userAgent: userAgentCSS,
+            viewportWidth: viewportWidth,
+            viewportHeight: viewportHeight
+        )
     }
 
     private static func parsedUserAgent(_ css: String) -> ParsedStyleSheet {
@@ -113,15 +218,32 @@ public struct StyleSheet: Sendable {
         return parsed
     }
 
-    private init(author: ParsedStyleSheet, userAgent userAgentCSS: String, viewportWidth: Double) {
+    private init(
+        author: ParsedStyleSheet,
+        userAgent userAgentCSS: String,
+        viewportWidth: Double,
+        viewportHeight: Double?
+    ) {
         self.viewportWidth = viewportWidth
+        self.viewportHeight = viewportHeight
         let ua = Self.parsedUserAgent(userAgentCSS)
         fontFaces = ua.fontFaces + author.fontFaces
         registrationRules = ua.registrations + author.registrations
         keyframeRules = ua.keyframes + author.keyframes
-        keyframes = KeyframesRule.active(keyframeRules, at: viewportWidth)
-        registeredProperties = Self.activeRegistrations(registrationRules, at: viewportWidth)
-        (rules, pseudoElementRules) = Self.index(ua.rules + author.rules, actions: &userActions)
+        keyframes = KeyframesRule.active(keyframeRules, at: viewportWidth, height: viewportHeight)
+        registeredProperties = Self.activeRegistrations(
+            registrationRules,
+            at: viewportWidth,
+            height: viewportHeight
+        )
+        let indexed = Self.index(ua.rules + author.rules, actions: &userActions)
+        rules = indexed.ordinary
+        pseudoElementRules = indexed.pseudo
+        slottedRules = indexed.slotted
+        slottedPseudoElementRules = indexed.slottedPseudo
+        partRulesByName = indexed.part
+        partPseudoElementRules = indexed.partPseudo
+        hasContainerQueries = indexed.hasContainerQueries
     }
 
     package static func parseAuthorSheet(
@@ -368,7 +490,15 @@ public struct StyleSheet: Sendable {
 
     /// Returns computed textual values. Custom properties are included so a caller can inherit them.
     public func style(for node: Node, inheriting parent: [String: String] = [:]) -> [String: String] {
-        style(for: match(node), inheriting: parent)
+        style(for: match(node), inheriting: parent, containers: [])
+    }
+
+    package func style(
+        for node: Node,
+        inheriting parent: [String: String] = [:],
+        containers: [ContainerSnapshot]
+    ) -> [String: String] {
+        style(for: match(node), inheriting: parent, containers: containers)
     }
 
     /// Returns all matched multi-property CSS Animations 1 effects on `node`
@@ -437,13 +567,19 @@ public struct StyleSheet: Sendable {
     /// Selector matches depend on the DOM. Keep them separate from media
     /// conditions, which change as the same document is resized.
     public struct MatchedRules: Sendable {
+        fileprivate struct ScopedRules: Sendable {
+            let rules: [SelectorRule]
+            let contextOrder: Int
+            let fromHost: Bool
+        }
+
         fileprivate let scope: ObjectIdentifier?
         fileprivate let rules: [SelectorRule]
-        fileprivate var hostRules: [SelectorRule] = []
+        fileprivate var scopedRules: [ScopedRules] = []
         fileprivate let inline: [Declaration]
         fileprivate let presentation: [Declaration]
         package var isEmpty: Bool {
-            rules.isEmpty && hostRules.isEmpty && inline.isEmpty && presentation.isEmpty
+            rules.isEmpty && scopedRules.isEmpty && inline.isEmpty && presentation.isEmpty
         }
     }
 
@@ -451,23 +587,92 @@ public struct StyleSheet: Sendable {
     /// to this element. Generated boxes are layout artifacts, so selectors
     /// continue to match the originating DOM node.
     public func match(_ node: Node, pseudoElement: String? = nil) -> MatchedRules {
-        let root = shadowSheets.isEmpty ? nil : node.root(composed: false)
-        let scope = root.map(ObjectIdentifier.init)
+        let root = node.root(composed: false)
+        let inShadow = root.shadowOptions != nil
+        let scope = inShadow ? ObjectIdentifier(root) : nil
         let local = scope.flatMap { shadowSheets[$0] }
+        let ownRules: [SelectorRule]
+        if inShadow {
+            ownRules =
+                local?.matchedRules(
+                    for: node,
+                    pseudoElement: pseudoElement,
+                    host: root.documentFragmentHost
+                ) ?? []
+        } else {
+            ownRules = matchedRules(for: node, pseudoElement: pseudoElement, host: nil)
+        }
         var result = MatchedRules(
             scope: local == nil ? nil : scope,
-            rules: (local ?? self).matchedRules(
-                for: node,
-                pseudoElement: pseudoElement,
-                host: local == nil ? nil : root?.documentFragmentHost
-            ),
+            rules: ownRules,
             inline: pseudoElement == nil ? node.attributeList["style"].map(CSSParser.declarations) ?? [] : [],
             presentation: node.namespace == .svg && pseudoElement == nil ? svgPresentation(node) : []
         )
         // A nested component is both an element in its parent's tree and
         // the host in its own. Each tree contributes rules independently.
         if let shadow = node.shadowRoot, let inner = shadowSheets[ObjectIdentifier(shadow)] {
-            result.hostRules = inner.matchedRules(for: node, pseudoElement: pseudoElement, host: node)
+            let hostMatched = inner.matchedRules(for: node, pseudoElement: pseudoElement, host: node)
+            if !hostMatched.isEmpty {
+                result.scopedRules.append(.init(rules: hostMatched, contextOrder: 1, fromHost: true))
+            }
+        }
+        // CSS Scoping §3.2: match `::slotted()` rules from shadow trees the element is slotted into.
+        if !shadowSheets.isEmpty, node.isElement {
+            var slot = node.assignedSlot
+            var depth = 1
+            while let currentSlot = slot {
+                let slotRoot = currentSlot.root(composed: false)
+                if let slotSheet = shadowSheets[ObjectIdentifier(slotRoot)] {
+                    let matched = slotSheet.matchedSlottedRules(
+                        for: node,
+                        slot: currentSlot,
+                        pseudoElement: pseudoElement,
+                        host: slotRoot.documentFragmentHost
+                    )
+                    if !matched.isEmpty {
+                        result.scopedRules.append(
+                            .init(rules: matched, contextOrder: depth, fromHost: false)
+                        )
+                    }
+                }
+                slot = currentSlot.assignedSlot
+                depth += 1
+            }
+        }
+        // CSS Shadow Parts §2: match `::part()` rules from outer trees (including `exportparts`).
+        if inShadow, node.isElement, let partAttr = node.attributeList["part"], !partAttr.isEmpty {
+            var exposed = Set<String>()
+            forEachSelectorToken(partAttr) { exposed.insert(String($0)) }
+            var currentShadowRoot: Node? = root
+            var depth = -1
+            while !exposed.isEmpty, let shadowRoot = currentShadowRoot,
+                let host = shadowRoot.documentFragmentHost
+            {
+                let outerRoot = host.root(composed: false)
+                let outerInShadow = outerRoot.shadowOptions != nil
+                let outerSheet = outerInShadow ? shadowSheets[ObjectIdentifier(outerRoot)] : self
+                if let outerSheet {
+                    let matched = outerSheet.matchedPartRules(
+                        for: node,
+                        host: host,
+                        exposedParts: exposed,
+                        pseudoElement: pseudoElement,
+                        outerShadowHost: outerInShadow ? outerRoot.documentFragmentHost : nil
+                    )
+                    if !matched.isEmpty {
+                        result.scopedRules.append(
+                            .init(rules: matched, contextOrder: depth, fromHost: false)
+                        )
+                    }
+                }
+                if outerInShadow, let exportAttr = host.attributeList["exportparts"], !exportAttr.isEmpty {
+                    exposed = Self.mappedExportParts(exposed, exportAttr: exportAttr)
+                    currentShadowRoot = outerRoot
+                    depth -= 1
+                } else {
+                    break
+                }
+            }
         }
         return result
     }
@@ -492,6 +697,89 @@ public struct StyleSheet: Sendable {
             matches.sort { $0.sourceOrder < $1.sourceOrder }
         }
         return matches
+    }
+
+    private func matchedSlottedRules(
+        for node: Node,
+        slot: Node,
+        pseudoElement: String?,
+        host: Node?
+    ) -> [SelectorRule] {
+        let buckets: RuleBuckets
+        if let pseudoElement {
+            guard let pseudoBuckets = slottedPseudoElementRules[pseudoElement] else { return [] }
+            buckets = pseudoBuckets
+        } else {
+            buckets = slottedRules
+        }
+        guard !buckets.isEmpty else { return [] }
+        var matches: [SelectorRule] = []
+        buckets.forEachCandidate(for: node) { rule in
+            if rule.selector.matchesSlotted(node, slot: slot, shadowHost: host) {
+                matches.append(rule)
+            }
+        }
+        if matches.count > 1 {
+            matches.sort { $0.sourceOrder < $1.sourceOrder }
+        }
+        return matches
+    }
+
+    private func matchedPartRules(
+        for partElement: Node,
+        host: Node,
+        exposedParts: Set<String>,
+        pseudoElement: String?,
+        outerShadowHost: Node?
+    ) -> [SelectorRule] {
+        let byName: [String: [SelectorRule]]
+        if let pseudoElement {
+            guard let pseudoMap = partPseudoElementRules[pseudoElement] else { return [] }
+            byName = pseudoMap
+        } else {
+            byName = partRulesByName
+        }
+        guard !byName.isEmpty else { return [] }
+        var matches: [SelectorRule] = []
+        for token in exposedParts {
+            guard let candidates = byName[token] else { continue }
+            for rule in candidates
+            where rule.selector.matchesPart(
+                partElement,
+                host: host,
+                exposedParts: exposedParts,
+                outerShadowHost: outerShadowHost
+            ) {
+                matches.append(rule)
+            }
+        }
+        if matches.count > 1 {
+            matches.sort { $0.sourceOrder < $1.sourceOrder }
+        }
+        return matches
+    }
+
+    /// CSS Shadow Parts §3: maps exposed part names through a host's `exportparts`
+    /// comma-separated `ident` / `inner : outer` list.
+    private static func mappedExportParts(_ exposed: Set<String>, exportAttr: String) -> Set<String> {
+        var result = Set<String>()
+        for entry in exportAttr.split(separator: ",") {
+            let trimmed = entry.trimmingASCIIWhitespaceSlice()
+            guard !trimmed.isEmpty else { continue }
+            if let colon = trimmed.firstIndex(of: ":") {
+                let inner = String(trimmed[..<colon].trimmingASCIIWhitespaceSlice())
+                let outer = String(trimmed[trimmed.index(after: colon)...].trimmingASCIIWhitespaceSlice())
+                if !inner.isEmpty, !outer.isEmpty, exposed.contains(inner) {
+                    result.insert(outer)
+                }
+            } else {
+                let name = String(trimmed)
+                if exposed.contains(name) {
+                    result.insert(name)
+                }
+            }
+        }
+        return result
     }
 
     /// Resolve highlight colors for a DOM element after its ordinary style.
@@ -519,6 +807,8 @@ public struct StyleSheet: Sendable {
 
     private func cascadeCandidates(
         for matched: MatchedRules,
+        containers: [ContainerSnapshot] = [],
+        rootFontSize: Double = 16,
         including includes: (Declaration) -> Bool = { _ in true }
     ) -> [String: [Candidate]] {
         var candidates: [String: [Candidate]] = [:]
@@ -536,8 +826,11 @@ public struct StyleSheet: Sendable {
             ]
         }
         var sourceOrder = 0
-        func appendRules(_ rules: [SelectorRule], fromHost: Bool) {
-            for rule in rules where rule.mediaMatches(viewportWidth) {
+        func appendRules(_ rules: [SelectorRule], contextOrder: Int, fromHost: Bool) {
+            for rule in rules
+            where rule.mediaMatches(viewportWidth, height: viewportHeight)
+                && rule.containerMatches(containers, rootFontSize: rootFontSize)
+            {
                 let specificity = rule.selector.specificity
                 for declaration in rule.declarations where includes(declaration) {
                     sourceOrder += 1
@@ -549,14 +842,17 @@ public struct StyleSheet: Sendable {
                             origin: rule.origin,
                             specificity: specificity,
                             order: sourceOrder,
+                            contextOrder: contextOrder,
                             fromHost: fromHost
                         )
                     )
                 }
             }
         }
-        appendRules(matched.rules, fromHost: false)
-        appendRules(matched.hostRules, fromHost: true)
+        appendRules(matched.rules, contextOrder: 0, fromHost: false)
+        for scoped in matched.scopedRules {
+            appendRules(scoped.rules, contextOrder: scoped.contextOrder, fromHost: scoped.fromHost)
+        }
         for declaration in matched.inline where includes(declaration) {
             sourceOrder += 1
             candidates[declaration.name, default: []].append(
@@ -613,7 +909,11 @@ public struct StyleSheet: Sendable {
 
     /// Flat single-pass cascade that tracks only the winning candidate per property.
     /// Falls back to per-property history only when a `revert`/`revert-layer` or `all` declaration appears.
-    private func cascadeWinners(for matched: MatchedRules) -> (winners: [String: Candidate], hasAll: Bool) {
+    private func cascadeWinners(
+        for matched: MatchedRules,
+        containers: [ContainerSnapshot],
+        rootFontSize: Double
+    ) -> (winners: [String: Candidate], hasAll: Bool) {
         var winners: [String: Candidate] = [:]
         var needsHistory = Set<String>()
         var hasAll = false
@@ -649,8 +949,11 @@ public struct StyleSheet: Sendable {
             )
         }
         var sourceOrder = 0
-        func appendRules(_ rules: [SelectorRule], fromHost: Bool) {
-            for rule in rules where rule.mediaMatches(viewportWidth) {
+        func appendRules(_ rules: [SelectorRule], contextOrder: Int, fromHost: Bool) {
+            for rule in rules
+            where rule.mediaMatches(viewportWidth, height: viewportHeight)
+                && rule.containerMatches(containers, rootFontSize: rootFontSize)
+            {
                 let specificity = rule.selector.specificity
                 for declaration in rule.declarations {
                     sourceOrder += 1
@@ -662,14 +965,17 @@ public struct StyleSheet: Sendable {
                             origin: rule.origin,
                             specificity: specificity,
                             order: sourceOrder,
+                            contextOrder: contextOrder,
                             fromHost: fromHost
                         )
                     )
                 }
             }
         }
-        appendRules(matched.rules, fromHost: false)
-        appendRules(matched.hostRules, fromHost: true)
+        appendRules(matched.rules, contextOrder: 0, fromHost: false)
+        for scoped in matched.scopedRules {
+            appendRules(scoped.rules, contextOrder: scoped.contextOrder, fromHost: scoped.fromHost)
+        }
         for declaration in matched.inline {
             sourceOrder += 1
             record(
@@ -684,7 +990,11 @@ public struct StyleSheet: Sendable {
             )
         }
         if !hasAll && !needsHistory.isEmpty {
-            let history = cascadeCandidates(for: matched) { needsHistory.contains($0.name) }
+            let history = cascadeCandidates(
+                for: matched,
+                containers: containers,
+                rootFontSize: rootFontSize
+            ) { needsHistory.contains($0.name) }
             for name in needsHistory {
                 if let resolved = Candidate.winner(history[name] ?? []) {
                     winners[name] = resolved
@@ -768,13 +1078,35 @@ public struct StyleSheet: Sendable {
     }
 
     public func style(for matched: MatchedRules, inheriting parent: [String: String]) -> [String: String] {
+        style(for: matched, inheriting: parent, containers: [])
+    }
+
+    package func style(
+        for matched: MatchedRules,
+        inheriting parent: [String: String],
+        containers: [ContainerSnapshot],
+        rootFontSize: Double = 16
+    ) -> [String: String] {
         if let scope = matched.scope, let sheet = shadowSheets[scope] {
-            return sheet.style(for: matched, inheriting: parent)
+            return sheet.style(
+                for: matched,
+                inheriting: parent,
+                containers: containers,
+                rootFontSize: rootFontSize
+            )
         }
         var result: [String: String]
-        let (winners, hasAll) = cascadeWinners(for: matched)
+        let (winners, hasAll) = cascadeWinners(
+            for: matched,
+            containers: containers,
+            rootFontSize: rootFontSize
+        )
         if hasAll {
-            var candidates = cascadeCandidates(for: matched)
+            var candidates = cascadeCandidates(
+                for: matched,
+                containers: containers,
+                rootFontSize: rootFontSize
+            )
             if let resets = candidates.removeValue(forKey: "all") {
                 applyAll(resets, to: &candidates, inheriting: parent)
             }
@@ -877,8 +1209,68 @@ public struct StyleSheet: Sendable {
             let host = root.documentFragmentHost
             func collect(_ element: Node) {
                 sheet.forEachCandidateIncludingPseudoElements(for: element) { rule in
-                    guard !rule.selector.userActions.isEmpty, rule.mediaMatches(viewportWidth) else { return }
+                    guard !rule.selector.userActions.isEmpty,
+                        rule.mediaMatches(viewportWidth, height: viewportHeight)
+                    else { return }
                     candidates.append(.init(node: element, selector: rule.selector, host: host))
+                }
+                if element.isElement {
+                    var slot = element.assignedSlot
+                    while let currentSlot = slot {
+                        let slotRoot = currentSlot.root(composed: false)
+                        if let slotSheet = shadowSheets[ObjectIdentifier(slotRoot)] {
+                            slotSheet.forEachSlottedCandidateIncludingPseudoElements(for: element) { rule in
+                                guard !rule.selector.userActions.isEmpty,
+                                    rule.mediaMatches(viewportWidth, height: viewportHeight)
+                                else { return }
+                                candidates.append(
+                                    .init(
+                                        slottedNode: element,
+                                        slot: currentSlot,
+                                        selector: rule.selector,
+                                        host: slotRoot.documentFragmentHost
+                                    )
+                                )
+                            }
+                        }
+                        slot = currentSlot.assignedSlot
+                    }
+                    if root.shadowOptions != nil, let partAttr = element.attributeList["part"],
+                        !partAttr.isEmpty
+                    {
+                        var exposed = Set<String>()
+                        forEachSelectorToken(partAttr) { exposed.insert(String($0)) }
+                        var currentShadowRoot: Node? = root
+                        while !exposed.isEmpty, let shadowRoot = currentShadowRoot,
+                            let shadowHost = shadowRoot.documentFragmentHost
+                        {
+                            let outerRoot = shadowHost.root(composed: false)
+                            let outerInShadow = outerRoot.shadowOptions != nil
+                            let outerSheet = outerInShadow ? shadowSheets[ObjectIdentifier(outerRoot)] : self
+                            outerSheet?.forEachPartCandidateIncludingPseudoElements(for: exposed) { rule in
+                                guard !rule.selector.userActions.isEmpty,
+                                    rule.mediaMatches(viewportWidth, height: viewportHeight)
+                                else { return }
+                                candidates.append(
+                                    .init(
+                                        partElement: element,
+                                        partHost: shadowHost,
+                                        exposedParts: exposed,
+                                        selector: rule.selector,
+                                        outerShadowHost: outerInShadow ? outerRoot.documentFragmentHost : nil
+                                    )
+                                )
+                            }
+                            if outerInShadow, let exportAttr = shadowHost.attributeList["exportparts"],
+                                !exportAttr.isEmpty
+                            {
+                                exposed = Self.mappedExportParts(exposed, exportAttr: exportAttr)
+                                currentShadowRoot = outerRoot
+                            } else {
+                                break
+                            }
+                        }
+                    }
                 }
             }
             if let host { collect(host) }
@@ -892,14 +1284,24 @@ public struct StyleSheet: Sendable {
         return UserActionMatcher(candidates)
     }
 
+    private struct IndexedRules {
+        var ordinary = RuleBuckets()
+        var pseudo: [String: RuleBuckets] = [:]
+        var slotted = RuleBuckets()
+        var slottedPseudo: [String: RuleBuckets] = [:]
+        var part: [String: [SelectorRule]] = [:]
+        var partPseudo: [String: [String: [SelectorRule]]] = [:]
+        var hasContainerQueries = false
+    }
+
     private static func index(
         _ parsed: [Rule],
         actions: inout UserActionState
-    ) -> (ordinary: RuleBuckets, pseudo: [String: RuleBuckets]) {
-        var ordinary = RuleBuckets()
-        var pseudo: [String: RuleBuckets] = [:]
+    ) -> IndexedRules {
+        var result = IndexedRules()
         var sourceOrder = 0
         for rule in parsed {
+            if !rule.containers.isEmpty { result.hasContainerQueries = true }
             for selector in rule.selectors {
                 actions.formUnion(selector.userActions)
                 sourceOrder += 1
@@ -908,25 +1310,41 @@ public struct StyleSheet: Sendable {
                     declarations: rule.declarations,
                     layer: rule.layer,
                     media: rule.media,
+                    containers: rule.containers,
                     origin: rule.origin,
                     sourceOrder: sourceOrder
                 )
-                if let pseudoElement = selector.pseudoElement {
-                    pseudo[pseudoElement, default: RuleBuckets()].append(selectorRule)
+                if selector.isSlotted {
+                    if let pseudoElement = selector.pseudoElement {
+                        result.slottedPseudo[pseudoElement, default: RuleBuckets()].append(selectorRule)
+                    } else {
+                        result.slotted.append(selectorRule)
+                    }
+                } else if let partSelector = selector.partSelector, let firstName = partSelector.names.first {
+                    if let pseudoElement = selector.pseudoElement {
+                        result.partPseudo[pseudoElement, default: [:]][firstName, default: []].append(
+                            selectorRule
+                        )
+                    } else {
+                        result.part[firstName, default: []].append(selectorRule)
+                    }
+                } else if let pseudoElement = selector.pseudoElement {
+                    result.pseudo[pseudoElement, default: RuleBuckets()].append(selectorRule)
                 } else {
-                    ordinary.append(selectorRule)
+                    result.ordinary.append(selectorRule)
                 }
             }
         }
-        return (ordinary, pseudo)
+        return result
     }
 
     private static func activeRegistrations(
         _ rules: [RegisteredPropertyRule],
-        at width: Double
+        at width: Double,
+        height: Double? = nil
     ) -> [String: PropertyRegistration] {
         rules.reduce(into: [:]) { registrations, rule in
-            if rule.mediaMatches(width) { registrations[rule.name] = rule.registration }
+            if rule.mediaMatches(width, height: height) { registrations[rule.name] = rule.registration }
         }
     }
 
@@ -934,6 +1352,32 @@ public struct StyleSheet: Sendable {
         rules.forEachCandidate(for: node, visit)
         for buckets in pseudoElementRules.values {
             buckets.forEachCandidate(for: node, visit)
+        }
+    }
+
+    private func forEachSlottedCandidateIncludingPseudoElements(
+        for node: Node,
+        _ visit: (SelectorRule) -> Void
+    ) {
+        slottedRules.forEachCandidate(for: node, visit)
+        for buckets in slottedPseudoElementRules.values {
+            buckets.forEachCandidate(for: node, visit)
+        }
+    }
+
+    private func forEachPartCandidateIncludingPseudoElements(
+        for exposed: Set<String>,
+        _ visit: (SelectorRule) -> Void
+    ) {
+        for token in exposed {
+            if let list = partRulesByName[token] {
+                for rule in list { visit(rule) }
+            }
+            for byName in partPseudoElementRules.values {
+                if let list = byName[token] {
+                    for rule in list { visit(rule) }
+                }
+            }
         }
     }
 }
@@ -992,18 +1436,71 @@ private struct RuleBuckets: Sendable {
 
 package struct UserActionMatcher {
     fileprivate struct Candidate {
+        enum Kind {
+            case originating(host: Node?)
+            case slotted(slot: Node, host: Node?)
+            case part(partHost: Node, exposedParts: Set<String>, outerShadowHost: Node?)
+        }
+
         let node: Node
         let selector: Selector
-        let host: Node?
+        let kind: Kind
         let actions: UserActionState
         var matches: Bool
 
         init(node: Node, selector: Selector, host: Node?) {
             self.node = node
             self.selector = selector
-            self.host = host
+            self.kind = .originating(host: host)
             actions = selector.userActions
             matches = selector.matchesOriginating(node, shadowHost: host)
+        }
+
+        init(slottedNode: Node, slot: Node, selector: Selector, host: Node?) {
+            self.node = slottedNode
+            self.selector = selector
+            self.kind = .slotted(slot: slot, host: host)
+            actions = selector.userActions
+            matches = selector.matchesSlotted(slottedNode, slot: slot, shadowHost: host)
+        }
+
+        init(
+            partElement: Node,
+            partHost: Node,
+            exposedParts: Set<String>,
+            selector: Selector,
+            outerShadowHost: Node?
+        ) {
+            self.node = partElement
+            self.selector = selector
+            self.kind = .part(
+                partHost: partHost,
+                exposedParts: exposedParts,
+                outerShadowHost: outerShadowHost
+            )
+            actions = selector.userActions
+            matches = selector.matchesPart(
+                partElement,
+                host: partHost,
+                exposedParts: exposedParts,
+                outerShadowHost: outerShadowHost
+            )
+        }
+
+        func evaluate() -> Bool {
+            switch kind {
+            case .originating(let host):
+                selector.matchesOriginating(node, shadowHost: host)
+            case .slotted(let slot, let host):
+                selector.matchesSlotted(node, slot: slot, shadowHost: host)
+            case .part(let partHost, let exposedParts, let outerShadowHost):
+                selector.matchesPart(
+                    node,
+                    host: partHost,
+                    exposedParts: exposedParts,
+                    outerShadowHost: outerShadowHost
+                )
+            }
         }
     }
 
@@ -1020,8 +1517,7 @@ package struct UserActionMatcher {
         guard !actions.isDisjoint(with: changes) else { return [] }
         var changed: [Node] = []
         for index in candidates.indices where !candidates[index].actions.isDisjoint(with: changes) {
-            let candidate = candidates[index]
-            let matches = candidate.selector.matchesOriginating(candidate.node, shadowHost: candidate.host)
+            let matches = candidates[index].evaluate()
             if matches != candidates[index].matches { changed.append(candidates[index].node) }
             candidates[index].matches = matches
         }
@@ -1166,8 +1662,11 @@ struct Rule: Sendable {
     let declarations: [Declaration]
     var layer: Layer
     let media: MediaQuery?
+    let containers: [ContainerQuery]
     let origin: Origin
-    func mediaMatches(_ width: Double) -> Bool { media?.matches(width) ?? true }
+    func mediaMatches(_ width: Double, height: Double? = nil) -> Bool {
+        media?.matches(width, height: height) ?? true
+    }
 }
 
 struct RegisteredPropertyRule: Sendable {
@@ -1175,7 +1674,9 @@ struct RegisteredPropertyRule: Sendable {
     let registration: PropertyRegistration
     let media: MediaQuery?
 
-    func mediaMatches(_ width: Double) -> Bool { media?.matches(width) ?? true }
+    func mediaMatches(_ width: Double, height: Double? = nil) -> Bool {
+        media?.matches(width, height: height) ?? true
+    }
 }
 
 struct ParsedStyleSheet: Sendable {
@@ -1237,9 +1738,17 @@ private struct SelectorRule: Sendable {
     let declarations: [Declaration]
     let layer: Layer
     let media: MediaQuery?
+    let containers: [ContainerQuery]
     let origin: Origin
     let sourceOrder: Int
-    func mediaMatches(_ width: Double) -> Bool { media?.matches(width) ?? true }
+    func mediaMatches(_ width: Double, height: Double? = nil) -> Bool {
+        media?.matches(width, height: height) ?? true
+    }
+    func containerMatches(_ snapshots: [ContainerSnapshot], rootFontSize: Double) -> Bool {
+        if containers.isEmpty { return true }
+        guard !snapshots.isEmpty else { return false }
+        return containers.allSatisfy { $0.matches(in: snapshots, rootFontSize: rootFontSize) }
+    }
 }
 
 enum Origin: Int, Sendable { case userAgent, presentation, author }
@@ -1251,6 +1760,7 @@ private struct Candidate {
     let origin: Origin
     let specificity: Int
     let order: Int
+    var contextOrder = 0
     var fromHost = false
 
     static func winner(_ candidates: [Candidate]) -> Candidate? {
@@ -1265,7 +1775,9 @@ private struct Candidate {
                 remaining.removeAll {
                     // The outer context falls between the inner context's
                     // normal and important layers, never the reverse.
-                    if $0.origin == winner.origin, $0.fromHost != winner.fromHost { return winner.fromHost }
+                    if $0.origin == winner.origin, $0.contextOrder != winner.contextOrder {
+                        return winner.contextOrder > $0.contextOrder
+                    }
                     if winner.inline { return $0.inline }
                     return $0.important || ($0.origin == winner.origin && $0.layer >= winner.layer)
                 }
@@ -1284,7 +1796,9 @@ private struct Candidate {
         }
         // CSS Cascade §6.1. Encapsulation context precedes inline style,
         // layers and specificity. Inner declarations win only when important.
-        if fromHost != other.fromHost { return important ? !fromHost : fromHost }
+        if contextOrder != other.contextOrder {
+            return important ? contextOrder < other.contextOrder : contextOrder > other.contextOrder
+        }
         if inline != other.inline { return !inline && other.inline }
         // Important declarations reverse layer precedence. Unlayered normal declarations come last.
         if layer != other.layer { return important ? layer > other.layer : layer < other.layer }

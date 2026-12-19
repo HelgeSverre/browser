@@ -248,10 +248,17 @@ enum RuleBucketKey: Hashable, Sendable {
     case tag(String)
 }
 
+struct PartSelector: Sendable {
+    let names: [String]
+    fileprivate var conditions: [Condition] = []
+}
+
 /// Compile selectors once. A restyle only checks the predicates and relationships
 /// against tree nodes, without reparsing pseudo-classes or attribute expressions.
 struct Selector: Sendable {
     private let components: [Compound]
+    private let slottedCompound: Compound?
+    let partSelector: PartSelector?
     fileprivate var canMatchHost: Bool { components.last?.canMatchHost == true }
     private var isValid: Bool { !components.isEmpty }
     let specificity: Int
@@ -259,6 +266,8 @@ struct Selector: Sendable {
     let pseudoElement: String?
     let userActions: UserActionState
     let attributeNames: Set<String>
+    var isSlotted: Bool { slottedCompound != nil }
+    var isPart: Bool { partSelector != nil }
 
     init(_ source: String) { self.init(source, depth: 0) }
 
@@ -331,15 +340,17 @@ struct Selector: Sendable {
         )
         let parts = parser.parse(relative: relative)
         components = parts
+        slottedCompound = parser.slottedCompound
+        partSelector = parser.partSelector
         pseudoElement = parser.pseudoElement
         userActions = parser.userActions
         attributeNames = parser.attributeNames
-        bucketKey = parts.last?.bucketKey ?? .universal
+        bucketKey = parser.slottedCompound?.bucketKey ?? parts.last?.bucketKey ?? .universal
         specificity = parts.reduce(0) { addingSpecificity($0, $1.specificity) }
     }
 
     func matches(_ node: Node, scope: Node? = nil) -> Bool {
-        guard pseudoElement == nil else { return false }
+        guard pseudoElement == nil, slottedCompound == nil, partSelector == nil else { return false }
         return matchesOriginating(node, scope: scope)
     }
 
@@ -347,6 +358,39 @@ struct Selector: Sendable {
         guard !components.isEmpty else { return false }
         var context = MatchContext(scope: scope, shadowHost: shadowHost)
         return matches(node, context: &context)
+    }
+
+    /// CSS Scoping §3.2: `::slotted(<compound-selector>)` matches a light-DOM
+    /// element assigned to a `<slot>` matching the preceding selector in the
+    /// shadow tree, where the slotted element matches the compound argument.
+    func matchesSlotted(_ node: Node, slot: Node, shadowHost: Node?) -> Bool {
+        guard let slottedCompound, slot.namespace == .html, slot.tag == "slot" else { return false }
+        var lightContext = MatchContext(scope: nil, shadowHost: nil)
+        guard slottedCompound.matches(node, context: &lightContext) else { return false }
+        return matchesOriginating(slot, shadowHost: shadowHost)
+    }
+
+    /// CSS Shadow Parts §2: `::part(<ident>+)` matches an element inside a
+    /// shadow tree whose exposed part tokens include every listed identifier,
+    /// whose shadow host matches the preceding selector in the outer tree, and
+    /// which satisfies any trailing pseudo-class conditions.
+    func matchesPart(
+        _ partElement: Node,
+        host: Node,
+        exposedParts: Set<String>,
+        outerShadowHost: Node?
+    ) -> Bool {
+        guard let partSelector, partSelector.names.allSatisfy({ exposedParts.contains($0) }) else {
+            return false
+        }
+        guard matchesOriginating(host, shadowHost: outerShadowHost) else { return false }
+        if !partSelector.conditions.isEmpty {
+            var partContext = MatchContext(scope: nil, shadowHost: nil)
+            for condition in partSelector.conditions {
+                if !condition.matches(partElement, context: &partContext) { return false }
+            }
+        }
+        return true
     }
 
     // Zero-allocation single-candidate fast path; spills to deduplicated BFS
@@ -606,6 +650,7 @@ private enum Condition: Sendable {
     case alternatives([Selector], negated: Bool)
     case has([Selector])
     case nth(Int64, Int64, reversed: Bool, sameType: Bool)
+    case dir(String)
     case pseudo(String)
     case never
 
@@ -663,6 +708,9 @@ private enum Condition: Sendable {
             let divisor = Int64(magnitude)
             guard positiveRemainder(n, divisor) == positiveRemainder(b, divisor) else { return false }
             return a > 0 ? n >= b : n <= b
+        case .dir(let expected):
+            guard expected == "ltr" || expected == "rtl" else { return false }
+            return htmlDirectionality(of: node) == expected
         case .pseudo(let name):
             switch name {
             case "scope":
@@ -712,6 +760,8 @@ private struct SelectorParser {
     let parents: [Selector]?
     var index = 0
     var pseudoElement: String?
+    var slottedCompound: Compound?
+    var partSelector: PartSelector?
     var userActions: UserActionState = []
     var attributeNames = Set<String>()
     var next: Character? { index < input.count ? input[index] : nil }
@@ -768,6 +818,8 @@ private struct SelectorParser {
             let hasType = index != start
             while let char = next, ".#[:&".contains(char) {
                 guard pseudoElement == nil else { return [] }
+                if slottedCompound != nil && char != ":" { return [] }
+                if partSelector != nil && char != ":" { return [] }
                 index += 1
                 switch char {
                 case ".":
@@ -791,11 +843,64 @@ private struct SelectorParser {
                     let colon = index - 1
                     let pseudoElement = take(":")
                     guard let name = identifier()?.lowercased() else { return [] }
-                    if pseudoElement || legacyPseudoElements.contains(name) {
+                    if pseudoElement && (name == "slotted" || name == "part") {
+                        guard depth == 0, slottedCompound == nil, partSelector == nil, take("("),
+                            let argument = argument()
+                        else { return [] }
+                        if name == "slotted" {
+                            var nested = SelectorParser(
+                                input: Array(argument),
+                                depth: depth + 1,
+                                allowsHas: allowsHas,
+                                parents: parents,
+                                serialized: serialized != nil ? "" : nil
+                            )
+                            let nestedParts = nested.parse(relative: false)
+                            guard nestedParts.count == 1, nested.pseudoElement == nil,
+                                nested.slottedCompound == nil, nested.partSelector == nil
+                            else { return [] }
+                            slottedCompound = nestedParts[0]
+                            userActions.formUnion(nested.userActions)
+                            attributeNames.formUnion(nested.attributeNames)
+                            attributeNames.insert("slot")
+                            attributeNames.insert("name")
+                            part.addSpecificity(addingSpecificity(1, nestedParts[0].specificity))
+                            if let nestedText = nested.serialized {
+                                serialized?.append(contentsOf: input[verbatim..<colon])
+                                serialized?.append("::slotted(\(nestedText))")
+                                verbatim = index
+                            }
+                        } else {
+                            var argParser = SelectorParser(
+                                input: Array(argument),
+                                depth: depth + 1,
+                                allowsHas: false
+                            )
+                            var names: [String] = []
+                            argParser.skipWhitespace()
+                            while argParser.next != nil {
+                                guard let ident = argParser.identifier() else { return [] }
+                                names.append(ident)
+                                argParser.skipWhitespace()
+                            }
+                            guard !names.isEmpty else { return [] }
+                            partSelector = PartSelector(names: names)
+                            attributeNames.insert("part")
+                            attributeNames.insert("exportparts")
+                            part.addSpecificity(1)
+                        }
+                    } else if pseudoElement || legacyPseudoElements.contains(name) {
                         guard depth == 0, pseudoElements.contains(name), next != "("
                         else { return [] }
                         self.pseudoElement = name
                         part.addSpecificity(1)
+                    } else if slottedCompound != nil {
+                        // CSS Scoping §3.2: only tree-abiding pseudo-elements may follow ::slotted().
+                        return []
+                    } else if partSelector != nil {
+                        guard let (condition, spec) = parsePartPseudoClass(name: name) else { return [] }
+                        partSelector?.conditions.append(condition)
+                        part.addSpecificity(spec)
                     } else if take("(") {
                         guard let argument = argument() else { return [] }
                         if ["not", "is", "where"].contains(name) {
@@ -842,7 +947,12 @@ private struct SelectorParser {
                             includeDependencies(of: list)
                             part.conditions.append(.has(list))
                             part.addSpecificity(list.lazy.map(\.specificity).max() ?? 0)
-                        } else if ["lang", "dir", "state", "nth-col", "nth-last-col"].contains(name) {
+                        } else if name == "dir" {
+                            guard let direction = parseDirArgument(argument) else { return [] }
+                            attributeNames.insert("dir")
+                            part.conditions.append(.dir(direction))
+                            part.addSpecificity(100)
+                        } else if ["lang", "state", "nth-col", "nth-last-col"].contains(name) {
                             guard !argument.trimmingASCIIWhitespaceSlice().isEmpty else {
                                 return []
                             }
@@ -901,7 +1011,9 @@ private struct SelectorParser {
             skipWhitespace()
             // A pseudo-element terminates a selector. It cannot be followed
             // by another compound selector or predicate.
-            if pseudoElement != nil, next != nil { return [] }
+            if pseudoElement != nil || slottedCompound != nil || partSelector != nil, next != nil {
+                return []
+            }
             if let combinator = next, ">+~".contains(combinator) {
                 relation = combinator
                 index += 1
@@ -1075,7 +1187,117 @@ private struct SelectorParser {
         return quote == nil ? String(input[start..<index]) : nil
     }
 
+    private func parseDirArgument(_ argument: String) -> String? {
+        var parser = SelectorParser(input: Array(argument), depth: depth + 1, allowsHas: false)
+        parser.skipWhitespace()
+        guard let ident = parser.identifier() else { return nil }
+        parser.skipWhitespace()
+        guard parser.next == nil else { return nil }
+        return ident.asciiLowercased
+    }
+
+    /// CSS Shadow Parts §2.1: state and user-action pseudo-classes may follow
+    /// `::part(...)`, while tree-structural pseudo-classes are rejected.
+    private mutating func parsePartPseudoClass(name: String) -> (Condition, Int)? {
+        if take("(") {
+            guard let argument = argument() else { return nil }
+            switch name {
+            case "dir":
+                guard let direction = parseDirArgument(argument) else { return nil }
+                attributeNames.insert("dir")
+                return (.dir(direction), 100)
+            case "lang", "state":
+                guard !argument.trimmingASCIIWhitespaceSlice().isEmpty else { return nil }
+                return (.never, 100)
+            case "not", "is", "where":
+                let list = Selector.list(
+                    argument,
+                    forgiving: name != "not",
+                    depth: depth + 1,
+                    allowsHas: false,
+                    parents: parents
+                )
+                guard name != "not" || !list.isEmpty else { return nil }
+                includeDependencies(of: list)
+                let spec = name == "where" ? 0 : (list.lazy.map(\.specificity).max() ?? 0)
+                return (.alternatives(list, negated: name == "not"), spec)
+            default:
+                return nil
+            }
+        }
+        if let action = userActionClasses[name] {
+            userActions.formUnion(action)
+            return (.action(action), 100)
+        }
+        guard pseudoClasses.contains(name), !partDisallowedPseudoClasses.contains(name) else { return nil }
+        return (.pseudo(name), 100)
+    }
 }
+
+/// HTML Living Standard §3.2.6.5: directionality is determined by the nearest
+/// ancestor (crossing shadow boundaries via the flat tree) with an explicit
+/// `dir="ltr"` / `"rtl"` / `"auto"`, defaulting to `"ltr"` at the document root.
+private func htmlDirectionality(of node: Node) -> String {
+    var current: Node? = node
+    while let element = current, element.isElement {
+        if let raw = element.attributeList["dir"]?.asciiLowercased {
+            if raw == "ltr" || raw == "rtl" { return raw }
+            if raw == "auto" { return autoDirectionality(of: element) }
+        } else if element.namespace == .html {
+            if element.tag == "bdi" { return autoDirectionality(of: element) }
+            if element.tag == "input", element.attributeList["type"]?.asciiLowercased == "tel" {
+                return "ltr"
+            }
+        }
+        let next = element.flatTreeParent ?? element.parent
+        guard let next, next.tag != "#document" else { break }
+        current = next
+    }
+    return "ltr"
+}
+
+private func autoDirectionality(of root: Node) -> String {
+    var stack = Array(root.children.reversed())
+    while let node = stack.popLast() {
+        if node.isText {
+            for scalar in node.data.unicodeScalars {
+                if let direction = strongBidiDirection(scalar) { return direction }
+            }
+        } else if node.isElement {
+            if node.namespace == .html,
+                ["bdi", "script", "style", "textarea"].contains(node.tag)
+            {
+                continue
+            }
+            if let dir = node.attributeList["dir"]?.asciiLowercased,
+                dir == "ltr" || dir == "rtl" || dir == "auto"
+            {
+                continue
+            }
+            for child in node.children.reversed() { stack.append(child) }
+        }
+    }
+    return "ltr"
+}
+
+private func strongBidiDirection(_ scalar: Unicode.Scalar) -> String? {
+    let v = scalar.value
+    switch v {
+    case 0x0590...0x08FF, 0xFB1D...0xFDFF, 0xFE70...0xFEFC, 0x200F, 0x061C, 0x10800...0x10FFF,
+        0x1E800...0x1EFFF:
+        return "rtl"
+    case 0x0041...0x005A, 0x0061...0x007A, 0x00C0...0x02B8, 0x0370...0x058F, 0x0900...0x1FFF,
+        0x200E, 0x2C00...0x2DFF, 0x3040...0x30FF, 0x3400...0x9FFF, 0xAC00...0xD7AF, 0xF900...0xFAFF:
+        return "ltr"
+    default:
+        return nil
+    }
+}
+
+private let partDisallowedPseudoClasses: Set<String> = [
+    "empty", "first-child", "first-of-type", "last-child", "last-of-type",
+    "only-child", "only-of-type", "root", "scope",
+]
 
 private let userActionClasses: [String: UserActionState] = [
     "hover": .hover, "active": .active, "focus": .focus,

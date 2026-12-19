@@ -23,9 +23,9 @@ package final class PreparedLayout {
     ) {
         engine = Engine(
             viewport: viewport,
-            sheet: sheet.resized(to: viewport.width),
+            sheet: sheet.resized(to: viewport),
             images: images,
-            fonts: FontBook(sources: fontSources, viewportWidth: viewport.width),
+            fonts: FontBook(sources: fontSources, viewport: viewport),
             scale: scale,
             scrollOffsets: scrollOffsets
         )
@@ -56,7 +56,7 @@ package final class PreparedLayout {
     /// A download can narrow the advertised range or fail to decode. Refresh
     /// affected cascades before looking for the next candidate.
     package func updateFonts(_ sources: [FontSource]) {
-        engine.fonts = FontBook(sources: sources, viewportWidth: engine.viewport.width)
+        engine.fonts = FontBook(sources: sources, viewport: engine.viewport)
         var selects: [Box] = []
         root.visitStyleTree { box in
             if box.fontCascade.hasPendingFaces { box.refreshFonts(using: engine.fonts) }

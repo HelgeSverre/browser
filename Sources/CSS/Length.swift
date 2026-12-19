@@ -11,12 +11,23 @@ package struct CSSLength {
     private let viewport: CGSize
     private let rootFontSize: Double
     private let zeroAdvance: Double?
+    private let containerWidth: Double?
+    private let containerHeight: Double?
 
-    package init(fontSize: Double, viewport: CGSize, rootFontSize: Double = 16, zeroAdvance: Double? = nil) {
+    package init(
+        fontSize: Double,
+        viewport: CGSize,
+        rootFontSize: Double = 16,
+        zeroAdvance: Double? = nil,
+        containerWidth: Double? = nil,
+        containerHeight: Double? = nil
+    ) {
         self.fontSize = fontSize
         self.viewport = viewport
         self.rootFontSize = rootFontSize
         self.zeroAdvance = zeroAdvance
+        self.containerWidth = containerWidth
+        self.containerHeight = containerHeight
     }
 
     package enum Value: Equatable {
@@ -113,6 +124,18 @@ package struct CSSLength {
             return .length(value * min(viewport.width, viewport.height) / 100)
         case "vmax", "svmax", "lvmax", "dvmax":
             return .length(value * max(viewport.width, viewport.height) / 100)
+        case "cqw", "cqi":
+            return .length(value * (containerWidth ?? viewport.width) / 100)
+        case "cqh", "cqb":
+            return .length(value * (containerHeight ?? viewport.height) / 100)
+        case "cqmin":
+            return .length(
+                value * min(containerWidth ?? viewport.width, containerHeight ?? viewport.height) / 100
+            )
+        case "cqmax":
+            return .length(
+                value * max(containerWidth ?? viewport.width, containerHeight ?? viewport.height) / 100
+            )
         case "cm": return .length(value * 96 / 2.54)
         case "mm": return .length(value * 96 / 25.4)
         case "q": return .length(value * 96 / 101.6)

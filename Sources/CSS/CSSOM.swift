@@ -14,7 +14,7 @@ package func canonicalCSSProperty(_ property: String) -> String {
 /// CSSNestedDeclarations object, keeping the original cascade order intact.
 package struct CSSRule: Sendable {
     package enum Kind: Sendable {
-        case style, media, fontFace, page, keyframes, keyframe, supports, nestedDeclarations, other
+        case style, media, container, fontFace, page, keyframes, keyframe, supports, nestedDeclarations, other
 
         /// Modern at-rules and nested declarations have no legacy CSSRule.type.
         package var type: Int {
@@ -26,7 +26,7 @@ package struct CSSRule: Sendable {
             case .keyframes: 7
             case .keyframe: 8
             case .supports: 12
-            case .nestedDeclarations, .other: 0
+            case .container, .nestedDeclarations, .other: 0
             }
         }
     }
@@ -36,9 +36,14 @@ package struct CSSRule: Sendable {
     package var style: CSSStyleDeclaration?
     package var children: [CSSRule] = []
     package var mediaQueries: [String] = []
+    package var containerName: String = ""
+    package var containerQuery: String = ""
     package var keyframesRule: CSSKeyframesRule? = nil
 
     package var mediaText: String { mediaQueries.joined(separator: ", ") }
+    package var conditionText: String {
+        kind == .container ? selectorText : mediaText
+    }
 
     /// Invalid alternatives serialize independently. A syntactically valid
     /// but unknown feature keeps its condition, even when it never matches.
@@ -78,12 +83,17 @@ package struct CSSRule: Sendable {
             let text = style?.cssText ?? ""
             return selectorText + (text.isEmpty ? " { }" : " { " + text + " }")
         }
-        guard style != nil || kind == .media else { return selectorText }
-        let prelude = kind == .media ? "@media " + mediaText : selectorText
+        guard style != nil || kind == .media || kind == .container else { return selectorText }
+        let prelude: String
+        switch kind {
+        case .media: prelude = "@media " + mediaText
+        case .container: prelude = "@container " + selectorText
+        default: prelude = selectorText
+        }
         let text = style?.cssText ?? ""
         if kind == .nestedDeclarations { return text }
         if children.isEmpty {
-            if kind == .media { return prelude + " {\n}" }
+            if kind == .media || kind == .container { return prelude + " {\n}" }
             return prelude + (text.isEmpty ? " { }" : " { " + text + " }")
         }
         var parts = text.isEmpty ? [] : [text]

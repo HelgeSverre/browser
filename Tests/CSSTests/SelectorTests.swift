@@ -573,4 +573,185 @@ import Testing
         #expect(ElementSelector("a ~ b ~ c").matches(tail))
         #expect(!ElementSelector("i + b ~ c").matches(tail))
     }
+
+    @Test func slottedSelectorsParseSerializeMatchAndCascadeAcrossShadowTrees() throws {
+        #expect(
+            ElementSelector.serialized("::slotted(:is([closed], [closed=\"true\"]))")
+                == "::slotted(:is([closed], [closed=\"true\"]))"
+        )
+        #expect(ElementSelector.serialized("::slotted(*)") == "::slotted(*)")
+        #expect(
+            ElementSelector.serialized("slot[name=\"header\"]::slotted(.item)")
+                == "slot[name=\"header\"]::slotted(.item)"
+        )
+        for invalid in [
+            "::slotted()", "::slotted(div p)", "::slotted(a, b)", "::slotted(p::before)",
+            "::slotted(.a):hover",
+        ] {
+            #expect(ElementSelector(validating: invalid) == nil, "\(invalid)")
+        }
+
+        let document = Node(tag: "#document")
+        let host = Node(tag: "x-panel")
+        document.append(host)
+        let shadow = try #require(host.attachShadow(.init(mode: .open)))
+        let headerSlot = Node(tag: "slot", attributes: ["name": "header"])
+        let defaultSlot = Node(tag: "slot")
+        shadow.append(headerSlot)
+        shadow.append(defaultSlot)
+
+        let heading = Node(tag: "h2", attributes: ["slot": "header", "class": "item"])
+        let closedItem = Node(tag: "div", attributes: ["closed": "true"])
+        let openItem = Node(tag: "div", attributes: ["class": "item"])
+        host.append(heading)
+        host.append(closedItem)
+        host.append(openItem)
+
+        let outer = StyleSheet(
+            """
+            h2.item { color: navy; border-top-width: 2px !important; }
+            """,
+            viewportWidth: 800
+        )
+        let inner = StyleSheet(
+            """
+            ::slotted(*) { padding-top: 4px; color: gray; }
+            slot[name="header"]::slotted(.item) { color: crimson; padding-left: 8px; border-top-width: 6px !important; }
+            ::slotted(:is([closed], [closed="true"])) { display: none; }
+            ::slotted(.item:hover) { opacity: 0.5; }
+            """,
+            viewportWidth: 800
+        )
+        let scoped = outer.withShadowSheets([ObjectIdentifier(shadow): inner])
+
+        // Normal outer declaration overrides inner ::slotted(); inner !important overrides outer !important.
+        let headingStyle = scoped.style(for: heading)
+        #expect(headingStyle["color"] == "navy")
+        #expect(headingStyle["padding-left"] == "8px")
+        #expect(headingStyle["padding-top"] == "4px")
+        #expect(headingStyle["border-top-width"] == "6px")
+
+        #expect(scoped.style(for: closedItem)["display"] == "none")
+        #expect(scoped.style(for: openItem)["display"] == nil)
+        #expect(scoped.style(for: openItem)["color"] == "gray")
+        #expect(scoped.style(for: openItem)["padding-left"] == nil)
+
+        var actions = scoped.userActionMatcher(in: document)
+        openItem.userActionState = .hover
+        #expect(actions.changedElements(for: .hover).contains { $0 === openItem })
+        #expect(scoped.style(for: openItem)["opacity"] == "0.5")
+    }
+
+    @Test func partSelectorsParseSerializeMatchExportAndCascadeAcrossShadowTrees() throws {
+        #expect(ElementSelector.serialized("x-card::part(action)") == "x-card::part(action)")
+        #expect(ElementSelector.serialized("x-card::part(action primary)") == "x-card::part(action primary)")
+        #expect(
+            ElementSelector.serialized("x-card::part(action):hover") == "x-card::part(action):hover"
+        )
+        #expect(
+            ElementSelector.serialized("x-card::part(action):focus-visible")
+                == "x-card::part(action):focus-visible"
+        )
+        for invalid in [
+            "::part()", "::part(a, b)", "::part(a).extra", "::part(a) span", "::part(a):first-child",
+        ] {
+            #expect(ElementSelector(validating: invalid) == nil, "\(invalid)")
+        }
+
+        let document = Node(tag: "#document")
+        let outerHost = Node(tag: "x-card")
+        document.append(outerHost)
+        let outerShadow = try #require(outerHost.attachShadow(.init(mode: .open)))
+        let innerHost = Node(tag: "x-control", attributes: ["exportparts": "badge: outer-badge"])
+        let actionButton = Node(tag: "button", attributes: ["part": "action primary"])
+        outerShadow.append(innerHost)
+        outerShadow.append(actionButton)
+
+        let innerShadow = try #require(innerHost.attachShadow(.init(mode: .open)))
+        let badge = Node(tag: "span", attributes: ["part": "badge"])
+        innerShadow.append(badge)
+
+        let docSheet = StyleSheet(
+            """
+            x-card::part(action primary) { color: green; margin-top: 10px !important; }
+            x-card::part(action):hover { opacity: 0.7; }
+            x-card::part(action):focus-visible { outline-width: 3px; }
+            x-card::part(outer-badge) { color: purple; }
+            x-card::part(missing) { color: orange; }
+            """,
+            viewportWidth: 800
+        )
+        let outerShadowSheet = StyleSheet(
+            "button { color: blue; margin-top: 2px !important; }",
+            viewportWidth: 800
+        )
+        let innerShadowSheet = StyleSheet("span { color: gray; }", viewportWidth: 800)
+        let scoped = docSheet.withShadowSheets([
+            ObjectIdentifier(outerShadow): outerShadowSheet,
+            ObjectIdentifier(innerShadow): innerShadowSheet,
+        ])
+
+        // Outer normal ::part() overrides inner normal rule; inner !important overrides outer !important.
+        let buttonStyle = scoped.style(for: actionButton)
+        #expect(buttonStyle["color"] == "green")
+        #expect(buttonStyle["margin-top"] == "2px")
+        #expect(buttonStyle["opacity"] == nil)
+        #expect(scoped.style(for: badge)["color"] == "purple")
+
+        var actions = scoped.userActionMatcher(in: document)
+        actionButton.userActionState = [.hover, .focusVisible]
+        #expect(actions.changedElements(for: .hover).contains { $0 === actionButton })
+        #expect(scoped.style(for: actionButton)["opacity"] == "0.7")
+        #expect(scoped.style(for: actionButton)["outline-width"] == "3px")
+    }
+
+    @Test func dirPseudoClassEvaluatesInheritedExplicitAndAutoDirectionality() throws {
+        #expect(ElementSelector.serialized(":dir(ltr)") == ":dir(ltr)")
+        #expect(ElementSelector.serialized(":dir(rtl)") == ":dir(rtl)")
+        #expect(ElementSelector(validating: ":dir(unknown)") != nil)
+        for invalid in [":dir()", ":dir(  )", ":dir(ltr rtl)", ":dir(123)"] {
+            #expect(ElementSelector(validating: invalid) == nil, "\(invalid)")
+        }
+
+        let document = Node(tag: "#document")
+        let html = Node(tag: "html")
+        let rtlSection = Node(tag: "section", attributes: ["dir": "RTL"])
+        let inheritedChild = Node(tag: "p")
+        let ltrOverride = Node(tag: "span", attributes: ["dir": "ltr"])
+        let autoRTL = Node(tag: "div", attributes: ["dir": "auto"])
+        autoRTL.append(Node(tag: "#text", data: "123 \u{05E9}\u{05DC}\u{05D5}\u{05DD}"))
+        let autoLTR = Node(tag: "div", attributes: ["dir": "auto"])
+        autoLTR.append(Node(tag: "#text", data: "456 hello"))
+        let autoEmpty = Node(tag: "div", attributes: ["dir": "auto"])
+
+        document.append(html)
+        html.append(rtlSection)
+        rtlSection.append(inheritedChild)
+        inheritedChild.append(ltrOverride)
+        html.append(autoRTL)
+        html.append(autoLTR)
+        html.append(autoEmpty)
+
+        // Shadow tree inherits host directionality via the flat tree.
+        let shadowHost = Node(tag: "div", attributes: ["dir": "rtl"])
+        html.append(shadowHost)
+        let shadow = try #require(shadowHost.attachShadow(.init(mode: .open)))
+        let shadowChild = Node(tag: "p")
+        shadow.append(shadowChild)
+
+        let ltr = ElementSelector(":dir(ltr)")
+        let rtl = ElementSelector(":dir(rtl)")
+        #expect(ltr.matches(html))
+        #expect(!rtl.matches(html))
+        #expect(rtl.matches(rtlSection))
+        #expect(rtl.matches(inheritedChild))
+        #expect(!ltr.matches(inheritedChild))
+        #expect(ltr.matches(ltrOverride))
+        #expect(!rtl.matches(ltrOverride))
+        #expect(rtl.matches(autoRTL))
+        #expect(ltr.matches(autoLTR))
+        #expect(ltr.matches(autoEmpty))
+        #expect(rtl.matches(shadowChild))
+        #expect(!ElementSelector(":dir(unknown)").matches(html))
+    }
 }
