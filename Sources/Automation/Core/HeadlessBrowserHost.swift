@@ -1902,7 +1902,13 @@ private actor HeadlessTarget {
         if let provider = axTreeProvider {
             return provider(page, nodeRegistry, frameId)
         }
-        return Self.defaultAXTree(page: page, registry: nodeRegistry, frameId: frameId)
+        return AccessibilityTreeBuilder.buildFullTree(
+            document: page.document,
+            frameId: frameId,
+            registry: nodeRegistry,
+            computedStyle: { page.automationComputedStyle(for: $0) },
+            focusedNode: page.automationFocusedNode
+        )
     }
 
     // MARK: - Input

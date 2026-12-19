@@ -811,14 +811,14 @@ enum HTMLAAM {
             if aria == "true" { return true }
             if aria == "false" { return false }
         }
-        if option["selected"] != nil { return true }
+        if option.optionSelected { return true }
         guard let select, select["multiple"] == nil, selectSize(of: select) <= 1 else {
             return false
         }
         let allOptions = collectOptions(in: select)
-        // If any option carries an explicit `selected` attribute, the last one wins in HTML.
-        if let lastExplicit = allOptions.last(where: { $0["selected"] != nil }) {
-            return lastExplicit === option
+        // If any option carries an explicit selected state, honor it rather than defaulting to first.
+        if allOptions.contains(where: { $0.optionSelected }) {
+            return false
         }
         // Otherwise, HTML selects the first non-disabled option by default.
         return allOptions.first { !isDisabledFormControl($0) } === option

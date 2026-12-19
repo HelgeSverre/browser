@@ -54,6 +54,21 @@ public actor AutomationServer {
         self.browserId = UUID().uuidString.lowercased()
     }
 
+    /// Creates a loopback server pre-wired with both the CDP (`/devtools/...`) and
+    /// W3C WebDriver BiDi (`/session`) protocol routers against `backend`.
+    public static func makeDefault(
+        backend: any AutomationBackend,
+        host: String = "127.0.0.1",
+        port: UInt16 = 0
+    ) -> AutomationServer {
+        AutomationServer(
+            backend: backend,
+            routers: [CDPRouter(backend: backend), BiDiRouter(backend: backend)],
+            host: host,
+            port: port
+        )
+    }
+
     /// Starts the loopback listener and returns the bound port (useful when `port == 0`).
     public func start() async throws -> UInt16 {
         if let actualPort {

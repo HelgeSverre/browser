@@ -362,19 +362,23 @@ private struct TreeBuilder {
             case "range":
                 let minVal = HTMLAAM.parseHTMLDouble(node["min"]) ?? 0
                 let maxVal = max(minVal, HTMLAAM.parseHTMLDouble(node["max"]) ?? 100)
-                if let current = HTMLAAM.parseHTMLDouble(node["value"]) {
+                let liveValue = node.controlValue
+                if let current = HTMLAAM.parseHTMLDouble(liveValue.isEmpty ? node["value"] : liveValue) {
                     return formatNumber(min(max(current, minVal), maxVal))
                 }
                 return formatNumber((minVal + maxVal) / 2)
             case "text", "search", "email", "tel", "url", "number", "date", "month", "week",
                 "time", "datetime-local", "color":
+                let liveValue = node.controlValue
+                if !liveValue.isEmpty { return liveValue }
                 return node["value"]
             default:
                 return nil
             }
 
         case "textarea":
-            let raw = node.textContent
+            let liveValue = node.controlValue
+            let raw = (liveValue.isEmpty ? node.textContent : liveValue)
                 .replacingOccurrences(of: "\r\n", with: "\n")
                 .replacingOccurrences(of: "\r", with: "\n")
             return raw.isEmpty ? nil : raw
@@ -641,8 +645,11 @@ private struct TreeBuilder {
         }
         if node.namespace == .html, HTMLAAM.asciiLowercased(node.tag) == "input" {
             let type = HTMLAAM.inputType(of: node)
+            if type == "checkbox" && node.inputIndeterminate {
+                return "mixed"
+            }
             if type == "checkbox" || type == "radio" {
-                return node["checked"] != nil ? "true" : "false"
+                return node.inputChecked ? "true" : "false"
             }
         }
         if ["checkbox", "radio", "switch", "menuitemcheckbox", "menuitemradio"].contains(role) {
