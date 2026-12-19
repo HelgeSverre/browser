@@ -29,7 +29,12 @@ let package = Package(
             resources: [.copy("harness.js")]
         ),
         .target(name: "Networking", resources: [.embedInCode("../../VERSION")]),
-        .target(name: "Graphics"),
+        .target(
+            name: "COpenGL",
+            cSettings: [.define("GL_SILENCE_DEPRECATION")],
+            linkerSettings: [.linkedFramework("OpenGL")]
+        ),
+        .target(name: "Graphics", dependencies: ["COpenGL"]),
         .target(name: "Layout", dependencies: ["CSS", "DOM", "Graphics", "Platform"]),
         .target(name: "Rendering", dependencies: ["Graphics"]),
         .target(name: "PixelTest"),
@@ -70,7 +75,8 @@ let package = Package(
         ),
         .executableTarget(name: "SpecGen", dependencies: ["Commands"]),
         .executableTarget(
-            name: "WebAPIInventory", dependencies: ["Commands", "DOM", "Networking", "Web"]
+            name: "WebAPIInventory",
+            dependencies: ["Commands", "DOM", "Networking", "Web"]
         ),
         .target(name: "ConformanceSupport", dependencies: ["Networking"], path: "Tests/ConformanceSupport"),
         .testTarget(name: "BenchmarkTests", dependencies: ["Benchmarks"]),
