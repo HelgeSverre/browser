@@ -92,11 +92,11 @@ final class RangeInterfaces {
             return range
         }
 
-        func unsignedLong(_ value: JSValue) throws -> Int {
+        func unsignedLong(_ value: JSValue, in context: JSContext) throws -> Int {
             Int(UInt32(bitPattern: try context.int32(value)))
         }
 
-        func requireRangeNode(_ value: JSValue?) throws -> Node {
+        func requireRangeNode(_ value: JSValue?, in bridge: ScriptBridge) throws -> Node {
             guard let value else { throw JSError.type("Expected a Node") }
             guard let node = try bridge.treeNode(from: value) else {
                 // Attr implements Node in Web IDL, but DOM §5 rejects Attr with InvalidNodeTypeError.
@@ -152,7 +152,7 @@ final class RangeInterfaces {
                 if case .undefined = endOffsetVal {
                     throw JSError.type("StaticRangeInit.endOffset is required")
                 }
-                let endOffset = try unsignedLong(endOffsetVal)
+                let endOffset = try unsignedLong(endOffsetVal, in: ctx)
                 let startContainerVal = try ctx.property("startContainer", of: initValue)
                 if case .undefined = startContainerVal {
                     throw JSError.type("StaticRangeInit.startContainer is required")
@@ -162,7 +162,7 @@ final class RangeInterfaces {
                 if case .undefined = startOffsetVal {
                     throw JSError.type("StaticRangeInit.startOffset is required")
                 }
-                let startOffset = try unsignedLong(startOffsetVal)
+                let startOffset = try unsignedLong(startOffsetVal, in: ctx)
                 guard let startContainer, let endContainer else {
                     throw DOMRangeError.invalidNodeType.hostException
                 }
@@ -196,48 +196,54 @@ final class RangeInterfaces {
             return bridge.wrap(try requireLive(receiver).commonAncestorContainer)
         }
 
-        rangeInterface.method("setStart", length: 2) { receiver, arguments in
+        rangeInterface.method("setStart", length: 2) { [weak bridge] receiver, arguments in
+            guard let bridge else { return .undefined }
             let range = try requireLive(receiver)
             guard arguments.count >= 2 else { throw JSError.type("setStart requires node and offset") }
-            let node = try requireRangeNode(arguments[0])
-            let offset = try unsignedLong(arguments[1])
+            let node = try requireRangeNode(arguments[0], in: bridge)
+            let offset = try unsignedLong(arguments[1], in: bridge.context)
             try translateRangeError { try range.setStart(node, offset) }
             return .undefined
         }
 
-        rangeInterface.method("setEnd", length: 2) { receiver, arguments in
+        rangeInterface.method("setEnd", length: 2) { [weak bridge] receiver, arguments in
+            guard let bridge else { return .undefined }
             let range = try requireLive(receiver)
             guard arguments.count >= 2 else { throw JSError.type("setEnd requires node and offset") }
-            let node = try requireRangeNode(arguments[0])
-            let offset = try unsignedLong(arguments[1])
+            let node = try requireRangeNode(arguments[0], in: bridge)
+            let offset = try unsignedLong(arguments[1], in: bridge.context)
             try translateRangeError { try range.setEnd(node, offset) }
             return .undefined
         }
 
-        rangeInterface.method("setStartBefore", length: 1) { receiver, arguments in
+        rangeInterface.method("setStartBefore", length: 1) { [weak bridge] receiver, arguments in
+            guard let bridge else { return .undefined }
             let range = try requireLive(receiver)
-            let node = try requireRangeNode(arguments.first)
+            let node = try requireRangeNode(arguments.first, in: bridge)
             try translateRangeError { try range.setStartBefore(node) }
             return .undefined
         }
 
-        rangeInterface.method("setStartAfter", length: 1) { receiver, arguments in
+        rangeInterface.method("setStartAfter", length: 1) { [weak bridge] receiver, arguments in
+            guard let bridge else { return .undefined }
             let range = try requireLive(receiver)
-            let node = try requireRangeNode(arguments.first)
+            let node = try requireRangeNode(arguments.first, in: bridge)
             try translateRangeError { try range.setStartAfter(node) }
             return .undefined
         }
 
-        rangeInterface.method("setEndBefore", length: 1) { receiver, arguments in
+        rangeInterface.method("setEndBefore", length: 1) { [weak bridge] receiver, arguments in
+            guard let bridge else { return .undefined }
             let range = try requireLive(receiver)
-            let node = try requireRangeNode(arguments.first)
+            let node = try requireRangeNode(arguments.first, in: bridge)
             try translateRangeError { try range.setEndBefore(node) }
             return .undefined
         }
 
-        rangeInterface.method("setEndAfter", length: 1) { receiver, arguments in
+        rangeInterface.method("setEndAfter", length: 1) { [weak bridge] receiver, arguments in
+            guard let bridge else { return .undefined }
             let range = try requireLive(receiver)
-            let node = try requireRangeNode(arguments.first)
+            let node = try requireRangeNode(arguments.first, in: bridge)
             try translateRangeError { try range.setEndAfter(node) }
             return .undefined
         }
@@ -249,16 +255,18 @@ final class RangeInterfaces {
             return .undefined
         }
 
-        rangeInterface.method("selectNode", length: 1) { receiver, arguments in
+        rangeInterface.method("selectNode", length: 1) { [weak bridge] receiver, arguments in
+            guard let bridge else { return .undefined }
             let range = try requireLive(receiver)
-            let node = try requireRangeNode(arguments.first)
+            let node = try requireRangeNode(arguments.first, in: bridge)
             try translateRangeError { try range.selectNode(node) }
             return .undefined
         }
 
-        rangeInterface.method("selectNodeContents", length: 1) { receiver, arguments in
+        rangeInterface.method("selectNodeContents", length: 1) { [weak bridge] receiver, arguments in
+            guard let bridge else { return .undefined }
             let range = try requireLive(receiver)
-            let node = try requireRangeNode(arguments.first)
+            let node = try requireRangeNode(arguments.first, in: bridge)
             try translateRangeError { try range.selectNodeContents(node) }
             return .undefined
         }
@@ -325,7 +333,7 @@ final class RangeInterfaces {
         rangeInterface.method("surroundContents", length: 1) { [weak bridge] receiver, arguments in
             guard let bridge else { return .undefined }
             let range = try requireLive(receiver)
-            let newParent = try requireRangeNode(arguments.first)
+            let newParent = try requireRangeNode(arguments.first, in: bridge)
             try translateRangeError {
                 try range.surroundContents(
                     newParent,
@@ -349,23 +357,25 @@ final class RangeInterfaces {
             return .undefined
         }
 
-        rangeInterface.method("isPointInRange", length: 2) { receiver, arguments in
+        rangeInterface.method("isPointInRange", length: 2) { [weak bridge] receiver, arguments in
+            guard let bridge else { return .undefined }
             let range = try requireLive(receiver)
             guard arguments.count >= 2 else {
                 throw JSError.type("isPointInRange requires node and offset")
             }
-            let node = try requireRangeNode(arguments[0])
-            let offset = try unsignedLong(arguments[1])
+            let node = try requireRangeNode(arguments[0], in: bridge)
+            let offset = try unsignedLong(arguments[1], in: bridge.context)
             return .boolean(try translateRangeError { try range.isPointInRange(node, offset) })
         }
 
-        rangeInterface.method("comparePoint", length: 2) { receiver, arguments in
+        rangeInterface.method("comparePoint", length: 2) { [weak bridge] receiver, arguments in
+            guard let bridge else { return .undefined }
             let range = try requireLive(receiver)
             guard arguments.count >= 2 else {
                 throw JSError.type("comparePoint requires node and offset")
             }
-            let node = try requireRangeNode(arguments[0])
-            let offset = try unsignedLong(arguments[1])
+            let node = try requireRangeNode(arguments[0], in: bridge)
+            let offset = try unsignedLong(arguments[1], in: bridge.context)
             return .number(Double(try translateRangeError { try range.comparePoint(node, offset) }))
         }
 

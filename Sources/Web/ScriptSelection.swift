@@ -114,11 +114,11 @@ final class DocumentSelection: JSReferenceHolder {
                 return selection
             }
 
-            func unsignedLong(_ value: JSValue) throws -> Int {
+            func unsignedLong(_ value: JSValue, in context: JSContext) throws -> Int {
                 Int(UInt32(bitPattern: try context.int32(value)))
             }
 
-            func validateBoundary(_ value: JSValue, offset: Int) throws -> Node {
+            func validateBoundary(_ value: JSValue, offset: Int, in bridge: ScriptBridge) throws -> Node {
                 guard let node = try bridge.treeNode(from: value), node.tag != "#doctype" else {
                     throw JSHostException("InvalidNodeTypeError", "Invalid node type for selection")
                 }
@@ -143,12 +143,12 @@ final class DocumentSelection: JSReferenceHolder {
             interface.getter("type") { .string(try require($0).type) }
             interface.getter("direction") { .string(try require($0).direction.rawValue) }
 
-            interface.method("getRangeAt", length: 1) { receiver, arguments in
+            interface.method("getRangeAt", length: 1) { [weak context] receiver, arguments in
                 let selection = try require(receiver)
-                guard let arg = arguments.first else {
+                guard let context, let arg = arguments.first else {
                     throw JSError.type("getRangeAt requires an index")
                 }
-                let index = try unsignedLong(arg)
+                let index = try unsignedLong(arg, in: context)
                 guard index == 0, let object = selection.rangeObject else {
                     throw JSHostException("IndexSizeError", "Range index out of bounds")
                 }
@@ -201,9 +201,9 @@ final class DocumentSelection: JSReferenceHolder {
                     let offset: Int
                     switch arguments.dropFirst().first {
                     case nil, .undefined?: offset = 0
-                    case let value?: offset = try unsignedLong(value)
+                    case let value?: offset = try unsignedLong(value, in: bridge.context)
                     }
-                    let node = try validateBoundary(nodeArg, offset: offset)
+                    let node = try validateBoundary(nodeArg, offset: offset, in: bridge)
                     guard node.root(composed: false) === bridge.document else { return .undefined }
                     let fresh = DOMRange(document: bridge.document)
                     do {
@@ -260,9 +260,9 @@ final class DocumentSelection: JSReferenceHolder {
                 let offset: Int
                 switch arguments.dropFirst().first {
                 case nil, .undefined?: offset = 0
-                case let value?: offset = try unsignedLong(value)
+                case let value?: offset = try unsignedLong(value, in: bridge.context)
                 }
-                let node = try validateBoundary(nodeArg, offset: offset)
+                let node = try validateBoundary(nodeArg, offset: offset, in: bridge)
                 guard let oldAnchorNode = selection.anchorNode else {
                     throw JSHostException("InvalidStateError", "Selection is empty")
                 }
@@ -305,10 +305,10 @@ final class DocumentSelection: JSReferenceHolder {
                 guard arguments.count >= 4 else {
                     throw JSError.type("setBaseAndExtent requires 4 arguments")
                 }
-                let anchorOffset = try unsignedLong(arguments[1])
-                let anchorNode = try validateBoundary(arguments[0], offset: anchorOffset)
-                let focusOffset = try unsignedLong(arguments[3])
-                let focusNode = try validateBoundary(arguments[2], offset: focusOffset)
+                let anchorOffset = try unsignedLong(arguments[1], in: bridge.context)
+                let anchorNode = try validateBoundary(arguments[0], offset: anchorOffset, in: bridge)
+                let focusOffset = try unsignedLong(arguments[3], in: bridge.context)
+                let focusNode = try validateBoundary(arguments[2], offset: focusOffset, in: bridge)
                 guard anchorNode.root(composed: false) === bridge.document,
                     focusNode.root(composed: false) === bridge.document
                 else { return .undefined }
@@ -334,7 +334,8 @@ final class DocumentSelection: JSReferenceHolder {
                 return .undefined
             }
 
-            interface.method("selectAllChildren", length: 1) { receiver, arguments in
+            interface.method("selectAllChildren", length: 1) { [weak bridge] receiver, arguments in
+                guard let bridge else { return .undefined }
                 let selection = try require(receiver)
                 guard let arg = arguments.first else {
                     throw JSError.type("selectAllChildren requires a node")
