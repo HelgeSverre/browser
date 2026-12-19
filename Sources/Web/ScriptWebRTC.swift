@@ -1,7 +1,8 @@
+import DOM
 import Foundation
 import JavaScript
 
-private final class ScriptRTCSessionDescription {
+final class ScriptRTCSessionDescription {
     let type: String
     let sdp: String
 
@@ -11,7 +12,7 @@ private final class ScriptRTCSessionDescription {
     }
 }
 
-private struct ParsedICECandidate {
+struct ParsedICECandidate {
     let foundation: String
     let component: String?
     let protocolName: String
@@ -177,10 +178,40 @@ private final class ScriptRTCIceCandidate {
     }
 }
 
-/// Standards-compliant WebRTC value and event interfaces exposed in Window realms.
-/// RTCPeerConnection is omitted until a real ICE/DTLS/SCTP transport exists.
+/// Retains legacy WebRTC callback arguments inside a promise reaction so the
+/// cycle collector can trace them without strong captures in host closures.
+private final class LegacyCallbackHolder: JSReferenceHolder {
+    var success: JSValue
+    var failure: JSValue
+    var resultPromise: JSHostPromise?
+
+    init(success: JSValue, failure: JSValue, resultPromise: JSHostPromise) {
+        self.success = success
+        self.failure = failure
+        self.resultPromise = resultPromise
+    }
+
+    func visitReferences(_ graph: inout JSReferenceGraph) {
+        graph.visit(success)
+        graph.visit(failure)
+        graph.visit(resultPromise)
+    }
+
+    func releaseReferences() {
+        success = .undefined
+        failure = .undefined
+        resultPromise = nil
+    }
+}
+
+/// Standards-compliant WebRTC 1.0 interfaces exposed in Window realms.
+/// Provides signaling, configuration, data-channel, stats, and ICE-gathering
+/// state machines without opening network sockets.
 enum ScriptWebRTC {
     private static let sdpTypes: Set<String> = ["offer", "pranswer", "answer", "rollback"]
+    private static let iceTransportPolicies: Set<String> = ["relay", "all"]
+    private static let bundlePolicies: Set<String> = ["balanced", "max-compat", "max-bundle"]
+    private static let rtcpMuxPolicies: Set<String> = ["require"]
 
     private static func dictionary(_ value: JSValue, name: String) throws -> JSValue? {
         switch value {
@@ -213,12 +244,61 @@ enum ScriptWebRTC {
         }
     }
 
+    private static func optionalNonNullStringMember(
+        _ key: String,
+        in dictionary: JSValue?,
+        context: JSContext
+    ) throws -> String? {
+        guard let dictionary else { return nil }
+        switch try context.property(key, of: dictionary) {
+        case .undefined: return nil
+        case let value: return try context.string(value)
+        }
+    }
+
+    private static func booleanMember(
+        _ key: String,
+        in dictionary: JSValue?,
+        context: JSContext,
+        default fallback: Bool
+    ) throws -> Bool {
+        guard let dictionary else { return fallback }
+        switch try context.property(key, of: dictionary) {
+        case .undefined: return fallback
+        case let value: return value.isTruthy
+        }
+    }
+
     private static func unsignedShort(_ value: JSValue, in context: JSContext) throws -> Int {
         let number = try context.number(value)
         guard number.isFinite else { return 0 }
         let truncated = number.rounded(.towardZero)
         let residue = truncated.truncatingRemainder(dividingBy: 65536)
         return Int(residue < 0 ? residue + 65536 : residue)
+    }
+
+    private static func enforceRangeInteger(
+        _ value: JSValue,
+        range: ClosedRange<Int>,
+        name: String,
+        in context: JSContext
+    ) throws -> Int {
+        let number = try context.number(value)
+        guard number.isFinite else { throw JSError.type("Invalid \(name)") }
+        let truncated = number.rounded(.towardZero)
+        guard truncated >= Double(range.lowerBound), truncated <= Double(range.upperBound) else {
+            throw JSError.type("\(name) is out of range")
+        }
+        return Int(truncated)
+    }
+
+    private static func unsignedLong(_ value: JSValue, in context: JSContext) throws -> UInt32 {
+        let number = try context.number(value)
+        guard number.isFinite, number != 0 else { return 0 }
+        let truncated = number.rounded(.towardZero)
+        let modulus = 4_294_967_296.0
+        let residue = truncated.truncatingRemainder(dividingBy: modulus)
+        return UInt32(residue < 0 ? residue + modulus : residue)
     }
 
     private static func optionalUnsignedShort(
@@ -230,6 +310,19 @@ enum ScriptWebRTC {
         switch try context.property(key, of: dictionary) {
         case .undefined, .null: return nil
         case let value: return try unsignedShort(value, in: context)
+        }
+    }
+
+    private static func optionalEnforceRangeUnsignedShort(
+        _ key: String,
+        in dictionary: JSValue?,
+        context: JSContext
+    ) throws -> Int? {
+        guard let dictionary else { return nil }
+        switch try context.property(key, of: dictionary) {
+        case .undefined: return nil
+        case let value:
+            return try enforceRangeInteger(value, range: 0...65535, name: key, in: context)
         }
     }
 
@@ -247,7 +340,254 @@ enum ScriptWebRTC {
         return candidate
     }
 
-    static func install(in context: JSContext, events: EventInterfaces) {
+    private static func requireDataChannel(_ receiver: JSValue) throws -> (JSObject, ScriptRTCDataChannel) {
+        guard case .object(let object) = receiver,
+            let channel = object.hostState as? ScriptRTCDataChannel
+        else { throw JSError.type("Expected an RTCDataChannel") }
+        return (object, channel)
+    }
+
+    private static func requirePeerConnection(_ receiver: JSValue) throws -> (
+        JSObject, ScriptRTCPeerConnection
+    ) {
+        guard case .object(let object) = receiver,
+            let connection = object.hostState as? ScriptRTCPeerConnection
+        else { throw JSError.type("Expected an RTCPeerConnection") }
+        return (object, connection)
+    }
+
+    private static func requireStatsReport(_ receiver: JSValue) throws -> ScriptRTCStatsReport {
+        guard case .object(let object) = receiver,
+            let report = object.hostState as? ScriptRTCStatsReport
+        else { throw JSError.type("Expected an RTCStatsReport") }
+        return report
+    }
+
+    private static func requireCertificate(_ receiver: JSValue) throws -> ScriptRTCCertificate {
+        guard case .object(let object) = receiver,
+            let certificate = object.hostState as? ScriptRTCCertificate
+        else { throw JSError.type("Expected an RTCCertificate") }
+        return certificate
+    }
+
+    private static func isCallable(_ value: JSValue?) -> Bool {
+        value?.isCallable == true
+    }
+
+    private static func parseConfiguration(
+        _ value: JSValue,
+        in context: JSContext
+    ) throws -> (
+        configuration: ScriptRTCConfiguration,
+        certificates: [JSObject],
+        certificatesProvided: Bool
+    ) {
+        let dict = try dictionary(value, name: "RTCConfiguration")
+        var configuration = ScriptRTCConfiguration()
+        var certificates: [JSObject] = []
+        var certificatesProvided = false
+
+        guard let dict else { return (configuration, certificates, false) }
+
+        if let transport = try optionalNonNullStringMember("iceTransportPolicy", in: dict, context: context) {
+            guard iceTransportPolicies.contains(transport) else {
+                throw JSError.type("Invalid RTCIceTransportPolicy '\(transport)'")
+            }
+            configuration.iceTransportPolicy = transport
+        }
+
+        if let bundle = try optionalNonNullStringMember("bundlePolicy", in: dict, context: context) {
+            guard bundlePolicies.contains(bundle) else {
+                throw JSError.type("Invalid RTCBundlePolicy '\(bundle)'")
+            }
+            configuration.bundlePolicy = bundle
+        }
+
+        if let mux = try optionalNonNullStringMember("rtcpMuxPolicy", in: dict, context: context) {
+            guard rtcpMuxPolicies.contains(mux) else {
+                throw JSError.type("Invalid RTCRtcpMuxPolicy '\(mux)'")
+            }
+            configuration.rtcpMuxPolicy = mux
+        }
+
+        let poolValue = try context.property("iceCandidatePoolSize", of: dict)
+        if case .undefined = poolValue {
+            // Default 0.
+        } else {
+            configuration.iceCandidatePoolSize = try enforceRangeInteger(
+                poolValue,
+                range: 0...255,
+                name: "iceCandidatePoolSize",
+                in: context
+            )
+        }
+
+        let iceServersValue = try context.property("iceServers", of: dict)
+        if case .undefined = iceServersValue {
+            // Default [].
+        } else {
+            var servers: [ScriptRTCIceServer] = []
+            let iterable = try context.forEachIterable(iceServersValue) { entry in
+                guard case .object = entry else {
+                    throw JSError.type("Expected an RTCIceServer dictionary")
+                }
+                let urlsValue = try context.property("urls", of: entry)
+                if case .undefined = urlsValue {
+                    throw JSError.type("RTCIceServer.urls is required")
+                }
+                var urls: [String] = []
+                if case .string = urlsValue {
+                    urls.append(try context.string(urlsValue))
+                } else {
+                    let isSequence = try context.forEachIterable(urlsValue) { item in
+                        urls.append(try context.string(item))
+                    }
+                    if !isSequence {
+                        urls.append(try context.string(urlsValue))
+                    }
+                }
+                let username = try optionalNonNullStringMember("username", in: entry, context: context)
+                let credential = try optionalNonNullStringMember("credential", in: entry, context: context)
+                for url in urls {
+                    let scheme = try ScriptRTCIceURLValidator.validate(url)
+                    if scheme.requiresCredentials {
+                        guard username != nil, credential != nil else {
+                            throw JSHostException(
+                                "InvalidAccessError",
+                                "TURN ICE server requires username and credential"
+                            )
+                        }
+                    }
+                }
+                servers.append(ScriptRTCIceServer(urls: urls, username: username, credential: credential))
+            }
+            guard iterable else {
+                throw JSError.type("RTCConfiguration.iceServers must be iterable")
+            }
+            configuration.iceServers = servers
+        }
+
+        let certsValue = try context.property("certificates", of: dict)
+        if case .undefined = certsValue {
+            // Default [].
+        } else {
+            certificatesProvided = true
+            let nowMs = Date().timeIntervalSince1970 * 1000.0
+            let iterable = try context.forEachIterable(certsValue) { entry in
+                guard case .object(let certObject) = entry,
+                    let cert = certObject.hostState as? ScriptRTCCertificate
+                else {
+                    throw JSError.type("Expected an RTCCertificate")
+                }
+                guard cert.expires > nowMs else {
+                    throw JSHostException("InvalidAccessError", "RTCCertificate has expired")
+                }
+                certificates.append(certObject)
+            }
+            guard iterable else {
+                throw JSError.type("RTCConfiguration.certificates must be iterable")
+            }
+        }
+
+        return (configuration, certificates, certificatesProvided)
+    }
+
+    private static func configurationObject(
+        for connection: ScriptRTCPeerConnection,
+        in context: JSContext
+    ) throws -> JSValue {
+        let config = connection.configuration
+        let object = try context.makeObject()
+        let servers = try config.iceServers.map { server -> JSValue in
+            let entry = try context.makeObject()
+            entry["urls"] = try context.makeArray(server.urls.map(JSValue.string))
+            if let username = server.username { entry["username"] = .string(username) }
+            if let credential = server.credential { entry["credential"] = .string(credential) }
+            return .object(entry)
+        }
+        object["iceServers"] = try context.makeArray(servers)
+        object["iceTransportPolicy"] = .string(config.iceTransportPolicy)
+        object["bundlePolicy"] = .string(config.bundlePolicy)
+        object["rtcpMuxPolicy"] = .string(config.rtcpMuxPolicy)
+        object["iceCandidatePoolSize"] = .number(Double(config.iceCandidatePoolSize))
+        object["certificates"] = try context.makeArray(connection.certificateObjects.map(JSValue.object))
+        return .object(object)
+    }
+
+    private static func promiseResult(
+        in context: JSContext?,
+        _ body: (JSContext, JSHostPromise) throws -> Void
+    ) throws -> JSValue {
+        guard let context else { throw JSError.host("Context closed") }
+        let promise = try context.makePromise()
+        do {
+            try body(context, promise)
+        } catch {
+            try context.reject(promise, because: error)
+        }
+        return promise.value
+    }
+
+    /// Bridges a settled promise onto WebRTC 1.0 legacy `(successCallback, failureCallback)` arguments.
+    private static func attachLegacyCallbacks(
+        to innerPromise: JSHostPromise,
+        success: JSValue,
+        failure: JSValue,
+        passValue: Bool,
+        in context: JSContext,
+        events: EventInterfaces
+    ) throws -> JSValue {
+        let outer = try context.makePromise()
+        let holder = LegacyCallbackHolder(success: success, failure: failure, resultPromise: outer)
+        try context.observeNativePromise(innerPromise.value, retaining: holder) {
+            [weak context, weak events, weak holder] outcome in
+            guard let context, let events, let holder else { return }
+            let successValue = holder.success
+            let failureValue = holder.failure
+            let outerPromise = holder.resultPromise
+            holder.releaseReferences()
+            switch outcome {
+            case .success(let value):
+                if successValue.isCallable {
+                    let callback = try context.callback(from: successValue)
+                    try events.invoke(callback, arguments: passValue ? [value] : [])
+                }
+            case .failure(let error):
+                if failureValue.isCallable {
+                    let reason = try context.rejectionValue(for: error)
+                    let callback = try context.callback(from: failureValue)
+                    try events.invoke(callback, arguments: [reason])
+                }
+            }
+            if let outerPromise { try context.resolve(outerPromise, with: .undefined) }
+        }
+        return outer.value
+    }
+
+    static func install(in context: JSContext, events: EventInterfaces, timers: ScriptTimers) {
+        let sessionPrototype = installSessionDescription(in: context)
+        installIceCandidate(in: context)
+        let iceEvent = installIceEvent(in: context, events: events)
+        installIceErrorEvent(in: context, events: events)
+        let dataChannelPrototype = installDataChannel(in: context, events: events)
+        installDataChannelEvent(in: context, events: events)
+        let statsReportPrototype = installStatsReport(in: context)
+        let certificatePrototype = installCertificate(in: context)
+        installPeerConnection(
+            in: context,
+            events: events,
+            timers: timers,
+            sessionPrototype: sessionPrototype,
+            dataChannelPrototype: dataChannelPrototype,
+            iceEventPrototype: iceEvent.prototype,
+            iceCandidateSlot: iceEvent.candidateSlot,
+            iceURLSlot: iceEvent.urlSlot,
+            statsReportPrototype: statsReportPrototype,
+            certificatePrototype: certificatePrototype
+        )
+    }
+
+    private static func installSessionDescription(in context: JSContext) -> JSObject {
         let sessionInterface = context.installHostInterface("RTCSessionDescription", length: 1) {
             [weak context] object, arguments in
             guard let context else { throw JSError.host("Context closed") }
@@ -275,7 +615,10 @@ enum ScriptWebRTC {
             object["sdp"] = .string(description.sdp)
             return .object(object)
         }
+        return sessionInterface.prototype
+    }
 
+    private static func installIceCandidate(in context: JSContext) {
         let candidateInterface = context.installHostInterface("RTCIceCandidate", length: 0) {
             [weak context] object, arguments in
             guard let context else { throw JSError.host("Context closed") }
@@ -354,7 +697,12 @@ enum ScriptWebRTC {
             object["usernameFragment"] = candidate.usernameFragment.map(JSValue.string) ?? .null
             return .object(object)
         }
+    }
 
+    private static func installIceEvent(
+        in context: JSContext,
+        events: EventInterfaces
+    ) -> (prototype: JSObject, candidateSlot: JSHostSlot, urlSlot: JSHostSlot) {
         let candidateSlot = JSHostSlot("iceCandidate")
         let urlSlot = JSHostSlot("iceCandidateURL")
         let iceEventInterface = context.installHostInterface(
@@ -392,6 +740,672 @@ enum ScriptWebRTC {
                 throw JSError.type("Expected an RTCPeerConnectionIceEvent")
             }
             return value
+        }
+        return (iceEventInterface.prototype, candidateSlot, urlSlot)
+    }
+
+    private static func installIceErrorEvent(in context: JSContext, events: EventInterfaces) {
+        let addressSlot = JSHostSlot("iceErrorAddress")
+        let portSlot = JSHostSlot("iceErrorPort")
+        let urlSlot = JSHostSlot("iceErrorURL")
+        let errorCodeSlot = JSHostSlot("iceErrorCode")
+        let errorTextSlot = JSHostSlot("iceErrorText")
+
+        let interface = context.installHostInterface(
+            "RTCPeerConnectionIceErrorEvent",
+            length: 2,
+            inheriting: events.eventPrototype
+        ) { [weak context, weak events] object, arguments in
+            guard let context, let events else { throw JSError.host("Context closed") }
+            guard arguments.count >= 2 else {
+                throw JSError.type("RTCPeerConnectionIceErrorEvent requires type and eventInitDict")
+            }
+            let options = try events.initializeConstructedEvent(object, arguments: arguments)
+            guard let dict = try dictionary(options, name: "RTCPeerConnectionIceErrorEventInit") else {
+                throw JSError.type("RTCPeerConnectionIceErrorEventInit is required")
+            }
+            let codeValue = try context.property("errorCode", of: dict)
+            if case .undefined = codeValue {
+                throw JSError.type("RTCPeerConnectionIceErrorEventInit.errorCode is required")
+            }
+            let errorCode = try unsignedShort(codeValue, in: context)
+            let address = try optionalStringMember("address", in: dict, context: context)
+            let port = try optionalUnsignedShort("port", in: dict, context: context)
+            let url = try stringMember("url", in: dict, context: context)
+            let errorText = try stringMember("errorText", in: dict, context: context)
+            addressSlot[object] = address.map(JSValue.string) ?? .null
+            portSlot[object] = port.map { .number(Double($0)) } ?? .null
+            urlSlot[object] = .string(url)
+            errorCodeSlot[object] = .number(Double(errorCode))
+            errorTextSlot[object] = .string(errorText)
+        }
+        for (name, slot) in [
+            ("address", addressSlot), ("port", portSlot), ("url", urlSlot),
+            ("errorCode", errorCodeSlot), ("errorText", errorTextSlot),
+        ] {
+            interface.getter(name) { receiver in
+                guard case .object(let object) = receiver, let value = slot[object] else {
+                    throw JSError.type("Expected an RTCPeerConnectionIceErrorEvent")
+                }
+                return value
+            }
+        }
+    }
+
+    private static func installDataChannel(in context: JSContext, events: EventInterfaces) -> JSObject {
+        context.installHostInterface("RTCDataChannel", inheriting: events.targetPrototype) { interface in
+            interface.getter("label") { .string(try requireDataChannel($0).1.label) }
+            interface.getter("ordered") { .boolean(try requireDataChannel($0).1.ordered) }
+            interface.getter("maxPacketLifeTime") {
+                try requireDataChannel($0).1.maxPacketLifeTime.map { .number(Double($0)) } ?? .null
+            }
+            interface.getter("maxRetransmits") {
+                try requireDataChannel($0).1.maxRetransmits.map { .number(Double($0)) } ?? .null
+            }
+            interface.getter("protocol") { .string(try requireDataChannel($0).1.protocolName) }
+            interface.getter("negotiated") { .boolean(try requireDataChannel($0).1.negotiated) }
+            interface.getter("id") {
+                try requireDataChannel($0).1.id.map { .number(Double($0)) } ?? .null
+            }
+            interface.getter("readyState") { .string(try requireDataChannel($0).1.readyState.rawValue) }
+            interface.getter("bufferedAmount") { .number(try requireDataChannel($0).1.bufferedAmount) }
+            interface.accessor(
+                "bufferedAmountLowThreshold",
+                get: { .number(Double(try requireDataChannel($0).1.bufferedAmountLowThreshold)) },
+                set: { [weak context] receiver, value in
+                    guard let context else { return }
+                    let (_, channel) = try requireDataChannel(receiver)
+                    channel.bufferedAmountLowThreshold = try unsignedLong(value, in: context)
+                }
+            )
+            interface.accessor(
+                "binaryType",
+                get: { .string(try requireDataChannel($0).1.binaryType) },
+                set: { [weak context] receiver, value in
+                    let (_, channel) = try requireDataChannel(receiver)
+                    if let type = try context?.string(value), type == "blob" || type == "arraybuffer" {
+                        channel.binaryType = type
+                    }
+                }
+            )
+            for type in ["open", "closing", "close", "message", "error", "bufferedamountlow"] {
+                interface.accessor(
+                    "on" + type,
+                    get: { receiver in
+                        let (_, channel) = try requireDataChannel(receiver)
+                        return channel.listeners.handler(type, on: channel.target)
+                    },
+                    set: { receiver, value in
+                        let (_, channel) = try requireDataChannel(receiver)
+                        channel.listeners.setHandler(type, on: channel.target, to: value)
+                    }
+                )
+            }
+            interface.method("close", length: 0) { [weak events] receiver, _ in
+                let (object, channel) = try requireDataChannel(receiver)
+                if let events {
+                    channel.closeFromScript(on: object, events: events)
+                } else {
+                    channel.closeFromPeerConnection()
+                }
+                return .undefined
+            }
+            interface.method("send", length: 1) { [weak context] receiver, arguments in
+                guard let context else { throw JSError.host("Context closed") }
+                let (_, channel) = try requireDataChannel(receiver)
+                try channel.send(arguments, in: context)
+                return .undefined
+            }
+        }
+    }
+
+    private static func installDataChannelEvent(in context: JSContext, events: EventInterfaces) {
+        let channelSlot = JSHostSlot("rtcDataChannel")
+        let interface = context.installHostInterface(
+            "RTCDataChannelEvent",
+            length: 2,
+            inheriting: events.eventPrototype
+        ) { [weak context, weak events] object, arguments in
+            guard let context, let events else { throw JSError.host("Context closed") }
+            guard arguments.count >= 2 else {
+                throw JSError.type("RTCDataChannelEvent requires type and eventInitDict")
+            }
+            let options = try events.initializeConstructedEvent(object, arguments: arguments)
+            guard let dict = try dictionary(options, name: "RTCDataChannelEventInit") else {
+                throw JSError.type("RTCDataChannelEventInit is required")
+            }
+            let channelValue = try context.property("channel", of: dict)
+            _ = try requireDataChannel(channelValue)
+            channelSlot[object] = channelValue
+        }
+        interface.getter("channel") { receiver in
+            guard case .object(let object) = receiver, let value = channelSlot[object] else {
+                throw JSError.type("Expected an RTCDataChannelEvent")
+            }
+            return value
+        }
+    }
+
+    private static func installStatsReport(in context: JSContext) -> JSObject {
+        context.installHostInterface("RTCStatsReport") { interface in
+            interface.getter("size") { .number(Double(try requireStatsReport($0).entries.count)) }
+            interface.method("get", length: 1) { [weak context] receiver, arguments in
+                guard let context else { throw JSError.host("Context closed") }
+                let report = try requireStatsReport(receiver)
+                guard let first = arguments.first else { throw JSError.type("Missing stats key") }
+                let key = try context.string(first)
+                return report.value(for: key) ?? .undefined
+            }
+            interface.method("has", length: 1) { [weak context] receiver, arguments in
+                guard let context else { throw JSError.host("Context closed") }
+                let report = try requireStatsReport(receiver)
+                guard let first = arguments.first else { throw JSError.type("Missing stats key") }
+                let key = try context.string(first)
+                return .boolean(report.value(for: key) != nil)
+            }
+            context.installPairIteration("RTCStatsReport", on: interface, require: requireStatsReport) {
+                report,
+                index in
+                guard index < report.entries.count else { return nil }
+                let entry = report.entries[index]
+                return (entry.key, entry.value)
+            }
+        }
+    }
+
+    private static func installCertificate(in context: JSContext) -> JSObject {
+        context.installHostInterface("RTCCertificate") { interface in
+            interface.getter("expires") { .number(try requireCertificate($0).expires) }
+            interface.method("getFingerprints", length: 0) { [weak context] receiver, _ in
+                guard let context else { throw JSError.host("Context closed") }
+                let cert = try requireCertificate(receiver)
+                let entry = try context.makeObject()
+                entry["algorithm"] = .string(cert.fingerprintAlgorithm)
+                entry["value"] = .string(cert.fingerprintValue)
+                return try context.makeArray([.object(entry)])
+            }
+        }
+    }
+
+    private static func installPeerConnection(
+        in context: JSContext,
+        events: EventInterfaces,
+        timers: ScriptTimers,
+        sessionPrototype: JSObject,
+        dataChannelPrototype: JSObject,
+        iceEventPrototype: JSObject,
+        iceCandidateSlot: JSHostSlot,
+        iceURLSlot: JSHostSlot,
+        statsReportPrototype: JSObject,
+        certificatePrototype: JSObject
+    ) {
+        let interface = context.installHostInterface(
+            "RTCPeerConnection",
+            length: 0,
+            inheriting: events.targetPrototype
+        ) { [weak context, weak events, weak timers] object, arguments in
+            guard let context, let events, let timers else { throw JSError.host("Context closed") }
+            let parsed = try parseConfiguration(arguments.first ?? .undefined, in: context)
+            let connection = ScriptRTCPeerConnection(
+                configuration: parsed.configuration,
+                certificates: parsed.certificates,
+                events: events,
+                timers: timers
+            )
+            connection.wrapperObject = object
+            object.hostState = connection
+        }
+
+        // Static RTCPeerConnection.generateCertificate(keygenAlgorithm)
+        if case .object(let constructor) = interface.prototype["constructor"] {
+            constructor["generateCertificate"] = .object(
+                context.makeHostFunction("generateCertificate", length: 1) {
+                    [weak context, weak certificatePrototype] arguments in
+                    try promiseResult(in: context) { context, promise in
+                        guard let certificatePrototype else { throw JSError.host("Context closed") }
+                        guard let algorithm = arguments.first else {
+                            throw JSError.type("keygenAlgorithm is required")
+                        }
+                        if case .undefined = algorithm {
+                            throw JSError.type("keygenAlgorithm is required")
+                        }
+                        let algorithmName: String
+                        var requestedExpiresMs: Double = 30 * 86_400_000.0
+                        if case .string = algorithm {
+                            algorithmName = try context.string(algorithm).uppercased()
+                        } else if case .object = algorithm {
+                            let nameValue = try context.property("name", of: algorithm)
+                            if case .undefined = nameValue {
+                                throw JSError.type("keygenAlgorithm.name is required")
+                            }
+                            algorithmName = try context.string(nameValue).uppercased()
+                            let expiresValue = try context.property("expires", of: algorithm)
+                            if case .undefined = expiresValue {
+                                // Default 30 days.
+                            } else {
+                                let duration = try context.number(expiresValue)
+                                guard duration.isFinite, duration >= 0 else {
+                                    throw JSError.type("Invalid certificate expires value")
+                                }
+                                requestedExpiresMs = min(duration, 365 * 86_400_000.0)
+                            }
+                        } else {
+                            throw JSError.type("Invalid keygenAlgorithm")
+                        }
+                        guard algorithmName == "ECDSA" || algorithmName == "RSASSA-PKCS1-V1_5" else {
+                            throw JSHostException(
+                                "NotSupportedError",
+                                "Unsupported certificate keygenAlgorithm"
+                            )
+                        }
+                        let expiresAt = Date().timeIntervalSince1970 * 1000.0 + requestedExpiresMs
+                        let certObject = context.makeHostObject(prototype: certificatePrototype)
+                        certObject.hostState = ScriptRTCCertificate(
+                            expires: expiresAt,
+                            fingerprintValue: ScriptRTCSDP.randomFingerprint()
+                        )
+                        try context.resolve(promise, with: .object(certObject))
+                    }
+                }
+            )
+        }
+
+        // Session description getters
+        interface.getter("localDescription") {
+            try requirePeerConnection($0).1.localDescription.map { .object($0.object) } ?? .null
+        }
+        interface.getter("currentLocalDescription") {
+            try requirePeerConnection($0).1.currentLocalDescription.map { .object($0.object) } ?? .null
+        }
+        interface.getter("pendingLocalDescription") {
+            try requirePeerConnection($0).1.pendingLocalDescription.map { .object($0.object) } ?? .null
+        }
+        interface.getter("remoteDescription") {
+            try requirePeerConnection($0).1.remoteDescription.map { .object($0.object) } ?? .null
+        }
+        interface.getter("currentRemoteDescription") {
+            try requirePeerConnection($0).1.currentRemoteDescription.map { .object($0.object) } ?? .null
+        }
+        interface.getter("pendingRemoteDescription") {
+            try requirePeerConnection($0).1.pendingRemoteDescription.map { .object($0.object) } ?? .null
+        }
+
+        // State getters
+        interface.getter("signalingState") {
+            .string(try requirePeerConnection($0).1.signalingState.rawValue)
+        }
+        interface.getter("iceGatheringState") {
+            .string(try requirePeerConnection($0).1.iceGatheringState.rawValue)
+        }
+        interface.getter("iceConnectionState") {
+            .string(try requirePeerConnection($0).1.iceConnectionState.rawValue)
+        }
+        interface.getter("connectionState") {
+            .string(try requirePeerConnection($0).1.connectionState.rawValue)
+        }
+        interface.getter("canTrickleIceCandidates") {
+            try requirePeerConnection($0).1.canTrickleIceCandidates.map(JSValue.boolean) ?? .null
+        }
+
+        // Event handler IDL attributes
+        for type in [
+            "icecandidate", "icegatheringstatechange", "signalingstatechange",
+            "iceconnectionstatechange", "connectionstatechange", "datachannel",
+            "negotiationneeded", "icecandidateerror", "track",
+        ] {
+            interface.accessor(
+                "on" + type,
+                get: { receiver in
+                    let (_, connection) = try requirePeerConnection(receiver)
+                    return connection.listeners.handler(type, on: connection.target)
+                },
+                set: { receiver, value in
+                    let (_, connection) = try requirePeerConnection(receiver)
+                    connection.listeners.setHandler(type, on: connection.target, to: value)
+                }
+            )
+        }
+
+        // createDataChannel(label, dataChannelDict?)
+        interface.method("createDataChannel", length: 1) {
+            [weak context, weak events, weak dataChannelPrototype] receiver, arguments in
+            guard let context, let events, let dataChannelPrototype else {
+                throw JSError.host("Context closed")
+            }
+            let (peerObject, connection) = try requirePeerConnection(receiver)
+            guard let labelArg = arguments.first else {
+                throw JSError.type("createDataChannel requires a label")
+            }
+            let label = try context.string(labelArg)
+            guard label.utf8.count <= 65535 else {
+                throw JSError.type("RTCDataChannel label exceeds 65535 UTF-8 bytes")
+            }
+            let dict = try dictionary(arguments.dropFirst().first ?? .undefined, name: "RTCDataChannelInit")
+            let ordered = try booleanMember("ordered", in: dict, context: context, default: true)
+            let maxPacketLifeTime = try optionalEnforceRangeUnsignedShort(
+                "maxPacketLifeTime",
+                in: dict,
+                context: context
+            )
+            let maxRetransmits = try optionalEnforceRangeUnsignedShort(
+                "maxRetransmits",
+                in: dict,
+                context: context
+            )
+            if maxPacketLifeTime != nil, maxRetransmits != nil {
+                throw JSError.type("Cannot specify both maxPacketLifeTime and maxRetransmits")
+            }
+            let protocolName = try stringMember("protocol", in: dict, context: context)
+            guard protocolName.utf8.count <= 65535 else {
+                throw JSError.type("RTCDataChannel protocol exceeds 65535 UTF-8 bytes")
+            }
+            let negotiated = try booleanMember("negotiated", in: dict, context: context, default: false)
+            let id = try optionalEnforceRangeUnsignedShort("id", in: dict, context: context)
+            if negotiated, id == nil {
+                throw JSError.type("Negotiated RTCDataChannel requires an id")
+            }
+            if id == 65535 {
+                throw JSError.type("RTCDataChannel id 65535 is invalid")
+            }
+            let channelObject = try connection.createDataChannel(
+                label: label,
+                ordered: ordered,
+                maxPacketLifeTime: maxPacketLifeTime,
+                maxRetransmits: maxRetransmits,
+                protocolName: protocolName,
+                negotiated: negotiated,
+                id: id,
+                on: peerObject,
+                channelPrototype: dataChannelPrototype,
+                context: context,
+                events: events
+            )
+            return .object(channelObject)
+        }
+
+        // createOffer(options?) and legacy createOffer(successCb, failureCb, options?)
+        interface.method("createOffer", length: 0) { [weak context, weak events] receiver, arguments in
+            guard let context, let events else { throw JSError.host("Context closed") }
+            let legacy = isCallable(arguments.first)
+            if legacy, arguments.count < 2 || !isCallable(arguments[1]) {
+                return try promiseResult(in: context) { _, _ in
+                    throw JSError.type("createOffer legacy overload requires success and failure callbacks")
+                }
+            }
+            let inner = try context.makePromise()
+            do {
+                let (_, connection) = try requirePeerConnection(receiver)
+                let optionsValue =
+                    legacy ? (arguments.dropFirst(2).first ?? .undefined) : (arguments.first ?? .undefined)
+                let options = try dictionary(optionsValue, name: "RTCOfferOptions")
+                let iceRestart = try booleanMember(
+                    "iceRestart",
+                    in: options,
+                    context: context,
+                    default: false
+                )
+                let audio = try booleanMember(
+                    "offerToReceiveAudio",
+                    in: options,
+                    context: context,
+                    default: false
+                )
+                let video = try booleanMember(
+                    "offerToReceiveVideo",
+                    in: options,
+                    context: context,
+                    default: false
+                )
+                let sdp = try connection.createOffer(
+                    iceRestart: iceRestart,
+                    offerToReceiveAudio: audio,
+                    offerToReceiveVideo: video
+                )
+                let result = try context.makeObject()
+                result["type"] = .string("offer")
+                result["sdp"] = .string(sdp)
+                try context.resolve(inner, with: .object(result))
+            } catch {
+                try context.reject(inner, because: error)
+            }
+            if legacy {
+                return try attachLegacyCallbacks(
+                    to: inner,
+                    success: arguments[0],
+                    failure: arguments[1],
+                    passValue: true,
+                    in: context,
+                    events: events
+                )
+            }
+            return inner.value
+        }
+
+        // createAnswer(options?) and legacy createAnswer(successCb, failureCb, options?)
+        interface.method("createAnswer", length: 0) { [weak context, weak events] receiver, arguments in
+            guard let context, let events else { throw JSError.host("Context closed") }
+            let legacy = isCallable(arguments.first)
+            if legacy, arguments.count < 2 || !isCallable(arguments[1]) {
+                return try promiseResult(in: context) { _, _ in
+                    throw JSError.type("createAnswer legacy overload requires success and failure callbacks")
+                }
+            }
+            let inner = try context.makePromise()
+            do {
+                let (_, connection) = try requirePeerConnection(receiver)
+                let optionsValue =
+                    legacy ? (arguments.dropFirst(2).first ?? .undefined) : (arguments.first ?? .undefined)
+                _ = try dictionary(optionsValue, name: "RTCAnswerOptions")
+                let sdp = try connection.createAnswer()
+                let result = try context.makeObject()
+                result["type"] = .string("answer")
+                result["sdp"] = .string(sdp)
+                try context.resolve(inner, with: .object(result))
+            } catch {
+                try context.reject(inner, because: error)
+            }
+            if legacy {
+                return try attachLegacyCallbacks(
+                    to: inner,
+                    success: arguments[0],
+                    failure: arguments[1],
+                    passValue: true,
+                    in: context,
+                    events: events
+                )
+            }
+            return inner.value
+        }
+
+        // setLocalDescription(description?) and legacy (description, successCb, failureCb)
+        interface.method("setLocalDescription", length: 0) {
+            [weak context, weak events, weak sessionPrototype, weak iceEventPrototype] receiver, arguments in
+            guard let context, let events, let sessionPrototype, let iceEventPrototype else {
+                throw JSError.host("Context closed")
+            }
+            let legacy = arguments.count >= 2 && isCallable(arguments[1])
+            let inner = try context.makePromise()
+            do {
+                let (peerObject, connection) = try requirePeerConnection(receiver)
+                let dict = try dictionary(
+                    arguments.first ?? .undefined,
+                    name: "RTCLocalSessionDescriptionInit"
+                )
+                let explicitType: String?
+                let explicitSDP: String?
+                if let dict {
+                    let typeValue = try context.property("type", of: dict)
+                    if case .undefined = typeValue {
+                        explicitType = nil
+                    } else {
+                        let type = try context.string(typeValue)
+                        guard sdpTypes.contains(type) else { throw JSError.type("Invalid RTCSdpType") }
+                        explicitType = type
+                    }
+                    explicitSDP = try optionalNonNullStringMember("sdp", in: dict, context: context)
+                } else {
+                    explicitType = nil
+                    explicitSDP = nil
+                }
+                try connection.setLocalDescription(
+                    type: explicitType,
+                    sdp: explicitSDP,
+                    on: peerObject,
+                    sessionDescriptionPrototype: sessionPrototype,
+                    iceEventPrototype: iceEventPrototype,
+                    iceCandidateSlot: iceCandidateSlot,
+                    iceURLSlot: iceURLSlot,
+                    context: context,
+                    events: events
+                )
+                try context.resolve(inner, with: .undefined)
+            } catch {
+                try context.reject(inner, because: error)
+            }
+            if legacy {
+                return try attachLegacyCallbacks(
+                    to: inner,
+                    success: arguments[1],
+                    failure: arguments.dropFirst(2).first ?? .undefined,
+                    passValue: false,
+                    in: context,
+                    events: events
+                )
+            }
+            return inner.value
+        }
+
+        // setRemoteDescription(description) and legacy (description, successCb, failureCb)
+        interface.method("setRemoteDescription", length: 1) {
+            [weak context, weak events, weak sessionPrototype] receiver, arguments in
+            guard let context, let events, let sessionPrototype else {
+                throw JSError.host("Context closed")
+            }
+            let legacy = arguments.count >= 2 && isCallable(arguments[1])
+            let inner = try context.makePromise()
+            do {
+                let (peerObject, connection) = try requirePeerConnection(receiver)
+                guard let input = arguments.first, case .object = input else {
+                    throw JSError.type("RTCSessionDescriptionInit is required")
+                }
+                let typeValue = try context.property("type", of: input)
+                if case .undefined = typeValue {
+                    throw JSError.type("RTCSessionDescriptionInit.type is required")
+                }
+                let type = try context.string(typeValue)
+                guard sdpTypes.contains(type) else { throw JSError.type("Invalid RTCSdpType") }
+                let sdp = try stringMember("sdp", in: input, context: context)
+                try connection.setRemoteDescription(
+                    type: type,
+                    sdp: sdp,
+                    on: peerObject,
+                    sessionDescriptionPrototype: sessionPrototype,
+                    context: context,
+                    events: events
+                )
+                try context.resolve(inner, with: .undefined)
+            } catch {
+                try context.reject(inner, because: error)
+            }
+            if legacy {
+                return try attachLegacyCallbacks(
+                    to: inner,
+                    success: arguments[1],
+                    failure: arguments.dropFirst(2).first ?? .undefined,
+                    passValue: false,
+                    in: context,
+                    events: events
+                )
+            }
+            return inner.value
+        }
+
+        // addIceCandidate(candidate?) and legacy (candidate, successCb, failureCb)
+        interface.method("addIceCandidate", length: 0) { [weak context, weak events] receiver, arguments in
+            guard let context, let events else { throw JSError.host("Context closed") }
+            let legacy = arguments.count >= 2 && isCallable(arguments[1])
+            let inner = try context.makePromise()
+            do {
+                let (_, connection) = try requirePeerConnection(receiver)
+                let input = try dictionary(arguments.first ?? .undefined, name: "RTCIceCandidateInit")
+                let candidateString = try optionalNonNullStringMember(
+                    "candidate",
+                    in: input,
+                    context: context
+                )
+                let sdpMid = try optionalStringMember("sdpMid", in: input, context: context)
+                let sdpMLineIndex = try optionalUnsignedShort("sdpMLineIndex", in: input, context: context)
+                try connection.addIceCandidate(
+                    candidateString: candidateString,
+                    sdpMid: sdpMid,
+                    sdpMLineIndex: sdpMLineIndex
+                )
+                try context.resolve(inner, with: .undefined)
+            } catch {
+                try context.reject(inner, because: error)
+            }
+            if legacy {
+                return try attachLegacyCallbacks(
+                    to: inner,
+                    success: arguments[1],
+                    failure: arguments.dropFirst(2).first ?? .undefined,
+                    passValue: false,
+                    in: context,
+                    events: events
+                )
+            }
+            return inner.value
+        }
+
+        // Configuration & introspection methods
+        interface.method("getConfiguration", length: 0) { [weak context] receiver, _ in
+            guard let context else { throw JSError.host("Context closed") }
+            let (_, connection) = try requirePeerConnection(receiver)
+            return try configurationObject(for: connection, in: context)
+        }
+        interface.method("setConfiguration", length: 0) { [weak context] receiver, arguments in
+            guard let context else { throw JSError.host("Context closed") }
+            let (_, connection) = try requirePeerConnection(receiver)
+            let parsed = try parseConfiguration(arguments.first ?? .undefined, in: context)
+            try connection.setConfiguration(
+                parsed.configuration,
+                certificates: parsed.certificates,
+                certificatesProvided: parsed.certificatesProvided
+            )
+            return .undefined
+        }
+        interface.method("getStats", length: 0) {
+            [weak context, weak statsReportPrototype] receiver, arguments in
+            try promiseResult(in: context) { context, promise in
+                guard let statsReportPrototype else { throw JSError.host("Context closed") }
+                _ = try requirePeerConnection(receiver)
+                if let selector = arguments.first {
+                    switch selector {
+                    case .undefined, .null: break
+                    default: throw JSError.type("Expected MediaStreamTrack or null")
+                    }
+                }
+                let reportObject = context.makeHostObject(prototype: statsReportPrototype)
+                reportObject.hostState = ScriptRTCStatsReport()
+                try context.resolve(promise, with: .object(reportObject))
+            }
+        }
+        for emptyListMethod in ["getSenders", "getReceivers", "getTransceivers"] {
+            interface.method(emptyListMethod, length: 0) { [weak context] receiver, _ in
+                guard let context else { throw JSError.host("Context closed") }
+                _ = try requirePeerConnection(receiver)
+                return try context.makeArray([])
+            }
+        }
+        interface.method("restartIce", length: 0) { [weak events] receiver, _ in
+            let (peerObject, connection) = try requirePeerConnection(receiver)
+            if let events { connection.restartIce(on: peerObject, events: events) }
+            return .undefined
+        }
+        interface.method("close", length: 0) { receiver, _ in
+            let (_, connection) = try requirePeerConnection(receiver)
+            connection.close()
+            return .undefined
         }
     }
 }

@@ -300,7 +300,7 @@ final class ScriptBridge {
         installMediaQueries()
         installComputedStyle()
         animationFrames.install(in: context)
-        ScriptWebRTC.install(in: context, events: events)
+        ScriptWebRTC.install(in: context, events: events, timers: timers)
         installMessaging()
         fetches.install(in: context, isWindow: true) { [weak self] in
             (self?.location.url ?? url, { [weak self] in self?.documentBaseURL }, self?.policy ?? policy)
