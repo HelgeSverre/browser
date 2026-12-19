@@ -302,6 +302,59 @@ extension ScriptBridge {
             }
             return wrap(content)
         }
+        prototype.accessor(
+            "shadowRootMode",
+            get: { [weak self] receiver in
+                guard let self else { return .undefined }
+                let raw =
+                    try wrappedElement(receiver, as: .webHTMLTemplateElement)["shadowrootmode"]?
+                    .asciiLowercased ?? ""
+                return .string(raw == "open" || raw == "closed" ? raw : "")
+            },
+            set: { [weak self] receiver, value in
+                guard let self else { return }
+                let node = try wrappedElement(receiver, as: .webHTMLTemplateElement)
+                node.updateAttribute(QualifiedName("shadowrootmode"), value: try context.domString(value))
+                attributeDidChange("shadowrootmode", on: node)
+            }
+        )
+        prototype.accessor(
+            "shadowRootSlotAssignment",
+            get: { [weak self] receiver in
+                guard let self else { return .undefined }
+                let raw =
+                    try wrappedElement(receiver, as: .webHTMLTemplateElement)["shadowrootslotassignment"]?
+                    .asciiLowercased ?? ""
+                return .string(raw == "manual" ? "manual" : "named")
+            },
+            set: { [weak self] receiver, value in
+                guard let self else { return }
+                let node = try wrappedElement(receiver, as: .webHTMLTemplateElement)
+                node.updateAttribute(
+                    QualifiedName("shadowrootslotassignment"),
+                    value: try context.domString(value)
+                )
+                attributeDidChange("shadowrootslotassignment", on: node)
+            }
+        )
+        reflectBoolean(
+            "shadowRootDelegatesFocus",
+            attribute: "shadowrootdelegatesfocus",
+            on: prototype,
+            kind: .webHTMLTemplateElement
+        )
+        reflectBoolean(
+            "shadowRootSerializable",
+            attribute: "shadowrootserializable",
+            on: prototype,
+            kind: .webHTMLTemplateElement
+        )
+        reflectBoolean(
+            "shadowRootClonable",
+            attribute: "shadowrootclonable",
+            on: prototype,
+            kind: .webHTMLTemplateElement
+        )
     }
 
     fileprivate func installMetaPrototype(_ prototype: JSHostInterface) {

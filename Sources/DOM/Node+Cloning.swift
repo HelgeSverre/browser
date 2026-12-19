@@ -56,9 +56,12 @@ extension Node {
                 try copyChildren(of: source, into: copy)
             }
             // A clonable shadow tree is deep-cloned even for a shallow host copy.
-            if cloneShadow, let shadow, let options, let root = copy.attachShadow(options) {
-                try copyChildren(of: shadow, into: root)
-                root.assignSlots()
+            if cloneShadow, let shadow, var options {
+                options.declarative = false
+                if let root = copy.attachShadow(options) {
+                    try copyChildren(of: shadow, into: root)
+                    root.assignSlots()
+                }
             }
             return copy
         }

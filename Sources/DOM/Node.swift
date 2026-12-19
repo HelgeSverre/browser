@@ -34,6 +34,7 @@ package struct ShadowRootOptions {
     package var serializable = false
     package var clonable = false
     package var slotAssignment: SlotAssignment = .named
+    package var declarative = false
 
     package init(mode: Mode) {
         self.mode = mode
@@ -324,7 +325,17 @@ public final class Node: DOMEventTarget {
     }
 
     package func attachShadow(_ options: ShadowRootOptions) -> Node? {
-        guard namespace == .html, shadowRoot == nil, isValidShadowHostName else { return nil }
+        guard namespace == .html, isValidShadowHostName else { return nil }
+        if let existing = shadowRoot {
+            guard !options.declarative, var existingOptions = existing.shadowOptions,
+                existingOptions.declarative, existingOptions.mode == options.mode
+            else { return nil }
+            _ = try? existing.insertChildren([], at: .replaceAll)
+            existingOptions.declarative = false
+            existing.shadowOptions = existingOptions
+            nodeDocument?.selectorRevision &+= 1
+            return existing
+        }
         let root = Node.documentFragment()
         root.ownerDocument = ownerDocument
         root.shadowOptions = options

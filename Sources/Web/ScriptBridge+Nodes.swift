@@ -318,6 +318,25 @@ extension ScriptBridge {
                 }
             )
         }
+        prototype.method("setHTMLUnsafe", length: 1) { [weak self] receiver, arguments in
+            guard let self else { return .undefined }
+            let element = try wrappedElement(from: receiver)
+            guard let first = arguments.first else {
+                throw JSError.type("Element.setHTMLUnsafe requires a markup string")
+            }
+            let source = try context.string(first)
+            let fragment = parseInertHTML(
+                source,
+                fragmentContext: element,
+                allowDeclarativeShadowRoots: true
+            )
+            try insertChildren(
+                [fragment],
+                into: element.templateContents ?? element,
+                at: .replaceAll
+            )
+            return .undefined
+        }
         prototype.getter("tagName") { [weak self] receiver in
             guard let self else { return .undefined }
             return try nodeName(of: wrappedElement(from: receiver))
@@ -410,10 +429,13 @@ extension ScriptBridge {
     }
 
     private func markup(of receiver: JSValue, includingElement: Bool) throws -> JSValue {
-        let element = try wrappedElement(from: receiver)
+        try serializeMarkup(of: wrappedElement(from: receiver), includingElement: includingElement)
+    }
+
+    func serializeMarkup(of node: Node, includingElement: Bool) throws -> JSValue {
         do {
             let markup = try HTMLSerializer.serialize(
-                element,
+                node,
                 includingElement: includingElement,
                 step: context.hostIterationStep
             )
