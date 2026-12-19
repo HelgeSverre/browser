@@ -513,7 +513,7 @@ final class ScriptBridge {
             return
         }
         if imageRequests.hasEvents {
-            try imageRequests.deliver()
+            try imageRequests.deliver(in: context)
             return
         }
         // Alternate when both queues are ready so a stream of messages

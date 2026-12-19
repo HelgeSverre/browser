@@ -64,7 +64,12 @@ final class DocumentImages {
             if let base {
                 url =
                     address.isEmpty
-                    ? nil : URLRecord.parse(address, base: base).flatMap { URL(string: $0.href) }
+                    ? nil
+                    : URLRecord.parse(address, base: base).flatMap {
+                        $0.href.hasPrefix("data:")
+                            ? Resources.resolve($0.href, relativeTo: resources.base)
+                            : URL(string: $0.href)
+                    }
             } else {
                 url = address.isEmpty ? nil : Resources.resolve(address, relativeTo: resources.base)
             }
@@ -78,32 +83,50 @@ final class DocumentImages {
         }
     }
 
+    private struct PendingDecode {
+        let node: Node
+        var selection: Selection?
+        var promises: [JSHostPromise]
+    }
+
+    private enum Delivery {
+        case event(Selection, String)
+        case decode([JSHostPromise], success: Bool)
+    }
+
     private var current: [ObjectIdentifier: Selection] = [:]
     private var modified = Set<ObjectIdentifier>()
     private var pending: [ImageResource<URL>: [Selection]] = [:]
-    private var events: [(Selection, String)] = []
+    private var deliveries: [Delivery] = []
+    private var pendingDecodes: [ObjectIdentifier: PendingDecode] = [:]
     private var revision: UInt64?
     private var environment: Environment?
 
-    var hasEvents: Bool { !events.isEmpty }
+    var hasEvents: Bool { !deliveries.isEmpty }
     var hasResponsiveImages: Bool { current.values.contains { $0.responsive != nil } }
+    private var hasUnstartedDecodes: Bool { pendingDecodes.values.contains { $0.selection == nil } }
 
     func visitPendingNodes(_ visit: (Node) -> Void) {
         for group in pending.values {
             for selection in group { visit(selection.node) }
         }
-        for (selection, _) in events { visit(selection.node) }
+        for delivery in deliveries {
+            if case .event(let selection, _) = delivery { visit(selection.node) }
+        }
+        for pending in pendingDecodes.values { visit(pending.node) }
     }
 
     func forget(_ node: Node) {
         let id = ObjectIdentifier(node)
         current[id] = nil
         modified.remove(id)
+        pendingDecodes[id] = nil
     }
 
     func close() {
         pending.removeAll()
-        events.removeAll()
+        deliveries.removeAll()
+        pendingDecodes.removeAll()
         current.removeAll()
         revision = nil
         environment = nil
@@ -111,7 +134,11 @@ final class DocumentImages {
     }
 
     func sourceDidChange(_ node: Node) {
-        modified.insert(ObjectIdentifier(node))
+        let id = ObjectIdentifier(node)
+        modified.insert(id)
+        if let pending = pendingDecodes.removeValue(forKey: id) {
+            deliveries.append(.decode(pending.promises, success: false))
+        }
     }
 
     func selection(for node: Node) -> Selection? {
@@ -158,6 +185,9 @@ final class DocumentImages {
                 )
             else { return nil }
             current[id] = selection
+            if pendingDecodes[id]?.selection == nil {
+                pendingDecodes[id]?.selection = selection
+            }
             return selection.source.address.isEmpty ? nil : selection.source
         }
     }
@@ -185,7 +215,7 @@ final class DocumentImages {
         let viewport = geometry?.viewport
         let nextEnvironment = Environment(viewport, policy)
         let resized = environment != nextEnvironment
-        let mutated = !modified.isEmpty || revision != document.selectorRevision
+        let mutated = !modified.isEmpty || revision != document.selectorRevision || hasUnstartedDecodes
         guard mutated || (resized && hasResponsiveImages) else { return false }
         revision = document.selectorRevision
         environment = nextEnvironment
@@ -283,6 +313,30 @@ final class DocumentImages {
         modified.removeAll(keepingCapacity: true)
         changed = changed || current.count != next.count
         current = next
+        if !pendingDecodes.isEmpty {
+            var remaining: [ObjectIdentifier: PendingDecode] = [:]
+            for (id, var pending) in pendingDecodes {
+                guard let active = next[id] else {
+                    deliveries.append(.decode(pending.promises, success: false))
+                    continue
+                }
+                if let expected = pending.selection {
+                    if active !== expected {
+                        deliveries.append(.decode(pending.promises, success: false))
+                    } else if active.state != .loading {
+                        deliveries.append(.decode(pending.promises, success: active.state == .available))
+                    } else {
+                        remaining[id] = pending
+                    }
+                } else if active.state == .loading {
+                    pending.selection = active
+                    remaining[id] = pending
+                } else {
+                    deliveries.append(.decode(pending.promises, success: active.state == .available))
+                }
+            }
+            pendingDecodes = remaining
+        }
 
         // Cancel stale owners before reusing their identity for a new URL.
         for (request, group) in pending where group.first?.node !== groups[request]?.first?.node {
@@ -326,18 +380,98 @@ final class DocumentImages {
     }
 
     private func complete(_ selection: Selection, success: Bool, notify: Bool) -> Selection {
-        if !success, let displayed = selection.displayed { return displayed }
+        let id = ObjectIdentifier(selection.node)
+        if !success, let displayed = selection.displayed {
+            settlePendingDecodes(for: id, matching: selection, success: false)
+            return displayed
+        }
         selection.displayed = nil
         selection.state = success ? .available : .broken
-        if notify { events.append((selection, success ? "load" : "error")) }
+        if notify { deliveries.append(.event(selection, success ? "load" : "error")) }
+        settlePendingDecodes(for: id, matching: selection, success: success)
         return selection
     }
 
-    func deliver() throws {
-        let (selection, type) = events.removeFirst()
-        let node = selection.node
-        guard self.selection(for: node) === selection else { return }
-        try node.dispatchEvent(DOMEvent(type: type))
+    private func settlePendingDecodes(for id: ObjectIdentifier, matching selection: Selection, success: Bool)
+    {
+        guard let pending = pendingDecodes.removeValue(forKey: id) else { return }
+        let matched = pending.selection == nil || pending.selection === selection
+        deliveries.append(.decode(pending.promises, success: matched && success))
+    }
+
+    /// HTML §4.8.4.3.14 `HTMLImageElement.prototype.decode()`.
+    func decode(_ node: Node, promise: JSHostPromise, in bridge: ScriptBridge) throws {
+        guard node.nodeDocument === bridge.document else {
+            try bridge.context.reject(
+                promise,
+                because: JSHostException("EncodingError", "The image document is not active.")
+            )
+            return
+        }
+        if let selection = selection(for: node) {
+            switch selection.state {
+            case .available:
+                if selection.image != nil {
+                    try bridge.context.resolve(promise, with: .undefined)
+                } else {
+                    try bridge.context.reject(
+                        promise,
+                        because: JSHostException("EncodingError", "The image cannot be decoded.")
+                    )
+                }
+                return
+            case .broken:
+                try bridge.context.reject(
+                    promise,
+                    because: JSHostException("EncodingError", "The image cannot be decoded.")
+                )
+                return
+            case .loading:
+                enqueueDecode(promise, for: node, selection: selection)
+                return
+            }
+        }
+        guard node.imageSource != nil || ResponsiveImage(node) != nil else {
+            try bridge.context.reject(
+                promise,
+                because: JSHostException("EncodingError", "The image has no source.")
+            )
+            return
+        }
+        enqueueDecode(promise, for: node, selection: nil)
+    }
+
+    private func enqueueDecode(_ promise: JSHostPromise, for node: Node, selection: Selection?) {
+        let id = ObjectIdentifier(node)
+        if var existing = pendingDecodes[id], existing.selection === selection {
+            existing.promises.append(promise)
+            pendingDecodes[id] = existing
+            return
+        }
+        if let stale = pendingDecodes.removeValue(forKey: id) {
+            deliveries.append(.decode(stale.promises, success: false))
+        }
+        pendingDecodes[id] = PendingDecode(node: node, selection: selection, promises: [promise])
+    }
+
+    func deliver(in context: JSContext) throws {
+        switch deliveries.removeFirst() {
+        case .event(let selection, let type):
+            let node = selection.node
+            guard self.selection(for: node) === selection else { return }
+            try node.dispatchEvent(DOMEvent(type: type))
+        case .decode(let promises, let success):
+            for promise in promises {
+                if success {
+                    try context.resolve(promise, with: .undefined)
+                } else {
+                    try context.reject(
+                        promise,
+                        because: JSHostException("EncodingError", "The image cannot be decoded.")
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -420,5 +554,16 @@ extension ScriptBridge {
                 attributeDidChange("loading", on: image)
             }
         )
+        prototype.method("decode", length: 0) { [weak self] receiver, _ in
+            guard let self else { return .undefined }
+            let promise = try context.makePromise()
+            do {
+                let node = try imageElement(receiver)
+                try imageRequests.decode(node, promise: promise, in: self)
+            } catch {
+                try context.reject(promise, because: error)
+            }
+            return promise.value
+        }
     }
 }
