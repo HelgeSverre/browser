@@ -33,6 +33,7 @@ struct ShapedLine {
     // Keep the key's font identity alive for the lifetime of the cached entry.
     let font: CTFont
     let runs: [ShapedRun]
+    let localBounds: CGRect
     let cost: Int
 }
 
@@ -249,6 +250,10 @@ private func extractShapedLine(in line: CTLine, inputFont: CTFont, textByteCount
     var result: [ShapedRun] = []
     let runs = CTLineGetGlyphRuns(line) as NSArray
     var totalGlyphs = 0
+    var minX = CGFloat.infinity
+    var minY = CGFloat.infinity
+    var maxX = -CGFloat.infinity
+    var maxY = -CGFloat.infinity
     for index in 0..<runs.count {
         let run = runs[index] as! CTRun
         let count = CTRunGetGlyphCount(run)
@@ -271,6 +276,18 @@ private func extractShapedLine(in line: CTLine, inputFont: CTFont, textByteCount
         }
         var glyphBounds = [CGRect](repeating: .zero, count: count)
         _ = CTFontGetBoundingRectsForGlyphs(font, .horizontal, glyphs, &glyphBounds, count)
+        for i in 0..<count {
+            let b = glyphBounds[i]
+            if b.isNull || b.isEmpty { continue }
+            let gx0 = relativeX[i] + b.minX
+            let gx1 = relativeX[i] + b.maxX
+            let gy0 = -b.maxY
+            let gy1 = -b.minY
+            if gx0 < minX { minX = gx0 }
+            if gx1 > maxX { maxX = gx1 }
+            if gy0 < minY { minY = gy0 }
+            if gy1 > maxY { maxY = gy1 }
+        }
         result.append(
             ShapedRun(
                 font: font,
@@ -282,8 +299,12 @@ private func extractShapedLine(in line: CTLine, inputFont: CTFont, textByteCount
         totalGlyphs += count
     }
     guard !result.isEmpty else { return nil }
+    let localBounds =
+        minX <= maxX && minY <= maxY
+        ? CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
+        : .null
     let cost = textByteCount + totalGlyphs * 48 + 64
-    return ShapedLine(font: inputFont, runs: result, cost: cost)
+    return ShapedLine(font: inputFont, runs: result, localBounds: localBounds, cost: cost)
 }
 
 /// A shaped line with one set of glyph positions for immediate and texture drawing.
@@ -365,34 +386,16 @@ struct GlyphLine {
     /// Returns `.null` when a shaped line contains only zero-area glyphs (e.g. spaces).
     var bounds: CGRect {
         if let shaped {
+            let local = shaped.localBounds
+            guard !local.isNull else { return .null }
             let baselinePx = floor(origin.y * scale + 0.5)
-            var minX = CGFloat.infinity
-            var minY = CGFloat.infinity
-            var maxX = -CGFloat.infinity
-            var maxY = -CGFloat.infinity
-            let snapScale = scale * 4
-            for run in shaped.runs {
-                let count = run.glyphs.count
-                for i in 0..<count {
-                    let b = run.glyphBounds[i]
-                    if b.isNull || b.isEmpty { continue }
-                    let snappedX = (origin.x + run.relativeX[i]).snapped(to: snapScale)
-                    let gx0 = snappedX * scale + b.minX * scale
-                    let gx1 = snappedX * scale + b.maxX * scale
-                    let gy0 = baselinePx - b.maxY * scale
-                    let gy1 = baselinePx - b.minY * scale
-                    if gx0 < minX { minX = gx0 }
-                    if gx1 > maxX { maxX = gx1 }
-                    if gy0 < minY { minY = gy0 }
-                    if gy1 > maxY { maxY = gy1 }
-                }
-            }
-            guard minX <= maxX, minY <= maxY else { return .null }
+            let originX = origin.x * scale
+            // Account for <=0.25px quarter-pixel glyph snapping plus the 2px antialias margin.
             return CGRect(
-                x: minX - 2,
-                y: minY - 2,
-                width: (maxX - minX) + 4,
-                height: (maxY - minY) + 4
+                x: originX + local.minX * scale - 2.25,
+                y: baselinePx + local.minY * scale - 2,
+                width: local.width * scale + 4.5,
+                height: local.height * scale + 4
             ).integral
         }
         guard let line else { return .null }

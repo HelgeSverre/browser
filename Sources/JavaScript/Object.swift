@@ -194,7 +194,6 @@ public final class JSObject: CustomStringConvertible {
     var isIntrinsicPrototype = false
     var prototype: JSObject?
     private var hostProperties: HostProperties?
-    private var lazyProperties: LazyPropertyTable?
     /// Internal data for a native wrapper, independent of its mutable JavaScript prototype.
     package var hostState: AnyObject?
 
@@ -229,21 +228,24 @@ public final class JSObject: CustomStringConvertible {
     }
 
     private final class HostProperties {
-        let keys: () -> [String]
-        let value: (String) -> JSValue?
+        let keys: (() -> [String])?
+        let value: ((String) -> JSValue?)?
         let writable: Bool
         let operations: HostOperations?
+        var lazy: LazyPropertyTable?
 
         init(
-            keys: @escaping () -> [String],
-            value: @escaping (String) -> JSValue?,
-            writable: Bool,
-            operations: HostOperations? = nil
+            keys: (() -> [String])? = nil,
+            value: ((String) -> JSValue?)? = nil,
+            writable: Bool = false,
+            operations: HostOperations? = nil,
+            lazy: LazyPropertyTable? = nil
         ) {
             self.keys = keys
             self.value = value
             self.writable = writable
             self.operations = operations
+            self.lazy = lazy
         }
     }
 
@@ -301,8 +303,9 @@ public final class JSObject: CustomStringConvertible {
     /// Own `length`, `name` and `prototype` properties of a function that have
     /// not yet been materialized into `storage`. Bits: 1 length, 2 name, 4 prototype.
     private var lazyFunctionBits: UInt8 = 0
+    /// Packed into the padding before `lazyFunctionSequenceBase` so `JSObject` size does not grow.
+    private var lazyBuiltinLength: UInt16 = 0
     private var lazyFunctionSequenceBase: Int32 = 0
-    private var builtinLength: Int32 = 0
     var lazyPrototypeBase: JSObject?
     private var lazyFunctionNameValue: JSString?
     private static let lazyLengthKey: JSString = "length"
@@ -318,7 +321,7 @@ public final class JSObject: CustomStringConvertible {
             return .number(Double(node.formals == nil ? node.parameters.count : node.length))
         }
         if case .builtin = callable {
-            return .number(Double(builtinLength))
+            return .number(Double(lazyBuiltinLength))
         }
         return nil
     }
@@ -348,7 +351,7 @@ public final class JSObject: CustomStringConvertible {
     /// Registers a built-in function's not-yet-materialized `length` and `name`
     /// properties while reserving their specification enumeration order.
     func configureLazyBuiltinProperties(length: Int) {
-        guard let storedLength = Int32(exactly: length) else {
+        guard let storedLength = UInt16(exactly: length) else {
             defineOwn(
                 Self.lazyLengthKey,
                 JSProperty(slot: .data(.number(Double(length))), writable: false, enumerable: false)
@@ -361,7 +364,7 @@ public final class JSObject: CustomStringConvertible {
             }
             return
         }
-        builtinLength = storedLength
+        lazyBuiltinLength = storedLength
         lazyFunctionBits = 1 | 2
         lazyFunctionSequenceBase = Int32(nextSequence)
         nextSequence += 2
@@ -436,16 +439,20 @@ public final class JSObject: CustomStringConvertible {
                 }
             }
         }
-        if var tail = lazyProperties {
-            while let next = tail.next { tail = next }
-            tail.next = table
+        if let hostProperties {
+            if var tail = hostProperties.lazy {
+                while let next = tail.next { tail = next }
+                tail.next = table
+            } else {
+                hostProperties.lazy = table
+            }
         } else {
-            lazyProperties = table
+            hostProperties = HostProperties(lazy: table)
         }
     }
 
     private func hasUnresolvedLazyProperty(_ key: JSString) -> Bool {
-        var current = lazyProperties
+        var current = hostProperties?.lazy
         while let table = current {
             if let index = table.schema.indexByKey[key] {
                 return !table.isResolved(index)
@@ -456,7 +463,7 @@ public final class JSObject: CustomStringConvertible {
     }
 
     private func materializeLazyProperty(_ key: JSString) -> JSProperty? {
-        var current = lazyProperties
+        var current = hostProperties?.lazy
         while let table = current {
             if let index = table.schema.indexByKey[key] {
                 if table.isResolved(index) { return nil }
@@ -472,7 +479,7 @@ public final class JSObject: CustomStringConvertible {
     }
 
     private func consumeLazyPropertySequence(for key: JSString) -> Int? {
-        var current = lazyProperties
+        var current = hostProperties?.lazy
         while let table = current {
             if let index = table.schema.indexByKey[key] {
                 guard !table.isResolved(index) else { return nil }
@@ -487,19 +494,23 @@ public final class JSObject: CustomStringConvertible {
     /// Moves all remaining lazy own properties into `storage`. Used before
     /// integrity levels rewrite stored property attributes.
     func materializeLazyProperties() {
-        var current = lazyProperties
-        while let table = current {
-            let keys = table.schema.keys
-            let base = table.sequenceBase
-            for index in keys.indices where !table.isResolved(index) {
-                table.markResolved(index)
-                guard var property = table.materialize(index) else { continue }
+        guard let hostProperties, var current = hostProperties.lazy else { return }
+        while true {
+            let keys = current.schema.keys
+            let base = current.sequenceBase
+            for index in keys.indices where !current.isResolved(index) {
+                current.markResolved(index)
+                guard var property = current.materialize(index) else { continue }
                 property.sequence = base + index
                 storage[keys[index]] = property
             }
-            current = table.next
+            guard let next = current.next else { break }
+            current = next
         }
-        lazyProperties = nil
+        hostProperties.lazy = nil
+        if hostProperties.keys == nil && hostProperties.value == nil {
+            self.hostProperties = nil
+        }
     }
     /// The script values a builtin function works with. Its closure reaches them through this
     /// record, which the cycle pass can enumerate, and holds no strong reference of its own.
@@ -552,7 +563,7 @@ public final class JSObject: CustomStringConvertible {
         } else if storage.containsKey(JSString(identifier.name)) {
             return true
         }
-        return hostProperties == nil && lazyProperties == nil ? false : nil
+        return hostProperties == nil ? false : nil
     }
 
     @inline(__always) func fastSetOwnData(_ identifier: JSIdentifier, _ value: JSValue) -> Bool {
@@ -601,7 +612,7 @@ public final class JSObject: CustomStringConvertible {
             case .string(let name) = key
         else { return nil }
         if storage.containsKey(name) { return true }
-        return hostProperties == nil && lazyProperties == nil ? false : nil
+        return hostProperties == nil ? false : nil
     }
 
     @inline(__always) func fastSetOwnData(_ key: JSPropertyKey, _ value: JSValue) -> Bool {
@@ -625,7 +636,7 @@ public final class JSObject: CustomStringConvertible {
         if kind == .array, storage.isEmpty, symbolStorage.isEmpty, privateElements.isEmpty,
             mappedParameters.isEmpty, homeObject == nil, callable == nil, parameterScope == nil,
             hostState == nil, captures == nil, classElements == nil, iteration == nil,
-            generator == nil, regExpIteration == nil, hostProperties == nil, lazyProperties == nil,
+            generator == nil, regExpIteration == nil, hostProperties == nil,
             numberFormat == nil, dateTimeFormat == nil, arrayBuffer == nil, typedArray == nil,
             dataView == nil, collection == nil, weakCollection == nil, promise == nil, proxy == nil,
             prototype == nil || prototype!.isIntrinsicPrototype,
@@ -641,7 +652,7 @@ public final class JSObject: CustomStringConvertible {
         if kind == .ordinary, elements.isEmpty, symbolStorage.isEmpty, privateElements.isEmpty,
             mappedParameters.isEmpty, homeObject == nil, callable == nil, parameterScope == nil,
             hostState == nil, captures == nil, classElements == nil, iteration == nil,
-            generator == nil, regExpIteration == nil, hostProperties == nil, lazyProperties == nil,
+            generator == nil, regExpIteration == nil, hostProperties == nil,
             numberFormat == nil, dateTimeFormat == nil, arrayBuffer == nil, typedArray == nil,
             dataView == nil, collection == nil, weakCollection == nil, promise == nil, proxy == nil,
             !primitiveIsObject,
@@ -708,7 +719,8 @@ public final class JSObject: CustomStringConvertible {
             keys: keys,
             value: value,
             writable: writable,
-            operations: indexed || setIndex != nil ? .indexed(setIndex) : nil
+            operations: indexed || setIndex != nil ? .indexed(setIndex) : nil,
+            lazy: hostProperties?.lazy
         )
     }
 
@@ -741,7 +753,8 @@ public final class JSObject: CustomStringConvertible {
             keys: keys,
             value: value,
             writable: true,
-            operations: .named(set: set, remove: remove)
+            operations: .named(set: set, remove: remove),
+            lazy: hostProperties?.lazy
         )
     }
 
@@ -914,8 +927,9 @@ public final class JSObject: CustomStringConvertible {
         default: break
         }
         if let stored = storage[key] { return stored }
-        if lazyProperties != nil, let lazy = materializeLazyProperty(key) { return lazy }
-        guard let hostProperties, key.isWellFormed, let value = hostProperties.value(key.text) else {
+        guard let hostProperties else { return nil }
+        if hostProperties.lazy != nil, let lazy = materializeLazyProperty(key) { return lazy }
+        guard let hostValue = hostProperties.value, key.isWellFormed, let value = hostValue(key.text) else {
             return nil
         }
         realm?.adopt(value)
@@ -996,7 +1010,7 @@ public final class JSObject: CustomStringConvertible {
                 return
             }
         }
-        if lazyProperties != nil, let sequence = consumeLazyPropertySequence(for: key) {
+        if hostProperties?.lazy != nil, let sequence = consumeLazyPropertySequence(for: key) {
             var stored = property
             stored.sequence = sequence
             storage[key] = stored
@@ -1055,7 +1069,7 @@ public final class JSObject: CustomStringConvertible {
                 return
             }
         }
-        if lazyProperties != nil {
+        if hostProperties?.lazy != nil {
             _ = consumeLazyPropertySequence(for: key)
         }
         if kind == .array, let index = JSObject.arrayIndex(key), index < elements.count {
@@ -1115,7 +1129,7 @@ public final class JSObject: CustomStringConvertible {
             if bits & 2 != 0 { names.append((base + 1, Self.lazyNameKey)) }
             if bits & 4 != 0 { names.append((base + 2, Self.lazyPrototypeKey)) }
         }
-        var table = lazyProperties
+        var table = hostProperties?.lazy
         while let current = table {
             let keys = current.schema.keys
             let base = current.sequenceBase
@@ -1139,9 +1153,9 @@ public final class JSObject: CustomStringConvertible {
             result.append(contentsOf: (0..<view.length).map { JSString(String($0)) })
         }
         result.append(contentsOf: (0..<elements.count).map { JSString(String($0)) })
-        if let hostProperties {
+        if let hostKeys = hostProperties?.keys {
             result.append(
-                contentsOf: hostProperties.keys().filter { storage[$0] == nil }.map { JSString($0) }
+                contentsOf: hostKeys().filter { storage[$0] == nil }.map { JSString($0) }
             )
         }
         result.append(contentsOf: indexes.map { JSString(String($0)) })
@@ -1153,7 +1167,6 @@ public final class JSObject: CustomStringConvertible {
     /// Drops every reference this object holds so that reference cycles in its graph can be freed.
     package func releaseReferences() {
         hostProperties = nil
-        lazyProperties = nil
         hostState = nil
         storage = FastStringMap()
         symbolStorage = [:]
@@ -1165,7 +1178,7 @@ public final class JSObject: CustomStringConvertible {
         userNodeRaw = nil
         userClosureRaw = nil
         lazyFunctionBits = 0
-        builtinLength = 0
+        lazyBuiltinLength = 0
         lazyPrototypeBase = nil
         lazyFunctionNameValue = nil
         captures = nil
@@ -1440,7 +1453,6 @@ extension JSObject {
         var privateElements: [JSPrivateName: JSProperty] = [:]
         var elements: [JSValue] = []
         private var hostProperties: HostProperties?
-        private var lazyProperties: LazyPropertyTable?
         var prototype: JSObject?
         var homeObject: JSObject?
         var primitive: JSValue?
@@ -1472,7 +1484,7 @@ extension JSObject {
                     || object.hostState != nil || object.captures != nil
                     || object.classElements != nil || object.iteration != nil
                     || object.generator != nil || object.regExpIteration != nil
-                    || object.hostProperties != nil || object.lazyProperties != nil
+                    || object.hostProperties != nil
                     || object.numberFormat != nil || object.dateTimeFormat != nil
                     || object.arrayBuffer != nil || object.typedArray != nil || object.dataView != nil
                     || object.collection != nil || object.weakCollection != nil
@@ -1494,7 +1506,6 @@ extension JSObject {
             swap(&generator, &object.generator)
             swap(&regExpIteration, &object.regExpIteration)
             swap(&hostProperties, &object.hostProperties)
-            swap(&lazyProperties, &object.lazyProperties)
             swap(&numberFormat, &object.numberFormat)
             swap(&dateTimeFormat, &object.dateTimeFormat)
             swap(&arrayBuffer, &object.arrayBuffer)
