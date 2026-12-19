@@ -997,6 +997,35 @@ struct StyleSheetTests {
         #expect(resolver.resolve("--quoted") == "'var(--value)'")
         #expect(resolver.resolve("--commented") == "/* var(--value) */ z")
     }
+
+    @Test("property-level revert and revert-layer preserve earlier lower-origin and lower-layer winners")
+    func propertyLevelRevertFallsBackPastPriorAuthorRulesAndLayers() {
+        let sheet = StyleSheet(
+            author: """
+                @layer base, theme;
+                @layer base { a { padding-top: 4px; color: green } }
+                @layer theme { a { padding-top: 9px; padding-top: revert-layer } }
+                a { color: orange; margin-top: 8px }
+                a.reset { color: revert; margin-top: revert }
+                """,
+            userAgent: "a { color: navy }",
+            viewportWidth: 800
+        )
+        let link = Node(tag: "a", attributes: ["class": "reset"])
+        let style = sheet.style(for: link, inheriting: ["color": "gray"])
+        #expect(style["color"] == "navy")
+        #expect(style["padding-top"] == "4px")
+        #expect(style["margin-top"] == nil)
+
+        // When no user-agent rule declares an inherited property, author revert inherits from parent.
+        let noUA = StyleSheet(
+            author: "p { color: red } p.reset { color: revert }",
+            userAgent: "",
+            viewportWidth: 800
+        )
+        let paragraph = Node(tag: "p", attributes: ["class": "reset"])
+        #expect(noUA.style(for: paragraph, inheriting: ["color": "teal"])["color"] == "teal")
+    }
 }
 
 @Test func zeroWeightAndScopeOfWhere() {

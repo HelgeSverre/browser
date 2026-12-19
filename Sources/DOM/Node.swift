@@ -84,8 +84,14 @@ public final class Node: DOMEventTarget {
     var dialogState: DialogState?
     var modalDialogs: [WeakNode] = []
     public var children: [Node] {
-        didSet { nodeDocument?.selectorRevision &+= 1 }
+        didSet {
+            if siblingCache != nil { siblingCache = nil }
+            nodeDocument?.selectorRevision &+= 1
+        }
     }
+    private var siblingCache: SiblingCache?
+    fileprivate var cachedElementIndex = -1
+    fileprivate var cachedSameTypeIndex = -1
     public weak var parent: Node? {
         didSet {
             if let parent { ownerDocument = parent.nodeDocument }
@@ -586,8 +592,14 @@ public final class Node: DOMEventTarget {
         for child in added { child.parent?.remove(child) }
         let index = next.flatMap { sibling in children.firstIndex { $0 === sibling } } ?? children.endIndex
         let previous = previousSibling ?? (index == 0 ? nil : children[index - 1])
+        let appendCache = (removed.isEmpty && next == nil) ? siblingCache : nil
+        let baseIndex = children.count
         for child in added { child.parent = self }
         children.insert(contentsOf: added, at: index)
+        if let cache = appendCache {
+            cache.appendElements(added, baseIndex: baseIndex)
+            siblingCache = cache
+        }
         notifyRangesDidInsert(at: index, count: added.count)
         slotChildrenChanged()
         updateOptions(adding: added, removing: removed)
@@ -856,6 +868,152 @@ public final class Node: DOMEventTarget {
             pending.append(contentsOf: childrenOf(node).reversed())
         }
         return result
+    }
+
+    private func ensureElementSiblingCache() -> SiblingCache {
+        if let cache = siblingCache { return cache }
+        var indices: [Int] = []
+        indices.reserveCapacity(children.count)
+        for i in children.indices {
+            let child = children[i]
+            if child.isElement {
+                child.cachedElementIndex = indices.count
+                indices.append(i)
+            }
+        }
+        let cache = SiblingCache(elementIndices: indices)
+        siblingCache = cache
+        return cache
+    }
+
+    private func ensureSameTypeCache(_ cache: SiblingCache) -> [NodeTypeKey: Int] {
+        if let counts = cache.typeCounts { return counts }
+        var counts: [NodeTypeKey: Int] = [:]
+        for childIndex in cache.elementIndices {
+            let child = children[childIndex]
+            let key = NodeTypeKey(namespace: child.namespace, tag: child.tag)
+            let position = counts[key, default: 0]
+            child.cachedSameTypeIndex = position
+            counts[key] = position + 1
+        }
+        cache.typeCounts = counts
+        return counts
+    }
+
+    /// Selectors §14.3–4 counts inclusive element siblings from the requested end in O(1) amortized time.
+    package func elementSiblingPosition(reversed: Bool, sameType: Bool, limit: Int64) -> Int64? {
+        guard let parent else { return 1 }
+        let cache = parent.ensureElementSiblingCache()
+        let position = cachedElementIndex
+        guard position >= 0, position < cache.elementIndices.count,
+            parent.children[cache.elementIndices[position]] === self
+        else { return nil }
+        if !sameType {
+            let index = Int64(reversed ? cache.elementIndices.count - position : position + 1)
+            return index <= limit ? index : nil
+        }
+        let counts = parent.ensureSameTypeCache(cache)
+        let total = counts[NodeTypeKey(namespace: namespace, tag: tag)] ?? 0
+        let index = Int64(reversed ? total - cachedSameTypeIndex : cachedSameTypeIndex + 1)
+        return index <= limit ? index : nil
+    }
+
+    package var isOnlyElementChild: Bool {
+        guard let parent else { return true }
+        let cache = parent.ensureElementSiblingCache()
+        if cache.elementIndices.isEmpty { return true }
+        return cache.elementIndices.count == 1 && parent.children[cache.elementIndices[0]] === self
+    }
+
+    package var isOnlyElementOfType: Bool {
+        guard let parent else { return true }
+        let cache = parent.ensureElementSiblingCache()
+        let counts = parent.ensureSameTypeCache(cache)
+        let count = counts[NodeTypeKey(namespace: namespace, tag: tag)] ?? 0
+        if count == 0 { return true }
+        guard count == 1 else { return false }
+        let position = cachedElementIndex
+        return position >= 0 && position < cache.elementIndices.count
+            && parent.children[cache.elementIndices[position]] === self
+    }
+
+    package func fastPreviousElementSibling() -> Node? {
+        guard let parent else { return nil }
+        let cache = parent.ensureElementSiblingCache()
+        let position = cachedElementIndex
+        guard position > 0, position < cache.elementIndices.count,
+            parent.children[cache.elementIndices[position]] === self
+        else { return nil }
+        return parent.children[cache.elementIndices[position - 1]]
+    }
+
+    package func fastNextElementSibling() -> Node? {
+        guard let parent else { return nil }
+        let cache = parent.ensureElementSiblingCache()
+        let position = cachedElementIndex
+        guard position >= 0, position + 1 < cache.elementIndices.count,
+            parent.children[cache.elementIndices[position]] === self
+        else { return nil }
+        return parent.children[cache.elementIndices[position + 1]]
+    }
+
+    package func forEachPreviousElementSibling(_ visit: (Node) -> Bool) {
+        guard let parent else { return }
+        let cache = parent.ensureElementSiblingCache()
+        let position = cachedElementIndex
+        guard position > 0, position < cache.elementIndices.count,
+            parent.children[cache.elementIndices[position]] === self
+        else { return }
+        var index = position - 1
+        while index >= 0 {
+            if !visit(parent.children[cache.elementIndices[index]]) { return }
+            index -= 1
+        }
+    }
+
+    package func forEachNextElementSibling(_ visit: (Node) -> Bool) {
+        guard let parent else { return }
+        let cache = parent.ensureElementSiblingCache()
+        let position = cachedElementIndex
+        guard position >= 0, position + 1 < cache.elementIndices.count,
+            parent.children[cache.elementIndices[position]] === self
+        else { return }
+        var index = position + 1
+        let count = cache.elementIndices.count
+        while index < count {
+            if !visit(parent.children[cache.elementIndices[index]]) { return }
+            index += 1
+        }
+    }
+}
+
+private struct NodeTypeKey: Hashable {
+    let namespace: NodeNamespace
+    let tag: String
+}
+
+private final class SiblingCache {
+    var elementIndices: [Int]
+    var typeCounts: [NodeTypeKey: Int]?
+
+    init(elementIndices: [Int]) {
+        self.elementIndices = elementIndices
+    }
+
+    func appendElements(_ added: [Node], baseIndex: Int) {
+        for offset in added.indices {
+            let child = added[offset]
+            guard child.isElement else { continue }
+            child.cachedElementIndex = elementIndices.count
+            elementIndices.append(baseIndex + offset)
+            if var counts = typeCounts {
+                let key = NodeTypeKey(namespace: child.namespace, tag: child.tag)
+                let position = counts[key, default: 0]
+                child.cachedSameTypeIndex = position
+                counts[key] = position + 1
+                typeCounts = counts
+            }
+        }
     }
 }
 

@@ -67,30 +67,57 @@ public struct ElementSelector: Sendable {
 }
 
 private func isCSSSelectorWhitespace(_ character: Character) -> Bool {
-    CharacterSet.cssWhitespace.contains(character.unicodeScalars.first!)
+    isCSSWhitespace(character)
 }
 
 /// Class and ~= tokens split on ASCII whitespace. These bytes never occur
 /// within a multi-byte scalar, so their indices can slice the original text.
-/// Walk lazily so membership checks stop at the first matching token.
-func selectorTokens(_ text: String) -> some Sequence<Substring> {
-    func isSeparator(_ byte: UInt8) -> Bool {
-        switch byte {
-        case 9, 10, 12, 13, 32: true
-        default: false
-        }
-    }
-
+func forEachSelectorToken(_ text: String, _ visit: (Substring) -> Void) {
     let bytes = text.utf8
-    return sequence(state: bytes.startIndex) { cursor -> Substring? in
-        while cursor < bytes.endIndex && isSeparator(bytes[cursor]) { bytes.formIndex(after: &cursor) }
-        guard cursor < bytes.endIndex else { return nil }
+    let end = bytes.endIndex
+    var cursor = bytes.startIndex
+    while cursor < end {
+        while cursor < end && isCSSWhitespaceByte(bytes[cursor]) {
+            bytes.formIndex(after: &cursor)
+        }
+        guard cursor < end else { return }
         let start = cursor
         repeat {
             bytes.formIndex(after: &cursor)
-        } while cursor < bytes.endIndex && !isSeparator(bytes[cursor])
-        return text[start..<cursor]
+        } while cursor < end && !isCSSWhitespaceByte(bytes[cursor])
+        visit(text[start..<cursor])
     }
+}
+
+/// Fast ASCII byte-equality membership check with canonical fallback for non-ASCII targets.
+private func containsSelectorToken(_ list: String, _ target: String) -> Bool {
+    let targetBytes = target.utf8
+    let targetCount = targetBytes.count
+    guard targetCount > 0 else { return false }
+    let isASCII = targetBytes.allSatisfy { $0 < 0x80 }
+    let bytes = list.utf8
+    let end = bytes.endIndex
+    var cursor = bytes.startIndex
+    while cursor < end {
+        while cursor < end && isCSSWhitespaceByte(bytes[cursor]) {
+            bytes.formIndex(after: &cursor)
+        }
+        guard cursor < end else { return false }
+        let start = cursor
+        repeat {
+            bytes.formIndex(after: &cursor)
+        } while cursor < end && !isCSSWhitespaceByte(bytes[cursor])
+        if isASCII {
+            if bytes.distance(from: start, to: cursor) == targetCount,
+                bytes[start..<cursor].elementsEqual(targetBytes)
+            {
+                return true
+            }
+        } else if list[start..<cursor] == Substring(target) {
+            return true
+        }
+    }
+    return false
 }
 
 /// The An+B micro-syntax used by structural pseudo-classes. Keeping it typed
@@ -100,7 +127,7 @@ private struct AnB: Sendable {
     let b: Int64
 
     init?(_ source: String) {
-        let characters = Array(CSSInput.preprocess(source).trimmingCharacters(in: .cssWhitespace))
+        let characters = Array(CSSInput.preprocess(source).trimmingASCIIWhitespace())
         var cursor = 0
 
         func skipWhitespace() {
@@ -214,6 +241,13 @@ private struct MatchContext {
     }
 }
 
+enum RuleBucketKey: Hashable, Sendable {
+    case universal
+    case id(String)
+    case `class`(String)
+    case tag(String)
+}
+
 /// Compile selectors once. A restyle only checks the predicates and relationships
 /// against tree nodes, without reparsing pseudo-classes or attribute expressions.
 struct Selector: Sendable {
@@ -221,7 +255,7 @@ struct Selector: Sendable {
     fileprivate var canMatchHost: Bool { components.last?.canMatchHost == true }
     private var isValid: Bool { !components.isEmpty }
     let specificity: Int
-    let indexKey: String
+    let bucketKey: RuleBucketKey
     let pseudoElement: String?
     let userActions: UserActionState
     let attributeNames: Set<String>
@@ -300,7 +334,7 @@ struct Selector: Sendable {
         pseudoElement = parser.pseudoElement
         userActions = parser.userActions
         attributeNames = parser.attributeNames
-        indexKey = parts.last?.key ?? "*"
+        bucketKey = parts.last?.bucketKey ?? .universal
         specificity = parts.reduce(0) { addingSpecificity($0, $1.specificity) }
     }
 
@@ -315,20 +349,115 @@ struct Selector: Sendable {
         return matches(node, context: &context)
     }
 
-    // At each combinator a node's remaining predicates are independent of
-    // the path used to reach it. Merge overlapping paths before the next
-    // step, so descendant and general sibling chains do not backtrack.
+    // Zero-allocation single-candidate fast path; spills to deduplicated BFS
+    // only when a combinator step produces multiple surviving candidates.
     fileprivate func matches(_ node: Node, context: inout MatchContext) -> Bool {
         guard context.stack.hasSpace, let last = components.last, last.matches(node, context: &context)
         else { return false }
-        if components.count == 1 { return true }
-        var candidates = [node]
-        for index in (1..<components.count).reversed() {
+        let count = components.count
+        if count == 1 { return true }
+        var current = node
+        var index = count - 1
+        while index >= 1 {
+            guard let parent = context.parent(of: current) else { return false }
             let relation = components[index].relation
+            let target = components[index - 1]
+            switch relation {
+            case ">":
+                guard target.matches(parent, context: &context) else { return false }
+                if index == 1 { return true }
+                current = parent
+                index -= 1
+            case "+":
+                guard let previous = current.fastPreviousElementSibling(),
+                    target.matches(previous, context: &context)
+                else { return false }
+                if index == 1 { return true }
+                current = previous
+                index -= 1
+            case "~":
+                if index == 1 {
+                    var matched = false
+                    current.forEachPreviousElementSibling { sibling in
+                        if target.matches(sibling, context: &context) {
+                            matched = true
+                            return false
+                        }
+                        return true
+                    }
+                    return matched
+                }
+                var firstMatch: Node?
+                var multiple: [Node]?
+                current.forEachPreviousElementSibling { sibling in
+                    if target.matches(sibling, context: &context) {
+                        if firstMatch == nil {
+                            firstMatch = sibling
+                        } else {
+                            if multiple == nil { multiple = [firstMatch!] }
+                            multiple!.append(sibling)
+                        }
+                    }
+                    return true
+                }
+                if let multiple {
+                    return matchesMultiple(multiple, from: index - 1, context: &context)
+                }
+                guard let match = firstMatch else { return false }
+                current = match
+                index -= 1
+            default:
+                if index == 1 {
+                    var ancestor: Node? = parent
+                    while let candidate = ancestor {
+                        if target.matches(candidate, context: &context) { return true }
+                        ancestor = context.parent(of: candidate)
+                    }
+                    return false
+                }
+                var firstMatch: Node?
+                var multiple: [Node]?
+                var ancestor: Node? = parent
+                while let candidate = ancestor {
+                    if target.matches(candidate, context: &context) {
+                        if firstMatch == nil {
+                            firstMatch = candidate
+                        } else {
+                            if multiple == nil { multiple = [firstMatch!] }
+                            multiple!.append(candidate)
+                        }
+                    }
+                    ancestor = context.parent(of: candidate)
+                }
+                if let multiple {
+                    return matchesMultiple(multiple, from: index - 1, context: &context)
+                }
+                guard let match = firstMatch else { return false }
+                current = match
+                index -= 1
+            }
+        }
+        return false
+    }
+
+    // At each combinator a node's remaining predicates are independent of
+    // the path used to reach it. Merge overlapping paths before the next
+    // step, so descendant and general sibling chains do not backtrack.
+    private func matchesMultiple(
+        _ initialCandidates: [Node],
+        from startIndex: Int,
+        context: inout MatchContext
+    )
+        -> Bool
+    {
+        var candidates = initialCandidates
+        for index in (1...startIndex).reversed() {
+            let relation = components[index].relation
+            let target = components[index - 1]
             var seen = Set<ObjectIdentifier>()
             var next = [Node]()
             func check(_ candidate: Node) -> Bool {
-                guard components[index - 1].matches(candidate, context: &context) else { return false }
+                guard target.matches(candidate, context: &context) else { return false }
                 if index == 1 { return true }
                 next.append(candidate)
                 return false
@@ -338,15 +467,23 @@ struct Selector: Sendable {
                 switch relation {
                 case ">":
                     if seen.insert(ObjectIdentifier(parent)).inserted, check(parent) { return true }
-                case "+", "~":
-                    guard let siblings = node.parent?.children,
-                        let position = siblings.firstIndex(where: { $0 === node })
-                    else { continue }
-                    for sibling in siblings[..<position].reversed() where sibling.isElement {
-                        if !seen.insert(ObjectIdentifier(sibling)).inserted { break }
-                        if check(sibling) { return true }
-                        if relation == "+" { break }
+                case "+":
+                    if let sibling = node.fastPreviousElementSibling(),
+                        seen.insert(ObjectIdentifier(sibling)).inserted, check(sibling)
+                    {
+                        return true
                     }
+                case "~":
+                    var found = false
+                    node.forEachPreviousElementSibling { sibling in
+                        guard seen.insert(ObjectIdentifier(sibling)).inserted else { return false }
+                        if check(sibling) {
+                            found = true
+                            return false
+                        }
+                        return true
+                    }
+                    if found { return true }
                 default:
                     var ancestor: Node? = parent
                     while let current = ancestor, seen.insert(ObjectIdentifier(current)).inserted {
@@ -378,15 +515,23 @@ struct Selector: Sendable {
             for candidate in candidates {
                 let root = candidate === context.shadowHost ? candidate.shadowRoot ?? candidate : candidate
                 switch component.relation {
-                case "+", "~":
-                    guard let siblings = root.parent?.children,
-                        let position = siblings.firstIndex(where: { $0 === candidate })
-                    else { continue }
-                    for sibling in siblings[(position + 1)...] where sibling.isElement {
-                        if !seen.insert(ObjectIdentifier(sibling)).inserted { break }
-                        if check(sibling) { return true }
-                        if component.relation == "+" { break }
+                case "+":
+                    guard root === candidate, let sibling = candidate.fastNextElementSibling() else {
+                        continue
                     }
+                    if seen.insert(ObjectIdentifier(sibling)).inserted, check(sibling) { return true }
+                case "~":
+                    guard root === candidate else { continue }
+                    var found = false
+                    candidate.forEachNextElementSibling { sibling in
+                        guard seen.insert(ObjectIdentifier(sibling)).inserted else { return false }
+                        if check(sibling) {
+                            found = true
+                            return false
+                        }
+                        return true
+                    }
+                    if found { return true }
                 case ">":
                     for child in root.children where check(child) { return true }
                 default:
@@ -426,11 +571,11 @@ private struct Compound: Sendable {
         specificity = addingSpecificity(specificity, value)
     }
 
-    var key: String {
-        if let id { return "i:\(id)" }
-        if let name = classes.first { return "c:\(name)" }
-        if let type { return "t:\(type)" }
-        return "*"
+    var bucketKey: RuleBucketKey {
+        if let id { return .id(id) }
+        if let name = classes.first { return .class(name) }
+        if let type { return .tag(type) }
+        return .universal
     }
 
     func matches(_ node: Node, context: inout MatchContext) -> Bool {
@@ -438,39 +583,15 @@ private struct Compound: Sendable {
         if node === context.shadowHost && !canMatchHost { return false }
         guard !requiresNullNamespace else { return false }
         if let type, type != node.tag { return false }
-        if let id, id != node["id"] { return false }
+        if let id, id != node.attributeList["id"] { return false }
         if !classes.isEmpty {
-            guard let list = node["class"] else { return false }
-            let names = selectorTokens(list)
-            for name in classes where !names.contains(Substring(name)) { return false }
+            guard let list = node.attributeList["class"] else { return false }
+            for name in classes where !containsSelectorToken(list, name) { return false }
         }
         for condition in conditions {
             if !condition.matches(node, context: &context) { return false }
         }
         return true
-    }
-}
-
-extension Node {
-    fileprivate func hasSameType(as other: Node) -> Bool {
-        namespace == other.namespace && tag == other.tag
-    }
-
-    /// Selectors §14.3–4 counts inclusive siblings from the requested end.
-    fileprivate func siblingPosition(reversed: Bool, sameType: Bool, limit: Int64) -> Int64? {
-        guard let parent else { return 1 }
-        func position(in siblings: some Sequence<Node>) -> Int64? {
-            var index: Int64 = 1
-            for sibling in siblings {
-                if sibling === self { return index }
-                if sameType ? sibling.hasSameType(as: self) : sibling.isElement {
-                    if index >= limit { return nil }
-                    index += 1
-                }
-            }
-            return nil
-        }
-        return reversed ? position(in: parent.children.reversed()) : position(in: parent.children)
     }
 }
 
@@ -512,7 +633,7 @@ private enum Condition: Sendable {
             case "": return true
             case "=": return actual == expected
             case "~=":
-                return selectorTokens(actual).contains(Substring(expected))
+                return containsSelectorToken(actual, expected)
             case "|=": return actual == expected || actual.hasPrefix(expected + "-")
             case "^=": return !expected.isEmpty && actual.hasPrefix(expected)
             case "$=": return !expected.isEmpty && actual.hasSuffix(expected)
@@ -526,7 +647,11 @@ private enum Condition: Sendable {
             return selectors.contains { $0.matchesRelative(to: node, context: &context) }
         case .nth(let a, let b, let reversed, let sameType):
             guard
-                let n = node.siblingPosition(reversed: reversed, sameType: sameType, limit: a <= 0 ? b : .max)
+                let n = node.elementSiblingPosition(
+                    reversed: reversed,
+                    sameType: sameType,
+                    limit: a <= 0 ? b : .max
+                )
             else { return false }
             if a == 0 { return n == b }
             let magnitude = a.magnitude
@@ -540,12 +665,11 @@ private enum Condition: Sendable {
                 if let scope = context.scope, scope.tag != "#document" { return node === scope }
                 return node.parent?.tag == "#document"
             case "root": return node.parent?.tag == "#document"
-            case "link", "any-link": return (node.tag == "a" || node.tag == "area") && node["href"] != nil
+            case "link", "any-link":
+                return (node.tag == "a" || node.tag == "area") && node.attributeList["href"] != nil
             case "empty": return !node.children.contains { $0.tag != "#comment" }
-            case "only-child":
-                return node.parent?.children.allSatisfy { $0 === node || !$0.isElement } ?? true
-            case "only-of-type":
-                return node.parent?.children.allSatisfy { $0 === node || !$0.hasSameType(as: node) } ?? true
+            case "only-child": return node.isOnlyElementChild
+            case "only-of-type": return node.isOnlyElementOfType
             case "checked":
                 if node.tag == "option", node.namespace == .html { return node.optionSelected }
                 return node.checkableType != nil && node.inputChecked
@@ -559,7 +683,7 @@ private enum Condition: Sendable {
                     return node.isDisabledFormControl == (name == "disabled")
                 case "option": return node.optionDisabled == (name == "disabled")
                 case "optgroup", "fieldset":
-                    return (node["disabled"] != nil) == (name == "disabled")
+                    return (node.attributeList["disabled"] != nil) == (name == "disabled")
                 default: return false
                 }
             default: return false
@@ -715,7 +839,7 @@ private struct SelectorParser {
                             part.conditions.append(.has(list))
                             part.addSpecificity(list.lazy.map(\.specificity).max() ?? 0)
                         } else if ["lang", "dir", "state", "nth-col", "nth-last-col"].contains(name) {
-                            guard !argument.trimmingCharacters(in: .cssWhitespace).isEmpty else {
+                            guard !argument.trimmingASCIIWhitespaceSlice().isEmpty else {
                                 return []
                             }
                             part.conditions.append(.never)

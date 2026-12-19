@@ -1,13 +1,27 @@
+import DOM
 import Foundation
 
 extension CSSParser {
-    static func expand(name: String, value: String, important: Bool) -> [Declaration] {
-        guard !rejectsNonzeroUnitlessLength(property: name, value: value) else { return [] }
+    static func expand(name: String, value: String, important: Bool, checkUnitless: Bool = true)
+        -> [Declaration]
+    {
+        var output: [Declaration] = []
+        expand(name: name, value: value, important: important, checkUnitless: checkUnitless, into: &output)
+        return output
+    }
+
+    static func expand(
+        name: String,
+        value: String,
+        important: Bool,
+        checkUnitless: Bool = true,
+        into output: inout [Declaration]
+    ) {
+        if checkUnitless, rejectsNonzeroUnitlessLength(property: name, value: value) { return }
         func declaration(_ name: String, _ value: String) -> Declaration {
             Declaration(name: name, value: value, important: important)
         }
-        let values = splitWhitespace(value)
-        func quad(_ prefix: String) -> [Declaration] {
+        func quad(_ prefix: String, values: [String]) -> [Declaration] {
             guard !values.isEmpty else { return [] }
             return zip(["top", "right", "bottom", "left"], expandedQuad(values)).map {
                 declaration("\(prefix)-\($0.0)", $0.1)
@@ -16,239 +30,335 @@ extension CSSParser {
         func expandPendingOrWide(
             _ shorthand: String = name,
             longhands: [String]
-        ) -> [Declaration]? {
-            let lower = value.lowercased()
-            if lower.contains("var(") {
-                return longhands.map {
-                    Declaration(name: $0, value: value, important: important, pendingShorthand: shorthand)
+        ) -> Bool {
+            if value.utf8.contains(0x28), containsVarFunction(value) {
+                for longhand in longhands {
+                    output.append(
+                        Declaration(
+                            name: longhand,
+                            value: value,
+                            important: important,
+                            pendingShorthand: shorthand
+                        )
+                    )
                 }
+                return true
             }
-            if CSSPropertyValue.cssWideKeywords.contains(lower) {
-                return longhands.map { declaration($0, value) }
+            if CSSWideKeyword(value) != nil {
+                for longhand in longhands {
+                    output.append(declaration(longhand, value))
+                }
+                return true
             }
-            return nil
+            return false
         }
 
         switch name {
         case "animation", "transition":
             let shorthand = name == "animation" ? MotionShorthand.animation : .transition
-            if let expanded = expandPendingOrWide(longhands: shorthand.longhands) { return expanded }
-            return shorthand.expand(value, make: declaration)
+            if expandPendingOrWide(longhands: shorthand.longhands) { return }
+            output.append(contentsOf: shorthand.expand(value, make: declaration))
         case "-webkit-appearance":
-            return [declaration("appearance", value)]
+            output.append(declaration("appearance", value))
         case "user-select", "-webkit-user-select":
-            let keyword = value.lowercased()
+            let keyword = value.asciiLowercased
             guard
                 ["auto", "text", "none", "all", "contain"].contains(keyword)
-                    || CSSPropertyValue.cssWideKeywords.contains(keyword) || keyword.contains("var(")
-            else { return [] }
-            return [declaration("user-select", value)]
+                    || CSSPropertyValue.cssWideKeywords.contains(keyword)
+                    || (value.utf8.contains(0x28) && containsVarFunction(value))
+            else { return }
+            output.append(declaration("user-select", value))
         case "overflow":
-            if let expanded = expandPendingOrWide(longhands: ["overflow-x", "overflow-y"]) {
-                return expanded
-            }
-            guard let normalized = CSSPropertyValue.normalized(value, for: name) else { return [] }
+            if expandPendingOrWide(longhands: ["overflow-x", "overflow-y"]) { return }
+            guard let normalized = CSSPropertyValue.normalized(value, for: name) else { return }
             let axes = splitWhitespace(normalized)
-            return [declaration("overflow-x", axes[0]), declaration("overflow-y", axes[axes.count - 1])]
+            output.append(declaration("overflow-x", axes[0]))
+            output.append(declaration("overflow-y", axes[axes.count - 1]))
         case "overflow-x", "overflow-y", "text-overflow", "float", "image-rendering", "object-position",
             "object-fit":
-            guard let value = CSSPropertyValue.normalized(value, for: name) else { return [] }
-            return [declaration(name, value)]
+            guard let value = CSSPropertyValue.normalized(value, for: name) else { return }
+            output.append(declaration(name, value))
         case "filter", "aspect-ratio":
-            let lower = value.lowercased()
+            let lower = value.asciiLowercased
             guard
-                lower.contains("var(")
+                (value.utf8.contains(0x28) && containsVarFunction(value))
                     || CSSPropertyValue.cssWideKeywords.contains(lower)
                     || (name == "filter" ? CSSColorFilter.parse(value) != nil : CSSAspectRatio(value) != nil)
-            else { return [] }
-            return [declaration(name, value)]
+            else { return }
+            output.append(declaration(name, value))
         case "outline":
-            if let expanded = expandPendingOrWide(
-                longhands: ["outline-width", "outline-style", "outline-color"]
-            ) {
-                return expanded
-            }
-            return outline(values: values, make: declaration)
+            if expandPendingOrWide(longhands: ["outline-width", "outline-style", "outline-color"]) { return }
+            output.append(contentsOf: outline(values: splitWhitespace(value), make: declaration))
         case "text-wrap", "white-space":
-            if let expanded = expandPendingOrWide(longhands: wrappingLonghands[name, default: []]) {
-                return expanded
-            }
-            return wrapping(name, values: values, make: declaration)
-        case "margin", "padding":
-            let longhands = ["top", "right", "bottom", "left"].map { "\(name)-\($0)" }
-            if let expanded = expandPendingOrWide(longhands: longhands) { return expanded }
-            return quad(name)
+            if expandPendingOrWide(longhands: wrappingLonghands[name, default: []]) { return }
+            output.append(contentsOf: wrapping(name, values: splitWhitespace(value), make: declaration))
+        case "margin":
+            if expandPendingOrWide(longhands: marginLonghands) { return }
+            output.append(contentsOf: quad(name, values: splitWhitespace(value)))
+        case "padding":
+            if expandPendingOrWide(longhands: paddingLonghands) { return }
+            output.append(contentsOf: quad(name, values: splitWhitespace(value)))
         case "scroll-margin", "scroll-padding":
-            let longhands = ["top", "right", "bottom", "left"].map { name + "-" + $0 }
-            if let expanded = expandPendingOrWide(longhands: longhands) { return expanded }
+            let longhands = name == "scroll-margin" ? scrollMarginLonghands : scrollPaddingLonghands
+            if expandPendingOrWide(longhands: longhands) { return }
+            let values = splitWhitespace(value)
             guard (1...4).contains(values.count),
                 values.allSatisfy({ token in
                     if name == "scroll-padding" {
-                        return token.lowercased() == "auto"
+                        return token.asciiLowercased == "auto"
                             || isLengthOrPercentage(token, allowNegative: false)
                     }
-                    return !token.hasSuffix("%") && isLengthOrPercentage(token)
+                    return token.utf8.last != 0x25 && isLengthOrPercentage(token)
                 })
-            else { return [] }
-            return quad(name)
-        case "scroll-margin-block-start": return [declaration("scroll-margin-top", value)]
-        case "scroll-padding-block-start": return [declaration("scroll-padding-top", value)]
+            else { return }
+            output.append(contentsOf: quad(name, values: values))
+        case "scroll-margin-block-start":
+            output.append(declaration("scroll-margin-top", value))
+        case "scroll-padding-block-start":
+            output.append(declaration("scroll-padding-top", value))
         case "inset":
-            if let expanded = expandPendingOrWide(longhands: ["top", "right", "bottom", "left"]) {
-                return expanded
+            if expandPendingOrWide(longhands: insetLonghands) { return }
+            let values = splitWhitespace(value)
+            guard !values.isEmpty else { return }
+            for (side, val) in zip(insetLonghands, expandedQuad(values)) {
+                output.append(declaration(side, val))
             }
-            return quad(name).map { declaration(String($0.name.dropFirst(6)), $0.value) }
-        case "inline-size": return [declaration("width", value)]
-        case "block-size": return [declaration("height", value)]
-        case "min-inline-size": return [declaration("min-width", value)]
-        case "max-inline-size": return [declaration("max-width", value)]
-        case "min-block-size": return [declaration("min-height", value)]
-        case "max-block-size": return [declaration("max-height", value)]
-        case "margin-inline-start": return [declaration("margin-left", value)]
-        case "margin-inline-end": return [declaration("margin-right", value)]
-        case "margin-block-start": return [declaration("margin-top", value)]
-        case "margin-block-end": return [declaration("margin-bottom", value)]
+        case "inline-size": output.append(declaration("width", value))
+        case "block-size": output.append(declaration("height", value))
+        case "min-inline-size": output.append(declaration("min-width", value))
+        case "max-inline-size": output.append(declaration("max-width", value))
+        case "min-block-size": output.append(declaration("min-height", value))
+        case "max-block-size": output.append(declaration("max-height", value))
+        case "margin-inline-start": output.append(declaration("margin-left", value))
+        case "margin-inline-end": output.append(declaration("margin-right", value))
+        case "margin-block-start": output.append(declaration("margin-top", value))
+        case "margin-block-end": output.append(declaration("margin-bottom", value))
         case "margin-inline":
-            if let expanded = expandPendingOrWide(longhands: ["margin-left", "margin-right"]) {
-                return expanded
-            }
-            return twoAxis(prefix: "margin", values: values, inline: true, make: declaration)
+            if expandPendingOrWide(longhands: ["margin-left", "margin-right"]) { return }
+            output.append(
+                contentsOf: twoAxis(
+                    prefix: "margin",
+                    values: splitWhitespace(value),
+                    inline: true,
+                    make: declaration
+                )
+            )
         case "margin-block":
-            if let expanded = expandPendingOrWide(longhands: ["margin-top", "margin-bottom"]) {
-                return expanded
-            }
-            return twoAxis(prefix: "margin", values: values, inline: false, make: declaration)
+            if expandPendingOrWide(longhands: ["margin-top", "margin-bottom"]) { return }
+            output.append(
+                contentsOf: twoAxis(
+                    prefix: "margin",
+                    values: splitWhitespace(value),
+                    inline: false,
+                    make: declaration
+                )
+            )
         case "padding-inline":
-            if let expanded = expandPendingOrWide(longhands: ["padding-left", "padding-right"]) {
-                return expanded
-            }
-            return twoAxis(prefix: "padding", values: values, inline: true, make: declaration)
+            if expandPendingOrWide(longhands: ["padding-left", "padding-right"]) { return }
+            output.append(
+                contentsOf: twoAxis(
+                    prefix: "padding",
+                    values: splitWhitespace(value),
+                    inline: true,
+                    make: declaration
+                )
+            )
         case "padding-block":
-            if let expanded = expandPendingOrWide(longhands: ["padding-top", "padding-bottom"]) {
-                return expanded
-            }
-            return twoAxis(prefix: "padding", values: values, inline: false, make: declaration)
-        case "padding-inline-start": return [declaration("padding-left", value)]
-        case "padding-inline-end": return [declaration("padding-right", value)]
-        case "padding-block-start": return [declaration("padding-top", value)]
-        case "padding-block-end": return [declaration("padding-bottom", value)]
+            if expandPendingOrWide(longhands: ["padding-top", "padding-bottom"]) { return }
+            output.append(
+                contentsOf: twoAxis(
+                    prefix: "padding",
+                    values: splitWhitespace(value),
+                    inline: false,
+                    make: declaration
+                )
+            )
+        case "padding-inline-start": output.append(declaration("padding-left", value))
+        case "padding-inline-end": output.append(declaration("padding-right", value))
+        case "padding-block-start": output.append(declaration("padding-top", value))
+        case "padding-block-end": output.append(declaration("padding-bottom", value))
         case "inset-inline":
-            if let expanded = expandPendingOrWide(longhands: ["left", "right"]) { return expanded }
-            return twoAxis(prefix: "", values: values, inline: true, make: declaration)
+            if expandPendingOrWide(longhands: ["left", "right"]) { return }
+            output.append(
+                contentsOf: twoAxis(
+                    prefix: "",
+                    values: splitWhitespace(value),
+                    inline: true,
+                    make: declaration
+                )
+            )
         case "inset-block":
-            if let expanded = expandPendingOrWide(longhands: ["top", "bottom"]) { return expanded }
-            return twoAxis(prefix: "", values: values, inline: false, make: declaration)
-        case "inset-inline-start": return [declaration("left", value)]
-        case "inset-inline-end": return [declaration("right", value)]
-        case "inset-block-start": return [declaration("top", value)]
-        case "inset-block-end": return [declaration("bottom", value)]
+            if expandPendingOrWide(longhands: ["top", "bottom"]) { return }
+            output.append(
+                contentsOf: twoAxis(
+                    prefix: "",
+                    values: splitWhitespace(value),
+                    inline: false,
+                    make: declaration
+                )
+            )
+        case "inset-inline-start": output.append(declaration("left", value))
+        case "inset-inline-end": output.append(declaration("right", value))
+        case "inset-block-start": output.append(declaration("top", value))
+        case "inset-block-end": output.append(declaration("bottom", value))
         case "grid-area", "grid-row", "grid-column":
             let longhands = gridPlacementLonghands[name, default: []]
-            if let expanded = expandPendingOrWide(longhands: longhands) { return expanded }
-            guard let lines = gridPlacementLines(name, value) else { return [] }
-            return zip(longhands, lines).map { declaration($0, $1) }
+            if expandPendingOrWide(longhands: longhands) { return }
+            guard let lines = gridPlacementLines(name, value) else { return }
+            for (longhand, line) in zip(longhands, lines) {
+                output.append(declaration(longhand, line))
+            }
         case "gap", "grid-gap":
-            if let expanded = expandPendingOrWide(longhands: ["row-gap", "column-gap"]) { return expanded }
+            if expandPendingOrWide(longhands: ["row-gap", "column-gap"]) { return }
+            let values = splitWhitespace(value)
             let row = values.first ?? value
             let column = values.dropFirst().first ?? row
-            return [declaration("row-gap", row), declaration("column-gap", column)]
-        case "grid-row-gap": return [declaration("row-gap", value)]
-        case "grid-column-gap": return [declaration("column-gap", value)]
+            output.append(declaration("row-gap", row))
+            output.append(declaration("column-gap", column))
+        case "grid-row-gap": output.append(declaration("row-gap", value))
+        case "grid-column-gap": output.append(declaration("column-gap", value))
         case "border-radius", "border-top-left-radius", "border-top-right-radius",
             "border-bottom-right-radius", "border-bottom-left-radius":
             let shorthand = name == "border-radius"
-            let properties =
-                shorthand
-                ? [
-                    "border-top-left-radius", "border-top-right-radius",
-                    "border-bottom-right-radius", "border-bottom-left-radius",
-                ] : [name]
-            if let expanded = expandPendingOrWide(longhands: properties) { return expanded }
+            let properties = shorthand ? borderRadiusLonghands : [name]
+            if expandPendingOrWide(longhands: properties) { return }
             func valid(_ component: String) -> Bool {
                 isLengthOrPercentage(component, allowNegative: false)
             }
             if !shorthand {
-                guard (1...2).contains(values.count), values.allSatisfy(valid) else { return [] }
-                return [declaration(name, value)]
+                let values = splitWhitespace(value)
+                guard (1...2).contains(values.count), values.allSatisfy(valid) else { return }
+                output.append(declaration(name, value))
+                return
             }
             let axes = splitTopLevel(value, separator: "/").map(splitWhitespace)
-            guard !value.hasSuffix("/"), (1...2).contains(axes.count),
+            guard value.utf8.last != 0x2F, (1...2).contains(axes.count),
                 axes.allSatisfy({ (1...4).contains($0.count) && $0.allSatisfy(valid) })
-            else { return [] }
+            else { return }
             let x = expandedQuad(axes[0])
             let y = axes.count == 2 ? expandedQuad(axes[1]) : x
-            return properties.indices.map { index in
-                declaration(properties[index], x[index] == y[index] ? x[index] : x[index] + " " + y[index])
+            for index in properties.indices {
+                output.append(
+                    declaration(
+                        properties[index],
+                        x[index] == y[index] ? x[index] : x[index] + " " + y[index]
+                    )
+                )
             }
         case "border":
-            let borderLonghands = [
-                "border-width", "border-style", "border-color",
-                "border-top-width", "border-right-width", "border-bottom-width", "border-left-width",
-                "border-top-style", "border-right-style", "border-bottom-style", "border-left-style",
-                "border-top-color", "border-right-color", "border-bottom-color", "border-left-color",
-            ]
-            if let expanded = expandPendingOrWide(longhands: borderLonghands) { return expanded }
-            let allSides = border(prefix: "border", values: values, make: declaration)
-            let sideValues = allSides.flatMap { item -> [Declaration] in
-                guard let component = item.name.split(separator: "-", maxSplits: 1).last else { return [] }
-                return ["top", "right", "bottom", "left"].map {
-                    declaration("border-\($0)-\(component)", item.value)
+            if expandPendingOrWide(longhands: borderLonghands) { return }
+            let allSides = border(prefix: "border", values: splitWhitespace(value), make: declaration)
+            output.append(contentsOf: allSides)
+            for item in allSides {
+                guard let component = item.name.split(separator: "-", maxSplits: 1).last else { continue }
+                for side in ["top", "right", "bottom", "left"] {
+                    output.append(declaration("border-\(side)-\(component)", item.value))
                 }
             }
-            return allSides + sideValues
         case "border-top", "border-right", "border-bottom", "border-left":
             let longhands = ["width", "style", "color"].map { "\(name)-\($0)" }
-            if let expanded = expandPendingOrWide(longhands: longhands) { return expanded }
-            return border(prefix: name, values: values, make: declaration)
+            if expandPendingOrWide(longhands: longhands) { return }
+            output.append(contentsOf: border(prefix: name, values: splitWhitespace(value), make: declaration))
         case "border-inline":
-            return logicalBorder(sides: ["left", "right"], values: values, make: declaration)
+            output.append(
+                contentsOf: logicalBorder(
+                    sides: ["left", "right"],
+                    values: splitWhitespace(value),
+                    make: declaration
+                )
+            )
         case "border-block":
-            return logicalBorder(sides: ["top", "bottom"], values: values, make: declaration)
+            output.append(
+                contentsOf: logicalBorder(
+                    sides: ["top", "bottom"],
+                    values: splitWhitespace(value),
+                    make: declaration
+                )
+            )
         case "border-inline-start":
-            return border(prefix: "border-left", values: values, make: declaration)
+            output.append(
+                contentsOf: border(prefix: "border-left", values: splitWhitespace(value), make: declaration)
+            )
         case "border-inline-end":
-            return border(prefix: "border-right", values: values, make: declaration)
+            output.append(
+                contentsOf: border(prefix: "border-right", values: splitWhitespace(value), make: declaration)
+            )
         case "border-block-start":
-            return border(prefix: "border-top", values: values, make: declaration)
+            output.append(
+                contentsOf: border(prefix: "border-top", values: splitWhitespace(value), make: declaration)
+            )
         case "border-block-end":
-            return border(prefix: "border-bottom", values: values, make: declaration)
+            output.append(
+                contentsOf: border(prefix: "border-bottom", values: splitWhitespace(value), make: declaration)
+            )
         case let property where property.hasPrefix("border-inline-start-"):
-            return [declaration("border-left-\(property.dropFirst("border-inline-start-".count))", value)]
+            output.append(
+                declaration("border-left-\(property.dropFirst("border-inline-start-".count))", value)
+            )
         case let property where property.hasPrefix("border-inline-end-"):
-            return [declaration("border-right-\(property.dropFirst("border-inline-end-".count))", value)]
+            output.append(
+                declaration("border-right-\(property.dropFirst("border-inline-end-".count))", value)
+            )
         case let property where property.hasPrefix("border-block-start-"):
-            return [declaration("border-top-\(property.dropFirst("border-block-start-".count))", value)]
+            output.append(
+                declaration("border-top-\(property.dropFirst("border-block-start-".count))", value)
+            )
         case let property where property.hasPrefix("border-block-end-"):
-            return [declaration("border-bottom-\(property.dropFirst("border-block-end-".count))", value)]
+            output.append(
+                declaration("border-bottom-\(property.dropFirst("border-block-end-".count))", value)
+            )
         case "border-width", "border-style", "border-color":
             let component = String(name.dropFirst("border-".count))
             let longhands = ["top", "right", "bottom", "left"].map { "border-\($0)-\(component)" }
-            if let expanded = expandPendingOrWide(longhands: longhands) { return expanded }
-            return borderQuad(
-                component: component,
-                values: values,
-                make: declaration
+            if expandPendingOrWide(longhands: longhands) { return }
+            output.append(
+                contentsOf: borderQuad(
+                    component: component,
+                    values: splitWhitespace(value),
+                    make: declaration
+                )
             )
         case "-webkit-mask-image", "-webkit-mask-position", "-webkit-mask-size", "-webkit-mask-repeat",
             "-webkit-mask-origin", "-webkit-mask-clip":
-            return [declaration(String(name.dropFirst("-webkit-".count)), value)]
+            output.append(declaration(String(name.dropFirst("-webkit-".count)), value))
         case "mask", "-webkit-mask":
-            if let expanded = expandPendingOrWide("mask", longhands: maskLonghands) { return expanded }
-            return mask(value, make: declaration)
+            if expandPendingOrWide("mask", longhands: maskLonghands) { return }
+            output.append(contentsOf: mask(value, make: declaration))
         case "background":
-            if let expanded = expandPendingOrWide(longhands: backgroundLonghands) { return expanded }
-            return background(value, make: declaration)
+            if expandPendingOrWide(longhands: backgroundLonghands) { return }
+            output.append(contentsOf: background(value, make: declaration))
         case "font":
-            let properties = [
-                "font-style", "font-variant", "font-weight", "font-width", "font-size", "line-height",
-                "font-family",
-            ]
-            if let expanded = expandPendingOrWide(longhands: properties) { return expanded }
-            return font(value, make: declaration)
-        default: return [declaration(name, value)]
+            if expandPendingOrWide(longhands: fontLonghands) { return }
+            output.append(contentsOf: font(value, make: declaration))
+        default:
+            output.append(declaration(name, value))
         }
     }
 }
+
+private let marginLonghands = ["margin-top", "margin-right", "margin-bottom", "margin-left"]
+private let paddingLonghands = ["padding-top", "padding-right", "padding-bottom", "padding-left"]
+private let scrollMarginLonghands = [
+    "scroll-margin-top", "scroll-margin-right", "scroll-margin-bottom", "scroll-margin-left",
+]
+private let scrollPaddingLonghands = [
+    "scroll-padding-top", "scroll-padding-right", "scroll-padding-bottom", "scroll-padding-left",
+]
+private let insetLonghands = ["top", "right", "bottom", "left"]
+private let borderRadiusLonghands = [
+    "border-top-left-radius", "border-top-right-radius",
+    "border-bottom-right-radius", "border-bottom-left-radius",
+]
+private let borderLonghands = [
+    "border-width", "border-style", "border-color",
+    "border-top-width", "border-right-width", "border-bottom-width", "border-left-width",
+    "border-top-style", "border-right-style", "border-bottom-style", "border-left-style",
+    "border-top-color", "border-right-color", "border-bottom-color", "border-left-color",
+]
+private let fontLonghands = [
+    "font-style", "font-variant", "font-weight", "font-width", "font-size", "line-height",
+    "font-family",
+]
 
 private let gridPlacementLonghands = [
     "grid-area": ["grid-row-start", "grid-column-start", "grid-row-end", "grid-column-end"],
@@ -262,10 +372,10 @@ private let gridPlacementLonghands = [
 /// names the area on all four sides; otherwise it is `auto`.
 package func gridPlacementLines(_ shorthand: String, _ value: String) -> [String]? {
     guard let count = gridPlacementLonghands[shorthand]?.count else { return nil }
-    let given = splitTopLevel(value, separator: "/").map { $0.trimmingCharacters(in: .cssWhitespace) }
+    let given = splitTopLevel(value, separator: "/").map { $0.trimmingASCIIWhitespace() }
     guard (1...count).contains(given.count), !given.contains(where: \.isEmpty) else { return nil }
     func isIdentifier(_ line: String) -> Bool {
-        let tokens = splitWhitespace(line.lowercased())
+        let tokens = splitWhitespace(line.asciiLowercased)
         return tokens.count == 1 && tokens[0] != "auto" && tokens[0] != "span"
             && Int(tokens[0]) == nil && !CSSPropertyValue.cssWideKeywords.contains(tokens[0])
     }
@@ -310,7 +420,7 @@ private func wrapping(
     make: (String, String) -> Declaration
 ) -> [Declaration] {
     let whitespace = name == "white-space"
-    let tokens = values.map { $0.lowercased() }
+    let tokens = values.map(\.asciiLowercased)
     if tokens.count == 1, let value = tokens.first {
         if CSSPropertyValue.cssWideKeywords.contains(value) {
             return wrappingLonghands[name, default: []].map { make($0, value) }
@@ -383,7 +493,7 @@ private func lineShorthand(
     var hasStyle = false
     var hasColor = false
     for value in values {
-        let lower = value.lowercased()
+        let lower = value.asciiLowercased
         if lineStyles.contains(lower) || (allowAutoStyle && lower == "auto") {
             output.append(make("\(prefix)-style", value))
             hasStyle = true
@@ -463,7 +573,7 @@ private func font(_ value: String, make: (String, String) -> Declaration) -> [De
     var variant = "normal"
     var stretch = "normal"
     for (index, token) in values.enumerated() {
-        switch token.lowercased() {
+        switch token.asciiLowercased {
         case "normal": continue
         case "italic", "oblique": style = token
         case "small-caps": variant = token

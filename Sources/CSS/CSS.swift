@@ -1,18 +1,22 @@
 import DOM
 import Foundation
 import Platform
+import Synchronization
 
 /// A deliberately small, deterministic CSS cascade for the browser's first rendering milestone.
 /// Values are preserved as CSS text because parsing every CSS value belongs to the layout and paint layers.
 public struct StyleSheet: Sendable {
-    private let rulesByKey: [String: [SelectorRule]]
+    // Bounded cache for static user-agent sheets; prevents unbounded growth if callers pass dynamic UA text.
+    private static let userAgentCache = Mutex<[String: ParsedStyleSheet]>([:])
+
+    private let rules: RuleBuckets
+    private let pseudoElementRules: [String: RuleBuckets]
     package let fontFaces: [FontFaceRule]
     private let registrationRules: [RegisteredPropertyRule]
     private let keyframeRules: [KeyframesRule]
     private var keyframes: [String: KeyframesRule]
     private var registeredProperties: [String: PropertyRegistration]
     package private(set) var userActions: UserActionState = []
-    private var generatedElements = Set<String>()
     private var viewportWidth: Double
     private var shadowSheets: [ObjectIdentifier: StyleSheet] = [:]
 
@@ -20,8 +24,9 @@ public struct StyleSheet: Sendable {
     /// or interaction change may activate them without replacing the sheet.
     package var attributeSelectorNames: Set<String> {
         var names: Set<String> = []
-        for rules in rulesByKey.values {
-            for rule in rules { names.formUnion(rule.selector.attributeNames) }
+        rules.forEachRule { names.formUnion($0.selector.attributeNames) }
+        for buckets in pseudoElementRules.values {
+            buckets.forEachRule { names.formUnion($0.selector.attributeNames) }
         }
         for shadow in shadowSheets.values { names.formUnion(shadow.attributeSelectorNames) }
         return names
@@ -29,7 +34,7 @@ public struct StyleSheet: Sendable {
 
     /// Highlight styles are resolved during paint, outside the box cascade.
     package var hasSelectionRules: Bool {
-        generatedElements.contains("selection") || shadowSheets.values.contains(where: \.hasSelectionRules)
+        pseudoElementRules["selection"] != nil || shadowSheets.values.contains(where: \.hasSelectionRules)
     }
 
     package func withShadowSheets(_ sheets: [ObjectIdentifier: StyleSheet]) -> StyleSheet {
@@ -59,12 +64,12 @@ public struct StyleSheet: Sendable {
         if keyframeRules.contains(where: { $0.media?.matches(viewportWidth) != $0.media?.matches(width) }) {
             return true
         }
-        return rulesByKey.values.contains { rules in
-            rules.contains { rule in
-                guard let media = rule.media else { return false }
-                return media.matches(viewportWidth) != media.matches(width)
-            }
+        let hasMediaChange: (SelectorRule) -> Bool = { rule in
+            guard let media = rule.media else { return false }
+            return media.matches(viewportWidth) != media.matches(width)
         }
+        if rules.containsRule(where: hasMediaChange) { return true }
+        return pseudoElementRules.values.contains { $0.containsRule(where: hasMediaChange) }
     }
 
     public init(_ css: String, viewportWidth: Double) {
@@ -75,7 +80,7 @@ public struct StyleSheet: Sendable {
         keyframeRules = parsed.keyframes
         keyframes = KeyframesRule.active(keyframeRules, at: viewportWidth)
         registeredProperties = Self.activeRegistrations(parsed.registrations, at: viewportWidth)
-        rulesByKey = Self.index(parsed.rules, actions: &userActions, generated: &generatedElements)
+        (rules, pseudoElementRules) = Self.index(parsed.rules, actions: &userActions)
     }
 
     /// Builds a sheet with an explicit user-agent origin. User-agent normal rules
@@ -97,15 +102,26 @@ public struct StyleSheet: Sendable {
         self.init(author: author, userAgent: userAgentCSS, viewportWidth: viewportWidth)
     }
 
+    private static func parsedUserAgent(_ css: String) -> ParsedStyleSheet {
+        guard !css.isEmpty else { return ParsedStyleSheet() }
+        if let cached = userAgentCache.withLock({ $0[css] }) { return cached }
+        let parsed = CSSParser(css, viewportWidth: 0).parse(origin: .userAgent)
+        userAgentCache.withLock { cache in
+            if cache.count >= 16 { cache.removeAll(keepingCapacity: true) }
+            cache[css] = parsed
+        }
+        return parsed
+    }
+
     private init(author: ParsedStyleSheet, userAgent userAgentCSS: String, viewportWidth: Double) {
         self.viewportWidth = viewportWidth
-        let ua = CSSParser(userAgentCSS, viewportWidth: viewportWidth).parse(origin: .userAgent)
+        let ua = Self.parsedUserAgent(userAgentCSS)
         fontFaces = ua.fontFaces + author.fontFaces
         registrationRules = ua.registrations + author.registrations
         keyframeRules = ua.keyframes + author.keyframes
         keyframes = KeyframesRule.active(keyframeRules, at: viewportWidth)
         registeredProperties = Self.activeRegistrations(registrationRules, at: viewportWidth)
-        rulesByKey = Self.index(ua.rules + author.rules, actions: &userActions, generated: &generatedElements)
+        (rules, pseudoElementRules) = Self.index(ua.rules + author.rules, actions: &userActions)
     }
 
     package static func parseAuthorSheet(
@@ -145,18 +161,17 @@ public struct StyleSheet: Sendable {
     /// without another document load. Font requests depend on shaped text.
     package func referencedImages(in nodes: [Node]) -> Set<String> {
         var imageValues: [String: Set<String>] = [:]
-        var pending: [String: [(selector: Selector, declaration: Declaration)]] = [:]
+        var pending: [RuleBucketKey: [(selector: Selector, declaration: Declaration)]] = [:]
 
         func collect(_ declarations: [Declaration], for selector: Selector? = nil) {
             for declaration in declarations {
                 let name = declaration.name
                 if name == "background-image" || name == "mask-image" || name.hasPrefix("--") {
                     let value = declaration.value
-                    guard value.contains("(") else { continue }
-                    let folded = value.lowercased()
-                    guard folded.contains("url(") || folded.contains("var(") else { continue }
+                    guard value.utf8.contains(0x28) else { continue }
+                    guard declaration.hasVar || value.asciiLowercased.contains("url(") else { continue }
                     if let selector {
-                        pending[selector.indexKey, default: []].append((selector, declaration))
+                        pending[selector.bucketKey, default: []].append((selector, declaration))
                     } else {
                         imageValues[name, default: []].insert(value)
                     }
@@ -164,15 +179,19 @@ public struct StyleSheet: Sendable {
             }
         }
 
-        for rules in rulesByKey.values {
-            for rule in rules where rule.origin == .author && rule.selector.pseudoElement != "selection" {
-                collect(rule.declarations, for: rule.selector)
+        rules.forEachRule { rule in
+            if rule.origin == .author { collect(rule.declarations, for: rule.selector) }
+        }
+        for (pseudo, buckets) in pseudoElementRules where pseudo != "selection" {
+            buckets.forEachRule { rule in
+                if rule.origin == .author { collect(rule.declarations, for: rule.selector) }
             }
         }
-        for node in nodes where !node.tag.hasPrefix("#") {
-            if let style = node["style"] { collect(CSSParser.declarations(style)) }
+        for node in nodes where node.isElement {
+            if let style = node.attributeList["style"] { collect(CSSParser.declarations(style)) }
             guard !pending.isEmpty else { continue }
-            for key in ruleKeys(for: node) where pending[key] != nil {
+            func drain(_ key: RuleBucketKey) {
+                guard pending[key] != nil else { return }
                 pending[key]?.removeAll { candidate in
                     let selector = candidate.selector
                     guard !selector.userActions.isEmpty || selector.matchesOriginating(node) else {
@@ -184,6 +203,14 @@ public struct StyleSheet: Sendable {
                 }
                 if pending[key]?.isEmpty == true { pending[key] = nil }
             }
+            drain(.universal)
+            if let id = node.attributeList["id"], !id.isEmpty { drain(.id(id)) }
+            if let classAttr = node.attributeList["class"], !classAttr.isEmpty {
+                forEachSelectorToken(classAttr) { token in
+                    drain(.class(String(token)))
+                }
+            }
+            drain(.tag(node.tag.asciiLowercased))
         }
 
         // A URL in a custom property only becomes a potential image through
@@ -210,7 +237,7 @@ public struct StyleSheet: Sendable {
 
     /// Unlike parsing a sheet, insertRule requires exactly one complete rule.
     package static func cssRule(_ text: String, viewportWidth: Double, nestingDepth: Int = 0) -> CSSRule? {
-        let source = CSSComponentScanner.strippingComments(text).trimmingCharacters(in: .cssWhitespace)
+        let source = CSSComponentScanner.strippingComments(text).trimmingASCIIWhitespace()
         guard let open = CSSComponentScanner.ruleBoundary(in: source, from: source.startIndex) else {
             return nil
         }
@@ -236,9 +263,9 @@ public struct StyleSheet: Sendable {
         let name = canonicalCSSProperty(property)
         let descriptor = kind == .fontFace
         guard descriptor || isSupportedProperty(name) else { return nil }
-        let text = (custom || descriptor ? text : CSSComponentScanner.strippingComments(text))
-            .trimmingCharacters(in: .cssWhitespace)
-        guard let value = CSSComponentScanner.declarationValue(text, custom: custom), !value.important,
+        let trimmed = (custom || descriptor ? text[...] : CSSComponentScanner.strippingComments(text[...]))
+            .trimmingASCIIWhitespaceSlice()
+        guard let value = CSSComponentScanner.declarationValue(trimmed, custom: custom), !value.important,
             !rejectsNonzeroUnitlessLength(property: name, value: value.text)
         else { return nil }
         if descriptor { return FontFaceRule.descriptor(value.text, named: name) }
@@ -256,14 +283,14 @@ public struct StyleSheet: Sendable {
     /// Unknown parenthesized or functional tests parse as false.
     package static func supportsCondition(_ source: String) -> Bool? {
         guard NativeStackLimit().hasSpace else { return nil }
-        let text = source.trimmingCharacters(in: .cssWhitespace)
+        let text = source.trimmingASCIIWhitespace()
         var index = text.startIndex
         func skipWhitespace() {
             while index < text.endIndex, isCSSWhitespace(text[index]) { index = text.index(after: index) }
         }
         // Consumes a keyword followed by whitespace.
         func keyword(_ word: String) -> Bool {
-            guard text[index...].prefix(word.count).lowercased() == word else { return false }
+            guard String(text[index...].prefix(word.count)).asciiLowercased == word else { return false }
             let next = text.index(index, offsetBy: word.count)
             guard next < text.endIndex, isCSSWhitespace(text[next]) else { return false }
             index = next
@@ -280,7 +307,7 @@ public struct StyleSheet: Sendable {
                 {
                     index = text.index(after: index)
                 }
-                name = text[start..<index].lowercased()
+                name = String(text[start..<index]).asciiLowercased
                 guard !name.isEmpty, index < text.endIndex, text[index] == "(" else { return nil }
             }
             guard let close = matchingParen(in: text, from: index) else { return nil }
@@ -313,9 +340,9 @@ public struct StyleSheet: Sendable {
     }
 
     private static func supportsDeclaration(_ source: String) -> Bool {
-        let text = source.trimmingCharacters(in: .cssWhitespace)
-        guard let index = firstTopLevelColon(text) else { return false }
-        let property = text[..<index].trimmingCharacters(in: .cssWhitespace)
+        let text = source.trimmingASCIIWhitespaceSlice()
+        guard let index = CSSComponentScanner.firstTopLevelColon(in: text) else { return false }
+        let property = text[..<index].trimmingASCIIWhitespace()
         let value = String(text[text.index(after: index)...])
         return propertyValue(value, for: property) != nil
     }
@@ -353,8 +380,8 @@ public struct StyleSheet: Sendable {
         pseudoElement: String? = nil,
         parentStyle: [String: String] = [:]
     ) -> (rules: [CSSAnimationEffect], importantProperties: Set<String>) {
-        guard let names = style["animation-name"], names.lowercased() != "none",
-            style["display"]?.lowercased() != "none"
+        guard let names = style["animation-name"], names.asciiLowercased != "none",
+            style["display"]?.asciiLowercased != "none"
         else { return ([], []) }
 
         let matched = match(node, pseudoElement: pseudoElement)
@@ -434,7 +461,7 @@ public struct StyleSheet: Sendable {
                 pseudoElement: pseudoElement,
                 host: local == nil ? nil : root?.documentFragmentHost
             ),
-            inline: pseudoElement == nil ? node["style"].map(CSSParser.declarations) ?? [] : [],
+            inline: pseudoElement == nil ? node.attributeList["style"].map(CSSParser.declarations) ?? [] : [],
             presentation: node.namespace == .svg && pseudoElement == nil ? svgPresentation(node) : []
         )
         // A nested component is both an element in its parent's tree and
@@ -446,17 +473,24 @@ public struct StyleSheet: Sendable {
     }
 
     private func matchedRules(for node: Node, pseudoElement: String?, host: Node?) -> [SelectorRule] {
-        if let pseudoElement, !node.isElement || !generatedElements.contains(pseudoElement) { return [] }
+        let buckets: RuleBuckets
+        if let pseudoElement {
+            guard node.isElement, let pseudoBuckets = pseudoElementRules[pseudoElement] else { return [] }
+            buckets = pseudoBuckets
+        } else {
+            buckets = rules
+        }
+        guard !buckets.isEmpty else { return [] }
         var matches: [SelectorRule] = []
-        forEachCandidate(for: node) { rule in
-            if rule.selector.pseudoElement == pseudoElement,
-                rule.selector.matchesOriginating(node, shadowHost: host)
-            {
+        buckets.forEachCandidate(for: node) { rule in
+            if rule.selector.matchesOriginating(node, shadowHost: host) {
                 matches.append(rule)
             }
         }
         // Each index bucket is ordered, but matches can come from several buckets.
-        matches.sort { $0.sourceOrder < $1.sourceOrder }
+        if matches.count > 1 {
+            matches.sort { $0.sourceOrder < $1.sourceOrder }
+        }
         return matches
     }
 
@@ -577,45 +611,153 @@ public struct StyleSheet: Sendable {
         }
     }
 
+    /// Flat single-pass cascade that tracks only the winning candidate per property.
+    /// Falls back to per-property history only when a `revert`/`revert-layer` or `all` declaration appears.
+    private func cascadeWinners(for matched: MatchedRules) -> (winners: [String: Candidate], hasAll: Bool) {
+        var winners: [String: Candidate] = [:]
+        var needsHistory = Set<String>()
+        var hasAll = false
+
+        @inline(__always)
+        func record(_ candidate: Candidate) {
+            let name = candidate.declaration.name
+            if name == "all" {
+                hasAll = true
+                return
+            }
+            if let wide = candidate.declaration.wideKeyword, wide == .revert || wide == .revertLayer {
+                needsHistory.insert(name)
+            }
+            if let existing = winners[name] {
+                if existing.precedes(candidate) { winners[name] = candidate }
+            } else {
+                winners[name] = candidate
+            }
+        }
+
+        // SVG 2 §6.6. Presentation attributes precede every author rule, including layered rules.
+        for declaration in matched.presentation {
+            record(
+                Candidate(
+                    declaration: declaration,
+                    layer: .unlayered,
+                    inline: false,
+                    origin: .presentation,
+                    specificity: 0,
+                    order: 0
+                )
+            )
+        }
+        var sourceOrder = 0
+        func appendRules(_ rules: [SelectorRule], fromHost: Bool) {
+            for rule in rules where rule.mediaMatches(viewportWidth) {
+                let specificity = rule.selector.specificity
+                for declaration in rule.declarations {
+                    sourceOrder += 1
+                    record(
+                        Candidate(
+                            declaration: declaration,
+                            layer: rule.layer,
+                            inline: false,
+                            origin: rule.origin,
+                            specificity: specificity,
+                            order: sourceOrder,
+                            fromHost: fromHost
+                        )
+                    )
+                }
+            }
+        }
+        appendRules(matched.rules, fromHost: false)
+        appendRules(matched.hostRules, fromHost: true)
+        for declaration in matched.inline {
+            sourceOrder += 1
+            record(
+                Candidate(
+                    declaration: declaration,
+                    layer: .unlayered,
+                    inline: true,
+                    origin: .author,
+                    specificity: 1_000_000,
+                    order: sourceOrder
+                )
+            )
+        }
+        if !hasAll && !needsHistory.isEmpty {
+            let history = cascadeCandidates(for: matched) { needsHistory.contains($0.name) }
+            for name in needsHistory {
+                if let resolved = Candidate.winner(history[name] ?? []) {
+                    winners[name] = resolved
+                } else {
+                    winners.removeValue(forKey: name)
+                }
+            }
+        }
+        return (winners, hasAll)
+    }
+
     private func cascadedValues(_ candidates: [String: [Candidate]], inheriting parent: [String: String])
         -> [String: String]
     {
-        // Unregistered custom properties inherit universally. A registration can
-        // opt out while still exposing its initial value to var().
-        var result = parent.filter { name, _ in
-            if name.hasPrefix("--") { return registeredProperties[name]?.inherits ?? true }
-            return inheritedProperties.contains(name)
-        }
-        var deferred: [Declaration] = []
+        var winners: [String: Candidate] = [:]
+        winners.reserveCapacity(candidates.count)
         for (name, choices) in candidates {
             guard var winner = choices.max(by: { $0.precedes($1) }) else { continue }
-            var keyword = winner.declaration.value.lowercased()
-            if keyword == "revert" || keyword == "revert-layer" {
+            if let wide = winner.declaration.wideKeyword, wide == .revert || wide == .revertLayer {
                 guard let previous = Candidate.winner(choices) else { continue }
                 winner = previous
-                keyword = winner.declaration.value.lowercased()
             }
-            switch keyword {
-            case "inherit":
-                result[name] = parent[name] ?? registeredProperties[name]?.initialValue
-            case "initial":
-                result[name] = registeredProperties[name]?.initialValue
-            case "unset":
-                let registration = registeredProperties[name]
+            winners[name] = winner
+        }
+        return cascadedValues(winners: winners, inheriting: parent)
+    }
+
+    private func cascadedValues(winners: [String: Candidate], inheriting parent: [String: String])
+        -> [String: String]
+    {
+        let hasRegistrations = !registeredProperties.isEmpty
+        // Unregistered custom properties inherit universally. A registration can
+        // opt out while still exposing its initial value to var().
+        var result: [String: String] = [:]
+        result.reserveCapacity(parent.count + winners.count)
+        if !parent.isEmpty {
+            for (name, value) in parent {
+                if name.hasPrefix("--") {
+                    if !hasRegistrations || registeredProperties[name]?.inherits ?? true {
+                        result[name] = value
+                    }
+                } else if inheritedProperties.contains(name) {
+                    result[name] = value
+                }
+            }
+        }
+        var deferred: [Declaration] = []
+        for (name, winner) in winners {
+            let declaration = winner.declaration
+            switch declaration.wideKeyword {
+            case .inherit:
+                result[name] =
+                    parent[name] ?? (hasRegistrations ? registeredProperties[name]?.initialValue : nil)
+            case .initial:
+                result[name] = hasRegistrations ? registeredProperties[name]?.initialValue : nil
+            case .unset:
+                let registration = hasRegistrations ? registeredProperties[name] : nil
                 let inherits =
                     registration?.inherits ?? (name.hasPrefix("--") || inheritedProperties.contains(name))
                 result[name] = (inherits ? parent[name] : nil) ?? registration?.initialValue
-            default:
-                if keyword.contains("var(") {
-                    result[name] = winner.declaration.value
-                    deferred.append(winner.declaration)
-                } else if let registration = registeredProperties[name] {
+            case .revert, .revertLayer:
+                break
+            case nil:
+                if declaration.hasVar {
+                    result[name] = declaration.value
+                    deferred.append(declaration)
+                } else if hasRegistrations, let registration = registeredProperties[name] {
                     result[name] =
-                        registration.normalizedValue(winner.declaration.value)
+                        registration.normalizedValue(declaration.value)
                         ?? (registration.inherits ? parent[name] : nil)
                         ?? registration.initialValue
                 } else {
-                    result[name] = winner.declaration.value
+                    result[name] = declaration.value
                 }
             }
         }
@@ -629,11 +771,17 @@ public struct StyleSheet: Sendable {
         if let scope = matched.scope, let sheet = shadowSheets[scope] {
             return sheet.style(for: matched, inheriting: parent)
         }
-        var candidates = cascadeCandidates(for: matched)
-        if let resets = candidates.removeValue(forKey: "all") {
-            applyAll(resets, to: &candidates, inheriting: parent)
+        var result: [String: String]
+        let (winners, hasAll) = cascadeWinners(for: matched)
+        if hasAll {
+            var candidates = cascadeCandidates(for: matched)
+            if let resets = candidates.removeValue(forKey: "all") {
+                applyAll(resets, to: &candidates, inheriting: parent)
+            }
+            result = cascadedValues(candidates, inheriting: parent)
+        } else {
+            result = cascadedValues(winners: winners, inheriting: parent)
         }
-        var result = cascadedValues(candidates, inheriting: parent)
         result["font-width"] = CSSFontWidth.computed(result["font-width"], inheriting: parent["font-width"])
         result["font-weight"] = CSSFontWeight.computed(
             result["font-weight"],
@@ -710,7 +858,7 @@ public struct StyleSheet: Sendable {
     private func resolvingFloat(in style: [String: String]) -> [String: String] {
         guard let value = style["float"] else { return style }
         var result = style
-        switch style["position"]?.lowercased() {
+        switch style["position"]?.asciiLowercased {
         case "absolute", "fixed":
             result["float"] = "none"
         default:
@@ -728,7 +876,7 @@ public struct StyleSheet: Sendable {
         while let (root, sheet) = roots.popLast() {
             let host = root.documentFragmentHost
             func collect(_ element: Node) {
-                sheet.forEachCandidate(for: element) { rule in
+                sheet.forEachCandidateIncludingPseudoElements(for: element) { rule in
                     guard !rule.selector.userActions.isEmpty, rule.mediaMatches(viewportWidth) else { return }
                     candidates.append(.init(node: element, selector: rule.selector, host: host))
                 }
@@ -746,29 +894,31 @@ public struct StyleSheet: Sendable {
 
     private static func index(
         _ parsed: [Rule],
-        actions: inout UserActionState,
-        generated: inout Set<String>
-    ) -> [String: [SelectorRule]] {
-        var index: [String: [SelectorRule]] = [:]
+        actions: inout UserActionState
+    ) -> (ordinary: RuleBuckets, pseudo: [String: RuleBuckets]) {
+        var ordinary = RuleBuckets()
+        var pseudo: [String: RuleBuckets] = [:]
         var sourceOrder = 0
         for rule in parsed {
             for selector in rule.selectors {
                 actions.formUnion(selector.userActions)
-                if let pseudo = selector.pseudoElement { generated.insert(pseudo) }
                 sourceOrder += 1
-                index[selector.indexKey, default: []].append(
-                    SelectorRule(
-                        selector: selector,
-                        declarations: rule.declarations,
-                        layer: rule.layer,
-                        media: rule.media,
-                        origin: rule.origin,
-                        sourceOrder: sourceOrder
-                    )
+                let selectorRule = SelectorRule(
+                    selector: selector,
+                    declarations: rule.declarations,
+                    layer: rule.layer,
+                    media: rule.media,
+                    origin: rule.origin,
+                    sourceOrder: sourceOrder
                 )
+                if let pseudoElement = selector.pseudoElement {
+                    pseudo[pseudoElement, default: RuleBuckets()].append(selectorRule)
+                } else {
+                    ordinary.append(selectorRule)
+                }
             }
         }
-        return index
+        return (ordinary, pseudo)
     }
 
     private static func activeRegistrations(
@@ -780,19 +930,61 @@ public struct StyleSheet: Sendable {
         }
     }
 
-    private func ruleKeys(for node: Node) -> [String] {
-        var keys = ["*"]
-        if let id = node["id"], !id.isEmpty { keys.append("i:\(id)") }
-        for `class` in selectorTokens(node["class"] ?? "") {
-            keys.append("c:\(`class`)")
+    private func forEachCandidateIncludingPseudoElements(for node: Node, _ visit: (SelectorRule) -> Void) {
+        rules.forEachCandidate(for: node, visit)
+        for buckets in pseudoElementRules.values {
+            buckets.forEachCandidate(for: node, visit)
         }
-        keys.append("t:\(node.tag.lowercased())")
-        return keys
+    }
+}
+
+private struct RuleBuckets: Sendable {
+    var universal: [SelectorRule] = []
+    var byID: [String: [SelectorRule]] = [:]
+    var byClass: [String: [SelectorRule]] = [:]
+    var byTag: [String: [SelectorRule]] = [:]
+
+    var isEmpty: Bool {
+        universal.isEmpty && byID.isEmpty && byClass.isEmpty && byTag.isEmpty
     }
 
-    private func forEachCandidate(for node: Node, _ visit: (SelectorRule) -> Void) {
-        for key in ruleKeys(for: node) {
-            guard let rules = rulesByKey[key] else { continue }
+    mutating func append(_ rule: SelectorRule) {
+        switch rule.selector.bucketKey {
+        case .universal: universal.append(rule)
+        case .id(let id): byID[id, default: []].append(rule)
+        case .class(let name): byClass[name, default: []].append(rule)
+        case .tag(let tag): byTag[tag, default: []].append(rule)
+        }
+    }
+
+    func forEachRule(_ visit: (SelectorRule) -> Void) {
+        for rule in universal { visit(rule) }
+        for rules in byID.values { for rule in rules { visit(rule) } }
+        for rules in byClass.values { for rule in rules { visit(rule) } }
+        for rules in byTag.values { for rule in rules { visit(rule) } }
+    }
+
+    func containsRule(where predicate: (SelectorRule) -> Bool) -> Bool {
+        if universal.contains(where: predicate) { return true }
+        if byID.values.contains(where: { $0.contains(where: predicate) }) { return true }
+        if byClass.values.contains(where: { $0.contains(where: predicate) }) { return true }
+        if byTag.values.contains(where: { $0.contains(where: predicate) }) { return true }
+        return false
+    }
+
+    func forEachCandidate(for node: Node, _ visit: (SelectorRule) -> Void) {
+        for rule in universal { visit(rule) }
+        if !byID.isEmpty, let id = node.attributeList["id"], !id.isEmpty, let rules = byID[id] {
+            for rule in rules { visit(rule) }
+        }
+        if !byClass.isEmpty, let classAttr = node.attributeList["class"], !classAttr.isEmpty {
+            forEachSelectorToken(classAttr) { token in
+                if let rules = byClass[String(token)] {
+                    for rule in rules { visit(rule) }
+                }
+            }
+        }
+        if !byTag.isEmpty, let rules = byTag[node.tag.asciiLowercased] {
             for rule in rules { visit(rule) }
         }
     }
@@ -857,7 +1049,7 @@ private func svgPresentation(_ node: Node) -> [Declaration] {
 /// SVG 2 §4. Unitless presentation lengths use user units, equivalent to
 /// CSS pixels in the outer viewport. CSS declarations still require units.
 package func svgPresentationValue(_ raw: String, for name: String) -> String? {
-    let text = CSSComponentScanner.strippingComments(raw).trimmingCharacters(in: .cssWhitespace)
+    let text = CSSComponentScanner.strippingComments(raw[...]).trimmingASCIIWhitespaceSlice()
     guard let value = CSSComponentScanner.declarationValue(text, custom: false), !value.important else {
         return nil
     }
@@ -879,11 +1071,44 @@ let inheritedProperties = svgPaintProperties.union([
     "image-rendering",
 ])
 
+enum CSSWideKeyword: UInt8, Sendable {
+    case inherit
+    case initial
+    case unset
+    case revert
+    case revertLayer
+
+    init?(_ value: String) {
+        let count = value.utf8.count
+        guard count >= 5 && count <= 12 else { return nil }
+        switch value.asciiLowercased {
+        case "inherit": self = .inherit
+        case "initial": self = .initial
+        case "unset": self = .unset
+        case "revert": self = .revert
+        case "revert-layer": self = .revertLayer
+        default: return nil
+        }
+    }
+}
+
 struct Declaration: Sendable {
     let name: String
     let value: String
     let important: Bool
     var pendingShorthand: String?
+    let hasVar: Bool
+    let wideKeyword: CSSWideKeyword?
+
+    init(name: String, value: String, important: Bool, pendingShorthand: String? = nil) {
+        self.name = name
+        self.value = value
+        self.important = important
+        self.pendingShorthand = pendingShorthand
+        let wide = CSSWideKeyword(value)
+        self.wideKeyword = wide
+        self.hasVar = wide == nil && value.utf8.contains(0x28) && containsVarFunction(value)
+    }
 }
 /// In normal order the unlayered declarations in each scope follow its
 /// children. Reversing this comparison also reverses nested important layers.
@@ -1031,10 +1256,10 @@ private struct Candidate {
     static func winner(_ candidates: [Candidate]) -> Candidate? {
         var remaining = candidates
         while let winner = remaining.max(by: { $0.precedes($1) }) {
-            switch winner.declaration.value.lowercased() {
-            case "revert":
+            switch winner.declaration.wideKeyword {
+            case .revert:
                 remaining.removeAll { $0.origin.rawValue >= winner.origin.rawValue }
-            case "revert-layer":
+            case .revertLayer:
                 // Skip this layer and the cascade levels between its important
                 // and normal declarations.
                 remaining.removeAll {

@@ -501,4 +501,76 @@ import Testing
         #expect(!selector.matches(modal))
         #expect(document.topModalDialog == nil)
     }
+
+    @Test func siblingSelectorsTrackAppendRemoveAndDirectChildrenMutations() {
+        let parent = Node(tag: "div")
+        let first = Node(tag: "p")
+        parent.append(first)
+        #expect(ElementSelector("p:only-child").matches(first))
+        #expect(ElementSelector("p:only-of-type").matches(first))
+        #expect(ElementSelector("p:nth-child(1)").matches(first))
+        #expect(ElementSelector("p:nth-last-child(1)").matches(first))
+
+        let middle = Node(tag: "span")
+        let second = Node(tag: "p")
+        parent.append(Node(tag: "#text", data: " "))
+        parent.append(middle)
+        parent.append(second)
+        #expect(!ElementSelector("p:only-child").matches(first))
+        #expect(!ElementSelector("p:only-of-type").matches(first))
+        #expect(ElementSelector("span:only-of-type").matches(middle))
+        #expect(ElementSelector("p:nth-child(3)").matches(second))
+        #expect(ElementSelector("p:nth-of-type(2)").matches(second))
+        #expect(ElementSelector("p:nth-last-of-type(2)").matches(first))
+        #expect(ElementSelector("span + p").matches(second))
+        #expect(ElementSelector("p ~ p").matches(second))
+        #expect(ElementSelector("p:has(+ span)").matches(first))
+        #expect(ElementSelector("p:has(~ p)").matches(first))
+
+        // Direct children array mutation (as used by the HTML parser) must invalidate sibling indices.
+        let inserted = Node(tag: "em")
+        inserted.parent = parent
+        parent.children.insert(inserted, at: 0)
+        #expect(ElementSelector("em:first-child").matches(inserted))
+        #expect(ElementSelector("p:nth-child(2)").matches(first))
+        #expect(ElementSelector("p:nth-child(4)").matches(second))
+        #expect(ElementSelector("em + p").matches(first))
+        #expect(ElementSelector("em:has(+ p)").matches(inserted))
+
+        parent.children.remove(at: 0)
+        inserted.parent = nil
+        #expect(ElementSelector("p:first-child").matches(first))
+        #expect(ElementSelector("p:nth-child(3)").matches(second))
+
+        parent.remove(middle)
+        #expect(ElementSelector("p + p").matches(second))
+        #expect(!ElementSelector("span + p").matches(second))
+        #expect(ElementSelector("p:nth-child(2)").matches(second))
+    }
+
+    @Test func combinatorsWithMultipleIntermediateCandidatesMatchWithoutDroppingPaths() {
+        let outer = Node(tag: "section")
+        let outerBox = Node(tag: "div", attributes: ["class": "box"])
+        let innerBox = Node(tag: "div", attributes: ["class": "box"])
+        let leaf = Node(tag: "span", attributes: ["class": "leaf"])
+        outer.append(outerBox)
+        outerBox.append(innerBox)
+        innerBox.append(leaf)
+        #expect(ElementSelector("section > .box .leaf").matches(leaf))
+        #expect(ElementSelector("section .box .leaf").matches(leaf))
+        #expect(!ElementSelector("article .box .leaf").matches(leaf))
+
+        let row = Node(tag: "div")
+        let lead = Node(tag: "a")
+        let firstB = Node(tag: "b")
+        let secondB = Node(tag: "b")
+        let tail = Node(tag: "c")
+        row.append(lead)
+        row.append(firstB)
+        row.append(secondB)
+        row.append(tail)
+        #expect(ElementSelector("a + b ~ c").matches(tail))
+        #expect(ElementSelector("a ~ b ~ c").matches(tail))
+        #expect(!ElementSelector("i + b ~ c").matches(tail))
+    }
 }
