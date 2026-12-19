@@ -51,13 +51,18 @@ import Testing
         settings.searchTemplate = "https://example.org/search?q=%s"
         let data = try ProfileFiles.encoder().encode(settings)
         #expect(try ProfileFiles.decoder().decode(Settings.self, from: data) == settings)
+
+        // Explicitly disabling search persists across save and reload instead of reverting to default.
+        settings.searchTemplate = nil
+        let disabled = try ProfileFiles.encoder().encode(settings)
+        #expect(try ProfileFiles.decoder().decode(Settings.self, from: disabled).searchTemplate == nil)
     }
 
     @Test func keysAreWrittenInSortedOrder() throws {
         let text = String(decoding: try ProfileFiles.encode(Settings(), version: 1), as: UTF8.self)
         let keys = text.matches(of: /"(\w+)"\s*:/).map { String($0.output.1) }
             .filter { $0 != "value" && $0 != "version" }
-        #expect(keys.count == 12)
+        #expect(keys.count == 13)
         #expect(keys == keys.sorted())
     }
 
