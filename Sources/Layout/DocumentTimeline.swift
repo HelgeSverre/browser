@@ -1421,6 +1421,11 @@ package final class DocumentTimeline {
         terminatedHandles.contains { predicate($0.0) }
     }
 
+    package func pruneTerminatedHandles(keeping predicate: (AnimationHandle) -> Bool) {
+        guard !terminatedHandles.isEmpty else { return }
+        terminatedHandles.removeAll { !predicate($0.0) }
+    }
+
     package func pollTerminatedHandles() -> [(AnimationHandle, HandleTermination)] {
         let drained = terminatedHandles
         terminatedHandles.removeAll(keepingCapacity: true)
@@ -2410,8 +2415,14 @@ package final class DocumentTimeline {
 
                 guard let rule = transitionRules[prop] else {
                     if let active {
+                        let wasFinished = active.playState(at: time) == .finished
                         cancelTransition(active, on: node, pseudo: key.pseudo, at: time)
-                        recordTermination(active.handle, .canceled)
+                        if wasFinished {
+                            let endMs = active.playbackRate < 0 ? 0.0 : active.effectEnd * 1000
+                            recordTermination(active.handle, .finished(currentTimeMs: endMs))
+                        } else {
+                            recordTermination(active.handle, .canceled)
+                        }
                     }
                     continue
                 }
@@ -2458,8 +2469,14 @@ package final class DocumentTimeline {
                         continue
                     }
                     let elapsed = active.elapsed(at: time)
+                    let wasFinished = active.playState(at: time) == .finished
                     cancelTransition(active, on: node, pseudo: key.pseudo, at: time)
-                    recordTermination(active.handle, .canceled)
+                    if wasFinished {
+                        let endMs = active.playbackRate < 0 ? 0.0 : active.effectEnd * 1000
+                        recordTermination(active.handle, .finished(currentTimeMs: endMs))
+                    } else {
+                        recordTermination(active.handle, .canceled)
+                    }
                     if let retargeted = active.rule.retarget(
                         to: target,
                         elapsed: elapsed,

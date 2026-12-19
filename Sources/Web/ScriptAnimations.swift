@@ -1327,14 +1327,21 @@ final class ScriptAnimations {
         return result.map(JSValue.object)
     }
 
+    func pruneUntrackedTerminatedHandles() {
+        timeline?.pruneTerminatedHandles { [self] handle in
+            timelineWrappers[handle] != nil || liveWrappers[handle]?.animation != nil
+        }
+    }
+
     var nextDeadline: ContinuousClock.Instant? {
         var earliest: ContinuousClock.Instant?
-        if let timeline,
-            timeline.hasTerminatedHandle(where: { handle in
+        if let timeline {
+            pruneUntrackedTerminatedHandles()
+            if timeline.hasTerminatedHandle(where: { handle in
                 timelineWrappers[handle] != nil || liveWrappers[handle]?.animation != nil
-            })
-        {
-            earliest = clock.now()
+            }) {
+                earliest = origin
+            }
         }
         for event in pendingPlaybackEvents {
             earliest = min(earliest ?? event.due, event.due)

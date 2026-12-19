@@ -483,6 +483,31 @@ struct ScriptWebRTCTests {
                     ufragAfterRestart.length > 0 &&
                     ufragAfterRestart !== ufragBefore;
 
+                  // 5. Reentrant setRemoteDescription inside setLocalDescription's signalingstatechange still runs ICE gathering
+                  const pc5a = new RTCPeerConnection();
+                  const pc5b = new RTCPeerConnection();
+                  pc5a.createDataChannel("e");
+                  const offer5 = await pc5a.createOffer();
+                  await pc5b.setRemoteDescription(offer5);
+                  const answer5 = await pc5b.createAnswer();
+                  let pc5Complete = false;
+                  pc5a.onsignalingstatechange = () => {
+                    if (pc5a.signalingState === "have-local-offer") {
+                      pc5a.setRemoteDescription(answer5);
+                    }
+                  };
+                  pc5a.onicecandidate = ev => { if (ev.candidate === null) pc5Complete = true; };
+                  await pc5a.setLocalDescription(offer5);
+                  await flushTasks();
+                  await flushTasks();
+                  await flushTasks();
+                  const reentrantRemoteGathers =
+                    pc5a.signalingState === "stable" &&
+                    pc5a.iceGatheringState === "complete" &&
+                    pc5Complete;
+                  pc5a.close();
+                  pc5b.close();
+
                   pc1.close();
                   pc1b.close();
                   pc2a.close();
@@ -496,7 +521,8 @@ struct ScriptWebRTCTests {
                     rollbackBeforeAbort,
                     fencedAfterAnswer,
                     reentrantRollbackClean,
-                    preservedIceRestart
+                    preservedIceRestart,
+                    reentrantRemoteGathers
                   ].join("|");
                 })();
                 </script>
@@ -507,7 +533,7 @@ struct ScriptWebRTCTests {
         try await page.prepare(session: session)
         try await drainImports(on: page, session: session)
         #expect(page.diagnostics.isEmpty)
-        #expect(page.title == "true|true|true|true|true")
+        #expect(page.title == "true|true|true|true|true|true")
     }
 
     @Test func statsReportCertificatesAndClosedStateRejections() async throws {

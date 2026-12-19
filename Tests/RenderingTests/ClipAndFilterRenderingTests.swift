@@ -449,4 +449,37 @@ struct ClipAndFilterRenderingTests {
         // Red drop-shadow past the right clip boundary (x = 50) is clipped to white.
         #expect(pixel(shadowed, x: 52, y: 30) == [255, 255, 255, 255])
     }
+
+    @Test(arguments: [false, true]) func offsetBlurredDropShadowPreservesTrailingHaloAndLargeBlurMatchesMetal(
+        metal: Bool
+    ) throws {
+        // Trailing blur halo of an offset blurred drop-shadow (CSS x = 35..39) must not be hard-clipped.
+        let halo = try render(
+            "<div class='box'></div>",
+            css: """
+                body { margin: 0; background: white; }
+                .box { position: absolute; left: 10px; top: 10px; width: 20px; height: 20px;
+                       background: rgb(255, 0, 0); filter: drop-shadow(30px 0px 10px rgb(0, 0, 0)); }
+                """,
+            size: CGSize(width: 120, height: 60),
+            metal: metal
+        )
+        let trailingHalo = pixel(halo, x: 38, y: 20)
+        // Smooth dark gray blur halo (not pure white 255, not opaque black 0).
+        #expect(trailingHalo[0] < 220 && trailingHalo[0] > 80)
+
+        // Large blur (sigma = 40 > directGaussianMaxSigma) preserves center energy on both CPU and Metal.
+        let largeBlur = try render(
+            "<div class='big'></div>",
+            css: """
+                body { margin: 0; background: white; }
+                .big { width: 40px; height: 40px; background: rgb(255, 0, 0); filter: blur(40px); }
+                """,
+            size: CGSize(width: 40, height: 40),
+            metal: metal
+        )
+        let center = pixel(largeBlur, x: 20, y: 20)
+        // Center red-over-white alpha ~0.147 -> green/blue ~217 (not collapsed to ~249).
+        #expect(center[0] == 255 && center[1] < 230 && center[1] > 190)
+    }
 }

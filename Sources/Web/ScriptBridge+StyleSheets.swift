@@ -238,7 +238,7 @@ private final class KeyframesRuleBinding: JSReferenceHolder {
     weak var bridge: ScriptBridge?
     var name: String
     var frames: [(binding: KeyframeRuleBinding, object: JSObject)] = []
-    weak var cssRulesListObject: JSObject?
+    var cssRulesListObject: JSObject?
 
     init(ruleBinding: RuleBinding, object: JSObject, bridge: ScriptBridge, initial: CSSKeyframesRule) {
         self.ruleBinding = ruleBinding
@@ -249,6 +249,7 @@ private final class KeyframesRuleBinding: JSReferenceHolder {
 
     func visitReferences(_ graph: inout JSReferenceGraph) {
         frames.claimStorage()
+        graph.visit(cssRulesListObject.map(JSValue.object))
         for frame in frames { graph.visit(.object(frame.object)) }
     }
 

@@ -1812,7 +1812,9 @@ public final class Page {
         }
 
         let polledEvents = timeline.pollLifecycleEvents()
-        if scripts == nil {
+        if let bridge = scripts {
+            bridge.animations.pruneUntrackedTerminatedHandles()
+        } else {
             _ = timeline.pollTerminatedHandles()
         }
         let lifecycleEvents = scripts?.observesAnimationLifecycleEvents == true ? polledEvents : []

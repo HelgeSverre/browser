@@ -300,7 +300,10 @@ private func boxBlur3PassRGBA(
     sigma: Double
 ) {
     let passes = boxBlurWindows(sigma: sigma)
-    var line = [SIMD4<Float>](repeating: .zero, count: max(width, height))
+    // Pad the 1D scratch line by the support of the last two passes so Pass 1 does
+    // not truncate blurred energy outside 0..<count that Passes 2 and 3 diffuse back in.
+    let pad = min(passes[1].left + passes[2].left, max(width, height) * 2)
+    var line = [SIMD4<Float>](repeating: .zero, count: max(width, height) + 2 * pad)
     var out = line
 
     func runLine(count: Int, left: Int, right: Int) {
@@ -318,23 +321,29 @@ private func boxBlur3PassRGBA(
         }
     }
 
+    let paddedW = width + 2 * pad
     for y in 0..<height {
         let row = y * width
-        for x in 0..<width { line[x] = source[row + x] }
+        for i in 0..<pad { line[i] = .zero }
+        for x in 0..<width { line[pad + x] = source[row + x] }
+        for i in (pad + width)..<paddedW { line[i] = .zero }
         for (left, right) in passes {
-            runLine(count: width, left: left, right: right)
+            runLine(count: paddedW, left: left, right: right)
             swap(&line, &out)
         }
-        for x in 0..<width { scratch[row + x] = line[x] }
+        for x in 0..<width { scratch[row + x] = line[pad + x] }
     }
 
+    let paddedH = height + 2 * pad
     for x in 0..<width {
-        for y in 0..<height { line[y] = scratch[y * width + x] }
+        for i in 0..<pad { line[i] = .zero }
+        for y in 0..<height { line[pad + y] = scratch[y * width + x] }
+        for i in (pad + height)..<paddedH { line[i] = .zero }
         for (left, right) in passes {
-            runLine(count: height, left: left, right: right)
+            runLine(count: paddedH, left: left, right: right)
             swap(&line, &out)
         }
-        for y in 0..<height { source[y * width + x] = line[y] }
+        for y in 0..<height { source[y * width + x] = line[pad + y] }
     }
 }
 
@@ -346,7 +355,8 @@ private func boxBlur3PassAlpha(
     sigma: Double
 ) {
     let passes = boxBlurWindows(sigma: sigma)
-    var line = [Float](repeating: 0, count: max(width, height))
+    let pad = min(passes[1].left + passes[2].left, max(width, height) * 2)
+    var line = [Float](repeating: 0, count: max(width, height) + 2 * pad)
     var out = line
 
     func runLine(count: Int, left: Int, right: Int) {
@@ -362,22 +372,28 @@ private func boxBlur3PassAlpha(
         }
     }
 
+    let paddedW = width + 2 * pad
     for y in 0..<height {
         let row = y * width
-        for x in 0..<width { line[x] = source[row + x] }
+        for i in 0..<pad { line[i] = 0 }
+        for x in 0..<width { line[pad + x] = source[row + x] }
+        for i in (pad + width)..<paddedW { line[i] = 0 }
         for (left, right) in passes {
-            runLine(count: width, left: left, right: right)
+            runLine(count: paddedW, left: left, right: right)
             swap(&line, &out)
         }
-        for x in 0..<width { scratch[row + x] = line[x] }
+        for x in 0..<width { scratch[row + x] = line[pad + x] }
     }
 
+    let paddedH = height + 2 * pad
     for x in 0..<width {
-        for y in 0..<height { line[y] = scratch[y * width + x] }
+        for i in 0..<pad { line[i] = 0 }
+        for y in 0..<height { line[pad + y] = scratch[y * width + x] }
+        for i in (pad + height)..<paddedH { line[i] = 0 }
         for (left, right) in passes {
-            runLine(count: height, left: left, right: right)
+            runLine(count: paddedH, left: left, right: right)
             swap(&line, &out)
         }
-        for y in 0..<height { source[y * width + x] = line[y] }
+        for y in 0..<height { source[y * width + x] = line[pad + y] }
     }
 }

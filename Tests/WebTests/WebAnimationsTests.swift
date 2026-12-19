@@ -667,11 +667,13 @@ import Testing
                   const sheet = document.styleSheets[0];
                   const kf = sheet.cssRules[0];
                   const isRuleList = kf.cssRules instanceof CSSRuleList;
+                  kf.cssRules.tag = 42;
+                  const preservesSameObject = kf.cssRules.tag === 42;
                   kf.name = "fade in";
                   const insertedIndex = sheet.insertRule(kf.cssText, 1);
                   const roundTripped = sheet.cssRules[insertedIndex];
                   window.__kfRef = [kf, kf.cssRules, kf.cssRules[0]];
-                  if (isRuleList && kf.name === "fade in" &&
+                  if (isRuleList && preservesSameObject && kf.name === "fade in" &&
                       roundTripped instanceof CSSKeyframesRule && roundTripped.name === "fade in") {
                     document.title = "ok";
                   }

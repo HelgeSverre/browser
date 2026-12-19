@@ -670,7 +670,6 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
             throw JSError.type("Invalid RTCSdpType")
         }
 
-        signalingGeneration &+= 1
         if signalingState != previousState {
             try events.dispatch(DOMEvent(type: "signalingstatechange"), on: peerObject)
         }

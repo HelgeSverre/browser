@@ -509,6 +509,20 @@ public struct GroupEffects: Sendable {
                 if Self.isFiniteRect(stageOutput) {
                     required = required.union(stageOutput)
                 }
+                if case .dropShadow(let offset, let blur, let color) = filters[index], color.w > 0, blur > 0,
+                    let dx = Self.clampedOffset(offset.width, scale: scale),
+                    let dy = Self.clampedOffset(offset.height, scale: scale)
+                {
+                    let margin = Self.clampedMargin(blur, scale: scale)
+                    let extraX = dx.rounded() == dx ? 0.0 : 1.0
+                    let extraY = dy.rounded() == dy ? 0.0 : 1.0
+                    let blurredInput = forward[index].insetBy(dx: -margin, dy: -margin)
+                    let shiftedNeeded = backward.offsetBy(dx: -dx, dy: -dy).insetBy(dx: -extraX, dy: -extraY)
+                    let intermediate = blurredInput.intersection(shiftedNeeded)
+                    if Self.isFiniteRect(intermediate) {
+                        required = required.union(intermediate)
+                    }
+                }
                 backward = Self.backwardBounds(for: backward, through: filters[index], scale: scale)
             }
             let stageInput = forward[0].intersection(backward)
