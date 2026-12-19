@@ -560,6 +560,7 @@ private struct Compound: Sendable {
     let relation: Character
     var canMatchHost = false
     var type: String?
+    var rawType: String?
     /// `|name` is syntactically valid, but the DOM model has no null namespace.
     var requiresNullNamespace = false
     var id: String?
@@ -582,7 +583,10 @@ private struct Compound: Sendable {
         guard node.isElement else { return false }
         if node === context.shadowHost && !canMatchHost { return false }
         guard !requiresNullNamespace else { return false }
-        if let type, type != node.tag { return false }
+        if let type {
+            let expected = node.usesHTMLCasing ? type : (rawType ?? type)
+            if expected != node.tag { return false }
+        }
         if let id, id != node.attributeList["id"] { return false }
         if !classes.isEmpty {
             guard let list = node.attributeList["class"] else { return false }
@@ -937,6 +941,7 @@ private struct SelectorParser {
         guard let name = identifier() else { return true }
         if take("|") { return false }
         part.type = name.lowercased()
+        part.rawType = name
         part.addSpecificity(1)
         return true
     }
@@ -945,6 +950,7 @@ private struct SelectorParser {
         if take("*") { return true }
         guard let name = identifier() else { return false }
         part.type = name.lowercased()
+        part.rawType = name
         part.addSpecificity(1)
         return true
     }

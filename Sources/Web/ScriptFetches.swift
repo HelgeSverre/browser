@@ -141,6 +141,7 @@ final class ScriptFetches {
     private var active: [Int: Task<Void, Never>] = [:]
     private var consumers: [Int: Consumer] = [:]
     private var response: ScriptResponse?
+    var parseDocument: ((Data, String, URL) -> JSValue)?
     var blobURLs = BlobURLStore.Environment()
     var now: @Sendable () -> ContinuousClock.Instant = { .now }
     private(set) weak var events: EventInterfaces?

@@ -1,4 +1,5 @@
 import DOM
+import Foundation
 import HTML
 import JavaScript
 import Networking
@@ -7,6 +8,9 @@ private final class DOMParser {}
 
 extension ScriptBridge {
     func installDOMParser() {
+        fetches.parseDocument = { [weak self] bytes, mimeType, url in
+            self?.parseResponseDocument(bytes, mimeType: mimeType, address: url.absoluteString) ?? .null
+        }
         let parser = context.installHostInterface(WebInterface.webDOMParser.rawValue, length: 0) {
             object,
             _ in
@@ -20,11 +24,40 @@ extension ScriptBridge {
             let source = try context.string(arguments[0])
             switch try context.string(arguments[1]) {
             case "text/html": return parseHTMLDocument(source)
-            case "text/xml", "application/xml", "application/xhtml+xml", "image/svg+xml":
-                throw JSHostException("NotSupportedError", "XML parsing is unavailable")
+            case "text/xml": return parseXMLDocument(source, contentType: .textXML)
+            case "application/xml": return parseXMLDocument(source, contentType: .xml)
+            case "application/xhtml+xml": return parseXMLDocument(source, contentType: .xhtml)
+            case "image/svg+xml": return parseXMLDocument(source, contentType: .svg)
             default: throw JSError.type("Invalid DOMParser content type")
             }
         }
+    }
+
+    private func parseXMLDocument(_ source: String, contentType: Node.ContentType) -> JSValue {
+        let parsed = XMLDocumentParser.parse(source, contentType: contentType)
+        return wrapNewDocument(
+            parsed,
+            origin: windowDocument.origin.httpOrigin,
+            address: location.documentURL.absoluteString
+        )
+    }
+
+    private func parseResponseDocument(_ bytes: Data, mimeType: String, address: String) -> JSValue {
+        let source = ScriptBodyInit.decodeText(bytes)
+        if mimeType == "text/html" {
+            return parseHTMLDocument(source, address: address)
+        }
+        let contentType: Node.ContentType
+        switch mimeType {
+        case "text/xml": contentType = .textXML
+        case "application/xhtml+xml": contentType = .xhtml
+        case "image/svg+xml": contentType = .svg
+        default: contentType = .xml
+        }
+        guard let parsed = XMLDocumentParser.parseStrict(source, contentType: contentType) else {
+            return .null
+        }
+        return wrapNewDocument(parsed, origin: windowDocument.origin.httpOrigin, address: address)
     }
 
     func installDocument(

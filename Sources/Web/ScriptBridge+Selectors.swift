@@ -187,6 +187,31 @@ extension ScriptBridge {
                 }
             }
         }
+        context.defineHostMethod("getElementsByTagNameNS", length: 2, on: object) {
+            [weak self] receiver, arguments in
+            guard let self else { return .null }
+            let scope = try wrappedNode(from: receiver)
+            guard scope.isElement || scope.tag == "#document" else {
+                throw JSError.type("Expected an Element or Document")
+            }
+            guard arguments.count >= 2 else { throw JSError.type("Missing namespace or local name") }
+            let requestedNamespace: String?
+            switch arguments[0] {
+            case .null, .undefined: requestedNamespace = nil
+            default:
+                let value = try context.string(arguments[0])
+                requestedNamespace = value.isEmpty ? nil : value
+            }
+            let localName = try context.string(arguments[1])
+            return makeCollection(owner: cachedWrapper(for: scope)) {
+                scope.descendants.filter { node in
+                    guard node.isElement else { return false }
+                    let nsMatches = requestedNamespace == "*" || node.namespace.uri == requestedNamespace
+                    let nameMatches = localName == "*" || node.tag == localName
+                    return nsMatches && nameMatches
+                }
+            }
+        }
         context.defineHostMethod("getElementsByClassName", length: 1, on: object) {
             [weak self] receiver, arguments in
             guard let self else { return .null }

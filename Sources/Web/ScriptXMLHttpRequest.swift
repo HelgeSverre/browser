@@ -14,6 +14,7 @@ final class ScriptXMLHttpRequest: ScriptEventTarget {
         case blob, json, document
 
         var isText: Bool { self == .empty || self == .text }
+        var supportsDocument: Bool { self == .empty || self == .document }
     }
 
     let target = DOMEventTarget()
@@ -39,6 +40,8 @@ final class ScriptXMLHttpRequest: ScriptEventTarget {
     private var text = ""
     private var bytes = Data()
     private var cachedResponse: JSValue?
+    private var cachedDocument: JSValue?
+    private var overrideMIME: String?
     private var loaded = 0
     private var total = 0
     private var lastProgress: ContinuousClock.Instant?
@@ -60,6 +63,7 @@ final class ScriptXMLHttpRequest: ScriptEventTarget {
     func visitReferences(_ graph: inout JSReferenceGraph) {
         listeners.visitReferences(&graph)
         if let cachedResponse { graph.visit(cachedResponse) }
+        if let cachedDocument { graph.visit(cachedDocument) }
     }
 
     static func install(
@@ -131,6 +135,15 @@ final class ScriptXMLHttpRequest: ScriptEventTarget {
             }
             return .string(xhr.text)
         }
+        if isWindow {
+            interface.getter("responseXML") { receiver in
+                let xhr = try request(receiver)
+                guard xhr.responseType.supportsDocument else {
+                    throw JSHostException("InvalidStateError", "Expected a document response")
+                }
+                return xhr.documentResponse()
+            }
+        }
         interface.accessor(
             "withCredentials",
             get: { .boolean(try request($0).withCredentials) },
@@ -156,9 +169,6 @@ final class ScriptXMLHttpRequest: ScriptEventTarget {
                 if type == .document && !isWindow { return }
                 guard xhr.state != .loading && xhr.state != .done else {
                     throw JSHostException("InvalidStateError", "Response already loading")
-                }
-                if type == .document {
-                    throw JSHostException("NotSupportedError", "Document responses are unavailable")
                 }
                 xhr.responseType = type
             }
@@ -202,6 +212,20 @@ final class ScriptXMLHttpRequest: ScriptEventTarget {
             try request(receiver).abort()
             return .undefined
         }
+        interface.method("overrideMimeType", length: 1) { [weak context] receiver, arguments in
+            let xhr = try request(receiver)
+            guard let context, let first = arguments.first else { throw JSError.type("Missing MIME type") }
+            guard xhr.state != .loading && xhr.state != .done else {
+                throw JSHostException("InvalidStateError", "Cannot override MIME type while loading or done")
+            }
+            let raw = try context.string(first)
+            if let essence = MediaType.extract(from: [raw])?.essence {
+                xhr.overrideMIME = essence
+            } else {
+                xhr.overrideMIME = "application/octet-stream"
+            }
+            return .undefined
+        }
         interface.method("getResponseHeader", length: 1) { [weak context] receiver, arguments in
             let xhr = try request(receiver)
             guard let context, let first = arguments.first else { throw JSError.type("Missing header name") }
@@ -243,11 +267,33 @@ final class ScriptXMLHttpRequest: ScriptEventTarget {
             } catch JSError.syntax {
                 value = .null
             }
-        case .empty, .text, .document:
+        case .document:
+            return documentResponse()
+        case .empty, .text:
             return .null
         }
         cachedResponse = value
         bytes = Data()
+        return value
+    }
+
+    private func documentResponse() -> JSValue {
+        guard state == .done, let head, let fetches else { return .null }
+        if let cachedDocument { return cachedDocument }
+        let headerMIME = head.headers["content-type"].flatMap { MediaType.extract(from: $0)?.essence }
+        let resolvedMIME = overrideMIME ?? headerMIME ?? ""
+        let finalMIME = resolvedMIME.isEmpty ? "text/xml" : resolvedMIME
+        let isXML = finalMIME == "text/xml" || finalMIME == "application/xml" || finalMIME.hasSuffix("+xml")
+        let isHTML = finalMIME == "text/html" && responseType == .document
+        guard isXML || isHTML else {
+            cachedDocument = .null
+            if responseType == .document { bytes = Data() }
+            return .null
+        }
+        let sourceData = responseType == .empty ? Data(text.utf8) : bytes
+        let value = fetches.parseDocument?(sourceData, finalMIME, head.url) ?? .null
+        cachedDocument = value
+        if responseType == .document { bytes = Data() }
         return value
     }
 
@@ -348,6 +394,7 @@ final class ScriptXMLHttpRequest: ScriptEventTarget {
         text = ""
         bytes = Data()
         cachedResponse = nil
+        cachedDocument = nil
         loaded = 0
         total = 0
         lastProgress = nil

@@ -848,7 +848,9 @@ import Testing
             check(rejects("TypeError", () => parser.parseFromString(markup, type)) && order === "st" &&
               rejects("TypeError", () => parser.parseFromString("", "TEXT/HTML")), "enum conversion");
             for (const xml of ["application/xml", "text/xml", "application/xhtml+xml", "image/svg+xml"]) {
-              check(rejects("NotSupportedError", () => parse.call(parser, "<a/>", xml)), "unsupported XML");
+              const parsed = parse.call(parser, "<a/>", xml);
+              check(parsed instanceof XMLDocument && parsed.contentType === xml &&
+                parsed.documentElement.tagName === "a", "XML parsing");
             }
             history.pushState(null, "", "https://example.org/dir/start#part");
             const a = parser.parseFromString(
