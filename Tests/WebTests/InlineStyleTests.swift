@@ -247,13 +247,17 @@ import Web
                   s.flex = '2';
                   s.top = null;
                   const updated = s.flex === '2' && s.top === '' && !el.getAttribute('style').includes('top:');
-                  document.title = [unset, assigned, updated].join(',');
+                  const d1 = Object.getOwnPropertyDescriptor(CSSStyleDeclaration.prototype, 'color');
+                  const d2 = Object.getOwnPropertyDescriptor(CSSStyleDeclaration.prototype, 'color');
+                  const descriptorStable = d1.get === d2.get && d1.set === d2.set &&
+                    Object.getOwnPropertyNames(CSSStyleDeclaration.prototype).includes('backgroundColor');
+                  document.title = [unset, assigned, updated, descriptorStable].join(',');
                 </script>
                 """,
             url: origin
         )
         try await page.prepare(session: BrowserSession())
         #expect(page.diagnostics.isEmpty)
-        #expect(page.title == "true,true,true")
+        #expect(page.title == "true,true,true,true")
     }
 }

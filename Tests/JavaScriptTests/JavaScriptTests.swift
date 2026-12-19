@@ -1480,4 +1480,118 @@ struct JavaScriptTests {
             ).description == "4,6,13,true,-8"
         )
     }
+
+    @Test("lazy built-in function properties preserve descriptor, order, deletion and integrity semantics")
+    func lazyBuiltinFunctionProperties() throws {
+        let context = JSContext()
+        let fresh = context.makeHostFunction("sample", length: 2) { _ in .undefined }
+        #expect(fresh.storage.isEmpty)
+        context.setGlobal("sample", value: .object(fresh))
+        #expect(
+            try context.evaluate(
+                """
+                const dLen = Object.getOwnPropertyDescriptor(sample, 'length');
+                const dName = Object.getOwnPropertyDescriptor(sample, 'name');
+                const initialOrder = Object.getOwnPropertyNames(sample).join(',');
+                const thrower = Object.getOwnPropertyDescriptor(Function.prototype, 'caller').get;
+                const tLen = Object.getOwnPropertyDescriptor(thrower, 'length');
+                const tName = Object.getOwnPropertyDescriptor(thrower, 'name');
+                const defined = Object.defineProperty(sample, 'length', { value: 5 });
+                const orderAfterRedefine = Object.getOwnPropertyNames(defined).join(',');
+                const deletedName = delete sample.name;
+                const afterDelete = Object.getOwnPropertyNames(sample).join(',');
+                Object.defineProperty(sample, 'name', { value: 'renamed', configurable: true });
+                const orderAfterReadd = Object.getOwnPropertyNames(sample).join(',');
+                const frozenFn = Object.freeze(Array.prototype.at);
+                const fLen = Object.getOwnPropertyDescriptor(frozenFn, 'length');
+                const fName = Object.getOwnPropertyDescriptor(frozenFn, 'name');
+                [
+                    dLen.value, dLen.writable, dLen.enumerable, dLen.configurable,
+                    dName.value, dName.writable, dName.enumerable, dName.configurable,
+                    initialOrder,
+                    tLen.configurable, tName.configurable, Object.isExtensible(thrower),
+                    sample.length, orderAfterRedefine,
+                    deletedName, afterDelete, orderAfterReadd, sample.name,
+                    Object.isFrozen(frozenFn), fLen.configurable, fName.configurable
+                ].join('|');
+                """
+            ).description
+                == "2|false|false|true|sample|false|false|true|length,name|false|false|false|5|length,name|true|length|length,name|renamed|true|false|false"
+        )
+    }
+
+    @Test("lazy host interface accessors cache per realm and obey reflection and integrity rules")
+    func lazyHostAccessors() throws {
+        let schema = JSLazyPropertySchema(["alpha", "beta", "gamma"])
+
+        func install(in context: JSContext, tag: String) -> JSObject {
+            let proto = context.installHostInterface("Box") { interface in
+                interface.lazyAccessors(
+                    schema: schema,
+                    get: { index, _ in .string("\(tag):\(index)") },
+                    set: { _, _, _ in }
+                )
+            }
+            let instance = context.makeHostObject(prototype: proto)
+            context.setGlobal("box", value: .object(instance))
+            return proto
+        }
+
+        let firstContext = JSContext()
+        let firstProto = install(in: firstContext, tag: "a")
+        let secondContext = JSContext()
+        let secondProto = install(in: secondContext, tag: "b")
+
+        // Untouched lazy accessors do not populate prototype storage.
+        #expect(firstProto.storage["alpha"] == nil)
+        #expect(firstProto.storage["beta"] == nil)
+        let probe = firstContext.makeHostObject(prototype: firstProto)
+        #expect(probe.inheritsStoredProperty("alpha"))
+        #expect(firstProto.storage["alpha"] == nil)
+
+        #expect(
+            try firstContext.evaluate(
+                """
+                const namesBefore = Object.getOwnPropertyNames(Box.prototype).join(',');
+                const hasAlpha = 'alpha' in box;
+                const d1 = Object.getOwnPropertyDescriptor(Box.prototype, 'alpha');
+                const d2 = Object.getOwnPropertyDescriptor(Box.prototype, 'alpha');
+                const sameGetter = d1.get === d2.get && d1.set === d2.set;
+                const val = box.alpha;
+                const deleted = delete Box.prototype.beta;
+                const hasBetaAfterDelete = 'beta' in box;
+                const namesAfterDelete = Object.getOwnPropertyNames(Box.prototype).join(',');
+                Object.preventExtensions(Box.prototype);
+                const gammaDesc = Object.getOwnPropertyDescriptor(Box.prototype, 'gamma');
+                Object.defineProperty(Box.prototype, 'gamma', { enumerable: false });
+                const gammaAfterRedefine = Object.getOwnPropertyDescriptor(Box.prototype, 'gamma');
+                let readdBlocked = false;
+                try { Object.defineProperty(Box.prototype, 'beta', { value: 1 }); } catch { readdBlocked = true; }
+                Object.freeze(Box.prototype);
+                [
+                    namesBefore, hasAlpha, sameGetter, d1.get.name, d1.set.name, val,
+                    deleted, hasBetaAfterDelete, namesAfterDelete,
+                    typeof gammaDesc.get, gammaAfterRedefine.enumerable, readdBlocked,
+                    Object.isFrozen(Box.prototype),
+                    Object.getOwnPropertyDescriptor(Box.prototype, 'alpha').configurable,
+                    Object.getOwnPropertyDescriptor(Box.prototype, 'gamma').configurable
+                ].join('|');
+                """
+            ).description
+                == "constructor,alpha,beta,gamma|true|true|get alpha|set alpha|a:0|true|false|constructor,alpha,gamma|function|false|true|true|false|false"
+        )
+        #expect(!probe.inheritsStoredProperty("beta"))
+
+        // Second realm materializes distinct getter objects and stays unaffected by first realm edits.
+        #expect(try secondContext.evaluate("box.beta").description == "b:1")
+        let firstAlpha = firstProto.ownProperty("alpha")
+        let secondAlpha = secondProto.ownProperty("alpha")
+        if case .accessor(let g1, _) = firstAlpha?.slot, case .accessor(let g2, _) = secondAlpha?.slot {
+            #expect(g1 !== nil && g2 !== nil && g1 !== g2)
+        } else {
+            Issue.record("Expected materialized accessor descriptors in both realms")
+        }
+        _ = firstContext.collectCycles()
+        _ = secondContext.collectCycles()
+    }
 }

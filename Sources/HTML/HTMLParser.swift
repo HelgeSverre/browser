@@ -13,10 +13,12 @@ public enum HTMLParser {
         allowDeclarativeShadowRoots: Bool = true
     ) -> Node {
         var tokenizer = Tokenizer(source, scriptingEnabled: scriptingEnabled, trackLocations: true)
-        return Builder(
+        let builder = Builder(
             scriptingEnabled: scriptingEnabled,
             allowDeclarativeShadowRoots: allowDeclarativeShadowRoots
-        ).build(tokenizer.tokens())
+        )
+        tokenizer.tokenize { builder.consume($0) }
+        return builder.finish()
     }
 
     package static func parseInert(
@@ -46,7 +48,13 @@ enum Token {
 }
 
 struct Tokenizer {
-    private var input: [Character]
+    private enum StepResult {
+        case token(Token, stopAfter: Bool)
+        case skipped
+        case stop
+    }
+
+    private var bytes: [UInt8]
     private let scriptingEnabled: Bool
     private var position = 0
     private var rawTextTag: String?
@@ -55,84 +63,164 @@ struct Tokenizer {
     private var location = (line: 1, column: 1)
     private let trackLocations: Bool
 
+    private static let commentOpenBytes: [UInt8] = Array("<!--".utf8)
+    private static let commentCloseBytes: [UInt8] = Array("-->".utf8)
+    private static let commentBangCloseBytes: [UInt8] = Array("--!>".utf8)
+    private static let dashCloseBytes: [UInt8] = Array("->".utf8)
+    private static let doctypeBytes: [UInt8] = Array("<!doctype".utf8)
+    private static let publicBytes: [UInt8] = Array("public".utf8)
+    private static let systemBytes: [UInt8] = Array("system".utf8)
+    private static let scriptOpenBytes: [UInt8] = Array("<script".utf8)
+    private static let scriptCloseBytes: [UInt8] = Array("</script".utf8)
+
     init(_ source: String, scriptingEnabled: Bool, trackLocations: Bool = false) {
         self.trackLocations = trackLocations
-        input = Array(source)
+        self.bytes = Array(source.utf8)
         self.scriptingEnabled = scriptingEnabled
     }
 
     /// Stop before tokenizing past a script. Its writes may supply part of
     /// the very next token, including the beginning of a tag or reference.
     mutating func feed(_ source: String, final: Bool, emit: ([Token]) -> Tokenizer) {
-        input.append(contentsOf: source)
+        bytes.append(contentsOf: source.utf8)
         while true {
             let batch = tokens(final: final, pauseAtScript: true)
             let nested = emit(batch)
             guard case .endTag("script") = batch.last else { break }
             rawTextTag = nested.rawTextTag
-            if !nested.input.isEmpty { input.insert(contentsOf: nested.input, at: position) }
+            if !nested.bytes.isEmpty { bytes.insert(contentsOf: nested.bytes, at: position) }
         }
-        input.removeFirst(position)
-        position = 0
+        if position > 0 {
+            bytes.removeFirst(position)
+            position = 0
+        }
     }
 
     private var incomplete = false
 
-    mutating func tokens(final: Bool = true, pauseAtScript: Bool = false, limit: Int = .max) -> [Token] {
-        var result: [Token] = []
-        while position < input.count, result.count < limit {
-            let start = position
-            let count = result.count
-            incomplete = false
-            if let rawTextTag {
-                consumeRawText(for: rawTextTag, into: &result)
-                if !final, position == input.count {
-                    self.rawTextTag = rawTextTag
-                    result.removeSubrange(count...)
-                    position = start
-                    break
-                }
+    mutating func tokenize(final: Bool = true, pauseAtScript: Bool = false, _ emit: (Token) -> Void) {
+        while position < bytes.count {
+            switch stepToken(final: final, pauseAtScript: pauseAtScript) {
+            case .token(let token, let stopAfter):
+                emit(token)
+                if stopAfter { return }
+            case .skipped:
                 continue
-            }
-
-            if !final, input[position] == "<", position + 1 == input.count { break }
-            if hasPrefix("<!--") {
-                result.append(.comment(consumeComment()))
-            } else if hasPrefixCaseInsensitive("<!doctype") {
-                result.append(consumeDoctype())
-            } else if hasPrefix("<?") {
-                result.append(.comment(consumeBogusComment()))
-            } else if hasPrefix("<!") {
-                _ = consume(upTo: ">")
-                if position < input.count { position += 1 } else { incomplete = true }
-            } else if hasPrefix("</") {
-                consumeEndTag(into: &result)
-                if pauseAtScript, !incomplete, case .endTag("script") = result.last { break }
-            } else if input[position] == "<", position + 1 < input.count, isTagStart(input[position + 1]) {
-                consumeStartTag(into: &result)
-            } else {
-                // A less-than sign that cannot open markup is literal text.
-                position += 1
-                while position < input.count, input[position] != "<" { position += 1 }
-                if !final, position == input.count, let amp = input[start...].lastIndex(of: "&"),
-                    input[(amp + 1)...].allSatisfy(Self.isReferenceCharacter)
-                {
-                    position = amp
-                    incomplete = true
-                }
-                if position > start {
-                    result.append(.text(decodeCharacterReferences(in: String(input[start..<position]))))
-                }
-                if incomplete { break }
-            }
-            if !final, incomplete {
-                result.removeSubrange(count...)
-                position = start
-                rawTextTag = nil
-                break
+            case .stop:
+                return
             }
         }
+    }
+
+    mutating func tokens(final: Bool = true, pauseAtScript: Bool = false) -> [Token] {
+        var result: [Token] = []
+        tokenize(final: final, pauseAtScript: pauseAtScript) { result.append($0) }
         return result
+    }
+
+    private mutating func stepToken(final: Bool, pauseAtScript: Bool) -> StepResult {
+        let start = position
+        incomplete = false
+        if let rawTextTag {
+            let token = consumeRawText(for: rawTextTag)
+            if !final, position == bytes.count {
+                self.rawTextTag = rawTextTag
+                position = start
+                return .stop
+            }
+            return token.map { .token($0, stopAfter: false) } ?? .skipped
+        }
+
+        if bytes[position] == 0x3C {
+            if position + 1 == bytes.count {
+                if !final { return .stop }
+                position += 1
+                return .token(.text("<"), stopAfter: false)
+            }
+            let next = bytes[position + 1]
+            if Self.isASCIIAlpha(next) {
+                let token = consumeStartTag()
+                if !final, incomplete {
+                    position = start
+                    rawTextTag = nil
+                    return .stop
+                }
+                return token.map { .token($0, stopAfter: false) } ?? .skipped
+            }
+            if next == 0x2F {
+                let token = consumeEndTag()
+                if !final, incomplete {
+                    position = start
+                    rawTextTag = nil
+                    return .stop
+                }
+                if let token {
+                    let isScriptEnd: Bool
+                    if pauseAtScript, case .endTag("script") = token {
+                        isScriptEnd = true
+                    } else {
+                        isScriptEnd = false
+                    }
+                    return .token(token, stopAfter: isScriptEnd)
+                }
+                return .skipped
+            }
+            if next == 0x21 {
+                if hasPrefix(Self.commentOpenBytes) {
+                    let comment = consumeComment()
+                    if !final, incomplete {
+                        position = start
+                        rawTextTag = nil
+                        return .stop
+                    }
+                    return .token(.comment(comment), stopAfter: false)
+                }
+                if hasPrefixCaseInsensitive(Self.doctypeBytes) {
+                    let doctype = consumeDoctype()
+                    if !final, incomplete {
+                        position = start
+                        rawTextTag = nil
+                        return .stop
+                    }
+                    return .token(doctype, stopAfter: false)
+                }
+                skip(upTo: 0x3E)
+                if position < bytes.count { position += 1 } else { incomplete = true }
+                if !final, incomplete {
+                    position = start
+                    rawTextTag = nil
+                    return .stop
+                }
+                return .skipped
+            }
+            if next == 0x3F {
+                let comment = consumeBogusComment()
+                if !final, incomplete {
+                    position = start
+                    rawTextTag = nil
+                    return .stop
+                }
+                return .token(.comment(comment), stopAfter: false)
+            }
+        }
+
+        // A less-than sign that cannot open markup is literal text.
+        position += 1
+        while position < bytes.count, bytes[position] != 0x3C { position += 1 }
+        if !final, position == bytes.count,
+            let amp = lastIndex(of: 0x26, in: start..<position),
+            allReferenceBytes(in: (amp + 1)..<position)
+        {
+            position = amp
+            incomplete = true
+        }
+        if position > start {
+            return .token(
+                .text(decodeCharacterReferences(in: bytes[start..<position])),
+                stopAfter: incomplete
+            )
+        }
+        return incomplete ? .stop : .skipped
     }
 
     private func isTextElement(_ tag: String) -> Bool {
@@ -148,108 +236,121 @@ struct Tokenizer {
         // HTML §13.4. The context's start tag was never emitted, so even a
         // matching end tag is data. Only RCDATA resolves character references.
         if let context, context.namespace == .html, isTextElement(context.tag) {
-            let value = String(input)
             let rcdata = context.tag == "title" || context.tag == "textarea"
-            builder.consume(.text(rcdata ? decodeCharacterReferences(in: value) : value))
+            let value =
+                rcdata
+                ? decodeCharacterReferences(in: bytes[bytes.startIndex..<bytes.endIndex])
+                : String(decoding: bytes, as: UTF8.self)
+            builder.consume(.text(value))
             return
         }
         // Let tree construction select the namespace before entering a text
         // mode. For example an SVG title accepts child elements.
-        while let token = tokens(limit: 1).first {
-            builder.consume(token)
-            if case .startTag(let name, _, _, _) = token, isTextElement(name) {
-                rawTextTag = builder.current.namespace == .html && builder.current.tag == name ? name : nil
+        while position < bytes.count {
+            switch stepToken(final: true, pauseAtScript: false) {
+            case .token(let token, _):
+                builder.consume(token)
+                if case .startTag(let name, _, _, _) = token, isTextElement(name) {
+                    rawTextTag =
+                        builder.current.namespace == .html && builder.current.tag == name ? name : nil
+                }
+            case .skipped:
+                continue
+            case .stop:
+                return
             }
         }
     }
 
-    private mutating func consumeRawText(for tag: String, into tokens: inout [Token]) {
+    private mutating func consumeRawText(for tag: String) -> Token? {
         if tag == "plaintext" {
-            let value = String(input[position...])
-            position = input.count
-            if !value.isEmpty { tokens.append(.text(value)) }
+            let start = position
+            position = bytes.count
             rawTextTag = nil
-            return
+            return start < position ? .text(String(decoding: bytes[start..<position], as: UTF8.self)) : nil
         }
 
         if tag == "script" {
-            consumeScriptData(into: &tokens)
-            return
+            return consumeScriptData()
         }
 
-        let closingPrefix = "</" + tag
         var end = position
-        while end < input.count, !hasAppropriateRawTextEndTag(closingPrefix, at: end) {
+        while end < bytes.count {
+            if bytes[end] == 0x3C, hasAppropriateRawTextEndTag(tag: tag, at: end) {
+                break
+            }
             end += 1
         }
-        let value = String(input[position..<end])
-        if !value.isEmpty {
-            // RCDATA decodes references. RAWTEXT and script data preserve them.
-            tokens.append(
-                .text(tag == "title" || tag == "textarea" ? decodeCharacterReferences(in: value) : value)
-            )
-        }
+        let start = position
         position = end
         rawTextTag = nil
+        guard end > start else { return nil }
+        // RCDATA decodes references. RAWTEXT and script data preserve them.
+        if tag == "title" || tag == "textarea" {
+            return .text(decodeCharacterReferences(in: bytes[start..<end]))
+        }
+        return .text(String(decoding: bytes[start..<end], as: UTF8.self))
     }
 
-    private mutating func consumeScriptData(into tokens: inout [Token]) {
-        let closingPrefix = "</script"
-        let openingPrefix = "<script"
+    private mutating func consumeScriptData() -> Token? {
         var cursor = position
         var escaped = false
         var doubleEscaped = false
 
-        while cursor < input.count {
-            if !doubleEscaped, hasPrefix("<!--", at: cursor) {
-                escaped = true
-                cursor += 4
-                continue
-            }
-            if !doubleEscaped, escaped, hasPrefix("-->", at: cursor) {
+        while cursor < bytes.count {
+            let byte = bytes[cursor]
+            if byte == 0x3C {
+                if !doubleEscaped, hasPrefix(Self.commentOpenBytes, at: cursor) {
+                    escaped = true
+                    cursor += 4
+                    continue
+                }
+                if escaped, !doubleEscaped, hasAppropriateRawTextEndTag(Self.scriptOpenBytes, at: cursor) {
+                    doubleEscaped = true
+                    cursor += Self.scriptOpenBytes.count
+                    continue
+                }
+                if doubleEscaped, hasAppropriateRawTextEndTag(Self.scriptCloseBytes, at: cursor) {
+                    // In double-escaped script data, this closes the escape rather
+                    // than the element. Preserve it as character data.
+                    doubleEscaped = false
+                    cursor += Self.scriptCloseBytes.count
+                    continue
+                }
+                if !doubleEscaped, hasAppropriateRawTextEndTag(Self.scriptCloseBytes, at: cursor) {
+                    let start = position
+                    position = cursor
+                    rawTextTag = nil
+                    return cursor > start
+                        ? .text(String(decoding: bytes[start..<cursor], as: UTF8.self)) : nil
+                }
+            } else if byte == 0x2D, !doubleEscaped, escaped, hasPrefix(Self.commentCloseBytes, at: cursor) {
                 escaped = false
                 cursor += 3
                 continue
             }
-            if escaped, !doubleEscaped, hasAppropriateRawTextEndTag(openingPrefix, at: cursor) {
-                doubleEscaped = true
-                cursor += openingPrefix.count
-                continue
-            }
-            if doubleEscaped, hasAppropriateRawTextEndTag(closingPrefix, at: cursor) {
-                // In double-escaped script data, this closes the escape rather
-                // than the element. Preserve it as character data.
-                doubleEscaped = false
-                cursor += closingPrefix.count
-                continue
-            }
-            if !doubleEscaped, hasAppropriateRawTextEndTag(closingPrefix, at: cursor) {
-                let value = String(input[position..<cursor])
-                if !value.isEmpty { tokens.append(.text(value)) }
-                position = cursor
-                rawTextTag = nil
-                return
-            }
             cursor += 1
         }
 
-        let value = String(input[position..<cursor])
-        if !value.isEmpty { tokens.append(.text(value)) }
+        let start = position
         position = cursor
         rawTextTag = nil
+        return cursor > start ? .text(String(decoding: bytes[start..<cursor], as: UTF8.self)) : nil
     }
 
     private mutating func consumeDoctype() -> Token {
-        position += "<!doctype".count
+        position += Self.doctypeBytes.count
         skipWhitespace()
         let start = position
-        while position < input.count, !input[position].isWhitespace, input[position] != ">" { position += 1 }
-        let name = String(input[start..<position]).asciiLowercased
+        while position < bytes.count, !Self.isASCIIWhitespace(bytes[position]), bytes[position] != 0x3E {
+            position += 1
+        }
+        let name = asciiLowercasedString(in: start..<position)
         var identifiers: Node.DoctypeIdentifiers?
         var forceQuirks = name.isEmpty
         skipWhitespace()
-        if hasPrefixCaseInsensitive("public") || hasPrefixCaseInsensitive("system") {
-            let isPublic = hasPrefixCaseInsensitive("public")
+        let isPublic = hasPrefixCaseInsensitive(Self.publicBytes)
+        if isPublic || hasPrefixCaseInsensitive(Self.systemBytes) {
             position += 6
             let first = doctypeIdentifier()
             let second = isPublic ? doctypeIdentifier() : nil
@@ -259,21 +360,21 @@ struct Tokenizer {
             )
             forceQuirks = forceQuirks || first == nil
         }
-        if !hasPrefix(">") { forceQuirks = true }
-        _ = consume(upTo: ">")
-        if position < input.count { position += 1 } else { incomplete = true }
+        if position >= bytes.count || bytes[position] != 0x3E { forceQuirks = true }
+        skip(upTo: 0x3E)
+        if position < bytes.count { position += 1 } else { incomplete = true }
         return .doctype(name: name, identifiers: identifiers, forceQuirks: forceQuirks)
     }
 
     private mutating func doctypeIdentifier() -> String? {
         skipWhitespace()
-        guard position < input.count, input[position] == "\"" || input[position] == "'" else { return nil }
-        let quote = input[position]
+        guard position < bytes.count, bytes[position] == 0x22 || bytes[position] == 0x27 else { return nil }
+        let quote = bytes[position]
         position += 1
         let start = position
-        while position < input.count, input[position] != quote, input[position] != ">" { position += 1 }
-        guard position < input.count, input[position] == quote else { return nil }
-        let value = String(input[start..<position])
+        while position < bytes.count, bytes[position] != quote, bytes[position] != 0x3E { position += 1 }
+        guard position < bytes.count, bytes[position] == quote else { return nil }
+        let value = String(decoding: bytes[start..<position], as: UTF8.self)
         position += 1
         skipWhitespace()
         return value
@@ -282,64 +383,74 @@ struct Tokenizer {
     private mutating func consumeComment() -> String {
         position += 4
         let start = position
-        while position < input.count {
-            if hasPrefix("-->") {
-                let comment = String(input[start..<position])
-                position += 3
-                return comment
-            }
-            if hasPrefix("--!>") {
-                let comment = String(input[start..<position])
-                position += 4
-                return comment
-            }
-            // The HTML tokenizer's abrupt-closing-of-empty-comment recovery.
-            if hasPrefix("->") || hasPrefix(">"), position == start {
-                position += hasPrefix("->") ? 2 : 1
+        while position < bytes.count {
+            let byte = bytes[position]
+            if byte == 0x2D {
+                if hasPrefix(Self.commentCloseBytes) {
+                    let comment = String(decoding: bytes[start..<position], as: UTF8.self)
+                    position += 3
+                    return comment
+                }
+                if hasPrefix(Self.commentBangCloseBytes) {
+                    let comment = String(decoding: bytes[start..<position], as: UTF8.self)
+                    position += 4
+                    return comment
+                }
+                // The HTML tokenizer's abrupt-closing-of-empty-comment recovery.
+                if position == start, hasPrefix(Self.dashCloseBytes) {
+                    position += 2
+                    return ""
+                }
+            } else if byte == 0x3E, position == start {
+                position += 1
                 return ""
             }
             position += 1
         }
         incomplete = true
-        return String(input[start..<position])
+        return String(decoding: bytes[start..<position], as: UTF8.self)
     }
 
     private mutating func consumeBogusComment() -> String {
         // The `?` is part of the bogus comment's data for a processing
         // instruction in HTML syntax.
         position += 1
-        let comment = consume(upTo: ">")
-        if position < input.count { position += 1 } else { incomplete = true }
+        let start = position
+        skip(upTo: 0x3E)
+        let comment = String(decoding: bytes[start..<position], as: UTF8.self)
+        if position < bytes.count { position += 1 } else { incomplete = true }
         return comment
     }
 
-    private mutating func consumeEndTag(into tokens: inout [Token]) {
+    private mutating func consumeEndTag() -> Token? {
         position += 2
         skipWhitespace()
-        let name = consumeName().lowercased()
+        let name = consumeLowercasedName()
         consumeMarkupRemainder()
-        if !incomplete, !name.isEmpty { tokens.append(.endTag(name: name)) }
+        guard !incomplete, !name.isEmpty else { return nil }
+        return .endTag(name: name)
     }
 
-    private mutating func consumeStartTag(into tokens: inout [Token]) {
+    private mutating func consumeStartTag() -> Token? {
         position += 1
-        let name = consumeName().lowercased()
+        let name = consumeLowercasedName()
         var attributes = AttributeList()
         var selfClosing = false
         incomplete = true
 
-        while position < input.count {
+        while position < bytes.count {
             skipWhitespace()
-            guard position < input.count else { break }
-            if input[position] == ">" {
+            guard position < bytes.count else { break }
+            let byte = bytes[position]
+            if byte == 0x3E {
                 incomplete = false
                 position += 1
                 break
             }
-            if input[position] == "/" {
+            if byte == 0x2F {
                 position += 1
                 skipWhitespace()
-                if position < input.count, input[position] == ">" {
+                if position < bytes.count, bytes[position] == 0x3E {
                     incomplete = false
                     selfClosing = true
                     position += 1
@@ -347,18 +458,19 @@ struct Tokenizer {
                 }
             }
 
-            guard position < input.count else { break }
-            let attributeName = consumeAttributeName().asciiLowercased
+            guard position < bytes.count else { break }
+            let attributeName = consumeLowercasedAttributeName()
             guard !attributeName.isEmpty else {
                 position += 1
                 continue
             }
             skipWhitespace()
             var value = ""
-            if position < input.count, input[position] == "=" {
+            if position < bytes.count, bytes[position] == 0x3D {
                 position += 1
                 skipWhitespace()
-                value = decodeCharacterReferences(in: consumeAttributeValue(), inAttribute: true)
+                let valueRange = consumeAttributeValueRange()
+                value = decodeCharacterReferences(in: bytes[valueRange], inAttribute: true)
             }
             // First attribute wins, as required for duplicate HTML attributes.
             if attributes[attributeName] == nil {
@@ -368,72 +480,123 @@ struct Tokenizer {
             }
         }
 
-        guard !incomplete, !name.isEmpty else { return }
+        guard !incomplete, !name.isEmpty else { return nil }
         var start: (Int, Int)?
         if trackLocations, name == "script" || name == "style" {
-            for character in input[locationIndex..<position] {
-                if character == "\n" || character == "\r" || character == "\r\n" {
-                    location = (location.line + 1, 1)
-                } else {
-                    location.column += character.utf16.count
-                }
-            }
-            locationIndex = position
+            advanceLocation(to: position)
             start = location
         }
-        tokens.append(.startTag(name: name, attributes: attributes, selfClosing: selfClosing, start: start))
         if !selfClosing, isTextElement(name) {
             rawTextTag = name
         }
+        return .startTag(name: name, attributes: attributes, selfClosing: selfClosing, start: start)
     }
 
-    private mutating func consume(upTo terminator: String) -> String {
-        let start = position
-        while position < input.count, !hasPrefix(terminator) { position += 1 }
-        return String(input[start..<position])
+    private mutating func advanceLocation(to end: Int) {
+        var i = locationIndex
+        while i < end {
+            let byte = bytes[i]
+            if byte == 0x0A {
+                location = (location.line + 1, 1)
+                i += 1
+            } else if byte == 0x0D {
+                location = (location.line + 1, 1)
+                i += (i + 1 < end && bytes[i + 1] == 0x0A) ? 2 : 1
+            } else if byte < 0x80 {
+                location.column += 1
+                i += 1
+            } else {
+                if (byte & 0xC0) != 0x80 {
+                    // 4-byte UTF-8 sequences encode supplementary scalars (2 UTF-16 code units).
+                    location.column += byte >= 0xF0 ? 2 : 1
+                }
+                i += 1
+            }
+        }
+        locationIndex = end
     }
 
-    private mutating func consumeName() -> String {
-        let start = position
-        while position < input.count, isNameCharacter(input[position]) { position += 1 }
-        return String(input[start..<position])
+    private mutating func skip(upTo terminator: UInt8) {
+        while position < bytes.count, bytes[position] != terminator { position += 1 }
     }
 
-    private mutating func consumeAttributeName() -> String {
+    private mutating func consumeLowercasedName() -> String {
         let start = position
-        while position < input.count {
-            let character = input[position]
-            if character.isWhitespace || character == "=" || character == "/" || character == ">" { break }
+        var hasUpper = false
+        while position < bytes.count {
+            let byte = bytes[position]
+            guard Self.isNameByte(byte) else { break }
+            if byte >= 0x41, byte <= 0x5A { hasUpper = true }
             position += 1
         }
-        return String(input[start..<position])
+        guard position > start else { return "" }
+        return hasUpper
+            ? asciiLowercasedBytes(in: start..<position)
+            : String(decoding: bytes[start..<position], as: UTF8.self)
     }
 
-    private mutating func consumeAttributeValue() -> String {
-        guard position < input.count else { return "" }
-        if input[position] == "\"" || input[position] == "'" {
-            let quote = input[position]
+    private mutating func consumeLowercasedAttributeName() -> String {
+        let start = position
+        var hasUpper = false
+        while position < bytes.count {
+            let byte = bytes[position]
+            if Self.isASCIIWhitespace(byte) || byte == 0x3D || byte == 0x2F || byte == 0x3E { break }
+            if byte >= 0x41, byte <= 0x5A { hasUpper = true }
+            position += 1
+        }
+        guard position > start else { return "" }
+        return hasUpper
+            ? asciiLowercasedBytes(in: start..<position)
+            : String(decoding: bytes[start..<position], as: UTF8.self)
+    }
+
+    private func asciiLowercasedString(in range: Range<Int>) -> String {
+        guard !range.isEmpty else { return "" }
+        for index in range {
+            let byte = bytes[index]
+            if byte >= 0x41, byte <= 0x5A {
+                return asciiLowercasedBytes(in: range)
+            }
+        }
+        return String(decoding: bytes[range], as: UTF8.self)
+    }
+
+    private func asciiLowercasedBytes(in range: Range<Int>) -> String {
+        var lowered = Array(bytes[range])
+        for index in lowered.indices {
+            let byte = lowered[index]
+            if byte >= 0x41, byte <= 0x5A { lowered[index] = byte | 0x20 }
+        }
+        return String(decoding: lowered, as: UTF8.self)
+    }
+
+    private mutating func consumeAttributeValueRange() -> Range<Int> {
+        guard position < bytes.count else { return position..<position }
+        let first = bytes[position]
+        if first == 0x22 || first == 0x27 {
             position += 1
             let start = position
-            while position < input.count, input[position] != quote { position += 1 }
-            let value = String(input[start..<position])
-            if position < input.count { position += 1 }
-            return value
+            while position < bytes.count, bytes[position] != first { position += 1 }
+            let end = position
+            if position < bytes.count { position += 1 }
+            return start..<end
         }
         let start = position
-        while position < input.count, !input[position].isWhitespace, input[position] != ">" { position += 1 }
-        return String(input[start..<position])
+        while position < bytes.count, !Self.isASCIIWhitespace(bytes[position]), bytes[position] != 0x3E {
+            position += 1
+        }
+        return start..<position
     }
 
     private mutating func consumeMarkupRemainder() {
-        var quote: Character?
-        while position < input.count {
-            let character = input[position]
-            if let activeQuote = quote {
-                if character == activeQuote { quote = nil }
-            } else if character == "\"" || character == "'" {
-                quote = character
-            } else if character == ">" {
+        var quote: UInt8 = 0
+        while position < bytes.count {
+            let byte = bytes[position]
+            if quote != 0 {
+                if byte == quote { quote = 0 }
+            } else if byte == 0x22 || byte == 0x27 {
+                quote = byte
+            } else if byte == 0x3E {
                 position += 1
                 return
             }
@@ -443,141 +606,196 @@ struct Tokenizer {
     }
 
     private mutating func skipWhitespace() {
-        while position < input.count, input[position].isWhitespace { position += 1 }
+        while position < bytes.count, Self.isASCIIWhitespace(bytes[position]) { position += 1 }
     }
 
-    private func hasPrefix(_ prefix: String, at offset: Int? = nil) -> Bool {
-        var index = offset ?? position
-        for expected in prefix {
-            guard index < input.count, input[index] == expected else { return false }
-            index += 1
+    private func lastIndex(of target: UInt8, in range: Range<Int>) -> Int? {
+        var index = range.upperBound
+        while index > range.lowerBound {
+            index -= 1
+            if bytes[index] == target { return index }
+        }
+        return nil
+    }
+
+    private func allReferenceBytes(in range: Range<Int>) -> Bool {
+        for index in range {
+            let byte = bytes[index]
+            if !Self.isASCIIAlphanumeric(byte) && byte != 0x23 { return false }
         }
         return true
     }
 
-    private func hasPrefixCaseInsensitive(_ prefix: String, at offset: Int? = nil) -> Bool {
-        var index = offset ?? position
-        for expected in prefix.unicodeScalars {
-            guard index < input.count, input[index].unicodeScalars.count == 1,
-                let actual = input[index].unicodeScalars.first
-            else { return false }
-            let lowercased = (65...90).contains(actual.value) ? actual.value + 32 : actual.value
-            let expectedLower = (65...90).contains(expected.value) ? expected.value + 32 : expected.value
-            guard lowercased == expectedLower else { return false }
-            index += 1
+    private func hasPrefix(_ prefix: [UInt8], at offset: Int? = nil) -> Bool {
+        let start = offset ?? position
+        guard start + prefix.count <= bytes.count else { return false }
+        for i in prefix.indices where bytes[start + i] != prefix[i] { return false }
+        return true
+    }
+
+    /// `prefix` must be pre-lowercased ASCII.
+    private func hasPrefixCaseInsensitive(_ prefix: [UInt8], at offset: Int? = nil) -> Bool {
+        let start = offset ?? position
+        guard start + prefix.count <= bytes.count else { return false }
+        for i in prefix.indices {
+            let actual = bytes[start + i]
+            let lowered = (actual >= 0x41 && actual <= 0x5A) ? (actual | 0x20) : actual
+            if lowered != prefix[i] { return false }
         }
         return true
     }
 
-    private func hasAppropriateRawTextEndTag(_ prefix: String, at offset: Int) -> Bool {
+    private func hasAppropriateRawTextEndTag(_ prefix: [UInt8], at offset: Int) -> Bool {
         guard hasPrefixCaseInsensitive(prefix, at: offset) else { return false }
         let next = offset + prefix.count
-        guard next < input.count else { return false }
-        return input[next].isWhitespace || input[next] == "/" || input[next] == ">"
+        guard next < bytes.count else { return false }
+        let byte = bytes[next]
+        return Self.isASCIIWhitespace(byte) || byte == 0x2F || byte == 0x3E
     }
 
-    private static func isReferenceCharacter(_ character: Character) -> Bool {
-        character.isASCII && (character.isLetter || character.isNumber || character == "#")
+    private func hasAppropriateRawTextEndTag(tag: String, at offset: Int) -> Bool {
+        let tagUTF8 = tag.utf8
+        let next = offset + 2 + tagUTF8.count
+        guard next < bytes.count, bytes[offset] == 0x3C, bytes[offset + 1] == 0x2F else { return false }
+        var index = offset + 2
+        for expected in tagUTF8 {
+            let actual = bytes[index]
+            let lowered = (actual >= 0x41 && actual <= 0x5A) ? (actual | 0x20) : actual
+            if lowered != expected { return false }
+            index += 1
+        }
+        let delimiter = bytes[next]
+        return Self.isASCIIWhitespace(delimiter) || delimiter == 0x2F || delimiter == 0x3E
     }
 
-    private func isTagStart(_ character: Character) -> Bool {
-        character.isASCII && character.isLetter
+    @inline(__always) static func isASCIIWhitespace(_ byte: UInt8) -> Bool {
+        byte == 0x20 || byte == 0x0A || byte == 0x09 || byte == 0x0D || byte == 0x0C
     }
 
-    private func isNameCharacter(_ character: Character) -> Bool {
-        character.isASCII
-            && (character.isLetter || character.isNumber || character == "-" || character == ":")
+    @inline(__always) private static func isASCIIAlpha(_ byte: UInt8) -> Bool {
+        let lower = byte | 0x20
+        return lower >= 0x61 && lower <= 0x7A
+    }
+
+    @inline(__always) private static func isASCIIDigit(_ byte: UInt8) -> Bool {
+        byte >= 0x30 && byte <= 0x39
+    }
+
+    @inline(__always) private static func isASCIIAlphanumeric(_ byte: UInt8) -> Bool {
+        isASCIIAlpha(byte) || isASCIIDigit(byte)
+    }
+
+    @inline(__always) private static func isNameByte(_ byte: UInt8) -> Bool {
+        isASCIIAlphanumeric(byte) || byte == 0x2D || byte == 0x3A
+    }
+
+    @inline(__always) private static func hexDigitValue(_ byte: UInt8) -> UInt64? {
+        if byte >= 0x30, byte <= 0x39 { return UInt64(byte - 0x30) }
+        let lower = byte | 0x20
+        if lower >= 0x61, lower <= 0x66 { return UInt64(lower - 0x61 + 10) }
+        return nil
     }
 
     private static let longestEntity = NamedEntities.values.keys.lazy.map(\.utf8.count).max() ?? 0
 
-    private func decodeCharacterReferences(in value: String, inAttribute: Bool = false) -> String {
-        let characters = Array(value)
-        var result = ""
-        var index = 0
-        while index < characters.count {
-            guard characters[index] == "&" else {
-                result.append(characters[index])
+    private func decodeCharacterReferences(in slice: ArraySlice<UInt8>, inAttribute: Bool = false) -> String {
+        let sliceStart = slice.startIndex
+        let sliceEnd = slice.endIndex
+        var index = sliceStart
+        while index < sliceEnd, bytes[index] != 0x26 { index += 1 }
+        guard index < sliceEnd else {
+            return String(decoding: slice, as: UTF8.self)
+        }
+
+        var output: [UInt8] = []
+        var literalStart = sliceStart
+
+        while index < sliceEnd {
+            if bytes[index] != 0x26 {
                 index += 1
                 continue
             }
             let start = index + 1
-            if start < characters.count, characters[start] == "#" {
-                let decoded = decodeNumericReference(characters, start: start)
-                if let decoded {
-                    result.append(decoded.value)
+            if start < sliceEnd, bytes[start] == 0x23 {
+                if let decoded = decodeNumericReference(start: start, end: sliceEnd) {
+                    if output.isEmpty { output.reserveCapacity(sliceEnd - sliceStart) }
+                    if index > literalStart { output.append(contentsOf: bytes[literalStart..<index]) }
+                    for unit in decoded.scalar.utf8 { output.append(unit) }
                     index = decoded.nextIndex
+                    literalStart = index
                     continue
                 }
             }
             var end = start
-            while end < characters.count, characters[end].isASCII,
-                characters[end].isLetter || characters[end].isNumber
-            { end += 1 }
+            while end < sliceEnd, Self.isASCIIAlphanumeric(bytes[end]) { end += 1 }
             if end > start {
                 var matched: (String, Int)?
                 // The complete name, including a semicolon when present, wins.
-                for candidateEnd in stride(
-                    from: min(
-                        end + (end < characters.count && characters[end] == ";" ? 1 : 0),
-                        start + Self.longestEntity
-                    ),
-                    through: start + 1,
-                    by: -1
-                ) {
-                    let name = String(characters[start..<candidateEnd])
+                let maxEnd = min(
+                    end + (end < sliceEnd && bytes[end] == 0x3B ? 1 : 0),
+                    start + Self.longestEntity
+                )
+                for candidateEnd in stride(from: maxEnd, through: start + 1, by: -1) {
+                    let name = String(decoding: bytes[start..<candidateEnd], as: UTF8.self)
                     if let replacement = NamedEntities.values[name] {
                         matched = (replacement, candidateEnd)
                         break
                     }
                 }
                 if let matched {
-                    let hasSemicolon = matched.1 > start && characters[matched.1 - 1] == ";"
+                    let hasSemicolon = matched.1 > start && bytes[matched.1 - 1] == 0x3B
                     let nextIsAmbiguous =
-                        matched.1 < characters.count
-                        && (characters[matched.1].isASCII
-                            && (characters[matched.1].isLetter || characters[matched.1].isNumber
-                                || characters[matched.1] == "="))
+                        matched.1 < sliceEnd
+                        && (Self.isASCIIAlphanumeric(bytes[matched.1]) || bytes[matched.1] == 0x3D)
                     if hasSemicolon || !inAttribute || !nextIsAmbiguous {
-                        result += matched.0
+                        if output.isEmpty { output.reserveCapacity(sliceEnd - sliceStart) }
+                        if index > literalStart { output.append(contentsOf: bytes[literalStart..<index]) }
+                        output.append(contentsOf: matched.0.utf8)
                         index = matched.1
+                        literalStart = index
                         continue
                     }
                 }
             }
-            result.append("&")
             index += 1
         }
-        return result
+
+        guard literalStart > sliceStart || !output.isEmpty else {
+            return String(decoding: slice, as: UTF8.self)
+        }
+        if sliceEnd > literalStart { output.append(contentsOf: bytes[literalStart..<sliceEnd]) }
+        return String(decoding: output, as: UTF8.self)
     }
 
-    private func decodeNumericReference(_ characters: [Character], start: Int) -> (
-        value: String, nextIndex: Int
-    )? {
+    private func decodeNumericReference(start: Int, end: Int) -> (scalar: UnicodeScalar, nextIndex: Int)? {
         var index = start + 1
-        var radix = 10
-        if index < characters.count, characters[index] == "x" || characters[index] == "X" {
+        var radix: UInt64 = 10
+        if index < end, bytes[index] == 0x78 || bytes[index] == 0x58 {
             radix = 16
             index += 1
         }
         let digitsStart = index
-        while index < characters.count, characters[index].isASCII,
-            characters[index].isNumber || (radix == 16 && characters[index].isHexDigit)
-        {
+        var scalarValue: UInt64 = 0
+        var overflowed = false
+        while index < end {
+            let byte = bytes[index]
+            let digit: UInt64
+            if radix == 10 {
+                guard Self.isASCIIDigit(byte) else { break }
+                digit = UInt64(byte - 0x30)
+            } else {
+                guard let hex = Self.hexDigitValue(byte) else { break }
+                digit = hex
+            }
+            if scalarValue > (UInt64.max - digit) / radix {
+                overflowed = true
+            } else {
+                scalarValue = scalarValue * radix + digit
+            }
             index += 1
         }
         guard index > digitsStart else { return nil }
-        var scalarValue: UInt64 = 0
-        var overflowed = false
-        for character in characters[digitsStart..<index] {
-            guard let digit = character.hexDigitValue else { return nil }
-            if scalarValue > (UInt64.max - UInt64(digit)) / UInt64(radix) {
-                overflowed = true
-                continue
-            }
-            scalarValue = scalarValue * UInt64(radix) + UInt64(digit)
-        }
-        if index < characters.count, characters[index] == ";" { index += 1 }
+        if index < end, bytes[index] == 0x3B { index += 1 }
         let normalized: UInt32
         switch scalarValue {
         case 0, 0xD800...0xDFFF, 0x110000...:
@@ -611,8 +829,7 @@ struct Tokenizer {
         case 0x9F: normalized = 0x0178
         default: normalized = overflowed ? 0xFFFD : UInt32(scalarValue)
         }
-        guard let scalar = UnicodeScalar(normalized) else { return ("�", index) }
-        return (String(Character(scalar)), index)
+        return (UnicodeScalar(normalized) ?? UnicodeScalar(0xFFFD)!, index)
     }
 }
 
@@ -629,6 +846,7 @@ final class Builder {
     private var initial = true
     private let insertion: InsertionPoint?
     private var stack: [Node]
+    private var tableDepth = 0
     /// Template fragments and declarative shadow roots are insertion targets and
     /// boundaries for all open-element searches.
     private var templateRoots: [TemplateRoot] = []
@@ -637,25 +855,42 @@ final class Builder {
     private var html: Node?
     private var head: Node?
     private var body: Node?
-    private let voidElements: Set<String> = [
+    private static let voidElements: Set<String> = [
         "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source",
         "track", "wbr",
     ]
-    private let headElements: Set<String> = [
+    private static let headElements: Set<String> = [
         "base", "basefont", "bgsound", "link", "meta", "noframes", "noscript", "script", "style", "title",
     ]
-    private let blockElements: Set<String> = [
+    private static let blockElements: Set<String> = [
         "address", "article", "aside", "blockquote", "center", "details", "dialog", "dir", "div", "dl",
         "fieldset", "figcaption", "figure", "footer", "form", "h1", "h2", "h3", "h4", "h5", "h6", "header",
         "hgroup", "hr", "listing", "main", "menu", "nav", "ol", "p", "pre", "section", "summary", "table",
         "ul",
     ]
-    private let formattingElements: Set<String> = [
+    private static let formattingElements: Set<String> = [
         "a", "b", "big", "code", "em", "font", "i", "s", "small", "strike", "strong", "tt", "u",
     ]
-    private let fosterParentedElements: Set<String> = [
+    private static let fosterParentedElements: Set<String> = [
         "a", "b", "big", "code", "em", "font", "i", "s", "small", "span", "strike", "strong", "tt", "u",
     ]
+    private static let foreignExitTags: Set<String> = [
+        "b", "big", "blockquote", "body", "br", "center", "code", "dd", "div", "dl", "dt", "em", "embed",
+        "h1", "h2", "h3", "h4", "h5", "h6", "head", "hr", "i", "img", "li", "listing", "menu", "meta",
+        "nobr", "ol", "p", "pre", "ruby", "s", "small", "span", "strong", "strike", "sub", "sup", "table",
+        "td", "th", "tr", "tt", "u", "ul", "var",
+    ]
+    private static let pTags: Set<String> = ["p"]
+    private static let pBoundaries: Set<String> = ["table", "td", "th", "button"]
+    private static let liTags: Set<String> = ["li"]
+    private static let liBoundaries: Set<String> = ["ul", "ol", "table"]
+    private static let dlItemTags: Set<String> = ["dt", "dd"]
+    private static let dlBoundaries: Set<String> = ["dl"]
+    private static let tableSectionTags: Set<String> = ["thead", "tbody", "tfoot"]
+    private static let tableBoundaries: Set<String> = ["table"]
+    private static let trTags: Set<String> = ["tr"]
+    private static let cellTags: Set<String> = ["td", "th"]
+    private static let cellBoundaries: Set<String> = ["tr", "table"]
 
     init(
         scriptingEnabled: Bool,
@@ -688,15 +923,33 @@ final class Builder {
         scriptingEnabled = true
         allowDeclarativeShadowRoots = true
         stack = ancestors
+        for node in ancestors where node.tag == "table" { tableDepth += 1 }
         document = ancestors[0]
         html = ancestors.first { $0.tag == "html" }
         head = html?.children.first { $0.tag == "head" }
         body = ancestors.first { $0.tag == "body" }
     }
 
-    func build(_ tokens: [Token]) -> Node {
-        for token in tokens { consume(token) }
-        return finish()
+    @inline(__always) private func pushStack(_ node: Node) {
+        stack.append(node)
+        if node.tag == "table" { tableDepth += 1 }
+    }
+
+    @inline(__always) private func popStack() {
+        if stack.removeLast().tag == "table" { tableDepth -= 1 }
+    }
+
+    @inline(__always) private func removeStackSubrange(_ range: Range<Int>) {
+        if tableDepth > 0 {
+            for index in range where stack[index].tag == "table" { tableDepth -= 1 }
+        }
+        stack.removeSubrange(range)
+    }
+
+    @inline(__always) private func resetStack(_ nodes: [Node]) {
+        stack = nodes
+        tableDepth = 0
+        for node in nodes where node.tag == "table" { tableDepth += 1 }
     }
 
     func finish() -> Node {
@@ -709,7 +962,7 @@ final class Builder {
         if initial {
             switch token {
             case .comment: break
-            case .text(let text) where text.utf8.allSatisfy({ [9, 10, 12, 13, 32].contains($0) }): return
+            case .text(let text) where text.utf8.allSatisfy(Tokenizer.isASCIIWhitespace): return
             case .doctype(let name, let identifiers, let forceQuirks):
                 initial = false
                 document.quirksMode = forceQuirks || name != "html"
@@ -779,7 +1032,7 @@ final class Builder {
             let parent = templateRoots.isEmpty && body == nil ? ensureHead() : current
             if let shadow = attachDeclarativeShadowRoot(to: parent, attributes: attributes) {
                 templateRoots.append(TemplateRoot(stackIndex: stack.count, isInert: false))
-                stack.append(shadow)
+                pushStack(shadow)
                 return
             }
             let node = makeNode(tag: name, attributes: attributes)
@@ -787,7 +1040,7 @@ final class Builder {
             guard let contents = node.templateContents else { return }
             templateRoots.append(TemplateRoot(stackIndex: stack.count, isInert: true))
             inertTemplateDepth += 1
-            stack.append(contents)
+            pushStack(contents)
             return
         }
         if !templateRoots.isEmpty, name == "html" || name == "head" || name == "body" { return }
@@ -798,19 +1051,19 @@ final class Builder {
                 let node = makeNode(tag: name, attributes: attributes)
                 document.append(node)
                 html = node
-                stack = [document, node]
+                resetStack([document, node])
             }
             return
         }
         if name == "head" {
             let parent = ensureHTML()
             if let head {
-                if !stack.contains(where: { $0 === head }) { stack.append(head) }
+                if !stack.contains(where: { $0 === head }) { pushStack(head) }
             } else {
                 let node = makeNode(tag: name, attributes: attributes)
                 parent.append(node)
                 head = node
-                stack.append(node)
+                pushStack(node)
             }
             return
         }
@@ -822,19 +1075,19 @@ final class Builder {
             }
             return
         }
-        if templateRoots.isEmpty, headElements.contains(name), body == nil {
+        if templateRoots.isEmpty, Self.headElements.contains(name), body == nil {
             let node = makeNode(tag: name, attributes: attributes)
             append(node, to: ensureHead())
-            if !voidElements.contains(name), !selfClosing {
-                stack = [document, ensureHTML(), ensureHead(), node]
+            if !Self.voidElements.contains(name), !selfClosing {
+                resetStack([document, ensureHTML(), ensureHead(), node])
             }
             return
         }
         if !scriptingEnabled, body == nil, current.tag == "noscript" {
             let node = makeNode(tag: name, attributes: attributes)
             append(node, to: current)
-            if !voidElements.contains(name), !selfClosing {
-                stack.append(node)
+            if !Self.voidElements.contains(name), !selfClosing {
+                pushStack(node)
             }
             return
         }
@@ -853,37 +1106,37 @@ final class Builder {
         if name == "select", isInTableContext {
             let node = makeNode(tag: name, attributes: attributes)
             fosterAppend(node)
-            if !selfClosing { stack.append(node) }
+            if !selfClosing { pushStack(node) }
             return
         }
-        if ["math", "svg"].contains(name), isInTableContext {
+        if name == "math" || name == "svg", isInTableContext {
             let node = makeElement(name, attributes: attributes)
             fosterAppend(node)
-            if !selfClosing { stack.append(node) }
+            if !selfClosing { pushStack(node) }
             return
         }
-        if fosterParentedElements.contains(name), isInTableContext {
+        if Self.fosterParentedElements.contains(name), isInTableContext {
             let node = makeElement(name, attributes: attributes)
             fosterAppend(node)
-            if !selfClosing { stack.append(node) }
+            if !selfClosing { pushStack(node) }
             return
         }
         if (name == "caption" && hasTableAncestorAboveCurrent)
-            || (["tr", "td", "th"].contains(name) && hasSelectOrOptionAboveTable)
+            || ((name == "tr" || name == "td" || name == "th") && hasSelectOrOptionAboveTable)
         {
             popToTable()
         }
         if name == "caption", current.tag == "table" {
             let node = makeNode(tag: name, attributes: attributes)
             append(node, to: current)
-            if !selfClosing { stack.append(node) }
+            if !selfClosing { pushStack(node) }
             return
         }
         closeForStartTag(name)
         if name == "col", adjustedCurrent.tag == "table" {
             let group = makeNode(tag: "colgroup")
             append(group, to: current)
-            stack.append(group)
+            pushStack(group)
         }
         if name == "td" || name == "th" {
             ensureTableRow()
@@ -891,12 +1144,12 @@ final class Builder {
         if name == "tr", adjustedCurrent.tag == "table" {
             let section = makeNode(tag: "tbody")
             append(section, to: current)
-            stack.append(section)
+            pushStack(section)
         }
         let node = makeElement(name, attributes: attributes)
         append(node, to: current)
-        if !voidElements.contains(name), !selfClosing {
-            stack.append(node)
+        if !Self.voidElements.contains(name), !selfClosing {
+            pushStack(node)
         }
     }
 
@@ -927,13 +1180,13 @@ final class Builder {
             let root = templateRoots.popLast()
         {
             if root.isInert { inertTemplateDepth -= 1 }
-            stack.removeSubrange(root.stackIndex...)
+            removeStackSubrange(root.stackIndex..<stack.endIndex)
             return
         }
         if name == "body" || name == "html", tableIndex != nil {
             return
         }
-        if formattingElements.contains(name), let index = scope.lastIndex(where: { $0.tag == name }) {
+        if Self.formattingElements.contains(name), let index = scope.lastIndex(where: { $0.tag == name }) {
             adoptFormattingElement(at: index)
             return
         }
@@ -945,12 +1198,15 @@ final class Builder {
         // The tokenizer coalesces character tokens. Only the initial HTML spaces
         // belong to the old insertion mode when text starts an implied body.
         if body == nil, current === document || current === html || current === head {
-            let scalars = value.unicodeScalars
-            let spaces = scalars.prefix { [9, 10, 12, 13, 32].contains($0.value) }
-            if head != nil, !spaces.isEmpty { appendText(String(spaces)) }
-            guard spaces.endIndex != scalars.endIndex else { return }
+            let utf8 = value.utf8
+            var split = utf8.startIndex
+            while split < utf8.endIndex, Tokenizer.isASCIIWhitespace(utf8[split]) {
+                utf8.formIndex(after: &split)
+            }
+            if head != nil, split != utf8.startIndex { appendText(String(value[..<split])) }
+            guard split != utf8.endIndex else { return }
             ensureBody()
-            appendText(String(scalars[spaces.endIndex...]))
+            appendText(split == utf8.startIndex ? value : String(value[split...]))
             return
         }
         if isInTableContext, !value.allSatisfy(\.isWhitespace) {
@@ -970,23 +1226,30 @@ final class Builder {
     }
 
     private func closeForStartTag(_ name: String) {
-        if blockElements.contains(name) { closeInScope(["p"], before: ["table", "td", "th", "button"]) }
-        if name == "li" { closeInScope(["li"], before: ["ul", "ol", "table"]) }
-        if name == "dt" || name == "dd" { closeInScope(["dt", "dd"], before: ["dl"]) }
-        if ["tbody", "thead", "tfoot"].contains(name) {
-            closeInScope(["thead", "tbody", "tfoot"], before: ["table"])
+        if Self.blockElements.contains(name) {
+            closeInScope(Self.pTags, before: Self.pBoundaries)
+            return
         }
-        if name == "tr" { closeInScope(["tr"], before: ["table"]) }
-        if name == "td" || name == "th" {
-            closeInScope(["td", "th"], before: ["tr", "table"])
-        }
-        if name == "option" || name == "optgroup" {
-            if current.tag == "option" { stack.removeLast() }
+        switch name {
+        case "li":
+            closeInScope(Self.liTags, before: Self.liBoundaries)
+        case "dt", "dd":
+            closeInScope(Self.dlItemTags, before: Self.dlBoundaries)
+        case "tbody", "thead", "tfoot":
+            closeInScope(Self.tableSectionTags, before: Self.tableBoundaries)
+        case "tr":
+            closeInScope(Self.trTags, before: Self.tableBoundaries)
+        case "td", "th":
+            closeInScope(Self.cellTags, before: Self.cellBoundaries)
+        case "option", "optgroup":
+            if current.tag == "option" { popStack() }
             if name == "optgroup", current.tag == "optgroup",
                 fragmentContext?.tag == "select" || scope.contains(where: { $0.tag == "select" })
             {
-                stack.removeLast()
+                popStack()
             }
+        default:
+            break
         }
     }
 
@@ -995,7 +1258,7 @@ final class Builder {
             let name = stack[index].tag
             if boundaries.contains(name) { return }
             if tags.contains(name) {
-                stack.removeSubrange(index...)
+                removeStackSubrange(index..<stack.endIndex)
                 return
             }
         }
@@ -1003,8 +1266,8 @@ final class Builder {
 
     private func closeThrough(_ tag: String) {
         guard let index = scope.lastIndex(where: { $0.tag == tag }) else { return }
-        stack.removeSubrange(index..<stack.count)
-        if stack.isEmpty { stack = [document] }
+        removeStackSubrange(index..<stack.count)
+        if stack.isEmpty { resetStack([document]) }
     }
 
     /// A focused subset of the adoption-agency behavior. It handles the
@@ -1019,12 +1282,13 @@ final class Builder {
         }
         let afterFormatting = Array(stack[stack.index(after: formattingIndex)..<stack.endIndex])
         guard !afterFormatting.isEmpty else {
-            stack.removeSubrange(formattingIndex..<stack.endIndex)
+            removeStackSubrange(formattingIndex..<stack.endIndex)
             return
         }
 
-        if let block = afterFormatting.first(where: { blockElements.contains($0.tag) || $0.tag == "button" })
-        {
+        if let block = afterFormatting.first(where: {
+            Self.blockElements.contains($0.tag) || $0.tag == "button"
+        }) {
             move(block, after: formatting, in: parent)
             let clone = copyFormattingElement(formatting)
             let previousChildren = block.children
@@ -1032,20 +1296,18 @@ final class Builder {
             block.append(clone)
             for child in previousChildren { clone.append(child) }
             guard let blockIndex = stack.firstIndex(where: { $0 === block }) else { return }
-            stack.removeSubrange(formattingIndex..<blockIndex)
+            removeStackSubrange(formattingIndex..<blockIndex)
             return
         }
 
-        stack.removeSubrange(formattingIndex..<stack.endIndex)
+        removeStackSubrange(formattingIndex..<stack.endIndex)
         var insertionParent = parent
-        var rebuiltStack: [Node] = []
-        for node in afterFormatting where formattingElements.contains(node.tag) {
+        for node in afterFormatting where Self.formattingElements.contains(node.tag) {
             let clone = copyFormattingElement(node)
             insertionParent.append(clone)
             insertionParent = clone
-            rebuiltStack.append(clone)
+            pushStack(clone)
         }
-        stack.append(contentsOf: rebuiltStack)
     }
 
     private func move(_ node: Node, after reference: Node, in parent: Node) {
@@ -1059,20 +1321,26 @@ final class Builder {
     }
 
     private var tableIndex: Int? {
-        scope.lastIndex(where: { $0.tag == "table" })
+        guard tableDepth > 0 else { return nil }
+        return scope.lastIndex(where: { $0.tag == "table" })
     }
 
     /// The in-table insertion modes do not apply inside a cell or caption.
     private var isInTableContext: Bool {
-        guard current.namespace == .html, let tableIndex else { return false }
+        guard tableDepth > 0, current.namespace == .html, let tableIndex else { return false }
         let descendants = stack[stack.index(after: tableIndex)..<stack.endIndex]
-        return !descendants.contains { ["caption", "select", "td", "th"].contains($0.tag) }
+        return !descendants.contains {
+            switch $0.tag {
+            case "caption", "select", "td", "th": true
+            default: false
+            }
+        }
     }
 
     private var shouldCloseTableForNewTable: Bool {
         guard let tableIndex else { return false }
         let tableAndDescendants = stack[tableIndex..<stack.endIndex]
-        return isInTableContext || tableAndDescendants.contains { ["option", "select"].contains($0.tag) }
+        return isInTableContext || tableAndDescendants.contains { $0.tag == "option" || $0.tag == "select" }
     }
 
     private var hasTableAncestorAboveCurrent: Bool {
@@ -1083,18 +1351,18 @@ final class Builder {
     private var hasSelectOrOptionAboveTable: Bool {
         guard let tableIndex else { return false }
         return stack[stack.index(after: tableIndex)..<stack.endIndex]
-            .contains { ["option", "select"].contains($0.tag) }
+            .contains { $0.tag == "option" || $0.tag == "select" }
     }
 
     private func popToTable() {
         guard let tableIndex else { return }
-        stack.removeSubrange(stack.index(after: tableIndex)..<stack.endIndex)
+        removeStackSubrange(stack.index(after: tableIndex)..<stack.endIndex)
     }
 
     private func closeActiveTable() {
         guard let tableIndex else { return }
-        stack.removeSubrange(tableIndex..<stack.endIndex)
-        if stack.isEmpty { stack = [document] }
+        removeStackSubrange(tableIndex..<stack.endIndex)
+        if stack.isEmpty { resetStack([document]) }
     }
 
     private func fosterAppend(_ node: Node) {
@@ -1141,13 +1409,18 @@ final class Builder {
     private func isHTMLIntegrationPoint(_ node: Node, for tag: String) -> Bool {
         switch node.namespace {
         case .svg:
-            return ["desc", "foreignObject", "foreignobject", "title"].contains(node.tag)
+            switch node.tag {
+            case "desc", "foreignObject", "foreignobject", "title": return true
+            default: return false
+            }
         case .mathML:
             if node.tag == "annotation-xml", let encoding = node["encoding"]?.asciiLowercased {
                 return encoding == "text/html" || encoding == "application/xhtml+xml"
             }
-            return ["mi", "mo", "mn", "ms", "mtext"].contains(node.tag) && tag != "mglyph"
-                && tag != "malignmark"
+            switch node.tag {
+            case "mi", "mo", "mn", "ms", "mtext": return tag != "mglyph" && tag != "malignmark"
+            default: return false
+            }
         default: return false
         }
     }
@@ -1156,17 +1429,12 @@ final class Builder {
         guard adjustedCurrent.namespace != .html, !isHTMLIntegrationPoint(adjustedCurrent, for: tag) else {
             return false
         }
-        return [
-            "b", "big", "blockquote", "body", "br", "center", "code", "dd", "div", "dl", "dt", "em", "embed",
-            "h1", "h2", "h3", "h4", "h5", "h6", "head", "hr", "i", "img", "li", "listing", "menu", "meta",
-            "nobr", "ol", "p", "pre", "ruby", "s", "small", "span", "strong", "strike", "sub", "sup", "table",
-            "td", "th", "tr", "tt", "u", "ul", "var",
-        ].contains(tag)
+        return Self.foreignExitTags.contains(tag)
     }
 
     private func popForeignContent(for tag: String) {
         while stack.count > 1, current.namespace != .html, !isHTMLIntegrationPoint(current, for: tag) {
-            stack.removeLast()
+            popStack()
         }
     }
 
@@ -1176,7 +1444,7 @@ final class Builder {
         let node = makeNode(tag: "html")
         document.append(node)
         html = node
-        stack = [document, node]
+        resetStack([document, node])
         return node
     }
 
@@ -1197,7 +1465,7 @@ final class Builder {
         let node = insertion?.openBody(after: head) ?? makeNode(tag: "body")
         if node.parent == nil { ensureHTML().append(node) }
         body = node
-        stack = [document, ensureHTML(), node]
+        resetStack([document, ensureHTML(), node])
         return node
     }
 
@@ -1205,12 +1473,15 @@ final class Builder {
         if adjustedCurrent.tag == "table" {
             let section = makeNode(tag: "tbody")
             append(section, to: current)
-            stack.append(section)
+            pushStack(section)
         }
-        if ["tbody", "thead", "tfoot"].contains(adjustedCurrent.tag) {
+        switch adjustedCurrent.tag {
+        case "tbody", "thead", "tfoot":
             let row = makeNode(tag: "tr")
             append(row, to: current)
-            stack.append(row)
+            pushStack(row)
+        default:
+            break
         }
     }
 }

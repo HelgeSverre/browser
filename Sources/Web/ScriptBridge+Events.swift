@@ -20,11 +20,24 @@ extension ScriptBridge {
         "transitionrun", "transitionstart", "transitionend", "transitioncancel",
     ]
 
+    private static let documentEventHandlerTypes = globalEventHandlerTypes + ["visibilitychange"]
+    private static let elementEventHandlerSchema = JSLazyPropertySchema(
+        globalEventHandlerTypes.map { JSString("on" + $0) }
+    )
+    private static let documentEventHandlerSchema = JSLazyPropertySchema(
+        documentEventHandlerTypes.map { JSString("on" + $0) }
+    )
     private static let contentHandlerNames = Set(globalEventHandlerTypes.map { "on" + $0 })
 
     static func hasContentHandler(_ element: Node) -> Bool {
-        (element.namespace == .html || element.namespace == .svg)
-            && element.attributeList.names.contains(where: contentHandlerNames.contains)
+        guard element.namespace == .html || element.namespace == .svg else { return false }
+        for entry in element.attributeList.entries where entry.name.prefix == nil {
+            let name = entry.name.localName
+            if name.utf8.starts(with: "on".utf8), contentHandlerNames.contains(name) {
+                return true
+            }
+        }
+        return false
     }
 
     private func handlerTarget(_ type: String, on element: Node) -> DOMEventTarget? {
@@ -41,8 +54,11 @@ extension ScriptBridge {
     func installContentHandlers(on element: Node) {
         guard element.namespace == .html || element.namespace == .svg, element.nodeDocument === document
         else { return }
-        for name in element.attributeList.names where Self.contentHandlerNames.contains(name) {
-            updateContentHandler(name, on: element)
+        for entry in element.attributeList.entries where entry.name.prefix == nil {
+            let name = entry.name.localName
+            if name.utf8.starts(with: "on".utf8), Self.contentHandlerNames.contains(name) {
+                updateContentHandler(name, on: element)
+            }
         }
     }
 
@@ -128,21 +144,21 @@ extension ScriptBridge {
             }
             return bridge.handlerTarget(type, on: node)
         }
-        let types =
-            document ? Self.globalEventHandlerTypes + ["visibilitychange"] : Self.globalEventHandlerTypes
-        for type in types {
-            interface.accessor(
-                "on" + type,
-                get: { [weak self] receiver in
-                    guard let self, let node = try target(self, receiver, type) else { return .null }
-                    return eventListeners.handler(type, on: node)
-                },
-                set: { [weak self] receiver, value in
-                    guard let self, let node = try target(self, receiver, type) else { return }
-                    eventListeners.setHandler(type, on: node, to: value)
-                }
-            )
-        }
+        let types = document ? Self.documentEventHandlerTypes : Self.globalEventHandlerTypes
+        let schema = document ? Self.documentEventHandlerSchema : Self.elementEventHandlerSchema
+        interface.lazyAccessors(
+            schema: schema,
+            get: { [weak self] index, receiver in
+                let type = types[index]
+                guard let self, let node = try target(self, receiver, type) else { return .null }
+                return eventListeners.handler(type, on: node)
+            },
+            set: { [weak self] index, receiver, value in
+                let type = types[index]
+                guard let self, let node = try target(self, receiver, type) else { return }
+                eventListeners.setHandler(type, on: node, to: value)
+            }
+        )
     }
 
     func installEventProperties(on object: JSObject, for event: DOMEvent) {
