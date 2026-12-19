@@ -46,7 +46,7 @@ extension ScriptBridge {
             }
             return .string(cssOMValue(property, in: style))
         }
-        let common = cssOMCommonProperties.union(["content", "margin"])
+        let common = cssOMCommonProperties.union(["content", "margin"]).union(cssOMInitialValues.keys)
         let names = { [weak self, weak node] () -> Set<String> in
             guard let self, let node else { return [] }
             return common.union(computedStyle(node, pseudo).keys)
@@ -88,6 +88,12 @@ extension ScriptBridge {
             )
         }
         let value = style[canonicalCSSProperty(property)] ?? cssOMInitialValues[property] ?? ""
+        if property == "transform" {
+            // CSSOM resolves a transform list to the matrix it computes to.
+            // Lengths that need the reference box keep their specified form.
+            guard value != "none", let matrix = try? DOMMatrixValue(css: value) else { return value }
+            return (try? matrix.serialized()) ?? value
+        }
         guard !property.hasPrefix("--"), property == "color" || property.hasSuffix("color") else {
             return value
         }
@@ -98,7 +104,39 @@ extension ScriptBridge {
     }
 }
 
+/// Initial values from each property's definition table. The pinned Webref
+/// snapshot carries syntax only, so properties scripts commonly test are listed here.
 private let cssOMInitialValues = [
+    "animation-name": "none",
+    "animation-duration": "0s",
+    "animation-delay": "0s",
+    "animation-iteration-count": "1",
+    "animation-direction": "normal",
+    "animation-fill-mode": "none",
+    "animation-play-state": "running",
+    "animation-timing-function": "ease",
+    "backdrop-filter": "none",
+    "backface-visibility": "visible",
+    "background-image": "none",
+    "box-shadow": "none",
+    "clip-path": "none",
+    "filter": "none",
+    "isolation": "auto",
+    "mask-image": "none",
+    "mix-blend-mode": "normal",
+    "perspective": "none",
+    "rotate": "none",
+    "scale": "none",
+    "text-shadow": "none",
+    "text-transform": "none",
+    "transform-style": "flat",
+    "transition-property": "all",
+    "transition-duration": "0s",
+    "transition-delay": "0s",
+    "transition-timing-function": "ease",
+    "translate": "none",
+    "will-change": "auto",
+    "z-index": "auto",
     "content": "normal",
     "content-visibility": "visible",
     "display": "inline",

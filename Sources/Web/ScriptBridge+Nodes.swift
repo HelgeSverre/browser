@@ -281,6 +281,7 @@ extension ScriptBridge {
         installElementSelectors(on: prototype)
         installClientRects(on: prototype)
         installAdjacentInsertion(on: prototype)
+        installPointerCapture(on: prototype)
         for (name, outer) in [("innerHTML", false), ("outerHTML", true)] {
             prototype.accessor(
                 name,

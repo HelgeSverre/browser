@@ -36,12 +36,32 @@ enum Navigator: String {
                 }
             }
 
-            attribute("userAgent") { .string(BrowserSession.userAgent) }
+            func method(
+                _ name: String,
+                length: Int = 0,
+                _ body: @escaping ([JSValue]) throws -> JSValue
+            ) {
+                interface.method(name, length: length) { [weak navigator] receiver, arguments in
+                    guard case .object(let object) = receiver, object === navigator else {
+                        throw JSError.type("\(rawValue).\(name) requires a \(rawValue) receiver")
+                    }
+                    return try body(arguments)
+                }
+            }
+
+            attribute("appCodeName") { .string("Mozilla") }
+            attribute("appName") { .string("Netscape") }
+            attribute("appVersion") { .string(UserAgentIdentity.current.uaFullVersion) }
             attribute("platform") { .string(BrowserSession.platform) }
+            attribute("product") { .string("Gecko") }
+            attribute("userAgent") { .string(BrowserSession.userAgent) }
             attribute("language") { .string(languages[0]) }
             attribute("languages") { try frozen.get() }
             // HTML reports online unless the environment is known to be offline.
             attribute("onLine") { .boolean(true) }
+            attribute("hardwareConcurrency") {
+                .number(Double(max(1, ProcessInfo.processInfo.processorCount)))
+            }
             let data = NavigatorUAData.install(
                 in: context,
                 timers: timers,
@@ -52,7 +72,20 @@ enum Navigator: String {
                 attribute("deviceMemory") { .number(ClientHintPreferences.deviceMemory) }
             }
             guard self == .window else { return }
+            // Gecko navigator compatibility mode matches the empty vendor and product token.
+            attribute("productSub") { .string("20100101") }
             attribute("vendor") { .string("") }
+            attribute("vendorSub") { .string("") }
+            attribute("oscpu") { .string(BrowserSession.platform) }
+            method("taintEnabled") { _ in .boolean(false) }
+            attribute("cookieEnabled") { .boolean(true) }
+            attribute("webdriver") { .boolean(false) }
+            attribute("maxTouchPoints") { .number(0) }
+            attribute("pdfViewerEnabled") { .boolean(false) }
+            method("javaEnabled") { _ in .boolean(false) }
+            let (plugins, mimeTypes) = Self.installPluginInterfaces(in: context)
+            attribute("plugins") { .object(plugins) }
+            attribute("mimeTypes") { .object(mimeTypes) }
             context.setGlobal("clientInformation", value: .object(navigator))
             guard let activation else { return }
             _ = context.installHostInterface("UserActivation") { interface in
@@ -72,5 +105,79 @@ enum Navigator: String {
                 flag("isActive") { [now = timers.now] in activation.isActive(at: now()) }
             }
         }
+    }
+
+    private static func installPluginInterfaces(in context: JSContext) -> (JSObject, JSObject) {
+        let pluginPrototype = context.installHostInterface("Plugin") { interface in
+            for name in ["name", "description", "filename", "length"] {
+                interface.getter(name) { _ in
+                    throw JSError.type("Plugin.\(name) requires a Plugin receiver")
+                }
+            }
+            for name in ["item", "namedItem"] {
+                interface.method(name, length: 1) { _, _ in
+                    throw JSError.type("Plugin.\(name) requires a Plugin receiver")
+                }
+            }
+        }
+        context.installArrayLikeIterator(on: pluginPrototype)
+
+        _ = context.installHostInterface("MimeType") { interface in
+            for name in ["type", "description", "suffixes", "enabledPlugin"] {
+                interface.getter(name) { _ in
+                    throw JSError.type("MimeType.\(name) requires a MimeType receiver")
+                }
+            }
+        }
+
+        func installEmptyCollection(_ name: String, hasRefresh: Bool) -> JSObject {
+            var instance: JSObject!
+            let prototype = context.installHostInterface(name) { interface in
+                let collection = context.makeHostObject(prototype: interface.prototype)
+                instance = collection
+                if hasRefresh {
+                    interface.method("refresh", length: 0) { [weak collection] receiver, _ in
+                        guard case .object(let target) = receiver, target === collection else {
+                            throw JSError.type("\(name).refresh requires a \(name) receiver")
+                        }
+                        return .undefined
+                    }
+                }
+                interface.getter("length") { [weak collection] receiver in
+                    guard case .object(let target) = receiver, target === collection else {
+                        throw JSError.type("\(name).length requires a \(name) receiver")
+                    }
+                    return .number(0)
+                }
+                interface.method("item", length: 1) { [weak collection, weak context] receiver, arguments in
+                    guard case .object(let target) = receiver, target === collection else {
+                        throw JSError.type("\(name).item requires a \(name) receiver")
+                    }
+                    guard let context, let index = arguments.first else {
+                        throw JSError.type("\(name).item requires an index")
+                    }
+                    _ = try context.number(index)
+                    return .null
+                }
+                interface.method("namedItem", length: 1) {
+                    [weak collection, weak context] receiver, arguments in
+                    guard case .object(let target) = receiver, target === collection else {
+                        throw JSError.type("\(name).namedItem requires a \(name) receiver")
+                    }
+                    guard let context, let key = arguments.first else {
+                        throw JSError.type("\(name).namedItem requires a name")
+                    }
+                    _ = try context.string(key)
+                    return .null
+                }
+            }
+            context.installArrayLikeIterator(on: prototype)
+            return instance
+        }
+
+        return (
+            installEmptyCollection("PluginArray", hasRefresh: true),
+            installEmptyCollection("MimeTypeArray", hasRefresh: false)
+        )
     }
 }

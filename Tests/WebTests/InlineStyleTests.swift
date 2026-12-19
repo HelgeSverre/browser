@@ -114,6 +114,48 @@ import Web
         #expect(page.title == "ok")
     }
 
+    @Test func computedStyleReportsInitialValuesForUnsetProperties() async throws {
+        let page = Page(
+            html: """
+                <div id=plain></div><p id=set style="transform-style: preserve-3d; filter: invert(1)"></p>
+                <script>
+                  const plain = getComputedStyle(document.getElementById('plain'));
+                  const set = getComputedStyle(document.getElementById('set'));
+                  document.title = [plain.animationName, plain.filter, plain.mixBlendMode, plain.clipPath,
+                    plain.backgroundImage, plain.transformStyle, plain.perspective, plain.backfaceVisibility,
+                    plain.isolation, plain.willChange, plain.getPropertyValue('mask-image'),
+                    set.transformStyle, set.filter].join();
+                </script>
+                """,
+            url: origin
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(
+            page.title == "none,none,normal,none,none,flat,none,visible,auto,auto,none,preserve-3d,invert(1)"
+        )
+    }
+
+    @Test func computedTransformResolvesToAMatrix() async throws {
+        let page = Page(
+            html: """
+                <i id=a style="transform: translate(4px, 6px) scale(2)"></i>
+                <i id=b style="transform: translateZ(10px)"></i><i id=c></i>
+                <script>
+                  const read = id => getComputedStyle(document.getElementById(id)).transform;
+                  document.title = [read('a'), read('b'), read('c')].join('|');
+                </script>
+                """,
+            url: origin
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(
+            page.title
+                == "matrix(2, 0, 0, 2, 4, 6)|matrix3d(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 10, 1)|none"
+        )
+    }
+
     @Test func inlineStyleRetainsCustomPropertyCaseAndRejectsInvalidPriorities() async throws {
         let page = Page(
             html: """

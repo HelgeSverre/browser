@@ -1469,7 +1469,12 @@ final class Engine {
     func minimumIntrinsicWidth(of box: Box, width: Double) -> Double {
         guard NativeStackLimit().hasSpace else { return 0 }
         prepare(box, width: width)
-        if let specified = box.dimension("width", width, percentagesAreAuto: true) { return specified }
+        if let specified = box.dimension("width", width, percentagesAreAuto: true) {
+            if (box.isReplaced || box.node.tag == "img") && box["max-width"].contains("%") {
+                return box.clampWidth(specified, in: 0)
+            }
+            return specified
+        }
         return minimumContentWidth(of: box, width: width)
     }
 
@@ -1478,7 +1483,20 @@ final class Engine {
         box.measuredIntrinsicWidth = true
         if box.node.tag == "#text" { return minimumTextWidth(box) }
         if box.isReplaced || box.isTable || box.usesNativeRange || box.usesTextControl {
-            return intrinsicContentWidth(of: box, width: width, percentagesAreAuto: true, maxContent: true)
+            let natural = intrinsicContentWidth(
+                of: box,
+                width: width,
+                percentagesAreAuto: true,
+                maxContent: true
+            )
+            // CSS Sizing 3 §5.2.2: a compressible replaced element resolves a
+            // percentage width or max-width against zero for its min-content
+            // contribution, so `max-width: 100%` lets its container shrink.
+            guard box.isReplaced, box["width"].contains("%") || box["max-width"].contains("%") else {
+                return natural
+            }
+            let compressed = box["width"].contains("%") ? box.dimension("width", 0) ?? natural : natural
+            return box.clampWidth(compressed, in: 0)
         }
         let available = max(0, width - box.extras.width)
         var content = 0.0

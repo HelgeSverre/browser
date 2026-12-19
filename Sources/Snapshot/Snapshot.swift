@@ -55,6 +55,9 @@ enum Snapshot {
             viewport: .init(size: viewport, scale: options.scale, scrollbarStyle: scrollbarStyle),
             waitingFor: options.scripts ? .windowLoad() : .interactive
         )
+        if options.wait != nil || !options.scriptsToEvaluate.isEmpty {
+            try await page.settle(evaluating: options.scriptsToEvaluate, for: options.wait)
+        }
         if options.diagnostics, let summary = page.detailedDiagnosticSummary { write(summary + "\n") }
         let result: LayoutResult
         if options.fullPage {

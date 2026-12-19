@@ -1272,6 +1272,7 @@ public final class Page {
         )
         requestedHidden = visibility.hidden
         bridge.documentHidden = requestedHidden
+        bridge.pointerCapture = interaction.pointerCapture
         bridge.frames = FrameAccess(page: self, session: session)
         func area(_ store: LocalStorage) -> LocalStorage.Area? {
             sandboxedOrigin ? nil : store.area(for: url, ancestors: inlineFrameContext.ancestorURLs)
