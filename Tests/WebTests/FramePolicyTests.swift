@@ -869,6 +869,48 @@ struct FramePolicyTests {
         #expect(page.title == "TypeError")
     }
 
+    @Test(
+        "A frame commits the document its response type calls for, never parsing text or images as HTML",
+        arguments: [
+            ("note.txt", "0|1|pre|true|undefined|<p>x</p><script>parent.ran = true</script>"),
+            ("script.js", "0|1|pre|true|undefined|<p>x</p><script>parent.ran = true</script>"),
+            ("pixel.png", "0|1|img|true|undefined|"),
+            ("vector.svg", "0|0|svg|http://www.w3.org/2000/svg|undefined|"),
+            ("data.xml", "0|0|root||undefined|"),
+            ("broken.xml", "0|0|parsererror|http://www.mozilla.org/newlayout/xml/parsererror.xml|undefined|"),
+        ]
+    )
+    func frameDocumentFollowsResponseType(path: String, expected: String) async throws {
+        FramePolicyProtocol.reset()
+        let session = BrowserSession(configuration: FramePolicyProtocol.configuration())
+        let page = Page(
+            html: """
+                <iframe src="https://embedder.example.test/\(path)"></iframe>
+                <script>
+                const frame = document.querySelector('iframe');
+                frame.onload = () => {
+                  const d = frame.contentDocument;
+                  const first = d.body ? d.body.firstElementChild : d.documentElement;
+                  document.title = [
+                    d.getElementsByTagName('p').length,
+                    d.body ? d.body.children.length : 0,
+                    first.localName,
+                    d.body ? (first.localName !== 'img' || first.src.endsWith('/\(path)')) : first.namespaceURI,
+                    typeof ran,
+                    d.body ? d.body.textContent : '',
+                  ].join('|');
+                };
+                </script>
+                """,
+            url: embedder
+        )
+        defer { page.close() }
+        try await page.prepare(session: session)
+        while page.nextTaskDeadline != nil { _ = try await page.runDueTask(session: session) }
+        #expect(page.title == expected)
+        #expect(page.diagnostics.isEmpty, "\(page.detailedDiagnosticSummary ?? "") ")
+    }
+
     @Test func sameOriginShadowFrameExposesEvalAndContentDocument() async throws {
         let page = Page(
             html: """
@@ -1367,6 +1409,16 @@ private final class FramePolicyProtocol: URLProtocol, @unchecked Sendable {
                 200,
                 ["Content-Type": "text/html", "Accept-CH": "Sec-CH-UA-Bitness"]
             )
+        case ("embedder.example.test", "/note.txt"):
+            response = makeResponse(url, 200, ["Content-Type": "text/plain; charset=utf-8"])
+        case ("embedder.example.test", "/script.js"):
+            response = makeResponse(url, 200, ["Content-Type": "text/javascript"])
+        case ("embedder.example.test", "/pixel.png"):
+            response = makeResponse(url, 200, ["Content-Type": "image/png"])
+        case ("embedder.example.test", "/vector.svg"):
+            response = makeResponse(url, 200, ["Content-Type": "image/svg+xml"])
+        case ("embedder.example.test", "/data.xml"), ("embedder.example.test", "/broken.xml"):
+            response = makeResponse(url, 200, ["Content-Type": "application/xml"])
         case (_, "/child.css"), (_, "/parent.css"):
             response = makeResponse(url, 200, ["Content-Type": "text/css"])
         case ("child.example.test", "/redirect"):
@@ -1458,6 +1510,18 @@ private final class FramePolicyProtocol: URLProtocol, @unchecked Sendable {
         if url.lastPathComponent == "result" {
             let restricted = request.value(forHTTPHeaderField: "sec-ch-ua-mobile") == nil
             client?.urlProtocol(self, didLoad: Data((restricted ? "restricted" : "enabled").utf8))
+        }
+        if url.host == "embedder.example.test" {
+            let markup = "<p>x</p><script>parent.ran = true</script>"
+            let svg = "<svg xmlns='http://www.w3.org/2000/svg' width='4' height='4'/>"
+            let bodies = [
+                "/note.txt": markup, "/script.js": markup, "/pixel.png": markup,
+                "/vector.svg": svg, "/data.xml": "<root><item/></root>",
+            ]
+            var body = Data((bodies[url.path] ?? "").utf8)
+            // An unpaired continuation byte is not UTF-8, so the XML must be rejected.
+            if url.path == "/broken.xml" { body = Data("<root>".utf8) + [0x80] + Data("</root>".utf8) }
+            client?.urlProtocol(self, didLoad: body)
         }
         if url.path == "/notify" {
             let html = "<script>top.postMessage('ready', '*')</script>"

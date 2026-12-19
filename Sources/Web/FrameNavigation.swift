@@ -116,14 +116,17 @@ final class FrameNavigation {
                 try Task.checkCancellation()
                 let allowScripts = scripting && policy.sandbox.allowsScripts
 
+                // A text, image or XML response never reaches the HTML parser.
+                let committed = NavigatedDocument.nonHTML(for: response)
                 let child = Page(
-                    html: String(decoding: response.data, as: UTF8.self),
+                    html: committed == nil ? String(decoding: response.data, as: UTF8.self) : "",
                     url: response.url,
                     scripting: allowScripts,
                     navigationContext: response.navigationContext,
                     inlineFrameContext: context,
                     visibility: visibility,
-                    inheritedBaseURL: baseURL
+                    inheritedBaseURL: baseURL,
+                    document: committed
                 )
                 let hints = policy.network?.clientHints ?? .navigation
                 let hintContainer = hints.policy?.container(

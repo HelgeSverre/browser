@@ -8,6 +8,12 @@ package struct XMLDocumentParser {
         package let line: Int
         package let column: Int
 
+        package init(message: String, line: Int, column: Int) {
+            self.message = message
+            self.line = line
+            self.column = column
+        }
+
         var description: String {
             "XML Parsing Error at line \(line), column \(column): \(message)"
         }
@@ -41,7 +47,7 @@ package struct XMLDocumentParser {
         }
     }
 
-    private static func makeErrorDocument(_ error: ParseError, contentType: Node.ContentType) -> Node {
+    package static func makeErrorDocument(_ error: ParseError, contentType: Node.ContentType) -> Node {
         let document = Node(tag: "#document")
         document.xmlMetadata = .xmlDocument(contentType)
         let element = Node(

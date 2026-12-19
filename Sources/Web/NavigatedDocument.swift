@@ -1,0 +1,103 @@
+import DOM
+import Foundation
+import HTML
+import Networking
+
+/// HTML §7.5: a navigation response commits a document chosen by its MIME
+/// type. Only `text/html` bytes (or an unlabelled response) reach the HTML
+/// parser. Text and image resources get a synthesized document, so their
+/// bytes can neither create elements nor run script. XML types parse as XML.
+enum NavigatedDocument {
+    /// The document for a response that is not HTML, or nil when the response
+    /// should be parsed as HTML.
+    static func nonHTML(for response: Response) -> Node? {
+        guard let type = response.mimeType?.trimmingCharacters(in: .whitespaces).lowercased()
+        else { return nil }
+        if let xml = xmlContentType(type) {
+            return xmlDocument(response.data, contentType: xml)
+        }
+        if isPlainText(type) {
+            return textDocument(ScriptBodyInit.decodeText(response.data))
+        }
+        if type.hasPrefix("image/") {
+            return imageDocument(response.url)
+        }
+        return nil
+    }
+
+    /// XML 1.0 §4.3.3: bytes that are not well-formed UTF-8 are a fatal error.
+    private static func xmlDocument(_ data: Data, contentType: Node.ContentType) -> Node {
+        let bytes = data.starts(with: [0xEF, 0xBB, 0xBF]) ? data.dropFirst(3) : data[...]
+        var iterator = bytes.makeIterator()
+        var decoder = UTF8()
+        var line = 1
+        var column = 1
+        scan: while true {
+            switch decoder.decode(&iterator) {
+            case .scalarValue(let scalar):
+                if scalar == "\n" {
+                    line += 1
+                    column = 1
+                } else {
+                    column += 1
+                }
+            case .emptyInput:
+                return XMLDocumentParser.parse(
+                    String(decoding: bytes, as: UTF8.self),
+                    contentType: contentType
+                )
+            case .error:
+                break scan
+            }
+        }
+        let error = XMLDocumentParser.ParseError(
+            message: "Input is not proper UTF-8",
+            line: line,
+            column: column
+        )
+        return XMLDocumentParser.makeErrorDocument(error, contentType: contentType)
+    }
+
+    private static func xmlContentType(_ type: String) -> Node.ContentType? {
+        switch type {
+        case "text/xml": .textXML
+        case "application/xml": .xml
+        case "application/xhtml+xml": .xhtml
+        case "image/svg+xml": .svg
+        default: type.hasPrefix("application/") && type.hasSuffix("+xml") ? .xml : nil
+        }
+    }
+
+    /// The types HTML §7.5.2 renders as source text.
+    private static func isPlainText(_ type: String) -> Bool {
+        switch type {
+        case "text/plain", "text/css", "text/vtt", "application/json", "text/json",
+            "text/javascript", "application/javascript", "application/x-javascript",
+            "text/ecmascript", "application/ecmascript", "text/x-json":
+            true
+        default: false
+        }
+    }
+
+    private static func textDocument(_ text: String) -> Node {
+        let document = HTMLParser.parse(
+            "<html><head><meta name=\"color-scheme\" content=\"light dark\"></head>"
+                + "<body><pre></pre></body></html>",
+            scriptingEnabled: false
+        )
+        if let pre = document.descendants.first(where: { $0.tag == "pre" }), !text.isEmpty {
+            pre.append(Node(tag: "#text", data: text))
+        }
+        return document
+    }
+
+    private static func imageDocument(_ url: URL) -> Node {
+        let document = HTMLParser.parse(
+            "<html><head></head><body><img></body></html>",
+            scriptingEnabled: false
+        )
+        document.descendants.first(where: { $0.tag == "img" })?
+            .setAttribute("src", value: url.absoluteString)
+        return document
+    }
+}
