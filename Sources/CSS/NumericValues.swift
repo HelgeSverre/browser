@@ -330,8 +330,9 @@ enum CSSPropertyValue {
     }
 
     static func serialize(_ number: Double) -> String {
-        if let integer = Int(exactly: number) { return String(integer) }
-        return String(format: "%.15g", locale: Locale(identifier: "en_US_POSIX"), number)
+        let cleaned = number == 0 ? 0 : number
+        if let integer = Int(exactly: cleaned) { return String(integer) }
+        return String(format: "%.15g", locale: Locale(identifier: "en_US_POSIX"), cleaned)
     }
 }
 
@@ -378,9 +379,9 @@ extension CSSLength {
     }
 }
 
-/// Return normalized degrees. Hue values also accept unitless numbers.
-package func cssAngle(_ text: String, allowingUnitless: Bool = false) -> Double? {
-    let lower = text.lowercased()
+/// Return unnormalized degrees, preserving multi-turn rotations (e.g. `360deg`, `720deg`, `-90deg`).
+package func cssRawAngle(_ text: String, allowingUnitless: Bool = false) -> Double? {
+    let lower = text.trimmingCharacters(in: .cssWhitespace).lowercased()
     let multipliers: [(String, Double)] = [("deg", 1), ("grad", 0.9), ("turn", 360), ("rad", 180 / .pi)]
     let degrees: Double
     if let (unit, multiplier) = multipliers.first(where: { lower.hasSuffix($0.0) }) {
@@ -390,7 +391,12 @@ package func cssAngle(_ text: String, allowingUnitless: Bool = false) -> Double?
         guard let value = cssNumber(lower), allowingUnitless || value == 0 else { return nil }
         degrees = value
     }
-    guard degrees.isFinite else { return nil }
+    return degrees.isFinite ? degrees : nil
+}
+
+/// Return normalized degrees. Hue values also accept unitless numbers.
+package func cssAngle(_ text: String, allowingUnitless: Bool = false) -> Double? {
+    guard let degrees = cssRawAngle(text, allowingUnitless: allowingUnitless) else { return nil }
     let result = degrees.truncatingRemainder(dividingBy: 360)
     return result < 0 ? result + 360 : result
 }

@@ -325,8 +325,18 @@ struct CSSParser {
             where registeredPropertyName(in: prelude) != nil && propertyRegistration(in: body) != nil:
                 kind = .other
             case "@keyframes", "@-webkit-keyframes":
-                guard KeyframesRule.name(in: prelude) != nil else { return nil }
-                kind = .keyframes
+                guard let kfName = KeyframesRule.name(in: prelude) else { return nil }
+                let kfRule = CSSKeyframesRule(name: kfName, body: body)
+                var rule = CSSRule(
+                    kind: .keyframes,
+                    selectorText: kfName,
+                    style: nil,
+                    children: kfRule.cssRules.map {
+                        CSSRule(kind: .keyframe, selectorText: $0.keyText, style: $0.style)
+                    }
+                )
+                rule.keyframesRule = kfRule
+                return rule
             default: return nil
             }
             if kind != .fontFace && kind != .page {

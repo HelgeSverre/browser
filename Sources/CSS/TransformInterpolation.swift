@@ -1,0 +1,880 @@
+import CoreGraphics
+import Foundation
+import simd
+
+/// CSS Transforms 1 §10–§12 and CSS Transforms 2 §9 transform list matching,
+/// 2D/3D matrix decomposition & recomposition, and individual transform properties
+/// (`translate`, `rotate`, `scale`).
+package enum TransformInterpolation {
+    package struct Result: Sendable, Equatable {
+        package let matrix: simd_double4x4
+        package let is2D: Bool
+
+        package init(matrix: simd_double4x4, is2D: Bool) {
+            self.matrix = matrix
+            self.is2D = is2D
+        }
+
+        package var cssText: String {
+            TransformInterpolation.matrixString(for: matrix, is2D: is2D)
+        }
+    }
+
+    private enum Function: Equatable {
+        case translate(SIMD3<Double>, is3D: Bool)
+        case scale(SIMD3<Double>, is3D: Bool)
+        case rotate(axis: SIMD3<Double>, degrees: Double, is3D: Bool)
+        case skew(x: Double, y: Double)
+        case skewX(Double)
+        case skewY(Double)
+        case perspective(Double)  // stored as -1/depth (0 for perspective(none))
+        case matrix(simd_double4x4, is3D: Bool)
+
+        var is3D: Bool {
+            switch self {
+            case .translate(_, let d3), .scale(_, let d3), .rotate(_, _, let d3), .matrix(_, let d3):
+                return d3
+            case .perspective:
+                return true
+            case .skew, .skewX, .skewY:
+                return false
+            }
+        }
+
+        var identity: Function {
+            switch self {
+            case .translate(_, let d3): return .translate(.zero, is3D: d3)
+            case .scale(_, let d3): return .scale(SIMD3(1, 1, 1), is3D: d3)
+            case .rotate(let axis, _, let d3): return .rotate(axis: axis, degrees: 0, is3D: d3)
+            case .skew: return .skew(x: 0, y: 0)
+            case .skewX: return .skewX(0)
+            case .skewY: return .skewY(0)
+            case .perspective: return .perspective(0)
+            case .matrix(_, let d3): return .matrix(matrix_identity_double4x4, is3D: d3)
+            }
+        }
+
+        var matrix: simd_double4x4 {
+            var result = matrix_identity_double4x4
+            switch self {
+            case .translate(let v, _):
+                result[3] = SIMD4(v, 1)
+            case .scale(let s, _):
+                result = simd_double4x4(diagonal: SIMD4(s, 1))
+            case .rotate(let axis, let degrees, _):
+                guard axis != .zero, degrees != 0 else { break }
+                let radians = degrees * (.pi / 180)
+                if axis.x == 0 && axis.y == 0 {
+                    let angle = axis.z < 0 ? -radians : radians
+                    result[0] = SIMD4(cos(angle), sin(angle), 0, 0)
+                    result[1] = SIMD4(-sin(angle), cos(angle), 0, 0)
+                } else {
+                    result = simd_double4x4(simd_quatd(angle: radians, axis: simd_normalize(axis)))
+                }
+            case .skew(let x, let y):
+                result[1][0] = tan(x * (.pi / 180))
+                result[0][1] = tan(y * (.pi / 180))
+            case .skewX(let x):
+                result[1][0] = tan(x * (.pi / 180))
+            case .skewY(let y):
+                result[0][1] = tan(y * (.pi / 180))
+            case .perspective(let invDepth):
+                result[2][3] = invDepth
+            case .matrix(let m, _):
+                result = m
+            }
+            return result
+        }
+
+        func matchesPrimitive(_ other: Function) -> Bool {
+            switch (self, other) {
+            case (.translate, .translate),
+                (.scale, .scale),
+                (.rotate, .rotate),
+                (.skew, .skew),
+                (.skewX, .skewX),
+                (.skewY, .skewY),
+                (.perspective, .perspective):
+                return true
+            default:
+                return false
+            }
+        }
+    }
+
+    /// Interpolates two CSS `transform` values at eased progress `progress`.
+    /// Returns `nil` when both inputs are `none` (or when either fails to parse).
+    package static func interpolate(
+        from: String,
+        to: String,
+        progress: Double,
+        context: CSSInterpolationContext = .init()
+    ) -> Result? {
+        guard let fromList = parseList(from, context: context),
+            let toList = parseList(to, context: context)
+        else { return nil }
+
+        if fromList.isEmpty && toList.isEmpty {
+            return nil
+        }
+
+        let effectiveFrom = fromList.isEmpty ? toList.map(\.identity) : fromList
+        let effectiveTo = toList.isEmpty ? fromList.map(\.identity) : toList
+
+        var prefixCount = 0
+        let minCount = min(effectiveFrom.count, effectiveTo.count)
+        while prefixCount < minCount && effectiveFrom[prefixCount].matchesPrimitive(effectiveTo[prefixCount])
+        {
+            prefixCount += 1
+        }
+
+        var combined = matrix_identity_double4x4
+        for i in 0..<prefixCount {
+            combined = combined * interpolateFunction(effectiveFrom[i], effectiveTo[i], progress: progress)
+        }
+
+        let fromTail = effectiveFrom[prefixCount...]
+        let toTail = effectiveTo[prefixCount...]
+        if !fromTail.isEmpty || !toTail.isEmpty {
+            let tailA = fromTail.reduce(matrix_identity_double4x4) { $0 * $1.matrix }
+            let tailB = toTail.reduce(matrix_identity_double4x4) { $0 * $1.matrix }
+            let both2D =
+                !fromTail.contains(where: \.is3D) && !toTail.contains(where: \.is3D)
+                && is2DMatrix(tailA) && is2DMatrix(tailB)
+            let tailMatrix: simd_double4x4
+            if both2D, let m = interpolateMatrix2D(tailA, tailB, progress: progress) {
+                tailMatrix = m
+            } else if !both2D, let m = interpolateMatrix3D(tailA, tailB, progress: progress) {
+                tailMatrix = m
+            } else {
+                // Uninvertible / degenerate matrix falls back to discrete 50% flip.
+                tailMatrix = progress < 0.5 ? tailA : tailB
+            }
+            combined = combined * tailMatrix
+        }
+
+        let clean = sanitizeMatrix(combined)
+        return Result(matrix: clean, is2D: is2DMatrix(clean))
+    }
+
+    /// Formats a 4x4 column-major matrix as CSS `matrix(...)` or `matrix3d(...)`.
+    package static func matrixString(for matrix: simd_double4x4, is2D: Bool) -> String {
+        let m = sanitizeMatrix(matrix)
+        if is2D && is2DMatrix(m) {
+            let values = [m[0][0], m[0][1], m[1][0], m[1][1], m[3][0], m[3][1]]
+            return "matrix(" + values.map(formatMatrixNumber).joined(separator: ", ") + ")"
+        }
+        var values: [Double] = []
+        values.reserveCapacity(16)
+        for col in 0..<4 {
+            for row in 0..<4 {
+                values.append(m[col][row])
+            }
+        }
+        return "matrix3d(" + values.map(formatMatrixNumber).joined(separator: ", ") + ")"
+    }
+
+    // MARK: - Individual Transform Properties (CSS Transforms 2 §3)
+
+    package static func interpolateTranslate(
+        from: String,
+        to: String,
+        progress: Double,
+        context: CSSInterpolationContext = .init()
+    ) -> String? {
+        let fLower = from.trimmingCharacters(in: .cssWhitespace).lowercased()
+        let tLower = to.trimmingCharacters(in: .cssWhitespace).lowercased()
+        if fLower == "none" && tLower == "none" { return "none" }
+        guard let a = parseTranslateComponents(from), let b = parseTranslateComponents(to) else {
+            return nil
+        }
+        let x = CSSInterpolation.interpolateLengthPercent(
+            from: a.x,
+            to: b.x,
+            progress: progress,
+            nonNegative: false,
+            context: context
+        )
+        let y = CSSInterpolation.interpolateLengthPercent(
+            from: a.y,
+            to: b.y,
+            progress: progress,
+            nonNegative: false,
+            context: context
+        )
+        let z = CSSInterpolation.interpolateLengthPercent(
+            from: a.z,
+            to: b.z,
+            progress: progress,
+            nonNegative: false,
+            context: context
+        )
+        guard let x, let y, let z else { return nil }
+        if !isZeroLengthText(z) { return "\(x) \(y) \(z)" }
+        if !isZeroLengthText(y) { return "\(x) \(y)" }
+        return x
+    }
+
+    package static func interpolateRotate(
+        from: String,
+        to: String,
+        progress: Double
+    ) -> String? {
+        let fLower = from.trimmingCharacters(in: .cssWhitespace).lowercased()
+        let tLower = to.trimmingCharacters(in: .cssWhitespace).lowercased()
+        if fLower == "none" && tLower == "none" { return "none" }
+        guard let a = parseRotateProperty(from), let b = parseRotateProperty(to) else { return nil }
+
+        let axisA = a.isNone ? b.axis : a.axis
+        let angleA = a.isNone ? 0 : a.degrees
+        let axisB = b.isNone ? a.axis : b.axis
+        let angleB = b.isNone ? 0 : b.degrees
+
+        let lenA = simd_length(axisA)
+        let lenB = simd_length(axisB)
+        if lenA == 0 && lenB == 0 { return "0deg" }
+        if lenA == 0 {
+            return formatRotate(axis: simd_normalize(axisB), degrees: angleB * progress)
+        }
+        if lenB == 0 {
+            return formatRotate(axis: simd_normalize(axisA), degrees: angleA * (1 - progress))
+        }
+        let na = axisA / lenA
+        let nb = axisB / lenB
+        if simd_dot(na, nb) >= 1 - 1e-9 {
+            return formatRotate(axis: na, degrees: angleA + (angleB - angleA) * progress)
+        }
+        let qa = quaternion(axis: na, degrees: angleA)
+        let qb = quaternion(axis: nb, degrees: angleB)
+        let q = slerp(qa, qb, progress)
+        let angle = q.angle * (180 / .pi)
+        let axis = angle < 1e-9 ? SIMD3<Double>(0, 0, 1) : q.axis
+        return formatRotate(axis: axis, degrees: angle)
+    }
+
+    package static func interpolateScale(
+        from: String,
+        to: String,
+        progress: Double
+    ) -> String? {
+        let fLower = from.trimmingCharacters(in: .cssWhitespace).lowercased()
+        let tLower = to.trimmingCharacters(in: .cssWhitespace).lowercased()
+        if fLower == "none" && tLower == "none" { return "none" }
+        guard let a = parseScaleProperty(from), let b = parseScaleProperty(to) else { return nil }
+        let s = a + (b - a) * progress
+        let sx = formatScaleNumber(s.x)
+        let sy = formatScaleNumber(s.y)
+        let sz = formatScaleNumber(s.z)
+        if abs(s.z - 1) > 1e-9 { return "\(sx) \(sy) \(sz)" }
+        if abs(s.x - s.y) > 1e-9 { return "\(sx) \(sy)" }
+        return sx
+    }
+
+    /// Composes `translate`, `rotate`, `scale`, and `transform` in CSS Transforms 2 §7 order.
+    package static func composeMatrix(
+        translate: String?,
+        rotate: String?,
+        scale: String?,
+        transform: String?,
+        context: CSSInterpolationContext = .init()
+    ) -> (matrix: simd_double4x4, is2D: Bool) {
+        var matrix = matrix_identity_double4x4
+        if let translate, !translate.isEmpty, translate.lowercased() != "none",
+            let offset = parseTranslateResolved(translate, context: context)
+        {
+            matrix = matrix * Function.translate(offset, is3D: offset.z != 0).matrix
+        }
+        if let rotate, !rotate.isEmpty, rotate.lowercased() != "none",
+            let parsed = parseRotateProperty(rotate), !parsed.isNone
+        {
+            matrix = matrix * Function.rotate(axis: parsed.axis, degrees: parsed.degrees, is3D: false).matrix
+        }
+        if let scale, !scale.isEmpty, scale.lowercased() != "none",
+            let factors = parseScaleProperty(scale)
+        {
+            matrix = matrix * Function.scale(factors, is3D: factors.z != 1).matrix
+        }
+        if let transform, !transform.isEmpty, transform.lowercased() != "none",
+            let list = parseList(transform, context: context)
+        {
+            for fn in list {
+                matrix = matrix * fn.matrix
+            }
+        }
+        let clean = sanitizeMatrix(matrix)
+        return (clean, is2DMatrix(clean))
+    }
+
+    // MARK: - Parsing
+
+    private static func parseList(_ source: String, context: CSSInterpolationContext) -> [Function]? {
+        let input = CSSComponentScanner.strippingComments(source).trimmingCSSWhitespace()
+        if input.isEmpty || input.lowercased() == "none" { return [] }
+        let lengths = context.cssLength
+        let box = context.referenceBox
+
+        func resolveLength(_ text: String, axis: AbsoluteTransformList.Axis) -> Double? {
+            switch axis {
+            case .x: return lengths.resolve(text, basis: box.width)
+            case .y: return lengths.resolve(text, basis: box.height)
+            case .z: return text.contains("%") ? nil : lengths.resolve(text, basis: 0)
+            }
+        }
+
+        func number(_ text: String) -> Double? {
+            guard case .number(let value) = CSSLength.absoluteValue(text) else { return nil }
+            return value
+        }
+
+        func scaleValue(_ text: String) -> Double? {
+            if text.hasSuffix("%") { return cssNumber(String(text.dropLast())).map { $0 / 100 } }
+            return number(text)
+        }
+
+        var result: [Function] = []
+        let valid = CSSPropertyValue.visitTransforms(input) { name, body in
+            let args = CSSComponentScanner.splitTopLevel(body, separator: ",", keepEmptyLast: true)
+                .map { $0.trimmingCSSWhitespace() }
+            switch (name, args.count) {
+            case ("matrix", 6):
+                let v = args.compactMap(number)
+                guard v.count == 6 else { return false }
+                var m = matrix_identity_double4x4
+                m[0] = SIMD4(v[0], v[1], 0, 0)
+                m[1] = SIMD4(v[2], v[3], 0, 0)
+                m[3] = SIMD4(v[4], v[5], 0, 1)
+                result.append(.matrix(m, is3D: false))
+            case ("matrix3d", 16):
+                let v = args.compactMap(number)
+                guard v.count == 16 else { return false }
+                var m = matrix_identity_double4x4
+                for col in 0..<4 {
+                    m[col] = SIMD4(v[col * 4], v[col * 4 + 1], v[col * 4 + 2], v[col * 4 + 3])
+                }
+                result.append(.matrix(m, is3D: true))
+            case ("translate", 1...2):
+                guard let x = resolveLength(args[0], axis: .x),
+                    let y = args.count > 1 ? resolveLength(args[1], axis: .y) : 0
+                else { return false }
+                result.append(.translate(SIMD3(x, y, 0), is3D: false))
+            case ("translate3d", 3):
+                guard let x = resolveLength(args[0], axis: .x),
+                    let y = resolveLength(args[1], axis: .y),
+                    let z = resolveLength(args[2], axis: .z)
+                else { return false }
+                result.append(.translate(SIMD3(x, y, z), is3D: true))
+            case ("translatex", 1):
+                guard let x = resolveLength(args[0], axis: .x) else { return false }
+                result.append(.translate(SIMD3(x, 0, 0), is3D: false))
+            case ("translatey", 1):
+                guard let y = resolveLength(args[0], axis: .y) else { return false }
+                result.append(.translate(SIMD3(0, y, 0), is3D: false))
+            case ("translatez", 1):
+                guard let z = resolveLength(args[0], axis: .z) else { return false }
+                result.append(.translate(SIMD3(0, 0, z), is3D: true))
+            case ("scale", 1...2):
+                guard let x = scaleValue(args[0]),
+                    let y = args.count > 1 ? scaleValue(args[1]) : x
+                else { return false }
+                result.append(.scale(SIMD3(x, y, 1), is3D: false))
+            case ("scale3d", 3):
+                guard let x = scaleValue(args[0]), let y = scaleValue(args[1]), let z = scaleValue(args[2])
+                else { return false }
+                result.append(.scale(SIMD3(x, y, z), is3D: true))
+            case ("scalex", 1):
+                guard let x = scaleValue(args[0]) else { return false }
+                result.append(.scale(SIMD3(x, 1, 1), is3D: false))
+            case ("scaley", 1):
+                guard let y = scaleValue(args[0]) else { return false }
+                result.append(.scale(SIMD3(1, y, 1), is3D: false))
+            case ("scalez", 1):
+                guard let z = scaleValue(args[0]) else { return false }
+                result.append(.scale(SIMD3(1, 1, z), is3D: true))
+            case ("rotate", 1):
+                guard let angle = cssRawAngle(args[0]) else { return false }
+                result.append(.rotate(axis: SIMD3(0, 0, 1), degrees: angle, is3D: false))
+            case ("rotatez", 1):
+                guard let angle = cssRawAngle(args[0]) else { return false }
+                result.append(.rotate(axis: SIMD3(0, 0, 1), degrees: angle, is3D: true))
+            case ("rotatex", 1):
+                guard let angle = cssRawAngle(args[0]) else { return false }
+                result.append(.rotate(axis: SIMD3(1, 0, 0), degrees: angle, is3D: true))
+            case ("rotatey", 1):
+                guard let angle = cssRawAngle(args[0]) else { return false }
+                result.append(.rotate(axis: SIMD3(0, 1, 0), degrees: angle, is3D: true))
+            case ("rotate3d", 4):
+                guard let x = number(args[0]), let y = number(args[1]), let z = number(args[2]),
+                    let angle = cssRawAngle(args[3])
+                else { return false }
+                result.append(.rotate(axis: SIMD3(x, y, z), degrees: angle, is3D: true))
+            case ("skew", 1...2):
+                guard let x = cssRawAngle(args[0]),
+                    let y = args.count > 1 ? cssRawAngle(args[1]) : 0
+                else { return false }
+                result.append(.skew(x: x, y: y))
+            case ("skewx", 1):
+                guard let x = cssRawAngle(args[0]) else { return false }
+                result.append(.skewX(x))
+            case ("skewy", 1):
+                guard let y = cssRawAngle(args[0]) else { return false }
+                result.append(.skewY(y))
+            case ("perspective", 1):
+                if args[0].lowercased() == "none" {
+                    result.append(.perspective(0))
+                } else {
+                    guard let depth = resolveLength(args[0], axis: .z), depth >= 0 else { return false }
+                    result.append(.perspective(-1 / max(1, depth)))
+                }
+            default:
+                return false
+            }
+            return true
+        }
+        return valid ? result : nil
+    }
+
+    private static func parseTranslateComponents(_ value: String) -> (x: String, y: String, z: String)? {
+        let trimmed = value.trimmingCharacters(in: .cssWhitespace)
+        if trimmed.isEmpty || trimmed.lowercased() == "none" { return ("0px", "0px", "0px") }
+        let tokens = splitWhitespace(trimmed)
+        guard (1...3).contains(tokens.count) else { return nil }
+        guard CSSLength.accepts(tokens[0]) else { return nil }
+        let y = tokens.count > 1 ? tokens[1] : "0px"
+        guard tokens.count <= 1 || CSSLength.accepts(y) else { return nil }
+        let z = tokens.count > 2 ? tokens[2] : "0px"
+        guard tokens.count <= 2 || (!z.contains("%") && CSSLength.accepts(z)) else { return nil }
+        return (tokens[0], y, z)
+    }
+
+    private static func parseTranslateResolved(
+        _ value: String,
+        context: CSSInterpolationContext
+    ) -> SIMD3<Double>? {
+        guard let comps = parseTranslateComponents(value) else { return nil }
+        let lengths = context.cssLength
+        guard let x = lengths.resolve(comps.x, basis: context.referenceBox.width),
+            let y = lengths.resolve(comps.y, basis: context.referenceBox.height),
+            let z = lengths.resolve(comps.z, basis: 0)
+        else { return nil }
+        return SIMD3(x, y, z)
+    }
+
+    private static func parseRotateProperty(
+        _ value: String
+    ) -> (axis: SIMD3<Double>, degrees: Double, isNone: Bool)? {
+        let trimmed = value.trimmingCharacters(in: .cssWhitespace)
+        if trimmed.isEmpty || trimmed.lowercased() == "none" {
+            return (SIMD3(0, 0, 1), 0, true)
+        }
+        let tokens = splitWhitespace(trimmed)
+        switch tokens.count {
+        case 1:
+            guard let angle = cssRawAngle(tokens[0]) else { return nil }
+            return (SIMD3(0, 0, 1), angle, false)
+        case 2:
+            if let angle = cssRawAngle(tokens[1]) {
+                switch tokens[0].lowercased() {
+                case "x": return (SIMD3(1, 0, 0), angle, false)
+                case "y": return (SIMD3(0, 1, 0), angle, false)
+                case "z": return (SIMD3(0, 0, 1), angle, false)
+                default: return nil
+                }
+            }
+            if let angle = cssRawAngle(tokens[0]) {
+                switch tokens[1].lowercased() {
+                case "x": return (SIMD3(1, 0, 0), angle, false)
+                case "y": return (SIMD3(0, 1, 0), angle, false)
+                case "z": return (SIMD3(0, 0, 1), angle, false)
+                default: return nil
+                }
+            }
+            return nil
+        case 4:
+            if let x = cssNumber(tokens[0]), let y = cssNumber(tokens[1]),
+                let z = cssNumber(tokens[2]), let angle = cssRawAngle(tokens[3])
+            {
+                return (SIMD3(x, y, z), angle, false)
+            }
+            if let angle = cssRawAngle(tokens[0]), let x = cssNumber(tokens[1]),
+                let y = cssNumber(tokens[2]), let z = cssNumber(tokens[3])
+            {
+                return (SIMD3(x, y, z), angle, false)
+            }
+            return nil
+        default:
+            return nil
+        }
+    }
+
+    private static func parseScaleProperty(_ value: String) -> SIMD3<Double>? {
+        let trimmed = value.trimmingCharacters(in: .cssWhitespace)
+        if trimmed.isEmpty || trimmed.lowercased() == "none" { return SIMD3(1, 1, 1) }
+        func component(_ text: String) -> Double? {
+            if text.hasSuffix("%") { return cssNumber(String(text.dropLast())).map { $0 / 100 } }
+            return cssNumber(text)
+        }
+        let tokens = splitWhitespace(trimmed)
+        guard (1...3).contains(tokens.count) else { return nil }
+        let values = tokens.compactMap(component)
+        guard values.count == tokens.count else { return nil }
+        let x = values[0]
+        let y = values.count > 1 ? values[1] : x
+        let z = values.count > 2 ? values[2] : 1
+        return SIMD3(x, y, z)
+    }
+
+    // MARK: - Primitive Interpolation
+
+    private static func interpolateFunction(
+        _ a: Function,
+        _ b: Function,
+        progress: Double
+    ) -> simd_double4x4 {
+        switch (a, b) {
+        case (.translate(let va, let d3a), .translate(let vb, let d3b)):
+            return Function.translate(va + (vb - va) * progress, is3D: d3a || d3b).matrix
+        case (.scale(let sa, let d3a), .scale(let sb, let d3b)):
+            return Function.scale(sa + (sb - sa) * progress, is3D: d3a || d3b).matrix
+        case (.rotate(let axA, let degA, let d3a), .rotate(let axB, let degB, let d3b)):
+            let lenA = simd_length(axA)
+            let lenB = simd_length(axB)
+            if lenA == 0 && lenB == 0 {
+                return matrix_identity_double4x4
+            }
+            if lenA == 0 {
+                return Function.rotate(axis: axB, degrees: degB * progress, is3D: d3a || d3b).matrix
+            }
+            if lenB == 0 {
+                return Function.rotate(axis: axA, degrees: degA * (1 - progress), is3D: d3a || d3b).matrix
+            }
+            let na = axA / lenA
+            let nb = axB / lenB
+            if simd_dot(na, nb) >= 1 - 1e-9 {
+                let degrees = degA + (degB - degA) * progress
+                return Function.rotate(axis: na, degrees: degrees, is3D: d3a || d3b).matrix
+            }
+            let qa = quaternion(axis: na, degrees: degA)
+            let qb = quaternion(axis: nb, degrees: degB)
+            return simd_double4x4(slerp(qa, qb, progress))
+        case (.skew(let xa, let ya), .skew(let xb, let yb)):
+            return Function.skew(x: xa + (xb - xa) * progress, y: ya + (yb - ya) * progress).matrix
+        case (.skewX(let xa), .skewX(let xb)):
+            return Function.skewX(xa + (xb - xa) * progress).matrix
+        case (.skewY(let ya), .skewY(let yb)):
+            return Function.skewY(ya + (yb - ya) * progress).matrix
+        case (.perspective(let pa), .perspective(let pb)):
+            return Function.perspective(pa + (pb - pa) * progress).matrix
+        default:
+            return progress < 0.5 ? a.matrix : b.matrix
+        }
+    }
+
+    // MARK: - 2D Matrix Decomposition & Recomposition (CSS Transforms 1 §10.2)
+
+    private struct Decomposed2D {
+        var translate: SIMD2<Double>
+        var scale: SIMD2<Double>
+        var skew: Double
+        var angle: Double  // radians
+    }
+
+    private static func decompose2D(_ m: simd_double4x4) -> Decomposed2D? {
+        var row0 = SIMD2(m[0][0], m[0][1])
+        var row1 = SIMD2(m[1][0], m[1][1])
+
+        let det = row0.x * row1.y - row0.y * row1.x
+        if abs(det) < 1e-12 { return nil }
+
+        let translate = SIMD2(m[3][0], m[3][1])
+        var scaleX = hypot(row0.x, row0.y)
+        guard scaleX > 1e-12 else { return nil }
+        row0 /= scaleX
+
+        var skew = row0.x * row1.x + row0.y * row1.y
+        row1 -= skew * row0
+
+        var scaleY = hypot(row1.x, row1.y)
+        guard scaleY > 1e-12 else { return nil }
+        row1 /= scaleY
+        skew /= scaleY
+
+        if row0.x * row1.y - row0.y * row1.x < 0 {
+            if m[0][0] < m[1][1] {
+                scaleX = -scaleX
+                row0 = -row0
+                skew = -skew
+            } else {
+                scaleY = -scaleY
+                row1 = -row1
+                skew = -skew
+            }
+        }
+
+        let angle = atan2(row0.y, row0.x)
+        return Decomposed2D(
+            translate: translate,
+            scale: SIMD2(scaleX, scaleY),
+            skew: skew,
+            angle: angle
+        )
+    }
+
+    private static func interpolateMatrix2D(
+        _ a: simd_double4x4,
+        _ b: simd_double4x4,
+        progress: Double
+    ) -> simd_double4x4? {
+        guard var da = decompose2D(a), var db = decompose2D(b) else { return nil }
+
+        // CSS Transforms 1 §10.2.2: avoid flipping both scales through zero when a 180deg rotation matches.
+        if (da.scale.x < 0 && db.scale.y < 0) || (da.scale.y < 0 && db.scale.x < 0) {
+            da.scale.x = -da.scale.x
+            da.scale.y = -da.scale.y
+            da.angle += da.angle < 0 ? .pi : -.pi
+        }
+
+        // Shortest-arc angle interpolation.
+        let diff = db.angle - da.angle
+        if diff > .pi {
+            da.angle += 2 * .pi
+        } else if diff < -.pi {
+            db.angle += 2 * .pi
+        }
+
+        let translate = da.translate + (db.translate - da.translate) * progress
+        let scale = da.scale + (db.scale - da.scale) * progress
+        let skew = da.skew + (db.skew - da.skew) * progress
+        let angle = da.angle + (db.angle - da.angle) * progress
+
+        // CSS Transforms 1 §10.2.3: T(translate) * R(angle) * SkewX(skew) * S(scale)
+        var translateMatrix = matrix_identity_double4x4
+        translateMatrix[3] = SIMD4(translate.x, translate.y, 0, 1)
+
+        var rotateMatrix = matrix_identity_double4x4
+        rotateMatrix[0] = SIMD4(cos(angle), sin(angle), 0, 0)
+        rotateMatrix[1] = SIMD4(-sin(angle), cos(angle), 0, 0)
+
+        var skewMatrix = matrix_identity_double4x4
+        skewMatrix[1][0] = skew
+
+        let scaleMatrix = simd_double4x4(diagonal: SIMD4(scale.x, scale.y, 1, 1))
+        return translateMatrix * rotateMatrix * skewMatrix * scaleMatrix
+    }
+
+    // MARK: - 3D Matrix Decomposition & Recomposition (CSS Transforms 2 §9)
+
+    private struct Decomposed3D {
+        var translate: SIMD3<Double>
+        var scale: SIMD3<Double>
+        var skew: SIMD3<Double>  // (xy, xz, yz)
+        var perspective: SIMD4<Double>
+        var quaternion: simd_quatd
+    }
+
+    private static func decompose3D(_ input: simd_double4x4) -> Decomposed3D? {
+        guard abs(input[3][3]) > 1e-12 else { return nil }
+        var m = input
+        let invW = 1 / m[3][3]
+        for col in 0..<4 { m[col] *= invW }
+
+        var perspectiveMatrix = m
+        perspectiveMatrix[0][3] = 0
+        perspectiveMatrix[1][3] = 0
+        perspectiveMatrix[2][3] = 0
+        perspectiveMatrix[3][3] = 1
+
+        guard abs(simd_determinant(perspectiveMatrix)) > 1e-12 else { return nil }
+
+        let perspective: SIMD4<Double>
+        if m[0][3] != 0 || m[1][3] != 0 || m[2][3] != 0 {
+            let rhs = SIMD4(m[0][3], m[1][3], m[2][3], m[3][3])
+            perspective = perspectiveMatrix.inverse.transpose * rhs
+        } else {
+            perspective = SIMD4(0, 0, 0, 1)
+        }
+
+        let translate = SIMD3(m[3][0], m[3][1], m[3][2])
+
+        var row0 = SIMD3(m[0][0], m[0][1], m[0][2])
+        var row1 = SIMD3(m[1][0], m[1][1], m[1][2])
+        var row2 = SIMD3(m[2][0], m[2][1], m[2][2])
+
+        var scale = SIMD3<Double>.zero
+        var skew = SIMD3<Double>.zero
+
+        scale.x = simd_length(row0)
+        guard scale.x > 1e-12 else { return nil }
+        row0 /= scale.x
+
+        skew.x = simd_dot(row0, row1)
+        row1 -= skew.x * row0
+
+        scale.y = simd_length(row1)
+        guard scale.y > 1e-12 else { return nil }
+        row1 /= scale.y
+        skew.x /= scale.y
+
+        skew.y = simd_dot(row0, row2)
+        row2 -= skew.y * row0
+        skew.z = simd_dot(row1, row2)
+        row2 -= skew.z * row1
+
+        scale.z = simd_length(row2)
+        guard scale.z > 1e-12 else { return nil }
+        row2 /= scale.z
+        skew.y /= scale.z
+        skew.z /= scale.z
+
+        if simd_dot(row0, simd_cross(row1, row2)) < 0 {
+            scale = -scale
+            row0 = -row0
+            row1 = -row1
+            row2 = -row2
+        }
+
+        let rotation = simd_double3x3(columns: (row0, row1, row2))
+        let quat = simd_normalize(simd_quatd(rotation))
+        return Decomposed3D(
+            translate: translate,
+            scale: scale,
+            skew: skew,
+            perspective: perspective,
+            quaternion: quat
+        )
+    }
+
+    private static func interpolateMatrix3D(
+        _ a: simd_double4x4,
+        _ b: simd_double4x4,
+        progress: Double
+    ) -> simd_double4x4? {
+        guard let da = decompose3D(a), let db = decompose3D(b) else { return nil }
+
+        let translate = da.translate + (db.translate - da.translate) * progress
+        let scale = da.scale + (db.scale - da.scale) * progress
+        let skew = da.skew + (db.skew - da.skew) * progress
+        let perspective = da.perspective + (db.perspective - da.perspective) * progress
+        let quat = slerp(da.quaternion, db.quaternion, progress)
+
+        var result = matrix_identity_double4x4
+        result[0][3] = perspective.x
+        result[1][3] = perspective.y
+        result[2][3] = perspective.z
+        result[3][3] = perspective.w
+
+        result[3] = result[0] * translate.x + result[1] * translate.y + result[2] * translate.z + result[3]
+        result = result * simd_double4x4(quat)
+
+        if skew.z != 0 {
+            var s = matrix_identity_double4x4
+            s[2][1] = skew.z
+            result = result * s
+        }
+        if skew.y != 0 {
+            var s = matrix_identity_double4x4
+            s[2][0] = skew.y
+            result = result * s
+        }
+        if skew.x != 0 {
+            var s = matrix_identity_double4x4
+            s[1][0] = skew.x
+            result = result * s
+        }
+
+        result[0] *= scale.x
+        result[1] *= scale.y
+        result[2] *= scale.z
+        return result
+    }
+
+    // MARK: - Quaternion & Formatting Helpers
+
+    private static func quaternion(axis: SIMD3<Double>, degrees: Double) -> simd_quatd {
+        let radians = degrees * (.pi / 180)
+        return simd_normalize(simd_quatd(angle: radians, axis: simd_normalize(axis)))
+    }
+
+    private static func slerp(_ qa: simd_quatd, _ qb: simd_quatd, _ t: Double) -> simd_quatd {
+        var dot = simd_dot(qa, qb)
+        var target = qb
+        if dot < 0 {
+            target = -target
+            dot = -dot
+        }
+        dot = min(1, max(-1, dot))
+        if dot > 1 - 1e-9 {
+            let linear = simd_quatd(vector: qa.vector + (target.vector - qa.vector) * t)
+            return simd_normalize(linear)
+        }
+        let theta = acos(dot)
+        let sinTheta = sin(theta)
+        let wa = sin((1 - t) * theta) / sinTheta
+        let wb = sin(t * theta) / sinTheta
+        return simd_normalize(simd_quatd(vector: qa.vector * wa + target.vector * wb))
+    }
+
+    static func is2DMatrix(_ m: simd_double4x4) -> Bool {
+        let eps = 1e-12
+        return abs(m[0][2]) <= eps && abs(m[0][3]) <= eps
+            && abs(m[1][2]) <= eps && abs(m[1][3]) <= eps
+            && abs(m[2][0]) <= eps && abs(m[2][1]) <= eps
+            && abs(m[2][2] - 1) <= eps && abs(m[2][3]) <= eps
+            && abs(m[3][2]) <= eps && abs(m[3][3] - 1) <= eps
+    }
+
+    private static func sanitizeMatrix(_ input: simd_double4x4) -> simd_double4x4 {
+        var m = input
+        for col in 0..<4 {
+            for row in 0..<4 {
+                let v = m[col][row]
+                if abs(v) < 1e-12 {
+                    m[col][row] = 0
+                } else if abs(v - 1) < 1e-12 {
+                    m[col][row] = 1
+                } else if abs(v + 1) < 1e-12 {
+                    m[col][row] = -1
+                }
+            }
+        }
+        return m
+    }
+
+    private static func formatMatrixNumber(_ value: Double) -> String {
+        let v = abs(value) < 1e-12 ? 0 : value
+        if abs(v - v.rounded()) < 1e-9, let integer = Int(exactly: v.rounded()) {
+            return String(integer)
+        }
+        return String(format: "%.6g", locale: Locale(identifier: "en_US_POSIX"), v)
+    }
+
+    private static func formatScaleNumber(_ value: Double) -> String {
+        let v = abs(value) < 1e-12 ? 0 : value
+        if abs(v - v.rounded()) < 1e-9, let integer = Int(exactly: v.rounded()) {
+            return String(integer)
+        }
+        return String(format: "%.6g", locale: Locale(identifier: "en_US_POSIX"), v)
+    }
+
+    private static func formatRotate(axis: SIMD3<Double>, degrees: Double) -> String {
+        let cleanDeg = abs(degrees) < 1e-12 ? 0 : degrees
+        let degStr = formatScaleNumber(cleanDeg) + "deg"
+        if abs(axis.x) < 1e-9 && abs(axis.y) < 1e-9 && axis.z > 0 {
+            return degStr
+        }
+        if abs(axis.x - 1) < 1e-9 && abs(axis.y) < 1e-9 && abs(axis.z) < 1e-9 {
+            return "x " + degStr
+        }
+        if abs(axis.x) < 1e-9 && abs(axis.y - 1) < 1e-9 && abs(axis.z) < 1e-9 {
+            return "y " + degStr
+        }
+        if abs(axis.x) < 1e-9 && abs(axis.y) < 1e-9 && abs(axis.z - 1) < 1e-9 {
+            return degStr
+        }
+        return
+            "\(formatScaleNumber(axis.x)) \(formatScaleNumber(axis.y)) \(formatScaleNumber(axis.z)) \(degStr)"
+    }
+
+    private static func isZeroLengthText(_ text: String) -> Bool {
+        text == "0px" || text == "0%" || text == "0"
+    }
+}

@@ -372,6 +372,62 @@ public struct StyleSheet: Sendable {
         return (rules, suppressed)
     }
 
+    /// Returns all matched multi-property CSS Animations 1 effects on `node`
+    /// along with the subset of animated properties overridden by an `!important`
+    /// cascade declaration (which suppresses only those properties' animations).
+    package func cssAnimations(
+        for node: Node,
+        style: [String: String],
+        pseudoElement: String? = nil,
+        parentStyle: [String: String] = [:]
+    ) -> (rules: [CSSAnimationEffect], importantProperties: Set<String>) {
+        guard let names = style["animation-name"], names.lowercased() != "none",
+            style["display"]?.lowercased() != "none"
+        else { return ([], []) }
+
+        let matched = match(node, pseudoElement: pseudoElement)
+        var nameCandidates = cascadeCandidates(for: matched) {
+            $0.name == "animation-name" || $0.name == "all"
+        }
+        if let resets = nameCandidates.removeValue(forKey: "all") {
+            nameCandidates["animation-name", default: []] += resets
+        }
+        var scope = matched.scope
+        if Candidate.winner(nameCandidates["animation-name"] ?? [])?.fromHost == true {
+            scope = node.shadowRoot.map(ObjectIdentifier.init)
+        }
+        let sheet = scope.flatMap { shadowSheets[$0] } ?? self
+        let rules = Self.cssAnimationEffects(
+            style: style,
+            parentStyle: parentStyle,
+            rules: sheet.keyframes,
+            registrations: sheet.registeredProperties
+        )
+        guard !rules.isEmpty else { return ([], []) }
+
+        var animatedProps = Set<String>()
+        for rule in rules {
+            animatedProps.formUnion(rule.animatedProperties)
+        }
+        guard !animatedProps.isEmpty else { return (rules, []) }
+
+        var propCandidates = cascadeCandidates(for: matched) {
+            animatedProps.contains($0.name) || $0.name == "all"
+        }
+        if let resets = propCandidates.removeValue(forKey: "all") {
+            for prop in animatedProps {
+                propCandidates[prop, default: []] += resets
+            }
+        }
+        var importantProperties = Set<String>()
+        for prop in animatedProps {
+            if Candidate.winner(propCandidates[prop] ?? [])?.important == true {
+                importantProperties.insert(prop)
+            }
+        }
+        return (rules, importantProperties)
+    }
+
     /// Selector matches depend on the DOM. Keep them separate from media
     /// conditions, which change as the same document is resized.
     public struct MatchedRules: Sendable {
@@ -832,7 +888,7 @@ package func svgPresentationValue(_ raw: String, for name: String) -> String? {
     return CSSPropertyValue.normalized(value.text, for: name)
 }
 
-private let inheritedProperties = svgPaintProperties.union([
+let inheritedProperties = svgPaintProperties.union([
     "accent-color", "color", "cursor", "pointer-events", "direction", "font-family", "font-size",
     "font-style",
     "font-variant",

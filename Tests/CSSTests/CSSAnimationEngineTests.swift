@@ -1,0 +1,601 @@
+import CoreGraphics
+import DOM
+import Foundation
+import Testing
+import simd
+
+@testable import CSS
+
+@Suite("CSS Animations 1 & Transitions 1 core engine")
+struct CSSAnimationEngineTests {
+    // MARK: - @keyframes Retention, Shorthands, var() & !important Suppression
+
+    @Test func keyframesRetainAllPropertiesExpandShorthandsAndResolveVarsAndKeywords() throws {
+        let sheet = StyleSheet(
+            """
+            @keyframes card {
+                0% {
+                    opacity: 0;
+                    margin: 10px 20px;
+                    border: 2px solid red;
+                    border-radius: 4px;
+                    gap: 8px;
+                    flex: 1;
+                    animation-duration: 99s;
+                    animation-timing-function: linear;
+                    transform: translateX(0px);
+                }
+                0% {
+                    margin-left: 30px;
+                    opacity: 0.9 !important;
+                }
+                50% {
+                    color: inherit;
+                    background-color: var(--bg);
+                    margin: var(--m);
+                }
+                to {
+                    opacity: initial;
+                    transform: translateX(100px);
+                }
+            }
+            .box {
+                --bg: rgb(0, 128, 255);
+                --m: 4px 8px;
+                animation: card 2s ease-in;
+            }
+            """,
+            viewportWidth: 800
+        )
+        let node = Node(tag: "div", attributes: ["class": "box"])
+        let parentStyle = ["color": "rgb(10, 20, 30)"]
+        let style = sheet.style(for: node, inheriting: parentStyle)
+        let (rules, important) = sheet.cssAnimations(for: node, style: style, parentStyle: parentStyle)
+
+        #expect(important.isEmpty)
+        let anim = try #require(rules.first)
+        #expect(anim.name == "card")
+        #expect(anim.duration == 2)
+        // Ignored animation-duration inside @keyframes; kept animation-timing-function on 0%.
+        #expect(anim.properties["animation-duration"] == nil)
+        #expect(anim.properties["animation-timing-function"] == nil)
+
+        // Duplicate 0% merged in source order; !important ignored; initial resolved on 100%.
+        let opacityStops = try #require(anim.properties["opacity"])
+        #expect(opacityStops.count == 2)
+        #expect(opacityStops[0] == CSSKeyframeStop(offset: 0, value: "0", timing: .linear))
+        #expect(opacityStops[1] == CSSKeyframeStop(offset: 1, value: "1", timing: nil))
+
+        // Shorthand expansion + var() inside shorthand + duplicate-offset override.
+        #expect(anim.properties["margin-top"]?.first?.value == "10px")
+        #expect(anim.properties["margin-right"]?.first?.value == "20px")
+        #expect(anim.properties["margin-left"]?.first?.value == "30px")
+        #expect(anim.properties["margin-top"]?.last?.value == "4px")
+        #expect(anim.properties["margin-right"]?.last?.value == "8px")
+        #expect(anim.properties["border-top-width"]?.first?.value == "2px")
+        #expect(anim.properties["border-left-color"]?.first?.value == "red")
+        #expect(anim.properties["border-top-left-radius"]?.first?.value == "4px")
+        #expect(anim.properties["row-gap"]?.first?.value == "8px")
+        #expect(anim.properties["column-gap"]?.first?.value == "8px")
+        #expect(anim.properties["flex-grow"]?.first?.value == "1")
+        #expect(anim.properties["flex-shrink"]?.first?.value == "1")
+        #expect(anim.properties["flex-basis"]?.first?.value == "0%")
+
+        // inherit and var() resolved at 50%.
+        #expect(anim.properties["color"] == [CSSKeyframeStop(offset: 0.5, value: "rgb(10, 20, 30)")])
+        #expect(
+            anim.properties["background-color"]
+                == [CSSKeyframeStop(offset: 0.5, value: "rgb(0, 128, 255)")]
+        )
+    }
+
+    @Test func importantAuthorDeclarationSuppressesOnlyThatProperty() throws {
+        let sheet = StyleSheet(
+            """
+            @keyframes fadeSlide {
+                from { opacity: 0; transform: translateX(0px); background-color: red; }
+                to { opacity: 1; transform: translateX(100px); background-color: blue; }
+            }
+            .item {
+                animation: fadeSlide 1s linear;
+                opacity: 0.5 !important;
+            }
+            """,
+            viewportWidth: 800
+        )
+        let node = Node(tag: "div", attributes: ["class": "item"])
+        let style = sheet.style(for: node)
+        let (rules, important) = sheet.cssAnimations(for: node, style: style)
+
+        #expect(rules.count == 1)
+        #expect(important == ["opacity"])
+        #expect(!important.contains("transform"))
+        #expect(!important.contains("background-color"))
+    }
+
+    // MARK: - General Timing & Event Elapsed Times
+
+    @Test func timingSampleTracksPhasesIterationsFillAndEventElapsedTimes() {
+        let effect = CSSAnimationEffect(
+            name: "slide",
+            properties: [
+                "left": [
+                    CSSKeyframeStop(offset: 0, value: "0px"),
+                    CSSKeyframeStop(offset: 1, value: "100px"),
+                ]
+            ],
+            duration: 2,
+            delay: 0.5,
+            timing: .linear,
+            iterations: 2.5,
+            direction: .alternate,
+            fill: .none
+        )
+
+        #expect(effect.activeDuration == 5)
+        #expect(effect.startEventElapsedTime() == 0)
+        #expect(effect.iterationEventElapsedTime(iteration: 1) == 2)
+        #expect(effect.iterationEventElapsedTime(iteration: 2) == 4)
+        #expect(effect.endEventElapsedTime() == 5)
+
+        let before = effect.timingSample(elapsed: 0.25)
+        #expect(before.phase == .before)
+        #expect(!before.isFilling && before.needsFrame)
+        #expect(effect.sampleProperty("left", elapsed: 0.25, underlying: "50px").value == nil)
+
+        // Active iteration 0 (forward): elapsed 1.5 => activeTime 1.0 => progress 0.5 => 50px
+        let iter0 = effect.timingSample(elapsed: 1.5)
+        #expect(iter0.phase == .active && iter0.currentIteration == 0 && iter0.iterationProgress == 0.5)
+        #expect(effect.sampleProperty("left", elapsed: 1.5, underlying: "0px").value == "50px")
+
+        // Active iteration 1 (reversed): elapsed 3.0 => activeTime 2.5 => fraction 0.25 => reversed 0.75 => 75px
+        let iter1 = effect.timingSample(elapsed: 3.0)
+        #expect(iter1.phase == .active && iter1.currentIteration == 1 && iter1.iterationProgress == 0.75)
+        #expect(effect.sampleProperty("left", elapsed: 3.0, underlying: "0px").value == "75px")
+
+        // Cancel mid-flight
+        #expect(effect.cancelEventElapsedTime(elapsed: 3.0) == 2.5)
+
+        // After completion
+        let after = effect.timingSample(elapsed: 5.5)
+        #expect(after.phase == .after && !after.isFilling && !after.needsFrame)
+
+        // Negative delay start elapsedTime
+        var negDelay = effect
+        negDelay.delay = -1.25
+        #expect(negDelay.startEventElapsedTime() == 1.25)
+        negDelay.delay = -10
+        #expect(negDelay.startEventElapsedTime() == 5)
+    }
+
+    @Test func missingKeyframeEndpointUsesUnderlyingValue() {
+        let effect = CSSAnimationEffect(
+            name: "grow",
+            properties: [
+                "width": [CSSKeyframeStop(offset: 1, value: "200px")]
+            ],
+            duration: 1,
+            timing: .linear
+        )
+        let mid = effect.sampleProperty("width", elapsed: 0.5, underlying: "100px")
+        #expect(mid.value == "150px")
+        #expect(mid.usesUnderlying)
+    }
+
+    // MARK: - Multi-Property Transitions & Shorthands
+
+    @Test func transitionsExpandShorthandsAndRespectAllowDiscreteAndReversing() throws {
+        let sheet = StyleSheet(
+            """
+            .card {
+                transition: margin 1s linear, background 2s ease-in, border-color 500ms linear;
+            }
+            .discrete {
+                transition: display 1s linear allow-discrete, width 1s linear;
+            }
+            """,
+            viewportWidth: 800
+        )
+        let cardStyle = sheet.style(for: Node(tag: "div", attributes: ["class": "card"]))
+        let bgTransition = try #require(sheet.cssTransition(for: "background-color", style: cardStyle))
+        #expect(bgTransition.duration == 2)
+        let marginTransition = try #require(sheet.cssTransition(for: "margin-top", style: cardStyle))
+        #expect(marginTransition.duration == 1)
+        let borderTransition = try #require(sheet.cssTransition(for: "border-left-color", style: cardStyle))
+        #expect(borderTransition.duration == 0.5)
+        #expect(sheet.cssTransition(for: "opacity", style: cardStyle) == nil)
+
+        // Reversing shortening factor on a color transition (semantic equality #ff0000 == rgb(255, 0, 0)).
+        let running = try #require(borderTransition.start(from: "#ff0000", to: "rgb(0, 0, 255)"))
+        #expect(running.phase(elapsed: 0.25) == .active)
+        #expect(running.sample(elapsed: 0.25).value == "rgb(128, 0, 128)")
+        let reversed = try #require(
+            running.retarget(to: "rgb(255, 0, 0)", elapsed: 0.25, transition: borderTransition)
+        )
+        #expect(abs(reversed.duration - 0.25) < 1e-9)
+        #expect(reversed.endEventElapsedTime() == reversed.duration)
+
+        // Normal vs allow-discrete transition behavior.
+        let discreteStyle = sheet.style(for: Node(tag: "div", attributes: ["class": "discrete"]))
+        let displayTrans = try #require(sheet.cssTransition(for: "display", style: discreteStyle))
+        #expect(displayTrans.allowDiscrete)
+        let runningDisplay = try #require(displayTrans.start(from: "block", to: "none"))
+        #expect(runningDisplay.sample(elapsed: 0.25).value == "block")
+        #expect(runningDisplay.sample(elapsed: 0.99).value == "block")
+        #expect(runningDisplay.sample(elapsed: 1.0).value == nil)
+
+        let widthTrans = try #require(sheet.cssTransition(for: "width", style: discreteStyle))
+        #expect(!widthTrans.allowDiscrete)
+        #expect(widthTrans.start(from: "100px", to: "auto") == nil)
+        #expect(widthTrans.start(from: "100px", to: "200px") != nil)
+    }
+
+    // MARK: - Spec-Compliant Value Interpolation
+
+    @Test func interpolatesNumbersIntegersLengthsCalcAndColors() {
+        let ctx = CSSInterpolationContext(
+            fontSize: 20,
+            rootFontSize: 16,
+            viewport: CGSize(width: 1000, height: 500)
+        )
+
+        // Numbers & integers
+        #expect(CSSInterpolation.interpolate(property: "opacity", from: "0", to: "1", progress: 1.5) == "1")
+        #expect(CSSInterpolation.interpolate(property: "z-index", from: "0", to: "1", progress: 0.5) == "1")
+        #expect(CSSInterpolation.interpolate(property: "z-index", from: "1", to: "4", progress: 0.5) == "3")
+        #expect(
+            CSSInterpolation.interpolate(property: "font-weight", from: "normal", to: "bold", progress: 0.5)
+                == "550"
+        )
+        #expect(
+            CSSInterpolation.interpolate(property: "flex-grow", from: "1", to: "3", progress: 0.25) == "1.5"
+        )
+
+        // Lengths, relative units, percentages, calc(), clamping
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "width",
+                from: "1em",
+                to: "100px",
+                progress: 0.5,
+                context: ctx
+            )
+                == "60px"
+        )
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "width",
+                from: "20px",
+                to: "100px",
+                progress: -0.5,
+                context: ctx
+            )
+                == "0px"
+        )
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "margin-left",
+                from: "0px",
+                to: "-40px",
+                progress: 0.5,
+                context: ctx
+            )
+                == "-20px"
+        )
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "left",
+                from: "20px",
+                to: "50%",
+                progress: 0.5,
+                context: ctx
+            )
+                == "calc(25% + 10px)"
+        )
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "border-top-width",
+                from: "thin",
+                to: "thick",
+                progress: 0.5,
+                context: ctx
+            ) == "3px"
+        )
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "border-top-left-radius",
+                from: "10px",
+                to: "20px 30px",
+                progress: 0.5,
+                context: ctx
+            ) == "15px 20px"
+        )
+
+        // Premultiplied sRGB color interpolation (red -> transparent stays red, not dark brown!)
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "background-color",
+                from: "red",
+                to: "transparent",
+                progress: 0.5
+            ) == "rgba(255, 0, 0, 0.5)"
+        )
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "color",
+                from: "#000000",
+                to: "#ffffff",
+                progress: 0.5
+            ) == "rgb(128, 128, 128)"
+        )
+
+        // Visibility special rule (CSS Transitions 1 §2.2)
+        #expect(
+            CSSInterpolation.interpolate(property: "visibility", from: "hidden", to: "visible", progress: 0)
+                == "hidden"
+        )
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "visibility",
+                from: "hidden",
+                to: "visible",
+                progress: 0.01
+            ) == "visible"
+        )
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "visibility",
+                from: "hidden",
+                to: "visible",
+                progress: 0.99
+            ) == "visible"
+        )
+        #expect(
+            CSSInterpolation.interpolate(property: "visibility", from: "hidden", to: "visible", progress: 1)
+                == "visible"
+        )
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "visibility",
+                from: "hidden",
+                to: "collapse",
+                progress: 0.25
+            ) == "hidden"
+        )
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "visibility",
+                from: "hidden",
+                to: "collapse",
+                progress: 0.75
+            ) == "collapse"
+        )
+    }
+
+    @Test func interpolatesFiltersShadowsClipPathAndPositions() {
+        // Filter with none identity padding
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "filter",
+                from: "none",
+                to: "brightness(0.5) blur(4px) hue-rotate(180deg)",
+                progress: 0.5
+            ) == "brightness(0.75) blur(2px) hue-rotate(90deg)"
+        )
+
+        // Box-shadow list padding with transparent zero shadow
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "box-shadow",
+                from: "none",
+                to: "10px 20px 4px 2px rgb(255, 0, 0)",
+                progress: 0.5
+            ) == "rgba(255, 0, 0, 0.5) 5px 10px 2px 1px"
+        )
+
+        // Inset vs non-inset shadow falls back to discrete 50% flip
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "box-shadow",
+                from: "inset 0px 0px 4px black",
+                to: "0px 0px 4px black",
+                progress: 0.25
+            ) == "inset 0px 0px 4px black"
+        )
+
+        // clip-path: inset(...)
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "clip-path",
+                from: "inset(0px 10px 20px 30px)",
+                to: "inset(20px 30px 40px 50px)",
+                progress: 0.5
+            ) == "inset(10px 20px 30px 40px)"
+        )
+
+        // background-position keywords & transform-origin
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "background-position",
+                from: "left top",
+                to: "right bottom",
+                progress: 0.5
+            ) == "50% 50%"
+        )
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "background-size",
+                from: "100px 50px",
+                to: "200px 150px",
+                progress: 0.5
+            ) == "150px 100px"
+        )
+    }
+
+    // MARK: - Transforms (Spinner, Prefix Matching, 2D & 3D Decomposition, Individual Properties)
+
+    @Test func transformSpinnerRotatesFull360DegreesWithoutWrappingToZero() throws {
+        let q1 = try #require(
+            TransformInterpolation.interpolate(from: "none", to: "rotate(360deg)", progress: 0.25)
+        )
+        #expect(q1.is2D)
+        #expect(q1.cssText == "matrix(0, 1, -1, 0, 0, 0)")
+
+        let half = try #require(
+            TransformInterpolation.interpolate(from: "rotate(0deg)", to: "rotate(360deg)", progress: 0.5)
+        )
+        #expect(half.cssText == "matrix(-1, 0, 0, -1, 0, 0)")
+
+        let q3 = try #require(
+            TransformInterpolation.interpolate(from: "rotate(0deg)", to: "rotate(360deg)", progress: 0.75)
+        )
+        #expect(q3.cssText == "matrix(0, -1, 1, 0, 0, 0)")
+
+        let full = try #require(
+            TransformInterpolation.interpolate(from: "rotate(0deg)", to: "rotate(360deg)", progress: 1.0)
+        )
+        #expect(full.cssText == "matrix(1, 0, 0, 1, 0, 0)")
+    }
+
+    @Test func transformMatchesCommonPrefixAndDecomposes2DAnd3DMismatchedTails() throws {
+        // Common prefix translateX + mismatched 2D tail (rotate vs scale)
+        let mixed2D = try #require(
+            TransformInterpolation.interpolate(
+                from: "translateX(100px) rotate(90deg)",
+                to: "translateX(200px) scale(2)",
+                progress: 0.5
+            )
+        )
+        #expect(mixed2D.is2D)
+        // Prefix gives translateX(150px); tail gives rotate(45deg) * scale(1.5).
+        #expect(abs(mixed2D.matrix[3][0] - 150) < 1e-6)
+        let expected = 1.5 * cos(Double.pi / 4)
+        #expect(abs(mixed2D.matrix[0][0] - expected) < 1e-6)
+        #expect(abs(mixed2D.matrix[0][1] - expected) < 1e-6)
+
+        // 3D quaternion slerp + perspective
+        let mixed3D = try #require(
+            TransformInterpolation.interpolate(
+                from: "perspective(500px) rotateY(0deg)",
+                to: "perspective(1000px) rotateY(90deg)",
+                progress: 0.5
+            )
+        )
+        #expect(!mixed3D.is2D)
+        // Perspective at midpoint: lerp(-1/500, -1/1000, 0.5) = -0.0015; post-multiplied by rotateY(45deg) scales [2][3] by cos(45deg).
+        #expect(abs(mixed3D.matrix[2][3] - (-0.0015 * cos(Double.pi / 4))) < 1e-6)
+        #expect(mixed3D.cssText.hasPrefix("matrix3d("))
+
+        // 3D prefix quaternion slerp + 3D tail decomposition (rotateX(90deg) scale3d(1,1,1) -> rotateY(90deg) translateZ(50px))
+        let decomp3D = try #require(
+            TransformInterpolation.interpolate(
+                from: "rotateX(90deg) scale3d(1, 1, 1)",
+                to: "rotateY(90deg) translateZ(50px)",
+                progress: 0.5
+            )
+        )
+        #expect(
+            decomp3D.cssText
+                == "matrix3d(0.666667, 0.333333, -0.666667, 0, 0.333333, 0.666667, 0.666667, 0, 0.666667, -0.666667, 0.333333, 0, 16.6667, -16.6667, 8.33333, 1)"
+        )
+
+        // 2D decomposition of mismatched skew primitives (skewX vs skewY, skew vs skewX)
+        let skewXY = try #require(
+            TransformInterpolation.interpolate(from: "skewX(30deg)", to: "skewY(30deg)", progress: 0.5)
+        )
+        #expect(skewXY.cssText == "matrix(1.04064, 0.278839, 0.278839, 1.04064, 0, 0)")
+
+        let skewVsX = try #require(
+            TransformInterpolation.interpolate(from: "skew(30deg, 0deg)", to: "skewX(60deg)", progress: 0.5)
+        )
+        #expect(skewVsX.cssText == "matrix(1, 0, 1.1547, 1, 0, 0)")
+
+        // Zero-axis rotate3d & different-axis rotate slerp
+        let zeroAxis = try #require(
+            TransformInterpolation.interpolate(
+                from: "rotate3d(0, 0, 0, 90deg)",
+                to: "rotate3d(0, 0, 1, 90deg)",
+                progress: 0.5
+            )
+        )
+        #expect(zeroAxis.cssText == "matrix(0.707107, 0.707107, -0.707107, 0.707107, 0, 0)")
+
+        let diffAxis = try #require(
+            TransformInterpolation.interpolate(from: "rotateX(0deg)", to: "rotateY(180deg)", progress: 0.5)
+        )
+        #expect(diffAxis.cssText == "matrix3d(0, 0, -1, 0, 0, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 1)")
+
+        // Individual transform properties (including 3D axis slerp on rotate)
+        #expect(
+            TransformInterpolation.interpolateTranslate(from: "none", to: "100px 50px", progress: 0.5)
+                == "50px 25px"
+        )
+        #expect(
+            TransformInterpolation.interpolateRotate(from: "none", to: "180deg", progress: 0.5) == "90deg"
+        )
+        #expect(
+            TransformInterpolation.interpolateRotate(from: "x 90deg", to: "y 90deg", progress: 0.5)
+                == "0.707107 0.707107 0 70.5288deg"
+        )
+        #expect(
+            TransformInterpolation.interpolateScale(from: "none", to: "2 3", progress: 0.5) == "1.5 2"
+        )
+
+        // Premultiplied alpha mix + clip-path inset quad collapse
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "background-color",
+                from: "rgba(255, 0, 0, 0.2)",
+                to: "rgba(0, 0, 255, 0.8)",
+                progress: 0.5
+            ) == "rgba(51, 0, 204, 0.5)"
+        )
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "clip-path",
+                from: "inset(0px 0px 0px 0px)",
+                to: "inset(10px 20px 30px 40px round 10px)",
+                progress: 0
+            ) == "inset(0px)"
+        )
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "clip-path",
+                from: "inset(0px 0px 0px 0px)",
+                to: "inset(10px 20px 30px 40px round 10px)",
+                progress: 0.5
+            ) == "inset(5px 10px 15px 20px round 5px)"
+        )
+    }
+
+    // MARK: - CSSOM CSSKeyframesRule & CSSKeyframeRule
+
+    @Test func cssomParsesAndMutatesKeyframesRules() throws {
+        let rules = StyleSheet.cssRules(
+            in:
+                "@keyframes spin { from { transform: rotate(0deg); } 50% { opacity: 0.5 !important; color: red; } to { transform: rotate(360deg); } }",
+            viewportWidth: 800
+        )
+        let rule = try #require(rules.first)
+        #expect(rule.kind == .keyframes)
+        #expect(rule.kind.type == 7)
+        #expect(rule.children.count == 3)
+        #expect(rule.children[0].kind == .keyframe)
+        #expect(rule.children[0].kind.type == 8)
+
+        var kf = try #require(rule.keyframesRule)
+        #expect(kf.name == "spin")
+        #expect(kf.findRule("from")?.keyText == "0%")
+        #expect(kf.findRule("0%")?.style.value(for: "transform") == "rotate(0deg)")
+        // !important declarations dropped inside keyframe rules
+        #expect(kf.findRule("50%")?.style.value(for: "opacity") == "")
+        #expect(kf.findRule("50%")?.style.value(for: "color") == "red")
+
+        // appendRule, findRule (last wins), deleteRule (removes last match)
+        kf.appendRule("50% { color: blue; }")
+        #expect(kf.findRule("50%")?.style.value(for: "color") == "blue")
+        kf.deleteRule("50%")
+        #expect(kf.findRule("50%")?.style.value(for: "color") == "red")
+        #expect(kf.cssText.hasPrefix("@keyframes spin {"))
+    }
+}
