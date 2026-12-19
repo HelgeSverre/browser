@@ -1790,4 +1790,62 @@ import Testing
             """
         )
     }
+
+    @Test func xpathEvaluateSupportsAxesPredicatesAndResultTypes() async throws {
+        try await check(
+            """
+            <div id=wrap>
+              <link rel="preload" as="fetch" href="/a">
+              <link rel="canonical" href="/b">
+              <ul class="items">
+                <li data-kind="alpha">First</li>
+                <li data-kind="beta">Second</li>
+                <li data-kind="beta-two">Third</li>
+              </ul>
+            </div>
+            """,
+            """
+            check(XPathResult.ANY_TYPE === 0 && XPathResult.NUMBER_TYPE === 1 &&
+              XPathResult.STRING_TYPE === 2 && XPathResult.BOOLEAN_TYPE === 3 &&
+              XPathResult.UNORDERED_NODE_ITERATOR_TYPE === 4 && XPathResult.ORDERED_NODE_ITERATOR_TYPE === 5 &&
+              XPathResult.UNORDERED_NODE_SNAPSHOT_TYPE === 6 && XPathResult.ORDERED_NODE_SNAPSHOT_TYPE === 7 &&
+              XPathResult.ANY_UNORDERED_NODE_TYPE === 8 && XPathResult.FIRST_ORDERED_NODE_TYPE === 9,
+              "constants");
+            const first = document.evaluate(
+              "//link[@as='fetch' and @rel='preload']",
+              root, null, XPathResult.FIRST_ORDERED_NODE_TYPE, null
+            );
+            check(first instanceof XPathResult && first.resultType === 9 &&
+              first.singleNodeValue && first.singleNodeValue.getAttribute("href") === "/a", "first ordered");
+            const none = document.evaluate(
+              "//link[@as='missing']", root, null, XPathResult.FIRST_ORDERED_NODE_TYPE, null
+            );
+            check(none.singleNodeValue === null, "empty single");
+            const snap = document.evaluate(
+              ".//LI[contains(@data-kind, 'beta')]", root, null, XPathResult.ORDERED_NODE_SNAPSHOT_TYPE, null
+            );
+            check(snap.snapshotLength === 2 &&
+              snap.snapshotItem(0).textContent === "Second" &&
+              snap.snapshotItem(1).textContent === "Third" &&
+              snap.snapshotItem(2) === null, "snapshot and HTML casing");
+            const iter = document.evaluate(
+              ".//ul/li[position() > 1]", root, null, XPathResult.ORDERED_NODE_ITERATOR_TYPE, null
+            );
+            const texts = [];
+            for (let n = iter.iterateNext(); n; n = iter.iterateNext()) texts.push(n.textContent);
+            check(texts.join(",") === "Second,Third", "iterator and position");
+            const count = document.evaluate("count(.//li)", root, null, XPathResult.NUMBER_TYPE, null);
+            const str = document.evaluate("string(.//li[last()])", root, null, XPathResult.STRING_TYPE, null);
+            const bool = document.evaluate("boolean(.//li[@data-kind='alpha'])", root, null, XPathResult.BOOLEAN_TYPE, null);
+            const anyNum = document.evaluate("1 + 2 * 3", root, null, XPathResult.ANY_TYPE, null);
+            check(count.numberValue === 3 && str.stringValue === "Third" &&
+              bool.booleanValue === true && anyNum.resultType === 1 && anyNum.numberValue === 7,
+              "scalars and ANY_TYPE");
+            check(rejects("SyntaxError", () => document.evaluate("//div[", root, null, 0, null)) &&
+              rejects("TypeError", () => first.numberValue) &&
+              rejects("TypeError", () => document.evaluate("//div", {}, null, 0, null)),
+              "error handling");
+            """
+        )
+    }
 }
