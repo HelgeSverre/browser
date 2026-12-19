@@ -1,6 +1,7 @@
 extension Node {
     package enum ContentType: String {
         case html = "text/html"
+        case textXML = "text/xml"
         case xml = "application/xml"
         case xhtml = "application/xhtml+xml"
         case svg = "image/svg+xml"

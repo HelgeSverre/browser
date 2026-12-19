@@ -678,8 +678,13 @@ final class ScriptBridge {
         return bind(node, to: object)
     }
 
-    func wrapNewDocument(_ node: Node, origin: HTTPOrigin?, using instance: JSObject? = nil) -> JSValue {
-        bind(node, to: instance, origin: origin)
+    func wrapNewDocument(
+        _ node: Node,
+        origin: HTTPOrigin?,
+        address: String = "about:blank",
+        using instance: JSObject? = nil
+    ) -> JSValue {
+        bind(node, to: instance, origin: origin, address: address)
     }
 
     func parseHTMLDocument(
