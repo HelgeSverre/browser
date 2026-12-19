@@ -162,9 +162,18 @@ private struct CanvasDrawingState {
     }
 }
 
+/// Shared lifecycle and snapshot contract implemented by 2D and WebGL canvas contexts.
+protocol CanvasBackingContext: AnyObject {
+    var originClean: Bool { get }
+    func snapshotImage() -> CGImage?
+    func didPresentFrame()
+    func close()
+    func visitReferences(contextObject: JSObject, in graph: inout JSReferenceGraph)
+}
+
 /// A dimension assignment resets the backing store synchronously, including
 /// assignments of the current value and changes made with setAttribute.
-private final class CanvasContext: DOMMutationObserver {
+private final class CanvasContext: CanvasBackingContext, DOMMutationObserver {
     weak var node: Node?
     private weak var registration: DOMMutationRegistration?
     var bitmap: CanvasBitmap?
@@ -182,8 +191,27 @@ private final class CanvasContext: DOMMutationObserver {
             ).registration
     }
 
+    func snapshotImage() -> CGImage? {
+        bitmap?.image
+    }
+
+    func didPresentFrame() {}
+
     func close() {
         if let registration { node?.removeMutationRegistration(registration) }
+    }
+
+    func visitReferences(contextObject: JSObject, in graph: inout JSReferenceGraph) {
+        func visit(_ drawing: CanvasDrawingState) {
+            if let fill = drawing.fillStyle.patternObject {
+                graph.visitCached(fill, alongside: contextObject)
+            }
+            if let stroke = drawing.strokeStyle.patternObject {
+                graph.visitCached(stroke, alongside: contextObject)
+            }
+        }
+        visit(state)
+        for saved in stack { visit(saved) }
     }
 
     func enqueueMutation(_ mutation: DOMMutation) {
@@ -218,11 +246,13 @@ final class CanvasBindings {
     private let contextPrototype: JSObject
     private let patternPrototype: JSObject
     private let imagePrototype: JSObject
+    let webgl: WebGLBindings
     private var contexts: [ObjectIdentifier: JSObject] = [:]
 
     init(_ bridge: ScriptBridge) {
         self.bridge = bridge
         imagePrototype = ImageData.install(in: bridge.context)
+        webgl = WebGLBindings(bridge)
         patternPrototype = bridge.context.installHostInterface("CanvasPattern") { pattern in
             pattern.method("setTransform", length: 0) { [weak bridge] receiver, arguments in
                 guard let bridge else { return .undefined }
@@ -858,20 +888,61 @@ final class CanvasBindings {
             element.method("getContext", length: 1) { [weak self] receiver, arguments in
                 guard let self else { return .undefined }
                 let node = try canvas(receiver)
-                guard let type = arguments.first else { throw JSError.type("Missing context type") }
-                guard try bridge.context.string(type) == "2d" else { return .null }
+                guard let typeArg = arguments.first else { throw JSError.type("Missing context type") }
+                let type = try bridge.context.string(typeArg)
                 let id = ObjectIdentifier(node)
-                if let existing = contexts[id] { return .object(existing) }
-                let object = bridge.context.makeHostObject(prototype: contextPrototype)
-                object.hostState = CanvasContext(node: node)
-                contexts[id] = object
-                return .object(object)
+                switch type {
+                case "2d":
+                    if let existing = contexts[id] {
+                        return existing.hostState is CanvasContext ? .object(existing) : .null
+                    }
+                    let object = bridge.context.makeHostObject(prototype: contextPrototype)
+                    object.hostState = CanvasContext(node: node)
+                    contexts[id] = object
+                    return .object(object)
+                case "webgl", "experimental-webgl", "webgl2":
+                    let wantsWebGL2 = type == "webgl2"
+                    if let existing = contexts[id] {
+                        guard let gl = existing.hostState as? WebGLContext, gl.isWebGL2 == wantsWebGL2 else {
+                            return .null
+                        }
+                        return .object(existing)
+                    }
+                    let attributes = try WebGLBindings.parseAttributes(
+                        arguments.dropFirst().first,
+                        in: bridge.context
+                    )
+                    guard
+                        let gl = WebGLContext(
+                            node: node,
+                            bridge: bridge,
+                            attributes: attributes,
+                            isWebGL2: wantsWebGL2
+                        )
+                    else {
+                        if case .object(let canvasObj) = receiver {
+                            _ = try? bridge.events.dispatchWebGLContextEvent(
+                                "webglcontextcreationerror",
+                                on: canvasObj,
+                                statusMessage: "Could not create a WebGL context"
+                            )
+                        }
+                        return .null
+                    }
+                    let proto = wantsWebGL2 ? webgl.context2Prototype : webgl.context1Prototype
+                    let object = bridge.context.makeHostObject(prototype: proto)
+                    object.hostState = gl
+                    contexts[id] = object
+                    return .object(object)
+                default:
+                    return .null
+                }
             }
             element.method("toDataURL", length: 0) { [weak self] receiver, arguments in
                 guard let self else { return .string("data:,") }
                 let node = try canvas(receiver)
                 let id = ObjectIdentifier(node)
-                let existing = contexts[id]?.hostState as? CanvasContext
+                let existing = contexts[id]?.hostState as? any CanvasBackingContext
                 if existing?.originClean == false {
                     throw JSHostException("SecurityError", "Canvas bitmap is not origin-clean")
                 }
@@ -891,9 +962,16 @@ final class CanvasBindings {
                 {
                     quality = q
                 }
-                guard let bitmap = existing?.bitmap ?? CanvasBitmap(width: size.width, height: size.height),
-                    let encoded = bitmap.encoded(mimeType: mimeType, quality: quality)
-                else { return .string("data:,") }
+                let encoded: (mimeType: String, data: Data)?
+                if let image = existing?.snapshotImage() {
+                    encoded = CanvasBitmap.encode(image, mimeType: mimeType, quality: quality)
+                } else {
+                    encoded = CanvasBitmap(width: size.width, height: size.height)?.encoded(
+                        mimeType: mimeType,
+                        quality: quality
+                    )
+                }
+                guard let encoded else { return .string("data:,") }
                 return .string("data:\(encoded.mimeType);base64,\(encoded.data.base64EncodedString())")
             }
         }
@@ -910,35 +988,33 @@ final class CanvasBindings {
     func visitCachedContext(for node: Node, alongside owner: JSObject, in graph: inout JSReferenceGraph) {
         if let context = contexts[ObjectIdentifier(node)] {
             graph.visitCached(context, alongside: owner)
-            if let state = context.hostState as? CanvasContext {
-                func visit(_ drawing: CanvasDrawingState) {
-                    if let fill = drawing.fillStyle.patternObject {
-                        graph.visitCached(fill, alongside: context)
-                    }
-                    if let stroke = drawing.strokeStyle.patternObject {
-                        graph.visitCached(stroke, alongside: context)
-                    }
-                }
-                visit(state.state)
-                for saved in state.stack { visit(saved) }
+            if let state = context.hostState as? any CanvasBackingContext {
+                state.visitReferences(contextObject: context, in: &graph)
             }
         }
     }
 
     func forget(_ node: Node) {
-        (contexts.removeValue(forKey: ObjectIdentifier(node))?.hostState as? CanvasContext)?.close()
+        (contexts.removeValue(forKey: ObjectIdentifier(node))?.hostState as? any CanvasBackingContext)?
+            .close()
     }
 
     func image(for node: Node) -> CGImage? {
-        (contexts[ObjectIdentifier(node)]?.hostState as? CanvasContext)?.bitmap?.image
+        (contexts[ObjectIdentifier(node)]?.hostState as? any CanvasBackingContext)?.snapshotImage()
+    }
+
+    func didPresentFrame() {
+        for context in contexts.values {
+            (context.hostState as? any CanvasBackingContext)?.didPresentFrame()
+        }
     }
 
     func snapshot(for node: Node) -> (image: CGImage, originClean: Bool)? {
         let natural = CanvasDimensions(node)
         guard natural.width > 0, natural.height > 0 else { return nil }
-        let source = contexts[ObjectIdentifier(node)]?.hostState as? CanvasContext
+        let source = contexts[ObjectIdentifier(node)]?.hostState as? any CanvasBackingContext
         let clean = source?.originClean ?? true
-        if let cgImage = source?.bitmap?.image {
+        if let cgImage = source?.snapshotImage() {
             return (cgImage, clean)
         }
         guard let space = CGColorSpace(name: CGColorSpace.sRGB),
@@ -966,7 +1042,9 @@ final class CanvasBindings {
     }
 
     func close() {
-        for context in contexts.values { (context.hostState as? CanvasContext)?.close() }
+        for context in contexts.values {
+            (context.hostState as? any CanvasBackingContext)?.close()
+        }
         contexts.removeAll()
     }
 
@@ -1124,9 +1202,10 @@ final class CanvasBindings {
             guard natural.width > 0, natural.height > 0 else {
                 throw JSHostException("InvalidStateError", "Empty source canvas")
             }
-            guard let source = contexts[ObjectIdentifier(node)]?.hostState as? CanvasContext else { return }
+            guard let source = contexts[ObjectIdentifier(node)]?.hostState as? any CanvasBackingContext
+            else { return }
             clean = source.originClean
-            image = source.bitmap?.image
+            image = source.snapshotImage()
         } else if let node {
             guard let selection = bridge.imageRequests.selection(for: node) else { return }
             if selection.state == .broken {

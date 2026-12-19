@@ -33,6 +33,7 @@ final class EventInterfaces {
     private let wasClean = EventAttribute("wasClean")
     private let rejectionPromise = EventAttribute("promise")
     private let rejectionReason = EventAttribute("reason")
+    private let webGLStatusMessage = EventAttribute("statusMessage")
     private let promiseResolve: Result<(constructor: JSValue, resolve: JSCallback), Error>
     private let wrappers = NSMapTable<DOMEvent, JSObject>(
         keyOptions: [.weakMemory, .objectPointerPersonality],
@@ -77,6 +78,7 @@ final class EventInterfaces {
     private lazy var animationPrototype = installEvent("AnimationEvent")
     private lazy var transitionPrototype = installEvent("TransitionEvent")
     private lazy var animationPlaybackPrototype = installEvent("AnimationPlaybackEvent")
+    private lazy var webGLContextPrototype = installEvent("WebGLContextEvent")
     private(set) lazy var targetPrototype = installTarget()
     private(set) lazy var signalPrototype = ScriptAbortSignal.install(in: context, events: self)
     private(set) lazy var listeners = ScriptEventListeners(context: context) {
@@ -144,6 +146,7 @@ final class EventInterfaces {
             _ = animationPrototype
             _ = transitionPrototype
             _ = animationPlaybackPrototype
+            _ = webGLContextPrototype
         }
     }
 
@@ -407,6 +410,20 @@ final class EventInterfaces {
         try dispatch(event, on: receiver, prototype: animationPlaybackPrototype)
     }
 
+    @discardableResult
+    func dispatchWebGLContextEvent(
+        _ type: String,
+        on receiver: JSObject,
+        statusMessage: String = "",
+        cancelable: Bool = false
+    ) throws -> Bool {
+        let event = DOMEvent(type: type, bubbles: false, cancelable: cancelable)
+        try dispatch(event, on: receiver, prototype: webGLContextPrototype) { object in
+            webGLStatusMessage.slot[object] = .string(statusMessage)
+        }
+        return !event.defaultPrevented
+    }
+
     private static func progress(_ object: JSObject, computable: Bool, loaded: Double, total: Double) {
         object.defineAccessor("lengthComputable") { .boolean(computable) }
         object.defineAccessor("loaded") { .number(loaded) }
@@ -644,6 +661,9 @@ final class EventInterfaces {
                     timelineTime: nullableTime("timelineTime")
                 )
             }
+            if name == "WebGLContextEvent" {
+                webGLStatusMessage.slot[object] = .string(try context.eventString(member("statusMessage")))
+            }
             bind(object, to: event)
         }
         if ui {
@@ -729,6 +749,10 @@ final class EventInterfaces {
         if name == "PromiseRejectionEvent" {
             rejectionPromise.install(on: interface)
             rejectionReason.install(on: interface)
+            return interface.prototype
+        }
+        if name == "WebGLContextEvent" {
+            webGLStatusMessage.install(on: interface)
             return interface.prototype
         }
         interface.method("init" + name, length: 1) {
