@@ -18,6 +18,7 @@ final class EventInterfaces {
     private let detail = JSHostSlot("detail")
     private let timeStamp = JSHostSlot("timeStamp")
     private let target = JSHostSlot("target")
+    let controllerSignalSlot = JSHostSlot("signal")
     private let messageFields: MessageEventFields
     private(set) lazy var ports = MessagePorts(context: context, events: self)
     private let uiFields = UIEventFields()

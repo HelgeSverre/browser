@@ -56,6 +56,7 @@ enum WebGlobals {
         }
         TextEncodingStreams.install(in: context)
         ScriptAbortSignal.installTimeout(in: context, events: events, timers: timers)
+        ScriptScheduler.install(in: context, events: events, timers: timers)
         ScriptFileReader.install(in: context, events: events, timers: timers, isWindow: isWindow)
         ImageBitmap.install(in: context)
         timers.install(in: context)

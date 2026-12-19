@@ -31,6 +31,7 @@ final class ScriptTimers {
     }
 
     let now: @Sendable () -> ContinuousClock.Instant
+    var scheduler: ScriptScheduler?
     private var pending: [Entry] = []
     private var nextID: Int32 = 1
     private var runningID: Int32?
@@ -43,7 +44,14 @@ final class ScriptTimers {
     var nextDeadline: ContinuousClock.Instant? {
         // A native timeout may have lost its last observer since it was queued.
         while pending.last?.lostOwner == true { pending.removeLast() }
-        return pending.last?.deadline
+        let timer = pending.last?.deadline
+        let task = scheduler?.nextDeadline
+        switch (timer, task) {
+        case (let a?, let b?): return min(a, b)
+        case (let a?, nil): return a
+        case (nil, let b?): return b
+        case (nil, nil): return nil
+        }
     }
     var isDue: Bool { nextDeadline.map { $0 <= now() } ?? false }
 
@@ -78,10 +86,21 @@ final class ScriptTimers {
     func cancelAll() {
         pending.removeAll()
         runningID = nil
+        scheduler?.cancelAll()
     }
 
     func runNext(in context: JSContext) throws {
-        guard isDue, let entry = pending.popLast() else { return }
+        let currentTime = now()
+        let timerDeadline = pending.last?.deadline
+        let taskDeadline = scheduler?.nextDeadline
+        let timerDue = timerDeadline.map { $0 <= currentTime } ?? false
+        let taskDue = taskDeadline.map { $0 <= currentTime } ?? false
+        guard timerDue || taskDue else { return }
+        if let scheduler, taskDue, !timerDue || (taskDeadline.map { $0 <= timerDeadline! } ?? true) {
+            try scheduler.runNext(in: context, now: currentTime)
+            return
+        }
+        guard timerDue, let entry = pending.popLast() else { return }
         let task: Timer
         switch entry.action {
         case .timer(let timer): task = timer
