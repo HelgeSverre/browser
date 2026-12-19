@@ -281,6 +281,7 @@ extension ScriptBridge {
         installShadowHost(on: prototype)
         installElementSelectors(on: prototype)
         installClientRects(on: prototype)
+        installScrollIntoView(on: prototype)
         installAdjacentInsertion(on: prototype)
         installPointerCapture(on: prototype)
         prototype.method("animate", length: 1) { [weak self] receiver, arguments in
@@ -363,6 +364,67 @@ extension ScriptBridge {
         prototype.getter("localName") { [weak self] receiver in
             guard let self else { return .undefined }
             return .string(try wrappedElement(from: receiver).tag)
+        }
+    }
+
+    private func installScrollIntoView(on prototype: JSHostInterface) {
+        prototype.method("scrollIntoView", length: 0) { [weak self] receiver, arguments in
+            guard let self else { return .undefined }
+            let element = try wrappedElement(from: receiver)
+            var block: ClientGeometry.ScrollLogicalPosition = .start
+            var inline: ClientGeometry.ScrollLogicalPosition = .nearest
+            if let arg = arguments.first {
+                switch arg {
+                case .undefined, .null:
+                    break
+                case .object:
+                    // Web IDL dictionary members converted in lexicographic order.
+                    let behaviorValue = try context.property("behavior", of: arg)
+                    if case .undefined = behaviorValue {
+                    } else {
+                        switch try context.string(behaviorValue) {
+                        case "auto", "instant", "smooth": break
+                        default: throw JSError.type("Invalid scroll behavior")
+                        }
+                    }
+                    let blockValue = try context.property("block", of: arg)
+                    if case .undefined = blockValue {
+                    } else {
+                        guard
+                            let parsed = ClientGeometry.ScrollLogicalPosition(
+                                rawValue: try context.string(blockValue)
+                            )
+                        else {
+                            throw JSError.type("Invalid scrollIntoView block position")
+                        }
+                        block = parsed
+                    }
+                    let inlineValue = try context.property("inline", of: arg)
+                    if case .undefined = inlineValue {
+                    } else {
+                        guard
+                            let parsed = ClientGeometry.ScrollLogicalPosition(
+                                rawValue: try context.string(inlineValue)
+                            )
+                        else {
+                            throw JSError.type("Invalid scrollIntoView inline position")
+                        }
+                        inline = parsed
+                    }
+                default:
+                    block = arg.isTruthy ? .start : .end
+                }
+            }
+            guard element.root(composed: true) === document else { return .undefined }
+            if clientGeometry?.scrollIntoView(
+                element,
+                block: block,
+                inline: inline,
+                computedStyle: computedStyle
+            ) == true {
+                scrollChanged = true
+            }
+            return .undefined
         }
     }
 

@@ -20,6 +20,7 @@ final class ClientGeometry {
     private var textChange: (parent: Node, previous: [Node])?
     private(set) var viewport: LayoutViewport?
     private var boxes: [ObjectIdentifier: ClientBox]?
+    private var cachedHitRegions: [HitRegion]?
     var didScroll: ((Node?) -> Void)?
     private var requestedScroll: Double?
     weak var resizeObservers: ResizeObservers?
@@ -50,6 +51,7 @@ final class ClientGeometry {
         self.layout = layout
         self.viewport = viewport
         boxes = nil
+        cachedHitRegions = nil
         if let previous, previous != viewport.scroll { didScroll?(nil) }
         resizeObservers?.presented(layout)
     }
@@ -57,6 +59,7 @@ final class ClientGeometry {
     func invalidate(changingChildrenOf parent: Node? = nil, previous: [Node]? = nil) {
         layout = nil
         boxes = nil
+        cachedHitRegions = nil
         resizeObservers?.invalidated = true
         // Only a provisional layout can be reflowed in place. Remember the
         // original children across textContent writes and detached insertions.
@@ -92,6 +95,7 @@ final class ClientGeometry {
         guard let layout else { return nil }
         if layout.refreshImages(images, provider: provider) {
             boxes = nil
+            cachedHitRegions = nil
             resizeObservers?.invalidated = true
         }
         return ObjectIdentifier(layout)
@@ -132,6 +136,7 @@ final class ClientGeometry {
         // until a style change, resize or real paint replaces it.
         measurement = rebuild(viewport)
         boxes = nil
+        cachedHitRegions = nil
         return measurement
     }
 
@@ -150,6 +155,7 @@ final class ClientGeometry {
 
     func elementDidScroll(_ node: Node) {
         boxes = nil
+        cachedHitRegions = nil
         didScroll?(node)
     }
 
@@ -159,7 +165,192 @@ final class ClientGeometry {
         point[keyPath: axis] = value
         if box.scrollsViewport { return scrollViewport(to: point.y) }
         if !value.isFinite { point[keyPath: axis] = 0 }
-        return layout.scroll(box, to: point)
+        let changed = layout.scroll(box, to: point)
+        if changed {
+            boxes = nil
+            cachedHitRegions = nil
+        }
+        return changed
+    }
+
+    private func hitRegions() -> [HitRegion]? {
+        guard let viewport, let layout = currentLayout() else { return nil }
+        if let cachedHitRegions { return cachedHitRegions }
+        let savedPresent = layout.didPresent
+        let savedObserver = layout.paintObserver
+        layout.didPresent = nil
+        layout.paintObserver = nil
+        defer {
+            layout.didPresent = savedPresent
+            layout.paintObserver = savedObserver
+        }
+        let regions = layout.paint(scroll: viewport.scroll).hitRegions
+        cachedHitRegions = regions
+        return regions
+    }
+
+    /// CSSOM View §5 hit-testing in viewport CSS coordinates, retargeted to `scope`.
+    func elements(at point: CGPoint, in document: Node, retargetTo scope: Node) -> [Node] {
+        guard let viewport,
+            point.x.isFinite, point.y.isFinite,
+            point.x >= 0, point.y >= 0,
+            point.x < viewport.size.width, point.y < viewport.size.height,
+            let regions = hitRegions()
+        else { return [] }
+
+        var nodesByID: [ObjectIdentifier: Node] = [:]
+        for node in document.flatTreeDescendants where node.isElement {
+            nodesByID[ObjectIdentifier(node)] = node
+        }
+
+        var result: [Node] = []
+        var seen = Set<ObjectIdentifier>()
+        for region in regions.reversed() where region.contains(point) {
+            guard let node = nodesByID[region.nodeID] else { continue }
+            let target = node.retargeted(against: scope)
+            if seen.insert(ObjectIdentifier(target)).inserted {
+                result.append(target)
+            }
+        }
+        if let rootElement = document.firstElementChild,
+            seen.insert(ObjectIdentifier(rootElement)).inserted
+        {
+            result.append(rootElement)
+        }
+        return result
+    }
+
+    func element(at point: CGPoint, in document: Node, retargetTo scope: Node) -> Node? {
+        elements(at: point, in: document, retargetTo: scope).first
+    }
+
+    enum ScrollLogicalPosition: String {
+        case start, center, end, nearest
+    }
+
+    /// CSSOM View §6 scroll an element into view across scrollable ancestors and the viewport.
+    @discardableResult
+    func scrollIntoView(
+        _ node: Node,
+        block: ScrollLogicalPosition,
+        inline: ScrollLogicalPosition,
+        computedStyle: (Node, String?) -> [String: String]
+    ) -> Bool {
+        guard let viewport, let targetBox = box(for: node) else { return false }
+        let nonEmpty = targetBox.rects.reduce(CGRect.null) { $1.isEmpty ? $0 : $0.union($1) }
+        guard let initialRect = nonEmpty.isNull ? targetBox.rects.first : nonEmpty else { return false }
+
+        var targetRect = initialRect
+        var scrolled = false
+        var stoppedByFixed = computedStyle(node, nil)["position"] == "fixed"
+
+        var ancestor = node.flatTreeParent
+        while !stoppedByFixed, let current = ancestor {
+            if current.isElement, let ancestorBox = box(for: current) {
+                if !ancestorBox.scrollsViewport,
+                    let outerRect = ancestorBox.rects.first
+                {
+                    let canScrollX = ancestorBox.scrollSize.width > ancestorBox.size.width
+                    let canScrollY = ancestorBox.scrollSize.height > ancestorBox.size.height
+                    let insetX =
+                        ancestorBox.size.width > 0 && ancestorBox.size.width <= outerRect.width
+                        ? (outerRect.width - ancestorBox.size.width) * 0.5 : 0
+                    let insetY =
+                        ancestorBox.size.height > 0 && ancestorBox.size.height <= outerRect.height
+                        ? (outerRect.height - ancestorBox.size.height) * 0.5 : 0
+                    let containerRect = outerRect.insetBy(dx: insetX, dy: insetY)
+
+                    let prevOffset = ancestorBox.scrollOffset
+                    var appliedX: CGFloat = 0
+                    var appliedY: CGFloat = 0
+                    if canScrollX {
+                        let dx = Self.scrollAxisDelta(
+                            targetStart: targetRect.minX,
+                            targetEnd: targetRect.maxX,
+                            containerStart: containerRect.minX,
+                            containerEnd: containerRect.maxX,
+                            alignment: inline
+                        )
+                        if dx != 0, scroll(current, axis: \.x, to: prevOffset.x + dx) {
+                            scrolled = true
+                            let nextOffset = box(for: current)?.scrollOffset.x ?? prevOffset.x
+                            appliedX = nextOffset - prevOffset.x
+                        }
+                    }
+                    if canScrollY {
+                        let dy = Self.scrollAxisDelta(
+                            targetStart: targetRect.minY,
+                            targetEnd: targetRect.maxY,
+                            containerStart: containerRect.minY,
+                            containerEnd: containerRect.maxY,
+                            alignment: block
+                        )
+                        if dy != 0, scroll(current, axis: \.y, to: prevOffset.y + dy) {
+                            scrolled = true
+                            let nextOffset = box(for: current)?.scrollOffset.y ?? prevOffset.y
+                            appliedY = nextOffset - prevOffset.y
+                        }
+                    }
+                    if appliedX != 0 || appliedY != 0 {
+                        targetRect = targetRect.offsetBy(dx: -appliedX, dy: -appliedY)
+                    }
+                }
+                if computedStyle(current, nil)["position"] == "fixed" {
+                    stoppedByFixed = true
+                }
+            }
+            ancestor = current.flatTreeParent
+        }
+
+        if !stoppedByFixed {
+            let dy = Self.scrollAxisDelta(
+                targetStart: targetRect.minY,
+                targetEnd: targetRect.maxY,
+                containerStart: 0,
+                containerEnd: viewport.size.height,
+                alignment: block
+            )
+            if dy != 0, scrollViewport(to: viewport.scroll + dy) {
+                scrolled = true
+            }
+        }
+        return scrolled
+    }
+
+    private static func scrollAxisDelta(
+        targetStart: CGFloat,
+        targetEnd: CGFloat,
+        containerStart: CGFloat,
+        containerEnd: CGFloat,
+        alignment: ScrollLogicalPosition
+    ) -> CGFloat {
+        switch alignment {
+        case .start:
+            return targetStart - containerStart
+        case .end:
+            return targetEnd - containerEnd
+        case .center:
+            return (targetStart + targetEnd) / 2 - (containerStart + containerEnd) / 2
+        case .nearest:
+            let startDelta = targetStart - containerStart
+            let endDelta = targetEnd - containerEnd
+            if (startDelta < 0 && endDelta > 0) || (startDelta > 0 && endDelta < 0) {
+                return 0
+            }
+            let targetSize = targetEnd - targetStart
+            let containerSize = containerEnd - containerStart
+            if (startDelta < 0 && targetSize <= containerSize)
+                || (endDelta > 0 && targetSize > containerSize)
+            {
+                return startDelta
+            }
+            if (endDelta > 0 && targetSize <= containerSize)
+                || (startDelta < 0 && targetSize > containerSize)
+            {
+                return endDelta
+            }
+            return 0
+        }
     }
 
     func scrollViewport(to value: Double) -> Bool {
@@ -194,6 +385,7 @@ final class ClientGeometry {
             scrollbarStyle: viewport.scrollbarStyle
         )
         boxes = nil
+        cachedHitRegions = nil
     }
 
     func takeRequestedScroll() -> Double? {

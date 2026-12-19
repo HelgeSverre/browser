@@ -118,5 +118,6 @@ extension ScriptBridge {
             try insertChildren([fragment], into: root, at: .replaceAll)
             return .undefined
         }
+        installHitTesting(on: prototype, shadow: true)
     }
 }
