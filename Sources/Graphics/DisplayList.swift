@@ -283,6 +283,36 @@ package enum FilterOperation: Equatable, Sendable {
     /// Drop shadow with offset and Gaussian standard deviation in CSS pixels,
     /// and unpremultiplied sRGB color.
     case dropShadow(offset: CGSize, blur: Double, color: Color)
+    /// Replaces the surface with the shadows cast by its alpha, the first
+    /// shadow on top, as a CSS `text-shadow` list paints them. Unlike
+    /// consecutive drop shadows, no shadow casts another.
+    case shadows([CastShadow])
+
+    /// The shadows this operation casts beneath its input.
+    package var castShadows: [CastShadow] {
+        switch self {
+        case .dropShadow(let offset, let blur, let color):
+            return [CastShadow(offset: offset, blur: blur, color: color)]
+        case .shadows(let shadows):
+            return shadows
+        case .colorMatrix, .blur:
+            return []
+        }
+    }
+}
+
+/// One shadow with an offset and Gaussian standard deviation in CSS pixels,
+/// and an unpremultiplied sRGB color.
+package struct CastShadow: Equatable, Sendable {
+    package var offset: CGSize
+    package var blur: Double
+    package var color: Color
+
+    package init(offset: CGSize, blur: Double, color: Color) {
+        self.offset = offset
+        self.blur = blur
+        self.color = color
+    }
 }
 
 /// Apply each filter operation in order on the isolated surface, then composite at the group opacity.
@@ -312,11 +342,39 @@ public struct GroupEffects: Sendable {
         mask != nil || !transform.isIdentity || transformEffect != nil || preserves3D || hidesBackface
     }
 
+    /// The group paints only shadows cast by its commands, never the commands.
+    package var paintsOnlyShadows: Bool {
+        guard case .shadows = filters.last else { return false }
+        return true
+    }
+
+    /// When the group paints only unblurred shadows with no transform, mask, or
+    /// group opacity, and each shadow can paint directly without an isolated
+    /// surface (opaque or cast by a single command), returns those shadows in
+    /// paint order (back-to-front).
+    package func directShadows(for commands: [DrawCommand]) -> [CastShadow]? {
+        guard opacity >= 1, !needsRasterization,
+            filters.count == 1, case .shadows(let shadows) = filters[0],
+            !shadows.isEmpty,
+            commands.allSatisfy({
+                switch $0 {
+                case .text, .fill: return true
+                default: return false
+                }
+            }),
+            shadows.allSatisfy({ shadow in
+                shadow.blur == 0 && (shadow.color.w >= 1 || commands.count == 1)
+            })
+        else { return nil }
+        return shadows.reversed()
+    }
+
     package var hasSpatialFilters: Bool {
         filters.contains { operation in
             switch operation {
             case .blur(let radius): return radius > 0
             case .dropShadow: return true
+            case .shadows(let shadows): return !shadows.isEmpty
             case .colorMatrix: return false
             }
         }
@@ -372,19 +430,23 @@ public struct GroupEffects: Sendable {
             return isFiniteRect(expanded) ? expanded : bounds
         case .blur:
             return bounds
-        case .dropShadow(let offset, let blur, let color):
-            guard color.w > 0,
-                let dx = clampedOffset(offset.width, scale: scale),
-                let dy = clampedOffset(offset.height, scale: scale)
-            else { return bounds }
-            let margin = clampedMargin(blur, scale: scale)
-            let shadow =
-                bounds
-                .offsetBy(dx: dx, dy: dy)
-                .insetBy(dx: -margin, dy: -margin)
-            guard isFiniteRect(shadow) else { return bounds }
-            let combined = bounds.union(shadow)
-            return isFiniteRect(combined) ? combined : bounds
+        case .dropShadow, .shadows:
+            var combined = bounds
+            for shadow in filter.castShadows {
+                guard shadow.color.w > 0,
+                    let dx = clampedOffset(shadow.offset.width, scale: scale),
+                    let dy = clampedOffset(shadow.offset.height, scale: scale)
+                else { continue }
+                let margin = clampedMargin(shadow.blur, scale: scale)
+                let cast =
+                    bounds
+                    .offsetBy(dx: dx, dy: dy)
+                    .insetBy(dx: -margin, dy: -margin)
+                guard isFiniteRect(cast) else { continue }
+                let union = combined.union(cast)
+                if isFiniteRect(union) { combined = union }
+            }
+            return combined
         }
     }
 
@@ -404,21 +466,25 @@ public struct GroupEffects: Sendable {
             return isFiniteRect(expanded) ? expanded : output
         case .blur:
             return output
-        case .dropShadow(let offset, let blur, let color):
-            guard color.w > 0,
-                let dx = clampedOffset(offset.width, scale: scale),
-                let dy = clampedOffset(offset.height, scale: scale)
-            else { return output }
-            let margin = clampedMargin(blur, scale: scale)
-            let extraX: Double = dx.rounded() == dx ? 0 : 1
-            let extraY: Double = dy.rounded() == dy ? 0 : 1
-            let shadowNeeded =
-                output
-                .offsetBy(dx: -dx, dy: -dy)
-                .insetBy(dx: -(margin + extraX), dy: -(margin + extraY))
-            guard isFiniteRect(shadowNeeded) else { return output }
-            let combined = output.union(shadowNeeded)
-            return isFiniteRect(combined) ? combined : output
+        case .dropShadow, .shadows:
+            var combined = output
+            for shadow in filter.castShadows {
+                guard shadow.color.w > 0,
+                    let dx = clampedOffset(shadow.offset.width, scale: scale),
+                    let dy = clampedOffset(shadow.offset.height, scale: scale)
+                else { continue }
+                let margin = clampedMargin(shadow.blur, scale: scale)
+                let extraX: Double = dx.rounded() == dx ? 0 : 1
+                let extraY: Double = dy.rounded() == dy ? 0 : 1
+                let shadowNeeded =
+                    output
+                    .offsetBy(dx: -dx, dy: -dy)
+                    .insetBy(dx: -(margin + extraX), dy: -(margin + extraY))
+                guard isFiniteRect(shadowNeeded) else { continue }
+                let union = combined.union(shadowNeeded)
+                if isFiniteRect(union) { combined = union }
+            }
+            return combined
         }
     }
 
@@ -509,11 +575,11 @@ public struct GroupEffects: Sendable {
                 if Self.isFiniteRect(stageOutput) {
                     required = required.union(stageOutput)
                 }
-                if case .dropShadow(let offset, let blur, let color) = filters[index], color.w > 0, blur > 0,
-                    let dx = Self.clampedOffset(offset.width, scale: scale),
-                    let dy = Self.clampedOffset(offset.height, scale: scale)
-                {
-                    let margin = Self.clampedMargin(blur, scale: scale)
+                for shadow in filters[index].castShadows where shadow.color.w > 0 && shadow.blur > 0 {
+                    guard let dx = Self.clampedOffset(shadow.offset.width, scale: scale),
+                        let dy = Self.clampedOffset(shadow.offset.height, scale: scale)
+                    else { continue }
+                    let margin = Self.clampedMargin(shadow.blur, scale: scale)
                     let extraX = dx.rounded() == dx ? 0.0 : 1.0
                     let extraY = dy.rounded() == dy ? 0.0 : 1.0
                     let blurredInput = forward[index].insetBy(dx: -margin, dy: -margin)
@@ -744,6 +810,26 @@ extension DrawCommand {
                 commands: commands.map { $0.offset(point, snappingFillYTo: scale) }
             )
         case .restore: return .restore
+        }
+    }
+
+    /// Offsets and recolors a silhouette command (`.text` or `.fill`) to paint
+    /// an unblurred shadow directly onto the destination surface.
+    package func asShadow(_ shadow: CastShadow) -> DrawCommand {
+        let delta = CGPoint(x: shadow.offset.width, y: shadow.offset.height)
+        switch self {
+        case .text(let text, let font, _, let origin, let spacing):
+            return .text(
+                text,
+                font,
+                shadow.color,
+                origin: CGPoint(x: origin.x + delta.x, y: origin.y + delta.y),
+                spacing: spacing
+            )
+        case .fill(let rect, _, let radii):
+            return .fill(rect.offsetBy(dx: delta.x, dy: delta.y), shadow.color, radii: radii)
+        default:
+            return self.offset(delta)
         }
     }
 }

@@ -482,4 +482,80 @@ struct ClipAndFilterRenderingTests {
         // Center red-over-white alpha ~0.147 -> green/blue ~217 (not collapsed to ~249).
         #expect(center[0] == 255 && center[1] < 230 && center[1] > 190)
     }
+
+    @Test(
+        "text-shadow paints glyph-shaped shadows beneath the text, first shadow on top",
+        arguments: [false, true]
+    )
+    func textShadowPaintsGlyphShapesBeneathText(metal: Bool) throws {
+        if metal && MTLCreateSystemDefaultDevice() == nil { return }
+        let size = CGSize(width: 60, height: 200)
+        func text(_ style: String) throws -> [UInt8] {
+            try rgbaBytes(
+                render(
+                    "<p>H</p>",
+                    css: """
+                        body { margin: 0; background: white; }
+                        p { margin: 0; font: 40px/50px Helvetica; \(style) }
+                        """,
+                    size: size,
+                    metal: metal
+                )
+            )
+        }
+        func rows(_ bytes: [UInt8], _ range: Range<Int>) -> ArraySlice<UInt8> {
+            let stride = Int(size.width) * 4
+            return bytes[(range.lowerBound * stride)..<(range.upperBound * stride)]
+        }
+        let plain = try text("color: black")
+        let moved = try text("color: blue; position: relative; top: 60px")
+        let blank = try text("color: transparent")
+
+        // A sharp shadow is the glyph repainted at the offset, below the text.
+        let shadowed = try text("color: black; text-shadow: 0 60px blue")
+        #expect(rows(shadowed, 0..<60) == rows(plain, 0..<60))
+        #expect(rows(shadowed, 60..<120) == rows(moved, 60..<120))
+        #expect(rows(shadowed, 0..<60) != rows(blank, 0..<60))
+
+        // The glyph shape casts the shadow, whatever the text's own alpha.
+        for color in ["transparent", "rgba(0, 0, 0, 0.25)"] {
+            let faint = try text("color: \(color); text-shadow: blue 0 60px")
+            #expect(rows(faint, 60..<120) == rows(moved, 60..<120))
+        }
+
+        // The first shadow is on top, and no shadow casts another.
+        let stacked = try text("color: black; text-shadow: 0 60px blue, 0 60px red, 0 120px green")
+        let solid: [UInt8] = [0, 0, 255, 255]
+        let covered = stride(from: 0, to: moved.count, by: 4).filter { Array(moved[$0..<($0 + 4)]) == solid }
+        #expect(!covered.isEmpty)
+        #expect(covered.allSatisfy { Array(stacked[$0..<($0 + 4)]) == solid })
+        #expect(rows(stacked, 180..<200) == rows(blank, 180..<200))
+        #expect(rows(stacked, 120..<180) != rows(blank, 120..<180))
+
+        // A blur radius softens the shadow beyond the glyph's sharp edges.
+        let blurred = try text("color: black; text-shadow: 0 60px 8px blue")
+        #expect(rows(blurred, 0..<50) == rows(plain, 0..<50))
+        #expect(rows(blurred, 60..<120) != rows(moved, 60..<120))
+        #expect(rows(blurred, 60..<120) != rows(blank, 60..<120))
+
+        // Omitted color defaults to currentcolor; `none` and negative blur cast no shadow.
+        let inheritedColor = try text("color: blue; text-shadow: 0 60px")
+        #expect(rows(inheritedColor, 60..<120) == rows(moved, 60..<120))
+        for ignored in ["none", "0 60px -2px blue", "0 60px 0 4px blue"] {
+            let result = try text("color: black; text-shadow: \(ignored)")
+            #expect(result == plain)
+        }
+
+        // Semi-transparent shadow with text decoration isolates the silhouette
+        // so glyph and underline cast one uniform shadow without double-blending.
+        let underlined = try text(
+            "color: black; text-decoration: underline; text-shadow: 0 60px rgba(0, 0, 255, 0.5)"
+        )
+        #expect(rows(underlined, 60..<120) != rows(blank, 60..<120))
+        let maxBlueShadowAlpha =
+            stride(from: 60 * Int(size.width) * 4, to: 120 * Int(size.width) * 4, by: 4)
+            .map { 255 - Int(underlined[$0]) }
+            .max() ?? 0
+        #expect(maxBlueShadowAlpha > 110 && maxBlueShadowAlpha < 140)
+    }
 }

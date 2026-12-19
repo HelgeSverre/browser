@@ -1333,7 +1333,7 @@ extension Array where Element == DrawCommand {
         for index in indices {
             switch self[last ? count - index - 1 : index] {
             case .text(_, _, _, let point, _): return point.y
-            case .group(_, _, let children):
+            case .group(_, let effects, let children) where !effects.paintsOnlyShadows:
                 if let baseline = children.textBaseline(last: last) { return baseline }
             default: continue
             }
@@ -1974,7 +1974,7 @@ final class Engine {
         "font-family", "font-size", "font-weight", "font-width", "font-style", "color", "letter-spacing",
         "word-spacing", "line-height", "white-space-collapse", "text-wrap-mode", "text-wrap-style",
         "text-transform", "text-decoration", "text-decoration-line", "text-decoration-color",
-        "text-decoration-thickness", "text-underline-offset", "text-underline-position",
+        "text-decoration-thickness", "text-underline-offset", "text-underline-position", "text-shadow",
         "overflow-wrap", "word-break",
         "cursor", "pointer-events", "visibility",
     ]

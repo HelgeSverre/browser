@@ -1031,6 +1031,53 @@ final class GPUCompositor {
                     .intersection(pass.viewport)
                     .integral
                 guard !groupBounds.isEmpty, !groupBounds.isNull else { continue }
+                if let direct = effects.directShadows(for: commands) {
+                    for shadow in direct where shadow.color.w > 0 {
+                        for child in commands {
+                            switch child.asShadow(shadow) {
+                            case .text(let string, let font, let color, let textOrigin, let spacing):
+                                try encodeText(
+                                    string,
+                                    font: font,
+                                    color: color,
+                                    origin: textOrigin,
+                                    spacing: spacing,
+                                    scale: scale,
+                                    clips: clips,
+                                    transparencyLayer: transparencyLayer,
+                                    plainLayer: plainLayer,
+                                    isolated: false,
+                                    context: pass
+                                )
+                            case .fill(let rect, let color, let radii):
+                                let fillBounds = pixelRect(rect, scale: scale)
+                                let scaledRadii = radii.scaled(by: scale)
+                                if batchPipeline != nil {
+                                    enqueueBatchItem(
+                                        fillBounds,
+                                        color: color,
+                                        kind: .fill,
+                                        radii: scaledRadii,
+                                        clips: clips,
+                                        context: pass
+                                    )
+                                } else {
+                                    try encodeItem(
+                                        fillBounds,
+                                        color: color,
+                                        kind: .fill,
+                                        radii: scaledRadii,
+                                        clips: clips,
+                                        context: pass
+                                    )
+                                }
+                            default:
+                                break
+                            }
+                        }
+                    }
+                    continue
+                }
                 if effects.needsRasterization {
                     // Rasterize just this isolated layer. Ancestor clips and
                     // source-over blending remain on the destination pass.
@@ -1776,51 +1823,97 @@ final class GPUCompositor {
             case .blur:
                 break
 
-            case .dropShadow(let offset, let blur, let color):
-                let clampedColor = simd_clamp(color, .zero, SIMD4(repeating: 1))
-                guard clampedColor.w > 0 else { continue }
-                let dx = offset.width * scale
-                let dy = offset.height * scale
-                guard dx.isFinite, dy.isFinite,
-                    abs(dx) <= Double(width) + 1, abs(dy) <= Double(height) + 1
-                else { continue }
-                let destination = try nextTarget()
-                let blurredSource: any MTLTexture
-                let sigma = clampedBlurSigma(radius: blur, scale: scale, width: width, height: height)
-                if sigma > 0 {
-                    let blurred = try scratchTexture(excluding: current, and: destination)
-                    try encodeGaussianBlur(
-                        source: current,
-                        destination: blurred,
-                        scratch: destination,
-                        sigma: sigma,
-                        filterPipelines: pipelines,
-                        commandBuffer: commandBuffer
+            case .dropShadow, .shadows:
+                let shadows = operation.castShadows
+                let replacesSource: Bool
+                if case .shadows = operation { replacesSource = true } else { replacesSource = false }
+                // Every shadow of one operation is cast by the same input,
+                // which ping-pong targets would otherwise overwrite.
+                // `source` is never reused as a ping-pong target, and may have
+                // a different pixel format than filter textures, so only copy
+                // when `current` is already one of our filter textures.
+                var caster = current
+                if current !== source, replacesSource || shadows.count > 1 {
+                    caster = try makeFilterTexture(width: width, height: height)
+                    guard let blit = commandBuffer.makeBlitCommandEncoder() else {
+                        throw RenderingError.commandBufferCreationFailed
+                    }
+                    blit.copy(from: current, to: caster)
+                    blit.endEncoding()
+                }
+                if replacesSource {
+                    // Start from a transparent surface so only the shadows remain.
+                    let cleared = try nextTarget()
+                    guard let encoder = commandBuffer.makeComputeCommandEncoder() else {
+                        throw RenderingError.commandBufferCreationFailed
+                    }
+                    var zero = simd_float4x4()
+                    encoder.setComputePipelineState(pipelines.colorMatrix)
+                    encoder.setTexture(current, index: 0)
+                    encoder.setTexture(cleared, index: 1)
+                    encoder.setBytes(&zero, length: MemoryLayout<simd_float4x4>.stride, index: 0)
+                    dispatch(pipelines.colorMatrix, width: width, height: height, on: encoder)
+                    encoder.endEncoding()
+                    current = cleared
+                }
+                var blurTarget: (any MTLTexture)?
+                for shadow in shadows {
+                    let clampedColor = simd_clamp(shadow.color, .zero, SIMD4(repeating: 1))
+                    guard clampedColor.w > 0 else { continue }
+                    let dx = shadow.offset.width * scale
+                    let dy = shadow.offset.height * scale
+                    guard dx.isFinite, dy.isFinite,
+                        abs(dx) <= Double(width) + 1, abs(dy) <= Double(height) + 1
+                    else { continue }
+                    let destination = try nextTarget()
+                    let blurredSource: any MTLTexture
+                    let sigma = clampedBlurSigma(
+                        radius: shadow.blur,
+                        scale: scale,
+                        width: width,
+                        height: height
                     )
-                    blurredSource = blurred
-                } else {
-                    blurredSource = current
+                    if sigma > 0 {
+                        let blurred: any MTLTexture
+                        if shadows.count > 1 {
+                            blurred = try blurTarget ?? makeFilterTexture(width: width, height: height)
+                            blurTarget = blurred
+                        } else {
+                            blurred = try scratchTexture(excluding: current, and: destination)
+                        }
+                        try encodeGaussianBlur(
+                            source: caster,
+                            destination: blurred,
+                            scratch: destination,
+                            sigma: sigma,
+                            filterPipelines: pipelines,
+                            commandBuffer: commandBuffer
+                        )
+                        blurredSource = blurred
+                    } else {
+                        blurredSource = caster
+                    }
+                    guard let encoder = commandBuffer.makeComputeCommandEncoder() else {
+                        throw RenderingError.commandBufferCreationFailed
+                    }
+                    var uniforms = DropShadowUniforms(
+                        premultipliedColor: SIMD4(
+                            clampedColor.x * clampedColor.w,
+                            clampedColor.y * clampedColor.w,
+                            clampedColor.z * clampedColor.w,
+                            clampedColor.w
+                        ),
+                        offset: SIMD2(Float(dx), Float(dy))
+                    )
+                    encoder.setComputePipelineState(pipelines.dropShadowComposite)
+                    encoder.setTexture(current, index: 0)
+                    encoder.setTexture(blurredSource, index: 1)
+                    encoder.setTexture(destination, index: 2)
+                    encoder.setBytes(&uniforms, length: MemoryLayout<DropShadowUniforms>.stride, index: 0)
+                    dispatch(pipelines.dropShadowComposite, width: width, height: height, on: encoder)
+                    encoder.endEncoding()
+                    current = destination
                 }
-                guard let encoder = commandBuffer.makeComputeCommandEncoder() else {
-                    throw RenderingError.commandBufferCreationFailed
-                }
-                var uniforms = DropShadowUniforms(
-                    premultipliedColor: SIMD4(
-                        clampedColor.x * clampedColor.w,
-                        clampedColor.y * clampedColor.w,
-                        clampedColor.z * clampedColor.w,
-                        clampedColor.w
-                    ),
-                    offset: SIMD2(Float(dx), Float(dy))
-                )
-                encoder.setComputePipelineState(pipelines.dropShadowComposite)
-                encoder.setTexture(current, index: 0)
-                encoder.setTexture(blurredSource, index: 1)
-                encoder.setTexture(destination, index: 2)
-                encoder.setBytes(&uniforms, length: MemoryLayout<DropShadowUniforms>.stride, index: 0)
-                dispatch(pipelines.dropShadowComposite, width: width, height: height, on: encoder)
-                encoder.endEncoding()
-                current = destination
             }
         }
         return current
