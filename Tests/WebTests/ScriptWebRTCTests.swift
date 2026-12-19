@@ -1,10 +1,11 @@
 import Foundation
+import JavaScript
 import Networking
 import Testing
 
 @testable import Web
 
-@Suite("WebRTC value and event interfaces")
+@Suite("WebRTC interfaces")
 struct ScriptWebRTCTests {
     @Test func sessionDescriptionValidatesTypeAndSerializes() async throws {
         let page = Page(
@@ -118,5 +119,466 @@ struct ScriptWebRTCTests {
         try await page.prepare(session: BrowserSession())
         #expect(page.title == "true,true,stun:example.test,true,true,true,true,true,true")
         #expect(page.diagnostics.isEmpty)
+    }
+
+    @Test func peerConnectionValidatesConfigurationAndUpdatesMutableFields() async throws {
+        let page = Page(
+            html: """
+                <script>
+                const errorName = fn => {
+                  try { fn(); return "ok"; } catch (e) { return e instanceof TypeError ? "TypeError" : e.name; }
+                };
+                const pc = new RTCPeerConnection();
+                const def = pc.getConfiguration();
+                const configured = new RTCPeerConnection({
+                  iceServers: [
+                    { urls: "STUN:stun.example.test:3478" },
+                    { urls: ["stuns:[2001:db8::1]:5349", "turn:turn.example.test:3478?transport=tcp"], username: "u", credential: "p" }
+                  ],
+                  iceTransportPolicy: "relay",
+                  bundlePolicy: "max-bundle",
+                  rtcpMuxPolicy: "require",
+                  iceCandidatePoolSize: 4
+                });
+                const cfg = configured.getConfiguration();
+                configured.setConfiguration({
+                  iceServers: [{ urls: "stun:alt.example.test" }],
+                  iceTransportPolicy: "all",
+                  bundlePolicy: "max-bundle",
+                  rtcpMuxPolicy: "require",
+                  iceCandidatePoolSize: 2
+                });
+                const updated = configured.getConfiguration();
+                const checks = [
+                  pc instanceof EventTarget,
+                  pc.signalingState,
+                  pc.iceGatheringState,
+                  pc.iceConnectionState,
+                  pc.connectionState,
+                  pc.localDescription === null && pc.remoteDescription === null && pc.canTrickleIceCandidates === null,
+                  def.iceServers.length === 0 && def.iceTransportPolicy === "all" && def.bundlePolicy === "balanced" && def.rtcpMuxPolicy === "require" && def.iceCandidatePoolSize === 0,
+                  cfg.iceServers.length === 2 && cfg.iceServers[0].urls[0] === "STUN:stun.example.test:3478" && cfg.iceServers[1].username === "u" && cfg.iceCandidatePoolSize === 4,
+                  updated.iceServers.length === 1 && updated.iceTransportPolicy === "all" && updated.iceCandidatePoolSize === 2,
+                  errorName(() => RTCPeerConnection()),
+                  errorName(() => new RTCPeerConnection({ iceTransportPolicy: "invalid" })),
+                  errorName(() => new RTCPeerConnection({ bundlePolicy: "invalid" })),
+                  errorName(() => new RTCPeerConnection({ rtcpMuxPolicy: "negotiate" })),
+                  errorName(() => new RTCPeerConnection({ iceCandidatePoolSize: 256 })),
+                  errorName(() => new RTCPeerConnection({ iceCandidatePoolSize: -1 })),
+                  errorName(() => new RTCPeerConnection({ iceServers: [{}] })),
+                  errorName(() => new RTCPeerConnection({ iceServers: [{ urls: "https://example.test" }] })),
+                  errorName(() => new RTCPeerConnection({ iceServers: [{ urls: "stun://stun.example.test" }] })),
+                  errorName(() => new RTCPeerConnection({ iceServers: [{ urls: "stun:stun.example.test?transport=udp" }] })),
+                  errorName(() => new RTCPeerConnection({ iceServers: [{ urls: "turn:turn.example.test" }] })),
+                  errorName(() => configured.setConfiguration({ bundlePolicy: "balanced" }))
+                ];
+                configured.close();
+                checks.push(errorName(() => configured.setConfiguration({})));
+                pc.close();
+                document.title = checks.join("|");
+                </script>
+                """,
+            url: URL(string: "https://embedder.example.test/")!
+        )
+        defer { page.close() }
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(
+            page.title
+                == "true|stable|new|new|new|true|true|true|true|"
+                + "TypeError|TypeError|TypeError|TypeError|TypeError|TypeError|TypeError|"
+                + "SyntaxError|SyntaxError|SyntaxError|InvalidAccessError|"
+                + "InvalidModificationError|InvalidStateError"
+        )
+    }
+
+    @Test func dataChannelPropertiesValidationNegotiationAndClosing() async throws {
+        let session = BrowserSession()
+        let page = Page(
+            html: """
+                <script>
+                const errorName = fn => {
+                  try { fn(); return "ok"; } catch (e) { return e instanceof TypeError ? "TypeError" : e.name; }
+                };
+                const pc = new RTCPeerConnection();
+                let negotiationCount = 0;
+                pc.onnegotiationneeded = () => { negotiationCount += 1; };
+
+                const dc = pc.createDataChannel("chat", {
+                  ordered: false,
+                  maxRetransmits: 3,
+                  protocol: "json"
+                });
+                const neg = pc.createDataChannel("sync", { negotiated: true, id: 7 });
+                const dcEvent = new RTCDataChannelEvent("datachannel", { channel: dc });
+                const iceErr = new RTCPeerConnectionIceErrorEvent("icecandidateerror", {
+                  errorCode: 701,
+                  address: "192.0.2.1",
+                  port: 3478,
+                  url: "stun:stun.example.test",
+                  errorText: "timeout"
+                });
+
+                dc.bufferedAmountLowThreshold = 1024;
+                dc.binaryType = "blob";
+                dc.binaryType = "invalid";
+
+                let closedFired = 0;
+                dc.onclose = () => { closedFired += 1; };
+
+                const syncChecks = [
+                  dc instanceof RTCDataChannel && dc instanceof EventTarget,
+                  dc.label === "chat" && dc.ordered === false && dc.maxPacketLifeTime === null && dc.maxRetransmits === 3,
+                  dc.protocol === "json" && dc.negotiated === false && dc.id === null,
+                  dc.readyState === "connecting" && dc.bufferedAmount === 0 && dc.bufferedAmountLowThreshold === 1024 && dc.binaryType === "blob",
+                  neg.negotiated === true && neg.id === 7 && neg.binaryType === "arraybuffer",
+                  dcEvent instanceof Event && dcEvent.channel === dc,
+                  iceErr instanceof Event && iceErr.errorCode === 701 && iceErr.address === "192.0.2.1" && iceErr.port === 3478,
+                  errorName(() => new RTCDataChannel()),
+                  errorName(() => dc.send("hello")),
+                  errorName(() => pc.createDataChannel("bad", { maxPacketLifeTime: 10, maxRetransmits: 2 })),
+                  errorName(() => pc.createDataChannel("bad", { negotiated: true })),
+                  errorName(() => pc.createDataChannel("bad", { negotiated: true, id: 7 })),
+                  errorName(() => pc.createDataChannel("bad", { negotiated: true, id: 65535 })),
+                  errorName(() => new RTCDataChannelEvent("datachannel", { channel: {} }))
+                ];
+
+                dc.close();
+                const closingState = dc.readyState;
+
+                setTimeout(() => {
+                  const afterDcClose = [closingState, dc.readyState, closedFired, negotiationCount];
+                  pc.close();
+                  afterDcClose.push(neg.readyState, errorName(() => pc.createDataChannel("late")));
+                  document.title = syncChecks.concat(afterDcClose).join("|");
+                }, 0);
+                </script>
+                """,
+            url: URL(string: "https://embedder.example.test/")!
+        )
+        defer { page.close() }
+        try await page.prepare(session: session)
+        try await drainImports(on: page, session: session)
+        #expect(page.diagnostics.isEmpty)
+        #expect(
+            page.title
+                == "true|true|true|true|true|true|true|"
+                + "TypeError|InvalidStateError|TypeError|TypeError|OperationError|TypeError|TypeError|"
+                + "closing|closed|1|1|closed|InvalidStateError"
+        )
+    }
+
+    @Test func signalingOfferAnswerIceGatheringAndAddIceCandidate() async throws {
+        let session = BrowserSession()
+        let page = Page(
+            html: """
+                <script>
+                (async () => {
+                  const rejectName = async p => {
+                    try { await p; return "ok"; } catch (e) { return e instanceof TypeError ? "TypeError" : e.name; }
+                  };
+                  const pc1 = new RTCPeerConnection();
+                  const pc2 = new RTCPeerConnection();
+                  pc1.createDataChannel("data");
+
+                  const pc1States = [];
+                  const pc1Gathering = [];
+                  const pc1Candidates = [];
+                  pc1.onsignalingstatechange = () => pc1States.push(pc1.signalingState);
+                  pc1.onicegatheringstatechange = () => pc1Gathering.push(pc1.iceGatheringState);
+
+                  const gatheringDone = new Promise(resolve => {
+                    pc1.onicecandidate = event => {
+                      pc1Candidates.push(
+                        (event instanceof RTCPeerConnectionIceEvent) + ":" + event.isTrusted + ":" + (event.candidate === null) + ":" + pc1.iceGatheringState
+                      );
+                      if (event.candidate === null) resolve();
+                    };
+                  });
+
+                  const earlyAnswerErr = await rejectName(pc2.createAnswer());
+                  const earlyCandErr = await rejectName(pc2.addIceCandidate({ candidate: "candidate:1 1 udp 100 192.0.2.1 5000 typ host", sdpMid: "0" }));
+
+                  const offer = await pc1.createOffer();
+                  await pc1.setLocalDescription(offer);
+                  const pendingMatches = pc1.localDescription === pc1.pendingLocalDescription && pc1.currentLocalDescription === null && pc1.localDescription instanceof RTCSessionDescription;
+
+                  await gatheringDone;
+
+                  await pc2.setRemoteDescription(offer);
+                  const trickle = pc2.canTrickleIceCandidates;
+                  const answer = await pc2.createAnswer();
+                  await pc2.setLocalDescription(answer);
+                  await pc1.setRemoteDescription(answer);
+
+                  const stablePromoted =
+                    pc1.signalingState === "stable" &&
+                    pc1.pendingLocalDescription === null &&
+                    pc1.currentLocalDescription !== null &&
+                    pc1.currentRemoteDescription !== null &&
+                    pc2.signalingState === "stable" &&
+                    pc2.currentLocalDescription.type === "answer" &&
+                    pc2.currentRemoteDescription.type === "offer";
+
+                  const addNull = await rejectName(pc1.addIceCandidate(null));
+                  const addEmpty = await rejectName(pc1.addIceCandidate({ candidate: "", sdpMid: "0" }));
+                  const addValid = await rejectName(pc1.addIceCandidate({
+                    candidate: "candidate:1 1 udp 100 192.0.2.1 5000 typ host",
+                    sdpMid: "0"
+                  }));
+                  const addMissingMid = await rejectName(pc1.addIceCandidate({
+                    candidate: "candidate:1 1 udp 100 192.0.2.1 5000 typ host"
+                  }));
+                  const addMalformed = await rejectName(pc1.addIceCandidate({
+                    candidate: "not-a-candidate",
+                    sdpMid: "0"
+                  }));
+
+                  // Implicit setLocalDescription and rollback
+                  await pc1.setLocalDescription();
+                  const implicitState = pc1.signalingState;
+                  await pc1.setLocalDescription({ type: "rollback" });
+                  const afterRollback = pc1.signalingState;
+
+                  // Legacy callback overload on createOffer
+                  const legacyOffer = await new Promise((resolve, reject) => {
+                    pc1.createOffer(resolve, reject);
+                  });
+
+                  // restartIce rotates ICE ufrag
+                  const oldUfrag = offer.sdp.match(/a=ice-ufrag:([^\\r\\n]+)/)?.[1];
+                  pc1.restartIce();
+                  const restartedOffer = await pc1.createOffer();
+                  const newUfrag = restartedOffer.sdp.match(/a=ice-ufrag:([^\\r\\n]+)/)?.[1];
+
+                  pc1.close();
+                  pc2.close();
+
+                  document.title = [
+                    offer.type === "offer" && offer.sdp.includes("v=0") && offer.sdp.includes("m=application"),
+                    answer.type === "answer" && answer.sdp.includes("a=setup:active"),
+                    pendingMatches,
+                    pc1States.join(">"),
+                    pc1Gathering.join(">"),
+                    pc1Candidates.join(";"),
+                    earlyAnswerErr,
+                    earlyCandErr,
+                    trickle,
+                    stablePromoted,
+                    addNull, addEmpty, addValid, addMissingMid, addMalformed,
+                    implicitState, afterRollback,
+                    legacyOffer.type === "offer",
+                    Boolean(oldUfrag && newUfrag && oldUfrag !== newUfrag)
+                  ].join("|");
+                })();
+                </script>
+                """,
+            url: URL(string: "https://embedder.example.test/")!
+        )
+        defer { page.close() }
+        try await page.prepare(session: session)
+        try await drainImports(on: page, session: session)
+        #expect(page.diagnostics.isEmpty)
+        #expect(
+            page.title
+                == "true|true|true|have-local-offer>stable>have-local-offer>stable|gathering>complete|true:true:true:complete|"
+                + "InvalidStateError|InvalidStateError|true|true|"
+                + "ok|ok|ok|TypeError|OperationError|"
+                + "have-local-offer|stable|true|true"
+        )
+    }
+
+    @Test func statsReportCertificatesAndClosedStateRejections() async throws {
+        let session = BrowserSession()
+        let page = Page(
+            html: """
+                <script>
+                (async () => {
+                  const rejectName = async p => {
+                    try { await p; return "ok"; } catch (e) { return e instanceof TypeError ? "TypeError" : e.name; }
+                  };
+                  const cert = await RTCPeerConnection.generateCertificate({ name: "ECDSA", namedCurve: "P-256" });
+                  const fps = cert.getFingerprints();
+                  const badAlgo = await rejectName(RTCPeerConnection.generateCertificate({ name: "UNKNOWN" }));
+                  const badExpires = await rejectName(RTCPeerConnection.generateCertificate({ name: "ECDSA", expires: -1 }));
+
+                  const pc = new RTCPeerConnection({ certificates: [cert] });
+                  const stats = await pc.getStats();
+                  const badStats = await rejectName(pc.getStats({}));
+                  const keys = [...stats.keys()];
+                  let visited = 0;
+                  stats.forEach(() => { visited += 1; });
+
+                  const preClose = [
+                    cert instanceof RTCCertificate && cert.expires > Date.now(),
+                    fps.length === 1 && fps[0].algorithm === "sha-256" && fps[0].value.length === 95,
+                    pc.getConfiguration().certificates[0] === cert,
+                    stats instanceof RTCStatsReport && stats.size === 0 && stats.has("x") === false && stats.get("x") === undefined,
+                    keys.length === 0 && [...stats].length === 0 && visited === 0,
+                    pc.getSenders().length === 0 && pc.getReceivers().length === 0 && pc.getTransceivers().length === 0,
+                    badAlgo,
+                    badExpires,
+                    badStats
+                  ];
+
+                  pc.close();
+                  pc.close(); // idempotent
+
+                  const postClose = [
+                    pc.signalingState,
+                    pc.iceConnectionState,
+                    pc.connectionState,
+                    pc.iceGatheringState,
+                    await rejectName(pc.createOffer()),
+                    await rejectName(pc.createAnswer()),
+                    await rejectName(pc.setLocalDescription()),
+                    await rejectName(pc.setRemoteDescription({ type: "offer", sdp: "v=0\\r\\n" })),
+                    await rejectName(pc.addIceCandidate(null))
+                  ];
+                  document.title = preClose.concat(postClose).join("|");
+                })();
+                </script>
+                """,
+            url: URL(string: "https://embedder.example.test/")!
+        )
+        defer { page.close() }
+        try await page.prepare(session: session)
+        try await drainImports(on: page, session: session)
+        #expect(page.diagnostics.isEmpty)
+        #expect(
+            page.title
+                == "true|true|true|true|true|true|NotSupportedError|TypeError|TypeError|"
+                + "closed|closed|closed|new|"
+                + "InvalidStateError|InvalidStateError|InvalidStateError|InvalidStateError|InvalidStateError"
+        )
+    }
+
+    @Test func webrtcInterfacesAreExposedOnlyInWindowRealmsNotWorkers() async throws {
+        let names = """
+            [
+              "RTCPeerConnection",
+              "RTCDataChannel",
+              "RTCDataChannelEvent",
+              "RTCSessionDescription",
+              "RTCIceCandidate",
+              "RTCPeerConnectionIceEvent",
+              "RTCPeerConnectionIceErrorEvent",
+              "RTCStatsReport",
+              "RTCCertificate"
+            ]
+            """
+        let page = Page(
+            html: "<script>document.title = \(names).map(n => typeof globalThis[n]).join(',');</script>",
+            url: URL(string: "https://embedder.example.test/")!
+        )
+        defer { page.close() }
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(
+            page.title
+                == "function,function,function,function,function,function,function,function,function"
+        )
+
+        let worker = DedicatedWorkerRuntime()
+        defer { worker.terminate() }
+        let workerResult = await worker.run("\(names).map(n => typeof globalThis[n]).join(',')")
+        #expect(
+            workerResult
+                == .value(
+                    "undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined"
+                )
+        )
+    }
+
+    @Test func peerConnectionAndDataChannelReleaseOnCycleCollectionAndPageClose() async throws {
+        // 1. In-realm cycle collection after queued ICE gathering tasks finish.
+        do {
+            let context = JSContext()
+            let events = EventInterfaces(context: context)
+            let timers = ScriptTimers(now: { .now })
+            defer { withExtendedLifetime(events) { context.invalidate() } }
+            DOMException.install(in: context)
+            ScriptWebRTC.install(in: context, events: events, timers: timers)
+            weak var weakPC: JSObject?
+            weak var weakDC: JSObject?
+            context.setHostFunction("track") { args in
+                if case .object(let pc) = args.first { weakPC = pc }
+                if case .object(let dc) = args.dropFirst().first { weakDC = dc }
+                return .undefined
+            }
+            try autoreleasepool {
+                try context.evaluate(
+                    """
+                    let finished = false;
+                    (() => {
+                      const pc = new RTCPeerConnection();
+                      const dc = pc.createDataChannel("loop");
+                      track(pc, dc);
+                      pc.onicecandidate = event => {
+                        if (event.candidate === null && pc.iceGatheringState === "complete") {
+                          finished = true;
+                        }
+                      };
+                      dc.onclose = () => pc.signalingState;
+                      pc.setLocalDescription();
+                    })();
+                    """
+                )
+                try context.performMicrotaskCheckpoint()
+                context.collectCycles()
+                #expect(weakPC != nil)
+                while timers.isDue {
+                    try timers.runNext(in: context)
+                    try context.performMicrotaskCheckpoint()
+                }
+                #expect(try context.evaluate("finished").description == "true")
+            }
+            context.collectCycles()
+            #expect(weakPC == nil)
+            #expect(weakDC == nil)
+        }
+
+        // 2. Page.close() releases active peer connections, channels, descriptions, and pending tasks.
+        weak var weakPagePC: JSObject?
+        weak var weakPageDC: JSObject?
+        weak var weakPageDesc: JSObject?
+        let session = BrowserSession()
+        let page = Page(
+            html: """
+                <script>
+                const pc = new RTCPeerConnection();
+                const dc = pc.createDataChannel("state");
+                pc.onicecandidate = () => pc.signalingState;
+                dc.onclose = () => pc.close();
+                pc.setLocalDescription();
+                window.__rtcRefs = [pc, dc, pc.localDescription];
+                </script>
+                """,
+            url: URL(string: "https://embedder.example.test/")!
+        )
+        try await page.prepare(session: session)
+        #expect(page.diagnostics.isEmpty)
+        autoreleasepool {
+            if let scripts = page.scripts,
+                case .object(let refs) = try? scripts.context.evaluate("window.__rtcRefs")
+            {
+                if case .object(let pc) = try? scripts.context.property("0", of: .object(refs)) {
+                    weakPagePC = pc
+                }
+                if case .object(let dc) = try? scripts.context.property("1", of: .object(refs)) {
+                    weakPageDC = dc
+                }
+                if case .object(let desc) = try? scripts.context.property("2", of: .object(refs)) {
+                    weakPageDesc = desc
+                }
+            }
+            #expect(weakPagePC != nil)
+            #expect(weakPageDC != nil)
+            #expect(weakPageDesc != nil)
+            page.close()
+        }
+        #expect(weakPagePC == nil)
+        #expect(weakPageDC == nil)
+        #expect(weakPageDesc == nil)
     }
 }
