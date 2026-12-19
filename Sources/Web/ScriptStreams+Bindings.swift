@@ -49,11 +49,46 @@ extension JSHostInterface {
 }
 
 enum ScriptStreams {
-    fileprivate static func state<T>(_ value: JSValue) throws -> T {
+    static func state<T>(_ value: JSValue) throws -> T {
         guard case .object(let object) = value, let state = object.hostState as? T else {
             throw JSError.type("Invalid stream receiver")
         }
         return state
+    }
+
+    static func slotValue(_ slot: JSHostSlot, of value: JSValue) throws -> JSValue {
+        try slot.get(value)
+    }
+
+    struct TransformEndpoints {
+        let readPrototype: JSObject
+        let writePrototype: JSObject
+        let controllerPrototype: JSObject
+        let readSlot: JSHostSlot
+        let writeSlot: JSHostSlot
+
+        func attach(
+            to object: JSObject,
+            readable: JSHostSlot,
+            writable: JSHostSlot,
+            arguments: [JSValue],
+            in context: JSContext
+        ) throws {
+            let owner = context.makeHostObject(prototype: controllerPrototype)
+            let stream = try ScriptStream(
+                .transform,
+                controller: owner,
+                arguments: arguments,
+                context: context
+            )
+            let source = context.makeHostObject(prototype: readPrototype)
+            let sink = context.makeHostObject(prototype: writePrototype)
+            readSlot[source] = .object(owner)
+            writeSlot[sink] = .object(owner)
+            readable[object] = .object(source)
+            writable[object] = .object(sink)
+            try stream.start()
+        }
     }
 
     struct Readable {
@@ -117,22 +152,28 @@ enum ScriptStreams {
         let read = installReadable(in: context, endpoint: readSlot, destination: writeSlot)
         let write = installWritable(in: context, endpoint: writeSlot)
         let controller = installController(.transform, in: context)
+        let endpoints = TransformEndpoints(
+            readPrototype: read,
+            writePrototype: write,
+            controllerPrototype: controller,
+            readSlot: readSlot,
+            writeSlot: writeSlot
+        )
         let readable = JSHostSlot("readable")
         let writable = JSHostSlot("writable")
         let pair = context.installHostInterface("TransformStream", length: 0) { [weak context] object, args in
             guard let context else { throw JSError.host("Context closed") }
-            let owner = context.makeHostObject(prototype: controller)
-            let stream = try ScriptStream(.transform, controller: owner, arguments: args, context: context)
-            let source = context.makeHostObject(prototype: read)
-            let sink = context.makeHostObject(prototype: write)
-            readSlot[source] = .object(owner)
-            writeSlot[sink] = .object(owner)
-            readable[object] = .object(source)
-            writable[object] = .object(sink)
-            try stream.start()
+            try endpoints.attach(
+                to: object,
+                readable: readable,
+                writable: writable,
+                arguments: args,
+                in: context
+            )
         }
         pair.getter("readable", readable.get)
         pair.getter("writable", writable.get)
+        ScriptCompressionStreams.install(in: context, endpoints: endpoints)
         return Readable(prototype: read, endpoint: readSlot)
     }
 
