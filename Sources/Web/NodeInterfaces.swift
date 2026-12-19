@@ -206,6 +206,7 @@ struct NodeInterfaces {
                     permissions.install(on: interface, in: bridge, frame: true)
                 case .webHTMLImageElement: bridge.installImagePrototype(interface)
                 case .webHTMLButtonElement: bridge.installButtonPrototype(interface)
+                case .webHTMLDetailsElement: bridge.installDetailsPrototype(interface)
                 case .webHTMLDialogElement: bridge.installDialogPrototype(interface)
                 case .webHTMLInputElement, .webHTMLTextAreaElement:
                     bridge.installInputPrototype(interface, kind: kind)

@@ -474,4 +474,54 @@ import Testing
         #expect(result.frames[ObjectIdentifier(partDiv)]?.size == CGSize(width: 120, height: 35))
         #expect(result.frames[ObjectIdentifier(lightChild)]?.size == CGSize(width: 180, height: 44))
     }
+
+    @Test("Positioned boxes resolve max-content, min-content, and fit-content widths beyond narrow anchors")
+    func positionedIntrinsicWidthKeywordsIgnoreNarrowContainingBlock() throws {
+        let document = HTMLParser.parse(
+            """
+            <div class="anchor">
+              <div id="grid-max" class="menu">
+                <div class="row"><span class="label">First column label</span><span class="meta">100 units</span></div>
+                <div class="row"><span class="label">Second wider column</span><span class="meta">200 units</span></div>
+              </div>
+              <div id="block-max" class="note">Alpha beta gamma delta</div>
+              <div id="block-min" class="narrow">Alpha beta gamma</div>
+              <div id="block-fit" class="fitted">Alpha beta gamma</div>
+            </div>
+            """
+        )
+        let css = """
+            body { margin: 0; font: 12px Menlo, monospace; }
+            .anchor { position: relative; width: 40px; height: 20px; }
+            .menu {
+              position: absolute; right: 0; bottom: 100%;
+              display: grid; gap: 4px; padding: 4px; border: 1px solid #000;
+              width: max-content; min-width: 120px; max-width: 340px;
+            }
+            .row { display: flex; justify-content: space-between; gap: 16px; padding: 4px 8px; }
+            .note { position: absolute; width: max-content; max-width: 340px; }
+            .narrow { position: absolute; width: min-content; }
+            .fitted { position: absolute; width: fit-content; }
+            """
+        let result = LayoutEngine.render(document, css: css, viewport: CGSize(width: 480, height: 240))
+        func frame(_ id: String) throws -> CGRect {
+            let node = try #require(document.descendants.first { $0["id"] == id })
+            return try #require(result.frames[ObjectIdentifier(node)])
+        }
+
+        let gridMax = try frame("grid-max")
+        let blockMax = try frame("block-max")
+        let blockMin = try frame("block-min")
+        let blockFit = try frame("block-fit")
+
+        // max-content on an absolutely positioned grid expands past both the 40px anchor
+        // and the 120px min-width so every flex row stays on a single line.
+        #expect(gridMax.width > 200 && gridMax.width <= 340)
+        // max-content on a positioned block fits all four words on one line.
+        #expect(blockMax.width > 140 && blockMax.width <= 340)
+        // min-content shrinks to the longest word width, far narrower than max-content.
+        #expect(blockMin.width < blockMax.width / 2)
+        // fit-content inside the 40px anchor clamps to max(min-content, 40) < max-content.
+        #expect(blockFit.width >= 40 && blockFit.width < blockMax.width)
+    }
 }

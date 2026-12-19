@@ -529,6 +529,7 @@ final class DocumentInteraction {
             switch node.tag {
             case "a": return self == .enter && node["href"] != nil
             case "button": return true
+            case "summary": return node.isDisclosureSummary
             case "input":
                 switch node["type"]?.lowercased() ?? "text" {
                 case "button", "submit", "reset", "image": return true

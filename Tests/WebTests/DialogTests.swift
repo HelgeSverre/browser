@@ -785,4 +785,94 @@ import Testing
                 ].joined(separator: "|")
         )
     }
+
+    @Test func modalDialogAndBackdropPaintInTopLayerAboveDocumentStackingContexts() async throws {
+        let page = Page(
+            html: """
+                <style>
+                  body { margin: 0; background: rgb(255, 255, 255); }
+                  #blocker {
+                    position: fixed; inset: 0; z-index: 9999;
+                    background: rgb(220, 20, 20);
+                  }
+                  #trap {
+                    position: relative; z-index: 0;
+                    width: 40px; height: 40px; overflow: hidden;
+                    transform: translateX(80px); opacity: 0.25;
+                  }
+                  #d1 {
+                    width: 120px; height: 80px; margin: auto; padding: 0; border: 0;
+                    background: rgb(20, 180, 40);
+                  }
+                  #d1::backdrop { background: rgb(20, 40, 180); }
+                  #d2 {
+                    width: 60px; height: 40px; margin: auto; padding: 0; border: 0;
+                    background: rgb(230, 200, 20);
+                  }
+                  #d2::backdrop { background: transparent; }
+                </style>
+                <div id="trap">
+                  <dialog id="d2"></dialog>
+                  <dialog id="d1"></dialog>
+                </div>
+                <div id="blocker"></div>
+                <script>
+                  document.getElementById("d1").showModal();
+                </script>
+                """,
+            url: origin
+        )
+        defer { page.close() }
+        let session = BrowserSession()
+        let viewport = CGSize(width: 240, height: 160)
+        try await page.prepare(session: session, viewport: LayoutViewport(size: viewport))
+        #expect(page.diagnostics.isEmpty)
+
+        func fillEntry(
+            in commands: [DrawCommand],
+            matching predicate: (Color) -> Bool
+        ) -> (index: Int, rect: CGRect, color: Color)? {
+            for (index, command) in commands.enumerated() {
+                if case .fill(let rect, let color, _) = command, predicate(color) {
+                    return (index, rect, color)
+                }
+            }
+            return nil
+        }
+
+        let firstLayout = page.layout(viewport: viewport)
+        let firstCommands = firstLayout.displayList.commands
+        let blocker = try #require(
+            fillEntry(in: firstCommands) { $0.x > 0.8 && $0.y < 0.2 && $0.z < 0.2 }
+        )
+        let backdrop = try #require(
+            fillEntry(in: firstCommands) { $0.x < 0.2 && $0.y < 0.3 && $0.z > 0.6 }
+        )
+        let d1Fill = try #require(
+            fillEntry(in: firstCommands) { $0.x < 0.2 && $0.y > 0.6 && $0.z < 0.3 }
+        )
+        // Top-layer ::backdrop and modal dialog paint at top level after the z-index:9999 blocker,
+        // unclipped and unshifted by #trap's overflow/transform/opacity.
+        #expect(blocker.index < backdrop.index)
+        #expect(backdrop.index < d1Fill.index)
+        #expect(backdrop.rect == CGRect(origin: .zero, size: viewport))
+        #expect(d1Fill.rect == CGRect(x: 60, y: 40, width: 120, height: 80))
+
+        // Opening d2 (which precedes d1 in DOM order) promotes d2 above d1 in activation order.
+        _ = try await page.evaluateConsole(
+            #"document.getElementById("d2").showModal()"#,
+            in: page.console,
+            session: session
+        )
+        let secondLayout = page.layout(viewport: viewport)
+        let secondCommands = secondLayout.displayList.commands
+        let d1Second = try #require(
+            fillEntry(in: secondCommands) { $0.x < 0.2 && $0.y > 0.6 && $0.z < 0.3 }
+        )
+        let d2Second = try #require(
+            fillEntry(in: secondCommands) { $0.x > 0.8 && $0.y > 0.7 && $0.z < 0.2 }
+        )
+        #expect(d1Second.index < d2Second.index)
+        #expect(d2Second.rect == CGRect(x: 90, y: 60, width: 60, height: 40))
+    }
 }

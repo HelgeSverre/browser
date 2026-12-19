@@ -138,6 +138,7 @@ public final class Node: DOMEventTarget {
     package var selectorStateDidChange: ((_ requiresLayout: Bool) -> Void)?
     package var didAdoptElement: ((Node) -> Void)?
     package var textSelectionDidChange: ((_ control: Node, _ explicit: Bool) -> Void)?
+    package var queueDetailsToggle: ((Node) -> Void)?
     package var focusLabeledControl: ((Node) -> Void)?
     package var submitForm: ((Node, FormSubmissionTrigger) -> Void)?
     package var compilePattern: ((DOMString) -> ((DOMString) -> Bool)?)?
@@ -786,6 +787,12 @@ public final class Node: DOMEventTarget {
             if key == "open", value == nil, isHTMLDialog {
                 clearModalState()
                 dialogState?.previouslyFocused = nil
+            }
+            if key == "open", isHTMLDetails {
+                detailsOpenAttributeChanged(wasOpen: oldValue != nil)
+            }
+            if key == "name", isHTMLDetails, self["open"] != nil {
+                enforceExclusiveDetailsGroup()
             }
             let presenceChanged = oldValue == nil || value == nil
             selectionAttributeChanged(key, presenceChanged: presenceChanged)

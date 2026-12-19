@@ -474,6 +474,8 @@ public class DOMEventTarget {
                 {
                     try associated.click(forwardedFrom: event)
                 }
+            } else if control.tag == "summary" {
+                control.activateDisclosureSummary()
             } else {
                 try control.activateFormButton()
             }

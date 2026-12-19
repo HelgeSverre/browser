@@ -82,6 +82,12 @@ struct PositionedOrder {
             }
             descend(context)
             while let (box, allowStatic) = pending.popLast() {
+                // Top-layer boxes paint after the root stacking context in activation
+                // order, each establishing its own independent stacking context.
+                if box.isTopLayer {
+                    if !box.children.isEmpty { remaining.append(box) }
+                    continue
+                }
                 let level = box.stackLevel(allowStatic: allowStatic)
                 let isolates =
                     box.positioning == .fixed || box["position"] == "sticky"
@@ -275,6 +281,32 @@ private final class PaintPass {
             absoluteClip: HitClip(bounds: canvas),
             observationParent: nil
         )
+        // CSS Position 4 §Top Layer: paint top-layer boxes and their ::backdrop
+        // pseudo-elements after the root stacking context in activation order,
+        // free of any ancestor clips, transforms or effects.
+        for modal in root.node.openModalDialogs {
+            guard let topBox = engine.topLayerBoxes[ObjectIdentifier(modal)] else { continue }
+            if let backdrop = topBox.backdrop {
+                visit(
+                    backdrop,
+                    at: .zero,
+                    in: viewportSpace,
+                    clippingTo: HitClip(bounds: canvas),
+                    fixedClip: HitClip(bounds: canvas),
+                    absoluteClip: HitClip(bounds: canvas),
+                    observationParent: nil
+                )
+            }
+            visit(
+                topBox,
+                at: .zero,
+                in: viewportSpace,
+                clippingTo: HitClip(bounds: canvas),
+                fixedClip: HitClip(bounds: canvas),
+                absoluteClip: HitClip(bounds: canvas),
+                observationParent: nil
+            )
+        }
         // Non-atomic inline boxes are flattened by line layout. Their client
         // bounds are the union of fragments owned by them and their children.
         for (id, bounds) in inlineBounds where observedInline.contains(id) {
@@ -336,7 +368,7 @@ private final class PaintPass {
         )
         let rect = space.map(local)
         if let recording, !recording.accepts(box, rect: rect) { return }
-        let enteredFixed = box.positioning == .fixed && recording?.inFixedLayer == false
+        let enteredFixed = (box.positioning == .fixed || box.isTopLayer) && recording?.inFixedLayer == false
         if enteredFixed { recording?.inFixedLayer = true }
         defer { if enteredFixed { recording?.inFixedLayer = false } }
         let bounds = space.snapped(local)
@@ -574,6 +606,7 @@ private final class PaintPass {
             )
         }
         func paintChild(_ child: Box, flow: FlowPaint? = nil, bandChecked: Bool = false) {
+            if child.isTopLayer { return }
             let fixed = child.positioning == .fixed
             let absolute = child.positioning == .absolute
             let id = ObjectIdentifier(child)
