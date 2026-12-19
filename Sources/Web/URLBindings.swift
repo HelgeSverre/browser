@@ -111,5 +111,6 @@ final class URLBindings {
         // Keep the intrinsic alive even when only the detached method survives.
         JSHostSlot("prototype")[parseFunction] = .object(prototype)
         constructor["parse"] = .object(parseFunction)
+        ScriptURLPattern.install(in: context)
     }
 }
