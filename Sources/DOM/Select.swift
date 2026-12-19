@@ -177,6 +177,35 @@ extension Node {
         }
     }
 
+    static func updateOptionsForMove(_ node: Node, from oldParent: Node, to newParent: Node) {
+        guard node.tag == "option" || !node.children.isEmpty else { return }
+        let oldScope = oldParent.optionScope
+        let newScope = newParent.optionScope
+        guard oldScope != nil || newScope != nil else { return }
+        let oldOptions = oldScope.map { Self.collectOptions([node], group: $0.group) } ?? []
+        let newOptions = newScope.map { Self.collectOptions([node], group: $0.group) } ?? []
+        guard !oldOptions.isEmpty || !newOptions.isEmpty else { return }
+
+        if let oldSelect = oldScope?.select, oldSelect !== newScope?.select, !oldOptions.isEmpty {
+            oldSelect.options = Self.collectOptions(oldSelect.children, group: nil)
+            if oldSelect["multiple"] == nil && !oldSelect.options.contains(where: \.selected) {
+                oldSelect.resetSelection()
+            }
+        }
+        if let newSelect = newScope?.select {
+            newSelect.options = Self.collectOptions(newSelect.children, group: nil)
+            if newSelect["multiple"] == nil {
+                if oldOptions.isEmpty || oldScope?.select !== newSelect,
+                    let winner = newOptions.last(where: \.selected)
+                {
+                    newSelect.resetSelection(preferring: winner)
+                } else if !newSelect.options.contains(where: \.selected) {
+                    newSelect.resetSelection()
+                }
+            }
+        }
+    }
+
     private static func collectOptions(_ roots: [Node], group: Node?, includingGroups: Bool = false) -> [Node]
     {
         var result = [Node]()
