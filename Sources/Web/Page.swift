@@ -2708,12 +2708,12 @@ public final class Page {
     }
 
     private func commit(
-        _ writes: [String],
+        _ writes: [ScriptCookieWrite],
         using bridge: ScriptBridge,
         session: BrowserSession,
         isolation: isolated (any Actor)? = #isolation
     ) async throws {
-        if !writes.isEmpty { await session.applyDocumentCookies(writes, for: url) }
+        if !writes.isEmpty { await session.applyScriptCookieWrites(writes, for: url) }
         try Task.checkCancellation()
         guard scripts === bridge else { return }
         if bridge.needsLayout {
@@ -2746,7 +2746,7 @@ public final class Page {
         cookies: CookieView,
         currentScript: Node? = nil,
         _ operation: () throws -> Void
-    ) -> [String] {
+    ) -> [ScriptCookieWrite] {
         bridge.cookies = cookies
         defer {
             bridge.cookies = nil
@@ -2921,11 +2921,5 @@ public final class Page {
         if cursor == css.startIndex { return css }
         result += css[cursor...]
         return result
-    }
-}
-
-extension BrowserSession {
-    fileprivate func applyDocumentCookies(_ writes: [String], for url: URL) {
-        for value in writes { setDocumentCookie(value, for: url) }
     }
 }

@@ -164,7 +164,7 @@ final class ScriptBridge {
     var viewportWidth: Double { Double(clientGeometry?.viewport?.size.width ?? 0) }
     let computedStyle: (Node, String?) -> [String: String]
     var cookies: CookieView?
-    var writes: [String] = []
+    var writes: [ScriptCookieWrite] = []
     var parserInsertion: ParserInsertion?
 
     init(
@@ -276,6 +276,7 @@ final class ScriptBridge {
         selection.install(in: self)
         ScriptBeacon.install(on: shared.navigator, in: self)
         if policy.isSecureContext {
+            ScriptCookieStore.install(in: self)
             let clipboardObject = ScriptClipboard.install(in: self)
             let navigatorObject = shared.navigator.object
             JSHostSlot("clipboard")[navigatorObject] = .object(clipboardObject)
@@ -352,7 +353,7 @@ final class ScriptBridge {
                 guard !self.policy.opaqueOrigin else {
                     throw JSHostException("SecurityError", "Opaque origin")
                 }
-                writes.append(value.description)
+                writes.append(.documentCookie(value.description))
                 cookies?.set(value.description)
             }
         )

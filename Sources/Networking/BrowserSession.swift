@@ -115,6 +115,73 @@ public enum ScriptCredentials: String, Sendable {
     case include
 }
 
+/// Script-visible metadata for a non-`HttpOnly` cookie matching a URL.
+public struct StoredCookieInfo: Sendable, Equatable {
+    public let name: String
+    public let value: String
+    /// `nil` for host-only cookies.
+    public let domain: String?
+    public let path: String
+    public let expires: Date?
+    public let secure: Bool
+    /// One of `"strict"`, `"lax"`, or `"none"`.
+    public let sameSite: String
+    public let partitioned: Bool
+
+    public init(
+        name: String,
+        value: String,
+        domain: String?,
+        path: String,
+        expires: Date?,
+        secure: Bool,
+        sameSite: String,
+        partitioned: Bool = false
+    ) {
+        self.name = name
+        self.value = value
+        self.domain = domain
+        self.path = path
+        self.expires = expires
+        self.secure = secure
+        self.sameSite = sameSite
+        self.partitioned = partitioned
+    }
+}
+
+/// The changed and deleted cookies produced by a `CookieStore` mutation.
+public struct ScriptCookieMutation: Sendable, Equatable {
+    public let changed: [StoredCookieInfo]
+    public let deleted: [StoredCookieInfo]
+
+    public init(changed: [StoredCookieInfo] = [], deleted: [StoredCookieInfo] = []) {
+        self.changed = changed
+        self.deleted = deleted
+    }
+
+    public var isEmpty: Bool { changed.isEmpty && deleted.isEmpty }
+}
+
+/// Validation failure thrown by structured `CookieStore` mutations.
+public enum ScriptCookieError: Error, Sendable, Equatable {
+    case validation(String)
+}
+
+/// Ordered script cookie writes recorded during a document task for replay on `BrowserSession`.
+public enum ScriptCookieWrite: Sendable, Equatable {
+    case documentCookie(String)
+    case set(
+        name: String,
+        value: String,
+        domain: String?,
+        path: String,
+        expires: Date?,
+        sameSite: String,
+        partitioned: Bool
+    )
+    case delete(name: String, domain: String?, path: String)
+}
+
 /// A value snapshot for a document's synchronous `document.cookie` bridge.
 ///
 /// `set(_:)` applies the exact parser and policy used by `BrowserSession` to
@@ -134,6 +201,46 @@ public struct CookieView: Sendable {
     public mutating func set(_ value: String) {
         store.set(value, for: url, from: .script)
         self.value = store.documentCookie(for: url)
+    }
+
+    /// Returns all non-expired, non-`HttpOnly` cookies matching `targetURL` (defaults to the document URL).
+    public mutating func scriptCookies(for targetURL: URL? = nil) -> [StoredCookieInfo] {
+        store.scriptCookies(for: targetURL ?? url)
+    }
+
+    /// Sets or expires a cookie using Cookie Store API validation rules and updates `value`.
+    public mutating func setScriptCookie(
+        name: String,
+        value: String,
+        domain: String? = nil,
+        path: String = "/",
+        expires: Date? = nil,
+        sameSite: String = "strict",
+        partitioned: Bool = false
+    ) throws -> ScriptCookieMutation {
+        let mutation = try store.setScriptCookie(
+            name: name,
+            value: value,
+            domain: domain,
+            path: path,
+            expires: expires,
+            sameSite: sameSite,
+            partitioned: partitioned,
+            for: url
+        )
+        self.value = store.documentCookie(for: url)
+        return mutation
+    }
+
+    /// Deletes a matching non-`HttpOnly` cookie and updates `value`.
+    public mutating func deleteScriptCookie(
+        name: String,
+        domain: String? = nil,
+        path: String = "/"
+    ) throws -> StoredCookieInfo? {
+        let deleted = try store.deleteScriptCookie(name: name, domain: domain, path: path, for: url)
+        self.value = store.documentCookie(for: url)
+        return deleted
     }
 }
 
@@ -742,6 +849,69 @@ public actor BrowserSession {
         cookieStore.set(value, for: url, from: .script)
     }
 
+    /// Returns all non-expired, non-`HttpOnly` cookies matching `url`.
+    public func scriptCookies(for url: URL) -> [StoredCookieInfo] {
+        cookieStore.scriptCookies(for: url)
+    }
+
+    /// Sets or expires a cookie using Cookie Store API validation rules.
+    @discardableResult
+    public func setScriptCookie(
+        name: String,
+        value: String,
+        domain: String? = nil,
+        path: String = "/",
+        expires: Date? = nil,
+        sameSite: String = "strict",
+        partitioned: Bool = false,
+        for url: URL
+    ) throws -> ScriptCookieMutation {
+        try cookieStore.setScriptCookie(
+            name: name,
+            value: value,
+            domain: domain,
+            path: path,
+            expires: expires,
+            sameSite: sameSite,
+            partitioned: partitioned,
+            for: url
+        )
+    }
+
+    /// Deletes a matching non-`HttpOnly` cookie and returns its info if one was removed.
+    @discardableResult
+    public func deleteScriptCookie(
+        name: String,
+        domain: String? = nil,
+        path: String = "/",
+        for url: URL
+    ) throws -> StoredCookieInfo? {
+        try cookieStore.deleteScriptCookie(name: name, domain: domain, path: path, for: url)
+    }
+
+    /// Replays ordered script cookie writes against this session.
+    public func applyScriptCookieWrites(_ writes: [ScriptCookieWrite], for url: URL) {
+        for write in writes {
+            switch write {
+            case .documentCookie(let raw):
+                cookieStore.set(raw, for: url, from: .script)
+            case .set(let name, let value, let domain, let path, let expires, let sameSite, let partitioned):
+                _ = try? cookieStore.setScriptCookie(
+                    name: name,
+                    value: value,
+                    domain: domain,
+                    path: path,
+                    expires: expires,
+                    sameSite: sameSite,
+                    partitioned: partitioned,
+                    for: url
+                )
+            case .delete(let name, let domain, let path):
+                _ = try? cookieStore.deleteScriptCookie(name: name, domain: domain, path: path, for: url)
+            }
+        }
+    }
+
     private func redirectURL(from response: HTTPURLResponse, relativeTo url: URL) -> URL? {
         guard [301, 302, 303, 307, 308].contains(response.statusCode),
             let location = response.value(forHTTPHeaderField: "Location")
@@ -774,7 +944,26 @@ private enum CookieSource: Hashable {
     case network(CookieContext)
     case script
 }
-private enum SameSite: Sendable, Equatable { case strict, lax, none }
+private enum SameSite: Sendable, Equatable {
+    case strict, lax, none
+
+    var cookieStoreValue: String {
+        switch self {
+        case .strict: "strict"
+        case .lax: "lax"
+        case .none: "none"
+        }
+    }
+
+    init?(cookieStoreValue: String) {
+        switch cookieStoreValue {
+        case "strict": self = .strict
+        case "lax": self = .lax
+        case "none": self = .none
+        default: return nil
+        }
+    }
+}
 
 private enum CookieContext: Hashable {
     case sameSite
@@ -804,6 +993,7 @@ private struct Cookie: Sendable {
     let secure: Bool
     let httpOnly: Bool
     let sameSite: SameSite
+    let partitioned: Bool
     let creationOrder: UInt64
 
     func expired(now: Date = .now) -> Bool { expires.map { $0 <= now } ?? false }
@@ -816,6 +1006,19 @@ private struct Cookie: Sendable {
         case .script: return !httpOnly
         case .network(let context): return context.allows(sameSite)
         }
+    }
+
+    func asStoredCookieInfo() -> StoredCookieInfo {
+        StoredCookieInfo(
+            name: name,
+            value: value,
+            domain: hostOnly ? nil : domain,
+            path: path,
+            expires: expires,
+            secure: secure,
+            sameSite: sameSite.cookieStoreValue,
+            partitioned: partitioned
+        )
     }
 }
 
@@ -909,9 +1112,226 @@ private struct CookieStore: Sendable {
                 secure: parsed.secure,
                 httpOnly: parsed.httpOnly,
                 sameSite: parsed.sameSite,
+                partitioned: false,
                 creationOrder: creationOrder
             )
         )
+    }
+
+    mutating func scriptCookies(for url: URL) -> [StoredCookieInfo] {
+        guard !entries.isEmpty, let key = CookieLookup(url: url, source: .script) else { return [] }
+        let now = Date.now
+        if removeExpired(now) { lastLookup = nil }
+        return entries.filter { $0.matches(key) }
+            .sorted {
+                if $0.path.count == $1.path.count {
+                    return $0.creationOrder < $1.creationOrder
+                }
+                return $0.path.count > $1.path.count
+            }
+            .map { $0.asStoredCookieInfo() }
+    }
+
+    mutating func setScriptCookie(
+        name: String,
+        value: String,
+        domain: String?,
+        path: String,
+        expires: Date?,
+        sameSite: String,
+        partitioned: Bool,
+        for url: URL
+    ) throws -> ScriptCookieMutation {
+        let now = Date.now
+        if removeExpired(now) { lastLookup = nil }
+        guard url.isHTTP, let host = url.host?.lowercased(), !host.isEmpty else {
+            throw ScriptCookieError.validation("CookieStore requires an HTTP(S) URL")
+        }
+        guard url.scheme?.lowercased() == "https" else {
+            throw ScriptCookieError.validation("CookieStore requires a secure HTTPS URL")
+        }
+        try Self.validateScriptNameAndValue(name: name, value: value)
+        guard let parsedSameSite = SameSite(cookieStoreValue: sameSite) else {
+            throw ScriptCookieError.validation("Invalid sameSite value '\(sameSite)'")
+        }
+        let resolvedPath = try Self.validateScriptPath(path)
+        let (resolvedDomain, hostOnly) = try Self.resolveScriptDomain(domain, host: host)
+        try Self.validateScriptPrefix(name: name, hostOnly: hostOnly, path: resolvedPath)
+
+        let existing = entries.firstIndex {
+            $0.name == name && $0.domain == resolvedDomain && $0.path == resolvedPath
+        }
+        if let existing, entries[existing].httpOnly {
+            return ScriptCookieMutation()
+        }
+        if let expires, expires <= now {
+            guard let existing else { return ScriptCookieMutation() }
+            let removed = entries.remove(at: existing)
+            lastLookup = nil
+            return ScriptCookieMutation(deleted: [removed.asStoredCookieInfo()])
+        }
+        let creationOrder: UInt64
+        let previous: Cookie?
+        if let existing {
+            previous = entries[existing]
+            creationOrder = entries[existing].creationOrder
+            entries.remove(at: existing)
+        } else {
+            previous = nil
+            creationOrder = nextCreationOrder
+            nextCreationOrder &+= 1
+        }
+        let created = Cookie(
+            name: name,
+            value: value,
+            domain: resolvedDomain,
+            hostOnly: hostOnly,
+            path: resolvedPath,
+            expires: expires,
+            secure: true,
+            httpOnly: false,
+            sameSite: parsedSameSite,
+            partitioned: partitioned,
+            creationOrder: creationOrder
+        )
+        entries.append(created)
+        lastLookup = nil
+        if let previous, Self.sameVisibleCookie(previous, created) {
+            return ScriptCookieMutation()
+        }
+        return ScriptCookieMutation(changed: [created.asStoredCookieInfo()])
+    }
+
+    mutating func deleteScriptCookie(
+        name: String,
+        domain: String?,
+        path: String,
+        for url: URL
+    ) throws -> StoredCookieInfo? {
+        let now = Date.now
+        if removeExpired(now) { lastLookup = nil }
+        guard url.isHTTP, let host = url.host?.lowercased(), !host.isEmpty else {
+            throw ScriptCookieError.validation("CookieStore requires an HTTP(S) URL")
+        }
+        try Self.validateScriptName(name)
+        let resolvedPath = try Self.validateScriptPath(path)
+        let (resolvedDomain, _) = try Self.resolveScriptDomain(domain, host: host)
+        guard
+            let existing = entries.firstIndex(where: {
+                $0.name == name && $0.domain == resolvedDomain && $0.path == resolvedPath
+            }),
+            !entries[existing].httpOnly
+        else { return nil }
+        let removed = entries.remove(at: existing)
+        lastLookup = nil
+        return removed.asStoredCookieInfo()
+    }
+
+    private static func isControlOrSemicolon(_ scalar: Unicode.Scalar) -> Bool {
+        scalar.value <= 0x1F || scalar.value == 0x7F || scalar == ";"
+    }
+
+    private static func isASCIIWhitespace(_ char: Character) -> Bool {
+        char == " " || char == "\t"
+    }
+
+    private static func validateScriptName(_ name: String) throws {
+        if name.unicodeScalars.contains(where: { isControlOrSemicolon($0) || $0 == "=" }) {
+            throw ScriptCookieError.validation("Cookie name contains invalid characters")
+        }
+        if let first = name.first, isASCIIWhitespace(first) {
+            throw ScriptCookieError.validation("Cookie name cannot start with whitespace")
+        }
+        if let last = name.last, isASCIIWhitespace(last) {
+            throw ScriptCookieError.validation("Cookie name cannot end with whitespace")
+        }
+    }
+
+    private static func validateScriptNameAndValue(name: String, value: String) throws {
+        try validateScriptName(name)
+        if value.unicodeScalars.contains(where: isControlOrSemicolon) {
+            throw ScriptCookieError.validation("Cookie value contains invalid characters")
+        }
+        if let first = value.first, isASCIIWhitespace(first) {
+            throw ScriptCookieError.validation("Cookie value cannot start with whitespace")
+        }
+        if let last = value.last, isASCIIWhitespace(last) {
+            throw ScriptCookieError.validation("Cookie value cannot end with whitespace")
+        }
+        if name.isEmpty && value.isEmpty {
+            throw ScriptCookieError.validation("Cookie name and value cannot both be empty")
+        }
+        if name.isEmpty && value.contains("=") {
+            throw ScriptCookieError.validation("Unnamed cookie value cannot contain '='")
+        }
+        // RFC 6265bis §5.6 limits the combined name and value octets to 4096 bytes.
+        guard name.utf8.count + value.utf8.count <= 4096 else {
+            throw ScriptCookieError.validation("Cookie name and value exceed maximum size")
+        }
+    }
+
+    private static func validateScriptPath(_ path: String) throws -> String {
+        let effective = path.isEmpty ? "/" : path
+        guard effective.hasPrefix("/") else {
+            throw ScriptCookieError.validation("Cookie path must start with '/'")
+        }
+        if effective.unicodeScalars.contains(where: isControlOrSemicolon) {
+            throw ScriptCookieError.validation("Cookie path contains invalid characters")
+        }
+        return effective
+    }
+
+    private static func resolveScriptDomain(_ domain: String?, host: String) throws -> (String, Bool) {
+        guard let domain else { return (host, true) }
+        let normalized = domain.lowercased()
+        guard !normalized.isEmpty else {
+            throw ScriptCookieError.validation("Cookie domain cannot be empty")
+        }
+        guard !normalized.hasPrefix("."), !normalized.hasSuffix(".") else {
+            throw ScriptCookieError.validation("Cookie domain cannot start or end with '.'")
+        }
+        if normalized.unicodeScalars.contains(where: { isControlOrSemicolon($0) || $0 == " " || $0 == "\t" })
+        {
+            throw ScriptCookieError.validation("Cookie domain contains invalid characters")
+        }
+        guard !isIPAddress(normalized) else {
+            throw ScriptCookieError.validation("Cookie domain cannot be an IP address")
+        }
+        guard domainMatches(host, normalized) else {
+            throw ScriptCookieError.validation("Cookie domain must domain-match the document host")
+        }
+        if PublicSuffixRules.isPublicSuffix(normalized) {
+            guard host == normalized else {
+                throw ScriptCookieError.validation("Cookie domain cannot be a public suffix")
+            }
+            return (host, true)
+        }
+        return (normalized, false)
+    }
+
+    private static func validateScriptPrefix(name: String, hostOnly: Bool, path: String) throws {
+        let lower = name.lowercased()
+        if lower.hasPrefix("__http-") || lower.hasPrefix("__host-http-") {
+            throw ScriptCookieError.validation("HttpOnly cookie prefixes cannot be set by script")
+        }
+        if lower.hasPrefix("__host-") {
+            guard hostOnly else {
+                throw ScriptCookieError.validation("Cookies with '__Host-' prefix must not specify a domain")
+            }
+            guard path == "/" else {
+                throw ScriptCookieError.validation("Cookies with '__Host-' prefix must have path '/'")
+            }
+        }
+    }
+
+    private static func sameVisibleCookie(_ lhs: Cookie, _ rhs: Cookie) -> Bool {
+        func roundedMS(_ date: Date?) -> Int64? {
+            date.map { Int64(($0.timeIntervalSince1970 * 1000.0).rounded()) }
+        }
+        return lhs.name == rhs.name && lhs.value == rhs.value && lhs.domain == rhs.domain
+            && lhs.hostOnly == rhs.hostOnly && lhs.path == rhs.path && lhs.secure == rhs.secure
+            && lhs.sameSite == rhs.sameSite && lhs.partitioned == rhs.partitioned
+            && roundedMS(lhs.expires) == roundedMS(rhs.expires)
     }
 
     mutating func requestHeader(for url: URL, context: CookieContext) -> String? {
