@@ -4,6 +4,22 @@ import Testing
 
 @Suite("ECMAScript source validation and embedding semantics")
 struct LanguageSemanticsTests {
+    @Test("update conversion can reenter the same lexical binding")
+    func reentrantUpdateConversion() throws {
+        for source in [
+            "let x = { valueOf() { x = 5; return 1; } }; let previous = x++; String(previous) + ',' + x",
+            "let é = { valueOf() { é = 5; return 1; } }; let previous = é++; String(previous) + ',' + é",
+        ] {
+            #expect(try JSContext().evaluate(source).description == "1,2")
+        }
+        let throwing = """
+            let x = { valueOf() { x = 5; throw Error('stop'); } };
+            try { x++; } catch (_) {}
+            x
+            """
+        #expect(try JSContext().evaluate(throwing).description == "5")
+    }
+
     @Test("uncaught JavaScript errors are translated at the embedding boundary")
     func uncaughtErrors() throws {
         #expect(throws: JSError.syntax("unexpected character '@' at source offset 1")) {
