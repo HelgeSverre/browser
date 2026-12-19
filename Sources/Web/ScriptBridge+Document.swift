@@ -72,6 +72,22 @@ extension ScriptBridge {
         }
     }
 
+    func installDocumentScripts(_ prototype: JSHostInterface) {
+        let cache = JSHostSlot("scripts")
+        prototype.getter("scripts") { [weak self] receiver in
+            guard let self, case .object(let object) = receiver else {
+                throw JSError.type("Expected a Document")
+            }
+            let document = try wrappedParent(receiver, as: .document)
+            if let scripts = cache[object] { return scripts }
+            let scripts = makeCollection(owner: object) {
+                document.descendants.filter { $0.namespace == .html && $0.tag == "script" }
+            }
+            cache[object] = scripts
+            return scripts
+        }
+    }
+
     func installDocumentPrototype(_ prototype: JSHostInterface) {
         installParentNodeMethods(on: prototype, for: .document)
         installTreeTraversal(on: prototype)

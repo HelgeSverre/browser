@@ -81,6 +81,7 @@ struct NodeInterfaces {
         _ = bridge.collectionInterfaces
         document = context.installHostInterface("Document", inheriting: node) { [attributes] interface in
             bridge.installDocumentForms(interface)
+            bridge.installDocumentScripts(interface)
             bridge.installDocumentPrototype(interface)
             bridge.installStyleSheetLists(on: interface, shadow: false)
             bridge.installGlobalEventHandlers(on: interface, document: true)

@@ -307,8 +307,25 @@ struct WorkerMessagingPageTests {
                     try { action(); } catch (e) { return e instanceof TypeError; }
                     return false;
                   }
+                  const backing = new Uint8Array(12).fill(0xaa);
+                  const view = new DataView(backing.buffer, 4, 4);
+                  const returned = c.getRandomValues(view);
+                  const quota = (() => {
+                    try { c.getRandomValues(new Uint8Array(65537)); } catch (e) {
+                      return e instanceof DOMException && e.name === "QuotaExceededError" && e.code === 22;
+                    }
+                    return false;
+                  })();
+                  let untouched = true, changed = false;
+                  for (let i = 0; i < 4; i++) {
+                    if (backing[i] !== 0xaa || backing[i + 8] !== 0xaa) untouched = false;
+                    if (backing[i + 4] !== 0xaa) changed = true;
+                  }
                   if (c === window.crypto && c instanceof Crypto && rejects(() => new Crypto()) &&
-                      Object.prototype.toString.call(c) === "[object Crypto]") {
+                      Object.prototype.toString.call(c) === "[object Crypto]" &&
+                      returned === view && quota && untouched && changed &&
+                      rejects(() => c.getRandomValues.call({}, view)) &&
+                      rejects(() => c.getRandomValues())) {
                     if (isSecureContext) {
                       const first = c.randomUUID();
                       if (/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(first)

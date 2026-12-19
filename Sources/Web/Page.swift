@@ -1086,7 +1086,7 @@ public final class Page {
         requestedHidden = visibility.hidden
         bridge.documentHidden = requestedHidden
         bridge.frameWindow = { [weak self] frame in
-            guard let self, frame.root(composed: false) === document else { return nil }
+            guard let self, frame.root(composed: true) === document else { return nil }
             if inlineFrames[ObjectIdentifier(frame)] == nil { synchronizeDocument() }
             return inlineFrames[ObjectIdentifier(frame)]?.page.windowDocument.window
         }
@@ -2078,7 +2078,7 @@ public final class Page {
         let elements = document.descendants
         baseHref = elements.firstBaseHref
         updateIcons(in: elements)
-        synchronizeInlineFrames(in: elements)
+        synchronizeInlineFrames(in: document.shadowIncludingDescendants)
     }
 
     private func updateIcons(in elements: [Node]) {

@@ -56,6 +56,24 @@ enum WebGlobals {
         _ = context.installHostInterface("Crypto") { interface in
             let crypto = context.makeHostObject(prototype: interface.prototype)
             context.globalObject.defineThrowingAccessor("crypto") { .object(crypto) }
+            interface.method("getRandomValues", length: 1) { [weak crypto, weak context] receiver, arguments in
+                guard case .object(let object) = receiver, object === crypto else {
+                    throw JSError.type("getRandomValues requires a Crypto receiver")
+                }
+                guard let context, let value = arguments.first else {
+                    throw JSError.type("getRandomValues requires an ArrayBufferView")
+                }
+                let view = try context.bufferView(value)
+                guard view.byteLength <= 65536 else {
+                    throw JSHostException("QuotaExceededError", "The requested length exceeds 65536 bytes")
+                }
+                var generator = SystemRandomNumberGenerator()
+                let bytes = (0..<view.byteLength).map { _ in
+                    UInt8.random(in: .min ... .max, using: &generator)
+                }
+                try view.replaceBytes(bytes)
+                return value
+            }
             guard isSecureContext else { return }
             interface.method("randomUUID", length: 0) { [weak crypto] receiver, _ in
                 guard case .object(let object) = receiver, object === crypto else {

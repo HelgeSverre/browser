@@ -237,7 +237,10 @@ private final class FrameRemovals: DOMMutationObserver {
     func enqueueMutation(_ mutation: DOMMutation) {
         guard let page, !mutation.removedNodes.isEmpty else { return }
         for (id, frame) in page.inlineFrames
-        where mutation.removedNodes.contains(where: { $0.contains(frame.element) }) {
+        where mutation.removedNodes.contains(where: {
+            $0 === frame.element
+                || $0.shadowIncludingDescendants.contains(where: { $0 === frame.element })
+        }) {
             page.inlineFrames.removeValue(forKey: id)?.close()
         }
     }

@@ -72,13 +72,14 @@ struct FramePolicyTests {
         let bareSandbox = FramePolicy(embedderURL: embedder, sandbox: "")
         #expect(bareSandbox.sandbox?.allowsScripts == false)
         #expect(bareSandbox.sandbox?.preservesOrigin == false)
-        let unsupportedSandbox = FramePolicy(embedderURL: embedder, sandbox: "allow-popups")
-        await #expect(throws: FrameLoadError.unsupportedSandbox) {
-            try await unsupportedSandbox.load(
-                URL(string: "https://child.example.test/allowed")!,
-                using: session
-            )
-        }
+        let popupsSandbox = FramePolicy(embedderURL: embedder, sandbox: "allow-popups")
+        #expect(popupsSandbox.sandbox?.allowsPopups == true)
+        #expect(popupsSandbox.sandbox?.allowsScripts == false)
+        let loadedWithPopups = try await popupsSandbox.load(
+            URL(string: "https://child.example.test/allowed")!,
+            using: session
+        )
+        #expect(loadedWithPopups.status == 200)
     }
 
     @Test("Frame requests use the top-level site for cookies and constrain the referrer")
@@ -135,13 +136,26 @@ struct FramePolicyTests {
         )
     }
 
-    @Test("External frame content uses the child response URL and policy loader")
-    func loadsExternalFrameIntoItsOwnDocument() async throws {
+    @Test(arguments: [false, true])
+    func loadsExternalFrameIntoItsOwnDocument(inShadowTree: Bool) async throws {
         FramePolicyProtocol.reset()
         let session = BrowserSession(configuration: FramePolicyProtocol.configuration())
+        let markup =
+            inShadowTree
+            ? """
+                <div id="host"></div><script>
+                  const root = document.getElementById('host').attachShadow({ mode: 'open' });
+                  const frame = document.createElement('iframe');
+                  frame.src = 'https://child.example.test/document';
+                  frame.setAttribute('style', 'display:block;width:40px;height:20px;border:0');
+                  root.append(frame);
+                  document.title = typeof frame.contentWindow;
+                </script>
+                """
+            : "<iframe src='https://child.example.test/document'></iframe>"
         let page = Page(
             html:
-                "<style>body{margin:0}iframe{display:block;width:40px;height:20px;border:0}</style><iframe src='https://child.example.test/document'></iframe>",
+                "<style>body{margin:0}iframe{display:block;width:40px;height:20px;border:0}</style>\(markup)",
             url: embedder
         )
         try await page.prepare(session: session)
@@ -156,6 +170,14 @@ struct FramePolicyTests {
             }
         )
         #expect(FramePolicyProtocol.requests.withLock { $0 } == ["child.example.test/document"])
+        if inShadowTree {
+            #expect(page.title == "object")
+            let host = try #require(page.document.descendants.first { $0["id"] == "host" })
+            #expect(page.inlineFrameCount == 1)
+            #expect(host.parent?.remove(host) == true)
+            _ = page.layout(viewport: CGSize(width: 80, height: 40))
+            #expect(page.inlineFrameCount == 0)
+        }
     }
 
     @Test func embeddedStorageIsPartitionedByTheOutermostOriginAndInheritsSandboxing() async throws {

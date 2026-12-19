@@ -20,6 +20,14 @@ package struct JSBufferView {
     package func transfer() throws -> [UInt8] {
         try storage.transferBytes()
     }
+
+    /// Replace bytes inside the view without touching bytes outside its range.
+    package func replaceBytes(_ bytes: [UInt8], at offset: Int = 0) throws {
+        guard offset >= 0, offset <= byteLength, bytes.count <= byteLength - offset else {
+            throw JSError.range("ArrayBufferView range is out of bounds")
+        }
+        try storage.replaceBytes(bytes, at: byteOffset + offset)
+    }
 }
 
 extension JSContext {

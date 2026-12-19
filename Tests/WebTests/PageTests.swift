@@ -390,11 +390,12 @@ import Web
                   const node = document.getElementById('sample');
                   const style = getComputedStyle(node);
                   const inherited = getComputedStyle(document.getElementById('inherited')).color;
+                  const initial = style.transform + ':' + style.contentVisibility;
                   const before = inherited + ':' + style.color + ':' + style.backgroundColor + ':' +
                     style.getPropertyValue('--tone') + ':' + style.getPropertyValue('--Tone');
                   node.setAttribute('style', 'color: red; --tone: warm');
-                  document.title = before + ':' + style.color + ':' + style.getPropertyValue('--tone') +
-                    ':' + getComputedStyle(node).color;
+                  document.title = initial + ':' + before + ':' + style.color + ':' +
+                    style.getPropertyValue('--tone') + ':' + getComputedStyle(node).color;
                 </script>
                 """,
             url: origin
@@ -405,7 +406,7 @@ import Web
         #expect(page.diagnostics.isEmpty)
         #expect(
             page.title
-                == "rgb(1, 2, 3):rgb(0, 128, 0):rgb(0, 0, 255):calm:sharp:rgb(255, 0, 0):warm:rgb(255, 0, 0)"
+                == "none:visible:rgb(1, 2, 3):rgb(0, 128, 0):rgb(0, 0, 255):calm:sharp:rgb(255, 0, 0):warm:rgb(255, 0, 0)"
         )
     }
 
@@ -439,6 +440,33 @@ import Web
             page.title == #"rgb(0, 128, 0)|"A"|rgb(255, 0, 0)|static|"" "!"|blue|rgb(0, 0, 255)|"#
                 + #"rgb(255, 0, 0)|"B" "!"|rgb(128, 0, 128)|rgb(128, 0, 128)"#
         )
+    }
+
+    @Test func documentScriptsCollectionIsLiveAndTreeOrdered() async throws {
+        let page = Page(
+            html: """
+                <script id=first></script>
+                <script id=second></script>
+                <script id=probe>
+                  const scripts = document.scripts;
+                  const log = [
+                    scripts === document.scripts, scripts instanceof HTMLCollection, scripts.length,
+                    scripts[0].id, scripts.item(1).id, scripts[2].id, scripts.namedItem('first') === scripts[0]
+                  ];
+                  const added = document.createElement('script');
+                  added.id = 'added';
+                  document.head.appendChild(added);
+                  log.push(scripts.length, scripts[3].id);
+                  added.remove();
+                  log.push(scripts.length, scripts[3]);
+                  document.title = log.join();
+                </script>
+                """,
+            url: origin
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "true,true,3,first,second,probe,true,4,added,3,")
     }
 
     @Test func computedStyleOnlyParsesArgumentsStartingWithAColon() async throws {

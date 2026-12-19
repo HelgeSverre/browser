@@ -739,6 +739,19 @@ public final class Node: DOMEventTarget {
         descendants(through: \.children)
     }
 
+    /// Descendants in shadow-including tree order, including shadow roots and
+    /// their trees. Light children of a shadow host follow its shadow tree.
+    package var shadowIncludingDescendants: [Node] {
+        var result: [Node] = []
+        var pending = Array(children.reversed())
+        while let node = pending.popLast() {
+            result.append(node)
+            pending.append(contentsOf: node.children.reversed())
+            if let shadow = node.shadowRoot { pending.append(shadow) }
+        }
+        return result
+    }
+
     package var flatTreeDescendants: [Node] {
         descendants(through: \.flatTreeChildren)
     }

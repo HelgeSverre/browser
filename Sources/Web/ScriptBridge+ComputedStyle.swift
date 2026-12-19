@@ -100,9 +100,11 @@ extension ScriptBridge {
 
 private let cssOMInitialValues = [
     "content": "normal",
+    "content-visibility": "visible",
     "display": "inline",
     "height": "auto",
     "position": "static",
+    "transform": "none",
     "width": "auto",
     "overflow-x": "visible",
     "overflow-y": "visible",
