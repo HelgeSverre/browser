@@ -1231,15 +1231,41 @@ public final class Page {
             await preview(list, viewport.scale)
         }
         if let bridge {
-            for (node, script, policy) in deferred where node.nodeDocument === document {
+            resources.base = url
+            var pendingClassic: [PendingDeferredScript] = []
+            for (index, (node, script, policy)) in deferred.enumerated() where node.nodeDocument === document
+            {
+                guard case .classic = script.kind, case .external(let path) = script.source else { continue }
+                pendingClassic.append(
+                    PendingDeferredScript(index: index, path: path, script: script, policy: policy)
+                )
+            }
+            let shouldPrefetch = pendingClassic.count > 1 || (!pendingClassic.isEmpty && deferred.count > 1)
+            let prefetchResources = resources
+            async let prefetchedClassic =
+                shouldPrefetch
+                ? Self.prefetchDeferredScripts(pendingClassic, using: prefetchResources)
+                : [Int: Result<Response, Error>]()
+            var prefetched: [Int: Result<Response, Error>]?
+            for (index, (node, script, policy)) in deferred.enumerated()
+            where node.nodeDocument === document {
+                let reply: Result<Response, Error>?
+                if shouldPrefetch, case .classic = script.kind, case .external = script.source {
+                    if prefetched == nil { prefetched = try await prefetchedClassic }
+                    reply = prefetched?[index]
+                } else {
+                    reply = nil
+                }
                 try await execute(
                     script,
                     at: node,
                     using: bridge,
                     policy: policy,
-                    resources: &resources
+                    resources: &resources,
+                    prefetched: reply
                 )
             }
+            if shouldPrefetch && prefetched == nil { _ = try await prefetchedClassic }
         }
         try await runTask(using: bridge, session: session) {
             if inlineFrameContext.ancestorURLs.isEmpty { network.navigation?.markDOMContentLoaded() }
@@ -1425,6 +1451,8 @@ public final class Page {
         package let link: DocumentLink?
         package var sourceEntry: NavigationHistory.Entry?
         package var history: NavigationHistory?
+        package var hasWheelListeners = false
+        package var hasNonPassiveWheelListeners = false
 
         /// Apply document changes to the retained layout and report whether the frame needs painting.
         package func applyLayout(to layout: inout LayoutEngine?) -> Bool {
@@ -1460,6 +1488,16 @@ public final class Page {
     /// A child document can handle input even when its embedding page has no scripts.
     package var hasScripts: Bool {
         scripts != nil || inlineFrames.values.contains { $0.page.hasScripts }
+    }
+
+    package var hasWheelListeners: Bool {
+        document.hasDocumentWheelListeners || windowTarget.hasWheelListeners
+            || scripts?.eventListeners.observes("wheel") == true
+            || scripts?.eventListeners.observes("mousewheel") == true
+    }
+
+    package var hasNonPassiveWheelListeners: Bool {
+        document.hasDocumentNonPassiveWheelListeners || windowTarget.hasNonPassiveWheelListeners
     }
 
     /// After preparation the page may still need document tasks before window.load.
@@ -1766,7 +1804,9 @@ public final class Page {
                     clipboardText: nil,
                     title: nil,
                     navigation: nil,
-                    link: nil
+                    link: nil,
+                    hasWheelListeners: hasWheelListeners,
+                    hasNonPassiveWheelListeners: hasNonPassiveWheelListeners
                 )
             case .frame(let child): arrival = child
             case .descendant(let child):
@@ -1835,7 +1875,9 @@ public final class Page {
                 clipboardText: nil,
                 title: nil,
                 navigation: nil,
-                link: nil
+                link: nil,
+                hasWheelListeners: hasWheelListeners,
+                hasNonPassiveWheelListeners: hasNonPassiveWheelListeners
             )
         }
 
@@ -1905,7 +1947,9 @@ public final class Page {
             navigation: location.takeRequest(),
             link: nil,
             sourceEntry: sourceEntry,
-            history: revision == history.revision ? nil : history
+            history: revision == history.revision ? nil : history,
+            hasWheelListeners: hasWheelListeners,
+            hasNonPassiveWheelListeners: hasNonPassiveWheelListeners
         )
     }
 
@@ -2032,7 +2076,9 @@ public final class Page {
                 )
             },
             sourceEntry: sourceEntry,
-            history: revision == history.revision ? nil : history
+            history: revision == history.revision ? nil : history,
+            hasWheelListeners: hasWheelListeners,
+            hasNonPassiveWheelListeners: hasNonPassiveWheelListeners
         )
     }
 
@@ -2064,7 +2110,9 @@ public final class Page {
             clipboardText: update.clipboardText,
             title: nil,
             navigation: nil,
-            link: update.link
+            link: update.link,
+            hasWheelListeners: hasWheelListeners,
+            hasNonPassiveWheelListeners: hasNonPassiveWheelListeners
         )
     }
 
@@ -2124,6 +2172,17 @@ public final class Page {
                 canvasProvider: canvasProvider
             )
         }
+        if let tree {
+            var paths = tree.requestedFonts()
+            while !paths.isEmpty {
+                let loaded = try await fonts.load(paths)
+                guard documentFonts === fonts else { throw CancellationError() }
+                if !loaded { record(.resourceLoadFailure) }
+                tree.updateFonts(fonts.sources(for: sheet.fontFaces))
+                clientGeometry?.invalidate()
+                paths = tree.requestedFonts()
+            }
+        }
         let files = try await imageFiles
         guard documentFonts === fonts else { throw CancellationError() }
         if !files.isEmpty { clientGeometry?.invalidate() }
@@ -2142,15 +2201,15 @@ public final class Page {
         if let tree {
             if !images.isEmpty || !responsiveImages.isEmpty {
                 tree.updateImages(images, provider: imageProvider)
-            }
-            var paths = tree.requestedFonts()
-            while !paths.isEmpty {
-                let loaded = try await fonts.load(paths)
-                guard documentFonts === fonts else { throw CancellationError() }
-                if !loaded { record(.resourceLoadFailure) }
-                tree.updateFonts(fonts.sources(for: sheet.fontFaces))
-                clientGeometry?.invalidate()
-                paths = tree.requestedFonts()
+                var paths = tree.requestedFonts()
+                while !paths.isEmpty {
+                    let loaded = try await fonts.load(paths)
+                    guard documentFonts === fonts else { throw CancellationError() }
+                    if !loaded { record(.resourceLoadFailure) }
+                    tree.updateFonts(fonts.sources(for: sheet.fontFaces))
+                    clientGeometry?.invalidate()
+                    paths = tree.requestedFonts()
+                }
             }
             preparedLayout = (tree, target, selectors, sheets)
         }
@@ -2367,13 +2426,61 @@ public final class Page {
         return true
     }
 
+    private struct PendingDeferredScript: Sendable {
+        let index: Int
+        let path: String
+        let script: DocumentScript
+        let policy: ScriptPolicy
+    }
+
+    private static func prefetchDeferredScripts(
+        _ pending: [PendingDeferredScript],
+        using resources: Resources
+    ) async throws -> [Int: Result<Response, Error>] {
+        guard !pending.isEmpty else { return [:] }
+        var replies: [Int: Result<Response, Error>] = [:]
+        replies.reserveCapacity(pending.count)
+        try await withThrowingTaskGroup(of: (Int, Result<Response, Error>).self) { group in
+            var next = pending.makeIterator()
+            var available = resources.session.requestConcurrency
+            while true {
+                try Task.checkCancellation()
+                while available > 0, let item = next.next() {
+                    group.addTask { [resources] in
+                        do {
+                            try Task.checkCancellation()
+                            let response = try await resources.script(
+                                item.path,
+                                script: item.script,
+                                policy: item.policy
+                            )
+                            return (item.index, .success(response))
+                        } catch is CancellationError {
+                            throw CancellationError()
+                        } catch {
+                            return (item.index, .failure(error))
+                        }
+                    }
+                    available -= 1
+                }
+                guard let (index, reply) = try await group.next() else { break }
+                try Task.checkCancellation()
+                available += 1
+                replies[index] = reply
+            }
+        }
+        try Task.checkCancellation()
+        return replies
+    }
+
     private func execute(
         _ script: DocumentScript,
         at node: Node,
         using bridge: ScriptBridge,
         policy: ScriptPolicy,
         resources: inout Resources,
-        insertion: ParserInsertion? = nil
+        insertion: ParserInsertion? = nil,
+        prefetched: Result<Response, Error>? = nil
     ) async throws {
         resources.base = url
         if case .module(let credentials) = script.kind, let entry = script.moduleEntry {
@@ -2395,7 +2502,12 @@ public final class Page {
         switch script.source {
         case .external(let path):
             do {
-                let response = try await resources.script(path, script: script, policy: policy)
+                let response: Response
+                if let prefetched {
+                    response = try prefetched.get()
+                } else {
+                    response = try await resources.script(path, script: script, policy: policy)
+                }
                 source = String(decoding: response.data, as: UTF8.self)
                 sourceName = response.url.absoluteString
                 start = bridge.scriptStart(response)

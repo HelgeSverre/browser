@@ -45,8 +45,71 @@ final class ScrollUpdate: Sendable {
 }
 
 struct ScrollContent: Sendable {
+    private static let baseStripHeight: CGFloat = 512
+    private static let maxStripsPerRegion = 8
+
+    private struct IndexedRegion: Sendable {
+        let index: Int
+        let firstStrip: Int
+        let region: DocumentHitRegion
+    }
+
     let snapshot: ScrollSnapshot
-    let regions: [DocumentHitRegion]
+    private let stripHeight: CGFloat
+    private let regionStrips: [[IndexedRegion]]
+    private let tallRegions: [IndexedRegion]
+    private let fixedRegions: [IndexedRegion]
+
+    init(snapshot: ScrollSnapshot, regions: [DocumentHitRegion]) {
+        self.snapshot = snapshot
+        var maxY: CGFloat = 1
+        var fixedRegions: [IndexedRegion] = []
+        var scrolling: [IndexedRegion] = []
+        scrolling.reserveCapacity(regions.count)
+        for (index, region) in regions.enumerated() {
+            if region.nodeID.map(snapshot.fixed.contains) == true {
+                fixedRegions.append(IndexedRegion(index: index, firstStrip: -1, region: region))
+            } else {
+                if region.rect.maxY.isFinite { maxY = max(maxY, region.rect.maxY) }
+                scrolling.append(IndexedRegion(index: index, firstStrip: -1, region: region))
+            }
+        }
+        let desiredStrips = max(1, Int(ceil(maxY / Self.baseStripHeight)))
+        let stripCap = max(64, scrolling.count)
+        let stripCount = min(desiredStrips, stripCap)
+        let resolvedStripHeight =
+            desiredStrips > stripCap
+            ? max(Self.baseStripHeight, ceil(maxY / CGFloat(stripCount)))
+            : Self.baseStripHeight
+        stripHeight = resolvedStripHeight
+
+        var strips = Array(repeating: [IndexedRegion](), count: stripCount)
+        var tall: [IndexedRegion] = []
+        func stripIndex(for y: CGFloat) -> Int {
+            let raw = Int(floor(y / resolvedStripHeight))
+            return max(0, min(stripCount - 1, raw))
+        }
+        for entry in scrolling {
+            let rect = entry.region.rect
+            guard !rect.isNull, rect.minY.isFinite, rect.maxY.isFinite else {
+                tall.append(entry)
+                continue
+            }
+            let first = stripIndex(for: rect.minY)
+            let last = stripIndex(for: rect.maxY)
+            let indexed = IndexedRegion(index: entry.index, firstStrip: first, region: entry.region)
+            if last - first + 1 > Self.maxStripsPerRegion {
+                tall.append(indexed)
+            } else {
+                for strip in first...last {
+                    strips[strip].append(indexed)
+                }
+            }
+        }
+        self.regionStrips = strips
+        self.tallRegions = tall
+        self.fixedRegions = fixedRegions
+    }
 
     func position(_ frame: inout Frame, at offset: Double) -> DisplayList? {
         // Intermediate frames move in backing pixels. Keep the exact input
@@ -55,26 +118,75 @@ struct ScrollContent: Sendable {
         let scroll = range.clamped(CGFloat(offset).snapped(to: frame.request.rasterScale))
         guard let list = snapshot.displayList(at: scroll) else { return nil }
         let dy = frame.request.scroll - scroll
-        let shift = CGPoint(x: 0, y: dy)
         let bounds = CGRect(origin: .zero, size: frame.request.cssSize)
-        func move(_ target: FocusTarget) -> FocusTarget {
-            snapshot.fixed.contains(target.id) ? target : target.offset(by: shift)
-        }
         frame.request.scroll = scroll
         frame.isScrollPreview = true
-        frame.inputRegions = regions.compactMap { hit in
-            let fixed = hit.nodeID.map(snapshot.fixed.contains) == true
-            return hit.offset(by: fixed ? 0 : -scroll, clippedTo: bounds)
-        }
-        frame.focusTargets = frame.focusTargets.map(move)
-        frame.programmaticFocusTargets = frame.programmaticFocusTargets.map(move)
-        for i in frame.links.indices where !snapshot.fixed.contains(frame.links[i].nodeID) {
-            frame.links[i].rect.origin.y += dy
-        }
+        frame.previewScrollOffset += dy
+        frame.inputRegions = visibleInputRegions(at: scroll, in: bounds)
         for i in frame.listBoxes.indices where !snapshot.fixed.contains(frame.listBoxes[i].id) {
             frame.listBoxes[i].rect.origin.y += dy
         }
         return list
+    }
+
+    private func visibleInputRegions(at scroll: Double, in bounds: CGRect) -> [DocumentHitRegion] {
+        let visibleMinY = CGFloat(scroll)
+        let visibleMaxY = visibleMinY + bounds.height
+        let stripCount = regionStrips.count
+        let firstStrip = max(0, min(stripCount - 1, Int(floor(visibleMinY / stripHeight))))
+        let lastStrip = max(0, min(stripCount - 1, Int(floor(visibleMaxY / stripHeight))))
+
+        var matching: [IndexedRegion] = []
+        for strip in firstStrip...lastStrip {
+            let bucket = regionStrips[strip]
+            if strip == firstStrip {
+                for entry in bucket
+                where entry.region.rect.minY <= visibleMaxY && entry.region.rect.maxY >= visibleMinY {
+                    matching.append(entry)
+                }
+            } else {
+                for entry in bucket
+                where entry.firstStrip == strip && entry.region.rect.minY <= visibleMaxY
+                    && entry.region.rect.maxY >= visibleMinY
+                {
+                    matching.append(entry)
+                }
+            }
+        }
+        for entry in tallRegions
+        where entry.region.rect.minY <= visibleMaxY && entry.region.rect.maxY >= visibleMinY {
+            matching.append(entry)
+        }
+        if firstStrip != lastStrip || !tallRegions.isEmpty {
+            matching.sort { $0.index < $1.index }
+        }
+
+        var result: [DocumentHitRegion] = []
+        result.reserveCapacity(matching.count + fixedRegions.count)
+        var s = 0
+        var f = 0
+        while s < matching.count || f < fixedRegions.count {
+            let useScrolling: Bool
+            if s < matching.count && f < fixedRegions.count {
+                useScrolling = matching[s].index < fixedRegions[f].index
+            } else {
+                useScrolling = s < matching.count
+            }
+            if useScrolling {
+                let hit = matching[s].region
+                s += 1
+                if let projected = hit.offset(by: -scroll, clippedTo: bounds) {
+                    result.append(projected)
+                }
+            } else {
+                let hit = fixedRegions[f].region
+                f += 1
+                if let projected = hit.offset(by: 0, clippedTo: bounds) {
+                    result.append(projected)
+                }
+            }
+        }
+        return result
     }
 }
 

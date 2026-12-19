@@ -1594,6 +1594,80 @@ struct ResourceLoadingTests {
         }
     }
 
+    @Test("Deferred scripts prefetch concurrently within the connection budget and run in document order")
+    func deferredScriptsPrefetchConcurrentlyInDocumentOrder() async throws {
+        ResourceWindowProtocol.reset()
+        let configuration = URLSessionConfiguration.ephemeral
+        let slots = 2
+        configuration.httpMaximumConnectionsPerHost = slots
+        configuration.protocolClasses = [ResourceWindowProtocol.self]
+        let session = BrowserSession(configuration: configuration)
+        let task = Task {
+            let page = Page(
+                html: """
+                    <title></title>
+                    <script defer id=a src="/a.js"></script>
+                    <script defer id=b src="/b.js"></script>
+                    <script defer id=c src="/c.js"></script>
+                    """,
+                url: URL(string: "https://resources.example.test/")!
+            )
+            defer { page.close() }
+            try await page.prepare(session: session)
+            return (page.title, page.diagnostics)
+        }
+        defer { task.cancel() }
+
+        // Both a.js and b.js must be in flight concurrently, bounded by slots == 2.
+        try await ResourceWindowProtocol.waitForRequests(slots)
+        let firstBatch = ResourceWindowProtocol.pending.withLock { $0 }
+        #expect(Set(firstBatch.map(\.path)) == ["/a.js", "/b.js"])
+        // Finish b.js before a.js to prove execution order still follows document order.
+        try #require(firstBatch.first { $0.path == "/b.js" }).finish()
+        try await ResourceWindowProtocol.waitForRequests(slots)
+        let secondBatch = ResourceWindowProtocol.pending.withLock { $0 }
+        #expect(Set(secondBatch.map(\.path)) == ["/a.js", "/c.js"])
+        for request in secondBatch.reversed() { request.finish() }
+
+        let (title, diagnostics) = try await task.value
+        #expect(title == "abc")
+        #expect(diagnostics.isEmpty)
+    }
+
+    @Test("Initial asset loading fetches fonts concurrently with images")
+    func fontsLoadConcurrentlyWithImages() async throws {
+        ResourceWindowProtocol.reset()
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.httpMaximumConnectionsPerHost = 4
+        configuration.protocolClasses = [ResourceWindowProtocol.self]
+        let session = BrowserSession(configuration: configuration)
+        let task = Task {
+            let page = Page(
+                html: """
+                    <style>
+                    @font-face { font-family: Custom; src: url(/custom.ttf); }
+                    p { font-family: Custom; }
+                    </style>
+                    <img src="/photo.svg">
+                    <p>Hello</p>
+                    """,
+                url: URL(string: "https://resources.example.test/")!
+            )
+            defer { page.close() }
+            try await page.prepare(session: session)
+            return page.diagnostics
+        }
+        defer { task.cancel() }
+
+        // Both the image and the font must be requested simultaneously without waiting for image decode.
+        try await ResourceWindowProtocol.waitForRequests(2)
+        let inFlight = ResourceWindowProtocol.pending.withLock { $0 }
+        #expect(Set(inFlight.map(\.path)) == ["/photo.svg", "/custom.ttf"])
+        for request in inFlight { request.finish() }
+
+        _ = try await task.value
+    }
+
     @Test func blobURLsLoadImagesStylesheetsAndScriptsWithCSPAndRevocation() async throws {
         let session = BrowserSession()
         let allowed = Page(
@@ -1885,11 +1959,22 @@ private final class ResourceWindowProtocol: URLProtocol, @unchecked Sendable {
 
     func finish(source: String?) {
         stopLoading()
-        let script = request.url?.pathExtension == "js"
-        respond(
-            script ? "text/javascript" : "text/css",
-            source: source ?? (script ? "document.title += document.currentScript.id" : "body {}")
-        )
+        switch request.url?.pathExtension {
+        case "js":
+            respond(
+                "text/javascript",
+                source: source ?? "document.title += document.currentScript.id"
+            )
+        case "svg":
+            respond(
+                "image/svg+xml",
+                source: source ?? "<svg xmlns='http://www.w3.org/2000/svg' width='4' height='4'></svg>"
+            )
+        case "ttf":
+            respond("font/ttf", source: source ?? "")
+        default:
+            respond("text/css", source: source ?? "body {}")
+        }
     }
 
     private func respond(_ mime: String, source: String) {

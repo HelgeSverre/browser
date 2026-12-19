@@ -1739,4 +1739,83 @@ struct ViewportTests {
         #expect(latestTitle == "range-true")
         #expect(clipboard.readText() == "via-range")
     }
+
+    @Test func wheelScrollFastPathHonorsPassiveAndNonPassiveListeners() async throws {
+        try await withSelectionPage(
+            """
+            <style>body { margin: 0; height: 1200px; }</style>
+            <div style="height: 1200px"></div>
+            <script>
+              window.passiveCount = 0;
+              window.blocker = (e) => { e.preventDefault(); document.title = "blocked"; };
+              window.addPassive = () => {
+                window.addEventListener("wheel", () => {
+                  window.passiveCount += 1;
+                  document.title = "passive:" + window.passiveCount;
+                }, { passive: true });
+              };
+              window.addBlocking = () => {
+                window.addEventListener("wheel", window.blocker, { passive: false });
+              };
+              window.removeBlocking = () => {
+                window.removeEventListener("wheel", window.blocker, { passive: false });
+              };
+            </script>
+            """
+        ) { viewport, _, _ in
+            func makeWheelEvent(deltaY: Int32) throws -> NSEvent {
+                let cg = try #require(
+                    CGEvent(
+                        scrollWheelEvent2Source: nil,
+                        units: .pixel,
+                        wheelCount: 1,
+                        wheel1: deltaY,
+                        wheel2: 0,
+                        wheel3: 0
+                    )
+                )
+                return try #require(NSEvent(cgEvent: cg))
+            }
+
+            let initial = try #require(viewport.frameData)
+            #expect(!initial.hasWheelListeners)
+            #expect(!initial.hasNonPassiveWheelListeners)
+
+            // 1. No wheel listeners: scrolls immediately on MainActor.
+            let wheelDown = try makeWheelEvent(deltaY: -40)
+            viewport.scroll(at: CGPoint(x: 20, y: 20), by: CGVector(dx: 0, dy: 40), event: wheelDown)
+            await viewport.drawing?.value
+            let afterFast = try #require(viewport.frameData)
+            #expect(afterFast.request.scroll == 40)
+
+            // 2. Passive listener only: still takes fast path AND dispatches passive listener.
+            let console = try #require(await viewport.content.console)
+            var latestTitle = ""
+            viewport.onDocumentUpdate = { if let title = $0.title { latestTitle = title } }
+            await viewport.evaluate("addPassive()", in: console)
+            #expect(viewport.frameData?.hasWheelListeners == true)
+            #expect(viewport.frameData?.hasNonPassiveWheelListeners == false)
+
+            viewport.scroll(at: CGPoint(x: 20, y: 20), by: CGVector(dx: 0, dy: 30), event: wheelDown)
+            await viewport.drawing?.value
+            await viewport.pageTasks?.value
+            #expect(viewport.frameData?.request.scroll == 70)
+            #expect(latestTitle == "passive:1")
+
+            // 3. Non-passive listener calling preventDefault(): cancels scroll.
+            await viewport.evaluate("addBlocking()", in: console)
+            #expect(viewport.frameData?.hasNonPassiveWheelListeners == true)
+            viewport.scroll(at: CGPoint(x: 20, y: 20), by: CGVector(dx: 0, dy: 50), event: wheelDown)
+            try await waitFor { latestTitle == "blocked" }
+            await viewport.drawing?.value
+            #expect(viewport.frameData?.request.scroll == 70)
+
+            // 4. Removing non-passive listener restores non-blocking fast path.
+            await viewport.evaluate("removeBlocking()", in: console)
+            #expect(viewport.frameData?.hasNonPassiveWheelListeners == false)
+            viewport.scroll(at: CGPoint(x: 20, y: 20), by: CGVector(dx: 0, dy: 25), event: wheelDown)
+            await viewport.drawing?.value
+            #expect(viewport.frameData?.request.scroll == 95)
+        }
+    }
 }
