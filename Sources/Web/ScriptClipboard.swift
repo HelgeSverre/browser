@@ -1,14 +1,16 @@
 import DOM
 import Foundation
 import JavaScript
+import Synchronization
 
-/// W3C Clipboard API: `ClipboardItem` and `Clipboard` (`navigator.clipboard`).
-/// Both interfaces are `[SecureContext, Exposed=Window]`.
+/// W3C Clipboard API: `ClipboardItem`, `Clipboard` (`navigator.clipboard`),
+/// and `ClipboardChangeEvent`. All interfaces are `[SecureContext, Exposed=Window]`.
 enum ScriptClipboard {
     private static let supportedStandardTypes: Set<String> = [
         "text/plain",
         "text/html",
         "image/png",
+        "image/svg+xml",
     ]
 
     private static let presentationStyles: Set<String> = [
@@ -63,6 +65,142 @@ enum ScriptClipboard {
         func visitReferences(_ graph: inout JSReferenceGraph) { graph.visit(promise.value) }
     }
 
+    /// EventTarget backing `navigator.clipboard` and owning its backend observer lifetime.
+    private final class ClipboardState: ScriptEventTarget {
+        let target = DOMEventTarget()
+        let listeners: ScriptEventListeners
+        let backend: ClipboardBackend
+        private var delivery: ChangeDelivery?
+
+        init(events: EventInterfaces, backend: ClipboardBackend) {
+            self.listeners = events.listeners.forSingleTarget()
+            self.backend = backend
+        }
+
+        deinit { stopObserving() }
+
+        func visitReferences(_ graph: inout JSReferenceGraph) {
+            listeners.visitReferences(&graph)
+        }
+
+        func installObserver(delivery: ChangeDelivery) {
+            self.delivery = delivery
+            let id = backend.addChangeObserver { [weak delivery] notice in
+                delivery?.receive(notice)
+            }
+            delivery.setObserverID(id)
+        }
+
+        func stopObserving() {
+            guard let id = delivery?.takeObserverID() else { return }
+            backend.removeChangeObserver(id)
+        }
+    }
+
+    /// Bridges `ClipboardBackend`'s `@Sendable` observer callbacks onto the document task queue.
+    private final class ChangeDelivery: @unchecked Sendable {
+        private struct PendingState {
+            var notices: [ClipboardChangeNotice] = []
+            var scheduled = false
+            var observerID: UUID?
+        }
+
+        private let pending = Mutex(PendingState())
+        private weak var bridge: ScriptBridge?
+        private weak var clipboardObject: JSObject?
+        private weak var changeEventPrototype: JSObject?
+        private let typesSlot: JSHostSlot
+        private let changeIdSlot: JSHostSlot
+        private let freeze: () throws -> JSCallback
+
+        init(
+            bridge: ScriptBridge,
+            clipboardObject: JSObject,
+            changeEventPrototype: JSObject,
+            typesSlot: JSHostSlot,
+            changeIdSlot: JSHostSlot,
+            freeze: @escaping () throws -> JSCallback
+        ) {
+            self.bridge = bridge
+            self.clipboardObject = clipboardObject
+            self.changeEventPrototype = changeEventPrototype
+            self.typesSlot = typesSlot
+            self.changeIdSlot = changeIdSlot
+            self.freeze = freeze
+        }
+
+        func setObserverID(_ id: UUID) {
+            pending.withLock { $0.observerID = id }
+        }
+
+        func takeObserverID() -> UUID? {
+            pending.withLock { state in
+                let old = state.observerID
+                state.observerID = nil
+                state.notices.removeAll()
+                state.scheduled = false
+                return old
+            }
+        }
+
+        func receive(_ notice: ClipboardChangeNotice) {
+            let shouldSchedule = pending.withLock { state -> Bool in
+                guard state.observerID != nil else { return false }
+                state.notices.append(notice)
+                if state.scheduled { return false }
+                state.scheduled = true
+                return true
+            }
+            if shouldSchedule {
+                schedule()
+            }
+        }
+
+        private func schedule() {
+            guard let bridge, !bridge.isClosed, let clipboardObject else { return }
+            bridge.timers.queueTask(for: clipboardObject) { [weak self] _ in
+                self?.deliver()
+            }
+        }
+
+        private func deliver() {
+            let notices = pending.withLock { state -> [ClipboardChangeNotice] in
+                let batch = state.notices
+                state.notices.removeAll(keepingCapacity: true)
+                state.scheduled = false
+                return batch
+            }
+            guard let bridge, !bridge.isClosed,
+                let clipboardObject,
+                let changeEventPrototype
+            else { return }
+            for notice in notices {
+                guard !bridge.isClosed,
+                    bridge.windowDocument.window.active === bridge.windowDocument,
+                    !bridge.documentHidden
+                else { continue }
+                let event = DOMEvent(type: "clipboardchange", bubbles: false, cancelable: false)
+                do {
+                    try bridge.events.dispatch(
+                        event,
+                        on: clipboardObject,
+                        prototype: changeEventPrototype
+                    ) { object in
+                        let freezeFunction = try self.freeze()
+                        let typesArray = try bridge.context.makeArray(notice.types.map(JSValue.string))
+                        self.typesSlot[object] = try bridge.context.invoke(
+                            freezeFunction,
+                            arguments: [typesArray]
+                        )
+                        self.changeIdSlot[object] = .string(notice.changeId)
+                    }
+                } catch {
+                    bridge.reportException(error)
+                }
+            }
+        }
+    }
+
     /// Coordinates async resolution of all representations in `clipboard.write(items)`.
     private final class WriteOperation: JSReferenceHolder {
         private weak var bridge: ScriptBridge?
@@ -107,7 +245,7 @@ enum ScriptClipboard {
                             try bridge.context.reject(self.promise, because: error)
                         case .success(let resolved):
                             do {
-                                let data: Data
+                                var data: Data
                                 if case .object(let obj) = resolved,
                                     let blob = obj.hostState as? ScriptBlob
                                 {
@@ -132,6 +270,18 @@ enum ScriptClipboard {
                                 } else {
                                     let text = try bridge.context.string(resolved)
                                     data = Data(text.utf8)
+                                }
+                                if expectedType == "image/png" {
+                                    guard let clean = ClipboardSanitizer.reencodePNG(data) else {
+                                        throw JSHostException("DataError", "Invalid PNG image data")
+                                    }
+                                    data = clean
+                                } else if expectedType == "image/svg+xml" {
+                                    let clean = ClipboardSanitizer.sanitizeSVG(data)
+                                    guard !clean.isEmpty else {
+                                        throw JSHostException("DataError", "Invalid SVG image data")
+                                    }
+                                    data = clean
                                 }
                                 self.representations[itemIndex][entryIndex] = ClipboardRepresentation(
                                     type: expectedType,
@@ -304,6 +454,64 @@ enum ScriptClipboard {
             )
         }
 
+        // MARK: - ClipboardChangeEvent
+
+        let changeTypesSlot = JSHostSlot("types")
+        let changeIdSlot = JSHostSlot("changeId")
+        let changeEventInterface = context.installHostInterface(
+            "ClipboardChangeEvent",
+            length: 0,
+            inheriting: bridge.events.eventPrototype
+        ) { [weak bridge] object, arguments in
+            guard let bridge else { throw JSError.host("Realm closed") }
+            let context = bridge.context
+            let options = arguments.first ?? .undefined
+            _ = try bridge.events.initializeConstructedEvent(
+                object,
+                arguments: [.string("clipboardchange"), options]
+            )
+            var typeValues: [JSValue] = []
+            var changeId = ""
+            if case .object = options {
+                let rawTypes = try context.property("types", of: options)
+                if case .undefined = rawTypes {
+                    // default []
+                } else {
+                    let iterable = try context.forEachIterable(rawTypes) { value in
+                        typeValues.append(.string(try context.string(value)))
+                    }
+                    guard iterable else {
+                        throw JSError.type("ClipboardChangeEventInit.types must be iterable")
+                    }
+                }
+                let rawChangeId = try context.property("changeId", of: options)
+                if case .undefined = rawChangeId {
+                    // default ""
+                } else {
+                    changeId = try context.string(rawChangeId)
+                }
+            }
+            let freezeFunction = try freeze.get()
+            let typesArray = try context.makeArray(typeValues)
+            changeTypesSlot[object] = try context.invoke(freezeFunction, arguments: [typesArray])
+            changeIdSlot[object] = .string(changeId)
+        }
+        let changeEventPrototype = changeEventInterface.prototype
+
+        changeEventInterface.getter("types") { [changeTypesSlot] receiver in
+            guard case .object(let object) = receiver, let value = changeTypesSlot[object] else {
+                throw JSError.type("Expected a ClipboardChangeEvent")
+            }
+            return value
+        }
+
+        changeEventInterface.getter("changeId") { [changeIdSlot] receiver in
+            guard case .object(let object) = receiver, let value = changeIdSlot[object] else {
+                throw JSError.type("Expected a ClipboardChangeEvent")
+            }
+            return value
+        }
+
         // MARK: - Clipboard
 
         var instance: JSObject!
@@ -312,14 +520,40 @@ enum ScriptClipboard {
             inheriting: bridge.events.targetPrototype
         ) { interface in
             let clipboardObject = context.makeHostObject(prototype: interface.prototype)
-            clipboardObject.hostState = DOMEventTarget()
+            let state = ClipboardState(events: bridge.events, backend: bridge.clipboard)
+            clipboardObject.hostState = state
             instance = clipboardObject
+
+            let delivery = ChangeDelivery(
+                bridge: bridge,
+                clipboardObject: clipboardObject,
+                changeEventPrototype: changeEventPrototype,
+                typesSlot: changeTypesSlot,
+                changeIdSlot: changeIdSlot,
+                freeze: { try freeze.get() }
+            )
+            state.installObserver(delivery: delivery)
+            bridge.timers.onCancelAll { [weak state] in state?.stopObserving() }
 
             func requireClipboard(_ receiver: JSValue) throws {
                 guard case .object(let object) = receiver, object === clipboardObject else {
                     throw JSError.type("Expected a Clipboard receiver")
                 }
             }
+
+            interface.accessor(
+                "onclipboardchange",
+                get: { [weak state] receiver in
+                    try requireClipboard(receiver)
+                    guard let state else { return .null }
+                    return state.listeners.handler("clipboardchange", on: state.target)
+                },
+                set: { [weak state] receiver, value in
+                    try requireClipboard(receiver)
+                    guard let state else { return }
+                    state.listeners.setHandler("clipboardchange", on: state.target, to: value)
+                }
+            )
 
             interface.method("writeText", length: 1) { [weak bridge] receiver, arguments in
                 guard let bridge else { return .undefined }
@@ -400,6 +634,7 @@ enum ScriptClipboard {
                 let promise = try context.makePromise()
                 do {
                     try requireClipboard(receiver)
+                    var unsanitizedFormats = Set<String>()
                     if let options = arguments.first {
                         switch options {
                         case .undefined, .null: break
@@ -409,7 +644,7 @@ enum ScriptClipboard {
                                 break
                             }
                             let iterable = try context.forEachIterable(unsanitized) { value in
-                                _ = try context.string(value)
+                                unsanitizedFormats.insert(try context.string(value))
                             }
                             guard iterable else {
                                 throw JSError.type("ClipboardUnsanitizedFormats.unsanitized must be iterable")
@@ -427,8 +662,23 @@ enum ScriptClipboard {
                     for record in records {
                         let entries: [(type: String, value: JSValue)] = record.representations.compactMap {
                             guard Self.supports($0.type) else { return nil }
+                            let data: Data
+                            switch $0.type {
+                            case "text/html":
+                                data =
+                                    unsanitizedFormats.contains("text/html")
+                                    ? $0.data
+                                    : ClipboardSanitizer.sanitizeHTML($0.data)
+                            case "image/svg+xml":
+                                data =
+                                    unsanitizedFormats.contains("image/svg+xml")
+                                    ? $0.data
+                                    : ClipboardSanitizer.sanitizeSVG($0.data)
+                            default:
+                                data = $0.data
+                            }
                             let blob = ScriptBlob.value(
-                                bytes: $0.data,
+                                bytes: data,
                                 type: $0.type,
                                 prototype: blobPrototype,
                                 in: context
