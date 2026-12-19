@@ -124,6 +124,16 @@ extension ScriptBridge {
                 }
             }
         }
+        prototype.method("compareDocumentPosition", length: 1) { [weak self] receiver, arguments in
+            guard let self else { return .undefined }
+            func target(_ value: JSValue) throws -> DocumentPosition.Target {
+                if let node = try self.treeNode(from: value) { return .init(node) }
+                return try AttributeInterfaces.position(of: value)
+            }
+            let reference = try target(receiver)
+            guard let other = arguments.first else { throw JSError.type("Missing node") }
+            return .number(Double(try reference.compare(to: target(other)).rawValue))
+        }
         prototype.method("getRootNode", length: 0) { [weak self] receiver, arguments in
             guard let self else { return .undefined }
             let node = try treeNode(from: receiver)

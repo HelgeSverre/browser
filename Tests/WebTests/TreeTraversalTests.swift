@@ -455,6 +455,11 @@ import Testing
         try await check(
             "",
             """
+            const empty = new Document();
+            check(empty.documentElement === null && empty.defaultView === null && empty.domain === document.domain &&
+              empty.URL === "about:blank" && empty.contentType === "application/xml", "detached XML document");
+            check(empty.createElement("Box").localName === "Box" && empty.createCDATASection("a").data === "a" &&
+              Object.getPrototypeOf(empty.cloneNode()) === Document.prototype, "XML behavior and interface");
             const impl = document.implementation, type = impl.createDocumentType("p:Box", "id", "/path");
             check(type instanceof DocumentType && type.ownerDocument === document &&
               type.name === "p:Box" && type.publicId === "id" && type.systemId === "/path", "doctype");
@@ -1710,6 +1715,54 @@ import Testing
             check(caught(() => { w.currentNode = null; }) instanceof TypeError, "current");
             check(caught(() => document.createNodeIterator({})) instanceof TypeError, "root");
             check(caught(() => document.createTreeWalker(root, 1, 42)) instanceof TypeError, "filter");
+            """
+        )
+    }
+
+    @Test func compareDocumentPositionFollowsTreeAndAttributeOrder() async throws {
+        try await check(
+            "<div a=1 b=2><i></i><!--c--></div>",
+            """
+            const parent = root.firstChild, child = parent.firstChild, comment = parent.lastChild;
+            const detached = document.createElement("x");
+            const shadow = parent.attachShadow({mode: "closed"});
+            const inShadow = document.createElement("y");
+            shadow.append(inShadow);
+            check(Node.prototype.compareDocumentPosition.length === 1 &&
+              Node.DOCUMENT_POSITION_DISCONNECTED === 1 && Node.DOCUMENT_POSITION_PRECEDING === 2 &&
+              Node.DOCUMENT_POSITION_FOLLOWING === 4 && Node.DOCUMENT_POSITION_CONTAINS === 8 &&
+              Node.DOCUMENT_POSITION_CONTAINED_BY === 16 &&
+              Node.DOCUMENT_POSITION_IMPLEMENTATION_SPECIFIC === 32, "constants");
+            check(parent.compareDocumentPosition(parent) === 0, "self");
+            check(parent.compareDocumentPosition(child) === 20 && child.compareDocumentPosition(parent) === 10,
+              "containment");
+            check(child.compareDocumentPosition(comment) === 4 && comment.compareDocumentPosition(child) === 2,
+              "tree order");
+            check((parent.compareDocumentPosition(detached) & 33) === 33 &&
+              (detached.compareDocumentPosition(parent) & 33) === 33 &&
+              ((parent.compareDocumentPosition(detached) ^ detached.compareDocumentPosition(parent)) & 6) === 6,
+              "disconnected consistency");
+            const a = parent.attributes[0], b = parent.attributes[1];
+            check(a.compareDocumentPosition(a) === 0 && a.compareDocumentPosition(b) === 36 &&
+              b.compareDocumentPosition(a) === 34, "attribute order");
+            check(parent.compareDocumentPosition(a) === 20 && a.compareDocumentPosition(parent) === 10,
+              "attribute and element");
+            check(child.compareDocumentPosition(a) === 2 && a.compareDocumentPosition(child) === 4,
+              "attribute precedes element children");
+            const nested = child.appendChild(document.createElement("span"));
+            check(nested.compareDocumentPosition(comment) === 4 &&
+              comment.compareDocumentPosition(nested) === 2, "different depths");
+            check(inShadow.compareDocumentPosition(child) & 1, "shadow tree root");
+            const detachedAttr = document.createAttribute("z");
+            check(detachedAttr.compareDocumentPosition(detachedAttr) === 0 &&
+              (detachedAttr.compareDocumentPosition(parent) & 33) === 33 &&
+              (parent.compareDocumentPosition(detachedAttr) & 33) === 33, "detached attribute");
+            const invalid = {};
+            check(rejects("TypeError", () => Node.prototype.compareDocumentPosition.call(invalid, invalid)) &&
+              rejects("TypeError", () => parent.compareDocumentPosition()) &&
+              rejects("TypeError", () => parent.compareDocumentPosition(null)) &&
+              rejects("TypeError", () => parent.compareDocumentPosition(1)) &&
+              rejects("TypeError", () => Node.prototype.compareDocumentPosition.call({}, parent)), "conversion");
             """
         )
     }
