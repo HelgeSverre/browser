@@ -344,6 +344,131 @@ struct FloatLayoutTests {
         #expect(container.height == left.height)
     }
 
+    @Test(
+        "shrink-to-fit and max-content containers sum consecutive floats without inserting whitespace",
+        arguments: [
+            ("position:absolute", "left", "left", "left"),
+            ("float:left", "left", "right", "left"),
+            ("display:inline-block", "right", "right", "right"),
+            ("width:max-content", "left", "left", "right"),
+        ]
+    )
+    func consecutiveFloatsSumInPreferredWidth(
+        containerStyle: String,
+        firstSide: String,
+        secondSide: String,
+        thirdSide: String
+    ) {
+        let sample = fixture(
+            [
+                ("first", "float:\(firstSide); width:36px; height:18px; margin-right:4px"),
+                ("second", "float:\(secondSide); width:45px; height:18px"),
+                ("third", "float:\(thirdSide); width:25px; height:18px"),
+            ],
+            containerStyle: containerStyle
+        )
+        // Interleave collapsible HTML whitespace between floated block siblings.
+        sample.container.children.removeAll()
+        for child in [
+            Node(tag: "#text", data: "\n  "),
+            sample.nodes["first"]!,
+            Node(tag: "#text", data: "\n  "),
+            sample.nodes["second"]!,
+            Node(tag: "#text", data: "\n  "),
+            sample.nodes["third"]!,
+            Node(tag: "#text", data: "\n"),
+        ] {
+            sample.container.append(child)
+        }
+        let result = render(sample)
+        let container = frame(sample.container, result)
+        let first = frame(sample.nodes["first"]!, result)
+        let second = frame(sample.nodes["second"]!, result)
+        let third = frame(sample.nodes["third"]!, result)
+        #expect(container.width == 110)
+        #expect(first.minY == second.minY)
+        #expect(second.minY == third.minY)
+    }
+
+    @Test(
+        "clear breaks the preferred float line only when matching an active float side",
+        arguments: [
+            ("left", "left", "left", 55, false),
+            ("right", "right", "right", 55, false),
+            ("left", "right", "both", 55, false),
+            ("left", "left", "right", 95, true),
+        ]
+    )
+    func clearBreaksPreferredFloatLine(
+        firstSide: String,
+        secondSide: String,
+        clear: String,
+        expectedWidth: Int,
+        sameRow: Bool
+    ) {
+        let sample = fixture(
+            [
+                ("first", "float:\(firstSide); width:40px; height:20px"),
+                ("second", "float:\(secondSide); clear:\(clear); width:55px; height:20px"),
+            ],
+            containerStyle: "position:absolute"
+        )
+        let result = render(sample)
+        let container = frame(sample.container, result)
+        let first = frame(sample.nodes["first"]!, result)
+        let second = frame(sample.nodes["second"]!, result)
+        #expect(container.width == CGFloat(expectedWidth))
+        #expect((first.minY == second.minY) == sameRow)
+    }
+
+    @Test(
+        "min-content allows consecutive floats to wrap even under nowrap",
+        arguments: [
+            ("normal", 50, 60),
+            ("nowrap", 50, 60),
+            ("nowrap", 80, 80),
+            ("nowrap", 200, 100),
+        ]
+    )
+    func minContentWrapsFloatsInNarrowContainers(whiteSpace: String, available: Int, expected: Int) {
+        let sample = fixture(
+            [
+                ("box", "float:left; white-space:\(whiteSpace)"),
+                ("first", "float:left; width:40px; height:16px"),
+                ("second", "float:left; width:60px; height:16px"),
+            ],
+            structure: [("box", ["first", "second"])],
+            containerStyle: "width:\(available)px"
+        )
+        let result = render(sample)
+        #expect(frame(sample.nodes["box"]!, result).width == CGFloat(expected))
+    }
+
+    @Test("preferred width adds floats beside inline text while preserving inter-word spaces")
+    func floatWithInlineTextPreferredWidth() {
+        let withFloat = fixture(
+            [("float", "float:left; width:35px; height:14px")],
+            containerStyle: "display:inline-block; font:12px/16px Menlo"
+        )
+        withFloat.container.children.removeAll()
+        for child in [
+            Node(tag: "#text", data: "alpha "),
+            withFloat.nodes["float"]!,
+            Node(tag: "#text", data: " beta"),
+        ] {
+            withFloat.container.append(child)
+        }
+        let textOnly = fixture([], containerStyle: "display:inline-block; font:12px/16px Menlo")
+        textOnly.container.append(Node(tag: "#text", data: "alpha "))
+        textOnly.container.append(Node(tag: "#text", data: " beta"))
+
+        let withFloatResult = render(withFloat)
+        let textOnlyResult = render(textOnly)
+        let floatBox = frame(withFloat.container, withFloatResult)
+        let textBox = frame(textOnly.container, textOnlyResult)
+        #expect(floatBox.width == textBox.width + 35)
+    }
+
     private func render(_ fixture: Fixture) -> LayoutResult {
         LayoutEngine.render(fixture.document, css: fixture.css, viewport: CGSize(width: 500, height: 200))
     }

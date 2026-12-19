@@ -17,6 +17,9 @@ extension Engine {
     ) -> Double {
         var maximum = 0.0
         var line = 0.0
+        var floatLine = 0.0
+        var hasLeftFloat = false
+        var hasRightFloat = false
         var runStart = 0.0
         var pendingSpace: Double?
         var previous: InlineText?
@@ -30,11 +33,22 @@ extension Engine {
             runStart = line
         }
         func finishLine() {
-            maximum = max(maximum, line)
+            maximum = max(maximum, floatLine + line)
             line = 0
+            floatLine = 0
+            hasLeftFloat = false
+            hasRightFloat = false
             runStart = 0
             pendingSpace = nil
             previous = nil
+        }
+        func clearsActiveFloat(_ item: Box) -> Bool {
+            switch item["clear"].lowercased() {
+            case "left", "inline-start": return hasLeftFloat
+            case "right", "inline-end": return hasRightFloat
+            case "both": return hasLeftFloat || hasRightFloat
+            default: return false
+            }
         }
         func append(_ advance: Double, text: InlineText? = nil) {
             if let pendingSpace { line += pendingSpace }
@@ -83,7 +97,23 @@ extension Engine {
                         maxContent: constraint == .maxContent
                     )
                 let advance = contribution + item.margin.horizontal
-                if item.display.hasPrefix("inline") {
+                if let float = floatSide(of: item) {
+                    if constraint == .minContent {
+                        maximum = max(maximum, advance)
+                    } else {
+                        // CSS 2.1 §10.3.7 / CSS Sizing 3 §5.2: floats accumulate on the
+                        // current preferred line without participating in inline whitespace
+                        // collapsing until an explicit clear or line break ends the band.
+                        if clearsActiveFloat(item) { finishLine() }
+                        if advance < 0 { maximum = max(maximum, floatLine + line) }
+                        floatLine = max(0, floatLine + advance)
+                        if float == .left {
+                            hasLeftFloat = true
+                        } else {
+                            hasRightFloat = true
+                        }
+                    }
+                } else if item.display.hasPrefix("inline") {
                     append(advance)
                 } else {
                     finishLine()
@@ -96,7 +126,7 @@ extension Engine {
         } else {
             for child in box.children where !child.outOfFlow { visit(child) }
         }
-        return max(maximum, line)
+        return max(maximum, floatLine + line)
     }
 
     /// Use the same text transformation and break opportunities as line layout.
