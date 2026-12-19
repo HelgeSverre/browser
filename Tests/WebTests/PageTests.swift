@@ -667,6 +667,45 @@ import Web
         #expect(result.frames[ObjectIdentifier(inner)]?.size == CGSize(width: 55, height: 45))
     }
 
+    @Test func cssEscapeSerializesIdentifiersForSelectors() async throws {
+        let page = Page(
+            html: """
+                <select>
+                  <option value="123">numeric</option>
+                  <option value="-1abc">negative</option>
+                  <option value="two words">space</option>
+                  <option value="a.b">dot</option>
+                  <option value="a\\b">slash</option>
+                  <option value="a&quot;b">quote</option>
+                  <option value="é😀">unicode</option>
+                </select>
+                <script>
+                  const escapes = [
+                    CSS.escape("123"), CSS.escape("-1abc"), CSS.escape("-"), CSS.escape("--x"),
+                    CSS.escape("two words"), CSS.escape("a.b"), CSS.escape("a\\\\b"),
+                    CSS.escape('a"b'), CSS.escape("\\u0000"), CSS.escape("\\u0001"),
+                    CSS.escape("\\u007f"), CSS.escape("é😀"), CSS.escape("a\\nb")
+                  ];
+                  const values = ["123", "-1abc", "two words", "a.b", "a\\\\b", 'a"b', "é😀"];
+                  const matches = values.map(value => {
+                    const option = document.querySelector(`option[value="${CSS.escape(value)}"]`);
+                    return option ? option.textContent : "missing";
+                  });
+                  let missing = "";
+                  try { CSS.escape(); } catch (error) { missing = error.name; }
+                  document.title = [CSS.escape.length, ...escapes, matches.join(","), missing].join("|");
+                </script>
+                """,
+            url: origin
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(
+            page.title
+                == "1|\\31 23|-\\31 abc|\\-|--x|two\\ words|a\\.b|a\\\\b|a\\\"b|�|\\1 |\\7f |é😀|a\\a b|numeric,negative,space,dot,slash,quote,unicode|TypeError"
+        )
+    }
+
     @Test func synchronousTextMeasurementsRespectLineBreaksAndChildSelectors() async throws {
         let page = Page(
             html: """

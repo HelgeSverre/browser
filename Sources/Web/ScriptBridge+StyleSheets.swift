@@ -187,13 +187,27 @@ private final class SheetBinding {
 
 extension ScriptBridge {
     func installStyleSheets() -> JSObject {
-        let css = JSObject()
-        css.defineHostFunction("supports") { arguments in
-            guard let first = arguments.first else { throw JSError.type("Missing CSS condition") }
-            if arguments.count == 1 { return .boolean(StyleSheet.supports(first.description)) }
-            return .boolean(StyleSheet.propertyValue(arguments[1].description, for: first.description) != nil)
-        }
-        window["CSS"] = .object(css)
+        let css = context.installHostNamespace("CSS")
+        css["supports"] = .object(
+            context.makeHostFunction("supports", length: 1) { [weak self] arguments in
+                guard let self else { throw JSError.host("Context closed") }
+                guard let first = arguments.first else { throw JSError.type("Missing CSS condition") }
+                if arguments.count == 1 {
+                    return .boolean(StyleSheet.supports(try self.context.string(first)))
+                }
+                let property = try self.context.string(first)
+                let value = try self.context.string(arguments[1])
+                return .boolean(StyleSheet.propertyValue(value, for: property) != nil)
+            }
+        )
+        css["escape"] = .object(
+            context.makeHostFunction("escape", length: 1) { [weak self] arguments in
+                guard let self else { throw JSError.host("Context closed") }
+                guard let argument = arguments.first else { throw JSError.type("Missing identifier") }
+                let identifier = try self.context.javaScriptString(argument)
+                return .string(serializedCSSIdentifier(identifier))
+            }
+        )
 
         let base = context.installHostInterface("StyleSheet")
         let sheet = context.installHostInterface("CSSStyleSheet", length: 0, inheriting: base) {
@@ -534,4 +548,43 @@ extension ScriptBridge {
         }
         return .object(list)
     }
+}
+
+/// CSSOM §2.1: serialize a CSS identifier. Work on UTF-16 code units so
+/// surrogate pairs and lone surrogates survive unchanged.
+private func serializedCSSIdentifier(_ value: JSString) -> JSString {
+    let units = value.utf16
+    var output: [UInt16] = []
+    output.reserveCapacity(units.count)
+
+    func appendCodePointEscape(_ codePoint: UInt16) {
+        output.append(0x5C)
+        output.append(contentsOf: String(codePoint, radix: 16).utf16)
+        output.append(0x20)
+    }
+
+    for (index, unit) in units.enumerated() {
+        switch unit {
+        case 0:
+            output.append(0xFFFD)
+        case 1...0x1F, 0x7F:
+            appendCodePointEscape(unit)
+        default:
+            let isDigit = (0x30...0x39).contains(unit)
+            if index == 0, isDigit {
+                appendCodePointEscape(unit)
+            } else if index == 1, units[0] == 0x2D, isDigit {
+                appendCodePointEscape(unit)
+            } else if index == 0, unit == 0x2D, units.count == 1 {
+                output.append(contentsOf: [0x5C, 0x2D])
+            } else if isDigit || unit == 0x2D || unit == 0x5F
+                || (0x41...0x5A).contains(unit) || (0x61...0x7A).contains(unit) || unit >= 0x80
+            {
+                output.append(unit)
+            } else {
+                output.append(contentsOf: [0x5C, unit])
+            }
+        }
+    }
+    return JSString(utf16: output)
 }

@@ -284,6 +284,22 @@
       ]
      ]
     },
+    "cssom": {
+     "CSS-namespace-object-class-string.html": [
+      "31454670737057148701e7ae8314d8e4e4d63e57",
+      [
+       null,
+       {}
+      ]
+     ],
+     "escape.html": [
+      "be2432599b121d6533cc3473656f297f85366d39",
+      [
+       null,
+       {}
+      ]
+     ]
+    },
     "css-syntax": {
      "anb-parsing.html": [
       "7fcc06e2c7e8e1908badf6117a7b8c3f1576cf76",

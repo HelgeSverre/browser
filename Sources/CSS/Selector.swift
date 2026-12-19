@@ -888,9 +888,20 @@ private struct SelectorParser {
         if let quote = next, quote == "'" || quote == "\"" {
             index += 1
             while let char = next, char != quote {
-                if take("\\"), next == nil { return nil }
-                value.append(input[index])
-                index += 1
+                guard char == "\\" else {
+                    value.append(char)
+                    index += 1
+                    continue
+                }
+                guard index + 1 < input.count else { return nil }
+                if isCSSNewline(input[index + 1]) {
+                    // A backslash followed by a newline is a string continuation.
+                    index += 2
+                    continue
+                }
+                guard let escaped = cssEscape(in: input, at: index) else { return nil }
+                value.append(escaped.character)
+                index = escaped.end
             }
             guard take(quote) else { return nil }
         } else {

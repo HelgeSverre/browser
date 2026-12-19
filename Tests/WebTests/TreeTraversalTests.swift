@@ -1073,6 +1073,30 @@ import Testing
         )
     }
 
+    @Test func collectionMethodsUseTheirReceiver() async throws {
+        try await check(
+            "<div id=host></div>",
+            """
+            const other = document.implementation.createHTMLDocument("");
+            const marker = other.createElement("span");
+            marker.className = "marker";
+            other.body.append(marker);
+            const tags = document.getElementsByTagName, classes = document.getElementsByClassName;
+            check(tags.call(other, "span")[0] === marker, "document tag receiver");
+            check(classes.call(other, "marker")[0] === marker, "document class receiver");
+            check(document.getElementsByTagName("span").length === 0, "independent documents");
+            const host = document.getElementById("host");
+            const child = document.createElement("i");
+            child.className = "inside";
+            host.append(child);
+            check(host.getElementsByTagName("i")[0] === child, "element tag receiver");
+            check(host.getElementsByClassName("inside")[0] === child, "element class receiver");
+            check(tags.length === 1 && classes.length === 1, "arity");
+            check(rejects("TypeError", () => tags.call(document.createTextNode("x"), "i")), "invalid receiver");
+            """
+        )
+    }
+
     @Test func documentFragmentsHaveIndependentLiveChildrenAndScopedQueries() async throws {
         try await check(
             "<i id=key></i>",

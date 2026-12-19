@@ -171,8 +171,13 @@ extension ScriptBridge {
         } else if scope.htmlInterface == .webHTMLFormElement {
             installCollectionIndices(on: object, nodes: { scope.formControls })
         }
-        object.defineHostFunction("getElementsByTagName") { [weak self, weak scope] arguments in
-            guard let self, let scope else { return .null }
+        context.defineHostMethod("getElementsByTagName", length: 1, on: object) {
+            [weak self] receiver, arguments in
+            guard let self else { return .null }
+            let scope = try wrappedNode(from: receiver)
+            guard scope.isElement || scope.tag == "#document" else {
+                throw JSError.type("Expected an Element or Document")
+            }
             guard let name = arguments.first?.description else { throw JSError.type("Missing tag name") }
             let htmlName = name.asciiLowercased
             return makeCollection(owner: cachedWrapper(for: scope)) {
@@ -182,8 +187,13 @@ extension ScriptBridge {
                 }
             }
         }
-        object.defineHostFunction("getElementsByClassName") { [weak self, weak scope] arguments in
-            guard let self, let scope else { return .null }
+        context.defineHostMethod("getElementsByClassName", length: 1, on: object) {
+            [weak self] receiver, arguments in
+            guard let self else { return .null }
+            let scope = try wrappedNode(from: receiver)
+            guard scope.isElement || scope.tag == "#document" else {
+                throw JSError.type("Expected an Element or Document")
+            }
             guard let source = arguments.first?.description else { throw JSError.type("Missing class names") }
             let requested = classTokens(source)
             return makeCollection(owner: cachedWrapper(for: scope)) {
