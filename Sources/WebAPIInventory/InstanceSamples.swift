@@ -161,6 +161,7 @@ enum InstanceSamples {
         samples["MimeTypeArray"] = "globalThis.navigator?.mimeTypes"
         samples["Clipboard"] = "globalThis.navigator?.clipboard"
         samples["ClipboardItem"] = construct("ClipboardItem", "{'text/plain': 'sample'}")
+        samples["ClipboardChangeEvent"] = construct("ClipboardChangeEvent")
         samples["Selection"] = "globalThis.getSelection?.()"
         samples["UserActivation"] = "globalThis.navigator?.userActivation"
         // A navigation entry inherits Resource Timing without requiring a subresource fetch.
@@ -176,6 +177,14 @@ enum InstanceSamples {
         samples["CustomElementRegistry"] = "globalThis.customElements"
         samples["MediaQueryList"] = "globalThis.matchMedia?.('all')"
         samples["DataTransfer"] = construct("DataTransfer")
+        samples["DataTransferItemList"] = "(\(construct("DataTransfer")))?.items"
+        samples["DataTransferItem"] = """
+            (() => {
+                const transfer = \(construct("DataTransfer"));
+                transfer?.items?.add?.('sample', 'text/plain');
+                return transfer?.items?.[0];
+            })()
+            """
         samples["DOMParser"] = construct("DOMParser")
         samples["Animation"] = construct("Animation")
         samples["RTCPeerConnection"] = closed("RTCPeerConnection")
