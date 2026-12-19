@@ -1,5 +1,6 @@
 import Foundation
 import JavaScript
+import Security
 import WebAssemblyBindings
 
 /// HTML's WindowOrWorkerGlobalScope operations shared by both kinds of realm.
@@ -34,6 +35,7 @@ enum WebGlobals {
         let performance = PerformanceTimeline(
             context: context,
             events: events,
+            timers: timers,
             clock: clock,
             isWindow: isWindow
         )
@@ -64,6 +66,35 @@ enum WebGlobals {
         _ = context.installHostInterface("Crypto") { interface in
             let crypto = context.makeHostObject(prototype: interface.prototype)
             context.globalObject.defineThrowingAccessor("crypto") { .object(crypto) }
+            interface.method("getRandomValues", length: 1) {
+                [weak crypto, weak context] receiver, arguments in
+                guard case .object(let object) = receiver, object === crypto else {
+                    throw JSError.type("getRandomValues requires a Crypto receiver")
+                }
+                guard let context, let value = arguments.first else {
+                    throw JSError.type("getRandomValues requires an ArrayBufferView")
+                }
+                let view = try context.bufferView(value)
+                switch view.kind {
+                case .dataView, .typedArray(.float16), .typedArray(.float32), .typedArray(.float64):
+                    throw JSHostException("TypeMismatchError", "Expected an integer typed array")
+                case .typedArray:
+                    break
+                }
+                // Web Crypto §10.2.1 applies the quota to the view in bytes.
+                guard view.byteLength <= 65_536 else {
+                    throw JSHostException("QuotaExceededError", "The requested length exceeds 65536 bytes")
+                }
+                if view.byteLength > 0 {
+                    var bytes = [UInt8](repeating: 0, count: view.byteLength)
+                    guard SecRandomCopyBytes(kSecRandomDefault, view.byteLength, &bytes) == errSecSuccess
+                    else {
+                        throw JSHostException("OperationError", "Could not generate random values")
+                    }
+                    try view.replaceBytes(bytes)
+                }
+                return value
+            }
             guard isSecureContext else { return }
             interface.method("randomUUID", length: 0) { [weak crypto] receiver, _ in
                 guard case .object(let object) = receiver, object === crypto else {

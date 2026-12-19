@@ -4,10 +4,11 @@ package struct JSBufferView {
     package typealias Kind = JSStructuredCloneNode.ViewKind
 
     package let kind: Kind
-    package let byteOffset: Int
-    package let byteLength: Int
+    fileprivate let source: JSBufferSource
     package let bufferByteLength: Int
-    fileprivate let storage: JSArrayBuffer
+
+    package var byteOffset: Int { source.byteOffset }
+    package var byteLength: Int { source.byteLength }
 
     package var elementSize: Int {
         switch kind {
@@ -18,7 +19,12 @@ package struct JSBufferView {
 
     /// Take ownership of the entire buffer, including bytes outside the view.
     package func transfer() throws -> [UInt8] {
-        try storage.transferBytes()
+        try source.buffer.transferBytes()
+    }
+
+    /// Replace bytes inside the view without touching bytes outside its range.
+    package func replaceBytes(_ bytes: [UInt8]) throws {
+        try source.replaceBytes(bytes)
     }
 }
 
@@ -36,13 +42,7 @@ extension JSContext {
             }
             let source = try interpreter.bufferSource(of: value, operation: "ArrayBufferView")
             guard !source.buffer.isDetached else { throw JSError.type("ArrayBuffer is detached") }
-            return JSBufferView(
-                kind: kind,
-                byteOffset: source.byteOffset,
-                byteLength: source.byteLength,
-                bufferByteLength: source.buffer.byteLength,
-                storage: source.buffer
-            )
+            return JSBufferView(kind: kind, source: source, bufferByteLength: source.buffer.byteLength)
         }
     }
 

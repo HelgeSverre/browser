@@ -1,3 +1,4 @@
+import DOM
 import Foundation
 import Networking
 
@@ -14,8 +15,10 @@ struct FrameSandbox: Equatable, Sendable {
         guard let value else {
             return FrameSandbox(allowsScripts: true, preservesOrigin: true, allowsForms: true)
         }
-        let tokens = Set(value.lowercased().split(whereSeparator: { $0.isWhitespace }).map(String.init))
-        let supported = ["allow-same-origin", "allow-scripts", "allow-forms"]
+        let tokens = Set(classTokens(value.asciiLowercased))
+        // Accept allow-popups on the container. Creating a popup still
+        // requires an auxiliary browsing context, which frames do not own.
+        let supported = ["allow-same-origin", "allow-scripts", "allow-forms", "allow-popups"]
         guard tokens.isSubset(of: supported) else { return nil }
         return FrameSandbox(
             allowsScripts: tokens.contains("allow-scripts"),

@@ -85,6 +85,7 @@ struct NodeInterfaces {
         let permissions = PermissionsPolicyInterface(bridge)
         document = context.installHostInterface("Document", inheriting: node) { [attributes] interface in
             bridge.installDocumentForms(interface)
+            bridge.installDocumentScripts(interface)
             bridge.installDocumentPrototype(interface)
             permissions.install(on: interface, in: bridge, frame: false)
             bridge.installStyleSheetLists(on: interface, shadow: false)

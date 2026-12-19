@@ -270,7 +270,8 @@ private final class FrameRemovals: DOMMutationObserver {
     func enqueueMutation(_ mutation: DOMMutation) {
         guard let page, !mutation.removedNodes.isEmpty else { return }
         for (id, frame) in page.inlineFrames
-        where mutation.removedNodes.contains(where: { $0.contains(frame.element) }) {
+        where mutation.removedNodes.contains(where: { $0.isHostIncludingInclusiveAncestor(of: frame.element) }
+        ) {
             page.inlineFrames.removeValue(forKey: id)?.close()
         }
     }
@@ -309,25 +310,54 @@ extension Page {
     }
 
     func closeInlineFrames() {
-        if let frameRemovalRegistration {
-            document.removeMutationRegistration(frameRemovalRegistration)
-            self.frameRemovalRegistration = nil
+        for registration in frameRemovalRegistrations.values {
+            registration.target?.removeMutationRegistration(registration)
         }
+        frameRemovalRegistrations.removeAll()
         plannedSubmissions.removeAll()
         for child in inlineFrames.values { child.close() }
         inlineFrames.removeAll()
         windowDocument.frames = []
     }
 
-    func synchronizeInlineFrames(in elements: [Node]) {
-        let frames = elements.filter { $0.namespace == .html && $0.tag == "iframe" }
-        if frameRemovalRegistration == nil, !frames.isEmpty {
-            frameRemovalRegistration =
-                document.observeMutations(
-                    FrameRemovals(page: self),
-                    options: .init(childList: true, subtree: true)
-                ).registration
+    /// MutationObserver subtree registrations end at shadow boundaries. Watch
+    /// each containing root up to the document so moving a frame or any of
+    /// its hosts retires the old browsing context before reinsertion.
+    private func observeFrameRemovals(_ frames: [Node]) {
+        var roots = Set<ObjectIdentifier>()
+        for frame in frames {
+            var node: Node? = frame
+            while let root = node?.root(composed: false) {
+                let id = ObjectIdentifier(root)
+                guard roots.insert(id).inserted else { break }
+                if frameRemovalRegistrations[id]?.target !== root {
+                    frameRemovalRegistrations[id] =
+                        root.observeMutations(
+                            FrameRemovals(page: self),
+                            options: .init(childList: true, subtree: true)
+                        ).registration
+                }
+                node = root.documentFragmentHost
+            }
         }
+        for (id, registration) in frameRemovalRegistrations where !roots.contains(id) {
+            registration.target?.removeMutationRegistration(registration)
+            frameRemovalRegistrations.removeValue(forKey: id)
+        }
+    }
+
+    func synchronizeInlineFrames(in elements: [Node]) {
+        var frames: [Node] = []
+        func collect(_ node: Node) {
+            if node.namespace == .html && node.tag == "iframe" { frames.append(node) }
+        }
+        for element in elements {
+            collect(element)
+            if let shadow = element.shadowRoot {
+                Node.forEachShadowIncluding([shadow], collect)
+            }
+        }
+        observeFrameRemovals(frames)
         let active = Set(frames.map(ObjectIdentifier.init))
         let stale = inlineFrames.keys.filter { !active.contains($0) }
         for id in stale {

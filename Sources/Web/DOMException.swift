@@ -33,7 +33,7 @@ enum DOMException {
 
     @discardableResult
     static func install(in context: JSContext, publish: Bool = true) -> JSHostExceptionType? {
-        context.installHostException(
+        let base = context.installHostException(
             "DOMException",
             publish: publish,
             constants: codes.map { ($0.constant, .number(Double($0.value))) },
@@ -49,14 +49,59 @@ enum DOMException {
                 ),
             ]
         ) { arguments, toString in
-            func string(_ index: Int, default fallback: String) throws -> String {
-                guard arguments.indices.contains(index) else { return fallback }
-                if case .undefined = arguments[index] { return fallback }
-                return try toString(arguments[index])
+            let message = try string(arguments.first, default: "", using: toString)
+            let name = try string(arguments.dropFirst().first, default: "Error", using: toString)
+            return (JSHostException(name, message), [:])
+        }
+        if publish, let base { installQuotaError(in: context, inheriting: base) }
+        return base
+    }
+
+    private static func string(
+        _ value: JSValue?,
+        default fallback: String,
+        using toString: (JSValue) throws -> String
+    ) throws -> String {
+        guard let value else { return fallback }
+        if case .undefined = value { return fallback }
+        return try toString(value)
+    }
+
+    /// Web IDL allows host operations to omit both amounts. A constructed
+    /// error receives the dictionary values after Web IDL conversion.
+    private static func installQuotaError(in context: JSContext, inheriting base: JSHostExceptionType) {
+        context.installHostException(
+            "QuotaExceededError",
+            inheriting: base,
+            attributes: [("quota", { _ in .null }), ("requested", { _ in .null })]
+        ) { [weak context] arguments, toString in
+            guard let context else { throw JSError.host("Exception realm is unavailable") }
+            let message = try string(arguments.first, default: "", using: toString)
+            let exception = JSHostException("QuotaExceededError", message)
+            let options = arguments.dropFirst().first ?? .undefined
+            switch options {
+            case .undefined, .null: return (exception, [:])
+            case .object: break
+            default: throw JSError.type("Expected QuotaExceededErrorOptions")
             }
-            let message = try string(0, default: "")
-            let name = try string(1, default: "Error")
-            return JSHostException(name, message)
+            func amount(_ key: String) throws -> Double? {
+                let value = try context.property(key, of: options)
+                if case .undefined = value { return nil }
+                let number = try context.number(value)
+                guard number.isFinite else { throw JSError.type("Expected a finite amount") }
+                return number
+            }
+            let quota = try amount("quota")
+            let requested = try amount("requested")
+            if let quota, quota < 0 { throw JSError.range("Negative quota") }
+            if let requested, requested < (quota ?? 0) { throw JSError.range("Invalid requested amount") }
+            return (
+                exception,
+                [
+                    "quota": quota.map(JSValue.number) ?? .null,
+                    "requested": requested.map(JSValue.number) ?? .null,
+                ]
+            )
         }
     }
 }

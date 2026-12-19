@@ -4,7 +4,34 @@ import JavaScript
 /// The buffer is in insertion order. Named measures resolve the last mark
 /// recorded, even when explicit start times would put a different mark last.
 final class PerformanceTimeline {
-    private enum Kind: String { case mark, measure, navigation }
+    private enum Kind: String, CaseIterable { case mark, measure, navigation }
+    private typealias Record = (value: Entry, object: JSObject)
+
+    private final class EntryList: JSReferenceHolder {
+        let entries: [Record]
+
+        init(_ entries: [Record]) {
+            self.entries = entries
+        }
+
+        func visitReferences(_ graph: inout JSReferenceGraph) {
+            for entry in entries { graph.visit(.object(entry.object)) }
+        }
+    }
+
+    private final class Observer {
+        enum Mode { case single, multiple }
+
+        var mode: Mode?
+        var types = Set<Kind>()
+        var records: [Record] = []
+        var reportDrops = false
+
+        func takeRecords() -> [Record] {
+            defer { records = [] }
+            return records
+        }
+    }
 
     private final class Entry {
         let kind: Kind
@@ -53,16 +80,32 @@ final class PerformanceTimeline {
     }
 
     private let context: JSContext
+    private let events: EventInterfaces
+    private let timers: ScriptTimers
+    private let supportedTypes: [Kind]
     private let clock: PerformanceClock
     private let isWindow: Bool
     private let detail = JSHostSlot("detail")
-    private var entries: [(value: Entry, object: JSObject)] = []
+    private var entries: [Record] = []
     private let entryPrototype: JSObject
     private let measurePrototype: JSObject
     private var navigationPrototype: JSObject?
+    private let observerCallback = JSHostSlot("callback")
+    // Registration keeps the JS observer alive and establishes delivery order.
+    private var observers: [(object: JSObject, state: Observer)] = []
+    private var deliveryScheduled = false
 
-    init(context: JSContext, events: EventInterfaces, clock: PerformanceClock, isWindow: Bool) {
+    init(
+        context: JSContext,
+        events: EventInterfaces,
+        timers: ScriptTimers,
+        clock: PerformanceClock,
+        isWindow: Bool
+    ) {
         self.context = context
+        self.timers = timers
+        supportedTypes = Kind.allCases.filter { isWindow || $0 != .navigation }
+        self.events = events
         self.clock = clock
         self.isWindow = isWindow
         entryPrototype = context.installHostInterface("PerformanceEntry") { [detail] interface in
@@ -96,6 +139,141 @@ final class PerformanceTimeline {
             )
         }
         installPerformance(inheriting: events.targetPrototype)
+        installPerformanceObserver()
+    }
+
+    private lazy var entryListPrototype = context.installHostInterface("PerformanceObserverEntryList") {
+        interface in
+        installQueries(on: interface) { receiver in
+            guard case .object(let object) = receiver, let list = object.hostState as? EntryList else {
+                throw JSError.type("Expected a PerformanceObserverEntryList")
+            }
+            return list.entries
+        }
+    }
+
+    private func installPerformanceObserver() {
+        _ = entryListPrototype
+        let interface = context.installHostInterface("PerformanceObserver", length: 1) {
+            [observerCallback] object, arguments in
+            guard let callback = arguments.first, callback.isCallable else {
+                throw JSError.type("Expected a performance observer callback")
+            }
+            observerCallback[object] = callback
+            object.hostState = Observer()
+        }
+        func observer(_ receiver: JSValue) throws -> (JSObject, Observer) {
+            guard case .object(let object) = receiver, let state = object.hostState as? Observer else {
+                throw JSError.type("Expected a PerformanceObserver")
+            }
+            return (object, state)
+        }
+        interface.method("observe", length: 1) { [weak self] receiver, arguments in
+            let (object, state) = try observer(receiver)
+            try self?.observe(state, object: object, options: arguments.first ?? .undefined)
+            return .undefined
+        }
+        interface.method("disconnect", length: 0) { [weak self] receiver, _ in
+            let (_, state) = try observer(receiver)
+            self?.observers.removeAll { $0.state === state }
+            state.types.removeAll()
+            state.records.removeAll()
+            return .undefined
+        }
+        interface.method("takeRecords", length: 0) { [weak context] receiver, _ in
+            let (_, state) = try observer(receiver)
+            return try context?.makeArray(state.takeRecords().map { .object($0.object) }) ?? .undefined
+        }
+        if case .object(let constructor) = interface.prototype["constructor"] {
+            let cache = JSHostSlot("supportedEntryTypes")
+            let freeze = context.objectFreeze()
+            constructor.defineThrowingAccessor("supportedEntryTypes") { [weak self, weak constructor] in
+                guard let self, let constructor else { return .undefined }
+                if let cached = cache[constructor] { return cached }
+                let types = try context.makeArray(supportedTypes.map { .string($0.rawValue) })
+                let frozen = try context.invoke(freeze.get(), arguments: [types])
+                cache[constructor] = frozen
+                return frozen
+            }
+        }
+    }
+
+    /// Performance Timeline §5.2. The first call chooses the observer mode.
+    /// A list replaces the subscription, while single types accumulate.
+    private func observe(_ state: Observer, object: JSObject, options: JSValue) throws {
+        guard case .object = options else { throw JSError.type("Expected PerformanceObserverInit") }
+        let buffered = try member("buffered", in: options)
+        let entryTypes = try member("entryTypes", in: options).map { sequence in
+            guard case .object = sequence else { throw JSError.type("Expected a sequence of entry types") }
+            return try context.iterate(sequence).map { try context.string($0) }
+        }
+        let type = try member("type", in: options).map { try context.string($0) }
+        guard entryTypes != nil || type != nil else { throw JSError.type("An entry type is required") }
+        guard entryTypes == nil || (type == nil && buffered == nil) else {
+            throw JSError.type("entryTypes cannot be combined with other options")
+        }
+        let mode: Observer.Mode = entryTypes == nil ? .single : .multiple
+        if let previous = state.mode, previous != mode {
+            throw JSHostException("InvalidModificationError", "Cannot change observer mode")
+        }
+        state.mode = mode
+        state.reportDrops = true
+        if let entryTypes {
+            let requested = Set(entryTypes.compactMap(Kind.init(rawValue:))).intersection(supportedTypes)
+            guard !requested.isEmpty else { return }
+            state.types = requested
+        } else if let type, let kind = Kind(rawValue: type), supportedTypes.contains(kind) {
+            state.types.insert(kind)
+            if buffered?.isTruthy == true {
+                state.records.append(contentsOf: entries.filter { $0.value.kind == kind })
+                if !state.records.isEmpty { scheduleDelivery() }
+            }
+        } else {
+            return
+        }
+        if !observers.contains(where: { $0.state === state }) {
+            observers.append((object, state))
+        }
+    }
+
+    private func notifyObservers(of entry: Entry, object: JSObject) {
+        for (_, state) in observers where state.types.contains(entry.kind) {
+            state.records.append((entry, object))
+            scheduleDelivery()
+        }
+    }
+
+    private func scheduleDelivery() {
+        guard !deliveryScheduled else { return }
+        deliveryScheduled = true
+        timers.queueTask(for: self) { [weak self] _ in self?.deliverObservers() }
+    }
+
+    private func deliverObservers() {
+        deliveryScheduled = false
+        // Take a snapshot of registrations. Each observer drains its own queue
+        // at callback time so earlier callbacks can disconnect later observers.
+        for (object, state) in observers {
+            guard !state.records.isEmpty, let callback = observerCallback[object] else { continue }
+            let list = context.makeHostObject(prototype: entryListPrototype)
+            list.hostState = EntryList(state.takeRecords())
+            do {
+                let options = try context.makeObject()
+                if state.reportDrops {
+                    // The currently supported timelines keep every entry.
+                    options["droppedEntriesCount"] = .number(0)
+                    state.reportDrops = false
+                }
+                try events.invoke(
+                    context.callback(from: callback),
+                    this: .object(object),
+                    arguments: [.object(list), .object(object), .object(options)]
+                )
+            } catch {
+                events.reportException(error)
+            }
+            events.afterCallback()
+        }
     }
 
     private func installTimingInterface(_ name: String, inheriting parent: JSObject, fields: [String])
@@ -129,6 +307,13 @@ final class PerformanceTimeline {
         let object = context.makeHostObject(prototype: navigationPrototype)
         object.hostState = entry
         entries.insert((entry, object), at: 0)
+    }
+
+    /// The entry is readable during parsing. HTML queues it for observers
+    /// only when the document has finished loading.
+    func queueNavigationEntry() {
+        guard let record = entries.first, record.value.kind == .navigation else { return }
+        notifyObservers(of: record.value, object: record.object)
     }
 
     private static func installDetail(_ interface: JSHostInterface, kind: Kind, detail: JSHostSlot) {
@@ -184,18 +369,7 @@ final class PerformanceTimeline {
             interface.method("measure", length: 1) { receiver, arguments in
                 try checked(receiver).measure(arguments)
             }
-            interface.method("getEntries", length: 0) { receiver, _ in try checked(receiver).query() }
-            interface.method("getEntriesByType", length: 1) { receiver, arguments in
-                let timeline = try checked(receiver)
-                return try timeline.query(type: timeline.name(arguments))
-            }
-            interface.method("getEntriesByName", length: 1) { receiver, arguments in
-                let timeline = try checked(receiver)
-                return try timeline.query(
-                    name: timeline.name(arguments),
-                    type: timeline.optionalString(arguments, at: 1)
-                )
-            }
+            installQueries(on: interface) { try checked($0).entries }
             for (method, kind) in [("clearMarks", Kind.mark), ("clearMeasures", Kind.measure)] {
                 interface.method(method, length: 0) { receiver, arguments in
                     let timeline = try checked(receiver)
@@ -210,11 +384,32 @@ final class PerformanceTimeline {
     private func record(_ object: JSObject) throws -> JSValue {
         let entry = try Entry.read(.object(object))
         entries.append((entry, object))
+        notifyObservers(of: entry, object: object)
         return .object(object)
     }
 
-    private func query(name: String? = nil, type: String? = nil) throws -> JSValue {
-        let matches = entries.filter {
+    private func installQueries(
+        on interface: JSHostInterface,
+        entries: @escaping (JSValue) throws -> [Record]
+    ) {
+        interface.method("getEntries", length: 0) { [weak self] receiver, _ in
+            try self?.query(entries(receiver)) ?? .undefined
+        }
+        interface.method("getEntriesByType", length: 1) { [weak self] receiver, arguments in
+            guard let self else { return .undefined }
+            let type = try name(arguments)
+            return try query(entries(receiver), type: type)
+        }
+        interface.method("getEntriesByName", length: 1) { [weak self] receiver, arguments in
+            guard let self else { return .undefined }
+            let entryName = try name(arguments)
+            let type = try optionalString(arguments, at: 1)
+            return try query(entries(receiver), name: entryName, type: type)
+        }
+    }
+
+    private func query(_ records: [Record], name: String? = nil, type: String? = nil) throws -> JSValue {
+        let matches = records.filter {
             (type == nil || type == $0.value.kind.rawValue) && $0.value.matches(name)
         }
         let ordered = matches.sorted { $0.value.start < $1.value.start }

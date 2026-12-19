@@ -255,12 +255,9 @@ final class CustomElements {
 
     /// Snapshot shadow-including tree order before any constructors run.
     private func candidates(_ roots: [Node]) -> [Node] {
-        var stack = Array(roots.reversed())
         var result: [Node] = []
-        while let node = stack.popLast() {
+        Node.forEachShadowIncluding(roots) { node in
             if node.namespace == .html && definitions[node.tag] != nil { result.append(node) }
-            stack.append(contentsOf: node.children.reversed())
-            if let shadow = node.shadowRoot { stack.append(shadow) }
         }
         return result
     }
