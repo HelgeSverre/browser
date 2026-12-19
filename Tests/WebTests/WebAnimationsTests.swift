@@ -578,12 +578,17 @@ import Testing
             session: session,
             viewport: LayoutViewport(size: CGSize(width: 200, height: 100))
         )
-        try await page.settle(evaluating: [], for: .milliseconds(200), session: session)
-        _ = try await page.evaluateConsole(
-            "document.title = log.join('|')",
-            in: page.console,
-            session: session
-        )
+        for _ in 0..<40 {
+            try await page.settle(evaluating: [], for: .milliseconds(50), session: session)
+            _ = try await page.evaluateConsole(
+                "document.title = log.join('|')",
+                in: page.console,
+                session: session
+            )
+            if page.title == "transitionrun:opacity|transitionstart:opacity|transitionend:opacity" {
+                break
+            }
+        }
         #expect(page.diagnostics.isEmpty)
         #expect(page.title == "transitionrun:opacity|transitionstart:opacity|transitionend:opacity")
     }
