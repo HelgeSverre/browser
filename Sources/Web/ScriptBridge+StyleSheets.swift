@@ -8,6 +8,7 @@ struct RuleInterfaces {
     private let style: JSObject
     private let declarations: JSObject
     private let media: JSObject
+    private let container: JSObject
     private let mediaList: JSObject
     private let keyframes: JSObject
     private let keyframe: JSObject
@@ -31,7 +32,19 @@ struct RuleInterfaces {
         style = context.installHostInterface("CSSStyleRule", inheriting: group)
         declarations = context.installHostInterface("CSSNestedDeclarations", inheriting: rule)
         mediaList = Self.installMediaList(in: context)
-        media = Self.installMediaRule(in: context, group: group, slot: mediaSlot)
+        let condition = context.installHostInterface("CSSConditionRule", inheriting: group) { interface in
+            interface.getter("conditionText") { receiver in
+                guard case .object(let object) = receiver else {
+                    throw JSError.type("Expected a CSSConditionRule")
+                }
+                if let binding = object.hostState as? RuleBinding {
+                    return .string(binding.rule.conditionText)
+                }
+                return .string("")
+            }
+        }
+        media = Self.installMediaRule(in: context, condition: condition, slot: mediaSlot)
+        container = Self.installContainerRule(in: context, condition: condition)
         keyframe = Self.installKeyframeRule(in: context, rule: rule)
         keyframes = Self.installKeyframesRule(in: context, rule: rule)
         ruleList = context.installHostInterface("CSSRuleList") { interface in
@@ -147,16 +160,14 @@ struct RuleInterfaces {
         }
     }
 
-    private static func installMediaRule(in context: JSContext, group: JSObject, slot: JSHostSlot) -> JSObject
+    private static func installMediaRule(in context: JSContext, condition: JSObject, slot: JSHostSlot)
+        -> JSObject
     {
         func list(_ receiver: JSValue) throws -> JSValue {
             guard case .object(let object) = receiver, let list = slot[object] else {
                 throw JSError.type("Expected a CSSMediaRule")
             }
             return list
-        }
-        let condition = context.installHostInterface("CSSConditionRule", inheriting: group) { interface in
-            interface.getter("conditionText") { try .string(RuleBinding.mediaList(list($0)).rule.mediaText) }
         }
         return context.installHostInterface("CSSMediaRule", inheriting: condition) { interface in
             interface.accessor(
@@ -172,7 +183,23 @@ struct RuleInterfaces {
         }
     }
 
+    private static func installContainerRule(in context: JSContext, condition: JSObject) -> JSObject {
+        context.installHostInterface("CSSContainerRule", inheriting: condition) { interface in
+            interface.getter("containerName") { receiver in
+                guard case .object(let object) = receiver, let binding = object.hostState as? RuleBinding
+                else { throw JSError.type("Expected a CSSContainerRule") }
+                return .string(binding.rule.containerName)
+            }
+            interface.getter("containerQuery") { receiver in
+                guard case .object(let object) = receiver, let binding = object.hostState as? RuleBinding
+                else { throw JSError.type("Expected a CSSContainerRule") }
+                return .string(binding.rule.containerQuery)
+            }
+        }
+    }
+
     fileprivate func installMedia(on object: JSObject, in context: JSContext, binding: RuleBinding) {
+        object.hostState = binding
         let list = context.makeHostObject(prototype: mediaList)
         list.hostState = binding
         list.defineLiveProperties(
@@ -190,6 +217,7 @@ struct RuleInterfaces {
         switch kind {
         case .style: style
         case .media: media
+        case .container: container
         case .keyframes: keyframes
         case .keyframe: keyframe
         case .nestedDeclarations: declarations
@@ -678,13 +706,16 @@ extension ScriptBridge {
             guard let list = binding.list, list.parent != nil, let object = list.object else { return .null }
             return .object(object)
         }
-        if rule.kind == .style || rule.kind == .media {
+        if rule.kind == .style || rule.kind == .media || rule.kind == .container {
             installRules(rule.children, on: object, parent: binding) {
                 binding.rule.children = $0
             }
         }
         if rule.kind == .media {
             ruleInterfaces.installMedia(on: object, in: context, binding: binding)
+        }
+        if rule.kind == .container {
+            object.hostState = binding
         }
         if rule.kind == .keyframes {
             let initial = rule.keyframesRule ?? CSSKeyframesRule(name: "", cssRules: [])

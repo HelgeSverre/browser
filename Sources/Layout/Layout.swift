@@ -148,7 +148,7 @@ public final class LayoutEngine {
         let sheet = Self.styleSheet(
             css: css,
             scriptingEnabled: scriptingEnabled,
-            viewportWidth: viewport.width
+            viewport: viewport
         )
         self.init(
             document,
@@ -161,6 +161,12 @@ public final class LayoutEngine {
         )
     }
 
+    package static func styleSheet(css: String, scriptingEnabled: Bool, viewport: CGSize) -> StyleSheet {
+        let defaults =
+            scriptingEnabled ? userAgentCSS + "\nnoscript { display:none !important }" : userAgentCSS
+        return StyleSheet(author: css, userAgent: defaults, viewport: viewport)
+    }
+
     package static func styleSheet(css: String, scriptingEnabled: Bool, viewportWidth: Double) -> StyleSheet {
         let defaults =
             scriptingEnabled ? userAgentCSS + "\nnoscript { display:none !important }" : userAgentCSS
@@ -170,11 +176,17 @@ public final class LayoutEngine {
     package static func styleSheet(
         authorSheets: [ParsedAuthorStyleSheet],
         scriptingEnabled: Bool,
-        viewportWidth: Double
+        viewportWidth: Double,
+        viewportHeight: Double? = nil
     ) -> StyleSheet {
         let defaults =
             scriptingEnabled ? userAgentCSS + "\nnoscript { display:none !important }" : userAgentCSS
-        return StyleSheet(authorSheets: authorSheets, userAgent: defaults, viewportWidth: viewportWidth)
+        return StyleSheet(
+            authorSheets: authorSheets,
+            userAgent: defaults,
+            viewportWidth: viewportWidth,
+            viewportHeight: viewportHeight
+        )
     }
 
     package convenience init(
@@ -254,16 +266,17 @@ public final class LayoutEngine {
         let controlsChanged = newStyle != engine.scrollbarStyle
         guard size != engine.viewport || newScale != engine.scale || controlsChanged else { return }
         textIndex = nil
-        let fontsChanged = engine.fonts.resize(to: size.width)
-        let mediaChanged = fontsChanged || engine.sheet.mediaChanges(at: size.width)
-        let recascade = controlsChanged || newScale != engine.scale || mediaChanged
+        let fontsChanged = engine.fonts.resize(to: size)
+        let mediaChanged = fontsChanged || engine.sheet.mediaChanges(at: size)
+        let recascade =
+            controlsChanged || newScale != engine.scale || mediaChanged || engine.hasQueryContainers
         // A selector that was outside its media range may have changed while
         // the interaction matcher was ignoring it.
         if mediaChanged && !engine.sheet.userActions.isEmpty { engine.clearMatches() }
         engine.scrollbarStyle = newStyle
         engine.scale = newScale
         engine.viewport = size
-        engine.sheet = engine.sheet.resized(to: size.width)
+        engine.sheet = engine.sheet.resized(to: size)
         root = recascade ? engine.build(root.node) : engine.reflow(root)
         engine.layoutDocument(root)
         if recascade { userActionMatcher = engine.sheet.userActionMatcher(in: root.node) }
@@ -816,6 +829,35 @@ final class Box {
         return nil
     }
     var viewport: CGSize
+    var ancestorContainers: [ContainerSnapshot] = []
+    var ancestorContainerWidth: Double?
+    var ancestorContainerHeight: Double?
+    var resolvedContainerSize: (width: Double, height: Double?)?
+    var isQueryContainer: Bool {
+        guard !isGenerated, display != "none", display != "contents" else { return false }
+        let type = style["container-type"]?.asciiLowercased
+        return type == "inline-size" || type == "size"
+    }
+    var isSizeContainer: Bool {
+        !isGenerated && display != "none" && display != "contents"
+            && style["container-type"]?.asciiLowercased == "size"
+    }
+    var containerNames: [String] {
+        guard let raw = style["container-name"], !raw.isEmpty, raw.asciiLowercased != "none" else {
+            return []
+        }
+        return splitWhitespace(raw)
+    }
+    var childContainers: [ContainerSnapshot] {
+        guard isQueryContainer, let size = resolvedContainerSize else { return ancestorContainers }
+        let snapshot = ContainerSnapshot(
+            names: containerNames,
+            width: size.width,
+            height: size.height,
+            fontSize: fontSize
+        )
+        return [snapshot] + ancestorContainers
+    }
     var hasViewportTypography = false
     var outOfFlow: Bool { positioning == .absolute || positioning == .fixed }
     var order: Int { Int(self["order"]) ?? 0 }
@@ -847,7 +889,9 @@ final class Box {
             fontSize: fontSize,
             viewport: viewport,
             rootFontSize: rootFontSize,
-            zeroAdvance: zeroAdvance
+            zeroAdvance: zeroAdvance,
+            containerWidth: ancestorContainerWidth,
+            containerHeight: ancestorContainerHeight
         )
     }
 
@@ -937,6 +981,10 @@ final class Box {
         cascadedStyle = style
         aspectRatio = style["aspect-ratio"].flatMap(CSSAspectRatio.init) ?? .auto()
         viewport = engine.viewport
+        let containers = parent?.childContainers ?? []
+        ancestorContainers = containers
+        ancestorContainerWidth = containers.first(where: { $0.width != nil })?.width
+        ancestorContainerHeight = containers.first(where: { $0.height != nil })?.height
         display = style["display"] ?? "inline"
         switch style["position"] {
         case nil, "", "static": positioning = .static
@@ -955,12 +1003,20 @@ final class Box {
             CSSLength(
                 fontSize: parentSize,
                 viewport: engine.viewport,
-                rootFontSize: parent?.rootFontSize ?? 16
+                rootFontSize: parent?.rootFontSize ?? 16,
+                containerWidth: ancestorContainerWidth,
+                containerHeight: ancestorContainerHeight
             )
             .resolve(style["font-size"] ?? "", basis: parentSize) ?? parentSize
         fontSize = max(size, 0)
         rootFontSize = node.tag == "html" ? fontSize : parent?.rootFontSize ?? 16
-        let lengths = CSSLength(fontSize: fontSize, viewport: engine.viewport, rootFontSize: rootFontSize)
+        let lengths = CSSLength(
+            fontSize: fontSize,
+            viewport: engine.viewport,
+            rootFontSize: rootFontSize,
+            containerWidth: ancestorContainerWidth,
+            containerHeight: ancestorContainerHeight
+        )
         scale = engine.scale
         fontCascade = Self.cascade(style: style, size: fontSize, fonts: engine.fonts)
         let line = style["line-height"] ?? ""
@@ -1222,13 +1278,25 @@ final class Box {
     private func refreshTypography(parent: Box?, fonts: FontBook?) {
         let parentSize = parent?.fontSize ?? 16
         let resolved =
-            CSSLength(fontSize: parentSize, viewport: viewport, rootFontSize: rootFontSize)
+            CSSLength(
+                fontSize: parentSize,
+                viewport: viewport,
+                rootFontSize: rootFontSize,
+                containerWidth: ancestorContainerWidth,
+                containerHeight: ancestorContainerHeight
+            )
             .resolve(style["font-size"] ?? "", basis: parentSize) ?? parentSize
         fontSize = max(resolved, 0)
         if let fonts {
             fontCascade = Self.cascade(style: style, size: fontSize, fonts: fonts)
         }
-        let lengths = CSSLength(fontSize: fontSize, viewport: viewport, rootFontSize: rootFontSize)
+        let lengths = CSSLength(
+            fontSize: fontSize,
+            viewport: viewport,
+            rootFontSize: rootFontSize,
+            containerWidth: ancestorContainerWidth,
+            containerHeight: ancestorContainerHeight
+        )
         switch lengths.evaluate(style["line-height"] ?? "", basis: fontSize) {
         case .number(let factor) where factor >= 0 && (factor * fontSize).isFinite:
             let layoutFontSize = fontSize.layoutUnit(.toNearestOrAwayFromZero)
@@ -1276,6 +1344,7 @@ final class Engine {
     var canvasProvider: LayoutEngine.CanvasProvider?
     let scrollOffsets: ElementScrollOffsets
     private(set) var hasScrollContainers = false
+    fileprivate(set) var hasQueryContainers = false
     fileprivate(set) var hasFixedBoxes = false
     fileprivate var hasAbsoluteBoxes = false
     fileprivate var hasPositionedBoxes = false
@@ -1384,6 +1453,7 @@ final class Engine {
         if parent == nil {
             inlineOutlines.removeAll(keepingCapacity: true)
             generatedAttributes.removeAll(keepingCapacity: true)
+            hasQueryContainers = false
             hasFixedBoxes = false
             hasAbsoluteBoxes = false
             hasPositionedBoxes = false
@@ -1397,6 +1467,20 @@ final class Engine {
             inlineOutlines.insert(ObjectIdentifier(node))
         }
         box.hasViewportTypography = responsiveFont
+        if box.isQueryContainer {
+            hasQueryContainers = true
+            let est = estimateContainerSize(for: box, parent: parent)
+            box.resolvedContainerSize = (
+                width: est.width,
+                height: box.isSizeContainer ? (est.height ?? viewport.height) : nil
+            )
+        }
+        buildChildren(of: box)
+        return box
+    }
+
+    private func buildChildren(of box: Box) {
+        let node = box.node
         if node.tag == "select" {
             if node.isListBox { box.children = buildRows(in: box) }
             let control = SelectControl(box, engine: self)
@@ -1431,7 +1515,53 @@ final class Engine {
             }
         }
         prepareFormattingChildren(of: box)
-        return box
+    }
+
+    private func rebuildChildren(of box: Box) {
+        box.children.removeAll(keepingCapacity: true)
+        box.hiddenChildren.removeAll(keepingCapacity: true)
+        box.childrenBeforeFlattening = nil
+        buildChildren(of: box)
+    }
+
+    private func estimateContainerSize(for box: Box, parent: Box?) -> (width: Double, height: Double?) {
+        let basisWidth =
+            box.positioning == .fixed
+            ? viewport.width
+            : (parent?.ancestorContainerWidth ?? parent?.resolvedContainerSize?.width ?? viewport.width)
+        let basisHeight: Double? =
+            box.positioning == .fixed
+            ? viewport.height
+            : (parent?.resolvedContainerSize?.height ?? parent?.ancestorContainerHeight ?? viewport.height)
+        prepare(box, width: basisWidth)
+        let extra = box.extras
+        let outerWidth: Double
+        if let specified = box.dimension("width", basisWidth) {
+            outerWidth = box.clampWidth(specified, in: basisWidth, defaultMax: specified)
+        } else if box.positioning == .fixed || box.positioning == .absolute,
+            let left = box.value("left", basisWidth), let right = box.value("right", basisWidth)
+        {
+            let insetWidth = max(0, basisWidth - left - right - box.margin.horizontal)
+            outerWidth = box.clampWidth(insetWidth, in: basisWidth, defaultMax: insetWidth)
+        } else {
+            let avail = max(0, basisWidth - box.margin.horizontal)
+            outerWidth = box.clampWidth(avail, in: basisWidth, defaultMax: avail)
+        }
+        let contentWidth = max(0, outerWidth - extra.width)
+        let contentHeight: Double?
+        let heightBasis = basisHeight ?? viewport.height
+        if let specified = box.dimension("height", heightBasis, percentagesAreAuto: basisHeight == nil) {
+            let limits = box.heightLimits(in: basisHeight)
+            let clamped = max(limits.lowerBound, min(specified, limits.upperBound))
+            contentHeight = max(0, clamped - extra.height)
+        } else if box.positioning == .fixed || box.positioning == .absolute,
+            let top = box.value("top", heightBasis), let bottom = box.value("bottom", heightBasis)
+        {
+            contentHeight = max(0, heightBasis - top - bottom - box.margin.vertical - extra.height)
+        } else {
+            contentHeight = nil
+        }
+        return (width: contentWidth, height: contentHeight)
     }
 
     // CSS Display §2.5. Generate children (including pseudo-elements)
@@ -1447,7 +1577,8 @@ final class Engine {
     private func hasViewportTypography(_ cascaded: [String: String]) -> Bool {
         ["font-size", "line-height", "letter-spacing", "word-spacing"].contains { key in
             guard let value = cascaded[key]?.lowercased() else { return false }
-            return ["vw", "vh", "vi", "vb", "vmin", "vmax"].contains { value.contains($0) }
+            return ["vw", "vh", "vi", "vb", "vmin", "vmax", "cqw", "cqh", "cqi", "cqb", "cqmin", "cqmax"]
+                .contains { value.contains($0) }
         }
     }
 
@@ -1510,7 +1641,12 @@ final class Engine {
             rules = matched[id] ?? sheet.match(source)
             matched[id] = rules
         }
-        var style = sheet.style(for: rules, inheriting: inherited)
+        var style = sheet.style(
+            for: rules,
+            inheriting: inherited,
+            containers: parent?.childContainers ?? [],
+            rootFontSize: parent?.rootFontSize ?? 16
+        )
         if source.isListBox {
             style["overflow-x"] = "hidden"
             style["overflow-y"] = "auto"
@@ -1532,11 +1668,14 @@ final class Engine {
 
     func resolvedFontSize(in original: [String: String], parent: Box?) -> [String: String] {
         var style = original
+        let containers = parent?.childContainers ?? []
         if let size = style["font-size"],
             let pixels = CSSLength(
                 fontSize: parent?.fontSize ?? 16,
                 viewport: viewport,
-                rootFontSize: parent?.rootFontSize ?? 16
+                rootFontSize: parent?.rootFontSize ?? 16,
+                containerWidth: containers.first(where: { $0.width != nil })?.width,
+                containerHeight: containers.first(where: { $0.height != nil })?.height
             )
             .resolve(size, basis: parent?.fontSize ?? 16)
         {
@@ -1749,7 +1888,12 @@ final class Engine {
                 if existing != nil { return false }
                 continue
             }
-            let style = sheet.style(for: rules, inheriting: box.style)
+            let style = sheet.style(
+                for: rules,
+                inheriting: box.style,
+                containers: box.childContainers,
+                rootFontSize: box.rootFontSize
+            )
             let expected =
                 style["display"] == "none"
                 ? nil : generatedText(style["content"], on: box.node)
@@ -1868,7 +2012,14 @@ final class Engine {
         }
         let avail = max(0, width - box.extras.width)
         var preferred = 0.0
-        if let ratio = box.preferredRatio, let height = box.dimension("height", 0, percentagesAreAuto: true) {
+        if box.isQueryContainer {
+            // CSS Containment 3 §2.1: inline-size / size query containers apply
+            // inline-axis size containment, so descendants do not contribute to
+            // their intrinsic inline size.
+            preferred = 0
+        } else if let ratio = box.preferredRatio,
+            let height = box.dimension("height", 0, percentagesAreAuto: true)
+        {
             preferred = max(0, ratio.width(forHeight: height) - box.extras.width)
         } else if let control = box.select {
             preferred = control.widestLabel
@@ -1970,7 +2121,10 @@ final class Engine {
         }
         let available = max(0, width - box.extras.width)
         var content = 0.0
-        if box.isGrid {
+        if box.isQueryContainer {
+            // Inline-axis size containment breaks the cycle between container size and descendants.
+            content = 0
+        } else if box.isGrid {
             content = preferredGridWidth(of: box, width: available, constraint: .minContent)
         } else if box.isFlex {
             content = preferredFlexWidth(
@@ -2098,6 +2252,16 @@ final class Engine {
         let maximum = limits.upperBound - extra.height
         let fixed = specifiedHeight ?? ratio?.height(forWidth: outer)
         let h = forcedHeightIsDefinite ? fixed.map { max(minimum, min($0 - extra.height, maximum)) } : nil
+        if box.isQueryContainer {
+            let actualHeight: Double? =
+                box.isSizeContainer ? (h ?? max(minimum, viewport.height)) : nil
+            let actualSize = (width: w, height: actualHeight)
+            let previous = box.resolvedContainerSize
+            if previous?.width != actualSize.width || previous?.height != actualSize.height {
+                box.resolvedContainerSize = actualSize
+                rebuildChildren(of: box)
+            }
+        }
         let flowButton = box.isFlowButton
         var natural = 0.0
         if box.node.tag == "#text" {

@@ -68,6 +68,14 @@ extension CSSParser {
                     || (value.utf8.contains(0x28) && containsVarFunction(value))
             else { return }
             output.append(declaration("user-select", value))
+        case "container":
+            if expandPendingOrWide(longhands: ["container-name", "container-type"]) { return }
+            guard let parsed = CSSPropertyValue.parseContainerShorthand(value) else { return }
+            output.append(declaration("container-name", parsed.name))
+            output.append(declaration("container-type", parsed.type))
+        case "container-name", "container-type":
+            guard let normalized = CSSPropertyValue.normalized(value, for: name) else { return }
+            output.append(declaration(name, normalized))
         case "overflow":
             if expandPendingOrWide(longhands: ["overflow-x", "overflow-y"]) { return }
             guard let normalized = CSSPropertyValue.normalized(value, for: name) else { return }

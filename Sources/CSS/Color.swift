@@ -193,6 +193,9 @@ private func color(_ rgb: UInt32) -> SIMD4<Float> {
 }
 
 private func parseRGB(_ body: String) -> SIMD4<Float>? {
+    if let relative = parseRelativeColor(body) {
+        return evaluateRelativeRGB(relative)
+    }
     let parts = splitColorArguments(body)
     guard parts.count == 3 || parts.count == 4,
         let red = rgbComponent(parts[0]), let green = rgbComponent(parts[1]),
@@ -204,6 +207,9 @@ private func parseRGB(_ body: String) -> SIMD4<Float>? {
 }
 
 private func parseHSL(_ body: String) -> SIMD4<Float>? {
+    if let relative = parseRelativeColor(body) {
+        return evaluateRelativeHSL(relative)
+    }
     let parts = splitColorArguments(body)
     guard parts.count == 3 || parts.count == 4,
         let hue = cssAngle(parts[0], allowingUnitless: true), let saturation = unitInterval(parts[1]),
@@ -211,6 +217,10 @@ private func parseHSL(_ body: String) -> SIMD4<Float>? {
     else { return nil }
     let alpha = parts.count == 4 ? normalizedComponent(parts[3]) : 1
     guard let alpha else { return nil }
+    return hslToSRGB(hue: hue, saturation: saturation, lightness: lightness, alpha: alpha)
+}
+
+private func hslToSRGB(hue: Double, saturation: Double, lightness: Double, alpha: Double) -> SIMD4<Float> {
     let chroma = (1 - abs(2 * lightness - 1)) * saturation
     let x = chroma * (1 - abs((hue / 60).truncatingRemainder(dividingBy: 2) - 1))
     let m = lightness - chroma / 2
@@ -224,6 +234,337 @@ private func parseHSL(_ body: String) -> SIMD4<Float>? {
     default: rgb = (chroma, 0, x)
     }
     return SIMD4<Float>(Float(rgb.0 + m), Float(rgb.1 + m), Float(rgb.2 + m), Float(alpha))
+}
+
+struct RelativeColorParts {
+    let origin: SIMD4<Float>
+    let channels: [String]
+    let alpha: String?
+}
+
+/// CSS Color 5 §4: `from <color> <c1> <c2> <c3> [ / <alpha> ]?`.
+func parseRelativeColor(_ body: String) -> RelativeColorParts? {
+    let trimmed = body.trimmingCharacters(in: .cssWhitespace)
+    guard trimmed.hasPrefix("from") else { return nil }
+    let afterFrom = trimmed.index(trimmed.startIndex, offsetBy: 4)
+    guard afterFrom < trimmed.endIndex, isCSSWhitespace(trimmed[afterFrom]) else { return nil }
+    guard NativeStackLimit().hasSpace else { return nil }
+    let tokens = splitTopLevelColorTokens(String(trimmed[afterFrom...]))
+    guard tokens.count >= 4 else { return nil }
+    let originToken = tokens[0]
+    guard originToken != "/", let origin = parseNormalizedColor(originToken) else { return nil }
+    let remainder = Array(tokens.dropFirst())
+    if remainder.count == 3 {
+        guard !remainder.contains("/") else { return nil }
+        return RelativeColorParts(origin: origin, channels: remainder, alpha: nil)
+    }
+    if remainder.count == 5, remainder[3] == "/" {
+        guard !remainder[0...2].contains("/"), remainder[4] != "/" else { return nil }
+        return RelativeColorParts(origin: origin, channels: Array(remainder[0...2]), alpha: remainder[4])
+    }
+    return nil
+}
+
+/// Splits a CSS color function body at top-level whitespace and top-level `/`,
+/// keeping balanced `(...)` groups (such as nested `rgb(...)` or `calc(...)`) intact.
+private func splitTopLevelColorTokens(_ text: String) -> [String] {
+    var tokens: [String] = []
+    var current = ""
+    var depth = 0
+    for character in text {
+        if character == "(" {
+            depth += 1
+            current.append(character)
+        } else if character == ")" {
+            depth = max(0, depth - 1)
+            current.append(character)
+        } else if depth == 0 && isCSSWhitespace(character) {
+            if !current.isEmpty {
+                tokens.append(current)
+                current = ""
+            }
+        } else if depth == 0 && character == "/" {
+            if !current.isEmpty {
+                tokens.append(current)
+                current = ""
+            }
+            tokens.append("/")
+        } else {
+            current.append(character)
+        }
+    }
+    if !current.isEmpty { tokens.append(current) }
+    return tokens
+}
+
+private func evaluateRelativeRGB(_ parts: RelativeColorParts) -> SIMD4<Float>? {
+    let origin = parts.origin
+    let channels: [String: Double] = [
+        "r": Double(origin.x) * 255,
+        "g": Double(origin.y) * 255,
+        "b": Double(origin.z) * 255,
+        "alpha": Double(origin.w),
+    ]
+    guard
+        let r = evaluateColorChannel(parts.channels[0], channels: channels, percentageReference: 255),
+        let g = evaluateColorChannel(parts.channels[1], channels: channels, percentageReference: 255),
+        let b = evaluateColorChannel(parts.channels[2], channels: channels, percentageReference: 255)
+    else { return nil }
+    let alpha: Double
+    if let alphaToken = parts.alpha {
+        guard let evaluated = evaluateColorChannel(alphaToken, channels: channels, percentageReference: 1)
+        else { return nil }
+        alpha = clamp(evaluated)
+    } else {
+        alpha = Double(origin.w)
+    }
+    return SIMD4<Float>(
+        Float(clamp(r / 255)),
+        Float(clamp(g / 255)),
+        Float(clamp(b / 255)),
+        Float(alpha)
+    )
+}
+
+private func evaluateRelativeHSL(_ parts: RelativeColorParts) -> SIMD4<Float>? {
+    let origin = parts.origin
+    let (h0, s0, l0) = srgbToHSL(
+        r: Double(origin.x),
+        g: Double(origin.y),
+        b: Double(origin.z)
+    )
+    let channels: [String: Double] = [
+        "h": h0,
+        "s": s0 * 100,
+        "l": l0 * 100,
+        "alpha": Double(origin.w),
+    ]
+    guard
+        let rawH = evaluateColorChannel(
+            parts.channels[0],
+            channels: channels,
+            percentageReference: 0,
+            allowPercentages: false,
+            allowAngles: true
+        ),
+        let rawS = evaluateColorChannel(parts.channels[1], channels: channels, percentageReference: 100),
+        let rawL = evaluateColorChannel(parts.channels[2], channels: channels, percentageReference: 100)
+    else { return nil }
+    let alpha: Double
+    if let alphaToken = parts.alpha {
+        guard let evaluated = evaluateColorChannel(alphaToken, channels: channels, percentageReference: 1)
+        else { return nil }
+        alpha = clamp(evaluated)
+    } else {
+        alpha = Double(origin.w)
+    }
+    var hue = rawH.truncatingRemainder(dividingBy: 360)
+    if hue < 0 { hue += 360 }
+    return hslToSRGB(
+        hue: hue,
+        saturation: clamp(rawS / 100),
+        lightness: clamp(rawL / 100),
+        alpha: alpha
+    )
+}
+
+private func srgbToHSL(r: Double, g: Double, b: Double) -> (h: Double, s: Double, l: Double) {
+    let maxC = max(r, max(g, b))
+    let minC = min(r, min(g, b))
+    let delta = maxC - minC
+    let lightness = (maxC + minC) / 2
+    guard delta > 0 else { return (0, 0, lightness) }
+    let denominator = 1 - abs(2 * lightness - 1)
+    let saturation = denominator > 0 ? delta / denominator : 0
+    var hue: Double
+    if maxC == r {
+        hue = 60 * (((g - b) / delta).truncatingRemainder(dividingBy: 6))
+    } else if maxC == g {
+        hue = 60 * (((b - r) / delta) + 2)
+    } else {
+        hue = 60 * (((r - g) / delta) + 4)
+    }
+    if hue < 0 { hue += 360 }
+    return (hue, clamp(saturation), clamp(lightness))
+}
+
+func evaluateColorChannel(
+    _ token: String,
+    channels: [String: Double],
+    percentageReference: Double,
+    allowPercentages: Bool = true,
+    allowAngles: Bool = false
+) -> Double? {
+    let trimmed = token.trimmingCharacters(in: .cssWhitespace)
+    if trimmed == "none" { return 0 }
+    if let value = channels[trimmed] { return value }
+    if allowPercentages, trimmed.hasSuffix("%"), let value = cssNumber(String(trimmed.dropLast())) {
+        return value * percentageReference / 100
+    }
+    if allowAngles, let degrees = cssRawAngle(trimmed, allowingUnitless: true) {
+        return degrees
+    }
+    if let value = cssNumber(trimmed) { return value }
+    if trimmed.contains("(") {
+        var parser = ColorChannelExpressionParser(
+            trimmed,
+            channels: channels,
+            percentageReference: percentageReference,
+            allowPercentages: allowPercentages,
+            allowAngles: allowAngles
+        )
+        return parser.parse()
+    }
+    return nil
+}
+
+private struct ColorChannelExpressionParser {
+    private let stack = NativeStackLimit()
+    private var input: Substring.UnicodeScalarView
+    private let channels: [String: Double]
+    private let percentageReference: Double
+    private let allowPercentages: Bool
+    private let allowAngles: Bool
+
+    init(
+        _ text: String,
+        channels: [String: Double],
+        percentageReference: Double,
+        allowPercentages: Bool,
+        allowAngles: Bool
+    ) {
+        self.input = text.unicodeScalars[...]
+        self.channels = channels
+        self.percentageReference = percentageReference
+        self.allowPercentages = allowPercentages
+        self.allowAngles = allowAngles
+    }
+
+    mutating func parse() -> Double? {
+        skipWhitespace()
+        guard let result = expression(), result.isFinite, input.isEmpty else { return nil }
+        return result
+    }
+
+    private mutating func skipWhitespace() {
+        while let first = input.first, first.properties.isWhitespace { input.removeFirst() }
+    }
+
+    private mutating func accept(_ scalar: Unicode.Scalar) -> Bool {
+        guard input.first == scalar else { return false }
+        input.removeFirst()
+        skipWhitespace()
+        return true
+    }
+
+    private mutating func expression() -> Double? {
+        guard var value = term() else { return nil }
+        while true {
+            if accept("+") {
+                guard let rhs = term() else { return nil }
+                value += rhs
+            } else if accept("-") {
+                guard let rhs = term() else { return nil }
+                value -= rhs
+            } else {
+                return value
+            }
+        }
+    }
+
+    private mutating func term() -> Double? {
+        guard var value = primary() else { return nil }
+        while true {
+            if accept("*") {
+                guard let rhs = primary() else { return nil }
+                value *= rhs
+            } else if accept("/") {
+                guard let rhs = primary(), rhs != 0 else { return nil }
+                value /= rhs
+            } else {
+                return value
+            }
+        }
+    }
+
+    private mutating func primary() -> Double? {
+        guard stack.hasSpace else { return nil }
+        if accept("+") { return primary() }
+        if accept("-") { return primary().map { -$0 } }
+        if accept("(") {
+            let value = expression()
+            return accept(")") ? value : nil
+        }
+        guard let first = input.first else { return nil }
+        if "0"..."9" ~= first || first == "." {
+            return number()
+        }
+        let ident = input.prefix { "a"..."z" ~= $0 || "A"..."Z" ~= $0 || $0 == "-" }
+        guard !ident.isEmpty else { return nil }
+        let name = String(ident).lowercased()
+        input = input[ident.endIndex...]
+        skipWhitespace()
+        if accept("(") {
+            return function(name)
+        }
+        return channels[name]
+    }
+
+    private mutating func number() -> Double? {
+        let start = input
+        var sawExponent = false
+        while let next = input.first {
+            if "0"..."9" ~= next || next == "." {
+                input.removeFirst()
+            } else if !sawExponent && (next == "e" || next == "E") {
+                var exponent = input.dropFirst()
+                if exponent.first == "+" || exponent.first == "-" { exponent.removeFirst() }
+                guard let digit = exponent.first, "0"..."9" ~= digit else { break }
+                input = exponent
+                sawExponent = true
+            } else {
+                break
+            }
+        }
+        guard let value = Double(Substring(start[..<input.startIndex])), value.isFinite else { return nil }
+        let unit = input.prefix { "a"..."z" ~= $0 || "A"..."Z" ~= $0 || $0 == "%" }
+        input = input[unit.endIndex...]
+        skipWhitespace()
+        let suffix = String(unit).lowercased()
+        switch suffix {
+        case "": return value
+        case "%": return allowPercentages ? value * percentageReference / 100 : nil
+        case "deg": return allowAngles ? value : nil
+        case "grad": return allowAngles ? value * 0.9 : nil
+        case "turn": return allowAngles ? value * 360 : nil
+        case "rad": return allowAngles ? value * 180 / .pi : nil
+        default: return nil
+        }
+    }
+
+    private mutating func function(_ name: String) -> Double? {
+        switch name {
+        case "calc":
+            let value = expression()
+            return accept(")") ? value : nil
+        case "min", "max":
+            var values: [Double] = []
+            repeat {
+                guard let value = expression() else { return nil }
+                values.append(value)
+                if accept(")") { break }
+                guard accept(",") else { return nil }
+            } while true
+            return name == "min" ? values.min() : values.max()
+        case "clamp":
+            guard let low = expression(), accept(","), let value = expression(), accept(","),
+                let high = expression(), accept(")")
+            else { return nil }
+            return max(low, min(value, high))
+        default:
+            return nil
+        }
+    }
 }
 
 private func parseHWB(_ body: String) -> SIMD4<Float>? {

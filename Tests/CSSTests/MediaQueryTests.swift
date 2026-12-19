@@ -1,4 +1,5 @@
 import CSS
+import CoreGraphics
 import DOM
 import Testing
 
@@ -129,5 +130,46 @@ struct MediaQueryTests {
         #expect(!MediaQuery("(min-width: 300pt)").matches(viewportWidth: 300))
         #expect(MediaQuery("(min-width: 300pt)").matches(viewportWidth: 400))
         #expect(!MediaQuery("(min-width: 50%)").matches(viewportWidth: 400))
+    }
+
+    @Test("height, orientation, and aspect-ratio queries evaluate against viewport CGSize")
+    func heightOrientationAndAspectRatio() {
+        let landscape = CGSize(width: 800, height: 600)
+        let portrait = CGSize(width: 400, height: 800)
+        let square = CGSize(width: 500, height: 500)
+
+        #expect(MediaQuery("(min-height: 600px)").matches(viewport: landscape))
+        #expect(!MediaQuery("(min-height: 601px)").matches(viewport: landscape))
+        #expect(MediaQuery("(max-height: 600px)").matches(viewport: landscape))
+        #expect(MediaQuery("(height: 600px)").matches(viewport: landscape))
+        #expect(MediaQuery("(height >= 600px)").matches(viewport: landscape))
+        #expect(MediaQuery("(400px <= height <= 900px)").matches(viewport: landscape))
+        #expect(!MediaQuery("(400px <= height <= 900px)").matches(viewport: CGSize(width: 800, height: 300)))
+
+        #expect(MediaQuery("(orientation: landscape)").matches(viewport: landscape))
+        #expect(!MediaQuery("(orientation: portrait)").matches(viewport: landscape))
+        #expect(MediaQuery("(orientation: portrait)").matches(viewport: portrait))
+        #expect(MediaQuery("(orientation: portrait)").matches(viewport: square))
+        #expect(!MediaQuery("(orientation: landscape)").matches(viewport: square))
+
+        #expect(MediaQuery("(aspect-ratio: 4/3)").matches(viewport: landscape))
+        #expect(MediaQuery("(min-aspect-ratio: 4 / 3)").matches(viewport: landscape))
+        #expect(!MediaQuery("(min-aspect-ratio: 16/9)").matches(viewport: landscape))
+        #expect(MediaQuery("(max-aspect-ratio: 16 / 9)").matches(viewport: landscape))
+        #expect(MediaQuery("(1 / 1 <= aspect-ratio <= 16 / 9)").matches(viewport: landscape))
+        #expect(!MediaQuery("(1 / 1 <= aspect-ratio <= 16 / 9)").matches(viewport: portrait))
+
+        let node = Node(tag: "div", attributes: ["class": "panel"])
+        let sheet = StyleSheet(
+            """
+            .panel { color: black; }
+            @media (min-height: 500px) and (orientation: landscape) { .panel { color: green; } }
+            """,
+            viewport: landscape
+        )
+        #expect(sheet.style(for: node)["color"] == "green")
+        #expect(sheet.mediaChanges(at: CGSize(width: 800, height: 400)))
+        #expect(sheet.resized(to: CGSize(width: 800, height: 400)).style(for: node)["color"] == "black")
+        #expect(sheet.resized(to: portrait).style(for: node)["color"] == "black")
     }
 }

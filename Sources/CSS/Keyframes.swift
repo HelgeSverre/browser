@@ -100,9 +100,9 @@ struct KeyframesRule: Sendable {
 
     /// CSS Cascade §6.4. The highest layer wins a name collision. A later
     /// definition in the same layer replaces the whole rule, even if empty.
-    static func active(_ rules: [Self], at width: Double) -> [String: Self] {
+    static func active(_ rules: [Self], at width: Double, height: Double? = nil) -> [String: Self] {
         var active: [String: Self] = [:]
-        for rule in rules where rule.media?.matches(width) != false {
+        for rule in rules where rule.media?.matches(width, height: height) != false {
             if let previous = active[rule.name], previous.origin == rule.origin,
                 previous.layer > rule.layer
             {

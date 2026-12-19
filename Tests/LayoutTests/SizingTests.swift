@@ -349,4 +349,129 @@ import Testing
         #expect(result.frames[ObjectIdentifier(hidden)] == nil)
         #expect(result.frames[ObjectIdentifier(first)] == CGRect(x: 0, y: 0, width: 200, height: 40))
     }
+
+    @Test func mediaHeightAndOrientationRecomputeOnViewportResize() throws {
+        let document = HTMLParser.parse("<!DOCTYPE html><html><body><div id='box'></div></body></html>")
+        let box = try #require(document.descendants.first { $0["id"] == "box" })
+        let css = """
+            body { margin: 0; }
+            #box { width: 100px; height: 20px; }
+            @media (min-height: 500px) and (orientation: landscape) {
+                #box { width: 240px; height: 60px; }
+            }
+            """
+        let engine = LayoutEngine(
+            document,
+            css: css,
+            viewport: CGSize(width: 800, height: 600),
+            images: [:],
+            fonts: [:]
+        )
+        #expect(engine.paint(scroll: 0).frames[ObjectIdentifier(box)]?.size == CGSize(width: 240, height: 60))
+
+        // Shrinking only height crosses the min-height boundary.
+        engine.resize(to: CGSize(width: 800, height: 400))
+        #expect(engine.paint(scroll: 0).frames[ObjectIdentifier(box)]?.size == CGSize(width: 100, height: 20))
+
+        // Tall portrait viewport satisfies min-height but fails orientation: landscape.
+        engine.resize(to: CGSize(width: 400, height: 700))
+        #expect(engine.paint(scroll: 0).frames[ObjectIdentifier(box)]?.size == CGSize(width: 100, height: 20))
+    }
+
+    @Test func containerQueriesAndContainerUnitsResolveAgainstNearestSizeContainer() throws {
+        let document = HTMLParser.parse(
+            """
+            <!DOCTYPE html>
+            <html><body>
+              <div id="fallback"></div>
+              <div id="card">
+                <div id="child"></div>
+              </div>
+              <div id="row">
+                <div id="flex-container">
+                  <div id="flex-child"></div>
+                </div>
+                <div id="spacer"></div>
+              </div>
+            </body></html>
+            """
+        )
+        let fallback = try #require(document.descendants.first { $0["id"] == "fallback" })
+        let child = try #require(document.descendants.first { $0["id"] == "child" })
+        let flexChild = try #require(document.descendants.first { $0["id"] == "flex-child" })
+
+        let css = """
+            body { margin: 0; }
+            #fallback { width: 50cqw; height: 10px; }
+            #card { container: card / size; width: 640px; height: 300px; }
+            #child { width: calc(min(100cqw, 100vw) - 24px); height: 50cqh; }
+            @container card (min-width: 600px) {
+                #child { margin-top: 20px; }
+            }
+            #row { display: flex; width: 800px; }
+            #flex-container { container-type: inline-size; flex: 1; }
+            #spacer { width: 500px; height: 10px; }
+            #flex-child { width: 50cqw; height: 20px; }
+            @container (max-width: 350px) {
+                #flex-child { height: 48px; }
+            }
+            """
+        let result = LayoutEngine.render(document, css: css, viewport: CGSize(width: 800, height: 600))
+
+        // No ancestor container falls back to viewport width (50% of 800 = 400).
+        #expect(result.frames[ObjectIdentifier(fallback)]?.width == 400)
+        // Inside 640x300 container: min(640, 800) - 24 = 616; 50cqh = 150; @container matches margin-top: 20.
+        let childFrame = try #require(result.frames[ObjectIdentifier(child)])
+        #expect(childFrame.width == 616)
+        #expect(childFrame.height == 150)
+        #expect(childFrame.minY == 30)  // 10px fallback + 20px margin-top
+        // Flex container laid out to 300px (800 - 500): 50cqw = 150, @container (max-width: 350px) sets height 48.
+        let flexChildFrame = try #require(result.frames[ObjectIdentifier(flexChild)])
+        #expect(flexChildFrame.width == 150)
+        #expect(flexChildFrame.height == 48)
+    }
+
+    @Test func slottedAndPartRulesAffectShadowDOMLayoutGeometry() throws {
+        let document = HTMLParser.parse("<!DOCTYPE html><html><body><x-box></x-box></body></html>")
+        let host = try #require(document.descendants.first { $0.tag == "x-box" })
+        let shadow = try #require(host.attachShadow(.init(mode: .open)))
+        let partDiv = Node(tag: "div", attributes: ["part": "surface"])
+        let slot = Node(tag: "slot")
+        shadow.append(partDiv)
+        shadow.append(slot)
+
+        let lightChild = Node(tag: "div", attributes: ["class": "entry"])
+        host.append(lightChild)
+
+        let docSheet = LayoutEngine.styleSheet(
+            css: """
+                body { margin: 0; }
+                x-box { display: block; }
+                x-box::part(surface) { height: 35px; width: 120px; }
+                """,
+            scriptingEnabled: true,
+            viewport: CGSize(width: 400, height: 300)
+        )
+        let shadowSheet = LayoutEngine.styleSheet(
+            css: """
+                div { display: block; height: 10px; }
+                ::slotted(.entry) { display: block; height: 44px; width: 180px; }
+                """,
+            scriptingEnabled: true,
+            viewport: CGSize(width: 400, height: 300)
+        )
+        let composed = docSheet.withShadowSheets([ObjectIdentifier(shadow): shadowSheet])
+        let engine = LayoutEngine(
+            document,
+            sheet: composed,
+            viewport: CGSize(width: 400, height: 300),
+            images: [:],
+            fontSources: [],
+            scale: 1,
+            scrollbarStyle: .overlay
+        )
+        let result = engine.paint(scroll: 0)
+        #expect(result.frames[ObjectIdentifier(partDiv)]?.size == CGSize(width: 120, height: 35))
+        #expect(result.frames[ObjectIdentifier(lightChild)]?.size == CGSize(width: 180, height: 44))
+    }
 }

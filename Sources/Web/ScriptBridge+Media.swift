@@ -1,4 +1,5 @@
 import CSS
+import CoreGraphics
 import DOM
 import JavaScript
 import Networking
@@ -23,27 +24,63 @@ final class ScriptMediaQueryList {
     let media: String
     let target = DOMEventTarget()
     let object: JSObject
-    private(set) var matches: Bool
+    private let viewportProvider: (() -> CGSize?)?
+    private var lastViewport: CGSize
+    private var cachedMatches: Bool
     private var reportedMatches: Bool
 
-    init(source: String, viewportWidth: Double, preferences: MediaPreferences, object: JSObject) {
+    var matches: Bool {
+        if let current = viewportProvider?(), current != lastViewport {
+            lastViewport = current
+            cachedMatches = query.matches(viewport: current)
+        }
+        return cachedMatches
+    }
+
+    init(
+        source: String,
+        viewport: CGSize,
+        preferences: MediaPreferences,
+        object: JSObject,
+        viewportProvider: (() -> CGSize?)? = nil
+    ) {
         self.object = object
+        self.viewportProvider = viewportProvider
+        lastViewport = viewport
         media = source.trimmingCharacters(in: .whitespacesAndNewlines)
         query = MediaQuery(source, preferences: preferences)
-        matches = query.matches(viewportWidth: viewportWidth)
-        reportedMatches = matches
+        cachedMatches = query.matches(viewport: viewport)
+        reportedMatches = cachedMatches
+    }
+
+    convenience init(source: String, viewportWidth: Double, preferences: MediaPreferences, object: JSObject) {
+        self.init(
+            source: source,
+            viewport: CGSize(width: viewportWidth, height: 0),
+            preferences: preferences,
+            object: object
+        )
     }
 
     func update(width: Double, preferences: MediaPreferences?) {
         if let preferences { query = MediaQuery(media, preferences: preferences) }
-        matches = query.matches(viewportWidth: width)
+        let viewport = viewportProvider?() ?? CGSize(width: width, height: lastViewport.height)
+        lastViewport = viewport
+        cachedMatches = query.matches(viewport: viewport)
+    }
+
+    func update(viewport: CGSize, preferences: MediaPreferences?) {
+        if let preferences { query = MediaQuery(media, preferences: preferences) }
+        lastViewport = viewport
+        cachedMatches = query.matches(viewport: viewport)
     }
 
     var hasChange: Bool { reportedMatches != matches }
 
     func takeChange() -> Bool {
-        guard hasChange else { return false }
-        reportedMatches = matches
+        let current = matches
+        guard reportedMatches != current else { return false }
+        reportedMatches = current
         return true
     }
 }
@@ -54,11 +91,13 @@ extension ScriptBridge {
         window.defineHostFunction("matchMedia") { [weak self] arguments in
             guard let self else { return .undefined }
             let source = try context.string(arguments.first ?? .undefined)
+            let viewport = clientGeometry?.viewport?.size ?? CGSize(width: viewportWidth, height: 0)
             let list = ScriptMediaQueryList(
                 source: source,
-                viewportWidth: viewportWidth,
+                viewport: viewport,
                 preferences: policy.mediaPreferences,
-                object: context.makeHostObject(prototype: prototype)
+                object: context.makeHostObject(prototype: prototype),
+                viewportProvider: { [weak self] in self?.clientGeometry?.viewport?.size }
             )
             appendMediaQueryList(list)
             register(list.object, for: list.target)

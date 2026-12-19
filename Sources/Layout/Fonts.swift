@@ -48,13 +48,19 @@ final class FontBook {
     // axis bounds even when they request different sizes or coordinates.
     private var pageAxes: [ObjectIdentifier: [VariationAxis]] = [:]
     private var viewportWidth: Double
+    private var viewportHeight: Double?
 
     convenience init(fonts: [String: [Data]]) {
         self.init(sources: FontSource.sources(fonts), viewportWidth: 0)
     }
 
-    init(sources: [FontSource], viewportWidth: Double) {
+    convenience init(sources: [FontSource], viewport: CGSize) {
+        self.init(sources: sources, viewportWidth: viewport.width, viewportHeight: viewport.height)
+    }
+
+    init(sources: [FontSource], viewportWidth: Double, viewportHeight: Double? = nil) {
         self.viewportWidth = viewportWidth
+        self.viewportHeight = viewportHeight
         for source in sources {
             if source.file?.descriptors.isEmpty == true { continue }
             let key = Self.normalized(source.family)
@@ -62,16 +68,26 @@ final class FontBook {
         }
     }
 
+    func resize(to size: CGSize) -> Bool {
+        resize(width: size.width, height: size.height)
+    }
+
     func resize(to width: Double) -> Bool {
-        guard viewportWidth != width else { return false }
+        resize(width: width, height: viewportHeight)
+    }
+
+    private func resize(width: Double, height: Double?) -> Bool {
+        guard viewportWidth != width || viewportHeight != height else { return false }
         let changed = pageFaces.values.contains { entries in
             entries.contains {
                 guard let media = $0.rule?.media else { return false }
-                return media.matches(viewportWidth: width) != media.matches(viewportWidth: viewportWidth)
+                return media.matches(viewportWidth: width, viewportHeight: height)
+                    != media.matches(viewportWidth: viewportWidth, viewportHeight: viewportHeight)
             }
         }
         if changed { resolved.removeAll(keepingCapacity: true) }
         viewportWidth = width
+        viewportHeight = height
         return changed
     }
 
@@ -103,7 +119,8 @@ final class FontBook {
             if let entries = pageFaces[key] {
                 // Tied descriptors form a composite face, in reverse rule order.
                 let active = entries.reversed().filter {
-                    $0.rule?.media?.matches(viewportWidth: viewportWidth) ?? true
+                    $0.rule?.media?.matches(viewportWidth: viewportWidth, viewportHeight: viewportHeight)
+                        ?? true
                 }
                 if !active.isEmpty {
                     let matched = CSSFontWidth.match(width, in: active.compactMap { $0.rule?.matchingWidth })

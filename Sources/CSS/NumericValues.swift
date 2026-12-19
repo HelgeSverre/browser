@@ -247,6 +247,13 @@ enum CSSPropertyValue {
                 "optimizequality",
             ]
             return keyword.flatMap { supported.contains($0) ? $0 : nil }
+        case "container-type":
+            let keyword = input.asciiLowercased
+            return ["normal", "size", "inline-size"].contains(keyword) ? keyword : nil
+        case "container-name":
+            return normalizedContainerName(input)
+        case "container":
+            return normalizedContainerShorthand(input)
         case "background-image":
             return normalizedBackgroundImages(input)
         case "transform":
@@ -378,6 +385,39 @@ enum CSSPropertyValue {
         let cleaned = number == 0 ? 0 : number
         if let integer = Int(exactly: cleaned) { return String(integer) }
         return String(format: "%.15g", locale: Locale(identifier: "en_US_POSIX"), cleaned)
+    }
+
+    static func normalizedContainerName(_ input: String) -> String? {
+        let tokens = splitWhitespace(input)
+        guard !tokens.isEmpty else { return nil }
+        if tokens.count == 1, tokens[0].asciiLowercased == "none" { return "none" }
+        var names: [String] = []
+        for token in tokens {
+            guard let ident = cssIdentifier(token) else { return nil }
+            let lower = ident.asciiLowercased
+            guard lower != "none", lower != "and", lower != "not", lower != "or",
+                !cssWideKeywords.contains(lower)
+            else { return nil }
+            names.append(ident)
+        }
+        return names.joined(separator: " ")
+    }
+
+    static func normalizedContainerShorthand(_ input: String) -> String? {
+        guard let (name, type) = parseContainerShorthand(input) else { return nil }
+        return type == "normal" ? name : "\(name) / \(type)"
+    }
+
+    static func parseContainerShorthand(_ input: String) -> (name: String, type: String)? {
+        let sections = splitTopLevel(input, separator: "/")
+        guard !input.trimmingASCIIWhitespaceSlice().hasSuffix("/"), (1...2).contains(sections.count) else {
+            return nil
+        }
+        guard let name = normalizedContainerName(sections[0]) else { return nil }
+        if sections.count == 1 { return (name, "normal") }
+        let type = sections[1].trimmingASCIIWhitespace().asciiLowercased
+        guard ["normal", "size", "inline-size"].contains(type) else { return nil }
+        return (name, type)
     }
 }
 

@@ -22,15 +22,29 @@ struct CSSParser {
         return parse(origin: origin, layers: &layers)
     }
 
+    private struct RuleFrame {
+        let source: Substring
+        var index: String.Index
+        let offset: Int
+        let layer: Layer
+        let media: MediaQuery?
+        let containers: [ContainerQuery]
+        let depth: Int
+    }
+
     func parse(origin: Origin = .author, layers: inout LayerRegistry) -> ParsedStyleSheet {
-        return parseRules(
+        var parsed = ParsedStyleSheet()
+        parseRules(
             input[...],
             layer: .unlayered,
             media: nil,
+            containers: [],
             layers: &layers,
             origin: origin,
-            depth: 0
+            depth: 0,
+            into: &parsed
         )
+        return parsed
     }
 
     private func parseRules(
@@ -38,23 +52,39 @@ struct CSSParser {
         offset: Int = 0,
         layer: Layer,
         media: MediaQuery?,
+        containers: [ContainerQuery],
         layers: inout LayerRegistry,
         origin: Origin,
-        depth: Int
-    ) -> ParsedStyleSheet {
-        guard stack.hasSpace else { return ParsedStyleSheet() }
-        var parsed = ParsedStyleSheet()
-        var index = source.startIndex
-        while let boundary = CSSComponentScanner.ruleBoundary(in: source, from: index) {
-            var prelude = CSSComponentScanner.strippingComments(source[index..<boundary])
+        depth: Int,
+        into parsed: inout ParsedStyleSheet
+    ) {
+        guard stack.hasSpace else { return }
+        var frames = [
+            RuleFrame(
+                source: source,
+                index: source.startIndex,
+                offset: offset,
+                layer: layer,
+                media: media,
+                containers: containers,
+                depth: depth
+            )
+        ]
+        while let frame = frames.last {
+            let source = frame.source
+            guard let boundary = CSSComponentScanner.ruleBoundary(in: source, from: frame.index) else {
+                frames.removeLast()
+                continue
+            }
+            var prelude = CSSComponentScanner.strippingComments(source[frame.index..<boundary])
                 .trimmingCSSWhitespace()
-            if depth == 0 {
+            if frame.depth == 0 {
                 while prelude.hasPrefix("<!--") || prelude.hasPrefix("-->") {
                     prelude = prelude.dropFirst(prelude.hasPrefix("<!--") ? 4 : 3)
                         .trimmingCSSWhitespace()
                 }
             }
-            index = source.index(after: boundary)
+            var nextIndex = source.index(after: boundary)
             let isAtRule = prelude.utf8.first == 0x40
             let keyword = isAtRule ? String(prelude.prefix(6)).asciiLowercased : ""
             let suffix = isAtRule ? prelude.dropFirst(6) : prelude[...]
@@ -64,116 +94,123 @@ struct CSSParser {
                 // Statements and blocks establish order at their first appearance.
                 if isLayer {
                     let names = splitTopLevel(String(suffix), separator: ",")
-                    guard !names.isEmpty, !suffix.hasSuffix(","),
-                        names.allSatisfy({
-                            !$0.isEmpty && LayerRegistry.validName($0)
-                        })
-                    else { continue }
-                    if purpose == .cssOM {
-                        let statement = "@layer " + names.joined(separator: ", ") + ";"
-                        parsed.styleRules.append(CSSRule(kind: .other, selectorText: statement, style: nil))
-                    } else {
-                        for name in names { _ = layers.resolve(name, in: layer) }
+                    if !names.isEmpty, !suffix.hasSuffix(","),
+                        names.allSatisfy({ !$0.isEmpty && LayerRegistry.validName($0) })
+                    {
+                        if purpose == .cssOM {
+                            let statement = "@layer " + names.joined(separator: ", ") + ";"
+                            parsed.styleRules.append(
+                                CSSRule(kind: .other, selectorText: statement, style: nil)
+                            )
+                        } else {
+                            for name in names { _ = layers.resolve(name, in: frame.layer) }
+                        }
                     }
                 } else if !isAtRule {
-                    guard let open = nextBlockBoundary(in: source, from: index),
+                    if let open = nextBlockBoundary(in: source, from: nextIndex),
                         let close = CSSComponentScanner.matching(
                             in: source,
                             from: open,
                             open: 0x7B,
                             close: 0x7D
                         )
-                    else { break }
-                    index = source.index(after: close)
+                    {
+                        nextIndex = source.index(after: close)
+                    } else {
+                        frames.removeLast()
+                        continue
+                    }
                 }
+                frames[frames.count - 1].index = nextIndex
                 continue
             }
             let close =
                 CSSComponentScanner.matching(in: source, from: boundary, open: 0x7B, close: 0x7D)
                 ?? source.endIndex
-            let bodyOffset = offset + source.utf8.distance(from: source.startIndex, to: index)
-            let body = source[index..<close]
-            index = close == source.endIndex ? close : source.index(after: close)
+            let bodyOffset = frame.offset + source.utf8.distance(from: source.startIndex, to: nextIndex)
+            let body = source[nextIndex..<close]
+            frames[frames.count - 1].index = close == source.endIndex ? close : source.index(after: close)
             // The qualified-rule algorithm discards a dashed identifier
             // followed by a colon to avoid interpreting a custom property as a rule.
             if Selector.startsWithCustomProperty(prelude) { continue }
             if purpose == .cssOM {
-                if var rule = Self.declarationRule(prelude: prelude, body: String(body)) {
-                    if rule.kind == .media {
-                        rule.children =
-                            parseRules(
-                                body,
-                                layer: layer,
-                                media: nil,
-                                layers: &layers,
-                                origin: origin,
-                                depth: depth + 1
-                            ).styleRules
-                    }
-                    parsed.styleRules.append(rule)
-                }
+                parseCSSOMRule(
+                    prelude: prelude,
+                    body: body,
+                    layer: frame.layer,
+                    layers: &layers,
+                    origin: origin,
+                    depth: frame.depth,
+                    into: &parsed
+                )
                 continue
             }
             if isAtRule {
                 if keyword == "@media" {
                     let query = MediaQuery(String(suffix), preferences: preferences)
-                    let combined = media.map { $0.combined(with: query) } ?? query
-                    parsed += parseRules(
-                        body,
-                        offset: bodyOffset,
-                        layer: layer,
-                        media: combined,
-                        layers: &layers,
-                        origin: origin,
-                        depth: depth + 1
+                    let combined = frame.media.map { $0.combined(with: query) } ?? query
+                    frames.append(
+                        RuleFrame(
+                            source: body,
+                            index: body.startIndex,
+                            offset: bodyOffset,
+                            layer: frame.layer,
+                            media: combined,
+                            containers: frame.containers,
+                            depth: frame.depth + 1
+                        )
+                    )
+                } else if let query = Self.containerPrelude(prelude) {
+                    frames.append(
+                        RuleFrame(
+                            source: body,
+                            index: body.startIndex,
+                            offset: bodyOffset,
+                            layer: frame.layer,
+                            media: frame.media,
+                            containers: frame.containers + [query],
+                            depth: frame.depth + 1
+                        )
                     )
                 } else if isLayer {
                     let name = suffix.trimmingASCIIWhitespace()
-                    guard let child = layers.resolve(name, in: layer) else { continue }
-                    parsed += parseRules(
-                        body,
-                        offset: bodyOffset,
-                        layer: child,
-                        media: media,
-                        layers: &layers,
-                        origin: origin,
-                        depth: depth + 1
+                    guard let child = layers.resolve(name, in: frame.layer) else { continue }
+                    frames.append(
+                        RuleFrame(
+                            source: body,
+                            index: body.startIndex,
+                            offset: bodyOffset,
+                            layer: child,
+                            media: frame.media,
+                            containers: frame.containers,
+                            depth: frame.depth + 1
+                        )
                     )
                 } else if let holds = Self.supportsPrelude(prelude) {
                     // The condition does not depend on the document, so a false
                     // block never enters the cascade.
                     guard holds else { continue }
-                    parsed += parseRules(
-                        body,
-                        offset: bodyOffset,
-                        layer: layer,
-                        media: media,
-                        layers: &layers,
-                        origin: origin,
-                        depth: depth + 1
-                    )
-                } else if keyword == "@font-", prelude.asciiLowercased == "@font-face" {
-                    if let face = FontFaceRule(body: String(body), media: media) {
-                        parsed.fontFaces.append(face)
-                    }
-                } else if let rule = KeyframesRule(
-                    prelude,
-                    body: String(body),
-                    layer: layer,
-                    media: media,
-                    origin: origin
-                ) {
-                    parsed.keyframes.append(rule)
-                } else if let propertyName = Self.registeredPropertyName(in: prelude) {
-                    if let registration = Self.propertyRegistration(in: body) {
-                        parsed.registrations.append(
-                            RegisteredPropertyRule(
-                                name: propertyName,
-                                registration: registration,
-                                media: media
-                            )
+                    frames.append(
+                        RuleFrame(
+                            source: body,
+                            index: body.startIndex,
+                            offset: bodyOffset,
+                            layer: frame.layer,
+                            media: frame.media,
+                            containers: frame.containers,
+                            depth: frame.depth + 1
                         )
-                    }
+                    )
+                } else {
+                    parseLeafAtRule(
+                        prelude: prelude,
+                        keyword: keyword,
+                        body: body,
+                        layer: frame.layer,
+                        media: frame.media,
+                        origin: origin,
+                        into: &parsed
+                    )
                 }
             } else {
                 let selectors = Selector.list(prelude)
@@ -183,14 +220,75 @@ struct CSSParser {
                     offset: bodyOffset,
                     selectors: selectors,
                     to: &parsed.rules,
-                    layer: layer,
-                    media: media,
+                    layer: frame.layer,
+                    media: frame.media,
+                    containers: frame.containers,
                     origin: origin,
-                    depth: depth
+                    depth: frame.depth
                 )
             }
         }
-        return parsed
+    }
+
+    private func parseCSSOMRule(
+        prelude: String,
+        body: Substring,
+        layer: Layer,
+        layers: inout LayerRegistry,
+        origin: Origin,
+        depth: Int,
+        into parsed: inout ParsedStyleSheet
+    ) {
+        guard var rule = Self.declarationRule(prelude: prelude, body: String(body)) else { return }
+        if rule.kind == .media || rule.kind == .container {
+            var nested = ParsedStyleSheet()
+            parseRules(
+                body,
+                layer: layer,
+                media: nil,
+                containers: [],
+                layers: &layers,
+                origin: origin,
+                depth: depth + 1,
+                into: &nested
+            )
+            rule.children = nested.styleRules
+        }
+        parsed.styleRules.append(rule)
+    }
+
+    private func parseLeafAtRule(
+        prelude: String,
+        keyword: String,
+        body: Substring,
+        layer: Layer,
+        media: MediaQuery?,
+        origin: Origin,
+        into parsed: inout ParsedStyleSheet
+    ) {
+        if keyword == "@font-", prelude.asciiLowercased == "@font-face" {
+            if let face = FontFaceRule(body: String(body), media: media) {
+                parsed.fontFaces.append(face)
+            }
+        } else if let rule = KeyframesRule(
+            prelude,
+            body: String(body),
+            layer: layer,
+            media: media,
+            origin: origin
+        ) {
+            parsed.keyframes.append(rule)
+        } else if let propertyName = Self.registeredPropertyName(in: prelude) {
+            if let registration = Self.propertyRegistration(in: body) {
+                parsed.registrations.append(
+                    RegisteredPropertyRule(
+                        name: propertyName,
+                        registration: registration,
+                        media: media
+                    )
+                )
+            }
+        }
     }
 
     private func appendStyleRules(
@@ -200,6 +298,7 @@ struct CSSParser {
         to rules: inout [Rule],
         layer: Layer,
         media: MediaQuery?,
+        containers: [ContainerQuery],
         origin: Origin,
         depth: Int
     ) {
@@ -219,6 +318,7 @@ struct CSSParser {
                             declarations: declarations,
                             layer: layer,
                             media: media,
+                            containers: containers,
                             origin: origin
                         )
                     )
@@ -236,6 +336,20 @@ struct CSSParser {
                             to: &rules,
                             layer: layer,
                             media: combined,
+                            containers: containers,
+                            origin: origin,
+                            depth: depth + 1
+                        )
+                    } else if let query = Self.containerPrelude(prelude) {
+                        appendStyleRules(
+                            in: content,
+                            offset: offset
+                                + body.utf8.distance(from: body.startIndex, to: content.startIndex),
+                            selectors: selectors,
+                            to: &rules,
+                            layer: layer,
+                            media: media,
+                            containers: containers + [query],
                             origin: origin,
                             depth: depth + 1
                         )
@@ -249,6 +363,7 @@ struct CSSParser {
                             to: &rules,
                             layer: layer,
                             media: media,
+                            containers: containers,
                             origin: origin,
                             depth: depth + 1
                         )
@@ -263,12 +378,21 @@ struct CSSParser {
                         to: &rules,
                         layer: layer,
                         media: media,
+                        containers: containers,
                         origin: origin,
                         depth: depth + 1
                     )
                 }
             }
         }
+    }
+
+    private static func containerPrelude(_ prelude: String) -> ContainerQuery? {
+        let name = "@container"
+        guard String(prelude.prefix(name.count)).asciiLowercased == name else { return nil }
+        let condition = prelude.dropFirst(name.count)
+        guard let first = condition.first, isCSSWhitespace(first) || first == "(" else { return nil }
+        return ContainerQuery(String(condition))
     }
 
     /// Evaluates an `@supports` prelude, or returns nil for any other at-rule.
@@ -343,7 +467,7 @@ struct CSSParser {
         let selector: String
         if prelude.hasPrefix("@") {
             let name = prelude.prefix { $0.isLetter || $0 == "-" || $0 == "@" }.lowercased()
-            if depth > 0 && !["@media", "@supports", "@layer"].contains(name) { return nil }
+            if depth > 0 && !["@media", "@container", "@supports", "@layer"].contains(name) { return nil }
             switch name {
             case "@font-face" where name == prelude.lowercased(): kind = .fontFace
             case "@page": kind = .page
@@ -351,6 +475,13 @@ struct CSSParser {
                 var rule = CSSRule(kind: .media, selectorText: "", style: nil)
                 rule.mediaQueries = CSSRule.parseMediaQueries(String(prelude.dropFirst(name.count)))
                 // A group inside a style rule may also contain bare declarations.
+                if depth > 0 { parseStyleBlock(body, into: &rule, depth: depth) }
+                return rule
+            case "@container":
+                guard let query = ContainerQuery(String(prelude.dropFirst(name.count))) else { return nil }
+                var rule = CSSRule(kind: .container, selectorText: query.preludeText, style: nil)
+                rule.containerName = query.name ?? ""
+                rule.containerQuery = query.queryText
                 if depth > 0 { parseStyleBlock(body, into: &rule, depth: depth) }
                 return rule
             case "@supports": kind = .supports
