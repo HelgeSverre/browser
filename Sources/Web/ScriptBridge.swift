@@ -73,6 +73,7 @@ final class ScriptBridge {
     private var scrollDeadline: ContinuousClock.Instant?
     let rectangles: RectangleInterfaces
     let screen: ScriptScreen
+    let visualViewportTarget = DOMEventTarget()
     var documentHidden = false
     var titleChanged = false
     let windowTarget: DOMEventTarget
@@ -405,6 +406,9 @@ final class ScriptBridge {
             scrollDeadline = nil
             for target in targets {
                 try target.dispatchEvent(DOMEvent(type: "scroll", bubbles: target === document))
+                if target === document {
+                    try visualViewportTarget.dispatchEvent(DOMEvent(type: "scroll"))
+                }
             }
             animationFrames.run(in: context, events: events)
             return
@@ -568,6 +572,7 @@ final class ScriptBridge {
         if let previous, previous != clientGeometry?.viewport?.size {
             do {
                 try windowTarget.dispatchEvent(DOMEvent(type: "resize"))
+                try visualViewportTarget.dispatchEvent(DOMEvent(type: "resize"))
             } catch {
                 reportException(error)
             }

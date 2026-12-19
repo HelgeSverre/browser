@@ -151,6 +151,7 @@ extension ScriptBridge {
                 let text = value.cssText
                 cached = (text, value)
                 node.setAttribute("style", value: text)
+                styleAttributesChanged = true
                 needsLayout = true
             }
         )
@@ -168,13 +169,40 @@ extension ScriptBridge {
                 declaration = result
                 return .object(result)
             },
-            setter: { value in binding.replace(with: value.description) }
+            setter: { [weak self] value in
+                let text: String
+                if case .null = value {
+                    text = ""
+                } else {
+                    text = (try? self?.context.string(value)) ?? value.description
+                }
+                binding.replace(with: text)
+            }
         )
     }
 
     private func makeStyleDeclaration(_ binding: StyleDeclarationBinding) -> JSObject {
         let object = context.makeHostObject(prototype: styleDeclarationPrototype)
         object.hostState = StyleDeclarationState(binding)
+        if binding.kind == .fontFace {
+            for name in ["src", "font-display", "unicode-range"] {
+                for property in cssOMPropertyNames(name) {
+                    object.defineAccessor(
+                        property,
+                        getter: { .string(binding.read().value(for: name)) },
+                        setter: { [weak context] value in
+                            let text: String
+                            if case .null = value {
+                                text = ""
+                            } else {
+                                text = (try? context?.string(value)) ?? value.description
+                            }
+                            binding.set(property: name, value: text, priority: "")
+                        }
+                    )
+                }
+            }
+        }
         object.defineLiveProperties(
             keys: {
                 let names = binding.read().propertyNames

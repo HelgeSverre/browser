@@ -282,6 +282,17 @@ extension ScriptBridge {
         installClientRects(on: prototype)
         installAdjacentInsertion(on: prototype)
         installPointerCapture(on: prototype)
+        prototype.method("getAnimations", length: 0) { [weak self] receiver, arguments in
+            guard let self else { return .undefined }
+            _ = try wrappedElement(from: receiver)
+            if let options = arguments.first {
+                switch options {
+                case .undefined, .null, .object: break
+                default: throw JSError.type("Expected a GetAnimationsOptions dictionary")
+                }
+            }
+            return try context.makeArray([])
+        }
         for (name, outer) in [("innerHTML", false), ("outerHTML", true)] {
             prototype.accessor(
                 name,

@@ -52,6 +52,31 @@ describe("Intl.DateTimeFormat", () => {
         expect(() => new Intl.DateTimeFormat("en-US", { timeZone: "Invalid/Zone" })).toThrow(RangeError);
         expect(() => new Intl.DateTimeFormat("en_US")).toThrow(RangeError);
     });
+
+    test("formats date components and offset time zone names into parts", () => {
+        const instant = Date.UTC(2026, 11, 16, 23, 52, 19);
+        const osloDate = new Intl.DateTimeFormat("en-US", {
+            timeZone: "Europe/Oslo",
+            year: "numeric",
+            month: "numeric",
+            day: "numeric",
+        });
+        const parts = osloDate.formatToParts(instant);
+        const byType = Object.fromEntries(parts.map(p => [p.type, p.value]));
+        expect(byType.year).toBe("2026");
+        expect(byType.month).toBe("12");
+        expect(byType.day).toBe("17");
+        expect(parts.map(p => p.value).join("")).toBe(osloDate.format(instant));
+
+        const offset = new Intl.DateTimeFormat("en-US", {
+            timeZone: "Europe/Oslo",
+            timeZoneName: "longOffset",
+        });
+        const zone = offset.formatToParts(instant).find(p => p.type === "timeZoneName");
+        expect(zone && zone.value).toBe("GMT+01:00");
+        expect(osloDate.formatToParts().length > 0).toBe(true);
+        expect(() => Intl.DateTimeFormat.prototype.formatToParts.call({}, instant)).toThrow(TypeError);
+    });
 });
 
 describe("regular expressions", () => {

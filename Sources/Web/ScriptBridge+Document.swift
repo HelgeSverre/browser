@@ -82,6 +82,11 @@ extension ScriptBridge {
     func installDocumentPrototype(_ prototype: JSHostInterface) {
         installParentNodeMethods(on: prototype, for: .document)
         installTreeTraversal(on: prototype)
+        prototype.method("getAnimations", length: 0) { [weak self] receiver, _ in
+            guard let self else { return .undefined }
+            _ = try wrappedParent(receiver, as: .document)
+            return try context.makeArray([])
+        }
         for name in ["hidden", "visibilityState"] {
             prototype.getter(name) { [weak self] receiver in
                 guard let self else { return .undefined }

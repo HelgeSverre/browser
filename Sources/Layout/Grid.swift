@@ -196,23 +196,43 @@ extension Engine {
             let row = placement.rows.lowerBound
             return placement.rows.count == 1 && row < rows.count && rows[row].isIntrinsic
         }
-        for (index, item) in items.enumerated() {
+        var measuredItems = [Bool](repeating: false, count: items.count)
+        func measureItemHeight(_ index: Int) -> Double {
+            let item = items[index]
+            let placement = placements[index]
+            if !measuredItems[index] {
+                let cellWidth = trackSpan(columnSizes, range: placement.columns, gap: columnOrigin.gap)
+                let horizontal = gridSelf(item, axis: .column, container: box)
+                layout(
+                    item,
+                    width: cellWidth,
+                    stretch: (horizontal == "stretch", false),
+                    fitContentWidth: horizontal != "stretch"
+                )
+                measuredItems[index] = true
+            }
+            return max(0, Double(item.frame.height) + item.margin.vertical)
+        }
+        for index in items.indices {
             let placement = placements[index]
             let row = placement.rows.lowerBound
             guard measuresRow(placement) else { continue }
-            let cellWidth = trackSpan(columnSizes, range: placement.columns, gap: columnOrigin.gap)
-            let horizontal = gridSelf(item, axis: .column, container: box)
-            layout(
-                item,
-                width: cellWidth,
-                stretch: (horizontal == "stretch", false),
-                fitContentWidth: horizontal != "stretch"
-            )
-            rowSizes[row] = max(rowSizes[row], Double(item.frame.height) + item.margin.vertical)
+            rowSizes[row] = max(rowSizes[row], measureItemHeight(index))
         }
-        gridExpandFlexible(&rowSizes, tracks: rows, available: height ?? 0, gutters: rowGutters)
-        if let height, gridUsesStretchContent(box["align-content"]) {
-            gridStretchAutomatic(&rowSizes, tracks: rows, available: height, gutters: rowGutters)
+        if let height {
+            gridExpandFlexible(&rowSizes, tracks: rows, available: height, gutters: rowGutters)
+            if gridUsesStretchContent(box["align-content"]) {
+                gridStretchAutomatic(&rowSizes, tracks: rows, available: height, gutters: rowGutters)
+            }
+        } else {
+            gridExpandIndefiniteFlexibleRows(
+                &rowSizes,
+                tracks: rows,
+                items: items,
+                placements: placements,
+                gap: rowGap,
+                measure: measureItemHeight
+            )
         }
 
         let contentHeight = rowSizes.reduce(rowGutters, +)
@@ -233,7 +253,7 @@ extension Engine {
             let cellHeight = trackSpan(rowSizes, range: placement.rows, gap: rowOrigin.gap)
             let horizontal = gridSelf(item, axis: .column, container: box)
             let vertical = gridSelf(item, axis: .row, container: box)
-            let measured = measuresRow(placement) && !item.usesPercentageHeight
+            let measured = measuredItems[index] && !item.usesPercentageHeight
             if !measured
                 || (vertical == "stretch"
                     && !item.canReuseBlockLayout(atHeight: cellHeight - item.margin.vertical))
@@ -520,6 +540,86 @@ extension Engine {
         case .minmax(let minimum, _): return gridMinimum(minimum, basis: basis)
         default: return 0
         }
+    }
+
+    /// CSS Grid §12.7. With indefinite free space, flexible row tracks share
+    /// the largest fraction required by their base sizes and the max-content
+    /// height contributions of items crossing them.
+    fileprivate func gridExpandIndefiniteFlexibleRows(
+        _ sizes: inout [Double],
+        tracks: [GridTrack],
+        items: [Box],
+        placements: [GridPlacement],
+        gap: Double,
+        measure: (Int) -> Double
+    ) {
+        guard tracks.contains(where: { $0.flexFactor != nil }) else { return }
+        var fraction = 0.0
+        for index in tracks.indices {
+            if let factor = tracks[index].flexFactor, factor > 0, factor.isFinite {
+                fraction = max(fraction, sizes[index] / max(1, factor))
+            }
+        }
+        for (index, placement) in placements.enumerated() {
+            let range = placement.rows.clamped(to: tracks.indices)
+            guard !range.isEmpty else { continue }
+            let hasPositiveFlex = range.contains {
+                guard let factor = tracks[$0].flexFactor else { return false }
+                return factor > 0 && factor.isFinite
+            }
+            if hasPositiveFlex {
+                let contribution = measure(index)
+                if range.count == 1 {
+                    let row = range.lowerBound
+                    let track = tracks[row]
+                    let factor = track.flexFactor ?? 0
+                    fraction = max(fraction, contribution / max(1, factor))
+                    if case .flex = track, factor < 1 {
+                        sizes[row] = max(
+                            sizes[row],
+                            gridFlexibleRowFloor(items[index], measured: contribution)
+                        )
+                    }
+                } else {
+                    let visibleCount = range.count { tracks[$0] != .collapsed }
+                    let gutters = Double(max(0, visibleCount - 1)) * gap
+                    let candidate = gridFraction(
+                        sizes,
+                        tracks: tracks,
+                        in: range,
+                        space: contribution - gutters
+                    )
+                    fraction = max(fraction, candidate)
+                }
+            } else if range.count == 1,
+                case .flex(let factor) = tracks[range.lowerBound],
+                factor == 0
+            {
+                let row = range.lowerBound
+                let minHeight = items[index]["min-height"]
+                if minHeight.isEmpty || minHeight == "auto" {
+                    if !items[index].overflow.scrollable {
+                        sizes[row] = max(sizes[row], measure(index))
+                    }
+                } else {
+                    let floor = items[index].dimension("min-height", 0, percentagesAreAuto: true) ?? 0
+                    sizes[row] = max(sizes[row], floor + items[index].margin.vertical)
+                }
+            }
+        }
+        for index in tracks.indices {
+            guard let factor = tracks[index].flexFactor, factor > 0, factor.isFinite else { continue }
+            sizes[index] = max(sizes[index], fraction * factor)
+        }
+    }
+
+    private func gridFlexibleRowFloor(_ item: Box, measured: Double) -> Double {
+        let minHeight = item["min-height"]
+        if minHeight.isEmpty || minHeight == "auto" {
+            return item.overflow.scrollable ? 0 : measured
+        }
+        let floor = item.dimension("min-height", 0, percentagesAreAuto: true) ?? 0
+        return floor + item.margin.vertical
     }
 
     fileprivate func gridExpandFlexible(
@@ -881,25 +981,38 @@ extension Engine {
         }
     }
 
-    fileprivate func gridSelf(_ item: Box, axis: GridAxis, container: Box) -> String {
+    private func rawGridSelf(_ item: Box, axis: GridAxis, container: Box) -> String {
         let itemProperty = axis == .column ? item["justify-self"] : item["align-self"]
         let containerProperty = axis == .column ? container["justify-items"] : container["align-items"]
         let itemPlace = gridAlignment(item["place-self"], axis: axis)
         let containerPlace = gridAlignment(container["place-items"], axis: axis)
-        let resolved: String
-        if !itemProperty.isEmpty, itemProperty != "auto" {
-            resolved = itemProperty
-        } else if !itemPlace.isEmpty, itemPlace != "auto" {
-            resolved = itemPlace
-        } else if !containerProperty.isEmpty {
-            resolved = containerProperty
-        } else {
-            resolved = containerPlace
-        }
+        if !itemProperty.isEmpty, itemProperty != "auto" { return itemProperty }
+        if !itemPlace.isEmpty, itemPlace != "auto" { return itemPlace }
+        if !containerProperty.isEmpty { return containerProperty }
+        return containerPlace
+    }
+
+    fileprivate func gridSelf(_ item: Box, axis: GridAxis, container: Box) -> String {
+        let resolved = rawGridSelf(item, axis: axis, container: container)
         guard resolved.isEmpty || resolved == "normal" else { return resolved }
-        // CSS Box Alignment 3 §6.1: `normal` stretches grid items unless they
-        // have a preferred aspect ratio, which they keep by aligning to start.
-        return item.preferredRatio == nil ? "stretch" : "start"
+        guard item.preferredRatio != nil else { return "stretch" }
+        // CSS Box Alignment 3 §6.1 / CSS Grid 2 §11.1: `normal` behaves as
+        // `start` for replaced items. For non-replaced items with a preferred
+        // aspect ratio, it stretches on an axis unless the cross axis already
+        // determines the size, preserving the ratio without collapsing empty
+        // aspect-ratio boxes to zero.
+        if item.isReplaced { return "start" }
+        switch axis {
+        case .column:
+            let hasHeight = !item["height"].isEmpty && item["height"] != "auto"
+            let blockStretch = rawGridSelf(item, axis: .row, container: container) == "stretch"
+            return hasHeight || blockStretch ? "start" : "stretch"
+        case .row:
+            let hasWidth = !item["width"].isEmpty && item["width"] != "auto"
+            let inlineRaw = rawGridSelf(item, axis: .column, container: container)
+            let inlineStretches = inlineRaw.isEmpty || inlineRaw == "normal" || inlineRaw == "stretch"
+            return hasWidth || inlineStretches ? "start" : "stretch"
+        }
     }
 
     fileprivate func gridAlignment(_ value: String, axis: GridAxis) -> String {

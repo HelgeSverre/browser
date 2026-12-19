@@ -160,6 +160,7 @@ enum InstanceSamples {
         samples["Storage"] = "globalThis.localStorage"
         samples["Screen"] = "globalThis.screen"
         samples["ScreenOrientation"] = "globalThis.screen?.orientation"
+        samples["VisualViewport"] = "globalThis.visualViewport"
         samples["CustomElementRegistry"] = "globalThis.customElements"
         samples["MediaQueryList"] = "globalThis.matchMedia?.('all')"
         samples["DataTransfer"] = construct("DataTransfer")

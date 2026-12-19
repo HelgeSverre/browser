@@ -26,6 +26,8 @@ struct JSNumberFormat {
     let priority: String
     let trailingZero: String
     let grouping: String?
+    let notation: String
+    let compactDisplay: String
     let sign: String
 
     func resolvedOptions(_ interpreter: JSInterpreter) -> JSValue {
@@ -49,7 +51,10 @@ struct JSNumberFormat {
             set("maximumSignificantDigits", .number(Double(significant.upperBound)))
         }
         set("useGrouping", grouping.map { .string($0) } ?? .boolean(false))
-        set("notation", .string("standard"))
+        set("notation", .string(notation))
+        if notation == "compact" {
+            set("compactDisplay", .string(compactDisplay))
+        }
         set("signDisplay", .string(sign))
         set("roundingIncrement", .number(Double(increment)))
         set("roundingMode", .string(rounding))
@@ -141,8 +146,8 @@ extension JSInterpreter {
             "standard",
             ["standard", "scientific", "engineering", "compact"]
         )
-        guard style != "unit", notation == "standard" else {
-            throw JSError.range("unsupported number format style or notation")
+        guard style != "unit" else {
+            throw JSError.range("unsupported number format style")
         }
 
         var minimum = 0
@@ -178,18 +183,24 @@ extension JSInterpreter {
         let trailingZero = try option("trailingZeroDisplay", "auto", ["auto", "stripIfInteger"])
         var significant: ClosedRange<Int>?
         var fraction: ClosedRange<Int>?
-        if minSD != nil || maxSD != nil || priority != "auto" {
-            let low = try digits(minSD, 1...21) ?? 1
-            significant = low...(try digits(maxSD, low...21) ?? 21)
-        }
-        if significant == nil || priority != "auto" {
-            if increment != 1 { maximum = minimum }
-            let low = try digits(minFD, 0...100)
-            let high = try digits(maxFD, 0...100)
-            let lower = low ?? min(minimum, high ?? minimum)
-            let upper = high ?? max(maximum, lower)
-            guard lower <= upper else { throw JSError.range("inconsistent fraction digits") }
-            fraction = lower...upper
+        let hasExplicitDigits = minFD != nil || maxFD != nil || minSD != nil || maxSD != nil
+        if notation == "compact", !hasExplicitDigits, priority == "auto" {
+            fraction = 0...0
+            significant = 1...2
+        } else {
+            if minSD != nil || maxSD != nil || priority != "auto" {
+                let low = try digits(minSD, 1...21) ?? 1
+                significant = low...(try digits(maxSD, low...21) ?? 21)
+            }
+            if significant == nil || priority != "auto" {
+                if increment != 1 { maximum = minimum }
+                let low = try digits(minFD, 0...100)
+                let high = try digits(maxFD, 0...100)
+                let lower = low ?? min(minimum, high ?? minimum)
+                let upper = high ?? max(maximum, lower)
+                guard lower <= upper else { throw JSError.range("inconsistent fraction digits") }
+                fraction = lower...upper
+            }
         }
         if increment != 1 {
             guard significant == nil else { throw JSError.type("roundingIncrement requires fraction digits") }
@@ -197,8 +208,8 @@ extension JSInterpreter {
                 throw JSError.range("roundingIncrement requires fixed precision")
             }
         }
-        _ = try option("compactDisplay", "short", ["short", "long"])
-        var grouping: String? = "auto"
+        let compactDisplay = try option("compactDisplay", "short", ["short", "long"])
+        var grouping: String? = notation == "compact" ? "min2" : "auto"
         if let raw = try value("useGrouping") {
             if case .boolean(true) = raw {
                 grouping = "always"
@@ -231,6 +242,8 @@ extension JSInterpreter {
             priority: priority,
             trailingZero: trailingZero,
             grouping: grouping,
+            notation: notation,
+            compactDisplay: compactDisplay,
             sign: sign
         )
     }
