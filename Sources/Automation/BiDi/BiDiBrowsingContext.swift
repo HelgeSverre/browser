@@ -265,8 +265,14 @@ extension BiDiRouter {
         let context = try Self.requireString(params, key: "context")
         let accept = params["accept"]?.boolValue ?? true
         let userText = params["userText"]?.stringValue
-        let (targetId, _) = try await resolveContext(context)
-        try await backend.handleDialog(targetId: targetId, accept: accept, promptText: userText)
+        // Deliver directly first so top-level contexts do not await listTargets()/targetInfo()
+        // on a target whose executor is synchronously blocked waiting for this dialog response.
+        do {
+            try await backend.handleDialog(targetId: context, accept: accept, promptText: userText)
+        } catch AutomationError.targetNotFound, AutomationError.dialogNotOpen {
+            let (targetId, _) = try await resolveContext(context)
+            try await backend.handleDialog(targetId: targetId, accept: accept, promptText: userText)
+        }
         return [:]
     }
 

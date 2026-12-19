@@ -568,8 +568,22 @@ final class Viewport: NSView, NSMenuItemValidation {
         ScrollRange(viewportHeight: cssSize.height, contentHeight: frameData?.height ?? 0)
     }
 
+    var currentScrollOffset: Double { scroll }
+
     func scroll(by delta: Double) {
         scroll(to: scroll + delta)
+    }
+
+    func refreshAfterAutomationMutation(scrollOffset: Double? = nil) {
+        if let scrollOffset {
+            scroll = scrollRange.clamped(scrollOffset)
+        }
+        revision &+= 1
+        requestFrame()
+        if !inputPaused {
+            wake?.yield()
+            resumePageTasks()
+        }
     }
 
     override func resignFirstResponder() -> Bool {

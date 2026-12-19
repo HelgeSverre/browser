@@ -108,11 +108,10 @@ final class DialogCoordinator: Sendable {
             defaultPrompt: request.defaultPrompt,
             url: request.url
         )
-        eventBus.emit(.dialogOpening(targetId: targetId, dialog: dialog))
-
         // If nobody is observing events, dismiss immediately with safe defaults so
         // headless scripts never stall waiting for a dialog handler.
         guard eventBus.hasSubscribers else {
+            eventBus.emit(.dialogOpening(targetId: targetId, dialog: dialog))
             let fallback = PageDialogResponse(accept: false, promptText: nil)
             eventBus.emit(.dialogClosed(targetId: targetId, accepted: false, userInput: nil))
             return fallback
@@ -125,6 +124,9 @@ final class DialogCoordinator: Sendable {
             return old
         }
         previous?.complete(with: PageDialogResponse(accept: false, promptText: nil))
+
+        // Emit after registering so clients reacting immediately with handleDialog find it.
+        eventBus.emit(.dialogOpening(targetId: targetId, dialog: dialog))
 
         let nanos = Self.nanoseconds(from: timeout)
         _ = box.semaphore.wait(timeout: .now() + .nanoseconds(nanos))

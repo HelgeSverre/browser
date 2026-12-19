@@ -174,12 +174,15 @@ extension BiDiRouter {
             let hasShortcutModifier =
                 modifiers.contains(.control) || modifiers.contains(.meta) || modifiers.contains(.alt)
             let shouldInsertText = mapped.isPrintable && !hasShortcutModifier
-            let keyText = mapped.isEnter ? "\r" : (shouldInsertText ? mapped.key : "")
+            // Use rawKeyDown with empty text when following up with insertText so backends
+            // that insert text on keyDown do not duplicate the character.
+            let keyKind: AutomationKeyEvent.Kind = shouldInsertText ? .rawKeyDown : .keyDown
+            let keyText = mapped.isEnter ? "\r" : ""
 
             try await backend.dispatchKeyEvent(
                 targetId: targetId,
                 event: AutomationKeyEvent(
-                    kind: .keyDown,
+                    kind: keyKind,
                     key: mapped.key,
                     code: mapped.code,
                     text: keyText,

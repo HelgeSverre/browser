@@ -404,6 +404,42 @@ final class BrowserTab: Hashable {
         viewport.startPage()
     }
 
+    func beginAutomationNavigation(address: String) {
+        loading?.cancel()
+        loading = nil
+        dismissPreview()
+        awaitsRestoredLoad = false
+        viewport.pausePageTasks()
+        progress = .requesting
+        load = .loading
+        addressText = address
+    }
+
+    func commitAutomationNavigation(_ document: Content.Navigation, requested: String) {
+        commit(document, requested: requested, focusPage: false)
+    }
+
+    func failAutomationNavigation(_ error: Error) {
+        dismissPreview()
+        if page == nil { viewport.resumePageTasks() }
+        fail(error)
+        if let current { addressText = Self.addressText(for: current) }
+    }
+
+    func stopAutomationLoading() {
+        loading?.cancel()
+        loading = nil
+        if load == .loading { load = .idle }
+    }
+
+    func syncAutomationTitle(_ title: String) {
+        if let current {
+            committedTitle = title.isEmpty ? current.host ?? current.absoluteString : title
+        } else if !title.isEmpty {
+            committedTitle = title
+        }
+    }
+
     private func navigate(
         _ url: URL,
         action: NavigationAction = .direct,

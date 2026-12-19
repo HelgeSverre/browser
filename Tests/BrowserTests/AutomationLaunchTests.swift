@@ -1,0 +1,321 @@
+import AppKit
+import Automation
+import CoreGraphics
+import Foundation
+import Networking
+import Profile
+import Testing
+
+@testable import Browser
+
+@Suite("Automation launch options and live adapter")
+struct AutomationLaunchTests {
+    // MARK: - CLI Launch Option Parsing
+
+    @Test func defaultsWhenNoAutomationFlagsArePassed() {
+        let options = AutomationLaunchOptions.parse(["Browser"])
+        #expect(options.remoteDebuggingPort == nil)
+        #expect(options.remoteDebuggingAddress == "127.0.0.1")
+        #expect(options.headless == false)
+        #expect(options.windowSize == nil)
+        #expect(options.initialAddress == nil)
+    }
+
+    @Test func parsesRemoteDebuggingPortWithEqualsAndSpaceSyntax() {
+        let explicit = AutomationLaunchOptions.parse(["Browser", "--remote-debugging-port=9222"])
+        #expect(explicit.remoteDebuggingPort == 9222)
+        #expect(explicit.initialAddress == nil)
+
+        let ephemeral = AutomationLaunchOptions.parse(["Browser", "--remote-debugging-port", "0"])
+        #expect(ephemeral.remoteDebuggingPort == 0)
+        #expect(ephemeral.initialAddress == nil)
+
+        let withURL = AutomationLaunchOptions.parse([
+            "Browser", "--remote-debugging-port", "9333", "https://example.org/docs",
+        ])
+        #expect(withURL.remoteDebuggingPort == 9333)
+        #expect(withURL.initialAddress == "https://example.org/docs")
+    }
+
+    @Test func rejectsInvalidRemoteDebuggingPorts() {
+        for args in [
+            ["Browser", "--remote-debugging-port=abc"],
+            ["Browser", "--remote-debugging-port=-1"],
+            ["Browser", "--remote-debugging-port=70000"],
+            ["Browser", "--remote-debugging-port="],
+            ["Browser", "--remote-debugging-port"],
+            ["Browser", "--remote-debugging-port", "not-a-number"],
+        ] {
+            let options = AutomationLaunchOptions.parse(args)
+            #expect(options.remoteDebuggingPort == nil)
+            #expect(options.initialAddress == nil)
+        }
+    }
+
+    @Test func restrictsRemoteDebuggingAddressToLoopback() {
+        let ipv6 = AutomationLaunchOptions.parse(["Browser", "--remote-debugging-address=::1"])
+        #expect(ipv6.remoteDebuggingAddress == "::1")
+
+        let bracketed = AutomationLaunchOptions.parse([
+            "Browser", "--remote-debugging-address", "[::1]",
+        ])
+        #expect(bracketed.remoteDebuggingAddress == "::1")
+
+        let localhost = AutomationLaunchOptions.parse([
+            "Browser", "--remote-debugging-address=localhost",
+        ])
+        #expect(localhost.remoteDebuggingAddress == "localhost")
+
+        let nonLoopback = AutomationLaunchOptions.parse([
+            "Browser", "--remote-debugging-address=0.0.0.0",
+        ])
+        #expect(nonLoopback.remoteDebuggingAddress == "127.0.0.1")
+    }
+
+    @Test func parsesHeadlessVariants() {
+        #expect(AutomationLaunchOptions.parse(["Browser", "--headless"]).headless == true)
+        #expect(AutomationLaunchOptions.parse(["Browser", "--headless=new"]).headless == true)
+        #expect(AutomationLaunchOptions.parse(["Browser", "--headless=old"]).headless == true)
+        #expect(AutomationLaunchOptions.parse(["Browser", "--headless=false"]).headless == false)
+    }
+
+    @Test func ignoresCommonAutomationFlagsWhenResolvingInitialAddress() {
+        let flagsOnly = [
+            "Browser",
+            "--headless=new",
+            "--remote-debugging-port=9222",
+            "--no-first-run",
+            "--no-default-browser-check",
+            "--disable-gpu",
+            "--user-data-dir=/tmp/browser-profile",
+            "--window-size=1280,720",
+            "--remote-debugging-pipe",
+        ]
+        let parsedFlagsOnly = AutomationLaunchOptions.parse(flagsOnly)
+        #expect(parsedFlagsOnly.headless == true)
+        #expect(parsedFlagsOnly.remoteDebuggingPort == 9222)
+        #expect(parsedFlagsOnly.windowSize == CGSize(width: 1280, height: 720))
+        #expect(parsedFlagsOnly.initialAddress == nil)
+        #expect(Browser.initialAddress(in: flagsOnly) == nil)
+
+        let withAddress = flagsOnly + ["--user-data-dir", "/tmp/another", "https://example.org/app"]
+        #expect(Browser.initialAddress(in: withAddress) == "https://example.org/app")
+
+        #expect(Browser.initialAddress(in: ["Browser", "example.org"]) == "example.org")
+        #expect(
+            Browser.initialAddress(in: ["Browser", "--remote-debugging-port", "0", "example.org"])
+                == "example.org"
+        )
+    }
+
+    // MARK: - Live BrowserAutomationAdapter
+
+    @MainActor
+    private static func makeTestBrowser() -> Browser {
+        NSApplication.shared.applicationIconImage = NSImage(
+            systemSymbolName: "globe",
+            accessibilityDescription: nil
+        )
+        return Browser(session: TabPages.session(), profile: UserProfile())
+    }
+
+    @Suite("Live BrowserAutomationAdapter", .serialized)
+    @MainActor
+    struct LiveAdapterTests {
+        @Test func managesTargetsWithoutModifyingChrome() async throws {
+            let browser = AutomationLaunchTests.makeTestBrowser()
+            defer { for tab in browser.tabs { tab.close() } }
+
+            let initialTab = browser.openTab()
+            let adapter = BrowserAutomationAdapter(browser: browser)
+
+            let initialTargets = await adapter.listTargets()
+            #expect(initialTargets.count == 1)
+            #expect(initialTargets.first?.id == initialTab.id.raw.uuidString)
+
+            let created = try await adapter.createTarget(
+                url: "data:text/html,<title>Second%20Tab</title><p>Hello</p>",
+                width: 800,
+                height: 600,
+                userContextId: nil
+            )
+            #expect(created.title == "Second Tab")
+
+            let targetsAfterCreate = await adapter.listTargets()
+            #expect(targetsAfterCreate.count == 2)
+
+            try await adapter.activateTarget(initialTab.id.raw.uuidString)
+            let window = try #require(initialTab.host as? BrowserWindow)
+            #expect(window.selectedTab === initialTab)
+
+            try await adapter.closeTarget(created.id)
+            let targetsAfterClose = await adapter.listTargets()
+            #expect(targetsAfterClose.count == 1)
+            #expect(targetsAfterClose.first?.id == initialTab.id.raw.uuidString)
+        }
+
+        @Test func evaluatesJSInspectsDOMAccessibilityAndCapturesScreenshot() async throws {
+            let browser = AutomationLaunchTests.makeTestBrowser()
+            defer { for tab in browser.tabs { tab.close() } }
+
+            let tab = browser.openTab()
+            let targetId = tab.id.raw.uuidString
+            let adapter = BrowserAutomationAdapter(browser: browser)
+
+            let html =
+                "<!doctype html><html><head><title>Adapter Test</title></head>"
+                + "<body><main><h1>Welcome</h1><button id=\"go\">Submit</button></main></body></html>"
+            let navResult = try await adapter.navigate(
+                targetId: targetId,
+                url: "data:text/html,\(html)",
+                frameId: nil,
+                waitUntil: .complete
+            )
+            #expect(navResult.frameId == targetId)
+            #expect(tab.committedTitle == "Adapter Test")
+
+            // Runtime.evaluate
+            let sum = try await adapter.evaluate(
+                targetId: targetId,
+                frameId: nil,
+                expression: "20 + 22",
+                awaitPromise: false,
+                returnByValue: true,
+                objectGroup: nil
+            )
+            #expect(sum.exceptionDetails == nil)
+            #expect(sum.result.value == .int(42))
+
+            // DOM.getDocument + querySelector + getOuterHTML + setAttributeValue
+            let document = try await adapter.getDocument(targetId: targetId, depth: 3, pierce: false)
+            #expect(document.nodeName == "#document")
+            let buttonId = try #require(
+                try await adapter.querySelector(
+                    targetId: targetId,
+                    nodeId: document.nodeId,
+                    selector: "#go"
+                )
+            )
+            let outerHTML = try await adapter.getOuterHTML(
+                targetId: targetId,
+                nodeId: buttonId,
+                backendNodeId: nil,
+                objectId: nil
+            )
+            #expect(outerHTML.contains("Submit"))
+
+            try await adapter.setAttributeValue(
+                targetId: targetId,
+                nodeId: buttonId,
+                name: "data-ready",
+                value: "yes"
+            )
+            let attrs = try await adapter.getAttributes(targetId: targetId, nodeId: buttonId)
+            #expect(attrs.contains("data-ready"))
+            #expect(attrs.contains("yes"))
+
+            // Runtime.callFunctionOn resolved DOM node
+            let resolved = try await adapter.resolveNode(
+                targetId: targetId,
+                nodeId: buttonId,
+                backendNodeId: nil,
+                objectGroup: "test"
+            )
+            let labelEval = try await adapter.callFunctionOn(
+                targetId: targetId,
+                frameId: nil,
+                functionDeclaration: "function() { return this.textContent; }",
+                objectId: resolved.objectId,
+                arguments: [],
+                awaitPromise: false,
+                returnByValue: true,
+                objectGroup: "test"
+            )
+            #expect(labelEval.result.value == .string("Submit"))
+
+            // Accessibility tree
+            let axNodes = try await adapter.getFullAXTree(
+                targetId: targetId,
+                depth: nil,
+                frameId: nil
+            )
+            #expect(!axNodes.isEmpty)
+            let buttons = try await adapter.queryAXTree(
+                targetId: targetId,
+                nodeId: nil,
+                backendNodeId: nil,
+                objectId: nil,
+                accessibleName: "Submit",
+                role: "button"
+            )
+            #expect(buttons.count == 1)
+            #expect(buttons.first?.name == "Submit")
+
+            // Layout metrics & Screenshot (PNG + JPEG)
+            let metrics = try await adapter.layoutMetrics(targetId: targetId)
+            #expect(metrics.viewportWidth > 0)
+            #expect(metrics.viewportHeight > 0)
+
+            let png = try await adapter.captureScreenshot(
+                targetId: targetId,
+                options: AutomationScreenshotOptions(format: .png)
+            )
+            #expect(png.prefix(4) == Data([0x89, 0x50, 0x4E, 0x47]))
+
+            let jpeg = try await adapter.captureScreenshot(
+                targetId: targetId,
+                options: AutomationScreenshotOptions(format: .jpeg, quality: 75)
+            )
+            #expect(jpeg.prefix(2) == Data([0xFF, 0xD8]))
+
+            // Cookies on live BrowserSession
+            try await adapter.setCookie(
+                targetId: targetId,
+                cookie: AutomationCookie(name: "sid", value: "abc", domain: "example.org"),
+                url: "https://example.org/"
+            )
+            let cookies = try await adapter.getCookies(
+                targetId: targetId,
+                urls: ["https://example.org/"]
+            )
+            #expect(cookies.contains { $0.name == "sid" && $0.value == "abc" })
+            try await adapter.clearCookies(targetId: targetId)
+            let cleared = try await adapter.getCookies(
+                targetId: targetId,
+                urls: ["https://example.org/"]
+            )
+            #expect(cleared.isEmpty)
+        }
+
+        @Test func tracksAndTraversesNavigationHistory() async throws {
+            let browser = AutomationLaunchTests.makeTestBrowser()
+            defer { for tab in browser.tabs { tab.close() } }
+
+            let tab = browser.openTab()
+            let targetId = tab.id.raw.uuidString
+            let adapter = BrowserAutomationAdapter(browser: browser)
+
+            _ = try await adapter.navigate(
+                targetId: targetId,
+                url: "data:text/html,<title>Page%20One</title><p>One</p>",
+                frameId: nil,
+                waitUntil: .complete
+            )
+            _ = try await adapter.navigate(
+                targetId: targetId,
+                url: "data:text/html,<title>Page%20Two</title><p>Two</p>",
+                frameId: nil,
+                waitUntil: .complete
+            )
+
+            let history = try await adapter.navigationHistory(targetId: targetId)
+            #expect(history.entries.count == 2)
+            #expect(history.currentIndex == 1)
+
+            try await adapter.traverseHistory(targetId: targetId, delta: -1)
+            let afterBack = try await adapter.navigationHistory(targetId: targetId)
+            #expect(afterBack.currentIndex == 0)
+            #expect(tab.committedTitle == "Page One")
+        }
+    }
+}

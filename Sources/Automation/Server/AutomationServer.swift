@@ -305,6 +305,7 @@ public actor AutomationServer {
         let client = NWWebSocketClient(path: request.path, connection: connection)
         await router.clientConnected(client)
 
+        let inFlight = CommandTaskTracker()
         var decoder = WebSocketDecoder(requireMasked: true)
         var shouldContinue = true
 
@@ -313,7 +314,8 @@ public actor AutomationServer {
             shouldContinue = await processDecodedMessages(
                 decoder: &decoder,
                 client: client,
-                router: router
+                router: router,
+                inFlight: inFlight
             )
         }
 
@@ -331,10 +333,12 @@ public actor AutomationServer {
             shouldContinue = await processDecodedMessages(
                 decoder: &decoder,
                 client: client,
-                router: router
+                router: router,
+                inFlight: inFlight
             )
         }
 
+        inFlight.cancelAll()
         await client.markClosed()
         connection.cancel()
         await router.clientDisconnected(client.id)
@@ -343,7 +347,8 @@ public actor AutomationServer {
     private static func processDecodedMessages(
         decoder: inout WebSocketDecoder,
         client: NWWebSocketClient,
-        router: any AutomationProtocolRouter
+        router: any AutomationProtocolRouter,
+        inFlight: CommandTaskTracker
     ) async -> Bool {
         let messages: [WebSocketMessage]
         do {
@@ -359,7 +364,11 @@ public actor AutomationServer {
         for message in messages {
             switch message {
             case .text(let text):
-                await router.client(client, didReceiveText: text)
+                // Dispatch without blocking the read loop so concurrent commands
+                // (e.g. handling an open JS dialog) can unblock in-flight requests.
+                inFlight.launch {
+                    await router.client(client, didReceiveText: text)
+                }
             case .binary:
                 continue
             case .ping(let payload):
@@ -510,6 +519,30 @@ public actor AutomationServer {
                     }
                 }
             )
+        }
+    }
+}
+
+private final class CommandTaskTracker: Sendable {
+    private let tasks = Mutex<[UUID: Task<Void, Never>]>([:])
+
+    func launch(_ operation: @escaping @Sendable () async -> Void) {
+        let id = UUID()
+        let task = Task { [weak self] in
+            await operation()
+            self?.tasks.withLock { _ = $0.removeValue(forKey: id) }
+        }
+        tasks.withLock { $0[id] = task }
+    }
+
+    func cancelAll() {
+        let remaining = tasks.withLock { map -> [Task<Void, Never>] in
+            let values = Array(map.values)
+            map.removeAll()
+            return values
+        }
+        for task in remaining {
+            task.cancel()
         }
     }
 }
