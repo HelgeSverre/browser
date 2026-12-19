@@ -105,6 +105,7 @@ enum WebGlobals {
                 }
                 return .string(UUID().uuidString.lowercased())
             }
+            ScriptSubtleCrypto.install(in: context, on: interface, crypto: crypto)
         }
     }
 
