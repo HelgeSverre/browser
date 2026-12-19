@@ -143,6 +143,23 @@ describe("regular expressions", () => {
             /(?<=\1(𐐀))x/iu.test("𐐀𐐨x"), /(?<=\1(𐐀))x/iu.test("b𐐨x")])
             .toEqual([true, true, true, false]);
     });
+
+    test("RegExp.escape encodes initial alphanumerics, syntax, punctuators, whitespace, and lone surrogates", () => {
+        expect(RegExp.escape("")).toBe("");
+        expect(RegExp.escape("abc123")).toBe("\\x61bc123");
+        expect(RegExp.escape("0_9")).toBe("\\x30_9");
+        expect(RegExp.escape("_abc")).toBe("_abc");
+        expect(RegExp.escape("^$\\.*+?()[]{}|/")).toBe("\\^\\$\\\\\\.\\*\\+\\?\\(\\)\\[\\]\\{\\}\\|\\/");
+        expect(RegExp.escape("\t\n\v\f\r")).toBe("\\t\\n\\v\\f\\r");
+        expect(RegExp.escape(" ,-=\u00A0\u2028\u2029\uFEFF")).toBe("\\x20\\x2c\\x2d\\x3d\\xa0\\u2028\\u2029\\ufeff");
+        expect(RegExp.escape("\uD800😀\uDFFF")).toBe("\\ud800😀\\udfff");
+        for (const sample of ["a+b/c", "0[x](y){1}", " \t\n\r\u2028", "😀,;=<>\"'`~"]) {
+            expect(new RegExp("^" + RegExp.escape(sample) + "$", "v").test(sample)).toBe(true);
+        }
+        for (const nonString of [undefined, null, 1, {}, new String("a"), Symbol()]) {
+            expect(() => RegExp.escape(nonString)).toThrow(TypeError);
+        }
+    });
 });
 
 describe("templates, Reflect, and JSON", () => {
@@ -166,6 +183,7 @@ describe("templates, Reflect, and JSON", () => {
         const lone = "\uD800";
         expect(JSON.parse('"' + lone + '"')).toBe(lone);
         expect(JSON.stringify({[lone]: lone})).toBe('{"\\ud800":"\\ud800"}');
+        expect(JSON.stringify("\uDF06\uD834\uDF06\uD834")).toBe('"\\udf06𝌆\\ud834"');
         expect(JSON.stringify([0], null, "         𝄞")).toBe("[\n         \uD8340\n]");
         const cycle = {};
         cycle.self = cycle;

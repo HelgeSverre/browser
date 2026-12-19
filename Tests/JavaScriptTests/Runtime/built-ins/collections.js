@@ -45,3 +45,21 @@ test("string positions count UTF-16 code units even inside a surrogate pair", ()
         expect(text.codePointAt(position)).toBe(undefined);
     }
 });
+
+test("String well-formedness detects and replaces each lone surrogate independently", () => {
+    expect("".isWellFormed()).toBe(true);
+    expect("abc😀é".isWellFormed()).toBe(true);
+    expect("\uD800".isWellFormed()).toBe(false);
+    expect("\uDC00".isWellFormed()).toBe(false);
+    expect("\uDC00\uD800".isWellFormed()).toBe(false);
+    expect("\uD83D\uDE00".isWellFormed()).toBe(true);
+    expect("\uD800\uD800".toWellFormed()).toBe("\uFFFD\uFFFD");
+    expect("\uDC00\uD800".toWellFormed()).toBe("\uFFFD\uFFFD");
+    expect("\uD83D\uD83D\uDE00\uDE00".toWellFormed()).toBe("\uFFFD😀\uFFFD");
+    expect(String.prototype.isWellFormed.call({ toString() { return "ok"; } })).toBe(true);
+    expect(String.prototype.toWellFormed.call({ toString() { return "a\uD800b"; } })).toBe("a\uFFFDb");
+    expect(() => String.prototype.isWellFormed.call(null)).toThrow(TypeError);
+    expect(() => String.prototype.toWellFormed.call(undefined)).toThrow(TypeError);
+    expect(() => String.prototype.isWellFormed.call(Symbol())).toThrow(TypeError);
+    expect(() => String.prototype.toWellFormed.call(Symbol())).toThrow(TypeError);
+});

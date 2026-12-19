@@ -853,28 +853,19 @@ extension JSInterpreter {
             _,
             arguments,
             newTarget in
-            let message: String?
-            if case .undefined = arguments.at(1) {
-                message = nil
-            } else {
-                message = try interpreter.toString(arguments.at(1))
-            }
-            let cause: JSValue?
-            if case .object(let options) = arguments.at(2), try interpreter.hasProperty(options, "cause") {
-                cause = try interpreter.get(options, "cause")
-            } else {
-                cause = nil
-            }
-            let record = try interpreter.getIterator(arguments.at(0))
-            var errors: [JSValue] = []
-            while let value = try interpreter.iteratorStep(record) { errors.append(value) }
             let error = interpreter.makeObject(
                 prototype: try interpreter.prototype(forNew: newTarget, default: aggregatePrototype),
                 kind: .error
             )
-            if let message { error.defineOwn("message", .hidden(.string(message))) }
-            if let cause { error.defineOwn("cause", .hidden(cause)) }
             error.nativeError = .aggregate
+            if case .undefined = arguments.at(1) {
+            } else {
+                error.defineOwn("message", .hidden(.string(try interpreter.toJSString(arguments.at(1)))))
+            }
+            if case .object(let options) = arguments.at(2), try interpreter.hasProperty(options, "cause") {
+                error.defineOwn("cause", .hidden(try interpreter.get(options, "cause")))
+            }
+            let errors = try interpreter.iterate(arguments.at(0))
             error.defineOwn("errors", .hidden(.object(interpreter.makeArray(errors))))
             return .object(error)
         }
@@ -1188,5 +1179,50 @@ extension JSInterpreter {
         }
         extreme("max", identity: -.infinity) { $0 > $1 || ($0 == 0 && $1 == 0 && $0.sign == .plus) }
         extreme("min", identity: .infinity) { $0 < $1 || ($0 == 0 && $1 == 0 && $0.sign == .minus) }
+        method(math, "sumPrecise", 1) { interpreter, _, arguments, _ in
+            let record = try interpreter.getIterator(arguments.at(0))
+            enum State {
+                case minusZero
+                case finite
+                case plusInfinity
+                case minusInfinity
+                case notANumber
+            }
+            var state = State.minusZero
+            var accumulator = JSNumber.ExactSum()
+            while let value = try interpreter.iteratorStep(record) {
+                try interpreter.closingOnThrow(record) {
+                    guard case .number(let number) = value else {
+                        throw JSError.type("Math.sumPrecise requires numbers")
+                    }
+                    switch state {
+                    case .notANumber:
+                        break
+                    case .plusInfinity:
+                        if number.isNaN || number == -.infinity { state = .notANumber }
+                    case .minusInfinity:
+                        if number.isNaN || number == .infinity { state = .notANumber }
+                    case .minusZero, .finite:
+                        if number.isNaN {
+                            state = .notANumber
+                        } else if number == .infinity {
+                            state = .plusInfinity
+                        } else if number == -.infinity {
+                            state = .minusInfinity
+                        } else if !(number == 0 && number.sign == .minus) {
+                            state = .finite
+                            if number != 0 { accumulator.add(number) }
+                        }
+                    }
+                }
+            }
+            switch state {
+            case .notANumber: return .number(.nan)
+            case .plusInfinity: return .number(.infinity)
+            case .minusInfinity: return .number(-.infinity)
+            case .minusZero: return .number(-0.0)
+            case .finite: return .number(accumulator.rounded())
+            }
+        }
     }
 }

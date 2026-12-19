@@ -163,6 +163,43 @@ describe("coercion and numeric formatting", () => {
         expect(escape("@+~ÿĀ🚲")).toBe("@+%7E%FF%u0100%uD83D%uDEB2");
         expect(unescape("%u0%ff%uD83D%udeb2%U0041%")).toBe("%u0ÿ🚲%U0041%");
     });
+
+    test("Math.sumPrecise sums exactly across cancellations, rounding ties, and iterator validation", () => {
+        expect(Object.is(Math.sumPrecise([]), -0)).toBe(true);
+        expect(Object.is(Math.sumPrecise([-0, -0]), -0)).toBe(true);
+        expect(Object.is(Math.sumPrecise([-0, 0]), 0)).toBe(true);
+        expect(Object.is(Math.sumPrecise([1, -1, -0]), 0)).toBe(true);
+        expect(Math.sumPrecise([1e20, 1, -1e20])).toBe(1);
+        expect(Math.sumPrecise([Number.MAX_VALUE, Number.MAX_VALUE, -Number.MAX_VALUE])).toBe(Number.MAX_VALUE);
+        expect(Math.sumPrecise([Number.MIN_VALUE, Number.MIN_VALUE])).toBe(2 * Number.MIN_VALUE);
+        // Round-to-nearest-even at 2^53: tie at +1 rounds to even (2^53), tie at +3 rounds to even (2^53 + 4).
+        expect(Math.sumPrecise([2 ** 53, 1])).toBe(2 ** 53);
+        expect(Math.sumPrecise([2 ** 53, 1, Number.MIN_VALUE])).toBe(2 ** 53 + 2);
+        expect(Math.sumPrecise([2 ** 53 + 2, 1])).toBe(2 ** 53 + 4);
+        // Overflow boundary: MAX_VALUE + 0.5 ulp(MAX_VALUE) ties to even (Infinity), minus MIN_VALUE stays finite.
+        const halfMaxUlp = 2 ** 970;
+        expect(Math.sumPrecise([Number.MAX_VALUE, halfMaxUlp])).toBe(Infinity);
+        expect(Math.sumPrecise([Number.MAX_VALUE, halfMaxUlp, -Number.MIN_VALUE])).toBe(Number.MAX_VALUE);
+        expect(Number.isNaN(Math.sumPrecise([NaN, 1]))).toBe(true);
+        expect(Number.isNaN(Math.sumPrecise([Infinity, -Infinity]))).toBe(true);
+        expect(Math.sumPrecise([Infinity, 1])).toBe(Infinity);
+        expect(Math.sumPrecise([-Infinity, 1])).toBe(-Infinity);
+
+        let closed = 0;
+        const values = [NaN, "not-a-number"];
+        let i = 0;
+        const iterable = {
+            [Symbol.iterator]() {
+                return {
+                    next() { return i < values.length ? { value: values[i++], done: false } : { done: true }; },
+                    return() { closed++; return {}; }
+                };
+            }
+        };
+        expect(() => Math.sumPrecise(iterable)).toThrow(TypeError);
+        expect(closed).toBe(1);
+        expect(() => Math.sumPrecise()).toThrow(TypeError);
+    });
 });
 
 describe("arguments objects", () => {
