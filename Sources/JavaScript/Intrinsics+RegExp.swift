@@ -313,6 +313,12 @@ extension JSInterpreter {
         }
         box.object = constructor
         defineSpeciesGetter(on: constructor)
+        method(constructor, "escape", 1) { _, _, arguments, _ in
+            guard case .string(let text) = arguments.at(0) else {
+                throw JSError.type("RegExp.escape requires a string")
+            }
+            return .string(try JSInterpreter.regExpEscape(text))
+        }
 
         func regExp(_ this: JSValue, _ name: String) throws -> JSObject {
             guard case .object(let object) = this else {
@@ -612,6 +618,62 @@ extension JSInterpreter {
         }
 
         installStringPatternMethods()
+    }
+
+    /// `RegExp.escape` / `EncodeForRegExpEscape`.
+    static func regExpEscape(_ text: JSString) throws -> JSString {
+        var result = ""
+        result.reserveCapacity(text.length)
+        var isFirst = true
+        for codePoint in text.codePoints {
+            if isFirst {
+                isFirst = false
+                if (0x30...0x39).contains(codePoint) || (0x41...0x5A).contains(codePoint)
+                    || (0x61...0x7A).contains(codePoint)
+                {
+                    result += "\\x" + String(codePoint, radix: 16)
+                    continue
+                }
+            }
+            switch codePoint {
+            // SyntaxCharacter and SOLIDUS (/).
+            case 0x5E, 0x24, 0x5C, 0x2E, 0x2A, 0x2B, 0x3F, 0x28, 0x29, 0x5B, 0x5D, 0x7B, 0x7D, 0x7C, 0x2F:
+                result.append("\\")
+                result.unicodeScalars.append(Unicode.Scalar(codePoint)!)
+            // ControlEscape.
+            case 0x09: result += "\\t"
+            case 0x0A: result += "\\n"
+            case 0x0B: result += "\\v"
+            case 0x0C: result += "\\f"
+            case 0x0D: result += "\\r"
+            // Other ASCII punctuators: , - = < > # & ! % : ; @ ~ ' ` "
+            case 0x2C, 0x2D, 0x3D, 0x3C, 0x3E, 0x23, 0x26, 0x21, 0x25, 0x3A, 0x3B, 0x40, 0x7E, 0x27, 0x60,
+                0x22:
+                result += "\\x" + String(codePoint, radix: 16)
+            // Lone surrogates.
+            case 0xD800...0xDFFF:
+                result += "\\u" + String(codePoint, radix: 16)
+            default:
+                if let scalar = Unicode.Scalar(codePoint) {
+                    if JSNumber.isWhitespaceOrLineTerminator(scalar) {
+                        if codePoint <= 0xFF {
+                            let hex = String(codePoint, radix: 16)
+                            result += hex.count < 2 ? "\\x0" + hex : "\\x" + hex
+                        } else {
+                            for unit in scalar.utf16 {
+                                result += "\\u" + String(UInt32(unit) + 0x10000, radix: 16).dropFirst()
+                            }
+                        }
+                    } else {
+                        result.unicodeScalars.append(scalar)
+                    }
+                }
+            }
+            guard result.utf8.count <= JSInterpreter.maximumMaterializedBytes else {
+                throw JSError.range("invalid string length")
+            }
+        }
+        return JSString(result)
     }
 
     /// `EscapeRegExpPattern`: a source that reads back as the same pattern between slashes.

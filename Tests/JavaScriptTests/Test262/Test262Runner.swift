@@ -53,6 +53,8 @@ final class Test262Runner {
         "__getter__", "__setter__", "Array.prototype.flat", "Array.prototype.flatMap", "array-grouping",
         "Array.prototype.at", "Array.prototype.values", "stable-array-sort", "Reflect.set",
         "Reflect.setPrototypeOf", "for-in-order", "Symbol.unscopables", "__proto__",
+        "String.prototype.isWellFormed", "String.prototype.toWellFormed", "RegExp.escape",
+        "Math.sumPrecise", "AggregateError", "well-formed-json-stringify",
     ]
 
     /// Flags that require host behaviour the engine does not have: shared-memory agents.

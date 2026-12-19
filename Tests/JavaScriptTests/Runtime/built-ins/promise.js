@@ -51,16 +51,27 @@ describe("Promise", () => {
     });
 });
 
-test("AggregateError reads message and cause before the errors iterator", () => {
+test("AggregateError resolves prototype before message, cause, and errors iterator", () => {
     const order = [];
-    const message = { toString() { order.push("message"); return "problem"; } };
+    const CustomTarget = (function () {}).bind();
+    Object.defineProperty(CustomTarget, "prototype", {
+        get() { order.push("prototype"); return AggregateError.prototype; }
+    });
+    const message = { toString() { order.push("message"); return "problem\uD800"; } };
     const options = { get cause() { order.push("cause"); return "root"; } };
     const errors = { [Symbol.iterator]() { order.push("errors"); return [1][Symbol.iterator](); } };
-    const error = new AggregateError(errors, message, options);
-    expect(order).toEqual(["message", "cause", "errors"]);
-    expect(error.message).toBe("problem");
+    const error = Reflect.construct(AggregateError, [errors, message, options], CustomTarget);
+    expect(order).toEqual(["prototype", "message", "cause", "errors"]);
+    expect(Object.getPrototypeOf(AggregateError)).toBe(Error);
+    expect(error.message).toBe("problem\uD800");
     expect(error.cause).toBe("root");
     expect(error.errors).toEqual([1]);
+    expect(Object.getOwnPropertyDescriptor(error, "errors")).toEqual({
+        value: [1],
+        writable: true,
+        enumerable: false,
+        configurable: true,
+    });
 
     const abrupt = new Proxy({}, {
         has(target, key) {
@@ -69,5 +80,5 @@ test("AggregateError reads message and cause before the errors iterator", () => 
         }
     });
     expect(() => new AggregateError(errors, message, abrupt)).toThrow(RangeError);
-    expect(order).toEqual(["message", "cause", "errors", "message"]);
+    expect(order).toEqual(["prototype", "message", "cause", "errors", "message"]);
 });

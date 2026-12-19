@@ -138,7 +138,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `built-ins/JSON/isRawJSON` | 6 | 0 | 12 | 0 |
 | `built-ins/JSON/parse` | 77 | 144 | 10 | 0 |
 | `built-ins/JSON/rawJSON` | 10 | 0 | 20 | 0 |
-| `built-ins/JSON/stringify` | 67 | 128 | 6 | 0 |
+| `built-ins/JSON/stringify` | 67 | 130 | 4 | 0 |
 | `built-ins/Map` | 30 | 56 | 4 | 0 |
 | `built-ins/Map/Symbol.species` | 4 | 8 | 0 | 0 |
 | `built-ins/Map/groupBy` | 14 | 28 | 0 | 0 |
@@ -200,7 +200,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `built-ins/Math/sin` | 8 | 16 | 0 | 0 |
 | `built-ins/Math/sinh` | 5 | 10 | 0 | 0 |
 | `built-ins/Math/sqrt` | 10 | 20 | 0 | 0 |
-| `built-ins/Math/sumPrecise` | 10 | 0 | 20 | 0 |
+| `built-ins/Math/sumPrecise` | 10 | 18 | 2 | 0 |
 | `built-ins/Math/tan` | 9 | 18 | 0 | 0 |
 | `built-ins/Math/tanh` | 5 | 10 | 0 | 0 |
 | `built-ins/Math/trunc` | 12 | 24 | 0 | 0 |
@@ -271,7 +271,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `built-ins/Object/prototype/toLocaleString` | 12 | 22 | 0 | 0 |
 | `built-ins/Object/prototype/toString` | 41 | 68 | 14 | 0 |
 | `built-ins/Object/prototype/valueOf` | 20 | 40 | 0 | 0 |
-| `built-ins/Object/seal` | 94 | 178 | 8 | 0 |
+| `built-ins/Object/seal` | 94 | 180 | 6 | 0 |
 | `built-ins/Object/setPrototypeOf` | 12 | 24 | 0 | 0 |
 | `built-ins/Object/values` | 20 | 40 | 0 | 0 |
 | `built-ins/Proxy` | 28 | 52 | 4 | 0 |
@@ -309,7 +309,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `built-ins/RegExp/CharacterClassEscapes` | 12 | 12 | 0 | 12 |
 | `built-ins/RegExp/Symbol.species` | 4 | 8 | 0 | 0 |
 | `built-ins/RegExp/dotall` | 4 | 8 | 0 | 0 |
-| `built-ins/RegExp/escape` | 20 | 0 | 40 | 0 |
+| `built-ins/RegExp/escape` | 20 | 38 | 2 | 0 |
 | `built-ins/RegExp/lookBehind` | 17 | 34 | 0 | 0 |
 | `built-ins/RegExp/match-indices` | 14 | 28 | 0 | 0 |
 | `built-ins/RegExp/named-groups` | 36 | 72 | 0 | 0 |
@@ -379,7 +379,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `built-ins/String/prototype/endsWith` | 27 | 54 | 0 | 0 |
 | `built-ins/String/prototype/includes` | 27 | 54 | 0 | 0 |
 | `built-ins/String/prototype/indexOf` | 47 | 94 | 0 | 0 |
-| `built-ins/String/prototype/isWellFormed` | 8 | 0 | 16 | 0 |
+| `built-ins/String/prototype/isWellFormed` | 8 | 16 | 0 | 0 |
 | `built-ins/String/prototype/lastIndexOf` | 25 | 50 | 0 | 0 |
 | `built-ins/String/prototype/localeCompare` | 13 | 26 | 0 | 0 |
 | `built-ins/String/prototype/match` | 51 | 102 | 0 | 0 |
@@ -400,7 +400,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `built-ins/String/prototype/toLowerCase` | 30 | 60 | 0 | 0 |
 | `built-ins/String/prototype/toString` | 7 | 12 | 2 | 0 |
 | `built-ins/String/prototype/toUpperCase` | 26 | 52 | 0 | 0 |
-| `built-ins/String/prototype/toWellFormed` | 8 | 0 | 16 | 0 |
+| `built-ins/String/prototype/toWellFormed` | 8 | 16 | 0 | 0 |
 | `built-ins/String/prototype/trim` | 129 | 258 | 0 | 0 |
 | `built-ins/String/prototype/trimEnd` | 23 | 46 | 0 | 0 |
 | `built-ins/String/prototype/trimStart` | 23 | 46 | 0 | 0 |
@@ -544,7 +544,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `language/expressions/class/method-static/forbidden-ext/b2` | 3 | 3 | 0 | 0 |
 | `language/expressions/class/method/forbidden-ext/b1` | 2 | 2 | 0 | 0 |
 | `language/expressions/class/method/forbidden-ext/b2` | 3 | 3 | 0 | 0 |
-| `language/expressions/class/subclass-builtins` | 36 | 40 | 32 | 0 |
+| `language/expressions/class/subclass-builtins` | 36 | 42 | 30 | 0 |
 | `language/expressions/coalesce` | 24 | 44 | 2 | 0 |
 | `language/expressions/comma` | 6 | 10 | 1 | 0 |
 | `language/expressions/compound-assignment` | 455 | 788 | 0 | 0 |
@@ -673,7 +673,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `language/statements/class/name-binding` | 6 | 12 | 0 | 0 |
 | `language/statements/class/strict-mode` | 2 | 4 | 0 | 0 |
 | `language/statements/class/subclass` | 39 | 74 | 3 | 0 |
-| `language/statements/class/subclass-builtins` | 36 | 40 | 32 | 0 |
+| `language/statements/class/subclass-builtins` | 36 | 42 | 30 | 0 |
 | `language/statements/class/subclass/builtin-objects/Array` | 5 | 10 | 0 | 0 |
 | `language/statements/class/subclass/builtin-objects/ArrayBuffer` | 2 | 4 | 0 | 0 |
 | `language/statements/class/subclass/builtin-objects/Boolean` | 2 | 4 | 0 | 0 |
@@ -741,7 +741,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `language/types/string` | 24 | 48 | 0 | 0 |
 | `language/types/undefined` | 8 | 15 | 0 | 0 |
 | `language/white-space` | 67 | 134 | 0 | 0 |
-| **Total** | 32537 | 54023 | 8804 | 103 |
+| **Total** | 32537 | 54119 | 8708 | 103 |
 
 ## Skipped
 
@@ -749,7 +749,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | --- | ---: |
 | feature: generators | 6167 |
 | feature: regexp-unicode-property-escapes | 1362 |
-| feature: cross-realm | 264 |
+| feature: cross-realm | 266 |
 | feature: Array.fromAsync | 186 |
 | feature: resizable-arraybuffer | 168 |
 | feature: upsert | 142 |
@@ -757,17 +757,12 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | feature: error-stack-accessor | 70 |
 | feature: decorators | 42 |
 | feature: json-parse-with-source | 42 |
-| feature: RegExp.escape | 40 |
 | feature: tail-call-optimization | 34 |
 | feature: caller | 23 |
-| feature: Math.sumPrecise | 18 |
-| feature: String.prototype.isWellFormed | 16 |
-| feature: String.prototype.toWellFormed | 16 |
 | feature: Temporal | 16 |
 | feature: Float16Array | 10 |
 | feature: for-of | 8 |
 | feature: iterator-helpers | 8 |
-| feature: AggregateError | 6 |
 | feature: SharedArrayBuffer | 6 |
 | feature: WeakRef | 6 |
 | feature: Int32Array | 4 |
@@ -775,7 +770,6 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | feature: import-defer | 2 |
 | feature: nonextensible-applies-to-private | 2 |
 | feature: source-phase-imports | 2 |
-| feature: well-formed-json-stringify | 2 |
 
 ## Expected failures
 
