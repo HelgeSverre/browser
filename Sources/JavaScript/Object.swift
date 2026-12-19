@@ -529,6 +529,10 @@ public final class JSObject: CustomStringConvertible {
     var collection: JSCollection?
     var weakCollection: JSWeakCollection?
     var weakCollectionIsSet = false
+    /// The `[[WeakRefTarget]]` slot of a WeakRef.
+    var weakRef: JSWeakRef?
+    /// The `[[CleanupCallback]]` and `[[Cells]]` slots of a FinalizationRegistry.
+    var finalizationRegistry: JSFinalizationRegistry?
     /// The internal slots of an ECMAScript Promise.
     var promise: JSPromise?
     /// Set for a proxy exotic object, which stores no properties of its own.
@@ -638,7 +642,8 @@ public final class JSObject: CustomStringConvertible {
             hostState == nil, captures == nil, classElements == nil, iteration == nil,
             generator == nil, regExpIteration == nil, hostProperties == nil,
             numberFormat == nil, dateTimeFormat == nil, arrayBuffer == nil, typedArray == nil,
-            dataView == nil, collection == nil, weakCollection == nil, promise == nil, proxy == nil,
+            dataView == nil, collection == nil, weakCollection == nil, weakRef == nil,
+            finalizationRegistry == nil, promise == nil, proxy == nil,
             prototype == nil || prototype!.isIntrinsicPrototype,
             elements.allSatisfy({
                 if case .object = $0 { return false }
@@ -654,7 +659,8 @@ public final class JSObject: CustomStringConvertible {
             hostState == nil, captures == nil, classElements == nil, iteration == nil,
             generator == nil, regExpIteration == nil, hostProperties == nil,
             numberFormat == nil, dateTimeFormat == nil, arrayBuffer == nil, typedArray == nil,
-            dataView == nil, collection == nil, weakCollection == nil, promise == nil, proxy == nil,
+            dataView == nil, collection == nil, weakCollection == nil, weakRef == nil,
+            finalizationRegistry == nil, promise == nil, proxy == nil,
             !primitiveIsObject,
             prototype == nil || prototype!.isIntrinsicPrototype,
             storage.hasOnlyPrimitiveData()
@@ -1195,6 +1201,10 @@ public final class JSObject: CustomStringConvertible {
         collection = nil
         weakCollection?.removeAll()
         weakCollection = nil
+        weakRef?.clear()
+        weakRef = nil
+        finalizationRegistry?.releaseReferences()
+        finalizationRegistry = nil
         numberFormat = nil
         dateTimeFormat?.releaseReferences()
         dateTimeFormat = nil
@@ -1471,6 +1481,8 @@ extension JSObject {
         var dataView: JSDataView?
         var collection: JSCollection?
         var weakCollection: JSWeakCollection?
+        var weakRef: JSWeakRef?
+        var finalizationRegistry: JSFinalizationRegistry?
         var promise: JSPromise?
         var proxy: JSProxy?
 
@@ -1488,6 +1500,7 @@ extension JSObject {
                     || object.numberFormat != nil || object.dateTimeFormat != nil
                     || object.arrayBuffer != nil || object.typedArray != nil || object.dataView != nil
                     || object.collection != nil || object.weakCollection != nil
+                    || object.weakRef != nil || object.finalizationRegistry != nil
                     || object.promise != nil || object.proxy != nil
             else { return nil }
             swap(&storage, &object.storage)
@@ -1513,6 +1526,8 @@ extension JSObject {
             swap(&dataView, &object.dataView)
             swap(&collection, &object.collection)
             swap(&weakCollection, &object.weakCollection)
+            swap(&weakRef, &object.weakRef)
+            swap(&finalizationRegistry, &object.finalizationRegistry)
             swap(&promise, &object.promise)
             swap(&proxy, &object.proxy)
         }

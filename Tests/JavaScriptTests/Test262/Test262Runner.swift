@@ -39,6 +39,7 @@ final class Test262Runner {
         "Symbol.iterator", "destructuring-binding", "destructuring-assignment", "default-parameters",
         "rest-parameters", "object-rest", "object-spread", "class", "new.target", "super", "Reflect",
         "Reflect.construct", "ArrayBuffer", "Map", "Set", "set-methods", "WeakMap", "WeakSet",
+        "WeakRef", "FinalizationRegistry",
         "symbols-as-weakmap-keys",
         "class-fields-public", "class-fields-private", "class-methods-private",
         "class-static-fields-public", "class-static-fields-private", "class-static-methods-private",

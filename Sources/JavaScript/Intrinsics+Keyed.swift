@@ -169,7 +169,7 @@ extension JSInterpreter {
     }
 
     /// `CanBeHeldWeakly`: objects and symbols that are not in the global registry.
-    private func canBeHeldWeakly(_ value: JSValue) -> Bool {
+    func canBeHeldWeakly(_ value: JSValue) -> Bool {
         switch value {
         case .object: return true
         case .symbol(let symbol): return symbol.label.map { symbolRegistry[$0] !== symbol } ?? true

@@ -134,6 +134,8 @@ extension JSObject {
         case .ordinary:
             if let collection { return .object(collection.isSet ? "Set" : "Map") }
             if weakCollection != nil { return .object(weakCollectionIsSet ? "WeakSet" : "WeakMap") }
+            if weakRef != nil { return .object("WeakRef") }
+            if finalizationRegistry != nil { return .object("FinalizationRegistry") }
             if case .data(.object(let constructor)) = prototype?.storage["constructor"]?.slot,
                 constructor.proxy == nil, let name = constructor.dataString("name"), !name.isEmpty
             {

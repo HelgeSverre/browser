@@ -1021,6 +1021,9 @@ struct JavaScriptTests {
             "const owner = {}; owner.source = new Promise(() => {}); Promise.any([owner.source]).owner = owner; return owner",
             "globalThis.registry ??= new WeakMap(); const key = {}; registry.set(key, { key }); return key",
             "globalThis.registry ??= new WeakMap(); const key = {}; const next = { key }; registry.set(key, { next }); registry.set(next, key); return key",
+            "const node = {}; node.self = node; node.ref = new WeakRef(node); return node",
+            "const reg = new FinalizationRegistry(() => reg); const target = {}; reg.register(target, { reg }, target); return reg",
+            "globalThis.finalizers ??= new FinalizationRegistry(Function()); const target = {}; target.self = target; finalizers.register(target, 'held', target); return target",
         ]
     )
     func cyclePassFreesUnreachableCycles(body: String) throws {
@@ -1593,5 +1596,324 @@ struct JavaScriptTests {
         }
         _ = firstContext.collectCycles()
         _ = secondContext.collectCycles()
+    }
+
+    @Test(
+        "WeakRef validates targets, supports subclassing, keeps targets for the turn, and clears on collection"
+    )
+    func weakRefValidationSubclassingAndCollection() throws {
+        let context = JSContext()
+        #expect(
+            try context.evaluate(
+                """
+                const throwsTypeError = fn => {
+                    try { fn(); return false; } catch (error) { return error instanceof TypeError; }
+                };
+                const protoDesc = Object.getOwnPropertyDescriptor(WeakRef, 'prototype');
+                const tagDesc = Object.getOwnPropertyDescriptor(WeakRef.prototype, Symbol.toStringTag);
+                const derefDesc = Object.getOwnPropertyDescriptor(WeakRef.prototype, 'deref');
+
+                let getterCalled = false;
+                const badTarget = Object.defineProperty(Object.bind(), 'prototype', {
+                    get() { getterCalled = true; return WeakRef.prototype; }
+                });
+                const orderChecked = throwsTypeError(() => Reflect.construct(WeakRef, [42], badTarget))
+                    && !getterCalled;
+
+                class SubWeakRef extends WeakRef {}
+                const live = { label: 'live' };
+                const sub = new SubWeakRef(live);
+                const wellKnown = new WeakRef(Symbol.iterator);
+
+                // AddToKeptObjects keeps an otherwise-ephemeral target alive for the current turn.
+                var ephemeralRef = new WeakRef({ label: 'ephemeral' });
+                const aliveInSameTurn = ephemeralRef.deref()?.label === 'ephemeral';
+
+                [
+                    WeakRef.length, WeakRef.name,
+                    protoDesc.writable, protoDesc.enumerable, protoDesc.configurable,
+                    tagDesc.value, tagDesc.writable, tagDesc.enumerable, tagDesc.configurable,
+                    derefDesc.value.length, derefDesc.value.name,
+                    Object.prototype.toString.call(sub),
+                    throwsTypeError(() => WeakRef({})),
+                    throwsTypeError(() => new WeakRef()),
+                    throwsTypeError(() => new WeakRef(null)),
+                    throwsTypeError(() => new WeakRef(1)),
+                    throwsTypeError(() => new WeakRef('text')),
+                    throwsTypeError(() => new WeakRef(true)),
+                    throwsTypeError(() => new WeakRef(1n)),
+                    throwsTypeError(() => new WeakRef(Symbol.for('shared'))),
+                    throwsTypeError(() => new WeakRef.prototype.deref()),
+                    throwsTypeError(() => WeakRef.prototype.deref.call({})),
+                    throwsTypeError(() => WeakRef.prototype.deref.call(WeakRef.prototype)),
+                    orderChecked,
+                    sub instanceof SubWeakRef, sub instanceof WeakRef,
+                    Object.getPrototypeOf(sub) === SubWeakRef.prototype,
+                    sub.deref() === live,
+                    wellKnown.deref() === Symbol.iterator,
+                    aliveInSameTurn,
+                ].join('|');
+                """
+            ).description
+                == "1|WeakRef|false|false|false|WeakRef|false|false|true|0|deref|[object WeakRef]|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true"
+        )
+
+        // After the synchronous turn ends, ClearKeptObjects releases the ephemeral target.
+        #expect(try context.evaluate("ephemeralRef.deref() === undefined").description == "true")
+
+        // Symbol target: live while referenced, cleared after dropped.
+        try context.evaluate("var sym = Symbol('local'); var symRef = new WeakRef(sym);")
+        #expect(try context.evaluate("symRef.deref() === sym").description == "true")
+        try context.evaluate("sym = null;")
+        #expect(try context.evaluate("symRef.deref() === undefined").description == "true")
+
+        // Cyclic target: stays live across turns until cycle collection reclaims it.
+        try context.evaluate(
+            """
+            var cyclicRef = (() => {
+                const node = { label: 'cycle' };
+                node.self = node;
+                return new WeakRef(node);
+            })();
+            """
+        )
+        #expect(try context.evaluate("cyclicRef.deref()?.label").description == "cycle")
+        #expect(context.collectCycles().reclaimed > 0)
+        #expect(try context.evaluate("cyclicRef.deref() === undefined").description == "true")
+
+        // Value inspection identifies WeakRef even without a prototype constructor property.
+        let inspected = try context.evaluate(
+            "const r = new WeakRef({}); Object.setPrototypeOf(r, null); r"
+        )
+        if case .object("WeakRef") = inspected.inspection {
+        } else {
+            Issue.record("expected WeakRef inspection, got \(inspected.inspection)")
+        }
+    }
+
+    @Test("FinalizationRegistry validates arguments, supports subclassing, and handles unregister tokens")
+    func finalizationRegistryValidationAndUnregister() throws {
+        let context = JSContext()
+        #expect(
+            try context.evaluate(
+                """
+                const throwsTypeError = fn => {
+                    try { fn(); return false; } catch (error) { return error instanceof TypeError; }
+                };
+                const protoDesc = Object.getOwnPropertyDescriptor(FinalizationRegistry, 'prototype');
+                const tagDesc = Object.getOwnPropertyDescriptor(
+                    FinalizationRegistry.prototype,
+                    Symbol.toStringTag
+                );
+                const regDesc = Object.getOwnPropertyDescriptor(FinalizationRegistry.prototype, 'register');
+                const unregDesc = Object.getOwnPropertyDescriptor(FinalizationRegistry.prototype, 'unregister');
+
+                let getterCalled = false;
+                const badTarget = Object.defineProperty(Object.bind(), 'prototype', {
+                    get() { getterCalled = true; return FinalizationRegistry.prototype; }
+                });
+                const orderChecked = throwsTypeError(
+                    () => Reflect.construct(FinalizationRegistry, [123], badTarget)
+                ) && !getterCalled;
+
+                class SubRegistry extends FinalizationRegistry {}
+                const registry = new SubRegistry(() => {});
+                const obj = {};
+                const sym = Symbol('target');
+                const tokenObj = {};
+                const tokenSym = Symbol('token');
+
+                // Multiple registrations sharing a token are all removed together.
+                registry.register(obj, 'one', tokenObj);
+                registry.register({}, 'two', tokenObj);
+                registry.register(sym, 'three', tokenSym);
+                registry.register(obj, 'explicit-undef', undefined);
+                registry.register(Symbol.iterator, 'well-known', Symbol.iterator);
+
+                const unregUnknown = registry.unregister({});
+                const unregObjFirst = registry.unregister(tokenObj);
+                const unregObjSecond = registry.unregister(tokenObj);
+                const unregSymFirst = registry.unregister(tokenSym);
+                const unregSymSecond = registry.unregister(tokenSym);
+                const unregWellKnown = registry.unregister(Symbol.iterator);
+
+                [
+                    FinalizationRegistry.length, FinalizationRegistry.name,
+                    protoDesc.writable, protoDesc.enumerable, protoDesc.configurable,
+                    tagDesc.value, tagDesc.writable, tagDesc.enumerable, tagDesc.configurable,
+                    regDesc.value.length, regDesc.value.name,
+                    unregDesc.value.length, unregDesc.value.name,
+                    Object.prototype.toString.call(registry),
+                    throwsTypeError(() => FinalizationRegistry(() => {})),
+                    throwsTypeError(() => new FinalizationRegistry()),
+                    throwsTypeError(() => new FinalizationRegistry({})),
+                    throwsTypeError(() => new FinalizationRegistry.prototype.register()),
+                    throwsTypeError(() => new FinalizationRegistry.prototype.unregister()),
+                    throwsTypeError(() => FinalizationRegistry.prototype.register.call({}, obj, 1)),
+                    throwsTypeError(() => FinalizationRegistry.prototype.register.call(
+                        FinalizationRegistry.prototype, obj, 1
+                    )),
+                    throwsTypeError(() => FinalizationRegistry.prototype.unregister.call({}, tokenObj)),
+                    throwsTypeError(() => FinalizationRegistry.prototype.unregister.call(
+                        FinalizationRegistry.prototype, tokenObj
+                    )),
+                    throwsTypeError(() => registry.register(1, 'v')),
+                    throwsTypeError(() => registry.register(Symbol.for('global'), 'v')),
+                    throwsTypeError(() => registry.register(obj, obj)),
+                    throwsTypeError(() => registry.register(sym, sym)),
+                    throwsTypeError(() => registry.register(obj, 'v', null)),
+                    throwsTypeError(() => registry.register(obj, 'v', 42)),
+                    throwsTypeError(() => registry.register(obj, 'v', Symbol.for('global'))),
+                    throwsTypeError(() => registry.unregister(undefined)),
+                    throwsTypeError(() => registry.unregister(null)),
+                    throwsTypeError(() => registry.unregister(Symbol.for('global'))),
+                    orderChecked,
+                    registry instanceof SubRegistry, registry instanceof FinalizationRegistry,
+                    Object.getPrototypeOf(registry) === SubRegistry.prototype,
+                    unregUnknown, unregObjFirst, unregObjSecond, unregSymFirst, unregSymSecond, unregWellKnown,
+                ].join('|');
+                """
+            ).description
+                == "1|FinalizationRegistry|false|false|false|FinalizationRegistry|false|false|true|2|register|1|unregister|[object FinalizationRegistry]|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|false|true|false|true|false|true"
+        )
+
+        let inspected = try context.evaluate(
+            "const r = new FinalizationRegistry(() => {}); Object.setPrototypeOf(r, null); r"
+        )
+        if case .object("FinalizationRegistry") = inspected.inspection {
+        } else {
+            Issue.record("expected FinalizationRegistry inspection, got \(inspected.inspection)")
+        }
+    }
+
+    @Test("FinalizationRegistry delivers callbacks after collection and handles reentrancy and errors")
+    func finalizationRegistryCallbackDeliveryReentrancyAndErrors() throws {
+        let context = JSContext()
+        try context.evaluate(
+            """
+            'use strict';
+            var log = [];
+            var liveTarget = {};
+            var cancelToken = {};
+            var lateCancelToken = {};
+            var registry = new FinalizationRegistry(function (held) {
+                log.push(`${this === undefined}:${arguments.length}:${held}`);
+                if (held === 'cancel-next') {
+                    registry.unregister(cancelToken);
+                    registry.register(liveTarget, 'still-live');
+                    Promise.resolve('microtask').then(v => log.push(v));
+                }
+            });
+
+            // Registration must never invoke cleanup synchronously.
+            registry.register({}, 'acyclic');
+            registry.register(Symbol('ephemeral'), 'symbol');
+            registry.register({}, 'cancel-next');
+            registry.register({}, 'suppressed-by-callback', cancelToken);
+            registry.register({}, 'omitted-held');
+            registry.register({});
+            (() => {
+                const cycle = {};
+                cycle.self = cycle;
+                registry.register(cycle, 'cyclic', cycle);
+            })();
+            (() => {
+                const cycle2 = {};
+                cycle2.self = cycle2;
+                registry.register(cycle2, 'cancelled-before-drain', lateCancelToken);
+            })();
+            // An unreachable registry must not run callbacks.
+            (() => {
+                const dead = new FinalizationRegistry(() => log.push('dead-registry'));
+                dead.self = dead;
+                dead.register({}, 'never');
+            })();
+            """
+        )
+
+        #expect(try context.evaluate("log.length").description == "0")
+        #expect(context.collectCycles().reclaimed > 0)
+        // Unregistering a collected target before checkpoint suppresses its callback.
+        #expect(try context.evaluate("registry.unregister(lateCancelToken)").description == "true")
+
+        let checkpoint = try context.performMicrotaskCheckpoint()
+        #expect(checkpoint.uncaughtErrors.isEmpty)
+        #expect(checkpoint.pendingJobs == 0)
+        #expect(
+            try context.evaluate("log.join('|')").description
+                == "true:1:acyclic|true:1:symbol|true:1:cancel-next|microtask|true:1:omitted-held|true:1:undefined|true:1:cyclic"
+        )
+
+        // Held values stay alive across cycle collection until delivered and are freed afterward.
+        weak var heldObject: JSObject?
+        do {
+            guard
+                case .object(let held) = try context.evaluate(
+                    """
+                    var deliveredHeld = null;
+                    var heldLog = [];
+                    var heldRegistry = new FinalizationRegistry(value => {
+                        heldLog.push(value.label);
+                    });
+                    (() => {
+                        const target = {};
+                        target.self = target;
+                        const held = { label: 'kept-until-cleanup' };
+                        held.self = held;
+                        heldRegistry.register(target, held);
+                        return held;
+                    })();
+                    """
+                )
+            else {
+                Issue.record("expected held object")
+                return
+            }
+            heldObject = held
+        }
+        #expect(heldObject != nil)
+        // First cycle pass frees target, but held stays alive inside the pending cell.
+        context.collectCycles()
+        #expect(heldObject != nil)
+        _ = try context.performMicrotaskCheckpoint()
+        #expect(try context.evaluate("heldLog.join()").description == "kept-until-cleanup")
+        // After delivery, the cyclic held value is reclaimable.
+        context.collectCycles()
+        #expect(heldObject == nil)
+
+        // Throwing callbacks are reported without dropping subsequent registrations.
+        try context.evaluate(
+            """
+            var afterThrow = [];
+            var throwingRegistry = new FinalizationRegistry(value => {
+                if (value === 'boom') throw new TypeError('cleanup failed');
+                afterThrow.push(value);
+            });
+            throwingRegistry.register({}, 'boom');
+            throwingRegistry.register({}, 'recovered');
+            """
+        )
+        let errorCheckpoint = try context.performMicrotaskCheckpoint()
+        #expect(errorCheckpoint.uncaughtErrors == [.type("cleanup failed")])
+        #expect(errorCheckpoint.pendingJobs == 0)
+        #expect(try context.evaluate("afterThrow.join()").description == "recovered")
+
+        // Self-re-registering cleanup callbacks remain bounded by maximumJobsPerCheckpoint.
+        let bounded = JSContext(limits: JSExecutionLimits(maximumJobsPerCheckpoint: 3))
+        try bounded.evaluate(
+            """
+            var count = 0;
+            var loop = new FinalizationRegistry(() => {
+                count++;
+                loop.register({}, 'again');
+            });
+            loop.register({}, 'start');
+            """
+        )
+        let boundedCheckpoint = try bounded.performMicrotaskCheckpoint()
+        #expect(boundedCheckpoint.jobsRun == 3)
+        #expect(boundedCheckpoint.reachedJobLimit)
+        #expect(boundedCheckpoint.pendingJobs == 1)
+        #expect(try bounded.evaluate("count").description == "3")
     }
 }

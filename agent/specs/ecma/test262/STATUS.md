@@ -271,7 +271,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `built-ins/Object/prototype/toLocaleString` | 12 | 22 | 0 | 0 |
 | `built-ins/Object/prototype/toString` | 41 | 68 | 14 | 0 |
 | `built-ins/Object/prototype/valueOf` | 20 | 40 | 0 | 0 |
-| `built-ins/Object/seal` | 94 | 180 | 6 | 0 |
+| `built-ins/Object/seal` | 94 | 184 | 2 | 0 |
 | `built-ins/Object/setPrototypeOf` | 12 | 24 | 0 | 0 |
 | `built-ins/Object/values` | 20 | 40 | 0 | 0 |
 | `built-ins/Proxy` | 28 | 52 | 4 | 0 |
@@ -544,7 +544,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `language/expressions/class/method-static/forbidden-ext/b2` | 3 | 3 | 0 | 0 |
 | `language/expressions/class/method/forbidden-ext/b1` | 2 | 2 | 0 | 0 |
 | `language/expressions/class/method/forbidden-ext/b2` | 3 | 3 | 0 | 0 |
-| `language/expressions/class/subclass-builtins` | 36 | 42 | 30 | 0 |
+| `language/expressions/class/subclass-builtins` | 36 | 44 | 28 | 0 |
 | `language/expressions/coalesce` | 24 | 44 | 2 | 0 |
 | `language/expressions/comma` | 6 | 10 | 1 | 0 |
 | `language/expressions/compound-assignment` | 455 | 788 | 0 | 0 |
@@ -673,7 +673,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `language/statements/class/name-binding` | 6 | 12 | 0 | 0 |
 | `language/statements/class/strict-mode` | 2 | 4 | 0 | 0 |
 | `language/statements/class/subclass` | 39 | 74 | 3 | 0 |
-| `language/statements/class/subclass-builtins` | 36 | 42 | 30 | 0 |
+| `language/statements/class/subclass-builtins` | 36 | 44 | 28 | 0 |
 | `language/statements/class/subclass/builtin-objects/Array` | 5 | 10 | 0 | 0 |
 | `language/statements/class/subclass/builtin-objects/ArrayBuffer` | 2 | 4 | 0 | 0 |
 | `language/statements/class/subclass/builtin-objects/Boolean` | 2 | 4 | 0 | 0 |
@@ -741,7 +741,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `language/types/string` | 24 | 48 | 0 | 0 |
 | `language/types/undefined` | 8 | 15 | 0 | 0 |
 | `language/white-space` | 67 | 134 | 0 | 0 |
-| **Total** | 32537 | 54429 | 8398 | 103 |
+| **Total** | 32537 | 54437 | 8390 | 103 |
 
 ## Skipped
 
@@ -763,9 +763,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | feature: for-of | 8 |
 | feature: iterator-helpers | 8 |
 | feature: SharedArrayBuffer | 6 |
-| feature: WeakRef | 6 |
 | feature: Int32Array | 4 |
-| feature: FinalizationRegistry | 2 |
 | feature: import-defer | 2 |
 | feature: nonextensible-applies-to-private | 2 |
 | feature: source-phase-imports | 2 |

@@ -126,6 +126,8 @@ final class JSInterpreter {
     private var jobs: [JSJob?] = []
     private var nextJobIndex = 0
     private var isPerformingMicrotaskCheckpoint = false
+    /// Objects and symbols kept strongly alive for the current execution turn (`[[KeptAlive]]`).
+    private var keptObjects: [JSValue] = []
     var promiseRejectionTracker: ((JSPromiseRejectionEvent) -> Void)?
 
     init(limits: JSExecutionLimits) {
@@ -290,6 +292,7 @@ final class JSInterpreter {
         hostFunctions = [:]
         dynamicImportHandler = nil
         symbolRegistry = [:]
+        clearKeptObjects()
         discardJobs()
         evalFunction = nil
         throwTypeError = nil
@@ -338,7 +341,7 @@ final class JSInterpreter {
         let savedStrict = strict
         strict = program.strict
         defer {
-            activations -= 1
+            endActivation()
             strict = savedStrict
         }
         globalScope.dynamicImportReferrer = .script(program.sourceName)
@@ -357,7 +360,7 @@ final class JSInterpreter {
 
     func withActivation<T>(_ body: () throws -> T) rethrows -> T {
         beginActivation()
-        defer { activations -= 1 }
+        defer { endActivation() }
         return try body()
     }
 
@@ -411,6 +414,25 @@ final class JSInterpreter {
             stackLimit = NativeStackLimit()
         }
         activations += 1
+    }
+
+    private func endActivation() {
+        activations -= 1
+        if activations == 0 {
+            clearKeptObjects()
+        }
+    }
+
+    func addToKeptObjects(_ value: JSValue) {
+        if activations > 0 {
+            keptObjects.append(value)
+        }
+    }
+
+    func clearKeptObjects() {
+        if !keptObjects.isEmpty {
+            keptObjects.removeAll(keepingCapacity: false)
+        }
     }
 
     func checkStack() throws {
@@ -478,7 +500,7 @@ final class JSInterpreter {
         guard !isPerformingMicrotaskCheckpoint else {
             return JSJobCheckpoint(
                 jobsRun: 0,
-                pendingJobs: pendingJobCount,
+                pendingJobs: pendingJobCount + realm.pendingFinalizationCount,
                 uncaughtErrors: [],
                 reachedJobLimit: false
             )
@@ -487,13 +509,21 @@ final class JSInterpreter {
         isPerformingMicrotaskCheckpoint = true
         beginActivation()
         defer {
-            activations -= 1
+            endActivation()
             isPerformingMicrotaskCheckpoint = false
         }
 
         var jobsRun = 0
         var uncaughtErrors: [JSError] = []
-        while jobsRun < limits.maximumJobsPerCheckpoint, let job = dequeueJob() {
+        while jobsRun < limits.maximumJobsPerCheckpoint {
+            let job: JSJob
+            if let queued = dequeueJob() {
+                job = queued
+            } else if let cleanup = realm.takeNextFinalizationCleanup() {
+                job = .callback(cleanup.callback, .undefined, [cleanup.heldValue])
+            } else {
+                break
+            }
             sourceStack?.unwinding = nil
             jobsRun += 1
             do {
@@ -509,11 +539,12 @@ final class JSInterpreter {
                 if case .budgetExceeded = publicError { break }
             }
         }
+        let remaining = pendingJobCount + realm.pendingFinalizationCount
         return JSJobCheckpoint(
             jobsRun: jobsRun,
-            pendingJobs: pendingJobCount,
+            pendingJobs: remaining,
             uncaughtErrors: uncaughtErrors,
-            reachedJobLimit: jobsRun == limits.maximumJobsPerCheckpoint && pendingJobCount > 0
+            reachedJobLimit: jobsRun == limits.maximumJobsPerCheckpoint && remaining > 0
         )
     }
 
