@@ -74,13 +74,17 @@ struct Resources: Sendable {
     func fetchStyleSheets(_ requests: Set<SheetRequest>, settings: [ClientHintContext]) async throws
         -> [SheetRequest: Response]
     {
-        try await fetch(requests, resolving: { $0 }) { [self] request in
-            try await load(
-                request.url,
-                inspector: network?.source(.styleSheet, from: base),
-                hints: settings[request.settings]
-            )
-        }
+        try await fetch(
+            requests,
+            resolving: { $0 },
+            using: { [self] request in
+                try await load(
+                    request.url,
+                    inspector: network?.source(.styleSheet, from: base),
+                    hints: settings[request.settings]
+                )
+            }
+        )
     }
 
     func fetch(_ references: Set<String>, using request: @escaping @Sendable (URL) async throws -> Response)
@@ -96,14 +100,15 @@ struct Resources: Sendable {
             references,
             resolving: { source in
                 Self.resolve(source.address, relativeTo: base).map(source.resolved)
+            },
+            using: { [self] target in
+                try await load(
+                    target.address,
+                    inspector: network?.source(.image, from: base),
+                    imageWidth: target.width
+                )
             }
-        ) { [self] target in
-            try await load(
-                target.address,
-                inspector: network?.source(.image, from: base),
-                imageWidth: target.width
-            )
-        }
+        )
     }
 
     private func fetch<Reference: Hashable & Comparable, Target: Hashable & Sendable>(
