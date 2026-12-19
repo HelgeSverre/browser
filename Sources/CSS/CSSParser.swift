@@ -23,11 +23,18 @@ struct CSSParser {
     }
 
     func parse(origin: Origin = .author, layers: inout LayerRegistry) -> ParsedStyleSheet {
-        return parseRules(input, layer: .unlayered, media: nil, layers: &layers, origin: origin, depth: 0)
+        return parseRules(
+            input[...],
+            layer: .unlayered,
+            media: nil,
+            layers: &layers,
+            origin: origin,
+            depth: 0
+        )
     }
 
     private func parseRules(
-        _ source: String,
+        _ source: Substring,
         offset: Int = 0,
         layer: Layer,
         media: MediaQuery?,
@@ -39,7 +46,7 @@ struct CSSParser {
         var parsed = ParsedStyleSheet()
         var index = source.startIndex
         while let boundary = CSSComponentScanner.ruleBoundary(in: source, from: index) {
-            var prelude = CSSComponentScanner.strippingComments(String(source[index..<boundary]))
+            var prelude = CSSComponentScanner.strippingComments(source[index..<boundary])
                 .trimmingCSSWhitespace()
             if depth == 0 {
                 while prelude.hasPrefix("<!--") || prelude.hasPrefix("-->") {
@@ -48,10 +55,12 @@ struct CSSParser {
                 }
             }
             index = source.index(after: boundary)
-            let keyword = prelude.prefix(6).lowercased()
-            let suffix = prelude.dropFirst(6)
-            let isLayer = keyword == "@layer" && (suffix.isEmpty || suffix.first?.isWhitespace == true)
-            if source[boundary] == ";" {
+            let isAtRule = prelude.utf8.first == 0x40
+            let keyword = isAtRule ? String(prelude.prefix(6)).asciiLowercased : ""
+            let suffix = isAtRule ? prelude.dropFirst(6) : prelude[...]
+            let isLayer =
+                isAtRule && keyword == "@layer" && (suffix.isEmpty || suffix.first?.isWhitespace == true)
+            if source.utf8[boundary] == 0x3B {
                 // Statements and blocks establish order at their first appearance.
                 if isLayer {
                     let names = splitTopLevel(String(suffix), separator: ",")
@@ -66,23 +75,30 @@ struct CSSParser {
                     } else {
                         for name in names { _ = layers.resolve(name, in: layer) }
                     }
-                } else if !prelude.hasPrefix("@") {
+                } else if !isAtRule {
                     guard let open = nextBlockBoundary(in: source, from: index),
-                        let close = matchingBrace(in: source, from: open)
+                        let close = CSSComponentScanner.matching(
+                            in: source,
+                            from: open,
+                            open: 0x7B,
+                            close: 0x7D
+                        )
                     else { break }
                     index = source.index(after: close)
                 }
                 continue
             }
-            let close = matchingBrace(in: source, from: boundary) ?? source.endIndex
-            let bodyOffset = offset + source[..<index].utf8.count
-            let body = String(source[index..<close])
+            let close =
+                CSSComponentScanner.matching(in: source, from: boundary, open: 0x7B, close: 0x7D)
+                ?? source.endIndex
+            let bodyOffset = offset + source.utf8.distance(from: source.startIndex, to: index)
+            let body = source[index..<close]
             index = close == source.endIndex ? close : source.index(after: close)
             // The qualified-rule algorithm discards a dashed identifier
             // followed by a colon to avoid interpreting a custom property as a rule.
             if Selector.startsWithCustomProperty(prelude) { continue }
             if purpose == .cssOM {
-                if var rule = Self.declarationRule(prelude: prelude, body: body) {
+                if var rule = Self.declarationRule(prelude: prelude, body: String(body)) {
                     if rule.kind == .media {
                         rule.children =
                             parseRules(
@@ -98,56 +114,68 @@ struct CSSParser {
                 }
                 continue
             }
-            if keyword == "@media" {
-                let query = MediaQuery(String(suffix), preferences: preferences)
-                let combined = media.map { $0.combined(with: query) } ?? query
-                parsed += parseRules(
-                    body,
-                    offset: bodyOffset,
-                    layer: layer,
-                    media: combined,
-                    layers: &layers,
-                    origin: origin,
-                    depth: depth + 1
-                )
-            } else if isLayer {
-                let name = suffix.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard let child = layers.resolve(name, in: layer) else { continue }
-                parsed += parseRules(
-                    body,
-                    offset: bodyOffset,
-                    layer: child,
-                    media: media,
-                    layers: &layers,
-                    origin: origin,
-                    depth: depth + 1
-                )
-            } else if let holds = Self.supportsPrelude(prelude) {
-                // The condition does not depend on the document, so a false
-                // block never enters the cascade.
-                guard holds else { continue }
-                parsed += parseRules(
-                    body,
-                    offset: bodyOffset,
-                    layer: layer,
-                    media: media,
-                    layers: &layers,
-                    origin: origin,
-                    depth: depth + 1
-                )
-            } else if keyword == "@font-", prelude.lowercased() == "@font-face" {
-                if let face = FontFaceRule(body: body, media: media) { parsed.fontFaces.append(face) }
-            } else if prelude.hasPrefix("@"),
-                let rule = KeyframesRule(prelude, body: body, layer: layer, media: media, origin: origin)
-            {
-                parsed.keyframes.append(rule)
-            } else if let propertyName = Self.registeredPropertyName(in: prelude) {
-                if let registration = Self.propertyRegistration(in: body) {
-                    parsed.registrations.append(
-                        RegisteredPropertyRule(name: propertyName, registration: registration, media: media)
+            if isAtRule {
+                if keyword == "@media" {
+                    let query = MediaQuery(String(suffix), preferences: preferences)
+                    let combined = media.map { $0.combined(with: query) } ?? query
+                    parsed += parseRules(
+                        body,
+                        offset: bodyOffset,
+                        layer: layer,
+                        media: combined,
+                        layers: &layers,
+                        origin: origin,
+                        depth: depth + 1
                     )
+                } else if isLayer {
+                    let name = suffix.trimmingASCIIWhitespace()
+                    guard let child = layers.resolve(name, in: layer) else { continue }
+                    parsed += parseRules(
+                        body,
+                        offset: bodyOffset,
+                        layer: child,
+                        media: media,
+                        layers: &layers,
+                        origin: origin,
+                        depth: depth + 1
+                    )
+                } else if let holds = Self.supportsPrelude(prelude) {
+                    // The condition does not depend on the document, so a false
+                    // block never enters the cascade.
+                    guard holds else { continue }
+                    parsed += parseRules(
+                        body,
+                        offset: bodyOffset,
+                        layer: layer,
+                        media: media,
+                        layers: &layers,
+                        origin: origin,
+                        depth: depth + 1
+                    )
+                } else if keyword == "@font-", prelude.asciiLowercased == "@font-face" {
+                    if let face = FontFaceRule(body: String(body), media: media) {
+                        parsed.fontFaces.append(face)
+                    }
+                } else if let rule = KeyframesRule(
+                    prelude,
+                    body: String(body),
+                    layer: layer,
+                    media: media,
+                    origin: origin
+                ) {
+                    parsed.keyframes.append(rule)
+                } else if let propertyName = Self.registeredPropertyName(in: prelude) {
+                    if let registration = Self.propertyRegistration(in: body) {
+                        parsed.registrations.append(
+                            RegisteredPropertyRule(
+                                name: propertyName,
+                                registration: registration,
+                                media: media
+                            )
+                        )
+                    }
                 }
-            } else if !prelude.hasPrefix("@") {
+            } else {
                 let selectors = Selector.list(prelude)
                 guard !selectors.isEmpty else { continue }
                 appendStyleRules(
@@ -166,7 +194,7 @@ struct CSSParser {
     }
 
     private func appendStyleRules(
-        in body: String,
+        in body: Substring,
         offset: Int,
         selectors: [Selector],
         to rules: inout [Rule],
@@ -180,8 +208,8 @@ struct CSSParser {
             switch item {
             case .declarations(let text):
                 let declarations = Self.declarations(
-                    String(text),
-                    offset: offset + body[..<text.startIndex].utf8.count,
+                    text,
+                    offset: offset + body.utf8.distance(from: body.startIndex, to: text.startIndex),
                     unsupported: unsupported
                 )
                 if !declarations.isEmpty {
@@ -196,37 +224,41 @@ struct CSSParser {
                     )
                 }
             case .rule(let prelude, let content):
-                if prelude.prefix(6).lowercased() == "@media" {
-                    let query = MediaQuery(String(prelude.dropFirst(6)), preferences: preferences)
-                    let combined = media.map { $0.combined(with: query) } ?? query
-                    appendStyleRules(
-                        in: String(content),
-                        offset: offset + body[..<content.startIndex].utf8.count,
-                        selectors: selectors,
-                        to: &rules,
-                        layer: layer,
-                        media: combined,
-                        origin: origin,
-                        depth: depth + 1
-                    )
-                } else if let holds = Self.supportsPrelude(prelude) {
-                    guard holds else { continue }
-                    appendStyleRules(
-                        in: String(content),
-                        offset: offset + body[..<content.startIndex].utf8.count,
-                        selectors: selectors,
-                        to: &rules,
-                        layer: layer,
-                        media: media,
-                        origin: origin,
-                        depth: depth + 1
-                    )
-                } else if !prelude.hasPrefix("@") {
+                if prelude.utf8.first == 0x40 {
+                    if String(prelude.prefix(6)).asciiLowercased == "@media" {
+                        let query = MediaQuery(String(prelude.dropFirst(6)), preferences: preferences)
+                        let combined = media.map { $0.combined(with: query) } ?? query
+                        appendStyleRules(
+                            in: content,
+                            offset: offset
+                                + body.utf8.distance(from: body.startIndex, to: content.startIndex),
+                            selectors: selectors,
+                            to: &rules,
+                            layer: layer,
+                            media: combined,
+                            origin: origin,
+                            depth: depth + 1
+                        )
+                    } else if let holds = Self.supportsPrelude(prelude) {
+                        guard holds else { continue }
+                        appendStyleRules(
+                            in: content,
+                            offset: offset
+                                + body.utf8.distance(from: body.startIndex, to: content.startIndex),
+                            selectors: selectors,
+                            to: &rules,
+                            layer: layer,
+                            media: media,
+                            origin: origin,
+                            depth: depth + 1
+                        )
+                    }
+                } else {
                     let children = Selector.nestedList(prelude, parents: selectors)
                     guard !children.isEmpty else { continue }
                     appendStyleRules(
-                        in: String(content),
-                        offset: offset + body[..<content.startIndex].utf8.count,
+                        in: content,
+                        offset: offset + body.utf8.distance(from: body.startIndex, to: content.startIndex),
                         selectors: children,
                         to: &rules,
                         layer: layer,
@@ -243,40 +275,40 @@ struct CSSParser {
     /// An invalid condition is false, which ignores the rule.
     private static func supportsPrelude(_ prelude: String) -> Bool? {
         let name = "@supports"
-        guard prelude.prefix(name.count).lowercased() == name else { return nil }
+        guard String(prelude.prefix(name.count)).asciiLowercased == name else { return nil }
         let condition = prelude.dropFirst(name.count)
         guard let first = condition.first, isCSSWhitespace(first) || first == "(" else { return nil }
         return StyleSheet.supportsCondition(String(condition)) ?? false
     }
 
     private static func registeredPropertyName(in prelude: String) -> String? {
-        let text = prelude.trimmingCharacters(in: .whitespacesAndNewlines)
+        let text = prelude.trimmingASCIIWhitespace()
         guard
-            text.count > 9,
-            text.prefix(9).lowercased() == "@property",
+            text.utf8.count > 9,
+            String(text.prefix(9)).asciiLowercased == "@property",
             text[text.index(text.startIndex, offsetBy: 9)].isWhitespace
         else { return nil }
-        let name = text.dropFirst(9).trimmingCharacters(in: .whitespacesAndNewlines)
+        let name = text.dropFirst(9).trimmingASCIIWhitespace()
         guard isSupportedProperty(name), name.hasPrefix("--") else { return nil }
         return name
     }
 
-    private static func propertyRegistration(in body: String) -> PropertyRegistration? {
+    private static func propertyRegistration(in body: Substring) -> PropertyRegistration? {
         var syntax: String?
         var inherits: Bool?
         var initialValue: String?
         for (name, value) in cssDescriptors(in: body) {
             switch name {
             case "syntax":
-                syntax = String(value)
+                syntax = value
             case "inherits":
-                switch value.lowercased() {
+                switch value.asciiLowercased {
                 case "true": inherits = true
                 case "false": inherits = false
                 default: return nil
                 }
             case "initial-value":
-                initialValue = String(value)
+                initialValue = value
             default:
                 continue
             }
@@ -286,18 +318,20 @@ struct CSSParser {
     }
 
     static func declarations(_ text: String) -> [Declaration] {
-        declarations(text, offset: 0, unsupported: nil)
+        declarations(text[...], offset: 0, unsupported: nil)
     }
 
-    private static func declarations(_ text: String, offset: Int, unsupported: ((String, Int) -> Void)?)
+    private static func declarations(_ text: Substring, offset: Int, unsupported: ((String, Int) -> Void)?)
         -> [Declaration]
     {
         var output: [Declaration] = []
         forEachDeclaration(in: text, offset: offset, unsupported: unsupported) { declaration in
-            output += expand(
+            expand(
                 name: declaration.name,
                 value: declaration.value,
-                important: declaration.important
+                important: declaration.important,
+                checkUnitless: false,
+                into: &output
             )
         }
         return output
@@ -322,7 +356,7 @@ struct CSSParser {
             case "@supports": kind = .supports
             case "@layer": kind = .other
             case "@property"
-            where registeredPropertyName(in: prelude) != nil && propertyRegistration(in: body) != nil:
+            where registeredPropertyName(in: prelude) != nil && propertyRegistration(in: body[...]) != nil:
                 kind = .other
             case "@keyframes", "@-webkit-keyframes":
                 guard let kfName = KeyframesRule.name(in: prelude) else { return nil }
@@ -363,7 +397,7 @@ struct CSSParser {
         for item in CSSComponentScanner.styleBlock(body) {
             switch item {
             case .declarations(let text):
-                let declarations = specifiedDeclarations(String(text))
+                let declarations = specifiedDeclarations(text)
                 if rule.kind == .style && rule.children.isEmpty {
                     leading.append(contentsOf: declarations)
                 } else if !declarations.isEmpty {
@@ -385,6 +419,10 @@ struct CSSParser {
     }
 
     static func specifiedDeclarations(_ text: String) -> [CSSSpecifiedDeclaration] {
+        specifiedDeclarations(text[...])
+    }
+
+    static func specifiedDeclarations(_ text: Substring) -> [CSSSpecifiedDeclaration] {
         var output: [CSSSpecifiedDeclaration] = []
         forEachDeclaration(in: text, serialize: true) { output.append($0) }
         return output
@@ -393,27 +431,26 @@ struct CSSParser {
     /// Both CSSOM and the cascade consume the same declarations. Only the
     /// cascade expands shorthand values into the properties used for layout.
     private static func forEachDeclaration(
-        in text: String,
+        in text: Substring,
         serialize: Bool = false,
         offset: Int = 0,
         unsupported: ((String, Int) -> Void)? = nil,
         _ visit: (CSSSpecifiedDeclaration) -> Void
     ) {
         for slice in CSSComponentScanner.declarationItems(in: text) {
-            let item = String(slice)
-            guard let colon = firstTopLevelColon(item) else { continue }
-            let rawName = CSSComponentScanner.strippingComments(String(item[..<colon]))
-                .trimmingCharacters(in: .cssWhitespace)
+            guard let colon = CSSComponentScanner.firstTopLevelColon(in: slice) else { continue }
+            let rawName = CSSComponentScanner.strippingComments(slice[..<colon])
+                .trimmingASCIIWhitespaceSlice()
             guard let unescaped = cssUnescapeIdentifier(rawName) else { continue }
             let custom = unescaped.hasPrefix("--")
             let name = canonicalCSSProperty(unescaped)
             guard isSupportedProperty(name) else {
-                unsupported?(name, offset + text[..<slice.startIndex].utf8.count)
+                unsupported?(name, offset + text.utf8.distance(from: text.startIndex, to: slice.startIndex))
                 continue
             }
-            let raw = String(item[item.index(after: colon)...])
+            let raw = slice[slice.index(after: colon)...]
             let rawValue = (custom ? raw : CSSComponentScanner.strippingComments(raw))
-                .trimmingCharacters(in: .cssWhitespace)
+                .trimmingASCIIWhitespaceSlice()
             guard let value = CSSComponentScanner.declarationValue(rawValue, custom: custom),
                 !rejectsNonzeroUnitlessLength(property: name, value: value.text)
             else { continue }
@@ -456,12 +493,23 @@ private let supportedPropertyNames = Set(CSSProperty.allCases.map(\.rawValue))
 
 func isSupportedProperty(_ name: String) -> Bool {
     if name.hasPrefix("--") {
-        return name.count > 2
-            && name.unicodeScalars.allSatisfy {
-                !Character(String($0)).isWhitespace && $0.value >= 0x20
-                    && ![0x22, 0x27, 0x28, 0x29, 0x3B, 0x5B, 0x5D, 0x7B, 0x7D]
-                        .contains($0.value)
+        guard name.utf8.count > 2 else { return false }
+        var hasNonASCII = false
+        for byte in name.utf8 {
+            if byte >= 0x80 {
+                hasNonASCII = true
+                continue
             }
+            if byte <= 0x20 { return false }
+            switch byte {
+            case 0x22, 0x27, 0x28, 0x29, 0x3B, 0x5B, 0x5D, 0x7B, 0x7D: return false
+            default: break
+            }
+        }
+        if hasNonASCII {
+            return name.unicodeScalars.allSatisfy { $0.value < 0x80 || !$0.properties.isWhitespace }
+        }
+        return true
     }
     return supportedPropertyNames.contains(name)
 }
@@ -474,22 +522,23 @@ private let widthLikeProperties: Set<String> = [
 
 func rejectsNonzeroUnitlessLength(property: String, value: String) -> Bool {
     guard widthLikeProperties.contains(property) else { return false }
-    guard let number = Double(value.trimmingCharacters(in: .whitespacesAndNewlines)) else { return false }
+    guard let number = Double(value.trimmingASCIIWhitespaceSlice()) else { return false }
     return number != 0
 }
 
 func cssDescriptors(in body: String) -> [(name: String, value: String)] {
+    cssDescriptors(in: body[...])
+}
+
+func cssDescriptors(in body: Substring) -> [(name: String, value: String)] {
     CSSComponentScanner.declarationItems(in: body).compactMap { slice in
-        let item = String(slice)
-        guard let colon = firstTopLevelColon(item) else { return nil }
+        guard let colon = CSSComponentScanner.firstTopLevelColon(in: slice) else { return nil }
         let name = canonicalCSSProperty(
-            CSSComponentScanner.strippingComments(String(item[..<colon])).trimmingCharacters(
-                in: .cssWhitespace
-            )
+            CSSComponentScanner.strippingComments(slice[..<colon]).trimmingASCIIWhitespace()
         )
-        let raw = String(item[item.index(after: colon)...])
+        let raw = slice[slice.index(after: colon)...]
         let value = (name == "unicode-range" ? raw : CSSComponentScanner.strippingComments(raw))
-            .trimmingCharacters(in: .cssWhitespace)
+            .trimmingASCIIWhitespace()
         return (name, value)
     }
 }
@@ -512,10 +561,10 @@ private func matching(
     CSSComponentScanner.matching(in: source, from: open, open: openCharacter, close: closeCharacter)
 }
 
-private func nextBlockBoundary(in source: String, from start: String.Index) -> String.Index? {
+private func nextBlockBoundary(in source: Substring, from start: String.Index) -> String.Index? {
     var index = start
     while let boundary = CSSComponentScanner.ruleBoundary(in: source, from: index) {
-        if source[boundary] == "{" { return boundary }
+        if source.utf8[boundary] == 0x7B { return boundary }
         index = source.index(after: boundary)
     }
     return nil

@@ -1,3 +1,4 @@
+import DOM
 import Foundation
 
 /// CSS Syntax preprocessing occurs before tokenization. Swift strings
@@ -32,41 +33,145 @@ extension CharacterSet {
     static let cssWhitespace = CharacterSet(charactersIn: " \t\n\r\u{c}")
 }
 
-extension StringProtocol {
+@inline(__always)
+func isCSSWhitespaceByte(_ byte: UInt8) -> Bool {
+    byte == 0x20 || byte == 0x09 || byte == 0x0A || byte == 0x0D || byte == 0x0C
+}
+
+@inline(__always)
+func isCSSNewlineByte(_ byte: UInt8) -> Bool {
+    byte == 0x0A || byte == 0x0D || byte == 0x0C
+}
+
+/// Zero-allocation ASCII case-insensitive check for `var(`.
+func containsVarFunction(_ value: String) -> Bool {
+    let bytes = value.utf8
+    let end = bytes.endIndex
+    var i = bytes.startIndex
+    while i < end {
+        let b = bytes[i]
+        if b == 0x76 || b == 0x56 {
+            let i1 = bytes.index(after: i)
+            if i1 < end, bytes[i1] == 0x61 || bytes[i1] == 0x41 {
+                let i2 = bytes.index(after: i1)
+                if i2 < end, bytes[i2] == 0x72 || bytes[i2] == 0x52 {
+                    let i3 = bytes.index(after: i2)
+                    if i3 < end, bytes[i3] == 0x28 {
+                        return true
+                    }
+                }
+            }
+        }
+        bytes.formIndex(after: &i)
+    }
+    return false
+}
+
+@inline(__always)
+func isASCIIEqualIgnoringCase(_ bytes: Substring.UTF8View, _ lowercaseASCII: StaticString) -> Bool {
+    guard bytes.count == lowercaseASCII.utf8CodeUnitCount else { return false }
+    return lowercaseASCII.withUTF8Buffer { target in
+        var i = bytes.startIndex
+        for j in 0..<target.count {
+            let b = bytes[i]
+            let folded = (b >= 0x41 && b <= 0x5A) ? b &+ 32 : b
+            if folded != target[j] { return false }
+            bytes.formIndex(after: &i)
+        }
+        return true
+    }
+}
+
+extension Substring {
+    func trimmingASCIIWhitespaceSlice() -> Substring {
+        let bytes = utf8
+        var start = bytes.startIndex
+        var end = bytes.endIndex
+        while start < end, isCSSWhitespaceByte(bytes[start]) {
+            bytes.formIndex(after: &start)
+        }
+        while end > start {
+            let prev = bytes.index(before: end)
+            guard isCSSWhitespaceByte(bytes[prev]) else { break }
+            end = prev
+        }
+        return self[start..<end]
+    }
+
+    func trimmingASCIIWhitespace() -> String {
+        String(trimmingASCIIWhitespaceSlice())
+    }
+
     /// An odd run of backslashes escapes the next space or tab, making it
     /// part of the last token instead of whitespace between tokens.
-    func trimmingCSSWhitespace() -> String { String(trimmingCSSWhitespaceSlice()) }
-
-    fileprivate func trimmingCSSWhitespaceSlice() -> SubSequence {
-        let content = drop(while: isCSSWhitespace)
-        var end = content.endIndex
-        while end > content.startIndex {
-            let index = content.index(before: end)
-            guard isCSSWhitespace(content[index]) else { break }
-            if content[..<index].reversed().prefix(while: { $0 == "\\" }).count % 2 == 1 { break }
-            end = index
+    func trimmingCSSWhitespaceSlice() -> Substring {
+        let bytes = utf8
+        var start = bytes.startIndex
+        var end = bytes.endIndex
+        while start < end, isCSSWhitespaceByte(bytes[start]) {
+            bytes.formIndex(after: &start)
         }
-        return content[..<end]
+        while end > start {
+            let prev = bytes.index(before: end)
+            guard isCSSWhitespaceByte(bytes[prev]) else { break }
+            var slashes = 0
+            var cursor = prev
+            while cursor > start {
+                let before = bytes.index(before: cursor)
+                guard bytes[before] == 0x5C else { break }
+                slashes += 1
+                cursor = before
+            }
+            if slashes & 1 == 1 { break }
+            end = prev
+        }
+        return self[start..<end]
+    }
+
+    func trimmingCSSWhitespace() -> String {
+        String(trimmingCSSWhitespaceSlice())
     }
 }
 
 extension String {
+    func trimmingASCIIWhitespaceSlice() -> Substring {
+        self[...].trimmingASCIIWhitespaceSlice()
+    }
+
+    func trimmingASCIIWhitespace() -> String {
+        let slice = trimmingASCIIWhitespaceSlice()
+        if slice.startIndex == startIndex && slice.endIndex == endIndex { return self }
+        return String(slice)
+    }
+
+    func trimmingCSSWhitespace() -> String {
+        let slice = self[...].trimmingCSSWhitespaceSlice()
+        if slice.startIndex == startIndex && slice.endIndex == endIndex { return self }
+        return String(slice)
+    }
+
     /// Returns the closing slash, or endIndex for an unterminated comment.
     func cssCommentEnd(startingAt start: Index) -> Index? {
-        let slash = index(after: start)
-        guard slash < endIndex, self[slash] == "*" else { return nil }
-        var cursor = index(after: slash)
-        while cursor < endIndex {
-            guard self[cursor] == "*" else {
-                cursor = index(after: cursor)
-                continue
-            }
-            let next = index(after: cursor)
-            if next < endIndex, self[next] == "/" { return next }
-            cursor = next
-        }
-        return endIndex
+        cssCommentEndUTF8(in: self[...].utf8, startingAt: start)
     }
+}
+
+@inline(__always)
+func cssCommentEndUTF8(in bytes: Substring.UTF8View, startingAt start: String.Index) -> String.Index? {
+    let slash = bytes.index(after: start)
+    let end = bytes.endIndex
+    guard slash < end, bytes[slash] == 0x2A else { return nil }
+    var cursor = bytes.index(after: slash)
+    while cursor < end {
+        if bytes[cursor] == 0x2A {
+            let next = bytes.index(after: cursor)
+            if next < end, bytes[next] == 0x2F { return next }
+            cursor = next
+        } else {
+            bytes.formIndex(after: &cursor)
+        }
+    }
+    return end
 }
 
 /// Scans CSS component values while preserving nested blocks, strings, and
@@ -74,22 +179,46 @@ extension String {
 /// substitution share this small structural layer.
 enum CSSComponentScanner {
     static func splitTopLevel(_ text: String, separator: Character, keepEmptyLast: Bool = false) -> [String] {
-        splitSlices(text, separator: separator, keepEmptyLast: keepEmptyLast).map(String.init)
-    }
-
-    private static func splitSlices(_ text: String, separator: Character, keepEmptyLast: Bool = false)
-        -> [Substring]
-    {
+        if let sepByte = separator.asciiValue {
+            return splitSlices(text[...], separator: sepByte, keepEmptyLast: keepEmptyLast).map(String.init)
+        }
         var values: [Substring] = []
         var start = text.startIndex
-        let delimiter = separator.asciiValue.map(Unicode.Scalar.init)
         var state = State()
         for index in text.indices {
-            let (top, ascii) = state.consume(text, at: index)
-            if top, ascii == delimiter, text[index] == separator {
+            let (top, _) = state.consume(text, at: index)
+            if top, text[index] == separator {
                 values.append(text[start..<index].trimmingCSSWhitespaceSlice())
                 start = text.index(after: index)
             }
+        }
+        let final = text[start...].trimmingCSSWhitespaceSlice()
+        if keepEmptyLast || !final.isEmpty { values.append(final) }
+        return values.map(String.init)
+    }
+
+    private static func splitSlices(_ text: Substring, separator: UInt8, keepEmptyLast: Bool = false)
+        -> [Substring]
+    {
+        let bytes = text.utf8
+        let end = bytes.endIndex
+        var values: [Substring] = []
+        var start = bytes.startIndex
+        var index = start
+        var state = State()
+        while index < end {
+            let (top, byte) = state.consume(bytes, at: index)
+            if let close = state.commentEnd {
+                if close == end { break }
+                index = bytes.index(after: close)
+                state.commentEnd = nil
+                continue
+            }
+            if top, byte == separator {
+                values.append(text[start..<index].trimmingCSSWhitespaceSlice())
+                start = bytes.index(after: index)
+            }
+            bytes.formIndex(after: &index)
         }
 
         let final = text[start...].trimmingCSSWhitespaceSlice()
@@ -98,32 +227,71 @@ enum CSSComponentScanner {
     }
 
     static func ruleBoundary(in text: String, from start: String.Index) -> String.Index? {
+        ruleBoundary(in: text[...], from: start)
+    }
+
+    static func ruleBoundary(in text: Substring, from start: String.Index) -> String.Index? {
+        let bytes = text.utf8
+        let end = bytes.endIndex
         var state = State()
         var index = start
-        while index < text.endIndex {
-            let (top, ascii) = state.consume(text, at: index)
-            if top, ascii == "{" || ascii == ";" { return index }
-            index = text.index(after: index)
+        while index < end {
+            let (top, byte) = state.consume(bytes, at: index)
+            if let close = state.commentEnd {
+                if close == end { return nil }
+                index = bytes.index(after: close)
+                state.commentEnd = nil
+                continue
+            }
+            if top, byte == 0x7B || byte == 0x3B { return index }
+            bytes.formIndex(after: &index)
         }
         return nil
     }
 
+    @inline(__always)
+    private static func containsCommentStart(_ bytes: Substring.UTF8View) -> Bool {
+        var i = bytes.startIndex
+        let end = bytes.endIndex
+        while i < end {
+            if bytes[i] == 0x2F {
+                let next = bytes.index(after: i)
+                if next < end, bytes[next] == 0x2A { return true }
+            }
+            bytes.formIndex(after: &i)
+        }
+        return false
+    }
+
     static func strippingComments(_ text: String, separator: String = " ") -> String {
-        guard text.utf8.contains(0x2F), text.contains("/*") else { return text }
+        let slice = text[...]
+        guard containsCommentStart(slice.utf8) else { return text }
+        return String(strippingCommentsSlow(slice, separator: separator))
+    }
+
+    static func strippingComments(_ text: Substring, separator: String = " ") -> Substring {
+        guard containsCommentStart(text.utf8) else { return text }
+        return strippingCommentsSlow(text, separator: separator)[...]
+    }
+
+    private static func strippingCommentsSlow(_ text: Substring, separator: String) -> String {
+        let bytes = text.utf8
+        let end = bytes.endIndex
         var result = ""
         var state = State()
-        var start = text.startIndex
+        var start = bytes.startIndex
         var index = start
-        while index < text.endIndex {
-            _ = state.consume(text, at: index)
+        while index < end {
+            _ = state.consume(bytes, at: index)
             if let close = state.commentEnd {
                 result += text[start..<index]
-                if close == text.endIndex { return result }
+                if close == end { return result }
                 result += separator
-                index = text.index(after: close)
+                index = bytes.index(after: close)
                 start = index
+                state.commentEnd = nil
             } else {
-                index = text.index(after: index)
+                bytes.formIndex(after: &index)
             }
         }
         result += text[start...]
@@ -133,11 +301,21 @@ enum CSSComponentScanner {
     /// The nesting selector can occur inside a functional pseudo-class.
     /// Ampersands in quoted text, attributes, comments and escapes are inert.
     static func containsNestingSelector(_ text: String) -> Bool {
-        guard text.utf8.contains(0x26) else { return false }
+        let bytes = text[...].utf8
+        guard bytes.contains(0x26) else { return false }
+        let end = bytes.endIndex
         var state = State()
-        for index in text.indices {
-            let (_, ascii) = state.consume(text, at: index)
-            if ascii == "&", !state.blocks.contains("]") { return true }
+        var index = bytes.startIndex
+        while index < end {
+            let (_, byte) = state.consume(bytes, at: index)
+            if let close = state.commentEnd {
+                if close == end { return false }
+                index = bytes.index(after: close)
+                state.commentEnd = nil
+                continue
+            }
+            if byte == 0x26, !state.blocks.contains(0x5D) { return true }
+            bytes.formIndex(after: &index)
         }
         return false
     }
@@ -150,33 +328,48 @@ enum CSSComponentScanner {
     /// A rule ends at its closing brace. A declaration, including a custom
     /// property containing blocks, consumes through the next top-level semicolon.
     static func styleBlock(_ text: String) -> [StyleBlockItem] {
-        guard text.utf8.contains(0x7B) else { return [.declarations(text[...])] }
+        styleBlock(text[...])
+    }
+
+    static func styleBlock(_ text: Substring) -> [StyleBlockItem] {
+        let bytes = text.utf8
+        guard bytes.contains(0x7B) else { return [.declarations(text)] }
+        let end = bytes.endIndex
         var items: [StyleBlockItem] = []
-        var run = text.startIndex
+        var run = bytes.startIndex
         var start = run
         var index = start
         var state = State()
         var declaration = false
-        while index < text.endIndex {
-            let (top, ascii) = state.consume(text, at: index)
+        while index < end {
+            let (top, byte) = state.consume(bytes, at: index)
+            if let close = state.commentEnd {
+                if close == end { break }
+                index = bytes.index(after: close)
+                state.commentEnd = nil
+                continue
+            }
             if top {
-                if ascii == ";" {
-                    start = text.index(after: index)
+                if byte == 0x3B {
+                    start = bytes.index(after: index)
                     declaration = false
-                } else if ascii == "{", !declaration {
-                    let prelude = strippingComments(String(text[start..<index])).trimmingCSSWhitespace()
+                } else if byte == 0x7B, !declaration {
+                    let prelude = strippingComments(text[start..<index]).trimmingCSSWhitespace()
                     // A complete curly block can be the whole value of an
                     // ordinary property. Only custom values may mix it with
                     // other top-level tokens.
+                    let preludeBytes = prelude.utf8
                     declaration =
                         Selector.startsWithCustomProperty(prelude)
-                        || (prelude.last == ":" && firstTopLevelColon(in: prelude) == prelude.indices.last)
+                        || (preludeBytes.last == 0x3A
+                            && firstTopLevelColon(in: prelude[...])
+                                == preludeBytes.index(before: preludeBytes.endIndex))
                     if !declaration {
                         if run < start { items.append(.declarations(text[run..<start])) }
-                        let end = matching(in: text, from: index, open: "{", close: "}") ?? text.endIndex
-                        let body = text[text.index(after: index)..<end]
+                        let closeBrace = matching(in: text, from: index, open: 0x7B, close: 0x7D) ?? end
+                        let body = text[bytes.index(after: index)..<closeBrace]
                         items.append(.rule(prelude: prelude, body: body))
-                        index = end == text.endIndex ? end : text.index(after: end)
+                        index = closeBrace == end ? closeBrace : bytes.index(after: closeBrace)
                         run = index
                         start = index
                         state = State()
@@ -184,35 +377,41 @@ enum CSSComponentScanner {
                     }
                 }
             }
-            index = text.index(after: index)
+            bytes.formIndex(after: &index)
         }
-        if run < text.endIndex { items.append(.declarations(text[run...])) }
+        if run < end { items.append(.declarations(text[run...])) }
         return items
     }
 
     /// An at-rule ending in a block consumes no trailing semicolon. Continue
     /// scanning the same declaration-list item after its matching brace.
     static func declarationItems(in text: String) -> [Substring] {
-        splitSlices(text, separator: ";").compactMap { slice in
+        declarationItems(in: text[...])
+    }
+
+    static func declarationItems(in text: Substring) -> [Substring] {
+        splitSlices(text, separator: 0x3B).compactMap { slice in
             // The split already trimmed the slice. Only a leading at-rule
             // or comment can hide the start of a declaration.
-            guard let first = slice.utf8.first else { return nil }
-            guard first == UInt8(ascii: "@") || first == UInt8(ascii: "/") else { return slice }
-            let item = String(slice)
-            var index = item.startIndex
-            while index < item.endIndex {
-                if isCSSWhitespace(item[index]) {
-                    index = item.index(after: index)
-                } else if item[index] == "/", let end = item.cssCommentEnd(startingAt: index) {
-                    guard end < item.endIndex else { return nil }
-                    index = item.index(after: end)
-                } else if item[index] == "@" {
-                    guard let open = ruleBoundary(in: item, from: index), item[open] == "{",
-                        let end = matching(in: item, from: open, open: "{", close: "}")
+            let bytes = slice.utf8
+            guard let first = bytes.first else { return nil }
+            guard first == 0x40 || first == 0x2F else { return slice }
+            let end = bytes.endIndex
+            var index = bytes.startIndex
+            while index < end {
+                let byte = bytes[index]
+                if isCSSWhitespaceByte(byte) {
+                    bytes.formIndex(after: &index)
+                } else if byte == 0x2F, let commentEnd = cssCommentEndUTF8(in: bytes, startingAt: index) {
+                    guard commentEnd < end else { return nil }
+                    index = bytes.index(after: commentEnd)
+                } else if byte == 0x40 {
+                    guard let open = ruleBoundary(in: slice, from: index), bytes[open] == 0x7B,
+                        let closeBrace = matching(in: slice, from: open, open: 0x7B, close: 0x7D)
                     else { return nil }
-                    index = item.index(after: end)
+                    index = bytes.index(after: closeBrace)
                 } else {
-                    return slice.dropFirst(item.distance(from: item.startIndex, to: index))
+                    return slice[index...]
                 }
             }
             return nil
@@ -220,10 +419,24 @@ enum CSSComponentScanner {
     }
 
     static func firstTopLevelColon(in text: String) -> String.Index? {
+        firstTopLevelColon(in: text[...])
+    }
+
+    static func firstTopLevelColon(in text: Substring) -> String.Index? {
+        let bytes = text.utf8
+        let end = bytes.endIndex
         var state = State()
-        for index in text.indices {
-            let (top, ascii) = state.consume(text, at: index)
-            if top, ascii == ":" { return index }
+        var index = bytes.startIndex
+        while index < end {
+            let (top, byte) = state.consume(bytes, at: index)
+            if let close = state.commentEnd {
+                if close == end { return nil }
+                index = bytes.index(after: close)
+                state.commentEnd = nil
+                continue
+            }
+            if top, byte == 0x3A { return index }
+            bytes.formIndex(after: &index)
         }
         return nil
     }
@@ -233,9 +446,10 @@ enum CSSComponentScanner {
         from open: String.Index,
         open opening: Character,
         close closing: Character
-    )
-        -> String.Index?
-    {
+    ) -> String.Index? {
+        if let openByte = opening.asciiValue, let closeByte = closing.asciiValue {
+            return matching(in: text[...], from: open, open: openByte, close: closeByte)
+        }
         guard open < text.endIndex, text[open] == opening else { return nil }
         var state = State()
         var index = open
@@ -247,120 +461,188 @@ enum CSSComponentScanner {
         return nil
     }
 
+    static func matching(
+        in text: Substring,
+        from open: String.Index,
+        open opening: UInt8,
+        close closing: UInt8
+    ) -> String.Index? {
+        let bytes = text.utf8
+        let end = bytes.endIndex
+        guard open < end, bytes[open] == opening else { return nil }
+        var state = State()
+        var index = open
+        while index < end {
+            _ = state.consume(bytes, at: index)
+            if let close = state.commentEnd {
+                if close == end { return nil }
+                index = bytes.index(after: close)
+                state.commentEnd = nil
+                continue
+            }
+            if state.blocks.isEmpty { return bytes[index] == closing ? index : nil }
+            bytes.formIndex(after: &index)
+        }
+        return nil
+    }
+
     /// CSS Syntax, consume a declaration. Only custom properties may combine
     /// a top-level curly block with other component values.
     static func declarationValue(_ text: String, custom: Bool) -> (text: String, important: Bool)? {
+        declarationValue(text[...], custom: custom)
+    }
+
+    static func declarationValue(_ text: Substring, custom: Bool) -> (text: String, important: Bool)? {
+        let bytes = text.utf8
+        let start = bytes.startIndex
+        let end = bytes.endIndex
         var state = State()
-        let startsWithBlock = !custom && text.first == "{"
-        for index in text.indices {
-            let (top, ascii) = state.consume(text, at: index)
+        let startsWithBlock = !custom && bytes.first == 0x7B
+        var index = start
+        while index < end {
+            let (top, byte) = state.consume(bytes, at: index)
+            if let close = state.commentEnd {
+                if close == end { break }
+                index = bytes.index(after: close)
+                state.commentEnd = nil
+                continue
+            }
             guard !state.unmatchedClosing else { return nil }
-            guard top else { continue }
-            if ascii == "!" {
-                let suffix = text[text.index(after: index)...].trimmingCharacters(in: .cssWhitespace)
-                guard cssUnescapeIdentifier(suffix)?.lowercased() == "important" else { return nil }
-                let value = text[..<index].trimmingCharacters(in: .cssWhitespace)
-                return custom || !value.isEmpty ? (value, true) : nil
+            if top {
+                if byte == 0x21 {
+                    let suffix = text[bytes.index(after: index)...].trimmingASCIIWhitespaceSlice()
+                    let isImportant: Bool
+                    if suffix.utf8.contains(0x5C) {
+                        isImportant = cssUnescapeIdentifier(suffix)?.asciiLowercased == "important"
+                    } else {
+                        isImportant = isASCIIEqualIgnoringCase(suffix.utf8, "important")
+                    }
+                    guard isImportant else { return nil }
+                    let value = text[..<index].trimmingASCIIWhitespaceSlice()
+                    return custom || !value.isEmpty ? (String(value), true) : nil
+                }
+                if !custom && index != start
+                    && (byte == 0x7B || (startsWithBlock && !isCSSWhitespaceByte(byte)))
+                {
+                    return nil
+                }
+                if byte == 0x3B || byte == 0x29 || byte == 0x5D || byte == 0x7D { return nil }
             }
-            if !custom && index != text.startIndex
-                && (ascii == "{" || (startsWithBlock && !isCSSWhitespace(text[index])))
-            {
-                return nil
-            }
-            if ascii == ";" || ascii == ")" || ascii == "]" || ascii == "}" { return nil }
+            bytes.formIndex(after: &index)
         }
         guard custom || !text.isEmpty else { return nil }
         // At EOF, strings and simple blocks are closed implicitly. A final
         // escape consumes U+FFFD, except inside a string where it is ignored.
-        guard state.escaped || state.quote != nil || !state.blocks.isEmpty else { return (text, false) }
-        var completed = text
+        guard state.escaped || state.quote != nil || !state.blocks.isEmpty else {
+            return (String(text), false)
+        }
+        var completed = String(text)
         if state.escaped {
             completed.removeLast()
             if state.quote == nil { completed.append("\u{FFFD}") }
         }
-        if let quote = state.quote { completed.unicodeScalars.append(quote) }
-        completed.unicodeScalars.append(contentsOf: state.blocks.reversed())
+        if let quote = state.quote { completed.unicodeScalars.append(Unicode.Scalar(quote)) }
+        for close in state.blocks.reversed() {
+            completed.unicodeScalars.append(Unicode.Scalar(close))
+        }
         return (completed, false)
     }
 
     static func splitWhitespace(_ value: String) -> [String] {
+        let slice = value[...]
+        let bytes = slice.utf8
+        let end = bytes.endIndex
         var output: [String] = []
-        var token = ""
+        var tokenStart: String.Index?
         var state = State()
         var endedComponent = false
-        for index in value.indices {
-            let character = value[index]
+        var index = bytes.startIndex
+        while index < end {
             let wasTopLevel = state.quote == nil && state.blocks.isEmpty && !state.escaped
-            let (top, ascii) = state.consume(value, at: index)
+            let (top, byte) = state.consume(bytes, at: index)
             let isTopAfter = state.quote == nil && state.blocks.isEmpty && !state.escaped
             if top, state.commentEnd == nil {
+                let isSpace = byte != 0 && isCSSWhitespaceByte(byte)
                 // A percentage or function can abut the next component without whitespace.
-                if endedComponent, !character.isWhitespace {
-                    output.append(token)
-                    token = ""
-                    endedComponent = false
-                }
-                if character.isWhitespace {
-                    if !token.isEmpty {
-                        output.append(token)
-                        token = ""
+                if endedComponent, !isSpace {
+                    if let start = tokenStart {
+                        output.append(String(slice[start..<index]))
+                        tokenStart = nil
                     }
                     endedComponent = false
+                }
+                if isSpace {
+                    if let start = tokenStart {
+                        output.append(String(slice[start..<index]))
+                        tokenStart = nil
+                    }
+                    endedComponent = false
+                    bytes.formIndex(after: &index)
                     continue
                 }
             }
-            token.append(character)
-            endedComponent = isTopAfter && (ascii == ")" || (wasTopLevel && ascii == "%"))
+            if tokenStart == nil { tokenStart = index }
+            endedComponent = isTopAfter && (byte == 0x29 || (wasTopLevel && byte == 0x25))
+            bytes.formIndex(after: &index)
         }
-        if !token.isEmpty { output.append(token) }
+        if let start = tokenStart {
+            output.append(String(slice[start..<end]))
+        }
         return output
     }
 
     struct State {
-        var blocks: [Unicode.Scalar] = []
-        var quote: Unicode.Scalar?
+        var blocks: [UInt8] = []
+        var quote: UInt8?
         var escaped = false
         var unmatchedClosing = false
         var commentEnd: String.Index?
 
-        /// Report the level before consuming the character. Only unescaped
+        /// Report the level before consuming the byte. Only unescaped
         /// ASCII outside comments and strings can delimit CSS components.
-        /// Keep Character boundaries for escapes and source positions.
-        mutating func consume(_ text: String, at index: String.Index) -> (top: Bool, ascii: Unicode.Scalar?) {
+        @inline(__always)
+        mutating func consume(_ bytes: Substring.UTF8View, at index: String.Index) -> (top: Bool, byte: UInt8)
+        {
             if let close = commentEnd {
-                if index <= close { return (false, nil) }
+                if index <= close { return (false, 0) }
                 commentEnd = nil
             }
             if escaped {
                 escaped = false
-                return (false, nil)
+                return (false, 0)
             }
             let wasTopLevel = quote == nil && blocks.isEmpty
-            guard let byte = text[index].asciiValue else { return (wasTopLevel, nil) }
-            let character = Unicode.Scalar(byte)
-            if character == "\\" {
+            let byte = bytes[index]
+            guard byte < 0x80 else { return (wasTopLevel, 0) }
+            if byte == 0x5C {
                 escaped = true
-                return (wasTopLevel, character)
+                return (wasTopLevel, byte)
             }
             if let quote {
-                if character == quote { self.quote = nil }
-                return (false, nil)
+                if byte == quote { self.quote = nil }
+                return (false, 0)
             }
-            switch character {
-            case "/":
-                if let end = text.cssCommentEnd(startingAt: index) {
+            switch byte {
+            case 0x2F:
+                if let end = cssCommentEndUTF8(in: bytes, startingAt: index) {
                     commentEnd = end
-                    return (false, nil)
+                    return (false, 0)
                 }
-            case "\"", "'": quote = character
-            case "(": blocks.append(")")
-            case "[": blocks.append("]")
-            case "{": blocks.append("}")
-            case ")", "]", "}":
-                if character == blocks.last { blocks.removeLast() } else { unmatchedClosing = true }
+            case 0x22, 0x27: quote = byte
+            case 0x28: blocks.append(0x29)
+            case 0x5B: blocks.append(0x5D)
+            case 0x7B: blocks.append(0x7D)
+            case 0x29, 0x5D, 0x7D:
+                if byte == blocks.last { blocks.removeLast() } else { unmatchedClosing = true }
             default: break
             }
-            return (wasTopLevel, character)
+            return (wasTopLevel, byte)
+        }
+
+        /// String-indexed entry point for callers iterating Character boundaries.
+        mutating func consume(_ text: String, at index: String.Index) -> (top: Bool, ascii: Unicode.Scalar?) {
+            let (top, byte) = consume(text[...].utf8, at: index)
+            return (top, byte != 0 ? Unicode.Scalar(byte) : nil)
         }
     }
 }
@@ -369,6 +651,15 @@ enum CSSComponentScanner {
 /// for the grammar that owns it.
 func cssUnescapeIdentifier(_ source: String) -> String? {
     guard source.utf8.contains(0x5C) else { return source }
+    return cssUnescapeIdentifierSlow(source[...])
+}
+
+func cssUnescapeIdentifier(_ source: Substring) -> String? {
+    guard source.utf8.contains(0x5C) else { return String(source) }
+    return cssUnescapeIdentifierSlow(source)
+}
+
+private func cssUnescapeIdentifierSlow(_ source: Substring) -> String? {
     var output = ""
     var index = source.startIndex
     while index < source.endIndex {

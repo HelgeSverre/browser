@@ -1,8 +1,9 @@
+import DOM
 import Foundation
 
 package func canonicalCSSProperty(_ property: String) -> String {
     guard !property.hasPrefix("--") else { return property }
-    let lower = property.lowercased()
+    let lower = property.asciiLowercased
     if lower.hasPrefix("-webkit-animation") || lower.hasPrefix("-webkit-transition") {
         return String(lower.dropFirst("-webkit-".count))
     }
@@ -177,11 +178,11 @@ package struct CSSKeyframeRule: Sendable, Equatable {
 
     package init?(parsing text: String) {
         let source = CSSComponentScanner.strippingComments(CSSInput.preprocess(text))
-            .trimmingCharacters(in: .cssWhitespace)
+            .trimmingASCIIWhitespace()
         guard let open = CSSComponentScanner.ruleBoundary(in: source, from: source.startIndex),
             source[open] == "{",
             let close = matchingBrace(in: source, from: open),
-            source[source.index(after: close)...].trimmingCharacters(in: .cssWhitespace).isEmpty
+            source[source.index(after: close)...].trimmingASCIIWhitespaceSlice().isEmpty
         else { return nil }
         let prelude = String(source[..<open])
         guard let normalizedKeyText = Self.parseKeyText(prelude) else { return nil }
@@ -198,7 +199,7 @@ package struct CSSKeyframeRule: Sendable, Equatable {
 
     /// Normalizes a comma-separated keyframe selector (`from` -> `0%`, `to` -> `100%`).
     package static func parseKeyText(_ input: String) -> String? {
-        let trimmed = CSSComponentScanner.strippingComments(input).trimmingCharacters(in: .cssWhitespace)
+        let trimmed = CSSComponentScanner.strippingComments(input).trimmingASCIIWhitespace()
         guard !trimmed.isEmpty else { return nil }
         let tokens = CSSComponentScanner.splitTopLevel(trimmed, separator: ",", keepEmptyLast: true)
         var normalized: [String] = []

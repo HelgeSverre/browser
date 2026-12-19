@@ -1,3 +1,4 @@
+import DOM
 import Foundation
 
 /// CSS Syntax §4.3.12. Consume only the number, leaving any dimension unit intact.
@@ -47,19 +48,20 @@ package enum CSSFontWidth {
     ]
 
     static func number(_ input: String) -> Double? {
-        if input.contains("(") { return calculation(input).map { max(0, $0) } }
-        if let width = keywords[input.lowercased()] { return width }
-        guard input.last == "%", let width = cssNumber(String(input.dropLast())), width >= 0 else {
+        if input.utf8.contains(0x28) { return calculation(input).map { max(0, $0) } }
+        if let width = keywords[input.asciiLowercased] { return width }
+        guard input.utf8.last == 0x25, let width = cssNumber(String(input.dropLast())), width >= 0 else {
             return nil
         }
         return width
     }
 
     static func specified(_ input: String) -> String? {
-        if input.contains("(") {
+        if input.utf8.contains(0x28) {
             return calculation(input).map { "calc(" + CSSPropertyValue.serialize($0) + "%)" }
         }
-        if keywords[input.lowercased()] != nil { return input.lowercased() }
+        let lower = input.asciiLowercased
+        if keywords[lower] != nil { return lower }
         return number(input).map { CSSPropertyValue.serialize($0) + "%" }
     }
 
@@ -80,7 +82,7 @@ package enum CSSFontWidth {
     }
 
     static func computed(_ input: String?, inheriting inherited: String?) -> String {
-        guard let input, input.lowercased() != "initial" else { return "100%" }
+        guard let input, input.asciiLowercased != "initial" else { return "100%" }
         if input == inherited { return input }
         guard let width = number(input) else { return inherited ?? "100%" }
         return CSSPropertyValue.serialize(width) + "%"
@@ -97,7 +99,7 @@ package enum CSSFontWeight {
     }
 
     static func absolute(_ input: String) -> Double? {
-        switch input.lowercased() {
+        switch input.asciiLowercased {
         case "normal": return normal
         case "bold": return bold
         default: return number(input)
@@ -111,7 +113,7 @@ package enum CSSFontWeight {
         if let weight = absolute(input) { return CSSPropertyValue.serialize(weight) }
         let parent = inherited.flatMap(absolute) ?? normal
         let weight: Double =
-            switch (input.lowercased(), parent) {
+            switch (input.asciiLowercased, parent) {
             case ("bolder", ..<350): normal
             case ("bolder", ..<550): bold
             case ("bolder", _): max(900, parent)
@@ -138,9 +140,13 @@ enum CSSPropertyValue {
     /// value.  Values outside those grammars are preserved for the specialized
     /// parser that owns them.
     static func normalized(_ input: String, for name: String) -> String? {
-        guard !input.isEmpty else { return nil }
-        if input.contains("("), input.lowercased().contains("var(") { return input }
-        if input.utf8.count <= 12, cssWideKeywords.contains(input.lowercased()) { return input.lowercased() }
+        let byteCount = input.utf8.count
+        guard byteCount > 0 else { return nil }
+        if input.utf8.contains(0x28), containsVarFunction(input) { return input }
+        if byteCount >= 5 && byteCount <= 12 {
+            let lower = input.asciiLowercased
+            if cssWideKeywords.contains(lower) { return lower }
+        }
         guard !input.utf8.contains(where: { $0 < 9 || $0 == 11 || (14...31).contains($0) || $0 == 127 })
         else { return nil }
 
@@ -154,25 +160,25 @@ enum CSSPropertyValue {
             // Only CSS-wide keywords and pending substitutions (above) are valid.
             return nil
         case "overflow", "overflow-x", "overflow-y":
-            let axes = splitWhitespace(input.lowercased())
+            let axes = splitWhitespace(input.asciiLowercased)
             guard (1...(name == "overflow" ? 2 : 1)).contains(axes.count),
                 axes.allSatisfy({ ["visible", "clip", "hidden", "auto", "scroll", "overlay"].contains($0) })
             else { return nil }
             let values = axes.map { $0 == "overlay" ? "auto" : $0 }
             return values.first == values.last ? values.first : values.joined(separator: " ")
         case "text-overflow":
-            let keyword = input.lowercased()
+            let keyword = input.asciiLowercased
             return keyword == "clip" || keyword == "ellipsis" ? keyword : nil
         case "float":
-            let keyword = input.lowercased()
+            let keyword = input.asciiLowercased
             return ["left", "right", "none", "inline-start", "inline-end"].contains(keyword) ? keyword : nil
         case "z-index":
-            if input.lowercased() == "auto" { return "auto" }
+            if input.asciiLowercased == "auto" { return "auto" }
             return normalizedInteger(input)
         case "order":
             return normalizedInteger(input)
         case "column-count":
-            if input.lowercased() == "auto" { return "auto" }
+            if input.asciiLowercased == "auto" { return "auto" }
             guard let count = normalizedInteger(input), count != "0", !count.hasPrefix("-") else {
                 return nil
             }
@@ -180,20 +186,21 @@ enum CSSPropertyValue {
         case "font-width":
             return CSSFontWidth.specified(input)
         case "font-weight":
-            if ["normal", "bold", "bolder", "lighter"].contains(input.lowercased()) {
-                return input.lowercased()
+            let lower = input.asciiLowercased
+            if ["normal", "bold", "bolder", "lighter"].contains(lower) {
+                return lower
             }
             return CSSFontWeight.number(input).map(serialize)
         case "opacity":
-            if input.contains("(") { return mathFunction(input) }
+            if input.utf8.contains(0x28) { return mathFunction(input) }
             guard let value = primitive(input), value.unit.isEmpty || value.unit == "%" else { return nil }
             return serialize(value.unit == "%" ? value.number / 100 : value.number)
         case "flex-grow", "flex-shrink":
-            if input.contains("(") { return mathFunction(input) }
+            if input.utf8.contains(0x28) { return mathFunction(input) }
             guard let number = cssNumber(input), number >= 0 else { return nil }
             return serialize(number)
         case "line-height":
-            if input.lowercased() == "normal" { return "normal" }
+            if input.asciiLowercased == "normal" { return "normal" }
             return normalizedLengthPercentageOrNumber(input)
         case "width", "height", "min-width", "max-width", "min-height", "max-height",
             "top", "right", "bottom", "left", "margin-top", "margin-right", "margin-bottom",
@@ -202,39 +209,39 @@ enum CSSPropertyValue {
             "max-block-size":
             let sizing = name.hasSuffix("width") || name.hasSuffix("height") || name.hasSuffix("-size")
             let allowsNegative = !sizing && !name.hasPrefix("padding")
-            let keyword = input.lowercased()
+            let keyword = input.asciiLowercased
             if keyword == "auto" && !name.hasPrefix("padding") && !name.hasPrefix("max-") { return keyword }
             if keyword == "none" && name.hasPrefix("max-") { return keyword }
             if sizing, ["min-content", "max-content", "fit-content", "stretch"].contains(keyword) {
                 return keyword
             }
-            if sizing && keyword.hasPrefix("fit-content(") && input.last == ")" { return input }
-            if input.contains("(") { return mathFunction(input) }
+            if sizing && keyword.hasPrefix("fit-content(") && input.utf8.last == 0x29 { return input }
+            if input.utf8.contains(0x28) { return mathFunction(input) }
             guard let value = primitive(input), allowsNegative || value.number >= 0 else { return nil }
             if value.number == 0 && value.unit.isEmpty { return "0px" }
             guard value.unit == "%" || lengthUnits.contains(value.unit) else { return nil }
             return serialize(value.number) + value.unit
         case "color", "background-color", "border-top-color", "border-left-color", "border-right-color",
             "border-bottom-color", "outline-color", "caret-color":
-            let lower = input.lowercased()
+            let lower = input.asciiLowercased
             if lower == "transparent" || lower == "currentcolor" || CSSNamedColors.rgb[lower] != nil {
                 return lower
             }
             if name == "caret-color", lower == "auto" { return lower }
             return serializedCSSColor(input)
         case "clip-path":
-            if input.lowercased() == "none" { return "none" }
+            if input.asciiLowercased == "none" { return "none" }
             return CSSInsetClipPath(input) == nil ? nil : input
         case "filter":
-            if input.lowercased() == "none" { return "none" }
+            if input.asciiLowercased == "none" { return "none" }
             return CSSColorFilter.parse(input) == nil ? nil : input
         case "object-position":
             return CSSPosition(splitWhitespace(input))?.text
         case "object-fit":
-            let keyword = input.lowercased()
+            let keyword = input.asciiLowercased
             return ["fill", "contain", "cover", "none", "scale-down"].contains(keyword) ? keyword : nil
         case "image-rendering":
-            let keyword = cssUnescapeIdentifier(input)?.lowercased()
+            let keyword = cssUnescapeIdentifier(input)?.asciiLowercased
             let supported = [
                 "auto", "smooth", "high-quality", "pixelated", "crisp-edges", "optimizespeed",
                 "optimizequality",
@@ -260,25 +267,43 @@ enum CSSPropertyValue {
         "vb", "vh", "vi", "vmax", "vmin", "vw",
     ]
 
+    private static func isASCIIInteger(_ input: String) -> Bool {
+        let bytes = input.utf8
+        var i = bytes.startIndex
+        let end = bytes.endIndex
+        guard i < end else { return false }
+        if bytes[i] == 0x2B || bytes[i] == 0x2D {
+            bytes.formIndex(after: &i)
+            guard i < end else { return false }
+        }
+        while i < end {
+            guard (0x30...0x39).contains(bytes[i]) else { return false }
+            bytes.formIndex(after: &i)
+        }
+        return true
+    }
+
     private static func normalizedInteger(_ input: String) -> String? {
-        guard input.wholeMatch(of: /[+-]?[0-9]+/) != nil, let number = cssNumber(input) else { return nil }
+        guard isASCIIInteger(input), let number = cssNumber(input) else { return nil }
         return serialize(number)
     }
 
+    private static let mathFunctionNames: Set<String> = [
+        "calc", "min", "max", "clamp", "round", "mod", "rem", "abs", "sign", "hypot", "pow", "sqrt",
+        "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "log", "exp", "env",
+    ]
+
     static func mathFunction(_ input: String) -> String? {
-        guard let open = input.firstIndex(of: "("), input.last == ")",
-            [
-                "calc", "min", "max", "clamp", "round", "mod", "rem", "abs", "sign", "hypot", "pow", "sqrt",
-                "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "log", "exp", "env",
-            ].contains(input[..<open].lowercased()),
-            matchingParen(in: input, from: open) == input.index(before: input.endIndex),
+        guard let open = input.utf8.firstIndex(of: 0x28), input.utf8.last == 0x29,
+            mathFunctionNames.contains(String(input[..<open]).asciiLowercased),
+            matchingParen(in: input, from: open) == input.utf8.index(before: input.endIndex),
             !containsMalformedDecimal(input)
         else { return nil }
         return input
     }
 
     private static func normalizedLengthPercentageOrNumber(_ input: String) -> String? {
-        if input.contains("(") { return mathFunction(input) }
+        if input.utf8.contains(0x28) { return mathFunction(input) }
         guard let value = primitive(input), value.number >= 0 else { return nil }
         if value.unit.isEmpty || value.unit == "%" || lengthUnits.contains(value.unit) {
             return serialize(value.number) + value.unit
@@ -287,7 +312,7 @@ enum CSSPropertyValue {
     }
 
     private static func normalizedTransform(_ input: String) -> String? {
-        if input.lowercased() == "none" { return "none" }
+        if input.asciiLowercased == "none" { return "none" }
         return visitTransforms(input) { _, _ in true } ? input : nil
     }
 
@@ -295,9 +320,9 @@ enum CSSPropertyValue {
         var index = input.startIndex
         var found = false
         while index < input.endIndex {
-            while index < input.endIndex,
-                CharacterSet.cssWhitespace.contains(input[index].unicodeScalars.first!)
-            { index = input.index(after: index) }
+            while index < input.endIndex, isCSSWhitespace(input[index]) {
+                index = input.index(after: index)
+            }
             let nameStart = index
             while index < input.endIndex,
                 input[index].isLetter || input[index].isNumber || input[index] == "-"
@@ -305,7 +330,7 @@ enum CSSPropertyValue {
                 index = input.index(after: index)
             }
             guard index > nameStart, index < input.endIndex, input[index] == "(" else { return false }
-            let name = input[nameStart..<index].lowercased()
+            let name = String(input[nameStart..<index]).asciiLowercased
             guard transformFunctions.contains(name),
                 let end = matchingParen(in: input, from: index)
             else { return false }
@@ -324,12 +349,29 @@ enum CSSPropertyValue {
     ]
 
     private static func containsMalformedDecimal(_ input: String) -> Bool {
-        input.contains(/[0-9]\.(?![0-9])/)
+        let bytes = input.utf8
+        let start = bytes.startIndex
+        let end = bytes.endIndex
+        var i = start
+        while i < end {
+            if bytes[i] == 0x2E, i > start {
+                let prev = bytes[bytes.index(before: i)]
+                if (0x30...0x39).contains(prev) {
+                    let next = bytes.index(after: i)
+                    if next == end || !(0x30...0x39).contains(bytes[next]) {
+                        return true
+                    }
+                }
+            }
+            bytes.formIndex(after: &i)
+        }
+        return false
     }
 
     static func primitive(_ input: String) -> (number: Double, unit: String)? {
         guard let number = numberPrefix(input) else { return nil }
-        return (number.value, input[number.end...].lowercased())
+        if number.end == input.endIndex { return (number.value, "") }
+        return (number.value, String(input[number.end...]).asciiLowercased)
     }
 
     static func serialize(_ number: Double) -> String {
@@ -384,7 +426,7 @@ extension CSSLength {
 
 /// Return unnormalized degrees, preserving multi-turn rotations (e.g. `360deg`, `720deg`, `-90deg`).
 package func cssRawAngle(_ text: String, allowingUnitless: Bool = false) -> Double? {
-    let lower = text.trimmingCharacters(in: .cssWhitespace).lowercased()
+    let lower = text.trimmingASCIIWhitespace().asciiLowercased
     let multipliers: [(String, Double)] = [("deg", 1), ("grad", 0.9), ("turn", 360), ("rad", 180 / .pi)]
     let degrees: Double
     if let (unit, multiplier) = multipliers.first(where: { lower.hasSuffix($0.0) }) {
@@ -411,8 +453,8 @@ package enum CSSAspectRatio {
 
     package init?(_ text: String) {
         var tokens = text.split(whereSeparator: \.isWhitespace)[...]
-        let leadingAuto = tokens.first?.lowercased() == "auto"
-        let automatic = leadingAuto || tokens.last?.lowercased() == "auto"
+        let leadingAuto = tokens.first.map { String($0).asciiLowercased == "auto" } ?? false
+        let automatic = leadingAuto || (tokens.last.map { String($0).asciiLowercased == "auto" } ?? false)
         if automatic {
             if leadingAuto { tokens.removeFirst() } else { tokens.removeLast() }
             if tokens.isEmpty {
@@ -426,8 +468,8 @@ package enum CSSAspectRatio {
             maxSplits: 1,
             omittingEmptySubsequences: false
         )
-        guard let width = cssNumber(parts[0].trimmingCharacters(in: .whitespaces)), width >= 0,
-            let height = parts.count == 2 ? cssNumber(parts[1].trimmingCharacters(in: .whitespaces)) : 1,
+        guard let width = cssNumber(parts[0].trimmingASCIIWhitespace()), width >= 0,
+            let height = parts.count == 2 ? cssNumber(parts[1].trimmingASCIIWhitespace()) : 1,
             height >= 0
         else { return nil }
         let ratio = width / height
