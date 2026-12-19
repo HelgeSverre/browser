@@ -198,7 +198,7 @@ extension JSParser {
                 }
             }
             var name = ""
-            if case .target(.identifier(let identifier)) = pattern { name = identifier }
+            if case .target(.identifier(let identifier)) = pattern { name = identifier.name }
             var initializer: JSExpression?
             if consume("=") {
                 initializer = try assignment(allowIn: allowIn)
@@ -209,6 +209,7 @@ extension JSParser {
             declarators.append(
                 JSVariableDeclarator(
                     name: name,
+                    packed: name.isEmpty ? nil : name.packedASCII,
                     pattern: name.isEmpty ? pattern : nil,
                     initializer: initializer
                 )
@@ -245,7 +246,7 @@ extension JSParser {
                     if consume("...") {
                         let name = try bindingIdentifier()
                         try declare(name)
-                        rest = .target(.identifier(name))
+                        rest = .target(identifierExpression(name))
                         guard consume("}") else { throw JSSyntaxFailure("a rest element must be last") }
                         break
                     }
@@ -269,7 +270,7 @@ extension JSParser {
                             JSPatternProperty(
                                 key: key,
                                 element: JSPatternElement(
-                                    pattern: .target(.identifier(name)),
+                                    pattern: .target(identifierExpression(name)),
                                     initializer: initializer
                                 )
                             )
@@ -281,7 +282,7 @@ extension JSParser {
             }
             let name = try bindingIdentifier()
             try declare(name)
-            return .target(.identifier(name))
+            return .target(identifierExpression(name))
         }
     }
 
@@ -290,7 +291,7 @@ extension JSParser {
         var initializer: JSExpression?
         if consume("=") {
             initializer = try assignment()
-            if case .target(.identifier(let name)) = pattern { initializer?.inferName(name) }
+            if case .target(.identifier(let identifier)) = pattern { initializer?.inferName(identifier.name) }
         }
         return JSPatternElement(pattern: pattern, initializer: initializer)
     }
@@ -346,7 +347,7 @@ extension JSParser {
 
     private func toPatternElement(_ expression: JSExpression) throws -> JSPatternElement {
         switch expression {
-        case .assignment(let target, "=", let initializer):
+        case .assignment(let target, .assign, let initializer):
             return JSPatternElement(pattern: try toPattern(target), initializer: initializer)
         case .destructure(let pattern, let initializer):
             return JSPatternElement(pattern: pattern, initializer: initializer)
@@ -478,7 +479,8 @@ extension JSParser {
                 target: target,
                 object: object,
                 body: try loopBody(),
-                iteration: iteration
+                iteration: iteration,
+                layout: head.declarations.layout
             )
         }
 
@@ -504,7 +506,7 @@ extension JSParser {
                         || (iteration == .in && kind == .var && !state.strict
                             && declarators[0].pattern == nil)
                 else { throw JSSyntaxFailure("a for-in or for-of declaration cannot have an initializer") }
-                let target = declarators[0].pattern ?? .target(.identifier(declarators[0].name))
+                let target = declarators[0].pattern ?? .target(identifierExpression(declarators[0].name))
                 let loop = try iterationLoop(iteration, kind: kind, target: target)
                 guard hasInitializer else { return loop }
                 return .block(JSBlockNode(statements: [.variable(.var, declarators), loop]))
@@ -524,8 +526,8 @@ extension JSParser {
                 if iteration != .in, startsWithLet {
                     throw JSSyntaxFailure("a for-of head cannot start with 'let'")
                 }
-                if iteration == .of, case .identifier("async") = value, !tokens[start].escaped,
-                    index == start + 1
+                if iteration == .of, case .identifier(let identifier) = value,
+                    identifier.name == "async", !tokens[start].escaped, index == start + 1
                 {
                     throw JSSyntaxFailure("a for-of head cannot start with 'async of'")
                 }
@@ -539,12 +541,18 @@ extension JSParser {
         try expect(";")
         let update = isPunctuator(")") ? nil : try expression()
         try expect(")")
+        let body = try loopBody()
+        let capturesPerIteration =
+            !perIteration.isEmpty
+            && (initializer?.createsClosure == true || test?.createsClosure == true
+                || update?.createsClosure == true || body.createsClosure)
         return .for(
             initializer: initializer,
             test: test,
             update: update,
-            body: try loopBody(),
-            perIteration: perIteration
+            body: body,
+            perIteration: perIteration,
+            capturesPerIteration: capturesPerIteration
         )
     }
 
@@ -662,7 +670,7 @@ extension JSParser {
                 }
                 cases.append(JSSwitchCase(test: test, body: body))
             }
-            return .switch(discriminant, cases, scope.declarations)
+            return .switch(discriminant, cases, scope.declarations, JSSwitchCache())
         }
     }
 }

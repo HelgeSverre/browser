@@ -157,7 +157,13 @@ extension JSInterpreter {
         var index = 0.0
         while index < length {
             try step()
-            result.append(try get(object, JSNumber.string(from: index)))
+            if let position = Int(exactly: index), position >= 0,
+                let element = try fastArrayLikeElement(object, index: position)
+            {
+                result.append(element)
+            } else {
+                result.append(try get(object, JSNumber.string(from: index)))
+            }
             index += 1
         }
         return result
@@ -641,6 +647,7 @@ extension JSInterpreter {
             }
             return
         }
+        object.materializeLazyFunctionProperties()
         object.sparsify(from: 0)
         if object.kind == .array, frozen { object.lengthWritable = false }
         for key in object.storage.keys {

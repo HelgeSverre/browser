@@ -1374,4 +1374,110 @@ struct JavaScriptTests {
         #expect(cyclic == nil)
         #expect(try context.evaluate("survivor.self === survivor").description == "true")
     }
+
+    @Test("reused call scopes, numeric switches, string classes, and stack frames keep exact semantics")
+    func hotPathSemanticBoundaries() throws {
+        let context = JSContext()
+
+        // Direct eval bindings must not leak across invocations, while let/const TDZ resets on every call.
+        #expect(
+            try context.evaluate(
+                """
+                function withEval(create) {
+                    if (create) eval('var ephemeral = 9');
+                    return typeof ephemeral;
+                }
+                function withTDZ(readEarly) {
+                    if (readEarly) {
+                        try { return value; } catch (e) { return e.name; }
+                    }
+                    let value = 4;
+                    return value;
+                }
+                [withEval(true), withEval(false), withTDZ(false), withTDZ(true)].join();
+                """
+            ).description == "number,undefined,4,ReferenceError"
+        )
+
+        // Numeric switch dispatch handles -0, NaN, type inequality, duplicate labels, and fallthrough.
+        #expect(
+            try context.evaluate(
+                """
+                function dispatch(value) {
+                    let out = '';
+                    switch (value) {
+                        case 0: out += 'zero'; break;
+                        case 1: out += 'first';
+                        case 2: out += '+two'; break;
+                        case 1: out += 'duplicate'; break;
+                        default: out += 'default';
+                    }
+                    return out;
+                }
+                [dispatch(-0), dispatch(1), dispatch(2), dispatch(NaN), dispatch('1')].join();
+                """
+            ).description == "zero,first+two,+two,default,default"
+        )
+
+        // Returned helper calls must not remain in later exception stack traces.
+        let tracked = JSContext()
+        tracked.enableSourceTracking()
+        #expect(throws: JSError.self) {
+            try tracked.evaluate(
+                """
+                function helperA() { return 1; }
+                function helperB() { return helperA(); }
+                function outer() {
+                    helperB();
+                    throw new Error('boom');
+                }
+                outer();
+                """,
+                sourceName: "trace.js"
+            )
+        }
+        let frameNames = tracked.takeExceptionDetails()?.frames.compactMap(\.functionName) ?? []
+        #expect(frameNames == ["outer"])
+
+        // ASCII, multi-byte Unicode, and unpaired surrogate strings preserve length, indexing, and equality.
+        #expect(
+            try context.evaluate(
+                """
+                const ascii = 'abc';
+                const combined = ascii + 'é';
+                const pair = '\\uD83D' + '\\uDE00';
+                const lone = '\\uD800';
+                [
+                    ascii.length,
+                    ascii.charCodeAt(2),
+                    combined.length,
+                    combined.charCodeAt(3),
+                    combined === 'abcé',
+                    pair.length,
+                    pair === '😀',
+                    lone.length,
+                    lone.charCodeAt(0) === 0xD800,
+                ].join();
+                """
+            ).description == "3,99,4,233,true,2,true,1,true"
+        )
+
+        // Fast dense array lookup and call paths fall back cleanly for Proxies and sparse holes.
+        #expect(
+            try context.evaluate(
+                """
+                const ops = [x => x + 1, x => x * 2];
+                const wrapped = new Proxy(ops, {
+                    get(target, prop, receiver) {
+                        if (prop === '0') return x => x + 10;
+                        return Reflect.get(target, prop, receiver);
+                    }
+                });
+                const sparse = [1, 2, 3];
+                delete sparse[1];
+                [ops[0](3), ops[1](3), wrapped[0](3), sparse[1] === undefined, (-2) ** 3].join();
+                """
+            ).description == "4,6,13,true,-8"
+        )
+    }
 }

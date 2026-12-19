@@ -54,6 +54,7 @@ struct LanguageSemanticsTests {
             "({ async method(value = await) {} })", "class A { async method(value = await) {} }",
             "({ async method() { await:; } })", "class A { async method() { await:; } }",
             "class A { async constructor() {} }",
+            "-2 ** 2", "+2 ** 2", "~2 ** 2", "!2 ** 2", "void 2 ** 2",
         ]
     )
     func earlyErrors(_ source: String) throws {
@@ -74,6 +75,8 @@ struct LanguageSemanticsTests {
             #"try { throw [7, 2]; } catch ([é, e\u0301]) { é - é; }"#,
             #"class C { #é = 7; #e\u0301 = 2; read() { return this.#é - this.#é; } } new C().read()"#,
             #"let x = 5; é: { e\u0301: { break é; } x = 0; } x;"#,
+            #"let veryLongAsciiBindingNameA = 7, veryLongAsciiBindingNameB = 2; veryLongAsciiBindingNameA - veryLongAsciiBindingNameB"#,
+            #"let longNonAsciiIdentifier_é = 7, longNonAsciiIdentifier_e\u0301 = 2; longNonAsciiIdentifier_\u00e9 - longNonAsciiIdentifier_é"#,
         ] {
             #expect(try JSContext().evaluate(source).description == "5", "\(source)")
         }
