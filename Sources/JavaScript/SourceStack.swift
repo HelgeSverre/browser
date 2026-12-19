@@ -26,7 +26,7 @@ package struct JSSourcePosition: Sendable {
 }
 
 package struct JSSourceFrame: Sendable {
-    package let functionName: String?
+    package var functionName: String?
     package var position: JSSourcePosition?
 }
 
@@ -41,24 +41,38 @@ package struct JSExceptionDetails: Sendable {
 final class JSSourceStack {
     var current = JSSourceFrame(functionName: nil)
     private var callers: [JSSourceFrame] = []
+    private var depth = 0
     var unwinding: [JSSourceFrame]?
     var lastException: JSExceptionDetails?
 
     func push(_ name: String?) {
-        callers.append(current)
-        current = JSSourceFrame(functionName: name)
+        if depth < callers.count {
+            swap(&current, &callers[depth])
+        } else {
+            callers.append(current)
+            current = JSSourceFrame(functionName: nil)
+        }
+        depth += 1
+        current.functionName = name
+        current.position = nil
     }
 
-    func pop() { current = callers.removeLast() }
+    func pop() {
+        depth -= 1
+        swap(&current, &callers[depth])
+        callers[depth] = JSSourceFrame(functionName: nil)
+    }
 
     var frames: [JSSourceFrame] {
         var result = [current]
-        for caller in callers.reversed() where caller.position != nil || caller.functionName != nil {
+        for caller in callers[..<depth].reversed() where caller.position != nil || caller.functionName != nil
+        {
             result.append(caller)
         }
         return result
     }
 
+    @inline(__always)
     func at<T>(_ position: JSSourcePosition, _ operation: () throws -> T) rethrows -> T {
         let saved = current.position
         current.position = position
@@ -126,6 +140,7 @@ extension JSContext {
 }
 
 extension JSInterpreter {
+    @inline(__always)
     func at<T>(_ position: JSSourcePosition?, _ operation: () throws -> T) rethrows -> T {
         guard let sourceStack, let position else { return try operation() }
         return try sourceStack.at(position, operation)

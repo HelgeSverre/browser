@@ -227,6 +227,7 @@ extension JSObject: JSReferenceHolder {
 
         graph.visit(prototype)
         graph.visit(homeObject)
+        graph.visit(lazyPrototypeBase)
         graph.visit(parameterScope)
         graph.visit(primitive)
         graph.visit(numberFormat?.boundFormat)

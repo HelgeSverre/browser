@@ -1,28 +1,55 @@
+import Foundation
+
 /// ECMAScript strings are sequences of UTF-16 code units. Keep the ordinary
-/// Swift String fast path, using raw units only for ill-formed sequences.
+/// Swift String fast path, splitting ASCII from non-ASCII in the enum tag so
+/// `JSString` (and therefore `JSValue`) stays 24 bytes wide while preserving
+/// O(1) ASCII length and indexing.
 public struct JSString: Hashable, Sendable, ExpressibleByStringLiteral, CustomStringConvertible {
     private enum Storage: Sendable {
+        case ascii(String)
         case unicode(String)
         case unpaired([UInt16])
     }
 
     private let storage: Storage
 
-    public init(_ text: String) { storage = .unicode(text) }
+    private init(storage: Storage) {
+        self.storage = storage
+    }
+
+    public init(_ text: String) {
+        var ascii = true
+        let scanned = text.utf8.withContiguousStorageIfAvailable { buffer -> Bool in
+            for byte in buffer where byte >= 128 {
+                ascii = false
+                break
+            }
+            return true
+        }
+        if scanned != true {
+            for byte in text.utf8 where byte >= 128 {
+                ascii = false
+                break
+            }
+        }
+        storage = ascii ? .ascii(text) : .unicode(text)
+    }
+
     public init(stringLiteral text: String) { self.init(text) }
 
     public init(utf16 units: some Collection<UInt16>) {
-        if let text = String(validating: units, as: UTF16.self) {
-            storage = .unicode(text)
+        let array = Array(units)
+        if let text = String(validating: array, as: UTF16.self) {
+            storage = array.allSatisfy { $0 < 128 } ? .ascii(text) : .unicode(text)
         } else {
-            storage = .unpaired(Array(units))
+            storage = .unpaired(array)
         }
     }
 
     /// Use at a scalar-string boundary. Each unpaired surrogate becomes U+FFFD.
     public var text: String {
         switch storage {
-        case .unicode(let text): text
+        case .ascii(let text), .unicode(let text): text
         case .unpaired(let units): String(decoding: units, as: UTF16.self)
         }
     }
@@ -30,77 +57,102 @@ public struct JSString: Hashable, Sendable, ExpressibleByStringLiteral, CustomSt
     public var description: String { text }
 
     public var isWellFormed: Bool {
-        if case .unicode = storage { return true }
-        return false
+        if case .unpaired = storage { return false }
+        return true
     }
 
     public var utf16: [UInt16] {
         switch storage {
-        case .unicode(let text): Array(text.utf16)
+        case .ascii(let text), .unicode(let text): Array(text.utf16)
         case .unpaired(let units): units
         }
     }
 
     /// Iterating a string by code point combines pairs and retains lone surrogates.
     var codePoints: [UInt32] {
-        if case .unicode(let text) = storage { return text.unicodeScalars.map(\.value) }
-        var points: [UInt32] = []
-        forEachRun { text in
-            points.append(contentsOf: text.unicodeScalars.lazy.map(\.value))
-        } unpaired: { unit in
-            points.append(UInt32(unit))
+        switch storage {
+        case .ascii(let text), .unicode(let text):
+            return text.unicodeScalars.map(\.value)
+        case .unpaired:
+            var points: [UInt32] = []
+            forEachRun { text in
+                points.append(contentsOf: text.unicodeScalars.lazy.map(\.value))
+            } unpaired: { unit in
+                points.append(UInt32(unit))
+            }
+            return points
         }
-        return points
     }
 
     var length: Int {
         switch storage {
+        case .ascii(let text): text.utf8.count
         case .unicode(let text): text.utf16.count
         case .unpaired(let units): units.count
         }
     }
 
     var isEmpty: Bool {
-        if case .unicode(let text) = storage { return text.isEmpty }
-        return false
+        switch storage {
+        case .ascii(let text), .unicode(let text): text.isEmpty
+        case .unpaired(let units): units.isEmpty
+        }
     }
 
     var byteCount: Int {
         switch storage {
-        case .unicode(let text): text.utf8.count
+        case .ascii(let text), .unicode(let text): text.utf8.count
         case .unpaired(let units): units.count * MemoryLayout<UInt16>.stride
         }
+    }
+
+    private static let asciiCharacters: [JSString] = (0..<128).map { code in
+        JSString(storage: .ascii(String(UnicodeScalar(UInt8(code)))))
     }
 
     func codeUnit(at index: Int) -> UInt16? {
         guard index >= 0 else { return nil }
         switch storage {
+        case .ascii(let text):
+            let bytes = text.utf8
+            guard index < bytes.count else { return nil }
+            if let byte = bytes.withContiguousStorageIfAvailable({ buffer in buffer[index] }) {
+                return UInt16(byte)
+            }
+            return UInt16(bytes[bytes.index(bytes.startIndex, offsetBy: index)])
         case .unicode(let text):
-            let units = text.utf16
-            guard let position = units.index(units.startIndex, offsetBy: index, limitedBy: units.endIndex),
-                position != units.endIndex
+            let view = text.utf16
+            guard let position = view.index(view.startIndex, offsetBy: index, limitedBy: view.endIndex),
+                position != view.endIndex
             else { return nil }
-            return units[position]
+            return view[position]
         case .unpaired(let units):
-            return index < units.count ? units[index] : nil
+            guard index < units.count else { return nil }
+            return units[index]
         }
     }
 
     func character(at index: Int) -> JSString? {
-        codeUnit(at: index).map { JSString(utf16: [$0]) }
+        guard let unit = codeUnit(at: index) else { return nil }
+        if unit < 128 { return Self.asciiCharacters[Int(unit)] }
+        return JSString(utf16: [unit])
     }
 
     /// Apply scalar algorithms to each well-formed run. A lone surrogate
     /// separates runs and survives normalization and case conversion.
     func mapUnicode(_ transform: (String) throws -> String) rethrows -> JSString {
-        if case .unicode(let text) = storage { return Self(try transform(text)) }
-        var result: [UInt16] = []
-        try forEachRun {
-            result.append(contentsOf: try transform($0).utf16)
-        } unpaired: {
-            result.append($0)
+        switch storage {
+        case .ascii(let text), .unicode(let text):
+            return Self(try transform(text))
+        case .unpaired:
+            var result: [UInt16] = []
+            try forEachRun {
+                result.append(contentsOf: try transform($0).utf16)
+            } unpaired: {
+                result.append($0)
+            }
+            return Self(utf16: result)
         }
-        return Self(utf16: result)
     }
 
     func forEachRun(
@@ -150,12 +202,17 @@ public struct JSString: Hashable, Sendable, ExpressibleByStringLiteral, CustomSt
         }
 
         mutating func append(contentsOf string: JSString) {
-            if units == nil, case .unicode(let text) = string.storage {
-                scalars.append(contentsOf: text.unicodeScalars)
-            } else {
-                useCodeUnits()
-                units?.append(contentsOf: string.utf16)
+            if units == nil {
+                switch string.storage {
+                case .ascii(let text), .unicode(let text):
+                    scalars.append(contentsOf: text.unicodeScalars)
+                    return
+                case .unpaired:
+                    break
+                }
             }
+            useCodeUnits()
+            units?.append(contentsOf: string.utf16)
         }
 
         private mutating func useCodeUnits() {
@@ -176,25 +233,52 @@ public struct JSString: Hashable, Sendable, ExpressibleByStringLiteral, CustomSt
     }
 
     static func + (left: Self, right: Self) -> Self {
-        if case .unicode(let a) = left.storage, case .unicode(let b) = right.storage {
-            return Self(a + b)
+        switch (left.storage, right.storage) {
+        case (.ascii(let a), .ascii(let b)):
+            return Self(storage: .ascii(a + b))
+        case (.ascii(let a), .unicode(let b)),
+            (.unicode(let a), .ascii(let b)),
+            (.unicode(let a), .unicode(let b)):
+            return Self(storage: .unicode(a + b))
+        default:
+            // Concatenation may join a trailing high and a leading low surrogate.
+            return Self(utf16: left.utf16 + right.utf16)
         }
-        // Concatenation may join a trailing high and a leading low surrogate.
-        return Self(utf16: left.utf16 + right.utf16)
+    }
+
+    private static func utf8Equal(_ a: String, _ b: String) -> Bool {
+        let aBytes = a.utf8
+        let bBytes = b.utf8
+        let count = aBytes.count
+        guard count == bBytes.count else { return false }
+        if count == 0 { return true }
+        if let result = aBytes.withContiguousStorageIfAvailable({ left in
+            bBytes.withContiguousStorageIfAvailable { right in
+                memcmp(left.baseAddress!, right.baseAddress!, count) == 0
+            }
+        }), let equal = result {
+            return equal
+        }
+        return aBytes.elementsEqual(bBytes)
     }
 
     public static func == (lhs: Self, rhs: Self) -> Bool {
         switch (lhs.storage, rhs.storage) {
-        case (.unicode(let a), .unicode(let b)): a.utf8.elementsEqual(b.utf8)
-        case (.unpaired(let a), .unpaired(let b)): a == b
-        default: false
+        case (.ascii(let a), .ascii(let b)), (.unicode(let a), .unicode(let b)):
+            return utf8Equal(a, b)
+        case (.unpaired(let a), .unpaired(let b)):
+            return a == b
+        default:
+            return false
         }
     }
 
     public func hash(into hasher: inout Hasher) {
         switch storage {
-        case .unicode(var text): text.withUTF8 { hasher.combine(bytes: UnsafeRawBufferPointer($0)) }
-        case .unpaired(let units): units.withUnsafeBytes { hasher.combine(bytes: $0) }
+        case .ascii(var text), .unicode(var text):
+            text.withUTF8 { hasher.combine(bytes: UnsafeRawBufferPointer($0)) }
+        case .unpaired(let units):
+            units.withUnsafeBytes { hasher.combine(bytes: $0) }
         }
     }
 }
@@ -203,5 +287,19 @@ extension Dictionary where Key == JSString {
     subscript(_ name: String) -> Value? {
         get { self[JSString(name)] }
         set { self[JSString(name)] = newValue }
+    }
+}
+
+extension JSString: FastStringKey {
+    @inline(__always)
+    var packedASCII: PackedASCII? {
+        switch storage {
+        case .ascii(let text): return text.packedASCII
+        case .unicode, .unpaired: return nil
+        }
+    }
+
+    static func unpackPackedASCII(_ packed: PackedASCII) -> JSString {
+        JSString(storage: .ascii(String.unpackPackedASCII(packed)))
     }
 }

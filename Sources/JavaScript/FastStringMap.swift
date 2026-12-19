@@ -1,0 +1,809 @@
+import Foundation
+
+/// A packed ASCII key for the engine's short identifier and property names.
+/// It avoids retaining a Swift String and hashing its bytes on every lookup.
+struct PackedASCII {
+    var word0: UInt64 = 0
+    var word1: UInt64 = 0
+    var length: UInt8 = 0
+    /// 0 empty, 1 occupied, 2 tombstone.
+    var state: UInt8 = 0
+
+    @inline(__always)
+    var hash: Int {
+        var value = word0 ^ (word1 &* 0x9e37_79b9_7f4a_7c15) ^ (UInt64(length) &* 0xbf58_476d_1ce4_e5b9)
+        value ^= value >> 33
+        value &*= 0xff51_afd7_ed55_8ccd
+        value ^= value >> 33
+        return Int(truncatingIfNeeded: value)
+    }
+}
+
+protocol FastStringKey: Hashable {
+    var packedASCII: PackedASCII? { get }
+    static func unpackPackedASCII(_ packed: PackedASCII) -> Self
+}
+
+protocol FastMapStoredValue {
+    static var fastMapEmpty: Self { get }
+}
+
+extension PackedASCII {
+    /// Canonical decimal spelling of a non-negative integer index without allocating a string.
+    @inline(__always)
+    static func integer(_ value: Int) -> PackedASCII? {
+        guard value >= 0 else { return nil }
+        var temp = value
+        var digits = 1
+        while temp >= 10 {
+            temp /= 10
+            digits += 1
+        }
+        guard digits <= 16 else { return nil }
+        var word0: UInt64 = 0
+        var word1: UInt64 = 0
+        temp = value
+        var position = digits - 1
+        while true {
+            let digit = UInt64(temp % 10 + 48)
+            if position < 8 {
+                word0 |= digit << UInt64(position * 8)
+            } else {
+                word1 |= digit << UInt64((position - 8) * 8)
+            }
+            if position == 0 { break }
+            position -= 1
+            temp /= 10
+        }
+        return PackedASCII(word0: word0, word1: word1, length: UInt8(digits), state: 1)
+    }
+
+    static let length: PackedASCII = "length".packedASCII!
+}
+
+extension String: FastStringKey {
+    @inline(__always)
+    var packedASCII: PackedASCII? {
+        let utf8 = self.utf8
+        let count = utf8.count
+        guard count > 0, count <= 16 else { return nil }
+        var word0: UInt64 = 0
+        var word1: UInt64 = 0
+        var contiguous = false
+        utf8.withContiguousStorageIfAvailable { buffer in
+            contiguous = true
+            let base = UnsafeRawPointer(buffer.baseAddress!)
+            if count >= 8 {
+                word0 = UInt64(littleEndian: base.loadUnaligned(as: UInt64.self))
+                let remaining = count - 8
+                if remaining == 8 {
+                    word1 = UInt64(littleEndian: base.loadUnaligned(fromByteOffset: 8, as: UInt64.self))
+                } else if remaining > 0 {
+                    let offset = base.advanced(by: 8)
+                    var value: UInt64 = 0
+                    if remaining >= 4 {
+                        value = UInt64(UInt32(littleEndian: offset.loadUnaligned(as: UInt32.self)))
+                        if remaining > 4 {
+                            for index in 4..<remaining {
+                                value |= UInt64(buffer[8 + index]) << UInt64(index &* 8)
+                            }
+                        }
+                    } else {
+                        for index in 0..<remaining {
+                            value |= UInt64(buffer[8 + index]) << UInt64(index &* 8)
+                        }
+                    }
+                    word1 = value
+                }
+            } else if count >= 4 {
+                word0 = UInt64(UInt32(littleEndian: base.loadUnaligned(as: UInt32.self)))
+                for index in 4..<count {
+                    word0 |= UInt64(buffer[index]) << UInt64(index &* 8)
+                }
+            } else {
+                for index in 0..<count {
+                    word0 |= UInt64(buffer[index]) << UInt64(index &* 8)
+                }
+            }
+        }
+        if !contiguous {
+            var index = 0
+            for byte in utf8 {
+                guard byte < 128 else { return nil }
+                if index < 8 {
+                    word0 |= UInt64(byte) << UInt64(index &* 8)
+                } else {
+                    word1 |= UInt64(byte) << UInt64((index - 8) &* 8)
+                }
+                index += 1
+            }
+        }
+        guard (word0 & 0x8080_8080_8080_8080) == 0, (word1 & 0x8080_8080_8080_8080) == 0 else {
+            return nil
+        }
+        return PackedASCII(word0: word0, word1: word1, length: UInt8(count), state: 1)
+    }
+
+    static func unpackPackedASCII(_ packed: PackedASCII) -> String {
+        var bytes: [UInt8] = []
+        bytes.reserveCapacity(Int(packed.length))
+        for index in 0..<Int(packed.length) {
+            if index < 8 {
+                bytes.append(UInt8(truncatingIfNeeded: packed.word0 >> UInt64(index &* 8)))
+            } else {
+                bytes.append(UInt8(truncatingIfNeeded: packed.word1 >> UInt64((index - 8) &* 8)))
+            }
+        }
+        return String(decoding: bytes, as: UTF8.self)
+    }
+}
+
+/// A copy-on-write string map with inline storage for short ASCII keys and a
+/// dictionary fallback for longer or non-ASCII keys.
+struct FastStringMap<Key: FastStringKey, Value: FastMapStoredValue>: ExpressibleByDictionaryLiteral {
+    private var slots: [PackedASCII] = []
+    private var slotValues: [Value] = []
+    private var long: [Key: Value] = [:]
+    private var shortCount = 0
+    private var tombstoneCount = 0
+
+    init() {}
+
+    init(dictionaryLiteral elements: (Key, Value)...) {
+        self.init()
+        for (key, value) in elements { self[key] = value }
+    }
+
+    var count: Int { shortCount + long.count }
+    var isEmpty: Bool { shortCount == 0 && long.isEmpty }
+
+    @inline(__always)
+    private func find(_ packed: PackedASCII) -> Int? {
+        guard !slots.isEmpty else { return nil }
+        let mask = slots.count - 1
+        var index = packed.hash & mask
+        while true {
+            let slot = slots[index]
+            if slot.state == 0 { return nil }
+            if slot.state == 1, slot.length == packed.length, slot.word0 == packed.word0,
+                slot.word1 == packed.word1
+            {
+                return index
+            }
+            index = (index + 1) & mask
+        }
+    }
+
+    @inline(__always)
+    func lookupPacked(_ packed: PackedASCII) -> Value? {
+        guard let index = find(packed) else { return nil }
+        return slotValues[index]
+    }
+
+    private mutating func rehash(to capacity: Int) {
+        let oldSlots = slots
+        let oldValues = slotValues
+        slots = Array(repeating: PackedASCII(), count: capacity)
+        slotValues = Array(repeating: .fastMapEmpty, count: capacity)
+        shortCount = 0
+        tombstoneCount = 0
+        for index in oldSlots.indices where oldSlots[index].state == 1 {
+            insertShort(oldSlots[index], oldValues[index])
+        }
+    }
+
+    private mutating func insertShort(_ packed: PackedASCII, _ value: Value) {
+        let mask = slots.count - 1
+        var index = packed.hash & mask
+        var firstTombstone = -1
+        while true {
+            let slot = slots[index]
+            if slot.state == 0 {
+                let target = firstTombstone >= 0 ? firstTombstone : index
+                if firstTombstone >= 0 { tombstoneCount -= 1 }
+                var stored = packed
+                stored.state = 1
+                slots[target] = stored
+                slotValues[target] = value
+                shortCount += 1
+                return
+            }
+            if slot.state == 2 {
+                if firstTombstone < 0 { firstTombstone = index }
+            } else if slot.length == packed.length, slot.word0 == packed.word0, slot.word1 == packed.word1 {
+                slotValues[index] = value
+                return
+            }
+            index = (index + 1) & mask
+        }
+    }
+
+    mutating func setPacked(_ packed: PackedASCII, _ value: Value?) {
+        if let index = find(packed) {
+            if let value {
+                slotValues[index] = value
+            } else {
+                slots[index].state = 2
+                slotValues[index] = .fastMapEmpty
+                shortCount -= 1
+                tombstoneCount += 1
+            }
+            return
+        }
+        guard let value else { return }
+        if slots.isEmpty {
+            rehash(to: 8)
+        } else if (shortCount + tombstoneCount + 1) * 10 >= slots.count * 7 {
+            if (shortCount + 1) * 2 > slots.count {
+                var capacity = slots.count << 1
+                while capacity * 7 < (shortCount + 1) * 20 { capacity <<= 1 }
+                rehash(to: capacity)
+            } else {
+                rehash(to: slots.count)
+            }
+        }
+        insertShort(packed, value)
+    }
+
+    @inline(__always)
+    subscript(key: Key) -> Value? {
+        get {
+            if let packed = key.packedASCII { return lookupPacked(packed) }
+            return long[key]
+        }
+        set {
+            if let packed = key.packedASCII {
+                setPacked(packed, newValue)
+            } else if let newValue {
+                long[key] = newValue
+            } else {
+                long.removeValue(forKey: key)
+            }
+        }
+    }
+
+    /// Mutates an existing value in place. Returns false when the key is absent.
+    @inline(__always)
+    mutating func withValue(_ key: Key, _ body: (inout Value) throws -> Void) rethrows -> Bool {
+        if let packed = key.packedASCII {
+            guard let index = find(packed) else { return false }
+            try slotValues.withUnsafeMutableBufferPointer { buffer in
+                try body(&buffer[index])
+            }
+            return true
+        }
+        guard var value = long[key] else { return false }
+        try body(&value)
+        long[key] = value
+        return true
+    }
+
+    /// Reads a stored value in place without copying the containing struct.
+    @inline(__always)
+    func withValueRead<T>(_ key: Key, _ body: (UnsafePointer<Value>) throws -> T) rethrows -> T? {
+        if let packed = key.packedASCII {
+            guard let index = find(packed) else { return nil }
+            return try slotValues.withUnsafeBufferPointer { buffer in
+                try body(buffer.baseAddress!.advanced(by: index))
+            }
+        }
+        guard var value = long[key] else { return nil }
+        return try withUnsafePointer(to: &value) { try body($0) }
+    }
+
+    /// Reads or mutates a stored value in place and returns a result, without
+    /// copying the containing struct. Returns nil when the key is absent.
+    @inline(__always)
+    mutating func withValueResult<T>(_ key: Key, _ body: (inout Value) throws -> T) rethrows -> T? {
+        if let packed = key.packedASCII {
+            guard let index = find(packed) else { return nil }
+            return try slotValues.withUnsafeMutableBufferPointer { buffer in
+                try body(&buffer[index])
+            }
+        }
+        guard var value = long[key] else { return nil }
+        let result = try body(&value)
+        long[key] = value
+        return result
+    }
+
+    @inline(__always)
+    func withValueRead<T>(packed: PackedASCII, _ body: (UnsafePointer<Value>) throws -> T) rethrows -> T? {
+        guard let index = find(packed) else { return nil }
+        return try slotValues.withUnsafeBufferPointer { buffer in
+            try body(buffer.baseAddress!.advanced(by: index))
+        }
+    }
+
+    @inline(__always)
+    func containsPacked(_ packed: PackedASCII) -> Bool { find(packed) != nil }
+
+    @inline(__always)
+    mutating func withValueResult<T>(packed: PackedASCII, _ body: (inout Value) throws -> T) rethrows -> T? {
+        guard let index = find(packed) else { return nil }
+        return try slotValues.withUnsafeMutableBufferPointer { buffer in
+            try body(&buffer[index])
+        }
+    }
+
+    @inline(__always)
+    func containsKey(_ key: Key) -> Bool {
+        if let packed = key.packedASCII { return find(packed) != nil }
+        return long.index(forKey: key) != nil
+    }
+
+    mutating func removeAll(keepingCapacity: Bool) {
+        if keepingCapacity, !slots.isEmpty {
+            for index in slots.indices { slots[index].state = 0 }
+            for index in slotValues.indices { slotValues[index] = .fastMapEmpty }
+            long.removeAll(keepingCapacity: true)
+        } else {
+            slots = []
+            slotValues = []
+            long = [:]
+        }
+        shortCount = 0
+        tombstoneCount = 0
+    }
+
+    mutating func reserveCapacity(_ minimum: Int) {
+        guard minimum > 0 else { return }
+        var capacity = max(slots.count, 8)
+        while capacity * 7 < minimum * 10 { capacity <<= 1 }
+        if slots.isEmpty || capacity > slots.count {
+            rehash(to: capacity)
+        }
+    }
+
+    mutating func claimStorage() {
+        slots.claimStorage()
+        slotValues.claimStorage()
+        long.claimStorage()
+    }
+
+    var keys: [Key] {
+        var result: [Key] = []
+        result.reserveCapacity(count)
+        for index in slots.indices where slots[index].state == 1 {
+            result.append(Key.unpackPackedASCII(slots[index]))
+        }
+        result.append(contentsOf: long.keys)
+        return result
+    }
+
+    var values: [Value] {
+        var result: [Value] = []
+        result.reserveCapacity(count)
+        for index in slots.indices where slots[index].state == 1 {
+            result.append(slotValues[index])
+        }
+        result.append(contentsOf: long.values)
+        return result
+    }
+
+    var entries: [(key: Key, value: Value)] {
+        var result: [(key: Key, value: Value)] = []
+        result.reserveCapacity(count)
+        for index in slots.indices where slots[index].state == 1 {
+            result.append((Key.unpackPackedASCII(slots[index]), slotValues[index]))
+        }
+        result.append(contentsOf: long)
+        return result
+    }
+
+    @inline(__always)
+    func allSatisfy(_ predicate: (UnsafePointer<Value>) -> Bool) -> Bool {
+        for index in slots.indices where slots[index].state == 1 {
+            let satisfied = slotValues.withUnsafeBufferPointer { buffer in
+                predicate(buffer.baseAddress!.advanced(by: index))
+            }
+            if !satisfied { return false }
+        }
+        for value in long.values {
+            var copy = value
+            if !withUnsafePointer(to: &copy, predicate) { return false }
+        }
+        return true
+    }
+
+    func forEachEntry(_ body: (Key, Value) throws -> Void) rethrows {
+        for index in slots.indices where slots[index].state == 1 {
+            try body(Key.unpackPackedASCII(slots[index]), slotValues[index])
+        }
+        for (key, value) in long {
+            try body(key, value)
+        }
+    }
+}
+
+extension FastStringMap where Value == JSProperty {
+    @inline(__always)
+    func hasOnlyPrimitiveData() -> Bool {
+        allSatisfy { pointer in
+            guard case .data(let value) = pointer.pointee.slot else { return false }
+            if case .object = value { return false }
+            return true
+        }
+    }
+}
+
+extension FastStringMap where Key == JSString, Value == JSScope.Binding {
+    @inline(__always)
+    private static func key(for identifier: JSIdentifier) -> JSString {
+        identifier.longKey ?? JSString(identifier.name)
+    }
+
+    /// Moves a value into an existing or new binding slot without copying the
+    /// value, leaving the slot's previous value in `value` for the caller to release.
+    @inline(__always)
+    mutating func bindValue(named identifier: JSIdentifier, _ value: inout JSValue) {
+        if let packed = identifier.packed {
+            if let index = find(packed) {
+                slotValues.withUnsafeMutableBufferPointer { buffer in
+                    swap(&buffer[index].value, &value)
+                }
+                return
+            }
+            setPacked(packed, .fastMapEmpty)
+            if let index = find(packed) {
+                slotValues.withUnsafeMutableBufferPointer { buffer in
+                    swap(&buffer[index].value, &value)
+                }
+            }
+            return
+        }
+        let key = Self.key(for: identifier)
+        var binding = long[key] ?? .fastMapEmpty
+        swap(&binding.value, &value)
+        long[key] = binding
+    }
+
+    @inline(__always)
+    mutating func bindValue(packed: PackedASCII?, name: String, _ value: inout JSValue) {
+        if let packed {
+            if let index = find(packed) {
+                slotValues.withUnsafeMutableBufferPointer { buffer in
+                    swap(&buffer[index].value, &value)
+                }
+                return
+            }
+            setPacked(packed, .fastMapEmpty)
+            if let index = find(packed) {
+                slotValues.withUnsafeMutableBufferPointer { buffer in
+                    swap(&buffer[index].value, &value)
+                }
+            }
+            return
+        }
+        bindValue(named: name, &value)
+    }
+
+    @inline(__always)
+    mutating func bindValue(named name: String, _ value: inout JSValue) {
+        var binding = self[name] ?? .fastMapEmpty
+        swap(&binding.value, &value)
+        self[name] = binding
+    }
+
+    @inline(__always)
+    mutating func bindLexical(
+        packed: PackedASCII?,
+        name: String,
+        mutable: Bool,
+        _ value: inout JSValue
+    ) {
+        bindValue(packed: packed, name: name, &value)
+        if let packed, let index = find(packed) {
+            slotValues.withUnsafeMutableBufferPointer { buffer in
+                buffer[index].initialized = true
+                buffer[index].mutable = mutable
+                buffer[index].throwsOnAssignment = true
+                buffer[index].lexical = true
+                buffer[index].deletable = false
+                buffer[index].imported = nil
+            }
+        } else {
+            var binding = self[name] ?? .fastMapEmpty
+            binding.initialized = true
+            binding.mutable = mutable
+            binding.throwsOnAssignment = true
+            binding.lexical = true
+            binding.deletable = false
+            binding.imported = nil
+            self[name] = binding
+        }
+    }
+
+    @inline(__always)
+    func lookupBinding(named name: String) -> JSBindingLookup {
+        if let packed = name.packedASCII {
+            guard let index = find(packed) else { return .missing }
+            return slotValues.withUnsafeBufferPointer { buffer in
+                Self.inspectBindingLookup(buffer.baseAddress!.advanced(by: index))
+            }
+        }
+        guard var binding = long[JSString(name)] else { return .missing }
+        return Self.inspectBindingLookup(&binding)
+    }
+
+    @inline(__always)
+    private static func inspectBindingLookup(_ binding: UnsafePointer<JSScope.Binding>) -> JSBindingLookup {
+        if binding.pointee.imported != nil { return .imported }
+        guard binding.pointee.initialized else { return .uninitialized }
+        return .value(binding.pointee.value)
+    }
+
+    @inline(__always)
+    private static func inspectBindingLookup(_ binding: inout JSScope.Binding) -> JSBindingLookup {
+        if binding.imported != nil { return .imported }
+        guard binding.initialized else { return .uninitialized }
+        return .value(binding.value)
+    }
+
+    @inline(__always)
+    func lookupBinding(named identifier: JSIdentifier) -> JSBindingLookup {
+        if let packed = identifier.packed {
+            guard let index = find(packed) else { return .missing }
+            return slotValues.withUnsafeBufferPointer { buffer in
+                Self.inspectBindingLookup(buffer.baseAddress!.advanced(by: index))
+            }
+        }
+        guard var binding = long[Self.key(for: identifier)] else { return .missing }
+        return Self.inspectBindingLookup(&binding)
+    }
+
+    @inline(__always)
+    func cachedValue(slot: Int, expecting packed: PackedASCII) -> JSValue? {
+        guard slot >= 0, slot < slots.count else { return nil }
+        let entry = slots[slot]
+        guard entry.state == 1, entry.length == packed.length, entry.word0 == packed.word0,
+            entry.word1 == packed.word1
+        else { return nil }
+        return slotValues.withUnsafeBufferPointer { buffer -> JSValue? in
+            Self.readCachedBinding(buffer.baseAddress!.advanced(by: slot))
+        } ?? nil
+    }
+
+    @inline(__always)
+    private static func readCachedBinding(_ binding: UnsafePointer<JSScope.Binding>) -> JSValue? {
+        guard binding.pointee.imported == nil, binding.pointee.initialized else { return nil }
+        return binding.pointee.value
+    }
+
+    @inline(__always)
+    func withCachedBinding<T>(
+        slot: Int,
+        expecting packed: PackedASCII,
+        _ body: (UnsafePointer<JSScope.Binding>) -> T
+    ) -> T? {
+        guard slot >= 0, slot < slots.count else { return nil }
+        let entry = slots[slot]
+        guard entry.state == 1, entry.length == packed.length, entry.word0 == packed.word0,
+            entry.word1 == packed.word1
+        else { return nil }
+        return slotValues.withUnsafeBufferPointer { buffer -> T? in
+            let binding = buffer.baseAddress!.advanced(by: slot)
+            guard binding.pointee.imported == nil, binding.pointee.initialized else { return nil }
+            return body(binding)
+        } ?? nil
+    }
+
+    @inline(__always)
+    mutating func writeCachedValue(slot: Int, expecting packed: PackedASCII, _ value: JSValue) -> Bool {
+        guard slot >= 0, slot < slots.count else { return false }
+        let entry = slots[slot]
+        guard entry.state == 1, entry.length == packed.length, entry.word0 == packed.word0,
+            entry.word1 == packed.word1
+        else { return false }
+        var accepted = false
+        slotValues.withUnsafeMutableBufferPointer { buffer in
+            accepted = Self.writeCachedBinding(&buffer[slot], value)
+        }
+        return accepted
+    }
+
+    @inline(__always)
+    private static func writeCachedBinding(_ binding: inout JSScope.Binding, _ value: JSValue) -> Bool {
+        guard binding.imported == nil, binding.initialized, binding.mutable else { return false }
+        binding.value = value
+        return true
+    }
+
+    @inline(__always)
+    mutating func incrementCachedValue(
+        slot: Int,
+        expecting packed: PackedASCII,
+        delta: Double,
+        prefix: Bool
+    ) -> JSValue? {
+        guard slot >= 0, slot < slots.count else { return nil }
+        let entry = slots[slot]
+        guard entry.state == 1, entry.length == packed.length, entry.word0 == packed.word0,
+            entry.word1 == packed.word1
+        else { return nil }
+        return slotValues.withUnsafeMutableBufferPointer { buffer -> JSValue? in
+            Self.incrementCachedBinding(&buffer[slot], delta: delta, prefix: prefix)
+        } ?? nil
+    }
+
+    @inline(__always)
+    private static func incrementCachedBinding(
+        _ binding: inout JSScope.Binding,
+        delta: Double,
+        prefix: Bool
+    ) -> JSValue? {
+        guard binding.imported == nil, binding.initialized, binding.mutable,
+            case .number(let old) = binding.value
+        else { return nil }
+        let newValue = JSValue.number(old + delta)
+        binding.value = newValue
+        return prefix ? newValue : .number(old)
+    }
+
+    @inline(__always)
+    func lookupBinding(named identifier: JSIdentifier, slot: Int) -> JSBindingLookup {
+        guard let packed = identifier.packed, slot >= 0, slot < slots.count else { return .missing }
+        let entry = slots[slot]
+        guard entry.state == 1, entry.length == packed.length, entry.word0 == packed.word0,
+            entry.word1 == packed.word1
+        else { return .missing }
+        return slotValues.withUnsafeBufferPointer { buffer in
+            Self.inspectBindingLookup(buffer.baseAddress!.advanced(by: slot))
+        }
+    }
+
+    @inline(__always)
+    func hasBinding(named identifier: JSIdentifier, slot: Int) -> Bool {
+        guard let packed = identifier.packed, slot >= 0, slot < slots.count else { return false }
+        let entry = slots[slot]
+        return entry.state == 1 && entry.length == packed.length && entry.word0 == packed.word0
+            && entry.word1 == packed.word1
+    }
+
+    @inline(__always)
+    func lookupBindingAndSlot(named identifier: JSIdentifier) -> (JSBindingLookup, Int) {
+        if let packed = identifier.packed {
+            guard let index = find(packed) else { return (.missing, -1) }
+            let lookup = slotValues.withUnsafeBufferPointer { buffer in
+                Self.inspectBindingLookup(buffer.baseAddress!.advanced(by: index))
+            }
+            return (lookup, index)
+        }
+        return (lookupBinding(named: identifier), -1)
+    }
+
+    @inline(__always)
+    func containsBindingAndSlot(named identifier: JSIdentifier) -> (Bool, Int) {
+        if let packed = identifier.packed {
+            guard let index = find(packed) else { return (false, -1) }
+            return (true, index)
+        }
+        return (containsBinding(named: identifier), -1)
+    }
+
+    @inline(__always)
+    func containsBinding(named name: String) -> Bool {
+        if let packed = name.packedASCII { return find(packed) != nil }
+        return long.index(forKey: JSString(name)) != nil
+    }
+
+    @inline(__always)
+    mutating func withValue(packed: PackedASCII, _ body: (inout JSScope.Binding) throws -> Void) rethrows
+        -> Bool
+    {
+        guard let index = find(packed) else { return false }
+        try slotValues.withUnsafeMutableBufferPointer { buffer in
+            try body(&buffer[index])
+        }
+        return true
+    }
+
+    @inline(__always)
+    mutating func setBinding(packed: PackedASCII?, name: String, _ binding: JSScope.Binding?) {
+        if let packed {
+            setPacked(packed, binding)
+        } else {
+            self[name] = binding
+        }
+    }
+
+    @inline(__always)
+    subscript(_ identifier: JSIdentifier) -> JSScope.Binding? {
+        get {
+            if let packed = identifier.packed { return lookupPacked(packed) }
+            return long[Self.key(for: identifier)]
+        }
+        set {
+            if let packed = identifier.packed {
+                setPacked(packed, newValue)
+            } else {
+                long[Self.key(for: identifier)] = newValue
+            }
+        }
+    }
+
+    @inline(__always)
+    func containsBinding(named identifier: JSIdentifier) -> Bool {
+        if let packed = identifier.packed { return find(packed) != nil }
+        return long.index(forKey: Self.key(for: identifier)) != nil
+    }
+
+    @inline(__always)
+    mutating func withValue(named identifier: JSIdentifier, _ body: (inout JSScope.Binding) throws -> Void)
+        rethrows -> Bool
+    {
+        if let packed = identifier.packed {
+            guard let index = find(packed) else { return false }
+            try slotValues.withUnsafeMutableBufferPointer { buffer in
+                try body(&buffer[index])
+            }
+            return true
+        }
+        let key = Self.key(for: identifier)
+        guard var value = long[key] else { return false }
+        try body(&value)
+        long[key] = value
+        return true
+    }
+
+    /// Resets existing bindings to the default var state while preserving the
+    /// table's keys and capacity for the next call.
+    mutating func resetBindingValues() {
+        slots.withUnsafeBufferPointer { slotBuffer in
+            slotValues.withUnsafeMutableBufferPointer { valueBuffer in
+                for index in slotBuffer.indices where slotBuffer[index].state == 1 {
+                    valueBuffer[index] = .fastMapEmpty
+                }
+            }
+        }
+        for key in long.keys {
+            long[key] = .fastMapEmpty
+        }
+    }
+}
+
+extension FastStringMap where Key == JSString {
+    @inline(__always)
+    func withValueRead<T>(_ name: String, _ body: (UnsafePointer<Value>) throws -> T) rethrows -> T? {
+        if let packed = name.packedASCII {
+            guard let index = find(packed) else { return nil }
+            return try slotValues.withUnsafeBufferPointer { buffer in
+                try body(buffer.baseAddress!.advanced(by: index))
+            }
+        }
+        guard var value = long[JSString(name)] else { return nil }
+        return try withUnsafePointer(to: &value) { try body($0) }
+    }
+
+    @inline(__always)
+    mutating func withValueResult<T>(_ name: String, _ body: (inout Value) throws -> T) rethrows -> T? {
+        if let packed = name.packedASCII {
+            guard let index = find(packed) else { return nil }
+            return try slotValues.withUnsafeMutableBufferPointer { buffer in
+                try body(&buffer[index])
+            }
+        }
+        let key = JSString(name)
+        guard var value = long[key] else { return nil }
+        let result = try body(&value)
+        long[key] = value
+        return result
+    }
+
+    @inline(__always)
+    subscript(_ name: String) -> Value? {
+        get {
+            if let packed = name.packedASCII { return lookupPacked(packed) }
+            return long[JSString(name)]
+        }
+        set {
+            if let packed = name.packedASCII {
+                setPacked(packed, newValue)
+            } else if let newValue {
+                long[JSString(name)] = newValue
+            } else {
+                long.removeValue(forKey: JSString(name))
+            }
+        }
+    }
+}
