@@ -2,11 +2,67 @@ extension Node {
     package var isText: Bool { tag == "#text" || tag == "#cdata-section" }
     package var isCharacterData: Bool { isText || tag == "#comment" || tag == "#processing-instruction" }
 
+    /// DOM §4.10 replace data: updates character data and adjusts live ranges
+    /// at the exact offset rather than resetting offsets from 0.
+    package func replaceData(offset: Int, count: Int, with replacement: DOMString) {
+        let length = domData.utf16Count
+        let clampedOffset = min(max(0, offset), length)
+        let clampedCount = min(max(0, count), length - clampedOffset)
+        suppressesRangeDataNotification = true
+        domData = domData.replacing(clampedOffset..<(clampedOffset + clampedCount), with: replacement)
+        suppressesRangeDataNotification = false
+        notifyRangesDidReplaceData(
+            offset: clampedOffset,
+            count: clampedCount,
+            replacementLength: replacement.utf16Count
+        )
+    }
+
     package func appendData(_ text: DOMString) {
-        var result = DOMString.Builder()
-        result.append(domData)
-        result.append(text)
-        domData = result.value
+        replaceData(offset: domData.utf16Count, count: 0, with: text)
+    }
+
+    /// DOM §4.11 splitText: splits a Text node at `offset` and updates live ranges.
+    package func splitText(
+        offset: Int,
+        insertIntoParent: ((Node, Node, Node?) throws -> Void)? = nil
+    ) throws -> Node {
+        let length = domData.utf16Count
+        guard offset >= 0, offset <= length else { throw DOMRangeError.indexSize }
+        let count = length - offset
+        let newData = domData.substring(offset..<length)
+        let tail = Node(tag: "#text", domData: newData)
+        tail.ownerDocument = ownerDocument
+        if let parent = parent {
+            let originalIndex = childIndex() ?? 0
+            let next = nextSibling
+            if let insertIntoParent {
+                try insertIntoParent(tail, parent, next)
+            } else {
+                try parent.insertChildren([tail], at: .before(next))
+            }
+            if DOMRange.hasLiveRanges {
+                var seen = Set<ObjectIdentifier>()
+                var affected: [DOMRange] = []
+                for (id, reg) in rangeRegistrations {
+                    if let range = reg.range, seen.insert(id).inserted { affected.append(range) }
+                }
+                for (id, reg) in parent.rangeRegistrations {
+                    if let range = reg.range, seen.insert(id).inserted { affected.append(range) }
+                }
+                for range in affected {
+                    range.didSplitText(
+                        original: self,
+                        tail: tail,
+                        at: offset,
+                        parent: parent,
+                        originalIndex: originalIndex
+                    )
+                }
+            }
+        }
+        replaceData(offset: offset, count: count, with: "")
+        return tail
     }
 
     package var wholeText: DOMString {
@@ -43,7 +99,28 @@ extension Node {
                     pending.append((parent, index + 1))
                     continue
                 }
-                parent.children[index - 1].appendData(node.domData)
+                let target = parent.children[index - 1]
+                let shift = target.domData.utf16Count
+                target.appendData(node.domData)
+                if DOMRange.hasLiveRanges {
+                    var seen = Set<ObjectIdentifier>()
+                    var affected: [DOMRange] = []
+                    for (id, reg) in node.rangeRegistrations {
+                        if let range = reg.range, seen.insert(id).inserted { affected.append(range) }
+                    }
+                    for (id, reg) in parent.rangeRegistrations {
+                        if let range = reg.range, seen.insert(id).inserted { affected.append(range) }
+                    }
+                    for range in affected {
+                        range.didNormalizeMerge(
+                            mergedNode: node,
+                            into: target,
+                            offsetShift: shift,
+                            parent: parent,
+                            mergedIndex: index
+                        )
+                    }
+                }
             }
             parent.remove(node)
             changed = true

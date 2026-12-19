@@ -1621,4 +1621,69 @@ struct ViewportTests {
         #expect(scroller.isHidden)
         #expect(final.links.first?.rect.minY == previous.rect.minY)
     }
+
+    @Test func clickingCopyButtonsWritesToViewportClipboardBackend() async throws {
+        _ = NSApplication.shared
+        let clipboard = ClipboardBackend()
+        let viewport = Viewport(frame: NSRect(x: 0, y: 0, width: 400, height: 240), clipboard: clipboard)
+        let window = NSWindow(
+            contentRect: viewport.frame,
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.contentView = viewport
+        defer {
+            viewport.stop()
+            window.close()
+        }
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("copy.html")
+        try """
+        <style>button { display: block; width: 120px; height: 32px; margin: 8px; }</style>
+        <button id=async-copy>Async Copy</button>
+        <button id=range-copy>Range Copy</button>
+        <script>
+          document.getElementById("async-copy").addEventListener("click", async () => {
+            await navigator.clipboard.writeText("via-async");
+            document.title = "async-ok";
+          });
+          document.getElementById("range-copy").addEventListener("click", () => {
+            const pre = document.createElement("pre");
+            pre.textContent = "via-range";
+            document.body.appendChild(pre);
+            const range = document.createRange();
+            range.selectNode(pre);
+            const sel = getSelection();
+            sel.removeAllRanges();
+            sel.addRange(range);
+            let ok = false;
+            try { ok = document.execCommand("copy"); }
+            finally { sel.removeAllRanges(); document.body.removeChild(pre); }
+            document.title = "range-" + ok;
+          });
+        </script>
+        """.write(to: url, atomically: true, encoding: .utf8)
+        _ = try await viewport.content.navigate(to: url)
+        viewport.startPage()
+        await viewport.drawing?.value
+
+        var latestTitle = ""
+        viewport.onDocumentUpdate = { if let title = $0.title { latestTitle = title } }
+        let targets = try #require(viewport.frameData?.focusTargets)
+        #expect(targets.count == 2)
+
+        try click(viewport, at: targets[0].bounds)
+        await viewport.pageTasks?.value
+        #expect(latestTitle == "async-ok")
+        #expect(clipboard.readText() == "via-async")
+
+        try click(viewport, at: targets[1].bounds)
+        await viewport.pageTasks?.value
+        #expect(latestTitle == "range-true")
+        #expect(clipboard.readText() == "via-range")
+    }
 }
