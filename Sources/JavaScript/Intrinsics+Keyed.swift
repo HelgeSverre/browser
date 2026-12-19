@@ -248,6 +248,30 @@ extension JSInterpreter {
                     )
                     return this
                 }
+                method(prototype, "getOrInsert", 2) { interpreter, this, arguments, _ in
+                    let map = try interpreter.collection(this, isSet: false, "Map.prototype.getOrInsert")
+                    let key = JSInterpreter.canonicalizeKeyedCollectionKey(arguments.at(0))
+                    if let existing = map.value(for: key) { return existing }
+                    let value = arguments.at(1)
+                    map.set(key, value)
+                    return value
+                }
+                method(prototype, "getOrInsertComputed", 2) { interpreter, this, arguments, _ in
+                    let map = try interpreter.collection(
+                        this,
+                        isSet: false,
+                        "Map.prototype.getOrInsertComputed"
+                    )
+                    let callback = try interpreter.requireCallable(
+                        arguments.at(1),
+                        "Map.prototype.getOrInsertComputed"
+                    )
+                    let key = JSInterpreter.canonicalizeKeyedCollectionKey(arguments.at(0))
+                    if let existing = map.value(for: key) { return existing }
+                    let value = try interpreter.call(callback, this: .undefined, [key])
+                    map.set(key, value)
+                    return value
+                }
             }
             method(prototype, "has", 1) { interpreter, this, arguments, _ in
                 .boolean(
@@ -376,6 +400,40 @@ extension JSInterpreter {
                     try interpreter.weakCollection(this, isSet: false, "WeakMap.prototype.get").value(
                         for: arguments.at(0)
                     ) ?? .undefined
+                }
+                method(prototype, "getOrInsert", 2) { interpreter, this, arguments, _ in
+                    let map = try interpreter.weakCollection(
+                        this,
+                        isSet: false,
+                        "WeakMap.prototype.getOrInsert"
+                    )
+                    let key = arguments.at(0)
+                    guard interpreter.canBeHeldWeakly(key) else {
+                        throw JSError.type("invalid value used as a weak collection key")
+                    }
+                    if let existing = map.value(for: key) { return existing }
+                    let value = arguments.at(1)
+                    map.set(key, value)
+                    return value
+                }
+                method(prototype, "getOrInsertComputed", 2) { interpreter, this, arguments, _ in
+                    let map = try interpreter.weakCollection(
+                        this,
+                        isSet: false,
+                        "WeakMap.prototype.getOrInsertComputed"
+                    )
+                    let key = arguments.at(0)
+                    guard interpreter.canBeHeldWeakly(key) else {
+                        throw JSError.type("invalid value used as a weak collection key")
+                    }
+                    let callback = try interpreter.requireCallable(
+                        arguments.at(1),
+                        "WeakMap.prototype.getOrInsertComputed"
+                    )
+                    if let existing = map.value(for: key) { return existing }
+                    let value = try interpreter.call(callback, this: .undefined, [key])
+                    map.set(key, value)
+                    return value
                 }
             }
             method(prototype, "has", 1) { interpreter, this, arguments, _ in

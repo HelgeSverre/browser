@@ -55,6 +55,7 @@ final class Test262Runner {
         "Reflect.setPrototypeOf", "for-in-order", "Symbol.unscopables", "__proto__",
         "String.prototype.isWellFormed", "String.prototype.toWellFormed", "RegExp.escape",
         "Math.sumPrecise", "AggregateError", "well-formed-json-stringify",
+        "Array.fromAsync", "upsert",
     ]
 
     /// Flags that require host behaviour the engine does not have: shared-memory agents.

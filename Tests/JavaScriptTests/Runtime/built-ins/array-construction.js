@@ -89,3 +89,163 @@ describe("TypedArray.from", () => {
         expect(() => Uint8Array.from({ length: Infinity })).toThrow(RangeError);
     });
 });
+
+describe("Array.fromAsync", () => {
+    test("metadata, non-constructor contract, and rejecting on validation errors", async () => {
+        const desc = Object.getOwnPropertyDescriptor(Array, "fromAsync");
+        expect([desc.writable, desc.enumerable, desc.configurable, desc.value.name, desc.value.length])
+            .toEqual([true, false, true, "fromAsync", 1]);
+        expect(() => new Array.fromAsync([])).toThrow(TypeError);
+
+        async function expectReject(promise, ErrorType) {
+            expect(promise instanceof Promise).toBe(true);
+            let caught = null;
+            try {
+                await promise;
+            } catch (error) {
+                caught = error;
+            }
+            expect(caught instanceof ErrorType).toBe(true);
+        }
+
+        await expectReject(Array.fromAsync(null), TypeError);
+        await expectReject(Array.fromAsync(undefined), TypeError);
+        await expectReject(Array.fromAsync([], 123), TypeError);
+        await expectReject(Array.fromAsync({ [Symbol.asyncIterator]: 42 }), TypeError);
+        await expectReject(Array.fromAsync({ [Symbol.iterator]: 42 }), TypeError);
+        await expectReject(Array.fromAsync.call({}, { length: 4294967296 }), RangeError);
+    });
+
+    test("handles async iterables, sync iterables, and array-likes with exact await counts and lookup order", async () => {
+        const promised = Promise.resolve("kept");
+        const asyncSource = {
+            [Symbol.asyncIterator]() {
+                let i = 0;
+                const values = [promised, 2];
+                return {
+                    async next() {
+                        if (i >= values.length) return { value: undefined, done: true };
+                        return { value: values[i++], done: false };
+                    },
+                };
+            },
+        };
+        const fromAsyncIter = await Array.fromAsync(asyncSource);
+        expect(fromAsyncIter.length).toBe(2);
+        expect(fromAsyncIter[0]).toBe(promised);
+        expect(fromAsyncIter[1]).toBe(2);
+
+        let thenableCalls = 0;
+        const thenable = {
+            then(resolve) {
+                thenableCalls += 1;
+                resolve(10);
+            },
+        };
+        const mappedSync = await Array.fromAsync(
+            [thenable, Promise.resolve(20)],
+            async function (value, index) {
+                return value + this.offset + index;
+            },
+            { offset: 5 },
+        );
+        expect(thenableCalls).toBe(1);
+        expect(mappedSync).toEqual([15, 26]);
+
+        const ops = [];
+        const arrayLike = {
+            get [Symbol.asyncIterator]() { ops.push("asyncIterator"); return undefined; },
+            get [Symbol.iterator]() { ops.push("iterator"); return null; },
+            get length() { ops.push("length"); return 3; },
+            get 0() { ops.push("0"); return Promise.resolve("a"); },
+            get 2() { ops.push("2"); return "c"; },
+        };
+        const fromArrayLike = await Array.fromAsync(arrayLike, (value, index) => `${index}:${value}`);
+        expect(ops).toEqual(["asyncIterator", "iterator", "length", "0", "2"]);
+        expect(fromArrayLike).toEqual(["0:a", "1:undefined", "2:c"]);
+
+        let mapThenCalls = 0;
+        const mappedOnce = await Array.fromAsync([1, 2], value => ({
+            then(resolve) {
+                mapThenCalls += 1;
+                resolve(value * 3);
+            },
+        }));
+        expect(mapThenCalls).toBe(2);
+        expect(mappedOnce).toEqual([3, 6]);
+    });
+
+    test("supports custom constructors and closes async and sync iterators on abrupt completion", async () => {
+        const ctorArgs = [];
+        function Box(...args) {
+            ctorArgs.push(args);
+        }
+        const fromIter = await Array.fromAsync.call(Box, [4, 5]);
+        const fromLike = await Array.fromAsync.call(Box, { length: 2, 0: 6, 1: 7 });
+        expect(fromIter instanceof Box).toBe(true);
+        expect([fromIter[0], fromIter[1], fromIter.length]).toEqual([4, 5, 2]);
+        expect(fromLike instanceof Box).toBe(true);
+        expect([fromLike[0], fromLike[1], fromLike.length]).toEqual([6, 7, 2]);
+        expect(ctorArgs).toEqual([[], [2]]);
+
+        const closeLog = [];
+        const asyncClosable = {
+            [Symbol.asyncIterator]() {
+                return {
+                    async next() { return { value: 1, done: false }; },
+                    async return() {
+                        await Promise.resolve();
+                        closeLog.push("async-closed");
+                        throw new RangeError("ignored close error");
+                    },
+                };
+            },
+        };
+        let caughtAsync = null;
+        try {
+            await Array.fromAsync(asyncClosable, async () => {
+                throw new Error("original-async");
+            });
+        } catch (error) {
+            caughtAsync = error;
+        }
+        expect(closeLog).toEqual(["async-closed"]);
+        expect(caughtAsync.message).toBe("original-async");
+
+        let syncClosed = 0;
+        function* yieldingReject() {
+            try {
+                yield { then(_, reject) { reject(new Error("thenable-reject")); } };
+            } finally {
+                syncClosed += 1;
+            }
+        }
+        let caughtSync = null;
+        try {
+            await Array.fromAsync(yieldingReject());
+        } catch (error) {
+            caughtSync = error;
+        }
+        expect(syncClosed).toBe(1);
+        expect(caughtSync.message).toBe("thenable-reject");
+
+        let defineClosed = 0;
+        const frozenTarget = function () { return Object.freeze({}); };
+        const syncForFreeze = {
+            [Symbol.iterator]() {
+                return {
+                    next() { return { value: 1, done: false }; },
+                    return() { defineClosed += 1; return { done: true }; },
+                };
+            },
+        };
+        let caughtDefine = null;
+        try {
+            await Array.fromAsync.call(frozenTarget, syncForFreeze);
+        } catch (error) {
+            caughtDefine = error;
+        }
+        expect(defineClosed).toBe(1);
+        expect(caughtDefine instanceof TypeError).toBe(true);
+    });
+});

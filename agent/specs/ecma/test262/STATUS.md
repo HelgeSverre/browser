@@ -8,7 +8,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `built-ins/Array` | 50 | 94 | 6 | 0 |
 | `built-ins/Array/Symbol.species` | 4 | 8 | 0 | 0 |
 | `built-ins/Array/from` | 47 | 86 | 4 | 0 |
-| `built-ins/Array/fromAsync` | 95 | 0 | 186 | 0 |
+| `built-ins/Array/fromAsync` | 95 | 168 | 18 | 0 |
 | `built-ins/Array/isArray` | 29 | 58 | 0 | 0 |
 | `built-ins/Array/length` | 34 | 64 | 2 | 0 |
 | `built-ins/Array/of` | 16 | 30 | 2 | 0 |
@@ -149,8 +149,8 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `built-ins/Map/prototype/entries` | 10 | 20 | 0 | 0 |
 | `built-ins/Map/prototype/forEach` | 19 | 36 | 0 | 0 |
 | `built-ins/Map/prototype/get` | 11 | 22 | 0 | 0 |
-| `built-ins/Map/prototype/getOrInsert` | 14 | 0 | 28 | 0 |
-| `built-ins/Map/prototype/getOrInsertComputed` | 19 | 0 | 37 | 0 |
+| `built-ins/Map/prototype/getOrInsert` | 14 | 28 | 0 | 0 |
+| `built-ins/Map/prototype/getOrInsertComputed` | 19 | 37 | 0 | 0 |
 | `built-ins/Map/prototype/has` | 11 | 22 | 0 | 0 |
 | `built-ins/Map/prototype/keys` | 10 | 20 | 0 | 0 |
 | `built-ins/Map/prototype/set` | 14 | 28 | 0 | 0 |
@@ -435,8 +435,8 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `built-ins/WeakMap/prototype` | 3 | 6 | 0 | 0 |
 | `built-ins/WeakMap/prototype/delete` | 22 | 44 | 0 | 0 |
 | `built-ins/WeakMap/prototype/get` | 13 | 26 | 0 | 0 |
-| `built-ins/WeakMap/prototype/getOrInsert` | 17 | 0 | 34 | 0 |
-| `built-ins/WeakMap/prototype/getOrInsertComputed` | 22 | 0 | 43 | 0 |
+| `built-ins/WeakMap/prototype/getOrInsert` | 17 | 34 | 0 | 0 |
+| `built-ins/WeakMap/prototype/getOrInsertComputed` | 22 | 43 | 0 | 0 |
 | `built-ins/WeakMap/prototype/has` | 20 | 40 | 0 | 0 |
 | `built-ins/WeakMap/prototype/set` | 20 | 40 | 0 | 0 |
 | `built-ins/WeakSet` | 19 | 36 | 2 | 0 |
@@ -741,7 +741,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `language/types/string` | 24 | 48 | 0 | 0 |
 | `language/types/undefined` | 8 | 15 | 0 | 0 |
 | `language/white-space` | 67 | 134 | 0 | 0 |
-| **Total** | 32537 | 54119 | 8708 | 103 |
+| **Total** | 32537 | 54429 | 8398 | 103 |
 
 ## Skipped
 
@@ -750,15 +750,14 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | feature: generators | 6167 |
 | feature: regexp-unicode-property-escapes | 1362 |
 | feature: cross-realm | 266 |
-| feature: Array.fromAsync | 186 |
 | feature: resizable-arraybuffer | 168 |
-| feature: upsert | 142 |
 | feature: TypedArray | 140 |
 | feature: error-stack-accessor | 70 |
 | feature: decorators | 42 |
 | feature: json-parse-with-source | 42 |
 | feature: tail-call-optimization | 34 |
 | feature: caller | 23 |
+| include: temporalHelpers.js | 18 |
 | feature: Temporal | 16 |
 | feature: Float16Array | 10 |
 | feature: for-of | 8 |

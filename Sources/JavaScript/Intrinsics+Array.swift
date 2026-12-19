@@ -1,3 +1,257 @@
+/// Cycle-collector-safe state machine driving `Array.fromAsync`.
+private final class JSArrayFromAsync: JSReferenceHolder {
+    enum Mode {
+        case iterable(JSIteratorRecord)
+        case arrayLike(source: JSObject, length: Double)
+    }
+
+    let promise: JSObject
+    var mode: Mode?
+    var result: JSObject?
+    var mapper: JSValue?
+    var thisArg: JSValue
+    var index = 0.0
+    var pendingRejection: JSValue?
+
+    init(
+        promise: JSObject,
+        mode: Mode,
+        result: JSObject,
+        mapper: JSValue?,
+        thisArg: JSValue
+    ) {
+        self.promise = promise
+        self.mode = mode
+        self.result = result
+        self.mapper = mapper
+        self.thisArg = thisArg
+    }
+
+    func visitReferences(_ graph: inout JSReferenceGraph) {
+        graph.visit(promise)
+        switch mode {
+        case .iterable(let record): graph.visit(record: record)
+        case .arrayLike(let source, _): graph.visit(source)
+        case nil: break
+        }
+        graph.visit(result)
+        graph.visit(mapper)
+        graph.visit(thisArg)
+        graph.visit(pendingRejection)
+    }
+
+    func start(using interpreter: JSInterpreter) throws {
+        switch mode {
+        case .iterable: try stepIterable(interpreter)
+        case .arrayLike: try stepArrayLike(interpreter)
+        case nil: break
+        }
+    }
+
+    private func clear() {
+        mode = nil
+        result = nil
+        mapper = nil
+        thisArg = .undefined
+        pendingRejection = nil
+    }
+
+    private func resolve(with value: JSValue, using interpreter: JSInterpreter) throws {
+        clear()
+        try interpreter.resolvePromise(promise, with: value)
+    }
+
+    private func reject(with reason: JSValue, using interpreter: JSInterpreter) throws {
+        clear()
+        try interpreter.rejectPromise(promise, reason: reason)
+    }
+
+    private func fail(with error: Error, using interpreter: JSInterpreter) throws {
+        guard let reason = interpreter.catchValue(for: error) else {
+            clear()
+            throw error
+        }
+        try reject(with: reason, using: interpreter)
+    }
+
+    private func failClosingIterator(with error: Error, using interpreter: JSInterpreter) throws {
+        guard let reason = interpreter.catchValue(for: error) else {
+            clear()
+            throw error
+        }
+        try closeAndReject(reason, using: interpreter)
+    }
+
+    private func closeAndReject(_ reason: JSValue, using interpreter: JSInterpreter) throws {
+        guard case .iterable(let record) = mode else {
+            try reject(with: reason, using: interpreter)
+            return
+        }
+        pendingRejection = reason
+        do {
+            guard let returnMethod = try interpreter.getMethod(.object(record.iterator), .string("return"))
+            else {
+                try reject(with: reason, using: interpreter)
+                return
+            }
+            let returnResult = try interpreter.call(returnMethod, this: .object(record.iterator), [])
+            try interpreter.awaitValue(returnResult, capturing: self) { state, interpreter, awaited in
+                try state.afterIteratorClose(awaited, using: interpreter)
+            }
+        } catch {
+            guard interpreter.catchValue(for: error) != nil else {
+                clear()
+                throw error
+            }
+            try reject(with: reason, using: interpreter)
+        }
+    }
+
+    private func afterIteratorClose(_ awaited: Result<JSValue, Error>, using interpreter: JSInterpreter)
+        throws
+    {
+        let reason = pendingRejection ?? .undefined
+        if case .failure(let error) = awaited, interpreter.catchValue(for: error) == nil {
+            clear()
+            throw error
+        }
+        try reject(with: reason, using: interpreter)
+    }
+
+    private func stepIterable(_ interpreter: JSInterpreter) throws {
+        guard case .iterable(let record) = mode else { return }
+        if index >= JSInterpreter.maximumSafeInteger {
+            let error: JSValue = .object(
+                interpreter.makeError("TypeError", "Array.fromAsync result exceeds maximum safe integer")
+            )
+            try closeAndReject(error, using: interpreter)
+            return
+        }
+        do {
+            try interpreter.step()
+            let nextResult = try interpreter.call(record.next, this: .object(record.iterator), [])
+            try interpreter.awaitValue(nextResult, capturing: self) { state, interpreter, awaited in
+                try state.afterIteratorNext(awaited, using: interpreter)
+            }
+        } catch {
+            try fail(with: error, using: interpreter)
+        }
+    }
+
+    private func afterIteratorNext(_ awaited: Result<JSValue, Error>, using interpreter: JSInterpreter) throws
+    {
+        guard case .iterable = mode, let result else { return }
+        let nextValue: JSValue
+        do {
+            guard case .object(let nextObject) = try awaited.get() else {
+                throw JSError.type("an iterator result must be an object")
+            }
+            if JSInterpreter.toBoolean(try interpreter.get(nextObject, "done")) {
+                try interpreter.setLength(result, index)
+                try resolve(with: .object(result), using: interpreter)
+                return
+            }
+            nextValue = try interpreter.get(nextObject, "value")
+        } catch {
+            try fail(with: error, using: interpreter)
+            return
+        }
+        if let mapper {
+            do {
+                let mapped = try interpreter.call(mapper, this: thisArg, [nextValue, .number(index)])
+                try interpreter.awaitValue(mapped, capturing: self) { state, interpreter, awaited in
+                    try state.afterIterableMapped(awaited, using: interpreter)
+                }
+            } catch {
+                try failClosingIterator(with: error, using: interpreter)
+            }
+        } else {
+            try defineIterableElement(nextValue, using: interpreter)
+        }
+    }
+
+    private func afterIterableMapped(_ awaited: Result<JSValue, Error>, using interpreter: JSInterpreter)
+        throws
+    {
+        do {
+            try defineIterableElement(try awaited.get(), using: interpreter)
+        } catch {
+            try failClosingIterator(with: error, using: interpreter)
+        }
+    }
+
+    private func defineIterableElement(_ value: JSValue, using interpreter: JSInterpreter) throws {
+        guard let result else { return }
+        do {
+            try interpreter.createDataProperty(result, interpreter.arrayKey(index), value)
+        } catch {
+            try failClosingIterator(with: error, using: interpreter)
+            return
+        }
+        index += 1
+        try stepIterable(interpreter)
+    }
+
+    private func stepArrayLike(_ interpreter: JSInterpreter) throws {
+        guard case .arrayLike(let source, let length) = mode, let result else { return }
+        do {
+            guard index < length else {
+                try interpreter.setLength(result, length)
+                try resolve(with: .object(result), using: interpreter)
+                return
+            }
+            try interpreter.step()
+            let kValue = try interpreter.get(source, interpreter.arrayKey(index))
+            try interpreter.awaitValue(kValue, capturing: self) { state, interpreter, awaited in
+                try state.afterArrayLikeValue(awaited, using: interpreter)
+            }
+        } catch {
+            try fail(with: error, using: interpreter)
+        }
+    }
+
+    private func afterArrayLikeValue(_ awaited: Result<JSValue, Error>, using interpreter: JSInterpreter)
+        throws
+    {
+        guard case .arrayLike = mode else { return }
+        do {
+            let kValue = try awaited.get()
+            if let mapper {
+                let mapped = try interpreter.call(mapper, this: thisArg, [kValue, .number(index)])
+                try interpreter.awaitValue(mapped, capturing: self) { state, interpreter, awaited in
+                    try state.afterArrayLikeMapped(awaited, using: interpreter)
+                }
+            } else {
+                try defineArrayLikeElement(kValue, using: interpreter)
+            }
+        } catch {
+            try fail(with: error, using: interpreter)
+        }
+    }
+
+    private func afterArrayLikeMapped(_ awaited: Result<JSValue, Error>, using interpreter: JSInterpreter)
+        throws
+    {
+        do {
+            try defineArrayLikeElement(try awaited.get(), using: interpreter)
+        } catch {
+            try fail(with: error, using: interpreter)
+        }
+    }
+
+    private func defineArrayLikeElement(_ value: JSValue, using interpreter: JSInterpreter) throws {
+        guard let result else { return }
+        do {
+            try interpreter.createDataProperty(result, interpreter.arrayKey(index), value)
+        } catch {
+            try fail(with: error, using: interpreter)
+            return
+        }
+        index += 1
+        try stepArrayLike(interpreter)
+    }
+}
+
 /// Array construction, species and the methods that copy, fill, flatten or search from the end.
 extension JSInterpreter {
     static let maximumSafeInteger = 9_007_199_254_740_991.0
@@ -168,6 +422,66 @@ extension JSInterpreter {
             }
             try interpreter.setLength(result, length)
             return .object(result)
+        }
+        method(array, "fromAsync", 1) { interpreter, this, arguments, _ in
+            let capability = interpreter.newPromiseCapability()
+            do {
+                let mapper: JSValue?
+                let mapArg = arguments.at(1)
+                if case .undefined = mapArg {
+                    mapper = nil
+                } else {
+                    _ = try interpreter.requireCallable(mapArg, "Array.fromAsync")
+                    mapper = mapArg
+                }
+                let thisArg = arguments.at(2)
+                let asyncItems = arguments.at(0)
+                let usingAsyncIterator = try interpreter.getMethod(
+                    asyncItems,
+                    .symbol(interpreter.symbols.asyncIterator)
+                )
+                let usingSyncIterator =
+                    usingAsyncIterator == nil
+                    ? try interpreter.getMethod(asyncItems, .symbol(interpreter.symbols.iterator))
+                    : nil
+                let iteratorRecord: JSIteratorRecord?
+                if let usingAsyncIterator {
+                    iteratorRecord = try interpreter.getIterator(asyncItems, method: usingAsyncIterator)
+                } else if let usingSyncIterator {
+                    iteratorRecord = interpreter.createAsyncFromSyncIterator(
+                        try interpreter.getIterator(asyncItems, method: usingSyncIterator)
+                    )
+                } else {
+                    iteratorRecord = nil
+                }
+                let state: JSArrayFromAsync
+                if let iteratorRecord {
+                    let result = try interpreter.arrayFromConstructor(this, length: nil)
+                    state = JSArrayFromAsync(
+                        promise: capability.promise,
+                        mode: .iterable(iteratorRecord),
+                        result: result,
+                        mapper: mapper,
+                        thisArg: thisArg
+                    )
+                } else {
+                    let arrayLike = try interpreter.toObject(asyncItems)
+                    let length = try interpreter.lengthOfArrayLike(arrayLike)
+                    let result = try interpreter.arrayFromConstructor(this, length: length)
+                    state = JSArrayFromAsync(
+                        promise: capability.promise,
+                        mode: .arrayLike(source: arrayLike, length: length),
+                        result: result,
+                        mapper: mapper,
+                        thisArg: thisArg
+                    )
+                }
+                try state.start(using: interpreter)
+            } catch {
+                guard let reason = interpreter.catchValue(for: error) else { throw error }
+                try interpreter.rejectPromise(capability.promise, reason: reason)
+            }
+            return .object(capability.promise)
         }
 
         method(arrayPrototype, "at", 1) { interpreter, this, arguments, _ in
