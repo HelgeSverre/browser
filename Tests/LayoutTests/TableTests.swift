@@ -572,6 +572,68 @@ struct TableTests {
         #expect(firstFrame.width + secondFrame.width == (display == "table" ? 320 : 160))
     }
 
+    @Test(
+        "fixed table layout divides remaining width equally across unspecified columns",
+        arguments: [
+            (
+                width: 900,
+                firstRow: #"<td style="width:40%">a</td><td>b</td><td style="width:140px">c</td>"#,
+                secondRow: "<td>d</td><td>e</td><td>f</td>",
+                expected: [360.0, 400.0, 140.0]
+            ),
+            (
+                width: 900,
+                firstRow: #"<td style="width:140px">a</td><td>b</td><td>c</td>"#,
+                secondRow: "<td>d</td><td>e</td><td>f</td>",
+                expected: [140.0, 380.0, 380.0]
+            ),
+            (
+                width: 500,
+                firstRow: #"<td colspan="2" style="width:200px">a</td><td>b</td>"#,
+                secondRow: "<td>c</td><td>d</td><td>e</td>",
+                expected: [100.0, 100.0, 300.0]
+            ),
+            (
+                width: 600,
+                firstRow: #"<td style="width:100px">a</td><td style="width:200px">b</td>"#,
+                secondRow: "<td>c</td><td>d</td>",
+                expected: [200.0, 400.0]
+            ),
+            (
+                width: 600,
+                firstRow: #"<td style="width:0px">a</td><td style="width:0px">b</td>"#,
+                secondRow: "<td>c</td><td>d</td>",
+                expected: [300.0, 300.0]
+            ),
+        ]
+    )
+    func fixedTableDistributesRemainingWidth(
+        width: Int,
+        firstRow: String,
+        secondRow: String,
+        expected: [Double]
+    ) throws {
+        let document = HTMLParser.parse(
+            """
+            <!doctype html><table><tr>\(firstRow)</tr><tr>\(secondRow)</tr></table>
+            """
+        )
+        let result = LayoutEngine.render(
+            document,
+            css: """
+                body { margin: 0 }
+                table { table-layout: fixed; width: \(width)px; border-spacing: 0 }
+                td { padding: 0 }
+                """,
+            viewport: CGSize(width: 1000, height: 120)
+        )
+        let rows = document.descendants.filter { $0.tag == "tr" }
+        try #require(rows.count == 2)
+        let secondCells = rows[1].children.filter { $0.tag == "td" }
+        let widths = try secondCells.map { try #require(result.frames[ObjectIdentifier($0)]).width }
+        #expect(widths == expected.map { CGFloat($0) })
+    }
+
     private func makeEngine(scale: Double = 1) -> Engine {
         Engine(
             viewport: CGSize(width: 400, height: 300),
