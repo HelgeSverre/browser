@@ -105,7 +105,7 @@ enum InstanceSamples {
             addWindowSamples(to: &samples)
             events += [
                 "UIEvent", "ClipboardEvent", "CompositionEvent", "HashChangeEvent", "InputEvent",
-                "KeyboardEvent", "MouseEvent", "StorageEvent", "SubmitEvent",
+                "KeyboardEvent", "MouseEvent", "PointerEvent", "StorageEvent", "SubmitEvent",
             ]
         }
         for event in events {

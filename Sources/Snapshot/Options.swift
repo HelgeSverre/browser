@@ -14,6 +14,8 @@ struct Options {
     var scripts: Bool
     var diagnostics: Bool
     var trace: Bool
+    var scriptsToEvaluate: [String]
+    var wait: Duration?
     var comparison: (reference: URL, difference: URL)?
 
     private static let input = Argument<String>("file-or-url", help: "Page to render.")
@@ -50,6 +52,19 @@ struct Options {
         help: "Print fixed error categories without titles, font names or traces."
     )
     private static let trace = Flag("trace", help: "Print the frame of every element.")
+    private static let evaluate = Option<String>(
+        "eval",
+        valueName: "script",
+        repeatable: true,
+        help: "Run a script in the page after load, as the console would. Implies --scripts."
+    )
+    private static let wait = Option<Int>(
+        "wait",
+        valueName: "ms",
+        help: "Keep running the page's timers and animation frames before capturing. Implies --scripts."
+    ) { text in
+        Int(text).flatMap { $0 >= 0 ? $0 : nil }
+    }
     private static let compare = MultiValueOption(
         "compare",
         valueNames: ["reference.png", "diff.png"],
@@ -60,7 +75,7 @@ struct Options {
         "Snapshot",
         summary: "Render a page to a PNG without opening a window.",
         parameters: [
-            scale, fullPage, classicScrollbars, metal, scripts, diagnostics, trace, compare,
+            scale, fullPage, classicScrollbars, metal, scripts, diagnostics, trace, evaluate, wait, compare,
             input, output, width, height,
         ],
         discussion: """
@@ -71,6 +86,7 @@ struct Options {
               Snapshot page.html page.png 1280 900
               Snapshot https://example.com/ page.png 1280 800 --full-page --scripts
               Snapshot page.html page.png 800 600 --compare reference.png diff.png
+              Snapshot page.html page.png 800 600 --eval "document.querySelector('button').click()" --wait 1000
             """
     )
 
@@ -106,9 +122,11 @@ struct Options {
             fullPage: parsed[fullPage],
             classicScrollbars: parsed[classicScrollbars],
             metal: parsed[metal],
-            scripts: parsed[scripts],
+            scripts: parsed[scripts] || parsed[wait] != nil || !parsed.values(for: evaluate).isEmpty,
             diagnostics: parsed[diagnostics],
             trace: parsed[trace],
+            scriptsToEvaluate: parsed.values(for: evaluate),
+            wait: parsed[wait].map { .milliseconds($0) },
             comparison: files.map { (reference: $0[0], difference: $0[1]) }
         )
     }
