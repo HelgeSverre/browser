@@ -524,6 +524,7 @@ public final class Page {
         layout.didPresent = { [weak self] layout, viewport in
             self?.location.history.scroll = viewport.scroll
             self?.clientGeometry?.didPresent(layout, viewport: viewport)
+            self?.scripts?.canvases.didPresentFrame()
         }
         if clientGeometry != nil, !inlineFrames.isEmpty {
             layout.didLayoutEmbeddedViewports = { [weak self] viewports in
