@@ -436,6 +436,21 @@ public final class Page {
         scrollbarStyle: ScrollbarStyle = .overlay
     ) -> LayoutEngine {
         _ = viewportDidResize(to: viewport, scale: scale, scrollbarStyle: scrollbarStyle)
+        if clientGeometry == nil {
+            let target = LayoutViewport(size: viewport, scale: scale, scrollbarStyle: scrollbarStyle)
+            let geometry = ClientGeometry(viewport: target) { [weak self] viewport in
+                self?.buildLayout(
+                    viewport: viewport.size,
+                    scale: viewport.scale,
+                    scrollbarStyle: viewport.scrollbarStyle
+                )
+            }
+            clientGeometry = geometry
+            interaction.focus.textEditing.geometry = geometry
+            interaction.rangeInteraction.geometry = geometry
+            interaction.focus.textEditing.scrollOffsets = scrollOffsets
+            scrollOffsets.didScroll = { [weak geometry] node in geometry?.elementDidScroll(node) }
+        }
         synchronizeDocument()
         let layout = buildLayout(viewport: viewport, scale: scale, scrollbarStyle: scrollbarStyle)
         // The first observer (or script realm) can appear after the first paint.
@@ -934,6 +949,7 @@ public final class Page {
             for element in elements { element.hideNonce() }
         }
         if permitsScripting
+            || !inlineFrameContext.ancestorURLs.isEmpty
             || elements.contains(where: {
                 $0.isTextEntryControl || $0.isRangeInput || ResponsiveImage($0) != nil
             })

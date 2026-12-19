@@ -177,6 +177,7 @@ extension ScriptBridge {
     private func measuredBox(_ receiver: JSValue, kind: DimensionKind) throws -> ClientBox? {
         let node = try wrappedElement(from: receiver)
         if kind == .offset, node.namespace != .html { throw JSError.type("Expected an HTMLElement") }
+        if let page = frames?.owner(of: node) { return page.clientGeometry?.box(for: node) }
         guard node.root(composed: true) === document else { return nil }
         return clientGeometry?.box(for: node)
     }
@@ -240,8 +241,10 @@ extension ScriptBridge {
             prototype.method(method, length: 0) { [weak self] receiver, _ in
                 guard let self else { return .undefined }
                 let node = try wrappedElement(from: receiver)
+                let owner = frames?.owner(of: node)
                 let frames =
-                    node.root(composed: false) === document ? clientGeometry?.box(for: node)?.rects ?? [] : []
+                    node.root(composed: false) === owner?.document
+                    ? owner?.clientGeometry?.box(for: node)?.rects ?? [] : []
                 if method == "getClientRects" { return rectangles.snapshot(frames) }
                 let bounds = frames.reduce(CGRect.null) { $1.isEmpty ? $0 : $0.union($1) }
                 return rectangles.rectangle(bounds.isNull ? frames.first ?? .zero : bounds)
