@@ -369,6 +369,7 @@ final class ScriptXMLHttpRequest: ScriptEventTarget {
             headers: fields,
             credentials: withCredentials ? .include : .sameOrigin,
             policy: environment.policy,
+            initiatorType: "xmlhttprequest",
             context: context
         )
         transfer = (id, fetches.now())

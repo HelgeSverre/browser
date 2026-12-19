@@ -98,7 +98,12 @@ final class ScriptFetches {
     private enum Delivery: Sendable {
         case head(Response, Body?)
         case progress(Body)
-        case finished(success: Bool, fatal: Bool = false)
+        case finished(
+            success: Bool,
+            fatal: Bool = false,
+            bodyByteCount: Int = 0,
+            endTime: ContinuousClock.Instant? = nil
+        )
         case read(Data?)
         case chunk(Data)
         case socket(ScriptWebSocket.Update)
@@ -159,6 +164,15 @@ final class ScriptFetches {
         }
     }
 
+    private struct ResourceRecord {
+        let url: URL
+        let client: URL
+        let initiatorType: String
+        let startTime: ContinuousClock.Instant
+        let isLocal: Bool
+        var head: Response?
+    }
+
     private var deadlines = Deadlines()
     private var beaconQuota = BeaconQuota()
     private var pendingBeacons: [Request] = []
@@ -166,6 +180,9 @@ final class ScriptFetches {
     private var pending: [Request] = []
     private var active: [Int: Task<Void, Never>] = [:]
     private var consumers: [Int: Consumer] = [:]
+    private var resourceRecords: [Int: ResourceRecord] = [:]
+    weak var performance: PerformanceTimeline?
+    var reporting: ReportingQueue?
     private var response: ScriptResponse?
     var requestPrototype: JSObject?
     var requestSettings: (() -> ScriptRequest.Settings)?
@@ -322,9 +339,23 @@ final class ScriptFetches {
 
     /// A buffered response is ready immediately but is still delivered as a
     /// networking task, so a synchronous abort can cancel it.
-    func enqueueLocal(_ response: Response, for consumer: Consumer) -> Int {
+    func enqueueLocal(
+        _ response: Response,
+        for consumer: Consumer,
+        client: URL? = nil,
+        initiatorType: String? = nil
+    ) -> Int {
         nextID &+= 1
         consumers[nextID] = consumer
+        if let client, let initiatorType {
+            resourceRecords[nextID] = ResourceRecord(
+                url: response.url,
+                client: client,
+                initiatorType: initiatorType,
+                startTime: now(),
+                isLocal: true
+            )
+        }
         inbox.post(Reply(id: nextID, delivery: .head(response, nil)), at: now())
         return nextID
     }
@@ -341,17 +372,42 @@ final class ScriptFetches {
         credentials: ScriptCredentials,
         policy: ScriptPolicy,
         sameOriginOnly: Bool = false,
+        initiatorType: String? = nil,
         context: JSContext
     ) -> Int {
+        let position = PageConsole.position(in: context)
         let inspector = policy.network?.source(
             .fetch,
             from: client,
-            position: PageConsole.position(in: context),
+            position: position,
             policy: sameOriginOnly && !matchesCSPOrigin(url, client)
                 ? "Same-origin policy" : "Content Security Policy"
         )
+        if let violation = policy.violatedConnectionPolicy(for: url) {
+            reporting?.recordCSPViolation(
+                documentURL: client.absoluteString,
+                referrer: nil,
+                blockedURL: url.absoluteString,
+                effectiveDirective: violation.effectiveDirective,
+                originalPolicy: violation.originalPolicy,
+                sourceFile: position?.address,
+                disposition: "enforce",
+                statusCode: 0,
+                lineNumber: position?.line,
+                columnNumber: position?.column
+            )
+        }
         nextID &+= 1
         consumers[nextID] = consumer
+        if let initiatorType {
+            resourceRecords[nextID] = ResourceRecord(
+                url: url,
+                client: client,
+                initiatorType: initiatorType,
+                startTime: now(),
+                isLocal: false
+            )
+        }
         let notifyChunks = if case .stream = consumer { true } else { false }
         pending.append(
             Request(
@@ -425,6 +481,7 @@ final class ScriptFetches {
         pending.removeAll { $0.id == id }
         active.removeValue(forKey: id)?.cancel()
         consumers.removeValue(forKey: id)
+        resourceRecords.removeValue(forKey: id)
         inbox.removeAll { $0.id == id }
     }
 
@@ -515,17 +572,30 @@ final class ScriptFetches {
                     try Task.checkCancellation()
                     let content: Body? = if request.method == .head { nil } else { body }
                     inbox.post(Reply(id: request.id, delivery: .head(stream.head, content)), at: now())
+                    var receivedBytes = 0
                     while let chunk = try await stream.next() {
                         if request.notifyChunks && deadlines.expired(request.id, at: now()) {
                             throw URLError(.timedOut)
                         }
+                        receivedBytes += chunk.count
                         // One outstanding notification per body, even for tiny wire fragments.
                         if body.append(chunk), request.notifyChunks {
                             inbox.post(Reply(id: request.id, delivery: .progress(body)), at: now())
                         }
                     }
                     body.finish()
-                    inbox.post(Reply(id: request.id, delivery: .finished(success: true)), at: now())
+                    let endTime = now()
+                    inbox.post(
+                        Reply(
+                            id: request.id,
+                            delivery: .finished(
+                                success: true,
+                                bodyByteCount: receivedBytes,
+                                endTime: endTime
+                            )
+                        ),
+                        at: endTime
+                    )
                 } catch {
                     if !request.notifyChunks { body.finish(error) }
                     let fatal = error is BrowserSessionError
@@ -652,6 +722,23 @@ final class ScriptFetches {
                 )
             }
         case .head(let head, let body):
+            if var record = resourceRecords[reply.id] {
+                if record.isLocal {
+                    resourceRecords.removeValue(forKey: reply.id)
+                    performance?.recordResource(
+                        requestURL: record.url,
+                        client: record.client,
+                        response: head,
+                        initiatorType: record.initiatorType,
+                        startTime: record.startTime,
+                        endTime: now,
+                        decodedSize: head.data.count
+                    )
+                } else {
+                    record.head = head
+                    resourceRecords[reply.id] = record
+                }
+            }
             if case .stream(let update) = consumers[reply.id] {
                 try update(.headers(head))
             } else if case .promise(let promise, let owner) = consumers.removeValue(forKey: reply.id),
@@ -673,10 +760,22 @@ final class ScriptFetches {
             }
         case .progress(let body):
             if case .stream(let update) = consumers[reply.id] { try update(.bytes(body.take())) }
-        case .finished(let success, let fatal):
+        case .finished(let success, let fatal, let bodyByteCount, let endTime):
             aborts.removeValue(forKey: reply.id)?.remove()
             deadlines.remove(reply.id)
             active.removeValue(forKey: reply.id)
+            let record = resourceRecords.removeValue(forKey: reply.id)
+            if success, let record, let head = record.head {
+                performance?.recordResource(
+                    requestURL: record.url,
+                    client: record.client,
+                    response: head,
+                    initiatorType: record.initiatorType,
+                    startTime: record.startTime,
+                    endTime: endTime ?? now,
+                    decodedSize: bodyByteCount
+                )
+            }
             switch consumers.removeValue(forKey: reply.id) {
             case .stream(let update):
                 try update(success ? .complete : (fatal ? .policyFailure : .failure))
@@ -713,6 +812,7 @@ final class ScriptFetches {
         for beacon in pendingBeacons { beaconQuota.release(beacon.bodyByteCount) }
         pendingBeacons.removeAll()
         consumers.removeAll()
+        resourceRecords.removeAll()
         inbox = DocumentInbox()
         deadlines = Deadlines()
     }

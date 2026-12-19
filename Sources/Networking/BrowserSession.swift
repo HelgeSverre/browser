@@ -39,6 +39,10 @@ public struct Response: Sendable {
     package let referrerPolicy: ReferrerPolicy?
     public let navigationContext: NavigationContext
     package fileprivate(set) var navigationTiming: NavigationFetchTiming?
+    package fileprivate(set) var timingAllowOrigin: [String] = []
+    package fileprivate(set) var timingAllowPassed: Bool?
+    package fileprivate(set) var contentEncoding: String = ""
+    package fileprivate(set) var contentLength: Int64?
     package var acceptedClientHints: Set<ClientHint> = []
     package fileprivate(set) var redirected = false
     package fileprivate(set) var crossedOrigin = false
@@ -607,6 +611,8 @@ public actor BrowserSession {
         var crossedSite = cookieSite == nil
         var redirects = 0
         var crossedOrigin = false
+        var timingAllowPassed = true
+        let clientOrigin = site.flatMap(HTTPOrigin.init)
         var script = script
         var form = form
         var currentReferrer = referrer
@@ -753,7 +759,23 @@ public actor BrowserSession {
                     // An embedded origin cannot change its top-level opt-in.
                     clientHints.clearIfRequested(by: response)
                 }
+                let taoHeaders = fields["timing-allow-origin"] ?? []
+                response.timingAllowOrigin = taoHeaders
+                response.contentEncoding = fields["content-encoding"]?.first?.lowercased() ?? ""
+                response.contentLength = fields["content-length"]?.first.flatMap(Int64.init)
                 if let script, !opaqueImport {
+                    let sameOriginHop =
+                        !crossedOrigin && clientOrigin != nil && HTTPOrigin(current) == clientOrigin
+                    let hopAllowed =
+                        sameOriginHop
+                        || taoHeaders.contains { header in
+                            header.split(separator: ",").contains { raw in
+                                let token = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                                return token == "*"
+                                    || (clientOrigin != nil && token == clientOrigin!.serialized)
+                            }
+                        }
+                    timingAllowPassed = timingAllowPassed && hopAllowed
                     response.headers = try script.exposedHeaders(fields)
                     response.isCORS = script.originHeader != nil
                 }
@@ -761,7 +783,10 @@ public actor BrowserSession {
                     response.redirected = redirects > 0
                     response.crossedOrigin = crossedOrigin
                     response.referrer = referer
-                    if document, !awaitingDecision {
+                    if script != nil, !opaqueImport {
+                        response.timingAllowPassed = timingAllowPassed
+                    }
+                    if (document && !awaitingDecision) || (script != nil && !opaqueImport) {
                         response.navigationTiming = NavigationFetchTiming(
                             restart: restartTime,
                             redirectStart: crossedOrigin ? nil : redirectStart,

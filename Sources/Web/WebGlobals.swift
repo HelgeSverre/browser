@@ -40,6 +40,8 @@ enum WebGlobals {
             clock: clock,
             isWindow: isWindow
         )
+        fetches.performance = performance
+        fetches.reporting = ReportingQueue(context: context, events: events, timers: timers)
         install(in: context, isSecureContext: isSecureContext)
         let navigator = (isWindow ? Navigator.window : Navigator.worker).install(
             in: context,

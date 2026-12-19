@@ -325,11 +325,35 @@ final class ScriptRequest: JSReferenceHolder {
             // Strip the fragment before Foundation can encode its delimiter
             // into the opaque path. The Request itself retains the fragment.
             guard options.method == "GET", options.integrity.isEmpty, let blob,
-                let target = URL(string: String(url.prefix { $0 != "#" })),
-                settings.policy.allowsResolvedBlobConnection(target),
-                let response = blob.response(url: target, range: headers.get("range"))
+                let target = URL(string: String(url.prefix { $0 != "#" }))
             else { throw JSError.type("Failed to fetch") }
-            let id = fetches.enqueueLocal(response, for: .promise(promise, owner))
+            if !settings.policy.allowsResolvedBlobConnection(target) {
+                if let violation = settings.policy.violatedConnectionPolicy(for: target, resolvedBlob: true) {
+                    let position = PageConsole.position(in: context)
+                    fetches.reporting?.recordCSPViolation(
+                        documentURL: settings.client.absoluteString,
+                        referrer: nil,
+                        blockedURL: target.absoluteString,
+                        effectiveDirective: violation.effectiveDirective,
+                        originalPolicy: violation.originalPolicy,
+                        sourceFile: position?.address,
+                        disposition: "enforce",
+                        statusCode: 0,
+                        lineNumber: position?.line,
+                        columnNumber: position?.column
+                    )
+                }
+                throw JSError.type("Failed to fetch")
+            }
+            guard let response = blob.response(url: target, range: headers.get("range")) else {
+                throw JSError.type("Failed to fetch")
+            }
+            let id = fetches.enqueueLocal(
+                response,
+                for: .promise(promise, owner),
+                client: settings.client,
+                initiatorType: "fetch"
+            )
             try fetches.observeAbort(self.signal, for: id, in: context)
             return
         }
@@ -369,6 +393,7 @@ final class ScriptRequest: JSReferenceHolder {
             credentials: options.credentials,
             policy: settings.policy,
             sameOriginOnly: options.mode == "same-origin",
+            initiatorType: "fetch",
             context: context
         )
         try fetches.observeAbort(self.signal, for: id, in: context)

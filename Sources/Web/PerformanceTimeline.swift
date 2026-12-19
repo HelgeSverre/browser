@@ -1,11 +1,190 @@
 import DOM
+import Foundation
 import JavaScript
+import Networking
 
 /// The buffer is in insertion order. Named measures resolve the last mark
 /// recorded, even when explicit start times would put a different mark last.
 final class PerformanceTimeline {
-    private enum Kind: String, CaseIterable { case mark, measure, navigation }
+    private enum Kind: String, CaseIterable { case mark, measure, navigation, resource }
     private typealias Record = (value: Entry, object: JSObject)
+
+    /// Timing snapshot for a completed script-initiated resource fetch.
+    final class ResourceTiming: Sendable {
+        let name: String
+        let initiatorType: String
+        let startTime: Double
+        let duration: Double
+        private let deliveryType: String
+        private let nextHopProtocol: String
+        private let redirectStart: Double
+        private let redirectEnd: Double
+        private let fetchStart: Double
+        private let domainLookupStart: Double
+        private let domainLookupEnd: Double
+        private let connectStart: Double
+        private let connectEnd: Double
+        private let secureConnectionStart: Double
+        private let requestStart: Double
+        private let responseStart: Double
+        private let responseEnd: Double
+        private let transferSize: Double
+        private let encodedBodySize: Double
+        private let decodedBodySize: Double
+        private let responseStatus: Int
+        private let contentType: String
+        private let contentEncoding: String
+
+        init(
+            requestURL: URL,
+            client: URL,
+            response: Response,
+            initiatorType: String,
+            clock: PerformanceClock,
+            fallbackStart: ContinuousClock.Instant,
+            fallbackEnd: ContinuousClock.Instant,
+            decodedSize: Int
+        ) {
+            name = String(requestURL.absoluteString.prefix { $0 != "#" })
+            self.initiatorType = initiatorType
+            let fetch = response.navigationTiming
+            let fetchStartTime = clock.timestamp(at: fetch?.fetchStart ?? fallbackStart)
+            let endInstant =
+                if let fetchedEnd = fetch?.responseEnd, fetchedEnd > fallbackEnd {
+                    fetchedEnd
+                } else {
+                    fallbackEnd
+                }
+            let responseEndTime = max(fetchStartTime, clock.timestamp(at: endInstant))
+            fetchStart = fetchStartTime
+            responseEnd = responseEndTime
+
+            let scheme = response.url.scheme?.lowercased()
+            let sameOrigin =
+                scheme == "blob" || scheme == "data"
+                || (!response.crossedOrigin && matchesCSPOrigin(response.url, client)
+                    && matchesCSPOrigin(requestURL, client))
+            let timingAllowPassed: Bool
+            if sameOrigin {
+                timingAllowPassed = true
+            } else if let passed = response.timingAllowPassed {
+                timingAllowPassed = passed
+            } else {
+                let clientOrigin = HTTPOrigin(client)?.serialized
+                timingAllowPassed = response.timingAllowOrigin.contains { header in
+                    header.split(separator: ",").contains { raw in
+                        let token = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                        return token == "*" || (clientOrigin != nil && token == clientOrigin)
+                    }
+                }
+            }
+
+            if timingAllowPassed {
+                let rStart = fetch?.redirectStart.map(clock.timestamp(at:)) ?? 0
+                let rEnd = fetch?.redirectEnd.map(clock.timestamp(at:)) ?? 0
+                redirectStart = rStart
+                redirectEnd = rEnd
+                let dnsStart = fetch.map { clock.timestamp(at: $0.domainLookupStart) } ?? fetchStartTime
+                let dnsEnd = max(
+                    dnsStart,
+                    fetch.map { clock.timestamp(at: $0.domainLookupEnd) } ?? dnsStart
+                )
+                let connStart = max(
+                    dnsEnd,
+                    fetch.map { clock.timestamp(at: $0.connectStart) } ?? dnsEnd
+                )
+                let connEnd = max(
+                    connStart,
+                    fetch.map { clock.timestamp(at: $0.connectEnd) } ?? connStart
+                )
+                let secStart = fetch?.secureConnectionStart.map(clock.timestamp(at:)) ?? 0
+                let reqStart = max(
+                    connEnd,
+                    fetch.map { clock.timestamp(at: $0.requestStart) } ?? fetchStartTime
+                )
+                let resStart = max(
+                    reqStart,
+                    fetch.map { clock.timestamp(at: $0.responseStart) } ?? responseEndTime
+                )
+                domainLookupStart = dnsStart
+                domainLookupEnd = dnsEnd
+                connectStart = connStart
+                connectEnd = connEnd
+                secureConnectionStart = secStart
+                requestStart = reqStart
+                responseStart = min(resStart, responseEndTime)
+                nextHopProtocol = fetch?.nextHopProtocol ?? ""
+                deliveryType = fetch?.cached == true ? "cache" : ""
+                responseStatus = response.status
+                contentType = response.mimeType ?? ""
+                let encoding =
+                    !response.contentEncoding.isEmpty
+                    ? response.contentEncoding
+                    : (response.headerValues(for: "Content-Encoding").first?.lowercased() ?? "")
+                contentEncoding = encoding
+                let safeDecoded = max(0, decodedSize)
+                decodedBodySize = Double(safeDecoded)
+                let encoded: Int64
+                if encoding.isEmpty || encoding == "identity" {
+                    encoded = Int64(safeDecoded)
+                } else {
+                    encoded = max(0, fetch?.encodedBodySize ?? response.contentLength ?? 0)
+                }
+                encodedBodySize = Double(encoded)
+                // W3C Resource Timing substitutes 300 bytes for private HTTP headers.
+                transferSize = fetch?.cached == false ? Double(encoded) + 300 : 0
+                startTime = rStart > 0 ? rStart : fetchStartTime
+            } else {
+                redirectStart = 0
+                redirectEnd = 0
+                domainLookupStart = 0
+                domainLookupEnd = 0
+                connectStart = 0
+                connectEnd = 0
+                secureConnectionStart = 0
+                requestStart = 0
+                responseStart = 0
+                nextHopProtocol = ""
+                deliveryType = ""
+                responseStatus = 0
+                contentType = ""
+                contentEncoding = ""
+                decodedBodySize = 0
+                encodedBodySize = 0
+                transferSize = 0
+                startTime = fetchStartTime
+            }
+            duration = max(0, responseEndTime - startTime)
+        }
+
+        func value(for name: String) -> JSValue {
+            switch name {
+            case "initiatorType": return .string(initiatorType)
+            case "deliveryType": return .string(deliveryType)
+            case "nextHopProtocol": return .string(nextHopProtocol)
+            case "redirectStart": return .number(redirectStart)
+            case "redirectEnd": return .number(redirectEnd)
+            case "fetchStart": return .number(fetchStart)
+            case "domainLookupStart": return .number(domainLookupStart)
+            case "domainLookupEnd": return .number(domainLookupEnd)
+            case "connectStart": return .number(connectStart)
+            case "connectEnd": return .number(connectEnd)
+            case "secureConnectionStart": return .number(secureConnectionStart)
+            case "requestStart": return .number(requestStart)
+            case "finalResponseHeadersStart", "responseStart": return .number(responseStart)
+            case "responseEnd": return .number(responseEnd)
+            case "transferSize": return .number(transferSize)
+            case "encodedBodySize": return .number(encodedBodySize)
+            case "decodedBodySize": return .number(decodedBodySize)
+            case "responseStatus": return .number(Double(responseStatus))
+            case "renderBlockingStatus": return .string("non-blocking")
+            case "contentType": return .string(contentType)
+            case "contentEncoding": return .string(contentEncoding)
+            case "workerMatchedSourceType", "workerFinalSourceType": return .string("")
+            default: return .number(0)
+            }
+        }
+    }
 
     private final class EntryList: JSReferenceHolder {
         let entries: [Record]
@@ -39,7 +218,8 @@ final class PerformanceTimeline {
         let start: Double
         private let measuredDuration: Double
         let navigation: NavigationTiming?
-        var duration: Double { navigation?.duration ?? measuredDuration }
+        let resource: ResourceTiming?
+        var duration: Double { navigation?.duration ?? resource?.duration ?? measuredDuration }
 
         init(_ kind: Kind, name: String, start: Double, duration: Double = 0) {
             self.kind = kind
@@ -47,6 +227,7 @@ final class PerformanceTimeline {
             self.start = start
             measuredDuration = duration
             navigation = nil
+            resource = nil
         }
 
         init(_ navigation: NavigationTiming) {
@@ -55,6 +236,16 @@ final class PerformanceTimeline {
             start = 0
             measuredDuration = 0
             self.navigation = navigation
+            resource = nil
+        }
+
+        init(_ resource: ResourceTiming) {
+            kind = .resource
+            name = resource.name
+            start = resource.startTime
+            measuredDuration = resource.duration
+            navigation = nil
+            self.resource = resource
         }
 
         func json(in context: JSContext) throws -> JSObject {
@@ -79,6 +270,9 @@ final class PerformanceTimeline {
         }
     }
 
+    // W3C Resource Timing §4.5: initial resource timing buffer size limit is 250.
+    private static let defaultResourceTimingBufferSize: UInt32 = 250
+
     private let context: JSContext
     private let events: EventInterfaces
     private let timers: ScriptTimers
@@ -87,8 +281,15 @@ final class PerformanceTimeline {
     private let isWindow: Bool
     private let detail = JSHostSlot("detail")
     private var entries: [Record] = []
+    private var resourceTimingBufferCount = 0
+    private var maxResourceTimingBufferSize: UInt32 = defaultResourceTimingBufferSize
+    private var resourceTimingSecondaryBuffer: [Record] = []
+    private var resourceTimingBufferFullEventPending = false
+    private let performanceTarget = DOMEventTarget()
+    private weak var performanceObject: JSObject?
     private let entryPrototype: JSObject
     private let measurePrototype: JSObject
+    private var resourcePrototype: JSObject?
     private var navigationPrototype: JSObject?
     private let observerCallback = JSHostSlot("callback")
     // Registration keeps the JS observer alive and establishes delivery order.
@@ -117,7 +318,7 @@ final class PerformanceTimeline {
                 let entry = try Entry.read(receiver)
                 guard let context, case .object(let object) = receiver else { return .undefined }
                 let result = try entry.json(in: context)
-                if entry.navigation == nil { result["detail"] = detail[object] }
+                if entry.navigation == nil && entry.resource == nil { result["detail"] = detail[object] }
                 return .object(result)
             }
         }
@@ -126,16 +327,19 @@ final class PerformanceTimeline {
             Self.installDetail($0, kind: .measure, detail: detail)
         }
         _ = markPrototype
+        let resource = installTimingInterface(
+            "PerformanceResourceTiming",
+            inheriting: entryPrototype,
+            fields: NavigationTiming.resourceFields,
+            isNavigation: false
+        )
+        resourcePrototype = resource
         if isWindow {
-            let resource = installTimingInterface(
-                "PerformanceResourceTiming",
-                inheriting: entryPrototype,
-                fields: NavigationTiming.resourceFields
-            )
             navigationPrototype = installTimingInterface(
                 "PerformanceNavigationTiming",
                 inheriting: resource,
-                fields: NavigationTiming.navigationFields
+                fields: NavigationTiming.navigationFields,
+                isNavigation: true
             )
         }
         installPerformance(inheriting: events.targetPrototype)
@@ -276,29 +480,131 @@ final class PerformanceTimeline {
         }
     }
 
-    private func installTimingInterface(_ name: String, inheriting parent: JSObject, fields: [String])
-        -> JSObject
-    {
+    private func installTimingInterface(
+        _ name: String,
+        inheriting parent: JSObject,
+        fields: [String],
+        isNavigation: Bool
+    ) -> JSObject {
         context.installHostInterface(name, inheriting: parent) { [weak context] interface in
-            func timing(_ receiver: JSValue) throws -> NavigationTiming {
-                guard let timing = try Entry.read(receiver).navigation else {
-                    throw JSError.type("Expected a " + name)
+            func readValue(_ receiver: JSValue, field: String) throws -> JSValue {
+                let entry = try Entry.read(receiver)
+                if isNavigation {
+                    guard let timing = entry.navigation else {
+                        throw JSError.type("Expected a " + name)
+                    }
+                    return timing.value(for: field)
                 }
-                return timing
+                if let resource = entry.resource { return resource.value(for: field) }
+                if let navigation = entry.navigation { return navigation.value(for: field) }
+                throw JSError.type("Expected a " + name)
             }
             for field in fields {
-                interface.getter(field) { try timing($0).value(for: field) }
+                interface.getter(field) { try readValue($0, field: field) }
             }
             interface.method("toJSON", length: 0) { receiver, _ in
-                let navigation = try timing(receiver)
+                let entry = try Entry.read(receiver)
+                if isNavigation {
+                    guard let navigation = entry.navigation else {
+                        throw JSError.type("Expected a " + name)
+                    }
+                    guard let context else { return .undefined }
+                    let result = try entry.json(in: context)
+                    for field in NavigationTiming.resourceFields + NavigationTiming.navigationFields {
+                        result[field] = navigation.value(for: field)
+                    }
+                    return .object(result)
+                }
                 guard let context else { return .undefined }
-                let result = try Entry.read(receiver).json(in: context)
-                for field in NavigationTiming.resourceFields + NavigationTiming.navigationFields {
-                    result[field] = navigation.value(for: field)
+                let valueFor: (String) -> JSValue
+                if let resource = entry.resource {
+                    valueFor = resource.value(for:)
+                } else if let navigation = entry.navigation {
+                    valueFor = navigation.value(for:)
+                } else {
+                    throw JSError.type("Expected a " + name)
+                }
+                let result = try entry.json(in: context)
+                for field in NavigationTiming.resourceFields {
+                    result[field] = valueFor(field)
                 }
                 return .object(result)
             }
         }
+    }
+
+    func recordResource(
+        requestURL: URL,
+        client: URL,
+        response: Response,
+        initiatorType: String,
+        startTime: ContinuousClock.Instant,
+        endTime: ContinuousClock.Instant,
+        decodedSize: Int
+    ) {
+        let timing = ResourceTiming(
+            requestURL: requestURL,
+            client: client,
+            response: response,
+            initiatorType: initiatorType,
+            clock: clock,
+            fallbackStart: startTime,
+            fallbackEnd: endTime,
+            decodedSize: decodedSize
+        )
+        recordResource(timing)
+    }
+
+    func recordResource(_ timing: ResourceTiming) {
+        guard let resourcePrototype else { return }
+        let entry = Entry(timing)
+        let object = context.makeHostObject(prototype: resourcePrototype)
+        object.hostState = entry
+        let item: Record = (entry, object)
+        // Per W3C Resource Timing §4.5, observers still receive entries even when the buffer is full.
+        notifyObservers(of: entry, object: object)
+        addResourceTimingEntry(item)
+    }
+
+    private var canAddResourceTimingEntry: Bool {
+        resourceTimingBufferCount < Int(maxResourceTimingBufferSize)
+    }
+
+    /// W3C Resource Timing §4.5 "add a PerformanceResourceTiming entry".
+    private func addResourceTimingEntry(_ record: Record) {
+        if canAddResourceTimingEntry && !resourceTimingBufferFullEventPending {
+            entries.append(record)
+            resourceTimingBufferCount += 1
+            return
+        }
+        resourceTimingSecondaryBuffer.append(record)
+        guard !resourceTimingBufferFullEventPending else { return }
+        resourceTimingBufferFullEventPending = true
+        timers.queueTask(for: self) { [weak self] _ in self?.fireResourceTimingBufferFullEvent() }
+    }
+
+    /// W3C Resource Timing §4.5 "fire a buffer full event".
+    private func fireResourceTimingBufferFullEvent() {
+        while !resourceTimingSecondaryBuffer.isEmpty {
+            let excessBefore = resourceTimingSecondaryBuffer.count
+            if !canAddResourceTimingEntry, let performanceObject {
+                do {
+                    try events.dispatch(DOMEvent(type: "resourcetimingbufferfull"), on: performanceObject)
+                } catch {
+                    events.reportException(error)
+                }
+            }
+            while !resourceTimingSecondaryBuffer.isEmpty && canAddResourceTimingEntry {
+                entries.append(resourceTimingSecondaryBuffer.removeFirst())
+                resourceTimingBufferCount += 1
+            }
+            let excessAfter = resourceTimingSecondaryBuffer.count
+            if excessBefore <= excessAfter {
+                resourceTimingSecondaryBuffer.removeAll()
+                break
+            }
+        }
+        resourceTimingBufferFullEventPending = false
     }
 
     func recordNavigation(_ timing: NavigationTiming) {
@@ -337,7 +643,8 @@ final class PerformanceTimeline {
     private func installPerformance(inheriting target: JSObject) {
         _ = context.installHostInterface("Performance", inheriting: target) { interface in
             let performance = context.makeHostObject(prototype: interface.prototype)
-            performance.hostState = DOMEventTarget()
+            performance.hostState = performanceTarget
+            performanceObject = performance
             context.globalObject.defineThrowingAccessor(
                 "performance",
                 getter: { .object(performance) },
@@ -378,6 +685,38 @@ final class PerformanceTimeline {
                     return .undefined
                 }
             }
+            interface.method("clearResourceTimings", length: 0) { receiver, _ in
+                let timeline = try checked(receiver)
+                timeline.entries.removeAll { $0.value.kind == .resource }
+                timeline.resourceTimingBufferCount = 0
+                return .undefined
+            }
+            interface.method("setResourceTimingBufferSize", length: 1) { receiver, arguments in
+                let timeline = try checked(receiver)
+                guard let first = arguments.first else {
+                    throw JSError.type("Expected a buffer size")
+                }
+                timeline.maxResourceTimingBufferSize = UInt32(bitPattern: try timeline.context.int32(first))
+                return .undefined
+            }
+            interface.accessor(
+                "onresourcetimingbufferfull",
+                get: { receiver in
+                    let timeline = try checked(receiver)
+                    return timeline.events.listeners.handler(
+                        "resourcetimingbufferfull",
+                        on: timeline.performanceTarget
+                    )
+                },
+                set: { receiver, value in
+                    let timeline = try checked(receiver)
+                    timeline.events.listeners.setHandler(
+                        "resourcetimingbufferfull",
+                        on: timeline.performanceTarget,
+                        to: value
+                    )
+                }
+            )
         }
     }
 
