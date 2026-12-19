@@ -412,14 +412,9 @@ public final class Page {
     }
 
     func requestCloseDialog(_ dialog: Node, returnValue: DOMString? = nil) throws {
-        if let scripts {
-            try scripts.requestCloseDialog(dialog, returnValue: returnValue)
-            return
+        try performDialogRequestClose(dialog) {
+            closeDialog(dialog, returnValue: returnValue)
         }
-        guard dialog.isHTMLDialog, dialog["open"] != nil else { return }
-        let cancelEvent = DOMEvent(type: "cancel", bubbles: false, cancelable: true)
-        guard try dialog.dispatchEvent(cancelEvent), dialog["open"] != nil else { return }
-        closeDialog(dialog, returnValue: returnValue)
     }
 
     func closeDialog(_ dialog: Node, returnValue: DOMString? = nil) {
@@ -427,16 +422,20 @@ public final class Page {
             scripts.closeDialog(dialog, returnValue: returnValue)
             return
         }
-        guard dialog.isHTMLDialog, dialog["open"] != nil else { return }
-        let previous = dialog.takeDialogPreviouslyFocused()
-        dialog.removeAttribute("open")
-        dialog.clearModalState()
-        if let returnValue { dialog.dialogReturnValue = returnValue }
-        if dialog.root(composed: true) === document {
-            interaction.focus.restoreFocusAfterClosingDialog(dialog, previouslyFocused: previous)
-        }
-        formControlsChanged = true
-        _ = try? dialog.dispatchEvent(DOMEvent(type: "close", bubbles: false, cancelable: false))
+        performDialogClose(
+            dialog,
+            returnValue: returnValue,
+            removeOpenAttribute: { $0.removeAttribute("open") },
+            restoreFocus: { dialog, previous in
+                if dialog.root(composed: true) === document {
+                    interaction.focus.restoreFocusAfterClosingDialog(dialog, previouslyFocused: previous)
+                }
+            },
+            markLayoutDirty: { formControlsChanged = true },
+            dispatchClose: { dispatch in
+                try? dispatch()
+            }
+        )
     }
 
     static func initialBlank(window: WindowIdentity, creator: ScriptBridge, request: WindowOpenRequest)

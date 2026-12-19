@@ -326,48 +326,19 @@ enum ScriptWebRTC {
         }
     }
 
-    private static func requireDescription(_ receiver: JSValue) throws -> ScriptRTCSessionDescription {
-        guard case .object(let object) = receiver,
-            let description = object.hostState as? ScriptRTCSessionDescription
-        else { throw JSError.type("Expected an RTCSessionDescription") }
-        return description
+    private static func require<T: AnyObject>(_ value: JSValue, expected: String) throws -> T {
+        let (_, state): (JSObject, T) = try requireObject(value, expected: expected)
+        return state
     }
 
-    private static func requireCandidate(_ receiver: JSValue) throws -> ScriptRTCIceCandidate {
-        guard case .object(let object) = receiver,
-            let candidate = object.hostState as? ScriptRTCIceCandidate
-        else { throw JSError.type("Expected an RTCIceCandidate") }
-        return candidate
-    }
-
-    private static func requireDataChannel(_ receiver: JSValue) throws -> (JSObject, ScriptRTCDataChannel) {
-        guard case .object(let object) = receiver,
-            let channel = object.hostState as? ScriptRTCDataChannel
-        else { throw JSError.type("Expected an RTCDataChannel") }
-        return (object, channel)
-    }
-
-    private static func requirePeerConnection(_ receiver: JSValue) throws -> (
-        JSObject, ScriptRTCPeerConnection
-    ) {
-        guard case .object(let object) = receiver,
-            let connection = object.hostState as? ScriptRTCPeerConnection
-        else { throw JSError.type("Expected an RTCPeerConnection") }
-        return (object, connection)
-    }
-
-    private static func requireStatsReport(_ receiver: JSValue) throws -> ScriptRTCStatsReport {
-        guard case .object(let object) = receiver,
-            let report = object.hostState as? ScriptRTCStatsReport
-        else { throw JSError.type("Expected an RTCStatsReport") }
-        return report
-    }
-
-    private static func requireCertificate(_ receiver: JSValue) throws -> ScriptRTCCertificate {
-        guard case .object(let object) = receiver,
-            let certificate = object.hostState as? ScriptRTCCertificate
-        else { throw JSError.type("Expected an RTCCertificate") }
-        return certificate
+    private static func requireObject<T: AnyObject>(
+        _ value: JSValue,
+        expected: String
+    ) throws -> (JSObject, T) {
+        guard case .object(let object) = value, let state = object.hostState as? T else {
+            throw JSError.type("Expected an \(expected)")
+        }
+        return (object, state)
     }
 
     private static func isCallable(_ value: JSValue?) -> Bool {
@@ -474,11 +445,10 @@ enum ScriptWebRTC {
             certificatesProvided = true
             let nowMs = Date().timeIntervalSince1970 * 1000.0
             let iterable = try context.forEachIterable(certsValue) { entry in
-                guard case .object(let certObject) = entry,
-                    let cert = certObject.hostState as? ScriptRTCCertificate
-                else {
-                    throw JSError.type("Expected an RTCCertificate")
-                }
+                let (certObject, cert): (JSObject, ScriptRTCCertificate) = try requireObject(
+                    entry,
+                    expected: "RTCCertificate"
+                )
                 guard cert.expires > nowMs else {
                     throw JSHostException("InvalidAccessError", "RTCCertificate has expired")
                 }
@@ -564,6 +534,65 @@ enum ScriptWebRTC {
         return outer.value
     }
 
+    private enum LegacyOverloadStyle {
+        /// `(successCb, failureCb, options?)` vs `(options?)`, forwarding resolved value to `successCb`.
+        case leadingCallbacks(methodName: String)
+        /// `(input, successCb, failureCb?)` vs `(input?)`, invoking `successCb()` with no arguments.
+        case trailingCallbacks
+    }
+
+    /// Runs a WebRTC promise-returning operation that also supports the WebRTC 1.0
+    /// legacy `(successCallback, failureCallback)` overload.
+    private static func promiseOrLegacyResult(
+        arguments: [JSValue],
+        style: LegacyOverloadStyle,
+        in context: JSContext,
+        events: EventInterfaces,
+        _ body: (_ isLegacy: Bool) throws -> JSValue
+    ) throws -> JSValue {
+        let callbacks: (success: JSValue, failure: JSValue, passValue: Bool)?
+        switch style {
+        case .leadingCallbacks(let methodName):
+            if isCallable(arguments.first) {
+                guard arguments.count >= 2, isCallable(arguments[1]) else {
+                    return try promiseResult(in: context) { _, _ in
+                        throw JSError.type(
+                            "\(methodName) legacy overload requires success and failure callbacks"
+                        )
+                    }
+                }
+                callbacks = (arguments[0], arguments[1], true)
+            } else {
+                callbacks = nil
+            }
+        case .trailingCallbacks:
+            if arguments.count >= 2, isCallable(arguments[1]) {
+                callbacks = (arguments[1], arguments.dropFirst(2).first ?? .undefined, false)
+            } else {
+                callbacks = nil
+            }
+        }
+
+        let inner = try context.makePromise()
+        do {
+            let value = try body(callbacks != nil)
+            try context.resolve(inner, with: value)
+        } catch {
+            try context.reject(inner, because: error)
+        }
+        if let callbacks {
+            return try attachLegacyCallbacks(
+                to: inner,
+                success: callbacks.success,
+                failure: callbacks.failure,
+                passValue: callbacks.passValue,
+                in: context,
+                events: events
+            )
+        }
+        return inner.value
+    }
+
     static func install(in context: JSContext, events: EventInterfaces, timers: ScriptTimers) {
         let sessionPrototype = installSessionDescription(in: context)
         installIceCandidate(in: context)
@@ -605,11 +634,20 @@ enum ScriptWebRTC {
             let sdp = try stringMember("sdp", in: input, context: context)
             object.hostState = ScriptRTCSessionDescription(type: type, sdp: sdp)
         }
-        sessionInterface.getter("type") { .string(try requireDescription($0).type) }
-        sessionInterface.getter("sdp") { .string(try requireDescription($0).sdp) }
+        sessionInterface.getter("type") {
+            let description: ScriptRTCSessionDescription = try require($0, expected: "RTCSessionDescription")
+            return .string(description.type)
+        }
+        sessionInterface.getter("sdp") {
+            let description: ScriptRTCSessionDescription = try require($0, expected: "RTCSessionDescription")
+            return .string(description.sdp)
+        }
         sessionInterface.method("toJSON", length: 0) { [weak context] receiver, _ in
             guard let context else { throw JSError.host("Context closed") }
-            let description = try requireDescription(receiver)
+            let description: ScriptRTCSessionDescription = try require(
+                receiver,
+                expected: "RTCSessionDescription"
+            )
             let object = try context.makeObject()
             object["type"] = .string(description.type)
             object["sdp"] = .string(description.sdp)
@@ -641,55 +679,73 @@ enum ScriptWebRTC {
                 url: url
             )
         }
-        candidateInterface.getter("candidate") { .string(try requireCandidate($0).candidate) }
+        candidateInterface.getter("candidate") {
+            let candidate: ScriptRTCIceCandidate = try require($0, expected: "RTCIceCandidate")
+            return .string(candidate.candidate)
+        }
         candidateInterface.getter("sdpMid") {
-            try requireCandidate($0).sdpMid.map(JSValue.string) ?? .null
+            let candidate: ScriptRTCIceCandidate = try require($0, expected: "RTCIceCandidate")
+            return candidate.sdpMid.map(JSValue.string) ?? .null
         }
         candidateInterface.getter("sdpMLineIndex") {
-            try requireCandidate($0).sdpMLineIndex.map { .number(Double($0)) } ?? .null
+            let candidate: ScriptRTCIceCandidate = try require($0, expected: "RTCIceCandidate")
+            return candidate.sdpMLineIndex.map { .number(Double($0)) } ?? .null
         }
         candidateInterface.getter("foundation") {
-            try requireCandidate($0).parsed.map { .string($0.foundation) } ?? .null
+            let candidate: ScriptRTCIceCandidate = try require($0, expected: "RTCIceCandidate")
+            return candidate.parsed.map { .string($0.foundation) } ?? .null
         }
         candidateInterface.getter("component") {
-            try requireCandidate($0).parsed?.component.map(JSValue.string) ?? .null
+            let candidate: ScriptRTCIceCandidate = try require($0, expected: "RTCIceCandidate")
+            return candidate.parsed?.component.map(JSValue.string) ?? .null
         }
         candidateInterface.getter("priority") {
-            try requireCandidate($0).parsed.map { .number(Double($0.priority)) } ?? .null
+            let candidate: ScriptRTCIceCandidate = try require($0, expected: "RTCIceCandidate")
+            return candidate.parsed.map { .number(Double($0.priority)) } ?? .null
         }
         candidateInterface.getter("address") {
-            try requireCandidate($0).parsed.map { .string($0.address) } ?? .null
+            let candidate: ScriptRTCIceCandidate = try require($0, expected: "RTCIceCandidate")
+            return candidate.parsed.map { .string($0.address) } ?? .null
         }
         candidateInterface.getter("protocol") {
-            try requireCandidate($0).parsed.map { .string($0.protocolName) } ?? .null
+            let candidate: ScriptRTCIceCandidate = try require($0, expected: "RTCIceCandidate")
+            return candidate.parsed.map { .string($0.protocolName) } ?? .null
         }
         candidateInterface.getter("port") {
-            try requireCandidate($0).parsed.map { .number(Double($0.port)) } ?? .null
+            let candidate: ScriptRTCIceCandidate = try require($0, expected: "RTCIceCandidate")
+            return candidate.parsed.map { .number(Double($0.port)) } ?? .null
         }
         candidateInterface.getter("type") {
-            try requireCandidate($0).parsed.map { .string($0.type) } ?? .null
+            let candidate: ScriptRTCIceCandidate = try require($0, expected: "RTCIceCandidate")
+            return candidate.parsed.map { .string($0.type) } ?? .null
         }
         candidateInterface.getter("tcpType") {
-            try requireCandidate($0).parsed?.tcpType.map(JSValue.string) ?? .null
+            let candidate: ScriptRTCIceCandidate = try require($0, expected: "RTCIceCandidate")
+            return candidate.parsed?.tcpType.map(JSValue.string) ?? .null
         }
         candidateInterface.getter("relatedAddress") {
-            try requireCandidate($0).parsed?.relatedAddress.map(JSValue.string) ?? .null
+            let candidate: ScriptRTCIceCandidate = try require($0, expected: "RTCIceCandidate")
+            return candidate.parsed?.relatedAddress.map(JSValue.string) ?? .null
         }
         candidateInterface.getter("relatedPort") {
-            try requireCandidate($0).parsed?.relatedPort.map { .number(Double($0)) } ?? .null
+            let candidate: ScriptRTCIceCandidate = try require($0, expected: "RTCIceCandidate")
+            return candidate.parsed?.relatedPort.map { .number(Double($0)) } ?? .null
         }
         candidateInterface.getter("usernameFragment") {
-            try requireCandidate($0).usernameFragment.map(JSValue.string) ?? .null
+            let candidate: ScriptRTCIceCandidate = try require($0, expected: "RTCIceCandidate")
+            return candidate.usernameFragment.map(JSValue.string) ?? .null
         }
         candidateInterface.getter("relayProtocol") {
-            try requireCandidate($0).relayProtocol.map(JSValue.string) ?? .null
+            let candidate: ScriptRTCIceCandidate = try require($0, expected: "RTCIceCandidate")
+            return candidate.relayProtocol.map(JSValue.string) ?? .null
         }
         candidateInterface.getter("url") {
-            try requireCandidate($0).url.map(JSValue.string) ?? .null
+            let candidate: ScriptRTCIceCandidate = try require($0, expected: "RTCIceCandidate")
+            return candidate.url.map(JSValue.string) ?? .null
         }
         candidateInterface.method("toJSON", length: 0) { [weak context] receiver, _ in
             guard let context else { throw JSError.host("Context closed") }
-            let candidate = try requireCandidate(receiver)
+            let candidate: ScriptRTCIceCandidate = try require(receiver, expected: "RTCIceCandidate")
             let object = try context.makeObject()
             object["candidate"] = .string(candidate.candidate)
             object["sdpMid"] = candidate.sdpMid.map(JSValue.string) ?? .null
@@ -719,7 +775,7 @@ enum ScriptWebRTC {
                 case .undefined, .null:
                     candidateValue = .null
                 case let value:
-                    _ = try requireCandidate(value)
+                    _ = try require(value, expected: "RTCIceCandidate") as ScriptRTCIceCandidate
                     candidateValue = value
                 }
             } else {
@@ -794,35 +850,62 @@ enum ScriptWebRTC {
 
     private static func installDataChannel(in context: JSContext, events: EventInterfaces) -> JSObject {
         context.installHostInterface("RTCDataChannel", inheriting: events.targetPrototype) { interface in
-            interface.getter("label") { .string(try requireDataChannel($0).1.label) }
-            interface.getter("ordered") { .boolean(try requireDataChannel($0).1.ordered) }
+            interface.getter("label") {
+                let channel: ScriptRTCDataChannel = try require($0, expected: "RTCDataChannel")
+                return .string(channel.label)
+            }
+            interface.getter("ordered") {
+                let channel: ScriptRTCDataChannel = try require($0, expected: "RTCDataChannel")
+                return .boolean(channel.ordered)
+            }
             interface.getter("maxPacketLifeTime") {
-                try requireDataChannel($0).1.maxPacketLifeTime.map { .number(Double($0)) } ?? .null
+                let channel: ScriptRTCDataChannel = try require($0, expected: "RTCDataChannel")
+                return channel.maxPacketLifeTime.map { .number(Double($0)) } ?? .null
             }
             interface.getter("maxRetransmits") {
-                try requireDataChannel($0).1.maxRetransmits.map { .number(Double($0)) } ?? .null
+                let channel: ScriptRTCDataChannel = try require($0, expected: "RTCDataChannel")
+                return channel.maxRetransmits.map { .number(Double($0)) } ?? .null
             }
-            interface.getter("protocol") { .string(try requireDataChannel($0).1.protocolName) }
-            interface.getter("negotiated") { .boolean(try requireDataChannel($0).1.negotiated) }
+            interface.getter("protocol") {
+                let channel: ScriptRTCDataChannel = try require($0, expected: "RTCDataChannel")
+                return .string(channel.protocolName)
+            }
+            interface.getter("negotiated") {
+                let channel: ScriptRTCDataChannel = try require($0, expected: "RTCDataChannel")
+                return .boolean(channel.negotiated)
+            }
             interface.getter("id") {
-                try requireDataChannel($0).1.id.map { .number(Double($0)) } ?? .null
+                let channel: ScriptRTCDataChannel = try require($0, expected: "RTCDataChannel")
+                return channel.id.map { .number(Double($0)) } ?? .null
             }
-            interface.getter("readyState") { .string(try requireDataChannel($0).1.readyState.rawValue) }
-            interface.getter("bufferedAmount") { .number(try requireDataChannel($0).1.bufferedAmount) }
+            interface.getter("readyState") {
+                let channel: ScriptRTCDataChannel = try require($0, expected: "RTCDataChannel")
+                return .string(channel.readyState.rawValue)
+            }
+            interface.getter("bufferedAmount") {
+                let channel: ScriptRTCDataChannel = try require($0, expected: "RTCDataChannel")
+                return .number(channel.bufferedAmount)
+            }
             interface.accessor(
                 "bufferedAmountLowThreshold",
-                get: { .number(Double(try requireDataChannel($0).1.bufferedAmountLowThreshold)) },
+                get: {
+                    let channel: ScriptRTCDataChannel = try require($0, expected: "RTCDataChannel")
+                    return .number(Double(channel.bufferedAmountLowThreshold))
+                },
                 set: { [weak context] receiver, value in
                     guard let context else { return }
-                    let (_, channel) = try requireDataChannel(receiver)
+                    let channel: ScriptRTCDataChannel = try require(receiver, expected: "RTCDataChannel")
                     channel.bufferedAmountLowThreshold = try unsignedLong(value, in: context)
                 }
             )
             interface.accessor(
                 "binaryType",
-                get: { .string(try requireDataChannel($0).1.binaryType) },
+                get: {
+                    let channel: ScriptRTCDataChannel = try require($0, expected: "RTCDataChannel")
+                    return .string(channel.binaryType)
+                },
                 set: { [weak context] receiver, value in
-                    let (_, channel) = try requireDataChannel(receiver)
+                    let channel: ScriptRTCDataChannel = try require(receiver, expected: "RTCDataChannel")
                     if let type = try context?.string(value), type == "blob" || type == "arraybuffer" {
                         channel.binaryType = type
                     }
@@ -832,17 +915,20 @@ enum ScriptWebRTC {
                 interface.accessor(
                     "on" + type,
                     get: { receiver in
-                        let (_, channel) = try requireDataChannel(receiver)
+                        let channel: ScriptRTCDataChannel = try require(receiver, expected: "RTCDataChannel")
                         return channel.listeners.handler(type, on: channel.target)
                     },
                     set: { receiver, value in
-                        let (_, channel) = try requireDataChannel(receiver)
+                        let channel: ScriptRTCDataChannel = try require(receiver, expected: "RTCDataChannel")
                         channel.listeners.setHandler(type, on: channel.target, to: value)
                     }
                 )
             }
             interface.method("close", length: 0) { [weak events] receiver, _ in
-                let (object, channel) = try requireDataChannel(receiver)
+                let (object, channel): (JSObject, ScriptRTCDataChannel) = try requireObject(
+                    receiver,
+                    expected: "RTCDataChannel"
+                )
                 if let events {
                     channel.closeFromScript(on: object, events: events)
                 } else {
@@ -852,7 +938,7 @@ enum ScriptWebRTC {
             }
             interface.method("send", length: 1) { [weak context] receiver, arguments in
                 guard let context else { throw JSError.host("Context closed") }
-                let (_, channel) = try requireDataChannel(receiver)
+                let channel: ScriptRTCDataChannel = try require(receiver, expected: "RTCDataChannel")
                 try channel.send(arguments, in: context)
                 return .undefined
             }
@@ -875,7 +961,7 @@ enum ScriptWebRTC {
                 throw JSError.type("RTCDataChannelEventInit is required")
             }
             let channelValue = try context.property("channel", of: dict)
-            _ = try requireDataChannel(channelValue)
+            _ = try require(channelValue, expected: "RTCDataChannel") as ScriptRTCDataChannel
             channelSlot[object] = channelValue
         }
         interface.getter("channel") { receiver in
@@ -888,22 +974,29 @@ enum ScriptWebRTC {
 
     private static func installStatsReport(in context: JSContext) -> JSObject {
         context.installHostInterface("RTCStatsReport") { interface in
-            interface.getter("size") { .number(Double(try requireStatsReport($0).entries.count)) }
+            interface.getter("size") {
+                let report: ScriptRTCStatsReport = try require($0, expected: "RTCStatsReport")
+                return .number(Double(report.entries.count))
+            }
             interface.method("get", length: 1) { [weak context] receiver, arguments in
                 guard let context else { throw JSError.host("Context closed") }
-                let report = try requireStatsReport(receiver)
+                let report: ScriptRTCStatsReport = try require(receiver, expected: "RTCStatsReport")
                 guard let first = arguments.first else { throw JSError.type("Missing stats key") }
                 let key = try context.string(first)
                 return report.value(for: key) ?? .undefined
             }
             interface.method("has", length: 1) { [weak context] receiver, arguments in
                 guard let context else { throw JSError.host("Context closed") }
-                let report = try requireStatsReport(receiver)
+                let report: ScriptRTCStatsReport = try require(receiver, expected: "RTCStatsReport")
                 guard let first = arguments.first else { throw JSError.type("Missing stats key") }
                 let key = try context.string(first)
                 return .boolean(report.value(for: key) != nil)
             }
-            context.installPairIteration("RTCStatsReport", on: interface, require: requireStatsReport) {
+            context.installPairIteration(
+                "RTCStatsReport",
+                on: interface,
+                require: { try require($0, expected: "RTCStatsReport") as ScriptRTCStatsReport }
+            ) {
                 report,
                 index in
                 guard index < report.entries.count else { return nil }
@@ -915,10 +1008,13 @@ enum ScriptWebRTC {
 
     private static func installCertificate(in context: JSContext) -> JSObject {
         context.installHostInterface("RTCCertificate") { interface in
-            interface.getter("expires") { .number(try requireCertificate($0).expires) }
+            interface.getter("expires") {
+                let cert: ScriptRTCCertificate = try require($0, expected: "RTCCertificate")
+                return .number(cert.expires)
+            }
             interface.method("getFingerprints", length: 0) { [weak context] receiver, _ in
                 guard let context else { throw JSError.host("Context closed") }
-                let cert = try requireCertificate(receiver)
+                let cert: ScriptRTCCertificate = try require(receiver, expected: "RTCCertificate")
                 let entry = try context.makeObject()
                 entry["algorithm"] = .string(cert.fingerprintAlgorithm)
                 entry["value"] = .string(cert.fingerprintValue)
@@ -1012,39 +1108,50 @@ enum ScriptWebRTC {
 
         // Session description getters
         interface.getter("localDescription") {
-            try requirePeerConnection($0).1.localDescription.map { .object($0.object) } ?? .null
+            let connection: ScriptRTCPeerConnection = try require($0, expected: "RTCPeerConnection")
+            return connection.localDescription.map { .object($0.object) } ?? .null
         }
         interface.getter("currentLocalDescription") {
-            try requirePeerConnection($0).1.currentLocalDescription.map { .object($0.object) } ?? .null
+            let connection: ScriptRTCPeerConnection = try require($0, expected: "RTCPeerConnection")
+            return connection.currentLocalDescription.map { .object($0.object) } ?? .null
         }
         interface.getter("pendingLocalDescription") {
-            try requirePeerConnection($0).1.pendingLocalDescription.map { .object($0.object) } ?? .null
+            let connection: ScriptRTCPeerConnection = try require($0, expected: "RTCPeerConnection")
+            return connection.pendingLocalDescription.map { .object($0.object) } ?? .null
         }
         interface.getter("remoteDescription") {
-            try requirePeerConnection($0).1.remoteDescription.map { .object($0.object) } ?? .null
+            let connection: ScriptRTCPeerConnection = try require($0, expected: "RTCPeerConnection")
+            return connection.remoteDescription.map { .object($0.object) } ?? .null
         }
         interface.getter("currentRemoteDescription") {
-            try requirePeerConnection($0).1.currentRemoteDescription.map { .object($0.object) } ?? .null
+            let connection: ScriptRTCPeerConnection = try require($0, expected: "RTCPeerConnection")
+            return connection.currentRemoteDescription.map { .object($0.object) } ?? .null
         }
         interface.getter("pendingRemoteDescription") {
-            try requirePeerConnection($0).1.pendingRemoteDescription.map { .object($0.object) } ?? .null
+            let connection: ScriptRTCPeerConnection = try require($0, expected: "RTCPeerConnection")
+            return connection.pendingRemoteDescription.map { .object($0.object) } ?? .null
         }
 
         // State getters
         interface.getter("signalingState") {
-            .string(try requirePeerConnection($0).1.signalingState.rawValue)
+            let connection: ScriptRTCPeerConnection = try require($0, expected: "RTCPeerConnection")
+            return .string(connection.signalingState.rawValue)
         }
         interface.getter("iceGatheringState") {
-            .string(try requirePeerConnection($0).1.iceGatheringState.rawValue)
+            let connection: ScriptRTCPeerConnection = try require($0, expected: "RTCPeerConnection")
+            return .string(connection.iceGatheringState.rawValue)
         }
         interface.getter("iceConnectionState") {
-            .string(try requirePeerConnection($0).1.iceConnectionState.rawValue)
+            let connection: ScriptRTCPeerConnection = try require($0, expected: "RTCPeerConnection")
+            return .string(connection.iceConnectionState.rawValue)
         }
         interface.getter("connectionState") {
-            .string(try requirePeerConnection($0).1.connectionState.rawValue)
+            let connection: ScriptRTCPeerConnection = try require($0, expected: "RTCPeerConnection")
+            return .string(connection.connectionState.rawValue)
         }
         interface.getter("canTrickleIceCandidates") {
-            try requirePeerConnection($0).1.canTrickleIceCandidates.map(JSValue.boolean) ?? .null
+            let connection: ScriptRTCPeerConnection = try require($0, expected: "RTCPeerConnection")
+            return connection.canTrickleIceCandidates.map(JSValue.boolean) ?? .null
         }
 
         // Event handler IDL attributes
@@ -1056,11 +1163,17 @@ enum ScriptWebRTC {
             interface.accessor(
                 "on" + type,
                 get: { receiver in
-                    let (_, connection) = try requirePeerConnection(receiver)
+                    let connection: ScriptRTCPeerConnection = try require(
+                        receiver,
+                        expected: "RTCPeerConnection"
+                    )
                     return connection.listeners.handler(type, on: connection.target)
                 },
                 set: { receiver, value in
-                    let (_, connection) = try requirePeerConnection(receiver)
+                    let connection: ScriptRTCPeerConnection = try require(
+                        receiver,
+                        expected: "RTCPeerConnection"
+                    )
                     connection.listeners.setHandler(type, on: connection.target, to: value)
                 }
             )
@@ -1072,7 +1185,10 @@ enum ScriptWebRTC {
             guard let context, let events, let dataChannelPrototype else {
                 throw JSError.host("Context closed")
             }
-            let (peerObject, connection) = try requirePeerConnection(receiver)
+            let (peerObject, connection): (JSObject, ScriptRTCPeerConnection) = try requireObject(
+                receiver,
+                expected: "RTCPeerConnection"
+            )
             guard let labelArg = arguments.first else {
                 throw JSError.type("createDataChannel requires a label")
             }
@@ -1126,15 +1242,16 @@ enum ScriptWebRTC {
         // createOffer(options?) and legacy createOffer(successCb, failureCb, options?)
         interface.method("createOffer", length: 0) { [weak context, weak events] receiver, arguments in
             guard let context, let events else { throw JSError.host("Context closed") }
-            let legacy = isCallable(arguments.first)
-            if legacy, arguments.count < 2 || !isCallable(arguments[1]) {
-                return try promiseResult(in: context) { _, _ in
-                    throw JSError.type("createOffer legacy overload requires success and failure callbacks")
-                }
-            }
-            let inner = try context.makePromise()
-            do {
-                let (_, connection) = try requirePeerConnection(receiver)
+            return try promiseOrLegacyResult(
+                arguments: arguments,
+                style: .leadingCallbacks(methodName: "createOffer"),
+                in: context,
+                events: events
+            ) { legacy in
+                let connection: ScriptRTCPeerConnection = try require(
+                    receiver,
+                    expected: "RTCPeerConnection"
+                )
                 let optionsValue =
                     legacy ? (arguments.dropFirst(2).first ?? .undefined) : (arguments.first ?? .undefined)
                 let options = try dictionary(optionsValue, name: "RTCOfferOptions")
@@ -1164,35 +1281,23 @@ enum ScriptWebRTC {
                 let result = try context.makeObject()
                 result["type"] = .string("offer")
                 result["sdp"] = .string(sdp)
-                try context.resolve(inner, with: .object(result))
-            } catch {
-                try context.reject(inner, because: error)
+                return .object(result)
             }
-            if legacy {
-                return try attachLegacyCallbacks(
-                    to: inner,
-                    success: arguments[0],
-                    failure: arguments[1],
-                    passValue: true,
-                    in: context,
-                    events: events
-                )
-            }
-            return inner.value
         }
 
         // createAnswer(options?) and legacy createAnswer(successCb, failureCb, options?)
         interface.method("createAnswer", length: 0) { [weak context, weak events] receiver, arguments in
             guard let context, let events else { throw JSError.host("Context closed") }
-            let legacy = isCallable(arguments.first)
-            if legacy, arguments.count < 2 || !isCallable(arguments[1]) {
-                return try promiseResult(in: context) { _, _ in
-                    throw JSError.type("createAnswer legacy overload requires success and failure callbacks")
-                }
-            }
-            let inner = try context.makePromise()
-            do {
-                let (_, connection) = try requirePeerConnection(receiver)
+            return try promiseOrLegacyResult(
+                arguments: arguments,
+                style: .leadingCallbacks(methodName: "createAnswer"),
+                in: context,
+                events: events
+            ) { legacy in
+                let connection: ScriptRTCPeerConnection = try require(
+                    receiver,
+                    expected: "RTCPeerConnection"
+                )
                 let optionsValue =
                     legacy ? (arguments.dropFirst(2).first ?? .undefined) : (arguments.first ?? .undefined)
                 _ = try dictionary(optionsValue, name: "RTCAnswerOptions")
@@ -1200,21 +1305,8 @@ enum ScriptWebRTC {
                 let result = try context.makeObject()
                 result["type"] = .string("answer")
                 result["sdp"] = .string(sdp)
-                try context.resolve(inner, with: .object(result))
-            } catch {
-                try context.reject(inner, because: error)
+                return .object(result)
             }
-            if legacy {
-                return try attachLegacyCallbacks(
-                    to: inner,
-                    success: arguments[0],
-                    failure: arguments[1],
-                    passValue: true,
-                    in: context,
-                    events: events
-                )
-            }
-            return inner.value
         }
 
         // setLocalDescription(description?) and legacy (description, successCb, failureCb)
@@ -1223,10 +1315,16 @@ enum ScriptWebRTC {
             guard let context, let events, let sessionPrototype, let iceEventPrototype else {
                 throw JSError.host("Context closed")
             }
-            let legacy = arguments.count >= 2 && isCallable(arguments[1])
-            let inner = try context.makePromise()
-            do {
-                let (peerObject, connection) = try requirePeerConnection(receiver)
+            return try promiseOrLegacyResult(
+                arguments: arguments,
+                style: .trailingCallbacks,
+                in: context,
+                events: events
+            ) { _ in
+                let (peerObject, connection): (JSObject, ScriptRTCPeerConnection) = try requireObject(
+                    receiver,
+                    expected: "RTCPeerConnection"
+                )
                 let dict = try dictionary(
                     arguments.first ?? .undefined,
                     name: "RTCLocalSessionDescriptionInit"
@@ -1258,21 +1356,8 @@ enum ScriptWebRTC {
                     context: context,
                     events: events
                 )
-                try context.resolve(inner, with: .undefined)
-            } catch {
-                try context.reject(inner, because: error)
+                return .undefined
             }
-            if legacy {
-                return try attachLegacyCallbacks(
-                    to: inner,
-                    success: arguments[1],
-                    failure: arguments.dropFirst(2).first ?? .undefined,
-                    passValue: false,
-                    in: context,
-                    events: events
-                )
-            }
-            return inner.value
         }
 
         // setRemoteDescription(description) and legacy (description, successCb, failureCb)
@@ -1281,10 +1366,16 @@ enum ScriptWebRTC {
             guard let context, let events, let sessionPrototype else {
                 throw JSError.host("Context closed")
             }
-            let legacy = arguments.count >= 2 && isCallable(arguments[1])
-            let inner = try context.makePromise()
-            do {
-                let (peerObject, connection) = try requirePeerConnection(receiver)
+            return try promiseOrLegacyResult(
+                arguments: arguments,
+                style: .trailingCallbacks,
+                in: context,
+                events: events
+            ) { _ in
+                let (peerObject, connection): (JSObject, ScriptRTCPeerConnection) = try requireObject(
+                    receiver,
+                    expected: "RTCPeerConnection"
+                )
                 guard let input = arguments.first, case .object = input else {
                     throw JSError.type("RTCSessionDescriptionInit is required")
                 }
@@ -1303,30 +1394,23 @@ enum ScriptWebRTC {
                     context: context,
                     events: events
                 )
-                try context.resolve(inner, with: .undefined)
-            } catch {
-                try context.reject(inner, because: error)
+                return .undefined
             }
-            if legacy {
-                return try attachLegacyCallbacks(
-                    to: inner,
-                    success: arguments[1],
-                    failure: arguments.dropFirst(2).first ?? .undefined,
-                    passValue: false,
-                    in: context,
-                    events: events
-                )
-            }
-            return inner.value
         }
 
         // addIceCandidate(candidate?) and legacy (candidate, successCb, failureCb)
         interface.method("addIceCandidate", length: 0) { [weak context, weak events] receiver, arguments in
             guard let context, let events else { throw JSError.host("Context closed") }
-            let legacy = arguments.count >= 2 && isCallable(arguments[1])
-            let inner = try context.makePromise()
-            do {
-                let (_, connection) = try requirePeerConnection(receiver)
+            return try promiseOrLegacyResult(
+                arguments: arguments,
+                style: .trailingCallbacks,
+                in: context,
+                events: events
+            ) { _ in
+                let connection: ScriptRTCPeerConnection = try require(
+                    receiver,
+                    expected: "RTCPeerConnection"
+                )
                 let input = try dictionary(arguments.first ?? .undefined, name: "RTCIceCandidateInit")
                 let candidateString = try optionalNonNullStringMember(
                     "candidate",
@@ -1340,32 +1424,19 @@ enum ScriptWebRTC {
                     sdpMid: sdpMid,
                     sdpMLineIndex: sdpMLineIndex
                 )
-                try context.resolve(inner, with: .undefined)
-            } catch {
-                try context.reject(inner, because: error)
+                return .undefined
             }
-            if legacy {
-                return try attachLegacyCallbacks(
-                    to: inner,
-                    success: arguments[1],
-                    failure: arguments.dropFirst(2).first ?? .undefined,
-                    passValue: false,
-                    in: context,
-                    events: events
-                )
-            }
-            return inner.value
         }
 
         // Configuration & introspection methods
         interface.method("getConfiguration", length: 0) { [weak context] receiver, _ in
             guard let context else { throw JSError.host("Context closed") }
-            let (_, connection) = try requirePeerConnection(receiver)
+            let connection: ScriptRTCPeerConnection = try require(receiver, expected: "RTCPeerConnection")
             return try configurationObject(for: connection, in: context)
         }
         interface.method("setConfiguration", length: 0) { [weak context] receiver, arguments in
             guard let context else { throw JSError.host("Context closed") }
-            let (_, connection) = try requirePeerConnection(receiver)
+            let connection: ScriptRTCPeerConnection = try require(receiver, expected: "RTCPeerConnection")
             let parsed = try parseConfiguration(arguments.first ?? .undefined, in: context)
             try connection.setConfiguration(
                 parsed.configuration,
@@ -1378,7 +1449,7 @@ enum ScriptWebRTC {
             [weak context, weak statsReportPrototype] receiver, arguments in
             try promiseResult(in: context) { context, promise in
                 guard let statsReportPrototype else { throw JSError.host("Context closed") }
-                _ = try requirePeerConnection(receiver)
+                _ = try require(receiver, expected: "RTCPeerConnection") as ScriptRTCPeerConnection
                 if let selector = arguments.first {
                     switch selector {
                     case .undefined, .null: break
@@ -1393,17 +1464,20 @@ enum ScriptWebRTC {
         for emptyListMethod in ["getSenders", "getReceivers", "getTransceivers"] {
             interface.method(emptyListMethod, length: 0) { [weak context] receiver, _ in
                 guard let context else { throw JSError.host("Context closed") }
-                _ = try requirePeerConnection(receiver)
+                _ = try require(receiver, expected: "RTCPeerConnection") as ScriptRTCPeerConnection
                 return try context.makeArray([])
             }
         }
         interface.method("restartIce", length: 0) { [weak events] receiver, _ in
-            let (peerObject, connection) = try requirePeerConnection(receiver)
+            let (peerObject, connection): (JSObject, ScriptRTCPeerConnection) = try requireObject(
+                receiver,
+                expected: "RTCPeerConnection"
+            )
             if let events { connection.restartIce(on: peerObject, events: events) }
             return .undefined
         }
         interface.method("close", length: 0) { receiver, _ in
-            let (_, connection) = try requirePeerConnection(receiver)
+            let connection: ScriptRTCPeerConnection = try require(receiver, expected: "RTCPeerConnection")
             connection.close()
             return .undefined
         }

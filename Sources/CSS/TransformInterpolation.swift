@@ -183,7 +183,7 @@ package enum TransformInterpolation {
         let m = sanitizeMatrix(matrix)
         if is2D && is2DMatrix(m) {
             let values = [m[0][0], m[0][1], m[1][0], m[1][1], m[3][0], m[3][1]]
-            return "matrix(" + values.map(formatMatrixNumber).joined(separator: ", ") + ")"
+            return "matrix(" + values.map(CSSInterpolation.formatNumber).joined(separator: ", ") + ")"
         }
         var values: [Double] = []
         values.reserveCapacity(16)
@@ -192,7 +192,7 @@ package enum TransformInterpolation {
                 values.append(m[col][row])
             }
         }
-        return "matrix3d(" + values.map(formatMatrixNumber).joined(separator: ", ") + ")"
+        return "matrix3d(" + values.map(CSSInterpolation.formatNumber).joined(separator: ", ") + ")"
     }
 
     // MARK: - Individual Transform Properties (CSS Transforms 2 §3)
@@ -206,7 +206,7 @@ package enum TransformInterpolation {
         let fLower = from.trimmingCharacters(in: .cssWhitespace).lowercased()
         let tLower = to.trimmingCharacters(in: .cssWhitespace).lowercased()
         if fLower == "none" && tLower == "none" { return "none" }
-        guard let a = parseTranslateComponents(from), let b = parseTranslateComponents(to) else {
+        guard let a = parseTranslateProperty(from), let b = parseTranslateProperty(to) else {
             return nil
         }
         let x = CSSInterpolation.interpolateLengthPercent(
@@ -292,9 +292,9 @@ package enum TransformInterpolation {
         if fLower == "none" && tLower == "none" { return "none" }
         guard let a = parseScaleProperty(from), let b = parseScaleProperty(to) else { return nil }
         let s = a + (b - a) * progress
-        let sx = formatScaleNumber(s.x)
-        let sy = formatScaleNumber(s.y)
-        let sz = formatScaleNumber(s.z)
+        let sx = CSSInterpolation.formatNumber(s.x)
+        let sy = CSSInterpolation.formatNumber(s.y)
+        let sz = CSSInterpolation.formatNumber(s.z)
         if abs(s.z - 1) > 1e-9 { return "\(sx) \(sy) \(sz)" }
         if abs(s.x - s.y) > 1e-9 { return "\(sx) \(sy)" }
         return sx
@@ -310,7 +310,11 @@ package enum TransformInterpolation {
     ) -> (matrix: simd_double4x4, is2D: Bool) {
         var matrix = matrix_identity_double4x4
         if let translate, !translate.isEmpty, translate.lowercased() != "none",
-            let offset = parseTranslateResolved(translate, context: context)
+            let offset = resolveTranslateProperty(
+                translate,
+                lengths: context.cssLength,
+                size: context.referenceBox
+            )
         {
             matrix = matrix * Function.translate(offset, is3D: offset.z != 0).matrix
         }
@@ -690,7 +694,7 @@ package enum TransformInterpolation {
             .joined(separator: " ")
     }
 
-    private static func parseTranslateComponents(_ value: String) -> (x: String, y: String, z: String)? {
+    package static func parseTranslateProperty(_ value: String) -> (x: String, y: String, z: String)? {
         let trimmed = value.trimmingCharacters(in: .cssWhitespace)
         if trimmed.isEmpty || trimmed.lowercased() == "none" { return ("0px", "0px", "0px") }
         let tokens = splitWhitespace(trimmed)
@@ -703,20 +707,20 @@ package enum TransformInterpolation {
         return (tokens[0], y, z)
     }
 
-    private static func parseTranslateResolved(
+    package static func resolveTranslateProperty(
         _ value: String,
-        context: CSSInterpolationContext
+        lengths: CSSLength,
+        size: CGSize
     ) -> SIMD3<Double>? {
-        guard let comps = parseTranslateComponents(value) else { return nil }
-        let lengths = context.cssLength
-        guard let x = lengths.resolve(comps.x, basis: context.referenceBox.width),
-            let y = lengths.resolve(comps.y, basis: context.referenceBox.height),
+        guard let comps = parseTranslateProperty(value) else { return nil }
+        guard let x = lengths.resolve(comps.x, basis: size.width),
+            let y = lengths.resolve(comps.y, basis: size.height),
             let z = lengths.resolve(comps.z, basis: 0)
         else { return nil }
         return SIMD3(x, y, z)
     }
 
-    private static func parseRotateProperty(
+    package static func parseRotateProperty(
         _ value: String
     ) -> (axis: SIMD3<Double>, degrees: Double, isNone: Bool)? {
         let trimmed = value.trimmingCharacters(in: .cssWhitespace)
@@ -763,7 +767,7 @@ package enum TransformInterpolation {
         }
     }
 
-    private static func parseScaleProperty(_ value: String) -> SIMD3<Double>? {
+    package static func parseScaleProperty(_ value: String) -> SIMD3<Double>? {
         let trimmed = value.trimmingCharacters(in: .cssWhitespace)
         if trimmed.isEmpty || trimmed.lowercased() == "none" { return SIMD3(1, 1, 1) }
         func component(_ text: String) -> Double? {
@@ -1130,25 +1134,9 @@ package enum TransformInterpolation {
         return m
     }
 
-    private static func formatMatrixNumber(_ value: Double) -> String {
-        let v = abs(value) < 1e-12 ? 0 : value
-        if abs(v - v.rounded()) < 1e-9, let integer = Int(exactly: v.rounded()) {
-            return String(integer)
-        }
-        return String(format: "%.6g", locale: Locale(identifier: "en_US_POSIX"), v)
-    }
-
-    private static func formatScaleNumber(_ value: Double) -> String {
-        let v = abs(value) < 1e-12 ? 0 : value
-        if abs(v - v.rounded()) < 1e-9, let integer = Int(exactly: v.rounded()) {
-            return String(integer)
-        }
-        return String(format: "%.6g", locale: Locale(identifier: "en_US_POSIX"), v)
-    }
-
     private static func formatRotate(axis: SIMD3<Double>, degrees: Double) -> String {
         let cleanDeg = abs(degrees) < 1e-12 ? 0 : degrees
-        let degStr = formatScaleNumber(cleanDeg) + "deg"
+        let degStr = CSSInterpolation.formatNumber(cleanDeg) + "deg"
         if abs(axis.x) < 1e-9 && abs(axis.y) < 1e-9 && axis.z > 0 {
             return degStr
         }
@@ -1158,11 +1146,8 @@ package enum TransformInterpolation {
         if abs(axis.x) < 1e-9 && abs(axis.y - 1) < 1e-9 && abs(axis.z) < 1e-9 {
             return "y " + degStr
         }
-        if abs(axis.x) < 1e-9 && abs(axis.y) < 1e-9 && abs(axis.z - 1) < 1e-9 {
-            return degStr
-        }
         return
-            "\(formatScaleNumber(axis.x)) \(formatScaleNumber(axis.y)) \(formatScaleNumber(axis.z)) \(degStr)"
+            "\(CSSInterpolation.formatNumber(axis.x)) \(CSSInterpolation.formatNumber(axis.y)) \(CSSInterpolation.formatNumber(axis.z)) \(degStr)"
     }
 
     private static func isZeroLengthText(_ text: String) -> Bool {

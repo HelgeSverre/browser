@@ -150,18 +150,16 @@ package final class DocumentTimeline {
 
     // MARK: - Timing Helpers
 
-    private static func safeAdd(_ seconds: Double, to base: Instant) -> Instant? {
-        guard seconds.isFinite, Int64(exactly: seconds.rounded(.towardZero)) != nil else { return nil }
+    package static func safeAdd(_ seconds: Double, to base: ContinuousClock.Instant)
+        -> ContinuousClock.Instant?
+    {
+        guard seconds.isFinite, abs(seconds) < Double(Int64.max / 2) else { return nil }
         return base + .seconds(seconds)
     }
 
     private static func formatPseudo(_ pseudo: String?) -> String {
         guard let pseudo, !pseudo.isEmpty else { return "" }
         return pseudo.hasPrefix("::") ? pseudo : "::\(pseudo)"
-    }
-
-    private static func formatOpacity(_ value: Double) -> String {
-        String(format: "%.6g", min(1, max(0, value)))
     }
 
     private static func snapBoundary(_ value: Double) -> Double {
@@ -2066,19 +2064,53 @@ package final class DocumentTimeline {
         }
     }
 
-    func expireEffects(
-        in root: Box,
-        fonts: FontBook? = nil,
-        sheet: StyleSheet? = nil
-    ) -> LayoutEngine.AttributeStyleUpdate {
-        let time = now()
-        let releaseDue = nextRelease.map { time >= $0 } ?? false
-        guard releaseDue || needsBoxSync else { return .unchanged }
+    private struct RefreshOutcome {
+        var update: LayoutEngine.AttributeStyleUpdate
+        var structureChanged: Bool
+    }
 
+    private func syncBoxTree(
+        in root: Box,
+        fonts: FontBook?,
+        sheet: StyleSheet?,
+        at time: Instant,
+        initialUpdate: LayoutEngine.AttributeStyleUpdate = .unchanged,
+        releaseDue: Bool = false
+    ) -> RefreshOutcome {
         nextRelease = nil
         needsBoxSync = false
 
-        var refresh = releaseDue ? LayoutEngine.AttributeStyleUpdate.paint : .unchanged
+        var outcome = RefreshOutcome(update: initialUpdate, structureChanged: false)
+
+        func recordEffectChange(opacityChanged: Bool, transformChanged: Bool, on box: Box) {
+            guard opacityChanged || transformChanged else { return }
+            if (box.isInlineContainer && opacityChanged)
+                || (transformChanged && !box.styleChildren.isEmpty)
+            {
+                outcome.update = .rebuild
+            } else if outcome.update == .unchanged {
+                outcome.update = .paint
+            }
+        }
+
+        func applyMainThread(_ overrides: [String: String], to box: Box, parent: Box?) {
+            let applied = box.applyAnimatedStyle(
+                overrides,
+                parent: parent,
+                fonts: fonts,
+                sheet: sheet
+            )
+            guard applied.changed else { return }
+            if applied.needsRebuild {
+                outcome.structureChanged = true
+                outcome.update = .rebuild
+            } else if applied.needsLayout {
+                outcome.update = .rebuild
+            } else if outcome.update == .unchanged {
+                outcome.update = .paint
+            }
+        }
+
         func visit(_ box: Box, parent: Box?) {
             let node = box.isGenerated ? box.node.parent : box.node
             if let node, node.isElement, box.display != "none" {
@@ -2087,31 +2119,13 @@ package final class DocumentTimeline {
                     let hadOpacity = box.opacityEffect != nil
                     let hadTransform = box.transformEffect != nil
                     attachComposited(state, to: box, at: time)
-                    let opacityChanged = hadOpacity != (box.opacityEffect != nil)
-                    let transformChanged = hadTransform != (box.transformEffect != nil)
-                    if opacityChanged || transformChanged {
-                        if (box.isInlineContainer && opacityChanged)
-                            || (transformChanged && !box.styleChildren.isEmpty)
-                        {
-                            refresh = .rebuild
-                        } else if refresh == .unchanged {
-                            refresh = .paint
-                        }
-                    }
-                    let mt = state.sampleMainThreadOverrides(at: time)
-                    let applied = box.applyAnimatedStyle(
-                        mt.overrides,
-                        parent: parent,
-                        fonts: fonts,
-                        sheet: sheet
+                    recordEffectChange(
+                        opacityChanged: hadOpacity != (box.opacityEffect != nil),
+                        transformChanged: hadTransform != (box.transformEffect != nil),
+                        on: box
                     )
-                    if applied.changed {
-                        if applied.needsLayout || applied.needsRebuild {
-                            refresh = .rebuild
-                        } else if refresh == .unchanged {
-                            refresh = .paint
-                        }
-                    }
+                    let mt = state.sampleMainThreadOverrides(at: time)
+                    applyMainThread(mt.overrides, to: box, parent: parent)
                 } else if box.opacityEffect != nil || box.transformEffect != nil
                     || !box.animatedBaseStyle.isEmpty
                 {
@@ -2119,29 +2133,19 @@ package final class DocumentTimeline {
                     let hadTransform = box.transformEffect != nil
                     box.opacityEffect = nil
                     box.transformEffect = nil
-                    if hadOpacity || hadTransform {
-                        if (box.isInlineContainer && hadOpacity)
-                            || (hadTransform && !box.styleChildren.isEmpty)
-                        {
-                            refresh = .rebuild
-                        } else if refresh == .unchanged {
-                            refresh = .paint
-                        }
-                    }
-                    let applied = box.applyAnimatedStyle([:], parent: parent, fonts: fonts, sheet: sheet)
-                    if applied.changed {
-                        if applied.needsLayout || applied.needsRebuild {
-                            refresh = .rebuild
-                        } else if refresh == .unchanged {
-                            refresh = .paint
-                        }
-                    }
+                    recordEffectChange(
+                        opacityChanged: hadOpacity,
+                        transformChanged: hadTransform,
+                        on: box
+                    )
+                    applyMainThread([:], to: box, parent: parent)
                 }
             }
             for child in box.styleChildren {
                 visit(child, parent: box)
             }
         }
+
         visit(root, parent: nil)
         if nextRelease == nil {
             nextPaintDeadline = nil
@@ -2149,7 +2153,26 @@ package final class DocumentTimeline {
             nextPaintDeadline = nextRelease
         }
         recomputeStyleTick(at: time)
-        return refresh
+        return outcome
+    }
+
+    func expireEffects(
+        in root: Box,
+        fonts: FontBook? = nil,
+        sheet: StyleSheet? = nil
+    ) -> LayoutEngine.AttributeStyleUpdate {
+        let time = now()
+        let releaseDue = nextRelease.map { time >= $0 } ?? false
+        guard releaseDue || needsBoxSync else { return .unchanged }
+        let outcome = syncBoxTree(
+            in: root,
+            fonts: fonts,
+            sheet: sheet,
+            at: time,
+            initialUpdate: releaseDue ? .paint : .unchanged,
+            releaseDue: releaseDue
+        )
+        return outcome.update
     }
 
     /// Re-sample all active animated styles onto an existing box tree without
@@ -2160,91 +2183,9 @@ package final class DocumentTimeline {
         sheet: StyleSheet? = nil
     ) -> (update: LayoutEngine.AttributeStyleUpdate, structureChanged: Bool) {
         let time = now()
-        nextRelease = nil
-        needsBoxSync = false
-
-        var update = LayoutEngine.AttributeStyleUpdate.unchanged
-        var structureChanged = false
-
-        func visit(_ box: Box, parent: Box?) {
-            let node = box.isGenerated ? box.node.parent : box.node
-            if let node, node.isElement, box.display != "none" {
-                let key = Target(node, pseudo: box.pseudoElement)
-                if let state = states[key], state.node === node {
-                    let hadOpacity = box.opacityEffect != nil
-                    let hadTransform = box.transformEffect != nil
-                    attachComposited(state, to: box, at: time)
-                    let opacityChanged = hadOpacity != (box.opacityEffect != nil)
-                    let transformChanged = hadTransform != (box.transformEffect != nil)
-                    if opacityChanged || transformChanged {
-                        if (box.isInlineContainer && opacityChanged)
-                            || (transformChanged && !box.styleChildren.isEmpty)
-                        {
-                            update = .rebuild
-                        } else if update == .unchanged {
-                            update = .paint
-                        }
-                    }
-                    let mt = state.sampleMainThreadOverrides(at: time)
-                    let applied = box.applyAnimatedStyle(
-                        mt.overrides,
-                        parent: parent,
-                        fonts: fonts,
-                        sheet: sheet
-                    )
-                    if applied.changed {
-                        if applied.needsRebuild {
-                            structureChanged = true
-                            update = .rebuild
-                        } else if applied.needsLayout {
-                            update = .rebuild
-                        } else if update == .unchanged {
-                            update = .paint
-                        }
-                    }
-                } else if box.opacityEffect != nil || box.transformEffect != nil
-                    || !box.animatedBaseStyle.isEmpty
-                {
-                    let hadOpacity = box.opacityEffect != nil
-                    let hadTransform = box.transformEffect != nil
-                    box.opacityEffect = nil
-                    box.transformEffect = nil
-                    if hadOpacity || hadTransform {
-                        if (box.isInlineContainer && hadOpacity)
-                            || (hadTransform && !box.styleChildren.isEmpty)
-                        {
-                            update = .rebuild
-                        } else if update == .unchanged {
-                            update = .paint
-                        }
-                    }
-                    let applied = box.applyAnimatedStyle([:], parent: parent, fonts: fonts, sheet: sheet)
-                    if applied.changed {
-                        if applied.needsRebuild {
-                            structureChanged = true
-                            update = .rebuild
-                        } else if applied.needsLayout {
-                            update = .rebuild
-                        } else if update == .unchanged {
-                            update = .paint
-                        }
-                    }
-                }
-            }
-            for child in box.styleChildren {
-                visit(child, parent: box)
-            }
-        }
-
-        visit(root, parent: nil)
-        if nextRelease == nil {
-            nextPaintDeadline = nil
-        } else if nextPaintDeadline == nil {
-            nextPaintDeadline = nextRelease
-        }
-        recomputeStyleTick(at: time)
+        let outcome = syncBoxTree(in: root, fonts: fonts, sheet: sheet, at: time)
         recomputeLifecycleEventDeadline(at: time)
-        return (update, structureChanged)
+        return (outcome.update, outcome.structureChanged)
     }
 
     // MARK: - Style Flush & Computed Style
@@ -2351,10 +2292,10 @@ package final class DocumentTimeline {
             ctx.currentColor = parsed
         }
 
-        // 2. Opacity via numeric fast path (matches "%.6g" formatting).
+        // 2. Opacity via numeric fast path (explicit en_US_POSIX formatting).
         if let sampler = state.opacitySampler(at: time) {
             let frame = sampler.sample(at: time)
-            result["opacity"] = Self.formatOpacity(frame.opacity)
+            result["opacity"] = CSSInterpolation.formatNumber(min(1, max(0, frame.opacity)))
         }
 
         // 3. Transform via matrix formatting (`matrix(...)` / `matrix3d(...)`).

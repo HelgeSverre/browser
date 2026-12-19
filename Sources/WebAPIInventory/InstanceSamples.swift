@@ -84,6 +84,9 @@ enum InstanceSamples {
             samples["\(stream)DefaultController"] =
                 "(() => { let controller; \(start); return controller; })()"
         }
+        for compression in ["CompressionStream", "DecompressionStream"] {
+            samples[compression] = construct(compression, "'gzip'")
+        }
         // An empty module has only the binary format's magic number and version.
         let module = construct("WebAssembly.Module", "new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0])")
         let instance = construct("WebAssembly.Instance", "module")
@@ -104,8 +107,9 @@ enum InstanceSamples {
         } else {
             addWindowSamples(to: &samples)
             events += [
-                "UIEvent", "ClipboardEvent", "CompositionEvent", "HashChangeEvent", "InputEvent",
-                "KeyboardEvent", "MouseEvent", "PointerEvent", "StorageEvent", "SubmitEvent",
+                "UIEvent", "AnimationEvent", "AnimationPlaybackEvent", "ClipboardEvent",
+                "CompositionEvent", "HashChangeEvent", "InputEvent", "KeyboardEvent",
+                "MouseEvent", "PointerEvent", "StorageEvent", "SubmitEvent", "TransitionEvent",
             ]
         }
         for event in events {
@@ -119,8 +123,11 @@ enum InstanceSamples {
         return "typeof globalThis.\(path) === 'function' ? new \(name)(\(arguments)) : undefined"
     }
 
-    private static func closed(_ name: String, _ arguments: String, using method: String = "close") -> String
-    {
+    private static func closed(
+        _ name: String,
+        _ arguments: String = "",
+        using method: String = "close"
+    ) -> String {
         """
         (() => {
             const instance = \(construct(name, arguments));
@@ -170,6 +177,34 @@ enum InstanceSamples {
         samples["MediaQueryList"] = "globalThis.matchMedia?.('all')"
         samples["DataTransfer"] = construct("DataTransfer")
         samples["DOMParser"] = construct("DOMParser")
+        samples["Animation"] = construct("Animation")
+        samples["RTCPeerConnection"] = closed("RTCPeerConnection")
+        let dataChannel = """
+            (() => {
+                const connection = \(construct("RTCPeerConnection"));
+                if (!connection) return;
+                const channel = connection.createDataChannel?.('s');
+                connection.close?.();
+                return channel;
+            })()
+            """
+        samples["RTCDataChannel"] = dataChannel
+        samples["RTCSessionDescription"] = construct("RTCSessionDescription", "{type: 'offer', sdp: ''}")
+        samples["RTCIceCandidate"] = construct("RTCIceCandidate", "{candidate: '', sdpMid: '0'}")
+        samples["RTCPeerConnectionIceEvent"] = construct(
+            "RTCPeerConnectionIceEvent",
+            "'icecandidate', {candidate: null}"
+        )
+        samples["RTCPeerConnectionIceErrorEvent"] = construct(
+            "RTCPeerConnectionIceErrorEvent",
+            "'icecandidateerror', {errorCode: 701}"
+        )
+        samples["RTCDataChannelEvent"] = """
+            (() => {
+                const dc = \(dataChannel);
+                return dc && (\(construct("RTCDataChannelEvent", "'datachannel', {channel: dc}")));
+            })()
+            """
         for observer in ["MutationObserver", "IntersectionObserver", "ResizeObserver"] {
             samples[observer] = construct(observer, "() => {}")
         }
@@ -260,5 +295,8 @@ enum InstanceSamples {
         samples["CSSConditionRule"] = media
         samples["CSSMediaRule"] = media
         samples["MediaList"] = "\(media)?.media"
+        let keyframes = firstRule("@keyframes k { from { opacity: 0 } }")
+        samples["CSSKeyframesRule"] = keyframes
+        samples["CSSKeyframeRule"] = "\(keyframes)?.cssRules?.[0]"
     }
 }

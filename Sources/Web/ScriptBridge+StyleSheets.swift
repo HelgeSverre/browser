@@ -72,7 +72,10 @@ struct RuleInterfaces {
                     binding.sync()
                 }
             )
-            interface.getter("cssRules") { try KeyframesRuleBinding.from($0).cssRulesList }
+            interface.getter("cssRules") { receiver in
+                let binding = try KeyframesRuleBinding.from(receiver)
+                return binding.makeOrReuseCSSRulesList()
+            }
             interface.getter("length") { .number(Double(try KeyframesRuleBinding.from($0).frames.count)) }
             interface.method("appendRule", length: 1) { [weak context] receiver, arguments in
                 guard let context else { return .undefined }
@@ -213,13 +216,29 @@ private final class KeyframeRuleBinding {
     }
 }
 
+private final class KeyframesRuleListBinding: JSReferenceHolder {
+    var owner: JSObject?
+
+    init(owner: JSObject) {
+        self.owner = owner
+    }
+
+    func visitReferences(_ graph: inout JSReferenceGraph) {
+        graph.visit(owner.map(JSValue.object))
+    }
+
+    func releaseReferences() {
+        owner = nil
+    }
+}
+
 private final class KeyframesRuleBinding: JSReferenceHolder {
     let ruleBinding: RuleBinding
     weak var object: JSObject?
     weak var bridge: ScriptBridge?
     var name: String
     var frames: [(binding: KeyframeRuleBinding, object: JSObject)] = []
-    var cssRulesList: JSValue = .undefined
+    weak var cssRulesListObject: JSObject?
 
     init(ruleBinding: RuleBinding, object: JSObject, bridge: ScriptBridge, initial: CSSKeyframesRule) {
         self.ruleBinding = ruleBinding
@@ -230,14 +249,21 @@ private final class KeyframesRuleBinding: JSReferenceHolder {
 
     func visitReferences(_ graph: inout JSReferenceGraph) {
         frames.claimStorage()
-        graph.visit(cssRulesList)
         for frame in frames { graph.visit(.object(frame.object)) }
     }
 
     func releaseReferences() {
         for frame in frames { frame.binding.parent = nil }
         frames.removeAll()
-        cssRulesList = .undefined
+        cssRulesListObject = nil
+    }
+
+    func makeOrReuseCSSRulesList() -> JSValue {
+        if let existing = cssRulesListObject { return .object(existing) }
+        guard let bridge, let object else { return .undefined }
+        let list = bridge.makeKeyframesRuleList(for: self, owner: object)
+        cssRulesListObject = list
+        return .object(list)
     }
 
     static func from(_ receiver: JSValue) throws -> KeyframesRuleBinding {
@@ -668,13 +694,6 @@ extension ScriptBridge {
                 initial: initial
             )
             kfBinding.frames = initial.cssRules.map { makeKeyframeRule($0, in: kfBinding) }
-            kfBinding.cssRulesList = makeRuleList(
-                count: { [weak kfBinding] in kfBinding?.frames.count ?? 0 },
-                item: { [weak kfBinding] index in
-                    guard let kfBinding, kfBinding.frames.indices.contains(index) else { return .null }
-                    return .object(kfBinding.frames[index].object)
-                }
-            )
             object.hostState = kfBinding
             object.defineLiveProperties(
                 indexed: true,
@@ -739,6 +758,25 @@ extension ScriptBridge {
             )
         )
         return (binding, object)
+    }
+
+    fileprivate func makeKeyframesRuleList(
+        for binding: KeyframesRuleBinding,
+        owner: JSObject
+    ) -> JSObject {
+        let holder = KeyframesRuleListBinding(owner: owner)
+        let listValue = makeRuleList(
+            count: { [weak binding] in binding?.frames.count ?? 0 },
+            item: { [weak binding] index in
+                guard let binding, binding.frames.indices.contains(index) else { return .null }
+                return .object(binding.frames[index].object)
+            }
+        )
+        guard case .object(let list) = listValue else {
+            return context.makeHostObject(prototype: ruleInterfaces.ruleList)
+        }
+        list.hostState = holder
+        return list
     }
 
     private func makeRuleList(

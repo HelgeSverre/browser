@@ -38,8 +38,8 @@ struct StyleSheetTests {
         #expect(style["animation-delay"] == "0s, 0s")
         let shifted = sheet.style(for: second)
         #expect(shifted["animation-delay"] == "-125ms")
-        let animation = sheet.opacityAnimations(for: second, style: shifted).rules.first
-        #expect(animation?.sample(elapsed: 1, underlying: 0).opacity == 1)
+        let animation = sheet.cssAnimations(for: second, style: shifted).rules.first
+        #expect(animation?.sampleOpacity(elapsed: 1, underlying: 0).opacity == 1)
     }
 
     @Test func transitionsUseTheLastMatchingPropertyAndRejectInvalidLists() {
@@ -50,25 +50,31 @@ struct StyleSheetTests {
         let style = sheet.style(for: Node(tag: "p"))
         #expect(style["transition-property"] == "all, opacity")
         #expect(!StyleSheet.supports("transition-duration: -1ms"))
-        #expect(sheet.opacityTransition(style: style) == OpacityTransition(duration: 0.09, timing: .linear))
+        #expect(
+            sheet.cssTransition(for: "opacity", style: style)
+                == CSSTransition(property: "opacity", duration: 0.09, timing: .linear)
+        )
         let inline = Node(
             tag: "p",
             attributes: ["style": "transition: opacity 4s, all 3s; transition-delay: -2s"]
         )
         #expect(
-            sheet.opacityTransition(style: sheet.style(for: inline))
-                == OpacityTransition(duration: 3, delay: -2)
+            sheet.cssTransition(for: "opacity", style: sheet.style(for: inline))
+                == CSSTransition(property: "opacity", duration: 3, delay: -2)
         )
         let invalid = Node(
             tag: "p",
             attributes: ["style": "--times: 1s, -2s; transition-duration: var(--times)"]
         )
         #expect(
-            sheet.opacityTransition(style: sheet.style(for: invalid))
-                == OpacityTransition(duration: 0, timing: .linear)
+            sheet.cssTransition(for: "opacity", style: sheet.style(for: invalid))
+                == CSSTransition(property: "opacity", duration: 0, timing: .linear)
         )
-        #expect(sheet.opacityTransition(style: [:]) == OpacityTransition(duration: 0))
-        #expect(sheet.opacityTransition(style: ["transition-property": "none"]) == nil)
+        #expect(
+            sheet.cssTransition(for: "opacity", style: [:])
+                == CSSTransition(property: "opacity", duration: 0)
+        )
+        #expect(sheet.cssTransition(for: "opacity", style: ["transition-property": "none"]) == nil)
     }
 
     @Test func keyframesCascadeByOffsetAndUseTheAnimatedElementsVariables() throws {
@@ -89,17 +95,20 @@ struct StyleSheetTests {
             """,
             viewportWidth: 240
         )
-        func animations(_ inline: String) -> [OpacityAnimation] {
+        func animations(_ inline: String) -> [CSSAnimationEffect] {
             let node = Node(tag: "p", attributes: ["style": inline])
-            return sheet.opacityAnimations(for: node, style: sheet.style(for: node)).rules
+            return sheet.cssAnimations(for: node, style: sheet.style(for: node)).rules
         }
         #expect(
             animations("") == [
-                OpacityAnimation(
+                CSSAnimationEffect(
                     name: "Tint",
-                    keyframes: [
-                        OpacityKeyframe(offset: 0.25, opacity: 0.3, timing: .linear),
-                        OpacityKeyframe(offset: 1, opacity: 0.6),
+                    properties: [
+                        "color": [CSSKeyframeStop(offset: 0, value: "red")],
+                        "opacity": [
+                            CSSKeyframeStop(offset: 0.25, value: "0.3", timing: .linear),
+                            CSSKeyframeStop(offset: 1, value: "0.6"),
+                        ],
                     ],
                     duration: 0.7,
                     delay: 0.025,
@@ -111,10 +120,10 @@ struct StyleSheetTests {
             ]
         )
         let changed = try #require(animations("--shade: 75%").first)
-        #expect(changed.keyframes.first?.opacity == 0.75)
+        #expect(changed.properties["opacity"]?.first?.value == "0.75")
         let important = Node(tag: "p", attributes: ["style": "opacity: 1 !important"])
-        let overridden = sheet.opacityAnimations(for: important, style: sheet.style(for: important))
-        #expect(overridden.suppressed && overridden.rules == animations(""))
+        let overridden = sheet.cssAnimations(for: important, style: sheet.style(for: important))
+        #expect(overridden.importantProperties.contains("opacity") && overridden.rules == animations(""))
         #expect(animations("display: none").isEmpty)
     }
 
@@ -137,13 +146,13 @@ struct StyleSheetTests {
             viewportWidth: 320
         )
         let node = Node(tag: "p")
-        func frames(_ sheet: StyleSheet) -> [OpacityKeyframe]? {
-            sheet.opacityAnimations(for: node, style: sheet.style(for: node)).rules.first?.keyframes
+        func frames(_ sheet: StyleSheet) -> [CSSKeyframeStop]? {
+            sheet.cssAnimations(for: node, style: sheet.style(for: node)).rules.first?.properties["opacity"]
         }
-        #expect(frames(sheet) == [OpacityKeyframe(offset: 1, opacity: 1)])
+        #expect(frames(sheet) == [CSSKeyframeStop(offset: 1, value: "1")])
         #expect(!sheet.mediaChanges(at: 400))
         #expect(sheet.mediaChanges(at: 500))
-        #expect(frames(sheet.resized(to: 500)) == [OpacityKeyframe(offset: 0, opacity: 0.4)])
+        #expect(frames(sheet.resized(to: 500)) == [CSSKeyframeStop(offset: 0, value: "0.4")])
     }
 
     @Test func invalidQualifiedRuleDoesNotConsumeFollowingEscapedSelector() {

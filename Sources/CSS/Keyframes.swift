@@ -113,19 +113,6 @@ struct KeyframesRule: Sendable {
         return active
     }
 
-    func opacityFrames(resolver: inout CustomPropertyResolver) -> [OpacityKeyframe] {
-        frames.compactMap { offset, frame in
-            guard let decl = frame.declarations["opacity"],
-                let value = resolver.substituting(decl.value)
-            else { return nil }
-            let component =
-                ["initial", "unset"].contains(value.lowercased()) ? 1 : normalizedComponent(value)
-            guard let component else { return nil }
-            let timing = Self.resolveKeyframeTiming(frame.timing, resolver: &resolver)
-            return OpacityKeyframe(offset: offset, opacity: component, timing: timing)
-        }
-    }
-
     func propertyStops(
         resolver: inout CustomPropertyResolver,
         parentStyle: [String: String]
@@ -376,36 +363,6 @@ private let transitionShorthandMap: [String: [String]] = [
 ]
 
 extension StyleSheet {
-    static func animations(
-        style: [String: String],
-        rules: [String: KeyframesRule],
-        registrations: [String: PropertyRegistration]
-    ) -> [OpacityAnimation] {
-        let lists = MotionLists(style, shorthand: .animation)
-        var resolver = CustomPropertyResolver(values: style, registrations: registrations)
-        let names = lists.values["animation-name"] ?? []
-        return names.enumerated().compactMap { index, token in
-            guard let name = keyframesName(token), let rule = rules[name] else { return nil }
-            let frames = rule.opacityFrames(resolver: &resolver)
-            guard !frames.isEmpty else { return nil }
-            return OpacityAnimation(
-                name: name,
-                keyframes: frames,
-                duration: lists["animation-duration", index].flatMap(seconds) ?? 0,
-                delay: lists["animation-delay", index].flatMap(seconds) ?? 0,
-                timing: lists["animation-timing-function", index].flatMap(TimingFunction.parse) ?? .ease,
-                iterations: lists["animation-iteration-count", index].flatMap(iterationCount) ?? 1,
-                direction: lists["animation-direction", index].flatMap {
-                    AnimationDirection(rawValue: $0.lowercased())
-                } ?? .normal,
-                fill: lists["animation-fill-mode", index].flatMap {
-                    AnimationFill(rawValue: $0.lowercased())
-                } ?? .none,
-                paused: lists["animation-play-state", index]?.lowercased() == "paused"
-            )
-        }
-    }
-
     static func cssAnimationEffects(
         style: [String: String],
         parentStyle: [String: String],
@@ -434,11 +391,6 @@ extension StyleSheet {
                 paused: lists["animation-play-state", index]?.lowercased() == "paused"
             )
         }
-    }
-
-    package func opacityTransition(style: [String: String]) -> OpacityTransition? {
-        guard let rule = cssTransition(for: "opacity", style: style) else { return nil }
-        return OpacityTransition(duration: rule.duration, delay: rule.delay, timing: rule.timing)
     }
 
     package static func expandTransitionShorthand(_ property: String) -> [String]? {

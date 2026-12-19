@@ -333,13 +333,6 @@ final class ScriptAnimation: ScriptEventTarget {
         return kind == .script || finishedPromise != nil || listeners.observes("finish")
     }
 
-    private static func safeAdd(_ seconds: Double, to base: ContinuousClock.Instant)
-        -> ContinuousClock.Instant?
-    {
-        guard seconds.isFinite, abs(seconds) < Double(Int64.max / 2) else { return nil }
-        return base + .seconds(seconds)
-    }
-
     private func delegateFinishInstant(
         _ delegate: any ScriptAnimationDelegate,
         origin: ContinuousClock.Instant
@@ -356,7 +349,7 @@ final class ScriptAnimation: ScriptEventTarget {
             return nil
         }
         let finishMs = start + targetTime / rate
-        return Self.safeAdd(finishMs / 1000.0, to: origin)
+        return DocumentTimeline.safeAdd(finishMs / 1000.0, to: origin)
     }
 
     /// Next deterministic instant at which a running finite animation reaches its end boundary.
@@ -390,7 +383,7 @@ final class ScriptAnimation: ScriptEventTarget {
             return nil
         }
         let finishTimelineMs = startTimeMs + targetTime / playbackRateValue
-        guard let candidate = Self.safeAdd(finishTimelineMs / 1000.0, to: origin) else {
+        guard let candidate = DocumentTimeline.safeAdd(finishTimelineMs / 1000.0, to: origin) else {
             return playState == "finished" ? origin : nil
         }
         if playState == "finished", candidate > clock.now() {

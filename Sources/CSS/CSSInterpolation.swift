@@ -780,81 +780,56 @@ package enum CSSInterpolation {
         context: CSSInterpolationContext
     ) -> [FilterOp]? {
         let input = CSSComponentScanner.strippingComments(source).trimmingCharacters(in: .cssWhitespace)
-        if input.isEmpty || input.lowercased() == "none" { return [] }
-        var index = input.startIndex
+        if input.isEmpty { return [] }
+        guard let parsed = CSSColorFilter.parse(input) else { return nil }
+        let cssLength = context.cssLength
         var ops: [FilterOp] = []
-        while index < input.endIndex {
-            while index < input.endIndex, isCSSWhitespace(input[index]) {
-                index = input.index(after: index)
+        ops.reserveCapacity(parsed.count)
+        for filter in parsed {
+            switch filter {
+            case .blur(let lengthToken):
+                guard let px = cssLength.resolve(lengthToken, basis: 0), px >= 0 else { return nil }
+                ops.append(.blur(px))
+            case .brightness(let value):
+                ops.append(.brightness(Double(value)))
+            case .contrast(let value):
+                ops.append(.contrast(Double(value)))
+            case .grayscale(let value):
+                ops.append(.grayscale(Double(value)))
+            case .hueRotate(let degrees):
+                ops.append(.hueRotate(degrees))
+            case .invert(let value):
+                ops.append(.invert(Double(value)))
+            case .opacity(let value):
+                ops.append(.opacity(Double(value)))
+            case .saturate(let value):
+                ops.append(.saturate(Double(value)))
+            case .sepia(let value):
+                ops.append(.sepia(Double(value)))
+            case .dropShadow(let offsetXToken, let offsetYToken, let blurToken, let colorToken):
+                guard let offsetX = cssLength.resolve(offsetXToken, basis: 0),
+                    let offsetY = cssLength.resolve(offsetYToken, basis: 0)
+                else { return nil }
+                let blur: Double
+                if let blurToken {
+                    guard let resolved = cssLength.resolve(blurToken, basis: 0), resolved >= 0 else {
+                        return nil
+                    }
+                    blur = resolved
+                } else {
+                    blur = 0
+                }
+                let color: SIMD4<Float>
+                if let colorToken {
+                    guard let resolved = resolveColor(colorToken, context: context) else { return nil }
+                    color = resolved
+                } else {
+                    color = context.currentColor ?? SIMD4<Float>(0, 0, 0, 1)
+                }
+                ops.append(.dropShadow(offsetX: offsetX, offsetY: offsetY, blur: blur, color: color))
             }
-            if index >= input.endIndex { break }
-            let start = index
-            while index < input.endIndex,
-                input[index].isLetter || input[index].isNumber || input[index] == "-"
-            {
-                index = input.index(after: index)
-            }
-            guard index > start, index < input.endIndex, input[index] == "(",
-                let close = matchingParen(in: input, from: index)
-            else { return nil }
-            let name = input[start..<index].lowercased()
-            let arg = input[input.index(after: index)..<close].trimmingCharacters(in: .cssWhitespace)
-            guard let op = parseFilterOp(name: name, argument: arg, context: context) else { return nil }
-            ops.append(op)
-            index = input.index(after: close)
         }
-        return ops.isEmpty ? nil : ops
-    }
-
-    private static func parseFilterOp(
-        name: String,
-        argument: String,
-        context: CSSInterpolationContext
-    ) -> FilterOp? {
-        switch name {
-        case "blur":
-            if argument.isEmpty { return .blur(0) }
-            guard !argument.contains("%"), let px = context.cssLength.resolve(argument, basis: 0), px >= 0
-            else { return nil }
-            return .blur(px)
-        case "hue-rotate":
-            if argument.isEmpty { return .hueRotate(0) }
-            guard let deg = cssRawAngle(argument) else { return nil }
-            return .hueRotate(deg)
-        case "drop-shadow":
-            guard let shadow = parseSingleShadow(argument, isBoxShadow: false, context: context) else {
-                return nil
-            }
-            return .dropShadow(
-                offsetX: shadow.offsetX,
-                offsetY: shadow.offsetY,
-                blur: shadow.blur,
-                color: shadow.color
-            )
-        case "brightness", "contrast", "grayscale", "invert", "opacity", "saturate", "sepia":
-            let value: Double
-            if argument.isEmpty {
-                value = 1
-            } else if argument.hasSuffix("%") {
-                guard let n = cssNumber(String(argument.dropLast())), n >= 0 else { return nil }
-                value = n / 100
-            } else {
-                guard let n = cssNumber(argument), n >= 0 else { return nil }
-                value = n
-            }
-            switch name {
-            case "brightness": return .brightness(value)
-            case "contrast": return .contrast(value)
-            case "grayscale": return .grayscale(min(1, value))
-            case "invert": return .invert(min(1, value))
-            case "opacity": return .opacity(min(1, value))
-            case "saturate": return .saturate(value)
-            case "sepia": return .sepia(min(1, value))
-            default: return nil
-            }
-        default:
-            return nil
-        }
+        return ops
     }
 
     private static func interpolateFilter(
@@ -1366,7 +1341,7 @@ package enum CSSInterpolation {
 
     private static func clamp01(_ value: Double) -> Double { min(1, max(0, value)) }
 
-    private static func formatNumber(_ value: Double) -> String {
+    package static func formatNumber(_ value: Double) -> String {
         let v = abs(value) < 1e-12 ? 0 : value
         if abs(v - v.rounded()) < 1e-9, let integer = Int(exactly: v.rounded()) {
             return String(integer)

@@ -133,35 +133,63 @@ extension ScriptBridge {
     }
 
     func requestCloseDialog(_ dialog: Node, returnValue: DOMString?) throws {
-        guard dialog.isHTMLDialog, dialog["open"] != nil else { return }
-        let cancelEvent = DOMEvent(type: "cancel", bubbles: false, cancelable: true)
-        guard try dialog.dispatchEvent(cancelEvent), dialog["open"] != nil else { return }
-        closeDialog(dialog, returnValue: returnValue)
+        try performDialogRequestClose(dialog) {
+            closeDialog(dialog, returnValue: returnValue)
+        }
     }
 
     func closeDialog(_ dialog: Node, returnValue: DOMString?) {
-        guard dialog.isHTMLDialog, dialog["open"] != nil else { return }
-        let previous = dialog.takeDialogPreviouslyFocused()
-        changeAttribute(QualifiedName("open"), on: dialog, to: nil)
-        dialog.clearModalState()
-        if let returnValue {
-            dialog.dialogReturnValue = returnValue
-        }
-        let root = dialog.root(composed: true)
-        if root === document {
-            focus.restoreFocusAfterClosingDialog(dialog, previouslyFocused: previous)
-        } else if let page = activeFramePage(for: root) {
-            page.scripts?.needsLayout = true
-            page.interaction.focus.restoreFocusAfterClosingDialog(dialog, previouslyFocused: previous)
-        }
-        needsLayout = true
-        timers.queueTask(for: document) { [weak self, dialog] _ in
-            guard let self else { return }
-            do {
-                try dialog.dispatchEvent(DOMEvent(type: "close", bubbles: false, cancelable: false))
-            } catch {
-                self.reportException(error)
+        performDialogClose(
+            dialog,
+            returnValue: returnValue,
+            removeOpenAttribute: { changeAttribute(QualifiedName("open"), on: $0, to: nil) },
+            restoreFocus: { dialog, previous in
+                let root = dialog.root(composed: true)
+                if root === document {
+                    focus.restoreFocusAfterClosingDialog(dialog, previouslyFocused: previous)
+                } else if let page = activeFramePage(for: root) {
+                    page.scripts?.needsLayout = true
+                    page.interaction.focus.restoreFocusAfterClosingDialog(dialog, previouslyFocused: previous)
+                }
+            },
+            markLayoutDirty: { needsLayout = true },
+            dispatchClose: { dispatch in
+                timers.queueTask(for: document) { [weak self] _ in
+                    guard let self else { return }
+                    do {
+                        try dispatch()
+                    } catch {
+                        self.reportException(error)
+                    }
+                }
             }
-        }
+        )
+    }
+}
+
+func performDialogRequestClose(_ dialog: Node, close: () -> Void) throws {
+    guard dialog.isHTMLDialog, dialog["open"] != nil else { return }
+    let cancelEvent = DOMEvent(type: "cancel", bubbles: false, cancelable: true)
+    guard try dialog.dispatchEvent(cancelEvent), dialog["open"] != nil else { return }
+    close()
+}
+
+func performDialogClose(
+    _ dialog: Node,
+    returnValue: DOMString?,
+    removeOpenAttribute: (Node) -> Void,
+    restoreFocus: (Node, Node?) -> Void,
+    markLayoutDirty: () -> Void,
+    dispatchClose: (@escaping () throws -> Void) -> Void
+) {
+    guard dialog.isHTMLDialog, dialog["open"] != nil else { return }
+    let previous = dialog.takeDialogPreviouslyFocused()
+    // Removing `open` via `Node.updateAttribute` also clears modal state.
+    removeOpenAttribute(dialog)
+    if let returnValue { dialog.dialogReturnValue = returnValue }
+    restoreFocus(dialog, previous)
+    markLayoutDirty()
+    dispatchClose {
+        _ = try dialog.dispatchEvent(DOMEvent(type: "close", bubbles: false, cancelable: false))
     }
 }
